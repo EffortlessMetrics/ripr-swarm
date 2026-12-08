@@ -79,8 +79,12 @@ build and listing is deferred to G, and the report discloses it as not
 enumerated. G keeps the existing rule (#13705): the Rust route's `ci-policy`
 enumerates in full, and the docs-only route's precommit skips the listing only
 when the change set touches no Rust source, manifest, workspace-wide Rust
-control file or `policy/` path. Such a change cannot alter any listing, so its
-listings are the already-landed base's, which an earlier G enumerated. This is a
+control file or `policy/` path and deletes or renames no path. Rust reads
+tracked documents at compile time (`include_str!`), so removing one can break a
+test binary without any Rust path changing; any deletion or rename therefore
+enumerates (#17698 review). A change that only edits or adds such files cannot
+alter any listing, so its listings are the already-landed base's, which an
+earlier G enumerated. This is a
 deliberate scope: a selector that is already broken on main is not re-detected
 by a docs-only entry. The first H run without the deferral
 took 19 minutes, 11 of them that build; with it the job is about 6 minutes,

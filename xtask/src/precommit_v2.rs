@@ -1028,7 +1028,7 @@ pub(crate) fn impact_plan_disclosure(plan: &ImpactPlan) -> String {
 }
 
 /// Skipped-row text for a local run that built no `covered_by` test binary.
-const COVERAGE_ENUMERATION_SKIPPED: &str = "check-file-policy did not build or list test-valued covered_by selectors: no Rust source, manifest, workspace-wide Rust control file or policy/ path changed. Hosted qualification enumerates them.";
+const COVERAGE_ENUMERATION_SKIPPED: &str = "check-file-policy did not build or list test-valued covered_by selectors: no Rust source, manifest, workspace-wide Rust control file or policy/ path changed and no path was deleted or renamed. Hosted qualification enumerates them.";
 
 /// Environment switch for the hosted H admission policy preflight (#17438).
 const CI_POLICY_COVERAGE_ENV: &str = "RIPR_CI_POLICY_COVERAGE";
@@ -1060,8 +1060,10 @@ fn admission_coverage_override(
 /// `covered_by` selectors (#13705).
 ///
 /// A selector's listing depends on Rust sources, manifests, the workspace-wide
-/// Rust control files and the policy declarations. When the complete local
-/// change set touches none of them, the listing equals the merge base's, which
+/// Rust control files, the policy declarations and the existence of every
+/// tracked file a Rust source names with `include_str!`. When the complete
+/// local change set touches none of them and deletes or renames no path, the
+/// listing equals the merge base's, which
 /// hosted qualification already enumerated, so the build is skipped. This is
 /// the same premise that skips local Clippy. Any other local run enumerates,
 /// resolving library unit-test selectors in source where it can, because the
@@ -1082,6 +1084,7 @@ fn coverage_enumeration(
         || plan.workspace_clippy
         || !plan.impacted_packages.is_empty()
         || rust_or_policy_changed
+        || removes_a_tracked_path(change_set)
     {
         // Local runs do not build a library test target for a selector that
         // resolves in source; hosted qualification lists it.
@@ -1089,6 +1092,22 @@ fn coverage_enumeration(
     } else {
         CoverageEnumeration::SkipUnaffectedChangeSet
     }
+}
+
+/// Whether the change set deletes or renames away any path.
+///
+/// Rust sources read tracked non-Rust files at compile time
+/// (`include_str!("../../docs/PR_AUTOMATION.md")` and many more), so deleting
+/// or renaming a document can break a test binary's compilation and therefore
+/// its listing without touching any Rust path (#17698 review). Editing,
+/// adding or copying a file keeps every path a build could name, so only a
+/// removal forfeits the unaffected-change-set skip. Merge-queue cohorts list
+/// changes with `--no-renames`, so a queued rename arrives as a deletion.
+fn removes_a_tracked_path(change_set: &ChangeSet) -> bool {
+    change_set
+        .changes
+        .iter()
+        .any(|change| matches!(change.kind.as_str(), "deleted" | "renamed"))
 }
 
 fn nearest_package<'a>(path: &str, roots: &'a [PackageRoot]) -> Option<&'a PackageRoot> {
@@ -2156,6 +2175,33 @@ mod tests {
             CoverageEnumeration::SkipUnaffectedChangeSet,
             "tip-only selection would incorrectly omit the provisional prefix"
         );
+        let renamed_doc = Scope {
+            protected_main: "a".repeat(40),
+            accepted_base: "a".repeat(40),
+            event_base: "a".repeat(40),
+            head: "b".repeat(40),
+            entries: vec![Entry {
+                base: "a".repeat(40),
+                head: "b".repeat(40),
+                changes: vec![
+                    Change {
+                        status: "D".to_owned(),
+                        path: "docs/PR_AUTOMATION.md".to_owned(),
+                    },
+                    Change {
+                        status: "A".to_owned(),
+                        path: "docs/PR_AUTOMATION_RENAMED.md".to_owned(),
+                    },
+                ],
+            }],
+        };
+        let changed = cohort_change_set(&renamed_doc);
+        let plan = build_impact_plan(&changed, &roots);
+        assert_eq!(
+            coverage_enumeration(false, &changed, &plan),
+            CoverageEnumeration::EnumerateResolvingLibrarySelectorsInSource,
+            "a queued docs rename arrives as a deletion and must enumerate"
+        );
     }
 
     /// #13705: the test-binary builds behind `covered_by` enumeration are
@@ -2228,6 +2274,34 @@ mod tests {
                     &single_path_change_set("docs/moved.md", Some(old_path), true),
                 ) == CoverageEnumeration::EnumerateResolvingLibrarySelectorsInSource,
                 format!("a rename from {old_path} must enumerate"),
+            )?;
+        }
+        // A document that Rust reads with `include_str!` can be deleted or
+        // renamed without any Rust or policy path changing; the removal alone
+        // can break a test binary's compilation, so it must enumerate.
+        for (kind, path, old_path) in [
+            ("deleted", "docs/PR_AUTOMATION.md", None),
+            (
+                "renamed",
+                "docs/PR_AUTOMATION_RENAMED.md",
+                Some("docs/PR_AUTOMATION.md"),
+            ),
+        ] {
+            let mut change_set = single_path_change_set(path, old_path, true);
+            change_set.changes[0].kind = kind.to_string();
+            require(
+                decide(false, &change_set)
+                    == CoverageEnumeration::EnumerateResolvingLibrarySelectorsInSource,
+                format!("a {kind} document can break an include_str! build and must enumerate"),
+            )?;
+        }
+        // Edits, additions and copies keep every path a build could name.
+        for kind in ["modified", "added", "copied"] {
+            let mut change_set = single_path_change_set("docs/PR_AUTOMATION.md", None, true);
+            change_set.changes[0].kind = kind.to_string();
+            require(
+                decide(false, &change_set) == CoverageEnumeration::SkipUnaffectedChangeSet,
+                format!("a {kind} document removes no path and keeps the skip"),
             )?;
         }
         // The decision does not rest on the impact plan alone.
