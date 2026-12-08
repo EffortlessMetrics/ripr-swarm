@@ -1870,6 +1870,15 @@ fn select_from_gap_ledger(gap_ledger: &Value, root: &Path, options: &FirstPrOpti
                 reason.push(' ');
                 reason.push_str(&note);
             }
+            // #16230: the ledger and cards read the whole-code seam view,
+            // which can judge a changed line covered where `ripr check`'s
+            // changed-line view still lists a weak finding. Say so and name
+            // the command, so "no actionable gap" is not read as "tested".
+            reason.push_str(&format!(
+                " This is not a statement that the change is tested: `ripr check --root {} --base {}` can still list changed-line findings that have no repair start; read them before treating this pull request as covered.",
+                shell_arg(&options.command_root()),
+                shell_arg(&options.base)
+            ));
             // #7374: the printed regeneration chain mixes a repo-scoped
             // repo-exposure/gap-ledger artifact with a diff-scoped
             // review-cards artifact. On a local checkout where the work is
