@@ -1,0 +1,145 @@
+//! Distinguish findings on changed lines from repository context in PR summaries.
+use serde_json::Value;
+
+pub(crate) fn changed_limitations(report: &Value) -> impl Iterator<Item = &Value> {
+    rows(report, "suppressed").iter().filter(|row| {
+        row["reason"] == "static_limitation" && limitation_on_changed_line(row) == Some(true)
+    })
+}
+
+pub(crate) fn limitation_label(row: &Value) -> String {
+    if let (Some(owner), Some(class)) = (row["owner"].as_str(), row["class"].as_str()) {
+        let exposure = crate::output::gap_vocabulary::present_exposure_class(class);
+        format!("{exposure} in {owner}")
+    } else {
+        row["message"]
+            .as_str()
+            .unwrap_or("Static evidence is limited")
+            .to_owned()
+    }
+}
+
+fn limitation_on_changed_line(row: &Value) -> Option<bool> {
+    let placed = row["on_changed_line"].as_bool()?;
+    if placed
+        && (row["file"].as_str().is_none_or(str::is_empty)
+            || row["line"].as_u64().unwrap_or(0) == 0)
+    {
+        return None;
+    }
+    Some(placed)
+}
+
+pub(crate) fn bounded_report(report: &Value) -> bool {
+    let scope = &report["analysis_scope"];
+    crate::output::gate::discloses_bounded_analysis_document(report)
+        || crate::output::gate::discloses_limited_partial_scope(report)
+        || [
+            "cap_omitted_seams",
+            "budget_stopped_seams",
+            "unevaluated_seams",
+        ]
+        .iter()
+        .any(|key| scope.get(*key).is_some_and(|v| v.as_u64() != Some(0)))
+}
+
+fn rows<'a>(report: &'a Value, key: &str) -> &'a [Value] {
+    report[key].as_array().map_or(&[], Vec::as_slice)
+}
+
+pub(crate) struct ReviewDigest<'a> {
+    pub(crate) changed: Vec<&'a Value>,
+    pub(crate) context: usize,
+    pub(crate) unverified: u64,
+    pub(crate) limited: Vec<&'a Value>,
+    pub(crate) bounded: bool,
+    pub(crate) complete: bool,
+}
+
+impl<'a> ReviewDigest<'a> {
+    pub(crate) fn read(report: &'a Value) -> Self {
+        let mut changed = Vec::new();
+        let mut context = 0;
+        let mut unverified = 0_u64;
+        for bucket in ["comments", "summary_only"] {
+            let listed = rows(report, bucket);
+            let stated = report["summary"][bucket].as_u64().unwrap_or(0);
+            unverified = unverified.saturating_add(stated.saturating_sub(listed.len() as u64));
+            for row in listed {
+                if row["summary_reason"] == super::SUMMARY_REASON_NO_SAFE_PLACEMENT
+                    || matches!(
+                        row.pointer("/placement/mode").and_then(Value::as_str),
+                        Some("owner_function_changed_line" | "same_file_changed_line")
+                    )
+                {
+                    context += 1;
+                } else if row.pointer("/placement/mode").and_then(Value::as_str)
+                    == Some("exact_seam_line")
+                    && row
+                        .pointer("/placement/line")
+                        .and_then(Value::as_u64)
+                        .is_some_and(|line| line > 0)
+                    && row
+                        .pointer("/placement/path")
+                        .and_then(Value::as_str)
+                        .is_some_and(|path| !path.is_empty())
+                {
+                    changed.push(row);
+                } else {
+                    unverified = unverified.saturating_add(1);
+                }
+            }
+        }
+        for row in rows(report, "suppressed")
+            .iter()
+            .filter(|row| row["reason"] == "static_limitation")
+        {
+            match limitation_on_changed_line(row) {
+                Some(true) => {}
+                Some(false) => context += 1,
+                _ => unverified = unverified.saturating_add(1),
+            }
+        }
+        Self {
+            changed,
+            context,
+            unverified,
+            limited: changed_limitations(report).collect(),
+            bounded: bounded_report(report),
+            complete: report["analysis_outcome"]["analysis_complete"] == true
+                && report["comments"].is_array(),
+        }
+    }
+
+    pub(crate) fn is_clean(&self) -> bool {
+        self.complete
+            && !self.bounded
+            && self.changed.is_empty()
+            && self.limited.is_empty()
+            && self.context == 0
+            && self.unverified == 0
+    }
+
+    pub(crate) fn notes(&self) -> Vec<String> {
+        let mut notes = Vec::new();
+        if self.context > 0 {
+            notes.push(format!(
+                "Repository context outside the changed lines: {}.",
+                self.context
+            ));
+        }
+        if self.unverified > 0 {
+            notes.push(format!(
+                "{} item(s) lack verified changed-line placement. Inspect the full report.",
+                self.unverified
+            ));
+        }
+        if self.bounded {
+            notes.push("The producer returned a bounded findings document. Counts cover only the reported subset.".into());
+        }
+        if !self.complete {
+            notes.push("The analysis did not complete or its report is unreadable for this revision, so this is not a clean result.".into());
+        }
+        notes
+    }
+}

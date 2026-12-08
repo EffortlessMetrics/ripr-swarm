@@ -2206,6 +2206,26 @@ fn review_card_repair_start(
             }
         }
     }
+    if let Some(row) = super::review_comments::digest::changed_limitations(&report).next()
+        && !cards_from_gap_ledger
+        && selected_head_is_live(root, options)
+    {
+        return Err(CardFallback::Recover(Selection::blocked_with_reason(
+            "blocked_artifact",
+            "changed_gaps_without_repair_start",
+            format!(
+                "{}:{}: {} Inspect the changed behavior and its tests before selecting a repair.",
+                row["file"].as_str().unwrap_or_default(),
+                row["line"],
+                super::review_comments::digest::limitation_label(row)
+            ),
+            Some(format!(
+                "ripr check --root {} --base {} --format human-full",
+                shell_arg(&options.command_root()),
+                shell_arg(&options.base)
+            )),
+        )));
+    }
     if !changed_line_gaps_without_start.is_empty() && selected_head_is_live(root, options) {
         // A weak or unrevealed changed-line finding with no machine repair
         // start is not "no actionable gap": the diff-aware `check` names the
@@ -2224,6 +2244,14 @@ fn review_card_repair_start(
                 shell_arg(&options.command_root()),
                 shell_arg(&options.base)
             )),
+        )));
+    }
+    if !cards_from_gap_ledger && super::review_comments::digest::bounded_report(&report) {
+        return Err(CardFallback::Recover(Selection::blocked(
+            "blocked_artifact",
+            "The review report covers only a subset of the scoped evidence. Inspect the diff before concluding that no repair is needed.".to_string(),
+            selected_head_is_live(root, options).then(|| format!("ripr check --root {} --base {} --format human-full",
+                shell_arg(&options.command_root()), shell_arg(&options.base))),
         )));
     }
     if outside_diff_starts > 0 {

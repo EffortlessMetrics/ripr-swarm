@@ -3433,6 +3433,36 @@ fn limited_changed_line_card_hands_over_the_check_command() -> Result<(), String
     Ok(())
 }
 
+#[test]
+fn first_pr_reads_changed_line_limitations_without_promoting_context() -> Result<(), String> {
+    let repo = temp_repo("first-pr-withheld-line")?;
+    write_no_top_gap_ledger(&repo)?;
+    let mut report = review_comments_report(vec![]);
+    report["suppressed"] = json!([{"reason":"static_limitation","on_changed_line":true,
+        "file":"src/pricing.rs", "line":88, "message":"no_static_path for discount"}]);
+    write_json(&repo.join(DEFAULT_REVIEW_COMMENTS), report.clone())?;
+    let packet = render_start_here_packet(&repo, &FirstPrOptions::default());
+    assert_eq!(
+        packet["selected"]["reason_code"],
+        "changed_gaps_without_repair_start"
+    );
+    assert!(
+        packet["selected"]["message"]
+            .as_str()
+            .is_some_and(|s| s.contains("no_static_path for discount"))
+    );
+    assert!(
+        packet["selected"]["next_command"]
+            .as_str()
+            .is_some_and(|s| s.contains("--base origin/main --format human-full"))
+    );
+    report["suppressed"][0]["on_changed_line"] = json!(false);
+    write_json(&repo.join(DEFAULT_REVIEW_COMMENTS), report)?;
+    let context = render_start_here_packet(&repo, &FirstPrOptions::default());
+    assert_eq!(context["status"], "no_action");
+    cleanup(&repo)
+}
+
 /// #7374: when the review cards were rendered from an empty `base..head`
 /// diff (the work committed on the base branch itself) while the gap
 /// ledger still carries repo-scoped rows, a bare "no actionable gap" is
