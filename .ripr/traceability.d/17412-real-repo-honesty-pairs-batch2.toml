@@ -1,0 +1,12 @@
+# Registers the batch 2 real-repo exposed/weak honesty pairs (#17412) under RIPR-SPEC-0108.
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/python_local_receiver_field_literal_exposed",
+  "fixtures/python_local_receiver_other_branch_weak",
+  "fixtures/rust_free_fn_out_param_nonempty_assert_weak",
+  "fixtures/rust_method_out_param_exact_assert_exposed",
+  "fixtures/typescript_default_export_shorthand_key_agreeing_input_weak",
+  "fixtures/typescript_default_export_shorthand_key_boundary_exposed",
+  "fixtures/typescript_join_separator_multi_element_row_exposed",
+]
