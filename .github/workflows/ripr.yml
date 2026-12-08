@@ -13,7 +13,7 @@ permissions:
 
 env:
   RIPR_UPLOAD_SARIF: "false"
-  RIPR_SWARM_REV: a48ab675fddfb457165d3acd36143a9e91504c5b
+  RIPR_SWARM_REV: 945313be2e526165617e37cef0db0a4b155c6704
   # Repository variables: Settings > Secrets and variables > Actions > Variables.
   RIPR_GATE_MODE: ${{ vars.RIPR_GATE_MODE || '' }} # empty (advisory), visible-only, acknowledgeable, baseline-check or calibrated-gate
   RIPR_GATE_BASELINE: ${{ vars.RIPR_GATE_BASELINE || '' }}

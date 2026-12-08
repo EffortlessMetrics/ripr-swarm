@@ -1,4 +1,5 @@
 //! Pricing helpers for the scratch shop.
+//! Second doc line to move every finding down by one.
 
 /// Price after a percentage discount, never below zero.
 pub fn discounted(price: u32, percent: u32) -> u32 {
