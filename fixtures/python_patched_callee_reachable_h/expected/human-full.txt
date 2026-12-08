@@ -36,7 +36,7 @@ Language
 
 Static exposure
   reachable_unrevealed (note, confidence 0.40)
-  Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; no related test reaches the changed owner. Preview score, not on the same scale as Rust confidence.
+  Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; the related-test link is heuristic only. Preview score, not on the same scale as Rust confidence.
 
 Evidence
   - reach weak: 1 heuristic Python test link(s) found for owner `rate_for`; relation is uncertain

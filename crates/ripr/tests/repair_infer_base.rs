@@ -511,6 +511,31 @@ fn an_explicit_base_wins_over_inference() -> Result<(), String> {
     Ok(())
 }
 
+/// A bad automatic-selection base degrades to the repository-wide selection;
+/// strict base validation belongs to an explicit `agent repair --gap-id`
+/// comparison, not this facade fallback.
+#[test]
+fn an_unresolvable_explicit_base_keeps_the_unscoped_automatic_start() -> Result<(), String> {
+    let new = HELPER_BASE.replace("v / 10", "v / 5");
+    let repo = Repo::package(HELPER_BASE, &new, HELPER_TEST, Form::RootOnDefaultBranch)?;
+    let ran = repo.run(&["repair", "--root", ".", "--base", "no-such-ref"])?;
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    assert!(
+        ran.stdout.contains("Repair prepared for seam"),
+        "the unscoped fallback must still start the only eligible seam:\nstdout:\n{}\nstderr:\n{}",
+        ran.stdout,
+        ran.stderr
+    );
+    assert!(
+        ran.stderr
+            .contains("could not read a diff against `no-such-ref`")
+            && ran.stderr.contains(NOT_NARROWED_START),
+        "the fallback must remain honest about the unreadable comparison:\n{}",
+        ran.stderr
+    );
+    Ok(())
+}
+
 #[test]
 fn repair_base_is_refused_with_an_item() -> Result<(), String> {
     let repo = all_gripped(Form::FeatureBranch)?;

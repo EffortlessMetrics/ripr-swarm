@@ -1270,9 +1270,14 @@ fn doctor_start_here_lines(
                 // The missing-root recommendation is a recovery action, not a
                 // runnable command (#5252 item 3): sending the reader to "run"
                 // it would prescribe the failure doctor just diagnosed.
+                let fallback = if first == output::doctor::DoctorFirstCommand::NoAnalyzableSource {
+                    output::doctor::SAFE_NEXT_ACTION_NO_ANALYZABLE_SOURCE_LINE
+                } else {
+                    output::doctor::SAFE_NEXT_ACTION_RUN_FIRST_LINE
+                };
                 lines.push(
                     output::doctor::safe_next_action_recovery_line(report, first, root)
-                        .unwrap_or(output::doctor::SAFE_NEXT_ACTION_RUN_FIRST_LINE)
+                        .unwrap_or(fallback)
                         .to_string(),
                 );
             }
@@ -1320,7 +1325,8 @@ fn doctor_start_here_lines(
         | output::doctor::DoctorFirstCommand::BareRepository
         | output::doctor::DoctorFirstCommand::InvalidConfig
         | output::doctor::DoctorFirstCommand::DamagedRefs
-        | output::doctor::DoctorFirstCommand::FailedPrerequisites => {}
+        | output::doctor::DoctorFirstCommand::FailedPrerequisites
+        | output::doctor::DoctorFirstCommand::NoAnalyzableSource => {}
         // #5259: the recommended line above already names the commit-first
         // repair; the advisory `git_head` check line carries the same state.
         output::doctor::DoctorFirstCommand::UnbornHead => {}
@@ -2216,20 +2222,15 @@ fn path_command(name: &str) -> Option<PathBuf> {
 }
 
 fn path_command_exists(path: &Path) -> bool {
-    let Ok(meta) = path.metadata() else {
-        return false;
-    };
-    if !meta.is_file() {
-        return false;
-    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        meta.permissions().mode() & 0o111 != 0
+        path.metadata()
+            .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
     }
     #[cfg(not(unix))]
     {
-        true
+        path.is_file()
     }
 }
 

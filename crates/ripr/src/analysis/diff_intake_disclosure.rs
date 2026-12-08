@@ -76,10 +76,28 @@ pub(crate) fn deletion_only_scope_sentence(
     requested_base: Option<&str>,
     deleted_names: &[String],
 ) -> Option<String> {
+    deletion_only_scope_sentence_for(
+        crate::analysis_outcome::EmptyScopeDiffAuthority::CommittedSnapshot,
+        requested_base,
+        deleted_names,
+    )
+}
+
+/// [`deletion_only_scope_sentence`] for the diff `authority` names: MCP's
+/// committed snapshot, or the saved worktree bytes the LSP analyzes (#16992).
+pub(crate) fn deletion_only_scope_sentence_for(
+    authority: crate::analysis_outcome::EmptyScopeDiffAuthority,
+    requested_base: Option<&str>,
+    deleted_names: &[String],
+) -> Option<String> {
     let fact = deleted_files_fact(deleted_names, false)?;
+    let diff = match authority {
+        crate::analysis_outcome::EmptyScopeDiffAuthority::CommittedSnapshot => "committed diff",
+        crate::analysis_outcome::EmptyScopeDiffAuthority::SavedWorktree => "saved diff",
+    };
     let subject = match requested_base {
-        Some(base) => format!("the committed diff against requested base `{base}`"),
-        None => "the committed diff against the default base".to_string(),
+        Some(base) => format!("the {diff} against requested base `{base}`"),
+        None => format!("the {diff} against the default base"),
     };
     Some(format!(
         "{subject} only deleted files: {fact}, so a different base does not make them \

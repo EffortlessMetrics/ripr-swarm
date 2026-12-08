@@ -456,8 +456,25 @@ fn repair_route_refusal_advisory_names_state_and_recovery() {
     assert!(
         preview.starts_with("no repair start offered: ripr has no complete repair packet")
             && preview.contains("TypeScript finding")
+            && preview.contains("Next step above")
             && !preview.contains("no seam"),
         "preview refusal must name the packet, not a seam: {preview}"
+    );
+    // A Python preview finding with no canonical gap names its packet state
+    // and points at Safe next action (what Python check prints), not Next step
+    // or "no gap ID" (#17046).
+    let py_preview = RepairRouteRefusal::PreviewPacketNotComplete {
+        language: "Python".to_string(),
+        reason: "static limitation `metaprogramming`".to_string(),
+    }
+    .advisory(gate);
+    assert!(
+        py_preview.starts_with("no repair start offered: ripr has no complete repair packet")
+            && py_preview.contains("Python finding")
+            && py_preview.contains("Safe next action above")
+            && !py_preview.contains("Next step")
+            && !py_preview.contains("no gap ID"),
+        "Python preview refusal must name the packet and Safe next action: {py_preview}"
     );
     // #9244: a finding with no canonical gap would get the same refusal
     // from the full gate, so the advisory names its own recovery.

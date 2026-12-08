@@ -1,0 +1,9 @@
+# Stale-pass withdrawal demotes stages instead of raising a seam's class (#4292).
+[[extend]]
+id = "RIPR-SPEC-0005"
+tests = [
+  "crates/ripr/src/analysis/seam_classification/tests.rs::filesystem_withdrawal_never_raises_a_seam_class",
+]
+code = [
+  "crates/ripr/src/analysis/test_grip_evidence.rs::withdraw_target_bearing_evidence",
+]

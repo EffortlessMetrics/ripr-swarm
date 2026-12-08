@@ -15,6 +15,8 @@ use std::path::{Path, PathBuf};
 
 pub(super) const JOURNAL_SCHEMA: &str = "ripr.release.crates_io_transaction.attempts.v1";
 const JOURNAL_LIMIT: u64 = 1024 * 1024;
+const LOCK_TRIES: u32 = 40;
+const LOCK_PAUSE: std::time::Duration = std::time::Duration::from_millis(50);
 
 #[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "snake_case", tag = "entry")]
@@ -98,8 +100,17 @@ impl AttemptJournal {
     }
 
     fn locked(file: File, path: PathBuf) -> Result<Self, String> {
-        file.try_lock()
-            .map_err(|_error| "another writer holds the attempt record")?;
+        // A child forked by this process between `fork` and `exec` briefly
+        // shares the lock of a just-closed record. Wait out that window only;
+        // a writer that still holds the lock afterwards is real contention.
+        let mut tries = 0;
+        while file.try_lock().is_err() {
+            tries += 1;
+            if tries == LOCK_TRIES {
+                return Err("another writer holds the attempt record".into());
+            }
+            std::thread::sleep(LOCK_PAUSE);
+        }
         Ok(Self {
             file,
             path,

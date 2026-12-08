@@ -142,10 +142,7 @@ pub(crate) fn check_output_with(findings: Vec<Finding>) -> CheckOutput {
 }
 
 fn check_output_with_temp_seam_workspace(findings: Vec<Finding>) -> Result<CheckOutput, String> {
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
+    let stamp = crate::testing::unique_temp_suffix();
     let root = std::env::temp_dir().join(format!("ripr-app-repo-badge-{stamp}"));
     std::fs::create_dir_all(root.join("src"))
         .map_err(|err| format!("create temp src dir: {err}"))?;

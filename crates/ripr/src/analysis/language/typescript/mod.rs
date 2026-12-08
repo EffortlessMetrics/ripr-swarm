@@ -189,6 +189,7 @@ mod probe_shape;
 mod rejection_equality_tests;
 mod related_tests;
 mod relation_index;
+mod repair_export_writes;
 #[cfg(test)]
 mod replaced_block_tests;
 mod repo;
@@ -1200,6 +1201,14 @@ impl TypeScriptAdapter {
             Some(&options.root),
         );
 
+        // A second binding of an owner's module through a barrel counts for
+        // RIPR-SPEC-0243 rule 5 like one that names the module (#14083 A4).
+        reexport_index.record_barrel_reached_modules(
+            &mut all_tests,
+            alias_map_ref,
+            Some(&options.root),
+        );
+
         // #13592: an owner of a changed file that no test calls directly is
         // also reached through exports of OTHER modules that call it by an
         // imported binding. Resolved only for changed files, through the
@@ -1664,6 +1673,7 @@ impl TypeScriptAdapter {
                             owner_plan.owners(),
                             context,
                             &all_tests,
+                            Some(&source_cache),
                             Some(&options.root),
                             &reexport_index,
                             alias_map_ref,
@@ -1702,7 +1712,12 @@ impl TypeScriptAdapter {
                         &finding,
                     )
                     .and_then(|best_test| {
-                        verify_command_for_discovery(&pkg_discovery, &best_test.file)
+                        verify_command_for_test_file(
+                            &pkg_discovery,
+                            &best_test.file,
+                            best_test.line,
+                            &options.root,
+                        )
                     });
                     if let Some(cmd) = inferred_cmd {
                         finding
@@ -1825,6 +1840,7 @@ impl TypeScriptAdapter {
                         std::slice::from_ref(owner),
                         context,
                         &all_tests,
+                        Some(&source_cache),
                         Some(&options.root),
                         &reexport_index,
                         alias_map_ref,

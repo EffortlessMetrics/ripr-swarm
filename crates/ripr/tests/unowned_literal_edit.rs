@@ -329,3 +329,29 @@ fn a_one_line_row_without_a_unique_literal_pair_keeps_its_gap() -> Result<(), St
     }
     Ok(())
 }
+
+/// A test updated to quote the row's new text relates only to the head-side
+/// probe; the base-side probe reads the old text. Withholding the base side
+/// would say no test reads a row the head side says a test asserts, so
+/// neither side is withheld.
+#[test]
+fn a_one_line_row_whose_new_text_a_test_quotes_is_not_withheld() -> Result<(), String> {
+    let source = one_line_rows(
+        ROW,
+        OTHER_ROW,
+        "assert_eq!(ids(), vec![\"start\", \"check\"]);",
+    );
+    let found = findings(&source, Some(ROW_BEFORE), ROW)?;
+    assert!(
+        found
+            .iter()
+            .any(|finding| finding["probe"]["expression"] == ROW_BEFORE.trim()),
+        "{found:?}"
+    );
+    for finding in &found {
+        assert_ne!(class(finding), "static_unknown", "{finding}");
+        assert_eq!(limit(finding), None, "{finding}");
+        assert!(!relations(finding).is_empty(), "{finding}");
+    }
+    Ok(())
+}

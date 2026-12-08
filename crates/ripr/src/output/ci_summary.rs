@@ -134,9 +134,248 @@ pub(crate) struct CiSummaryInput {
     pub(crate) configured_languages: Vec<String>,
 }
 
+fn single_report(doc: &Doc) -> Option<&Value> {
+    match doc.values.as_slice() {
+        [report] if !doc.broken && report.is_object() => Some(report),
+        _ => None,
+    }
+}
+
+fn python_gap_id(id: &Value) -> bool {
+    id.as_str().is_some_and(|id| id.starts_with("gap:python:"))
+}
+
+fn stale_saved_action(action: &Value, root: &Path, event_base: Option<&str>) -> bool {
+    // The Python ledger producer stamps actionable selections with both the
+    // canonical gap and the input kind. Losing the latter cannot waive its check.
+    (action["status"] == "actionable"
+        && python_gap_id(&action["selected"]["canonical_gap_id"])
+        && action["selected"]["source"] != "gap_ledger")
+        || crate::output::first_useful_action::saved_python_action_is_stale(
+            action, root, event_base,
+        )
+}
+
+/// Panel paths retain the invocation's spelling. For a relative `--root repo`,
+/// a checkout input named from its parent starts with `repo/` too.
+fn panel_checkout_path(root: &Path, panel: &Value, name: &str) -> Option<PathBuf> {
+    let declared = Path::new(panel["root"].as_str()?);
+    let declared = declared.strip_prefix(".").unwrap_or(declared);
+    let path = Path::new(name);
+    let path = path.strip_prefix(".").unwrap_or(path);
+    let local = if !declared.is_absolute() && !path.is_absolute() {
+        path.strip_prefix(declared).ok()?
+    } else {
+        path
+    };
+    crate::output::first_useful_action::checkout_ledger_path(root, local.to_str()?)
+}
+
+/// Replay the existing panel producer against its declared checkout inputs.
+/// The JSON and Markdown destinations are independent CLI options. Comparing
+/// rendered Markdown bytes keeps a different writer's copy out of navigation.
+fn panel_input(
+    root: &Path,
+    panel: &Value,
+    out_md: &str,
+) -> crate::output::pr_review_front_panel::PrReviewFrontPanelInput {
+    use crate::output::pr_review_front_panel::{PanelInputError, PrReviewFrontPanelInput};
+    let path = |key: &str| panel["inputs"][key].as_str().map(str::to_owned);
+    let load = |key: &str| {
+        let name = path(key)?;
+        Some(match panel_checkout_path(root, panel, &name) {
+            Some(path) => {
+                crate::bounded_input::read_artifact_text(path).map_err(|err| PanelInputError {
+                    not_found: err.kind() == std::io::ErrorKind::NotFound,
+                    message: err.to_string(),
+                })
+            }
+            None => Err(PanelInputError {
+                not_found: true,
+                message: format!("Unavailable checkout input: {name}"),
+            }),
+        })
+    };
+    let read = |key| load(key).map(|result| result.map_err(|err| err.message));
+    PrReviewFrontPanelInput {
+        root: panel["root"].as_str().unwrap_or_default().to_owned(),
+        generated_at: panel["generated_at"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned(),
+        out_md_path: out_md.to_owned(),
+        pr_guidance_path: path("pr_guidance"),
+        first_action_path: path("first_action"),
+        assistant_proof_path: path("assistant_proof"),
+        assistant_health_path: path("assistant_health"),
+        ledger_path: path("ledger"),
+        baseline_delta_path: path("baseline_delta"),
+        zero_status_path: path("zero_status"),
+        gate_decision_path: path("gate_decision"),
+        recommendation_calibration_path: path("recommendation_calibration"),
+        mutation_calibration_path: path("mutation_calibration"),
+        coverage_frontier_path: path("coverage_frontier"),
+        receipt_path: path("receipt"),
+        pr_guidance_json: read("pr_guidance"),
+        first_action_json: read("first_action"),
+        assistant_proof_json: load("assistant_proof"),
+        assistant_health_json: read("assistant_health"),
+        ledger_json: read("ledger"),
+        baseline_delta_json: read("baseline_delta"),
+        zero_status_json: read("zero_status"),
+        gate_decision_json: read("gate_decision"),
+        recommendation_calibration_json: read("recommendation_calibration"),
+        mutation_calibration_json: read("mutation_calibration"),
+        coverage_frontier_json: read("coverage_frontier"),
+        receipt_json: read("receipt"),
+    }
+}
+
+#[derive(Default)]
+struct PanelPresentation {
+    blocked_gate: bool,
+    json: bool,
+    markdown: bool,
+}
+
+fn panel_presentation(
+    doc: &Doc,
+    root: &Path,
+    gate_mode: &str,
+    event_base: Option<&str>,
+) -> Option<PanelPresentation> {
+    use crate::output::first_useful_action::same_artifact_path;
+    use crate::output::pr_review_front_panel::{
+        build_pr_review_front_panel_report, render_pr_review_front_panel_json,
+        render_pr_review_front_panel_markdown,
+    };
+    let panel = single_report(doc)?;
+    let issue = panel.get("top_issue")?;
+    let from_action = if issue.is_null() {
+        if panel["kind"] != "pr_review_front_panel" {
+            return None;
+        }
+        false
+    } else {
+        let source = issue["source"].as_str()?;
+        let input = match source {
+            "first_useful_action" => "first_action",
+            "gap_decision_ledger" => "ledger",
+            "pr_guidance" | "gate_decision" | "baseline_delta" | "assistant_health" => source,
+            _ => return None,
+        };
+        let path = issue["source_artifact"].as_str()?;
+        if path.trim().is_empty()
+            || !same_artifact_path(root, path, panel["inputs"][input].as_str()?)
+        {
+            return None;
+        }
+        input == "first_action"
+    };
+    let md_path = panel["artifacts"]
+        .as_array()
+        .and_then(|items| {
+            items.iter().find(|item| {
+                item["group"] == "start_here" && item["label"] == "PR review front panel"
+            })
+        })
+        .and_then(|item| item["path"].as_str());
+    let markdown = md_path
+        .and_then(|path| panel_checkout_path(root, panel, path))
+        .filter(|path| {
+            root.join(FRONT_PANEL_MD)
+                .canonicalize()
+                .is_ok_and(|expected| expected == *path)
+        })
+        .and_then(|path| crate::bounded_input::read(path).ok());
+    let json_only = PanelPresentation {
+        json: true,
+        ..Default::default()
+    };
+    if !from_action && markdown.is_none() {
+        return Some(json_only);
+    }
+    let input = panel_input(root, panel, md_path.unwrap_or(FRONT_PANEL_MD));
+    // A blocked gate lends its own diagnosis to the panel, even when its
+    // selected issue and commands came from an action that can no longer be used.
+    let withheld = PanelPresentation {
+        blocked_gate: from_action
+            && crate::output::gate::GateMode::parse(gate_mode).is_ok()
+            && panel["policy"]["decision"] == "blocked"
+            && input
+                .gate_decision_json
+                .as_ref()
+                .and_then(|result| result.as_ref().ok())
+                .and_then(|text| serde_json::from_str::<Value>(text).ok())
+                .is_some_and(|gate| gate["status"] == "blocked" && gate["mode"] == gate_mode),
+        ..Default::default()
+    };
+    if from_action {
+        let action = input
+            .first_action_json
+            .as_ref()
+            .and_then(|result| result.as_ref().ok())
+            .and_then(|text| serde_json::from_str::<Value>(text).ok());
+        if !action.is_some_and(|action| {
+            action["kind"] == "first_useful_action"
+                && action["status"] != "stale"
+                && !stale_saved_action(&action, root, event_base)
+        }) {
+            return Some(withheld);
+        }
+    }
+    let rebuilt = build_pr_review_front_panel_report(input);
+    let json: Value =
+        serde_json::from_str(&render_pr_review_front_panel_json(&rebuilt).ok()?).ok()?;
+    if json["top_issue"] != *issue {
+        return Some(if from_action { withheld } else { json_only });
+    }
+    Some(PanelPresentation {
+        blocked_gate: false,
+        json: true,
+        markdown: markdown.is_some_and(|saved| {
+            saved == render_pr_review_front_panel_markdown(&rebuilt).as_bytes()
+        }),
+    })
+}
+
 /// Render the job front page or the detailed local preview.
 pub(crate) fn render_ci_summary(input: &CiSummaryInput, full: bool) -> Vec<u8> {
+    let read = |name: &str| {
+        let path = input.root.join(name);
+        path.is_file().then(|| Doc::read(&path))
+    };
+    let start_here = read(START_HERE_JSON);
+    let first_action = read(FIRST_ACTION_JSON);
+    let event_base = (!input.base_ref.is_empty()).then(|| format!("origin/{}", input.base_ref));
+    let stale_start = start_here.as_ref().is_some_and(|doc| {
+        doc.values.iter().any(|packet| {
+            crate::output::first_pr::saved_python_repair_is_stale(
+                packet,
+                &input.root,
+                event_base.as_deref().map(|base| (base, "HEAD")),
+                |locator| {
+                    crate::output::first_useful_action::checkout_ledger_path(&input.root, locator)
+                },
+            )
+        })
+    });
+    let stale_action = first_action.as_ref().is_some_and(|doc| {
+        doc.values
+            .iter()
+            .any(|action| stale_saved_action(action, &input.root, event_base.as_deref()))
+    });
+    let front_panel = read(FRONT_PANEL_JSON);
+    let panel = front_panel
+        .as_ref()
+        .and_then(|doc| {
+            panel_presentation(doc, &input.root, &input.gate_mode, event_base.as_deref())
+        })
+        .unwrap_or_default();
     let mut summary = Summary {
+        panel,
+        stale_start,
+        stale_action,
         root: input.root.clone(),
         relative: repo_relative_for(&input.root),
         out: Vec::new(),
@@ -148,7 +387,11 @@ pub(crate) fn render_ci_summary(input: &CiSummaryInput, full: bool) -> Vec<u8> {
     if summary.headline(&input.gate_mode, compact) && compact {
         summary.analysis_refusal_status();
         summary.pilot_deadline();
-        if let Some(doc) = summary.doc(START_HERE_JSON) {
+        if summary.stale_start {
+            summary.line(
+                "- Start-here packet: stale. Refresh the Python gap ledger and rerun first-pr.",
+            );
+        } else if let Some(doc) = &start_here {
             if doc.optional(&["status"]) == "blocked" {
                 let reason = doc.optional(&["selected.message"]);
                 summary.line("- Start-here packet: blocked.");
@@ -167,8 +410,33 @@ pub(crate) fn render_ci_summary(input: &CiSummaryInput, full: bool) -> Vec<u8> {
             }
             // The full page shows this start in its First-run status; a first
             // spot with no repair route leaves it to the packet to carry.
-            summary.carried_repair_start(&doc);
+            summary.carried_repair_start(doc);
         }
+        if let Some(packet) = start_here.as_ref().filter(|_| !stale_start) {
+            if let Some(report) = single_report(packet)
+                && report["status"] == "actionable"
+                && report["selected"]["state"] == "top_gap"
+                && report["selected"]["language"] == "python"
+            {
+                let selected = &report["selected"];
+                let verify = match selected.get("command_context") {
+                    Some(context) => &context["verify"]["bash"],
+                    None => &selected["verify_command"],
+                };
+                summary.python_test_start(&selected["repair"]["target_file"], verify);
+            }
+        } else if !stale_action
+            && let Some(action) = first_action.as_ref().and_then(single_report)
+            && action["status"] == "actionable"
+            && action["selected"]["source"] == "gap_ledger"
+            && python_gap_id(&action["selected"]["canonical_gap_id"])
+        {
+            summary.python_test_start(&action["target"]["file"], &action["commands"]["verify"]);
+        }
+        if stale_action {
+            summary.line("- Saved first action: stale. Refresh the Python gap ledger and rerun first-action.");
+        }
+        summary.panel_gate_diagnosis();
         summary.blank();
         summary.line("### Reports in the `ripr-reports` artifact");
         for path in [
@@ -184,19 +452,28 @@ pub(crate) fn render_ci_summary(input: &CiSummaryInput, full: bool) -> Vec<u8> {
             GATE_MD,
             "target/ripr/review/comment-publish-plan.md",
         ] {
-            if summary.is_file(path) {
+            if summary.is_file(path)
+                && !(stale_start && path == START_HERE_MD
+                    || stale_action && path == FIRST_ACTION_MD
+                    || !summary.panel.markdown && path == FRONT_PANEL_MD)
+            {
                 summary.full_report(path);
             }
         }
         return summary.out;
     }
     summary.start_here();
-    summary.first_run_status(&input.base_ref, &input.event_name);
+    summary.first_run_status(
+        &input.base_ref,
+        &input.event_name,
+        start_here.as_ref(),
+        first_action.as_ref(),
+    );
     summary.language_preview(&input.configured_languages);
-    summary.front_panel();
-    summary.recommended_next_test();
+    summary.front_panel(front_panel.as_ref());
+    summary.recommended_next_test(first_action.as_ref());
     summary.top_recommendation();
-    summary.agent_review_packet();
+    summary.agent_review_packet(start_here.as_ref().filter(|_| !stale_start));
     summary.artifact_packet();
     summary.uploaded_artifacts();
     summary.evidence_ledger();
@@ -310,6 +587,9 @@ impl ProofLabels {
 }
 
 struct Summary {
+    panel: PanelPresentation,
+    stale_start: bool,
+    stale_action: bool,
     root: PathBuf,
     relative: RepoRelative,
     out: Vec<u8>,
@@ -484,6 +764,19 @@ impl Summary {
         }
     }
 
+    fn python_test_start(&mut self, target: &Value, verify: &Value) {
+        if let (Some(target), Some(verify)) = (target.as_str(), verify.as_str()) {
+            self.line(&format!(
+                "- Test target: {}",
+                code_span(&self.relative.value(target))
+            ));
+            self.line(&format!(
+                "- {VERIFY_AFTER_EDIT_LABEL}: {}",
+                code_span(&self.relative.value(verify))
+            ));
+        }
+    }
+
     fn compact_gate_status(&mut self, gate_mode: &str) {
         if !gate_mode.is_empty() {
             self.line("### Gate decision");
@@ -518,8 +811,30 @@ impl Summary {
         self.blank();
     }
 
+    fn stale_index_start(&self, path: &str) -> bool {
+        [
+            (self.stale_start, START_HERE_MD),
+            (self.stale_action, FIRST_ACTION_MD),
+            (!self.panel.markdown, FRONT_PANEL_MD),
+            (!self.panel.json, FRONT_PANEL_JSON),
+        ]
+        .iter()
+        .any(|(stale, report)| {
+            *stale
+                && (path == artifact_path(report)
+                    || crate::output::first_useful_action::same_artifact_path(
+                        &self.root, path, report,
+                    ))
+        })
+    }
+
     fn start_here(&mut self) {
         self.line("### Start here");
+        if self.stale_start {
+            self.line("- The saved Python start-here packet is stale.");
+            self.blank();
+            return;
+        }
         self.line("- Open `ripr/reports/start-here.md` in the `ripr-reports` artifact (Artifacts on this run's summary page) first when it exists.");
         self.line(
             "- Then open `ripr/reports/index.md` in the same artifact to navigate deeper evidence artifacts.",
@@ -529,7 +844,9 @@ impl Summary {
         } else if let Some(index) = self.doc(INDEX_JSON) {
             let path =
                 inline(&index.field(&["summary.start_here"], "not_available", "not_available"));
-            if path == "not_available" {
+            if self.stale_index_start(&path) {
+                self.line("- The indexed first-run report is stale.");
+            } else if path == "not_available" {
                 self.line("- Start-here artifact: `not_available`");
             } else {
                 let name = artifact_path(&path);
@@ -537,7 +854,7 @@ impl Summary {
                     "- Start-here artifact: `{name}` in the `ripr-reports` artifact"
                 ));
             }
-        } else if self.is_file(FRONT_PANEL_MD) {
+        } else if self.panel.markdown && self.is_file(FRONT_PANEL_MD) {
             self.line(
                 "- Start-here artifact: `ripr/reports/pr-review-front-panel.md` in the `ripr-reports` artifact",
             );
@@ -607,7 +924,13 @@ impl Summary {
         );
     }
 
-    fn first_run_status(&mut self, base_ref: &str, event_name: &str) {
+    fn first_run_status(
+        &mut self,
+        base_ref: &str,
+        event_name: &str,
+        start_here: Option<&Doc>,
+        first_action: Option<&Doc>,
+    ) {
         self.line("#### First-run status");
         self.no_pull_request(event_name);
         // #11161: when the producer refused to run, the downstream packets
@@ -620,10 +943,16 @@ impl Summary {
         // states), and a non-refusal envelope adds nothing either.
         self.analysis_refusal_status();
         self.pilot_deadline();
-        if let Some(doc) = self.doc(START_HERE_JSON) {
-            self.start_here_status(&doc);
-        } else if let Some(doc) = self.doc(FIRST_ACTION_JSON) {
-            self.first_action_status(&doc);
+        if self.stale_start {
+            self.line("- Status: `stale`");
+            self.line("- Safe next action: refresh the Python gap ledger and rerun first-pr.");
+        } else if let Some(doc) = start_here {
+            self.start_here_status(doc);
+        } else if self.stale_action {
+            self.line("- Status: `stale`");
+            self.line("- Safe next action: refresh the Python gap ledger and rerun first-action.");
+        } else if let Some(doc) = first_action {
+            self.first_action_status(doc);
         } else {
             self.line("- Status: `missing_start_here`");
             self.line("- State: `missing_artifact`");
@@ -679,21 +1008,26 @@ impl Summary {
             &["selected.current_evidence_strength", "selected.state"],
             "not_available",
         );
-        let missing = field(
+        // #16331: producer text (card assertions, discriminators, proof
+        // intents) quotes code in its own backticks; a backslash cannot escape
+        // a backtick inside a code span, so these rows take the shared
+        // `code_span` fence instead of `inline`.
+        let text = |paths: &[&str], default: &str| doc.field(paths, default, "unknown");
+        let missing = text(
             &[
                 "selected.missing_discriminator",
                 "selected.repair.suggested_assertion",
             ],
             "not_available",
         );
-        let repair = field(
+        let repair = text(
             &[
                 "selected.repair.route",
                 "selected.repair.suggested_assertion",
             ],
             "not_available",
         );
-        let focused = field(
+        let focused = text(
             &[
                 "selected.focused_proof_intent",
                 "selected.repair.suggested_assertion",
@@ -752,14 +1086,20 @@ impl Summary {
         self.status_row(&gap, &format!("- Canonical gap: `{gap}`"));
         self.status_row(&language, &format!("- Language: `{language}`"));
         self.status_row(&kind, &format!("- Top gap/no-action: `{kind}`"));
-        self.status_row(&repair, &format!("- Repair: `{repair}`"));
+        self.status_row(&repair, &format!("- Repair: {}", code_span(&repair)));
         self.status_row(&changed_raw, &format!("- Changed behavior: {changed}"));
         self.status_row(
             &evidence,
             &format!("- Current evidence strength: `{evidence}`"),
         );
-        self.status_row(&missing, &format!("- Missing discriminator: `{missing}`"));
-        self.status_row(&focused, &format!("- Focused proof intent: `{focused}`"));
+        self.status_row(
+            &missing,
+            &format!("- Missing discriminator: {}", code_span(&missing)),
+        );
+        self.status_row(
+            &focused,
+            &format!("- Focused proof intent: {}", code_span(&focused)),
+        );
         self.status_row(&boundary, &format!("- Boundary: `{boundary}`"));
         self.status_row(&target, &format!("- Repair target: `{target}`"));
         self.status_row(&related, &format!("- Related test: `{related}`"));
@@ -807,14 +1147,16 @@ impl Summary {
             ],
             "not_available",
         );
-        let missing = field(
+        // #16331: producer text keeps its own backticks; see start_here_status.
+        let text = |paths: &[&str], default: &str| doc.field(paths, default, "unknown");
+        let missing = text(
             &[
                 "selected.missing_discriminator",
                 "target.suggested_assertion",
             ],
             "not_available",
         );
-        let proof = field(
+        let proof = text(
             &[
                 "selected.focused_proof_intent",
                 "target.suggested_assertion",
@@ -876,8 +1218,14 @@ impl Summary {
             &evidence,
             &format!("- Current evidence strength: `{evidence}`"),
         );
-        self.status_row(&missing, &format!("- Missing discriminator: `{missing}`"));
-        self.status_row(&proof, &format!("- Focused proof intent: `{proof}`"));
+        self.status_row(
+            &missing,
+            &format!("- Missing discriminator: {}", code_span(&missing)),
+        );
+        self.status_row(
+            &proof,
+            &format!("- Focused proof intent: {}", code_span(&proof)),
+        );
         self.status_row(&gap, &format!("- Gap: `{gap}`"));
         self.status_row(&target, &format!("- Repair target: `{target}`"));
         self.status_row(&packet, &format!("- Agent packet: `{packet}`"));
@@ -982,15 +1330,27 @@ impl Summary {
         Some(Ok(values))
     }
 
-    fn front_panel(&mut self) {
+    fn panel_gate_diagnosis(&mut self) {
+        if self.panel.blocked_gate {
+            self.line("- The current gate decision is blocked.");
+        }
+    }
+
+    fn front_panel(&mut self, panel: Option<&Doc>) {
         self.line("### PR review summary");
-        if !self.is_file(FRONT_PANEL_JSON) && !self.is_file(FRONT_PANEL_MD) {
+        if panel.is_none() && !self.is_file(FRONT_PANEL_MD) {
             self.line("PR review summary was not generated. It runs when existing PR guidance, first-useful-action, assistant proof, health, ledger, baseline, gate, calibration, coverage/grip, or receipt artifacts are available.");
             self.line("Safe next action: run `ripr pr-review front-panel --root . --pr-guidance target/ripr/review/comments.json --out target/ripr/reports/pr-review-front-panel.json --out-md target/ripr/reports/pr-review-front-panel.md` after attaching at least one explicit input.");
             self.blank();
             return;
         }
-        if let Some(doc) = self.doc(FRONT_PANEL_JSON) {
+        if !self.panel.json {
+            self.panel_gate_diagnosis();
+            self.line("- Refresh the PR review summary. Its source could not be confirmed.");
+            self.blank();
+            return;
+        }
+        if let Some(doc) = panel {
             let field =
                 |paths: &[&str], default: &str| inline(&doc.field(paths, default, "unknown"));
             let count = |path: &str| inline(&doc.field(&[path], "0", "0"));
@@ -1063,17 +1423,17 @@ impl Summary {
                 "- Gate: mode=`{gate_mode}`, decision=`{gate_decision}`"
             ));
             self.line(&format!("- Warnings: `{warnings}`"));
-            self.line("- Front-panel artifacts: `ripr/reports/pr-review-front-panel.json`, `ripr/reports/pr-review-front-panel.md`");
+            self.full_report(FRONT_PANEL_JSON);
             self.line("- Pass/fail authority remains `ripr gate evaluate` when an explicit gate mode is configured.");
             self.blank();
         }
-        if self.is_file(FRONT_PANEL_MD) {
+        if self.panel.markdown && self.is_file(FRONT_PANEL_MD) {
             self.full_report(FRONT_PANEL_MD);
         }
         self.blank();
     }
 
-    fn recommended_next_test(&mut self) {
+    fn recommended_next_test(&mut self, first_action: Option<&Doc>) {
         self.line("### Recommended next test");
         if !self.is_file(FIRST_ACTION_JSON) && !self.is_file(FIRST_ACTION_MD) {
             self.line("Recommended next test was not generated. It runs when existing PR guidance, assistant proof, ledger, baseline, receipt, gate, coverage/grip, or editor context artifacts are available.");
@@ -1081,7 +1441,12 @@ impl Summary {
             self.blank();
             return;
         }
-        if let Some(doc) = self.doc(FIRST_ACTION_JSON) {
+        if self.stale_action {
+            self.line("- The saved Python first action is stale. Refresh its inputs before choosing a test.");
+            self.blank();
+            return;
+        }
+        if let Some(doc) = first_action {
             let field =
                 |paths: &[&str], default: &str| inline(&doc.field(paths, default, "unknown"));
             let command = |path: &str| {
@@ -1148,7 +1513,7 @@ impl Summary {
     /// CI runs before any test edit, so no receipt exists yet (#3906, N5).
     /// The packet then leads with the carried repair start and its after
     /// phase instead of the low-level post-edit loop.
-    fn agent_review_packet(&mut self) {
+    fn agent_review_packet(&mut self, start_here: Option<&Doc>) {
         self.line("### Agent review packet");
         let movement = self
             .doc(WORKFLOW_AGENT_REVIEW_SUMMARY_ARTIFACT)
@@ -1169,8 +1534,7 @@ impl Summary {
             ));
         } else if movement == "missing_artifact" {
             self.line(&format!("- Receipt: {NO_RECEIPT_BEFORE_REPAIR}"));
-            let repair = self
-                .doc(START_HERE_JSON)
+            let repair = start_here
                 .map(|doc| doc.optional(&["selected.repair_command"]))
                 .unwrap_or_default();
             if repair.is_empty() {
@@ -1234,7 +1598,11 @@ impl Summary {
             self.line("#### Uploaded artifacts at a glance");
             self.line(&format!("- Status: `{status}`"));
             self.line(&format!("- Entries: total=`{entries}`, available=`{available}`, missing_expected=`{missing}`, warnings=`{warnings}`, failures=`{failures}`"));
-            self.line(&format!("- Start here: `{start}`"));
+            if self.stale_index_start(&start) {
+                self.line("- The index points to a stale first-run report.");
+            } else {
+                self.line(&format!("- Start here: `{start}`"));
+            }
             self.line(&format!("- Gate authority: `{gate}`"));
             self.line(&format!("- Missing expected: `{missing_labels}`"));
             self.line(&format!("- Warning kinds: `{warning_kinds}`"));

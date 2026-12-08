@@ -645,7 +645,7 @@ jobs:
         if: ${{ steps.phase.outputs.proof_phase == 'qualification' && steps.scope.outputs.docs_only == 'false' }}
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
-          toolchain: 1.95.0
+          toolchain: 1.100.0
           components: rustfmt
         id: formatting_toolchain
 
@@ -670,7 +670,7 @@ jobs:
           cargo fmt --check
           [[ "$(git rev-parse HEAD)" == "$EXPECTED_FORMATTING_SHA" ]]
           git diff --quiet HEAD --
-          printf 'receipt=rustfmt-v1:%s:%s:%s:%s:1.95.0\n' "$GITHUB_REPOSITORY" "$EXPECTED_FORMATTING_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+          printf 'receipt=rustfmt-v1:%s:%s:%s:%s:1.100.0\n' "$GITHUB_REPOSITORY" "$EXPECTED_FORMATTING_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
   rust-github:
     name: Ripr Rust Small on GitHub Hosted
@@ -716,8 +716,8 @@ jobs:
   # gates-then-shards (about 44 + 32 minutes) outlived it on every code entry
   # (#4838). The condition is the hosted gates job's own, so the shards run
   # exactly when that job does; `result` still fails the required context unless
-  # both pass. A gate failure now costs the shard minutes already spent (#10346
-  # traded for latency). Neither hosted job depends on runner inventory.
+  # both pass. A confirmed failure of either lane stops the merge group below
+  # (#14500). Neither hosted job depends on runner inventory.
   rust-github-tests:
     name: Ripr Rust Small tests on GitHub Hosted
     needs: [admission, detect-docs-only]
@@ -734,6 +734,47 @@ jobs:
       checks: read
     with:
       artifact-name: ripr-rust-small-github
+
+  # A merge group fails as a whole once either hosted lane has failed, but the
+  # required Result waits for every lane. Until it concludes, the queue keeps
+  # this group and every speculative group behind it, which already contains
+  # the failing entry, running toward the same failure (#14500). Stop the group
+  # only after a hosted lane has actually failed. These jobs run no candidate
+  # code. The required Result must stay non-green; a run cancellation can
+  # reach it before or after it starts. Check the Result disposition, queue
+  # removal and remaining runner time on the next native failure. PR admission
+  # and manual dispatch keep complete diagnostics.
+  stop-group-after-gate-failure:
+    name: Stop the merge group after a hosted gate failure
+    needs: [rust-github]
+    if: ${{ !cancelled() && github.event_name == 'merge_group' && needs.rust-github.result == 'failure' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      actions: write
+    steps:
+      - name: Cancel the remaining jobs of this merge group
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.run_id }}
+          REPO: ${{ github.repository }}
+        run: gh run cancel "$RUN_ID" --repo "$REPO"
+
+  stop-group-after-test-failure:
+    name: Stop the merge group after a hosted test failure
+    needs: [rust-github-tests]
+    if: ${{ !cancelled() && github.event_name == 'merge_group' && needs.rust-github-tests.result == 'failure' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      actions: write
+    steps:
+      - name: Cancel the remaining jobs of this merge group
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.run_id }}
+          REPO: ${{ github.repository }}
+        run: gh run cancel "$RUN_ID" --repo "$REPO"
 
   # #12252: the extension e2e is a job of this run, so the Result reads it as a
   # `needs` result bound to this run id and request, with no cross-workflow
@@ -895,7 +936,7 @@ jobs:
           printf 'protected_main=%s\nbase=%s\nhead=%s\n' "$protected_main" "$BASE_SHA" "$EXPECTED_G" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
-          toolchain: 1.95.0
+          toolchain: 1.100.0
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: ripr-swarm-rust-small-${{ runner.os }}
@@ -1282,7 +1323,7 @@ jobs:
           ADMISSION_RESULT: ${{ needs.admission.result }}
           PROOF_PHASE: ${{ needs.admission.outputs.proof_phase }}
           FORMATTING_RECEIPT: ${{ needs.admission.outputs.formatting_receipt }}
-          EXPECTED_FORMATTING_RECEIPT: ${{ format('rustfmt-v1:{0}:{1}:{2}:{3}:1.95.0', github.repository, github.sha, github.run_id, github.run_attempt) }}
+          EXPECTED_FORMATTING_RECEIPT: ${{ format('rustfmt-v1:{0}:{1}:{2}:{3}:1.100.0', github.repository, github.sha, github.run_id, github.run_attempt) }}
           TRUSTED_ADMISSION_GENERATION: ${{ needs.admission.outputs.native_admission_generation }}
           REQUEST_BASE_REF: ${{ github.event.pull_request.base.ref }}
           ADMISSION_STATUS: ${{ needs.admission.outputs.status }}
@@ -1336,7 +1377,7 @@ jobs:
             status=fail
             message="docs-surface detection result was $DOCS_DETECT_RESULT"
           elif [ "$DOCS_ONLY" != true ] && [ "$DOCS_ONLY" != false ]; then status=fail; message="admitted docs scope is missing or unknown"
-          elif [ "$PROOF_PHASE:$DOCS_ONLY" = qualification:false ] && { [ "$FORMATTING_RECEIPT" != "$EXPECTED_FORMATTING_RECEIPT" ] || ! [[ "$FORMATTING_RECEIPT" =~ ^rustfmt-v1:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+:[0-9a-f]{40}:[1-9][0-9]*:[1-9][0-9]*:1\.95\.0$ ]]; }; then status=fail; message="current formatting receipt is missing or invalid"
+          elif [ "$PROOF_PHASE:$DOCS_ONLY" = qualification:false ] && { [ "$FORMATTING_RECEIPT" != "$EXPECTED_FORMATTING_RECEIPT" ] || ! [[ "$FORMATTING_RECEIPT" =~ ^rustfmt-v1:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+:[0-9a-f]{40}:[1-9][0-9]*:[1-9][0-9]*:1\.100\.0$ ]]; }; then status=fail; message="current formatting receipt is missing or invalid"
           elif [ "$PROOF_PHASE:$DOCS_ONLY" != qualification:false ] && [ -n "$FORMATTING_RECEIPT" ]; then status=fail; message="H admission and docs-only qualification cannot borrow a formatting receipt"
           elif [ "$PROOF_PHASE" = admission ]; then
             if [ "$GITHUB_RESULT:$GITHUB_TESTS_RESULT:$DOCS_GATE_RESULT:$VSCODE_SELECT_RESULT:$VSCODE_E2E_RESULT:$VSCODE_CHECK_RESULT" != skipped:skipped:skipped:skipped:skipped:skipped ] || [ -n "$GITHUB_PR_EVIDENCE" ]; then
