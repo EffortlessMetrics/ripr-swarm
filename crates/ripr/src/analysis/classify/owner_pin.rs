@@ -5330,6 +5330,12 @@ enum ReceiverType {
 enum ReturnPathGate {
     /// The changed expression is the owner's only exit.
     Any,
+    /// #17345: the owner's whole body is one `.unwrap_or(..)` /
+    /// `.unwrap_or_default()` tail whose receiver holds the change. The
+    /// changed payload is returned only on the `Some` path, so each pinned
+    /// call must show it took that path: a literal pin that differs from the
+    /// fallback's value for the call's literal arguments.
+    FallbackReceiver(fallback_receiver::FallbackValue),
     /// #13037 Defect A: the changed exit (`return <lit>;` or the tail) is a
     /// whole decimal scalar literal and every other exit builds a different
     /// whole decimal scalar literal, so the changed exit is the owner's only
@@ -7521,6 +7527,20 @@ impl OwnerReturnPin {
         {
             return false;
         }
+        // #17345: a fallback-tail pin holds only on a literal call whose pin
+        // shows it took the `Some` path.
+        if let ReturnPathGate::FallbackReceiver(fallback) = &self.path
+            && !(helper.is_none()
+                && substituted.is_none()
+                && !unwrapped
+                && matches!(self.call, PinCall::Bare)
+                && call_text
+                    .map(str::to_string)
+                    .or_else(|| owner_call_in(&assertion.text, &self.name, false))
+                    .is_some_and(|call| fallback.pin_avoids_fallback(&self.name, &call, expected)))
+        {
+            return false;
+        }
         // #12808: a tuple-struct owner whose two versions return the same
         // value for the call's literal operands is invisible to the call.
         if helper.is_none()
@@ -9078,6 +9098,7 @@ impl ReturnPathGate {
     fn admits(&self, expected: &str) -> bool {
         match self {
             Self::Any
+            | Self::FallbackReceiver(_)
             | Self::ReturnedClosure { .. }
             | Self::ShortCircuit(_)
             | Self::FixtureReceiver(_) => true,
@@ -10141,6 +10162,16 @@ fn return_path_gate_from(
         Some((body, before_body)) => changed_part_evaluates_conditionally(body, Some(before_body)),
         None => changed_part_evaluates_conditionally(expression, before),
     };
+    // #17345: an `.unwrap_or(..)` tail whose receiver holds the change is
+    // credited per call, where the pin must avoid the fallback's value.
+    if conditional
+        && early_exits == 0
+        && thread_pair.is_none()
+        && let Some(Some(tail_call)) = changed_part_reading(expression, before)
+        && let Some(fallback) = fallback_receiver::fallback_value(body, &tail_call)
+    {
+        return Some(ReturnPathGate::FallbackReceiver(fallback));
+    }
     if conditional {
         // RIPR-SPEC-0197 rule 3: a pure `&&`/`||` chain is the one
         // conditional tail a pin may observe, and only on a pinned call
@@ -10747,12 +10778,19 @@ pub(in crate::analysis) fn spawn_join_body(text: &str) -> Option<String> {
 /// rebind it, so each refuses. Without a paired old text, or when the tail
 /// does not parse as one expression, the whole tail is read as before.
 pub(super) fn changed_part_evaluates_conditionally(changed: &str, before: Option<&str>) -> bool {
+    !matches!(changed_part_reading(changed, before), Some(None))
+}
+
+/// [`changed_part_evaluates_conditionally`]'s reading: `Some(None)` when
+/// the changed part runs on every input, `Some(Some(call))` when it does
+/// except that the whole tail is one `.unwrap_or(..)` /
+/// `.unwrap_or_default()` call reached from its receiver (#17345; see
+/// [`fallback_receiver`]), and `None` otherwise.
+fn changed_part_reading(changed: &str, before: Option<&str>) -> Option<Option<SyntaxNode>> {
     if !evaluates_conditionally(&mask_comments_and_strings(changed)) {
-        return false;
+        return Some(None);
     }
-    let Some(span) = super::changed_span::ChangedSpan::of(changed, before) else {
-        return true;
-    };
+    let span = super::changed_span::ChangedSpan::of(changed, before)?;
     // What the change removed may itself have been a closure, block, macro
     // or branch that gave the same value (`(|| 51)()` → `51`), so it must
     // be as plain as what replaced it. The removed text may start inside a
@@ -10765,7 +10803,7 @@ pub(super) fn changed_part_evaluates_conditionally(changed: &str, before: Option
             &["return", "break", "async", "unsafe", "const", "static"],
         )
     {
-        return true;
+        return None;
     }
     if evaluates_conditionally(&mask_comments_and_strings(
         &span.covering.text().to_string(),
@@ -10775,12 +10813,23 @@ pub(super) fn changed_part_evaluates_conditionally(changed: &str, before: Option
             || ast::Item::can_cast(node.kind())
             || is_short_circuit_or_assignment(&node)
     }) {
-        return true;
+        return None;
     }
-    !span.enclosing().iter().all(|(ancestor, child)| {
-        evaluates_every_operand(ancestor)
-            || fallback_receiver::receiver_passes_through_fallback(ancestor, child)
-    })
+    let mut fallback = None;
+    for (ancestor, child) in span.enclosing() {
+        if evaluates_every_operand(&ancestor) {
+            continue;
+        }
+        if fallback.is_none()
+            && ancestor == span.tail
+            && fallback_receiver::receiver_passes_through_fallback(&ancestor, &child)
+        {
+            fallback = Some(ancestor);
+            continue;
+        }
+        return None;
+    }
+    Some(fallback)
 }
 
 /// Whether `text` holds one of `keywords` as a whole word.

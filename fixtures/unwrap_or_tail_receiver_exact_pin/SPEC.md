@@ -21,9 +21,11 @@ The exact diff is analyzed.
 
 ## Then
 
-The receiver of `.unwrap_or(..)` is evaluated on every input and its `Some`
-payload is returned unchanged, as with `.unwrap()`. The exact owner pin
-observes the changed return value, and the finding reads `exposed`.
+The pinned `5` is not the fallback's value for the call (`3`), so a passing
+test took the `Some` path, where the receiver's changed payload is the
+returned value. The exact owner pin observes it, and the finding reads
+`exposed`. A pin equal to the fallback value stays weak
+(`unwrap_or_tail_fallback_input_control`).
 
 ## Must Not
 
