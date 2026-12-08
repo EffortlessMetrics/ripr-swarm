@@ -642,6 +642,76 @@ fn list_actionable_items_discloses_an_empty_scope() -> Result<(), String> {
     Ok(())
 }
 
+/// #16992: a saved diff that only deleted files names the deletion and drops
+/// the set-a-base route, which cannot help (deleted code has no new side).
+/// The list response, the empty-scope marker diagnostic and hover read the
+/// same disclosure; a no-scope diff that also held another file section (a
+/// submodule bump, an empty added file) keeps the base retry.
+#[test]
+fn list_actionable_items_names_a_deletion_only_saved_diff() -> Result<(), String> {
+    let deletion_outcome = |other_section: bool| -> Result<_, String> {
+        let mut outcome = no_scope_outcome()?;
+        let mut index = crate::analysis_outcome::ChangedLineIndex::default();
+        index.record_deleted("src/old.rs".to_string());
+        if other_section {
+            index.record_other_file_sections();
+        }
+        outcome.changed_lines = Some(index);
+        Ok(outcome)
+    };
+
+    let mut snapshot = snapshot_with_selection(Some(zero_item_applied_selection()));
+    snapshot.analysis_outcome = Some(deletion_outcome(false)?);
+    let harness = handler_harness()?;
+    install_snapshot(&harness, snapshot.clone())?;
+    let response = call_handler(&harness)?;
+    let disclosure = response["scope_disclosure"]
+        .as_str()
+        .ok_or_else(|| format!("a deletion-only scope must disclose: {response:#}"))?;
+    assert!(
+        disclosure.contains("only deleted files") && disclosure.contains("src/old.rs"),
+        "the disclosure must name the deletion: {disclosure}"
+    );
+    assert!(
+        disclosure.contains("saved diff"),
+        "the LSP names the saved diff, not a committed one: {disclosure}"
+    );
+    assert!(
+        !disclosure.contains("baseRef") && !disclosure.contains("Set the analysis base"),
+        "a base retry cannot help a deletion-only diff: {disclosure}"
+    );
+    assert!(disclosure.contains("not an all-clear"), "{disclosure}");
+
+    let marker = crate::lsp::diagnostics::empty_scope_diagnostic(&snapshot);
+    assert!(
+        marker.message.contains("only deleted files")
+            && !marker.message.contains("Set the analysis base"),
+        "{}",
+        marker.message
+    );
+    let recovery = marker
+        .data
+        .as_ref()
+        .and_then(|data| data["recovery"].as_str())
+        .unwrap_or_default();
+    assert!(!recovery.contains("analysis base"), "{recovery}");
+
+    // Control: another file section beside the deletion keeps the retry.
+    let mut snapshot = snapshot_with_selection(Some(zero_item_applied_selection()));
+    snapshot.analysis_outcome = Some(deletion_outcome(true)?);
+    let harness = handler_harness()?;
+    install_snapshot(&harness, snapshot)?;
+    let response = call_handler(&harness)?;
+    let disclosure = response["scope_disclosure"]
+        .as_str()
+        .ok_or_else(|| format!("an empty scope must disclose: {response:#}"))?;
+    assert!(
+        !disclosure.contains("only deleted files") && disclosure.contains("baseRef"),
+        "{disclosure}"
+    );
+    Ok(())
+}
+
 /// #12416 anti-over-disclosure controls: a complete-clean or
 /// finding-bearing snapshot invents no scope sentence, and a
 /// no-changed-lines snapshot with a requested base names that base

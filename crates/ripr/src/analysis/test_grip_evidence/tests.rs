@@ -160,10 +160,7 @@ impl std::ops::DerefMut for FixtureIndex {
 }
 
 fn authority_fixture_root(label: &str) -> Result<AuthorityFixtureRoot, String> {
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|error| error.to_string())?
-        .as_nanos();
+    let stamp = crate::testing::unique_temp_suffix();
     let root = std::env::temp_dir().join(format!("ripr-3410-{label}-{stamp}"));
     fs::create_dir_all(root.join("src")).map_err(|error| error.to_string())?;
     fs::write(
@@ -13026,8 +13023,8 @@ fn relation_reason_as_str_priority_and_confidence_are_pinned_per_variant() {
             RelationConfidence::Medium,
         ),
         (
-            RelationReason::SameTestFile,
-            "same_test_file",
+            RelationReason::OwnerNamedTest,
+            "owner_named_test",
             3,
             RelationConfidence::Medium,
         ),
@@ -13038,8 +13035,8 @@ fn relation_reason_as_str_priority_and_confidence_are_pinned_per_variant() {
             RelationConfidence::Medium,
         ),
         (
-            RelationReason::OwnerNamedTest,
-            "owner_named_test",
+            RelationReason::SameTestFile,
+            "same_test_file",
             5,
             RelationConfidence::Medium,
         ),
@@ -13050,9 +13047,27 @@ fn relation_reason_as_str_priority_and_confidence_are_pinned_per_variant() {
             RelationConfidence::Medium,
         ),
         (
+            RelationReason::ReExportChainFollowed,
+            "re_export_chain_followed",
+            6,
+            RelationConfidence::Medium,
+        ),
+        (
             RelationReason::FixtureOwnerAffinity,
             "fixture_owner_affinity",
             7,
+            RelationConfidence::Low,
+        ),
+        (
+            RelationReason::SeamCalleeCall,
+            "seam_callee_call",
+            8,
+            RelationConfidence::Medium,
+        ),
+        (
+            RelationReason::WeakTokenSubstring,
+            "weak_token_substring",
+            9,
             RelationConfidence::Low,
         ),
     ];

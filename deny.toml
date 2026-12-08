@@ -45,20 +45,25 @@ ignore = [
   # against these crates gets a new ID and fails the check again.
   #
   # Disposition (#3811, 2026-09-22): accepted time-bounded suppression.
+  # Revalidated 2026-12-05 on main 078af735 and extended one quarter so
+  # the 0.11 qualification and publication window does not cross the
+  # expiry (#3811 requires the extension before the crossing, not after
+  # the gate turns red). Graph unchanged: all six crates are v0.9.0, each
+  # reached only through rustpython-parser v0.4.0 -> ripr.
   # No dependency movement removes them for 0.11: rustpython-parser
-  # 0.4.0 (2024-08-06) is its latest release. The candidate unic-free
-  # substrate, Astral's `ruff_python_parser` (crates.io 0.0.x since
-  # 2026-06), is a parser migration and requires Rust 1.96 against our
-  # MSRV 1.95. Owner of that migration: EffortlessMetrics/ripr#1430
+  # 0.4.0 (2024-08-06) is still its latest release. The candidate
+  # unic-free substrate, Astral's `ruff_python_parser` (crates.io 0.0.23,
+  # 2026-11-19), is a parser migration and now requires Rust 1.98 against
+  # our MSRV 1.95. Owner of that migration: EffortlessMetrics/ripr#1430
   # (ADR 0009 revisit). Revisit at expiry or when the parser moves,
   # whichever comes first; `unused-ignored-advisory` rejects these rows
   # once the unic crates leave the graph.
-  "RUSTSEC-2025-0075",  # unic-char-range; expires: 2026-12-31
-  "RUSTSEC-2025-0080",  # unic-common; expires: 2026-12-31
-  "RUSTSEC-2025-0081",  # unic-char-property; expires: 2026-12-31
-  "RUSTSEC-2025-0090",  # unic-emoji-char; expires: 2026-12-31
-  "RUSTSEC-2025-0098",  # unic-ucd-version; expires: 2026-12-31
-  "RUSTSEC-2025-0100",  # unic-ucd-ident; expires: 2026-12-31
+  "RUSTSEC-2025-0075",  # unic-char-range; expires: 2027-03-31
+  "RUSTSEC-2025-0080",  # unic-common; expires: 2027-03-31
+  "RUSTSEC-2025-0081",  # unic-char-property; expires: 2027-03-31
+  "RUSTSEC-2025-0090",  # unic-emoji-char; expires: 2027-03-31
+  "RUSTSEC-2025-0098",  # unic-ucd-version; expires: 2027-03-31
+  "RUSTSEC-2025-0100",  # unic-ucd-ident; expires: 2027-03-31
 ]
 
 [licenses]

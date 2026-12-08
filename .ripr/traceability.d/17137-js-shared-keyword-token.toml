@@ -1,0 +1,13 @@
+# Registers the value-keyword token rule (#17137) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/javascript_shared_keyword_token.rs::a_keyword_in_an_unrelated_call_argument_credits_no_field_change",
+  "crates/ripr/tests/javascript_shared_keyword_token.rs::an_owner_call_alias_keeps_its_credit_beside_a_keyword",
+]
+fixtures = [
+  "fixtures/javascript_chain_identity_shared_boolean",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/classifier.rs::identifier_tokens",
+]

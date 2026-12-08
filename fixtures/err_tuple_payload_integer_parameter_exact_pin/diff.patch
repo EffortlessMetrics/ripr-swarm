@@ -1,0 +1,13 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index 0000000..1111111 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -5,7 +5,7 @@ pub enum CartError {
+ 
+ pub fn check(n: usize) -> Result<(), CartError> {
+     if n >= 3 {
+-        return Err(CartError::Full(n + 1));
++        return Err(CartError::Full(n + 2));
+     }
+     Ok(())
+ }

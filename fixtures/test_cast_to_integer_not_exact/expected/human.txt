@@ -19,6 +19,19 @@ Start here:
   Related test: src/lib.rs:10 score_is_zero_only_for_zero_points (assertion too weak to tell the old behavior from the new)
   Next step: Replace broad assertions with exact equality or a property that constrains the changed returned value
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion weak
+    Terms: rerun with `--legend` for the stage, state and summary definitions
+    - reach yes: Related tests appear to reach score: score_is_zero_only_for_zero_points
+    - infection yes: Reachable tests can plausibly activate this changed behavior
+    - 10 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/test_cast_to_integer_not_exact/input --diff <cwd>/fixtures/test_cast_to_integer_not_exact/diff.patch --mode fast probe:src_lib.rs:return_value:27ba9fa1
+  ripr context --root <cwd>/fixtures/test_cast_to_integer_not_exact/input --diff <cwd>/fixtures/test_cast_to_integer_not_exact/diff.patch --mode fast --at probe:src_lib.rs:return_value:27ba9fa1
+  no repair start offered: this root is not the exact Git top-level (<cwd>), and a repair attempt starts only there; rerun `ripr check` from <cwd>, then use the start it prints there
+Write a test for it:
+  ripr agent stub --root <cwd>/fixtures/test_cast_to_integer_not_exact/input --at src/lib.rs:2 --kind return_value
+  Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
       assertion = a test assertion tells intended from wrong behavior
@@ -30,18 +43,6 @@ Start here:
       no test path = no test path found; unclear = analysis limited, not a verdict;
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
-    - reach yes: Related tests appear to reach score: score_is_zero_only_for_zero_points
-    - infection yes: Reachable tests can plausibly activate this changed behavior
-    - 10 more detail line(s) in --format human-full
-
-Next: drill into the top finding:
-  (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/test_cast_to_integer_not_exact/input --diff <cwd>/fixtures/test_cast_to_integer_not_exact/diff.patch --mode fast probe:src_lib.rs:return_value:27ba9fa1
-  ripr context --root <cwd>/fixtures/test_cast_to_integer_not_exact/input --diff <cwd>/fixtures/test_cast_to_integer_not_exact/diff.patch --mode fast --at probe:src_lib.rs:return_value:27ba9fa1
-  (spot id, for repair)
-  ripr repair e7d53c5be29ab5d5 --root <cwd>/fixtures/test_cast_to_integer_not_exact/input
-Write a test for it:
-  ripr agent stub --root <cwd>/fixtures/test_cast_to_integer_not_exact/input --at src/lib.rs:2 --kind return_value
 
 More:
   Full evidence: rerun with --format human-full
