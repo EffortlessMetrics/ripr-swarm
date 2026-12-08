@@ -2659,8 +2659,14 @@ fn hidden_rows_name_the_old_line_of_removed_code() {
         .split_once("Hidden:")
         .map(|(_, block)| block)
         .unwrap_or_default();
-    assert!(hidden.contains("    - src/lib.rs (old line 67) ("), "{rendered}");
-    assert!(hidden.contains("    - src/lib.rs (old line 74) ("), "{rendered}");
+    assert!(
+        hidden.contains("    - src/lib.rs (old line 67) ("),
+        "{rendered}"
+    );
+    assert!(
+        hidden.contains("    - src/lib.rs (old line 74) ("),
+        "{rendered}"
+    );
     assert!(!hidden.contains("src/lib.rs:58"), "{rendered}");
     assert!(!hidden.contains("(x2)"), "{rendered}");
     // A finding without an old line keeps the `path:line` row.
