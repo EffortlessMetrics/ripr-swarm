@@ -343,7 +343,13 @@ fn pilot_parses_an_explicit_base() {
         parse_pilot_options(&args(&[])).map(|options| options.base),
         Ok(None)
     );
-    assert!(parse_pilot_options(&args(&["--base"])).is_err());
+    let missing = parse_pilot_options(&args(&["--base"])).err();
+    assert!(
+        missing
+            .as_deref()
+            .is_some_and(|error| error.contains("--base")),
+        "{missing:?}"
+    );
 }
 
 #[test]
