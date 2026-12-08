@@ -315,6 +315,18 @@ differ`) is read by its whole path only when the header and the sentinel
 repeat the same token, so a prefixed, mnemonic or renamed section is never
 respelled (#15665). Paths in both lines are written terminal-safe.
 
+A source file stored in Git LFS reaches the diff as its pointer: changed
+`version https://git-lfs.github.com/spec/v1` or `oid sha256:<64 hex>` lines,
+never code. A changed file in a language ripr routes whose changed lines are
+all pointer lines (`version`, `oid`, `size`, `ext-<n>-<name>`), with at least
+one `version` or `oid` line, is set aside before any adapter reads it, seeds
+no probe, and carries a `language_scope_unsupported` limitation at the
+`diff_parse` stage naming the files, the cause and the recovery, so the
+outcome is never complete over the unread change (#17383). A source file that
+quotes a pointer line (a raw-string fixture, a docstring) also changes other
+lines, so it stays analyzed. LFS files in no routed language keep their
+existing handling.
+
 A well-formed diff whose only sections are file-mode changes changes no
 byte. It is a complete empty scope that exits 0, with the stderr note that
 the diff changes only binary files or file modes, so the `ripr` pre-commit

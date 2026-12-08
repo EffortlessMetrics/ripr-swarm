@@ -966,3 +966,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_static_limit_taxonomy (45)
+
+Reason:
+RIPR-SPEC-0088: JavaScript preview check JSON states the same top-level canonical_gap_id its repair route uses, so continue can match the gap (#17343)
+
+Command:
+`cargo xtask goldens bless typescript_static_limit_taxonomy --reason "..."`
+
+Updated:
+- `expected/check.json`

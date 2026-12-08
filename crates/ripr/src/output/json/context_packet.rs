@@ -194,8 +194,19 @@ pub(crate) fn render_context_packet_dto(packet: &ContextPacket) -> String {
         out.push('\n');
     }
     out.push_str("  ],\n");
-    value_array(&mut out, 1, "observed_values", &packet.observed_values);
+    // The packet's values come from every matched related test, not just the
+    // displayed window, so one finding can carry hundreds of unrelated
+    // literals. Project the same bounded subset `ripr check --json` and SARIF
+    // render, and disclose the pre-cap count when values were dropped.
+    let rendered_values =
+        crate::output::observed_values::bounded_observed_values(&packet.observed_values);
+    value_array(&mut out, 1, "observed_values", &rendered_values);
     out.push_str(",\n");
+    if let Some(total) =
+        crate::output::observed_values::elided_observed_values_total(&packet.observed_values)
+    {
+        number_field(&mut out, 1, "observed_values_total", total, true);
+    }
     discriminator_array(
         &mut out,
         1,
@@ -240,7 +251,7 @@ pub(crate) fn render_context_packet_dto(packet: &ContextPacket) -> String {
     out
 }
 
-fn value_array(out: &mut String, indent: usize, name: &str, values: &[ValueFact]) {
+fn value_array(out: &mut String, indent: usize, name: &str, values: &[&ValueFact]) {
     out.push_str(&format!("{}\"{name}\": [", "  ".repeat(indent)));
     for (idx, value) in values.iter().enumerate() {
         if idx > 0 {
