@@ -13243,6 +13243,16 @@ entries below are the complete record.
   lose credit whatever value they hold. A value traced back through more
   than eight `let` bindings also fails closed (#17310).
 - Python: the `src/`-layout verify-confidence check now fails closed and reads code with the Python lexer. It reads every `conftest.py` from the project down to the test's directory, so a string, comment, continuation or one-line compound statement can neither hide nor invent an import. It treats a local or relative helper import, a non-literal `importlib.import_module` or `__import__`, and `pytest_plugins` as possibly needing `src` on the import path. A conftest `sys.path` edit counts as evidence only when it names a `src` directory. Those routes no longer read `high` while pytest would fail collection (#17314).
+- A changed Rust trait default no longer gets `direct_owner_call` credit
+  from a call on a library alias of the overriding type that the test
+  reaches by path: a braced import (`use shapes::al::{Circle};`), a
+  re-export through another module (`pub mod pre { pub use
+  crate::al::Circle; }`), a fully qualified call
+  (`shapes::al::Circle::new(3)`) or a module import (`use shapes::al;
+  al::Circle::new(3)`). A test that spells both the alias and the real type
+  by the same name loses credit for both (#17315).
+- Python: a literal write to the current module's `pytest_plugins` key now caps verification confidence at `medium` when the project's `src` import path is unconfirmed (#17320).
+- Python: the `src/`-layout verify-confidence check now counts a conftest `sys.path` edit only when the directory it adds resolves, through the file system, to the project's own `src`, so `'vendor/src'`, `'../src'`, `'jump/../src'` through a symlink, `extend('src')` and `'src' + '/x'` no longer read `high`. An untokenizable conftest keeps the cap even beside a valid path edit, and `yield from __import__(...)` and an `__import__` inside an f-string count as dynamic imports (#17321).
 
 ### Docs
 
