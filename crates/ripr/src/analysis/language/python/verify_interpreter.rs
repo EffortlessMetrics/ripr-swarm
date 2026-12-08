@@ -243,22 +243,29 @@ fn test_imports_bare_src_package(
     };
     let dirs = conftest_dirs(project, test_dir);
     let mut texts = vec![test_text];
-    texts.extend(
-        dirs.iter()
-            .filter_map(|dir| std::fs::read_to_string(dir.join("conftest.py")).ok()),
-    );
+    for conftest in dirs.iter().map(|dir| dir.join("conftest.py")) {
+        match std::fs::read_to_string(&conftest) {
+            Ok(text) => texts.push(text),
+            // An absent conftest loads nothing; one that exists but cannot be
+            // read may import anything.
+            Err(_) if !conftest.exists() => {}
+            Err(_) => return true,
+        }
+    }
     let local = |head: &str| {
-        head != "src"
-            && dirs
-                .iter()
-                .any(|dir| dir.join(format!("{head}.py")).is_file() || dir.join(head).is_dir())
+        if head == "src" {
+            return false;
+        }
+        let module = format!("{head}.py");
+        dirs.iter()
+            .any(|dir| dir.join(&module).is_file() || dir.join(head).is_dir())
     };
     let needs = |head: &str| packages.iter().any(|package| package == head) || local(head);
     texts.iter().any(|text| {
         let code = python_logical_statements(text);
         code.iter().any(|statement| {
-            dynamic_import_may_need(statement, "import_module(", &needs)
-                || dynamic_import_may_need(statement, "__import__(", &needs)
+            dynamic_import_may_need(statement, "import_module", &needs)
+                || dynamic_import_may_need(statement, "__import__", &needs)
                 || statement.starts_with("pytest_plugins")
         }) || code
             .iter()
@@ -267,13 +274,19 @@ fn test_imports_bare_src_package(
     })
 }
 
-/// Whether a dynamic import call (`call` is `import_module(` or `__import__(`)
-/// in `statement` may need `src` on the path. A literal module name is judged
-/// like a static import (`import_module("json")` needs nothing); any other
-/// argument cannot be named and counts as a need.
+/// Whether a dynamic import call (`call` is `import_module` or `__import__`,
+/// with any whitespace before its `(`) in `statement` may need `src` on the
+/// path. A literal module name is judged like a static import
+/// (`import_module("json")` needs nothing); any other argument cannot be
+/// named and counts as a need. A mention with no call (`from importlib
+/// import import_module`) is not a call and needs nothing by itself.
 fn dynamic_import_may_need(statement: &str, call: &str, needs: &dyn Fn(&str) -> bool) -> bool {
     statement.match_indices(call).any(|(at, _)| {
-        let argument = statement[at + call.len()..].trim_start();
+        let after = statement[at + call.len()..].trim_start();
+        let Some(argument) = after.strip_prefix('(') else {
+            return false;
+        };
+        let argument = argument.trim_start();
         let Some(quote) = argument
             .chars()
             .next()

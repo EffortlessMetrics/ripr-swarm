@@ -254,6 +254,24 @@ fn only_a_bare_package_import_caps_the_src_layout_route() -> Result<(), String> 
 /// A named scratch project: extra files and the expected route confidence.
 type Case<'a> = (&'a str, Vec<(&'a str, &'a str)>, &'a str);
 
+/// A `conftest.py` that exists but cannot be read may import anything, so it
+/// keeps the cap; an absent one loads nothing.
+#[test]
+fn unreadable_conftest_keeps_the_cap() -> Result<(), String> {
+    let through_src = "from src.acme.price import discount\n\n\ndef test_discount():\n    assert discount(10, 10) > 0\n";
+    let (_guard, root) = materialize("src", &[("tests/test_price.py", through_src)])?;
+    let (_, absent) = route(&root)?;
+    assert_eq!(absent, "high", "absent conftest");
+    // A directory at the conftest path exists but fails `read_to_string`.
+    std::fs::create_dir_all(root.join("tests/conftest.py/unreadable"))
+        .map_err(|error| format!("create unreadable conftest: {error}"))?;
+    std::fs::write(root.join("tests/conftest.py/unreadable/keep"), "")
+        .map_err(|error| format!("write keep file: {error}"))?;
+    let (_, unreadable) = route(&root)?;
+    assert_eq!(unreadable, "medium", "unreadable conftest");
+    Ok(())
+}
+
 /// pytest also loads every intermediate `conftest.py` between the project and
 /// the test's directory. A bare import in `tests/conftest.py` fails collection
 /// of `tests/unit/test_price.py`, and a `sys.path` edit there establishes it.
@@ -330,10 +348,18 @@ fn import_spellings_the_scan_cannot_clear_are_not_high() -> Result<(), String> {
     );
     let one_line_if = test("if True: import acme.price as price\ndiscount = price.discount");
     let unrelated_importlib = test(
-        "import importlib\njson = importlib.import_module(\"json\")\nfrom src.acme.price import discount",
+        "import importlib\nfrom importlib import import_module\njson = importlib.import_module(\"json\")\nfrom src.acme.price import discount",
     );
     let plugins_text = test("NOTE = \"pytest_plugins\"\nfrom src.acme.price import discount");
-    let cases: [Case; 17] = [
+    let spaced_call = test(
+        "import importlib\nprice = importlib.import_module (\"acme.price\")\nfrom src.acme.price import discount",
+    );
+    let cases: [Case; 18] = [
+        (
+            "whitespace before the import_module call",
+            vec![("tests/test_price.py", spaced_call.as_str())],
+            "medium",
+        ),
         (
             "tab after import",
             vec![("tests/test_price.py", tab.as_str())],
