@@ -1,0 +1,24 @@
+name: winpath scratch (#17379)
+on:
+  push:
+    branches: [claude/winpath-scratch-wv2jre]
+permissions:
+  contents: read
+jobs:
+  fetch:
+    strategy:
+      fail-fast: false
+      matrix:
+        ref: [main, claude/project-thread-wv2jre]
+    runs-on: windows-latest
+    steps:
+      - name: core.longpaths is unset
+        shell: bash
+        run: git config --global --get core.longpaths || echo "unset"
+      - name: cargo fetch the git dependency (libgit2 checkout)
+        shell: bash
+        run: |
+          cargo new --quiet probe && cd probe
+          printf 'ripr = { git = "https://github.com/EffortlessMetrics/ripr-swarm", branch = "%s" }\n' "${{ matrix.ref }}" >> Cargo.toml
+          if cargo fetch; then echo "result=checkout_ok"; else echo "result=checkout_failed"; exit 1; fi
+          find "$USERPROFILE/.cargo/git/checkouts" -type f | awk '{ if (length($0) > m) { m = length($0); p = $0 } } END { print m, p }'
