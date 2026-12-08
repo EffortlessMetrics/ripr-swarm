@@ -197,13 +197,14 @@ fn read_path_edit(tokens: &[Tok], at: usize) -> Option<PathEdit> {
             Tok::Name { name } => match name.as_str() {
                 "__file__" => from_file = true,
                 "dirname" | "parent" => ups += 1,
-                // `parents[n]`, `getcwd()`, `home()` and the like move the
-                // base in ways this reading does not follow.
-                "parents" | "getcwd" | "cwd" | "home" | "expanduser" | "environ" | "getenv"
-                | "format" | "replace" | "strip" | "rstrip" | "lstrip" | "upper" | "lower" => {
-                    return None;
-                }
-                _ => {}
+                // Only known path helpers are transparent. Anything else
+                // (`parents[n]`, `getcwd()`, `home()`, `.format`, or a bare
+                // variable such as `BASE` or `VENDOR_ROOT`) supplies a base or
+                // a value this reading does not follow.
+                "os" | "path" | "pathlib" | "posixpath" | "ntpath" | "join" | "abspath"
+                | "realpath" | "normpath" | "fspath" | "resolve" | "absolute" | "Path"
+                | "PurePath" | "PosixPath" | "WindowsPath" | "str" => {}
+                _ => return None,
             },
             _ => {}
         }
