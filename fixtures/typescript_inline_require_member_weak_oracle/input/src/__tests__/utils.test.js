@@ -3,5 +3,5 @@ beforeEach(() => {
 })
 
 test('hasLocalConfig is false with no config', () => {
-  expect(require('../utils').hasLocalConfig(null)).toBeDefined()
+  expect(typeof require('../utils').hasLocalConfig(null)).toBe('boolean')
 })

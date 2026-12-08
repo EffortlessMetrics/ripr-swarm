@@ -1,6 +1,6 @@
 {
   "id": "typescript_inline_require_member",
-  "language": "typescript",
+  "language": "javascript",
   "tier": "pure",
   "source_fixture": "fixtures/typescript_inline_require_member",
   "vector": "an_inline_require_member_call_links_like_a_file_level_require",

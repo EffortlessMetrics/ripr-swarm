@@ -6,7 +6,7 @@ Additional contract: #17557.
 
 ## Given
 
-The same change as `typescript_inline_require_member` (`result !== null` becomes `result === null`), and the same inline `require('../utils').hasLocalConfig(null)` call in the test, but the assertion is `toBeDefined()`.
+The same change as `typescript_inline_require_member` (`result !== null` becomes `result === null`), and the same inline `require('../utils').hasLocalConfig(null)` call in the test, but the assertion is `expect(typeof require('../utils').hasLocalConfig(null)).toBe('boolean')`.
 
 ## When
 
@@ -14,7 +14,7 @@ Analyze the committed change in `diff.patch` with the TypeScript adapter.
 
 ## Then
 
-The inline require links the test to `hasLocalConfig`, and the finding is `weakly_exposed`: `toBeDefined()` passes for both `true` and `false`, so linking the call adds reach without adding an oracle.
+The inline require links the test to `hasLocalConfig`, and the finding is `weakly_exposed`: the `typeof` check passes for both `true` and `false`, so linking the call adds reach without adding an oracle.
 
 ## Must Not
 

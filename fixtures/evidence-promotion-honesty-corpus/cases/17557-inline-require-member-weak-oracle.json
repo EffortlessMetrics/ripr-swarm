@@ -1,6 +1,6 @@
 {
   "id": "typescript_inline_require_member_weak_oracle",
-  "language": "typescript",
+  "language": "javascript",
   "tier": "pure",
   "source_fixture": "fixtures/typescript_inline_require_member_weak_oracle",
   "vector": "an_inline_require_link_with_a_weak_matcher_stays_weak",
