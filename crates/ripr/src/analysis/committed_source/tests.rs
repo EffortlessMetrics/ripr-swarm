@@ -1072,3 +1072,46 @@ fn bare_repository_reports_its_work_tree_next_action() -> Result<(), String> {
     assert!(!message.contains("committed-source probe"), "{message}");
     Ok(())
 }
+
+/// Removes the scratch root on every exit path, including a failed setup.
+struct ScratchRoot(std::path::PathBuf);
+
+impl Drop for ScratchRoot {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// #17333: when ripr's `target/ripr` cache creates `target/` before cargo
+/// does, cargo writes no `CACHEDIR.TAG`, so the build output under it was
+/// disclosed as gitignored source with a `git add -f` repair. Cargo's
+/// `.rustc_info.json`, or a profile's `.cargo-lock` when the rustc-info cache
+/// is off, marks the directory as build output too.
+#[test]
+fn cargo_markers_without_cachedir_tag_mark_target_as_build_output() -> Result<(), String> {
+    let out = "target/debug/build/serde-x/out/private.rs";
+    for marker in [".rustc_info.json", "debug/.cargo-lock"] {
+        let scratch = ScratchRoot(std::env::temp_dir().join(format!(
+            "ripr-cargo-build-output-{}",
+            crate::testing::unique_temp_suffix()
+        )));
+        let target = scratch.0.join("target");
+        std::fs::create_dir_all(target.join("ripr"))
+            .map_err(|err| format!("create target/ripr: {err}"))?;
+        std::fs::create_dir_all(target.join("debug"))
+            .map_err(|err| format!("create target/debug: {err}"))?;
+        // Negative control: ripr's cache and an empty profile directory alone
+        // do not make `target/` cargo's.
+        assert!(
+            !is_cargo_build_output(&scratch.0, out),
+            "an unmarked target/ stays authored content"
+        );
+        std::fs::write(target.join(marker), "").map_err(|err| format!("write {marker}: {err}"))?;
+        assert!(is_cargo_build_output(&scratch.0, out), "{marker}");
+        assert!(
+            !is_cargo_build_output(&scratch.0, "crates/alpha/target/gen.rs"),
+            "a nested target/ inside a crate stays disclosed"
+        );
+    }
+    Ok(())
+}
