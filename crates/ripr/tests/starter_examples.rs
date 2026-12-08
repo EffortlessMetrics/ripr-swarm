@@ -62,18 +62,7 @@ fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
 /// Runs the command each example's README gives, from the example directory,
 /// and returns the findings after checking that the analysis is complete.
 fn findings(example: &Path) -> Result<Vec<serde_json::Value>, String> {
-    let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
-        .current_dir(example)
-        .args([
-            "check",
-            "--root",
-            "project",
-            "--diff",
-            "change.diff",
-            "--json",
-        ])
-        .output()
-        .map_err(|error| format!("run ripr: {error}"))?;
+    let output = run_readme_check(example, "--json")?;
     let stdout = String::from_utf8_lossy(&output.stdout);
     let document: serde_json::Value = serde_json::from_str(&stdout).map_err(|error| {
         format!(
@@ -92,6 +81,16 @@ fn findings(example: &Path) -> Result<Vec<serde_json::Value>, String> {
         .as_array()
         .cloned()
         .ok_or_else(|| "findings is not an array".to_string())
+}
+
+/// The one ripr invocation: the README's `ripr check --root project --diff
+/// change.diff`, run from the example directory, plus one output-mode flag.
+fn run_readme_check(example: &Path, mode: &str) -> Result<std::process::Output, String> {
+    Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .current_dir(example)
+        .args(["check", "--root", "project", "--diff", "change.diff", mode])
+        .output()
+        .map_err(|error| format!("run ripr: {error}"))
 }
 
 /// The class of the example's single finding, which must be the changed
@@ -207,18 +206,7 @@ fn patch_route_names_missing_base(name: &str, language: &str) -> Result<(), Stri
         std::process::id()
     )));
     copy_tree(&examples_root().join(name), &scratch.0)?;
-    let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
-        .current_dir(&scratch.0)
-        .args([
-            "check",
-            "--root",
-            "project",
-            "--diff",
-            "change.diff",
-            "--quiet",
-        ])
-        .output()
-        .map_err(|error| format!("run ripr: {error}"))?;
+    let output = run_readme_check(&scratch.0, "--quiet")?;
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success(), "{name}: status {}", output.status);
     let expected = format!(
