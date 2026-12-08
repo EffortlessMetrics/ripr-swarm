@@ -890,19 +890,30 @@ A local the test names `major` (`let major = 1; assert_eq!(major, 1);`) is the
 same coincidence.
 
 Rule, for `ProbeFamily::ReturnValue` in a test related by `direct_owner_call`
-whose body spells a call of the owner (`owner(`, `.owner(`, `owner::<`): a
-token match confirms observation only when the assertion's compared operands
-name the owner or a local that may hold its value. A local may hold it when a
-`let` initializer or any assignment to it (order is not read) mentions an
-owner call, directly or through another such local; when it is the root of a
-method call's receiver or of a `&mut` argument and another argument of that
-call names an owner call or such a local (`seen.push(v.is_stable())`,
-`record(&mut r, v.is_stable())`); a name bound by any other pattern (a
-parameter, `for`, closure, `if let` or `match` binding) is not followed and
-counts too. A body the parser cannot read keeps today's reading. An assertion
-with no such connection keeps its strength, but its shared name no longer
-clears `observation_unverified`, so the finding reads `weakly_exposed` unless
-another assertion confirms it.
+whose body spells a call of the owner: a token match confirms observation
+only when the assertion's compared operands name a call of the owner or a
+local that may hold such a call's value where the assertion runs. An
+assertion with no such connection keeps its strength, but its shared name no
+longer clears `observation_unverified`, so the finding reads `weakly_exposed`
+unless another assertion confirms it.
+
+A call of the owner is `.owner(..)` on any receiver, a bare `owner(..)`, or a
+path call qualified by the owner's type, `Self` or a lowercase module segment
+(also with a turbofish). A local named like the owner (`let is_stable = 1;`)
+or a same-named function of another type (`Other::is_stable(v.major)`) is not.
+
+A local may hold the value when a store that starts before the assertion, or
+sits in a loop that also holds it, takes from a source naming an owner call
+or another such local: a `let` pattern from its initializer; an assignment's
+place root from its right side; a method call's receiver root and any `&mut`
+argument root from the call's arguments (`seen.push(v.is_stable())`,
+`record(&mut r, v.is_stable())`); a `for`, `if let`, `while let` or `match`
+pattern from its iterable or scrutinee; a closure parameter from the receiver
+and arguments of the call the closure is passed to. A store after the
+assertion (`assert_eq!(seen.len() as u64 + v.major, 1); seen.push(..)`) and a
+parameter of a closure nothing feeds do not count. A body the parser cannot
+read keeps today's reading; an assertion whose text the body does not hold
+exactly once is read with every store counted.
 
 The rule withdraws credit only where no data connection is visible. Whether a
 connected operand really carries the value (a mask or discard inside the
