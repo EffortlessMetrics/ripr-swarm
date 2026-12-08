@@ -4933,7 +4933,6 @@ fn ledger_with_repairable_gap() -> Value {
     })
 }
 
-#[cfg(feature = "lang-typescript")]
 fn ledger_with_typescript_repairable_gap() -> Value {
     json!({
         "schema_version": "0.1",
