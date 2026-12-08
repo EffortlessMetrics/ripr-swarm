@@ -6,6 +6,7 @@
 # end if any required step failed.
 set -u
 ROUTE=${1:?route}
+HERE=$(cd "$(dirname "$0")" && pwd)
 OUT=${OUT:-$PWD/walk-out}
 mkdir -p "$OUT"
 SUMMARY="$OUT/summary.tsv"
@@ -83,7 +84,7 @@ run check_human req bash -c 'mkdir -p target/ripr &&
   git diff --no-ext-diff --submodule=short --output=target/ripr/production.diff HEAD -- src/lib.rs &&
   ripr check --root . --diff target/ripr/production.diff'
 run check_json req ripr check --root . --diff target/ripr/production.diff --json
-python3 "$(dirname "$0")/classify.py" "$OUT/check_json.out" > "$OUT/before.txt" 2>&1 || python "$(dirname "$0")/classify.py" "$OUT/check_json.out" > "$OUT/before.txt" 2>&1
+python3 "$HERE/classify.py" "$OUT/check_json.out" > "$OUT/before.txt" 2>&1 || python "$HERE/classify.py" "$OUT/check_json.out" > "$OUT/before.txt" 2>&1
 record before_class 0 "$(cat "$OUT/before.txt" | tr '\n' ' ')"
 
 # Section 4.
@@ -100,7 +101,7 @@ grep -q "1 passed" "$OUT/cargo_test_equality.out" || { record cargo_test_equalit
 # Section 5.
 run recheck_human req ripr check --root . --diff target/ripr/production.diff
 run recheck_json req ripr check --root . --diff target/ripr/production.diff --json
-python3 "$(dirname "$0")/classify.py" "$OUT/recheck_json.out" > "$OUT/after.txt" 2>&1 || python "$(dirname "$0")/classify.py" "$OUT/recheck_json.out" > "$OUT/after.txt" 2>&1
+python3 "$HERE/classify.py" "$OUT/recheck_json.out" > "$OUT/after.txt" 2>&1 || python "$HERE/classify.py" "$OUT/recheck_json.out" > "$OUT/after.txt" 2>&1
 record after_class 0 "$(cat "$OUT/after.txt" | tr '\n' ' ')"
 
 grep -q weakly_exposed "$OUT/before.txt" || { echo "::error::$ROUTE: first check is not weakly_exposed as the how-to says"; fails=$((fails+1)); }
