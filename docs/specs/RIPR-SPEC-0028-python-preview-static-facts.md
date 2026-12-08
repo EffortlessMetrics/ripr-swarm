@@ -235,11 +235,12 @@ Test discovery:
   project directory drops from `high` to `medium`, because it fails with
   `found no collectors` until the project is installed. Established means a
   pytest `pythonpath` setting naming `src` (`pyproject.toml`, `pytest.ini`,
-  `setup.cfg`, `tox.ini`), a `conftest.py` in the project or test directory
-  that edits `sys.path`, or the project venv's `site-packages` holding the
+  `setup.cfg`, `tox.ini`), a `conftest.py` pytest loads for the test (the
+  project directory and every directory down to the test's) that edits
+  `sys.path`, or the project venv's `site-packages` holding the
   package, an `__editable__` hook or a `.pth` naming a `src` directory. The
-  cap applies only when the test file, or a `conftest.py` in the project or
-  test directory, imports a `src` package by its bare name: `python -m
+  cap applies only when the test file, or one of those `conftest.py` files,
+  imports a `src` package by its bare name: `python -m
   pytest` puts the project directory on `sys.path`, so `from src.pkg import
   ...` resolves `src` as a namespace package and keeps `high`. A test file
   under `src/` is left alone: pytest's default import mode puts its package

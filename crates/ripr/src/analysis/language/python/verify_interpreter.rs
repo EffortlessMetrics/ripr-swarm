@@ -29,15 +29,16 @@
 //!
 //! - A `src/`-layout project (#15619) imports its package by its bare name
 //!   only when it is installed or put on the import path. When the test (or
-//!   a `conftest.py` beside the project or test) imports a `src` package by
+//!   a `conftest.py` pytest loads for it) imports a `src` package by
 //!   its bare name and neither is statically established, a pytest route
 //!   drops from `high` to `medium`: run from the project directory, pytest
 //!   fails with `found no collectors`. A test importing through `src.` keeps
 //!   `high`, because `python -m pytest` puts the project directory on
 //!   `sys.path` and `src` resolves as a namespace package. Established
-//!   means a pytest `pythonpath` setting naming `src`, a `conftest.py` beside
-//!   the project or test that edits `sys.path`, or the venv's site-packages
-//!   holding the package or a `.pth` / `__editable__` install hook.
+//!   means a pytest `pythonpath` setting naming `src`, a `conftest.py` from
+//!   the project directory down to the test's that edits `sys.path`, or the
+//!   venv's site-packages holding the package or a `.pth` / `__editable__`
+//!   install hook.
 //!
 //! Detection reads directory listings, `pyvenv.cfg`, `.pth` files and the
 //! project files named above only. It never runs
@@ -215,8 +216,8 @@ fn src_import_unestablished(project: &Path, test_file: Option<&Path>) -> bool {
         || venv_installs_any(project, &packages))
 }
 
-/// Whether the test module, or a `conftest.py` pytest loads beside the project
-/// or the test, imports one of `packages` by its bare name (`import acme`,
+/// Whether the test module, or a `conftest.py` pytest loads for it (see
+/// [`conftest_dirs`]), imports one of `packages` by its bare name (`import acme`,
 /// `from acme.price import ...`). Only a bare import needs `src` on the import
 /// path: `python -m pytest` puts the project directory on `sys.path`, so
 /// `from src.pricing import ...` resolves `src` as a namespace package, and a
@@ -235,14 +236,10 @@ fn test_imports_bare_src_package(
         return true;
     };
     let mut texts = vec![test_text];
-    let mut conftests = vec![project.join("conftest.py")];
-    if let Some(test_dir) = test_dir {
-        conftests.push(project.join(test_dir).join("conftest.py"));
-    }
     texts.extend(
-        conftests
+        conftest_dirs(project, test_dir)
             .iter()
-            .filter_map(|path| std::fs::read_to_string(path).ok()),
+            .filter_map(|dir| std::fs::read_to_string(dir.join("conftest.py")).ok()),
     );
     texts.iter().any(|text| {
         imported_module_heads(text).any(|head| packages.iter().any(|package| package == head))
@@ -337,15 +334,28 @@ fn names_src(value: &str) -> bool {
         .any(|token| matches!(token.trim_end_matches('/'), "src" | "./src"))
 }
 
-/// A `conftest.py` at the project directory or the test's directory that
+/// The directories whose `conftest.py` pytest loads for a test in `test_dir`:
+/// the project directory and every directory from it down to `test_dir`
+/// (`tests/` and `tests/unit/` for `tests/unit/test_x.py`). The walk stays
+/// inside the project; a `..` or absolute component ends it.
+fn conftest_dirs(project: &Path, test_dir: Option<&Path>) -> Vec<std::path::PathBuf> {
+    let mut dirs = vec![project.to_path_buf()];
+    let mut current = project.to_path_buf();
+    for component in test_dir.into_iter().flat_map(Path::components) {
+        let std::path::Component::Normal(name) = component else {
+            break;
+        };
+        current.push(name);
+        dirs.push(current.clone());
+    }
+    dirs
+}
+
+/// A `conftest.py` pytest loads for the test (see [`conftest_dirs`]) that
 /// edits `sys.path`. Whether the edit names `src` is not checked: any edit is
 /// treated as establishing the import, so this never under-reports.
 fn conftest_edits_sys_path(project: &Path, test_dir: Option<&Path>) -> bool {
-    let mut dirs = vec![project.to_path_buf()];
-    if let Some(test_dir) = test_dir {
-        dirs.push(project.join(test_dir));
-    }
-    dirs.iter().any(|dir| {
+    conftest_dirs(project, test_dir).iter().any(|dir| {
         std::fs::read_to_string(dir.join("conftest.py")).is_ok_and(|text| text.contains("sys.path"))
     })
 }

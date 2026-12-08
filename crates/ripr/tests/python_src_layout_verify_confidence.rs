@@ -94,9 +94,14 @@ fn materialize(
 
 /// The printed verify command and its confidence for the weak Python finding.
 fn route(root: &Path) -> Result<(String, String), String> {
+    route_from(root, "HEAD~1")
+}
+
+/// [`route`] against an explicit `base`.
+fn route_from(root: &Path, base: &str) -> Result<(String, String), String> {
     let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
         .current_dir(root)
-        .args(["check", "--quiet", "--base", "HEAD~1", "--format", "json"])
+        .args(["check", "--quiet", "--base", base, "--format", "json"])
         .output()
         .map_err(|error| format!("spawn ripr: {error}"))?;
     let json = String::from_utf8_lossy(&output.stdout).into_owned();
@@ -242,6 +247,55 @@ fn only_a_bare_package_import_caps_the_src_layout_route() -> Result<(), String> 
         let (_guard, root) = materialize("src", &extra)?;
         let (_, confidence) = route(&root)?;
         assert_eq!(confidence, "medium", "{name}");
+    }
+    Ok(())
+}
+
+/// pytest also loads every intermediate `conftest.py` between the project and
+/// the test's directory. A bare import in `tests/conftest.py` fails collection
+/// of `tests/unit/test_price.py`, and a `sys.path` edit there establishes it.
+#[test]
+fn intermediate_conftest_imports_and_path_edits_count() -> Result<(), String> {
+    let through_src = "from src.acme.price import discount\n\n\ndef test_discount():\n    assert discount(10, 10) > 0\n";
+    let bare = "from acme.price import discount\n\n\ndef test_discount():\n    assert discount(10, 10) > 0\n";
+    let cases: [(&str, Vec<(&str, &str)>, &str); 3] = [
+        (
+            "namespace-only nested test",
+            vec![("tests/unit/test_price.py", through_src)],
+            "high",
+        ),
+        (
+            "bare import in intermediate conftest",
+            vec![
+                ("tests/unit/test_price.py", through_src),
+                ("tests/conftest.py", "import acme\n"),
+            ],
+            "medium",
+        ),
+        (
+            "sys.path edit in intermediate conftest",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import sys\nsys.path.insert(0, \"src\")\n",
+                ),
+            ],
+            "high",
+        ),
+    ];
+    for (name, extra, expected) in cases {
+        let (_guard, root) = materialize("src", &extra)?;
+        std::fs::remove_file(root.join("tests/test_price.py"))
+            .map_err(|error| format!("{name}: drop flat test: {error}"))?;
+        fixture_git_ok(&root, &["add", "-A"])?;
+        fixture_git_ok(&root, &["commit", "-q", "-m", "nest test"])?;
+        let (command, confidence) = route_from(&root, "HEAD~2")?;
+        assert_eq!(
+            command, "python -m pytest tests/unit/test_price.py::test_discount",
+            "{name}"
+        );
+        assert_eq!(confidence, expected, "{name}");
     }
     Ok(())
 }
