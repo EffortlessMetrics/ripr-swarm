@@ -1004,6 +1004,7 @@ impl<'index> EvidencePass<'index> {
             // An empty stage must not pay the whole-index warm below.
             return Vec::new();
         }
+        super::work_counts::record_evidence_seams_evaluated(seams.len());
         #[cfg(test)]
         EVIDENCE_SEAMS_EVALUATED.with(|count| count.set(count.get() + seams.len()));
         let evidence_started = Instant::now();

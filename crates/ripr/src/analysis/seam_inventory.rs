@@ -3931,6 +3931,10 @@ fn repo_seam_limit_from_index(
         // walk already has, so it is decided here instead of by a second,
         // repo-wide classification whose seams were discarded.
         let widened = every_file_admitted && repair_widens_cut(&source, bounded.total_unique);
+        crate::analysis::work_counts::record_repo_seam_limit_fact(
+            bounded.total_unique,
+            widened && bounded.total_unique > limit,
+        );
         (bounded.total_unique > limit && !widened).then_some(SeamLimitInfo {
             analyzed: bounded.seams.len(),
             total: bounded.total_unique,
