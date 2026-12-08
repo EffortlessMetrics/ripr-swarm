@@ -119,8 +119,10 @@ fn installed_check_prints_a_verify_command_for_the_selected_project_environment(
     let action = report
         .lines()
         .find_map(|line| line.trim().strip_prefix("Verify command (Bash): "))
-        .and_then(|line| line.strip_suffix(" (high)"))
-        .ok_or_else(|| format!("missing high-confidence project verify action:\n{report}"))?;
+        // fixtures/python/basic is a `src` layout with no installed package
+        // or path evidence for `src`, so #15619 caps the route at medium.
+        .and_then(|line| line.strip_suffix(" (medium)"))
+        .ok_or_else(|| format!("missing medium-confidence project verify action:\n{report}"))?;
     let relative = format!(".venv/bin/python -m pytest {NODE}");
     let body = action
         .strip_suffix(')')
