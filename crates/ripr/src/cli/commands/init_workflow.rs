@@ -26,7 +26,7 @@ use advisory_summary::ADVISORY_SUMMARY_STEP;
 /// blank line before it.
 const TEMPLATE_HEAD: &str = r#"name: RIPR
 
-# CI guide: https://github.com/EffortlessMetrics/ripr/blob/main/docs/CI.md
+# CI guide: https://github.com/EffortlessMetrics/ripr/blob/main/docs/ADOPTING_IN_CI.md
 on:
   pull_request:
     types: [opened, synchronize, reopened, labeled, unlabeled]
