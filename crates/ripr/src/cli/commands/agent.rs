@@ -596,12 +596,9 @@ fn render_agent_brief(options: &AgentBriefOptions) -> Result<String, CoreError> 
     // explicit seam id and for the repo-wide fallback when nothing in scope
     // is visible.
     let scoped = if working_set.seam_id.is_none() && !working_set.files.is_empty() {
-        let mut builder = app::agent_brief::BoundedAgentBrief::new(
-            &working_set,
-            options.max_seams,
-            policy,
-        )
-        .map_err(CoreError::from)?;
+        let mut builder =
+            app::agent_brief::BoundedAgentBrief::new(&working_set, options.max_seams, policy)
+                .map_err(CoreError::from)?;
         let changed_owner_names = working_set
             .changed_owners
             .iter()
