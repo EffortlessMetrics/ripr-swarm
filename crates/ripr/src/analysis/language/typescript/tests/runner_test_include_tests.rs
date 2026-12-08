@@ -3,6 +3,7 @@
 
 use super::runner_test_include::{expand_pattern, runner_included_test_files};
 use super::*;
+use std::collections::HashMap;
 
 fn added(config: (&str, &str), files: &[(&str, &str)]) -> Vec<String> {
     let mut workspace: Vec<PathBuf> = vec![PathBuf::from(config.0)];
