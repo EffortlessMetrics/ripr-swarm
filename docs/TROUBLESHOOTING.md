@@ -39,7 +39,11 @@ Safe next action: you are on `main`, which is the comparison base; edit a tracke
 ```
 
 `ripr` compares your work against a base branch. On the base branch itself
-with a clean tree there is nothing to compare.
+with a clean tree there is nothing to compare. A plain `ripr check` in the
+default human format analyzes the last commit instead (`--base HEAD~1`) and
+says so on stderr; this message appears when that does not apply, for example
+with an explicit `--base`, another output format, or a first commit with no
+parent.
 
 - Edit a tracked file, or switch to your feature branch.
 - To look at work that is already committed on the base branch, pass the
