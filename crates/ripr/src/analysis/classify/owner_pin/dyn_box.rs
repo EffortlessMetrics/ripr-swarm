@@ -254,8 +254,11 @@ fn local_receiver_types_at<'t>(
     // read where it is moved or borrowed, not at the call: a later
     // `let s = ..` shadows it only for code after it.
     if let [binding] = bindings.as_slice()
-        && let Some(source) = moved_from(binding).filter(|source| *source != receiver)
-        && let Some(moved_at) = (binding.as_ptr() as usize).checked_sub(test.body.as_ptr() as usize)
+        && let Some((source, source_at)) =
+            moved_from(binding, false).filter(|(source, _)| *source != receiver)
+        && let Some(moved_at) = (binding.as_ptr() as usize)
+            .checked_sub(test.body.as_ptr() as usize)
+            .map(|start| start + source_at)
     {
         // A chain longer than the hop limit is unread, so its type is
         // unknown rather than left to the paths that keep credit.
@@ -263,6 +266,12 @@ fn local_receiver_types_at<'t>(
             return Some(vec![None]);
         }
         let mutable = binding_is_mut(masked_body, receiver);
+        // A workspace `clone` that names its return type may return another
+        // type than its receiver's, so a clone of a value this can type
+        // holds an unknown type; one this cannot type is left to the
+        // declared-return reading. A `clone` returning `Self` keeps it.
+        let unknown_clone =
+            moved_from(binding, true).is_none() && workspace_clone_changes_type(index);
         return local_receiver_types_at(
             test,
             masked_body,
@@ -273,6 +282,9 @@ fn local_receiver_types_at<'t>(
             depth + 1,
         )
         .map(|types| {
+            if unknown_clone {
+                return vec![None];
+            }
             types
                 .into_iter()
                 .map(|ty| ty.filter(|_| !mutable))
@@ -308,10 +320,23 @@ fn local_receiver_types_at<'t>(
 const MOVE_HOPS: usize = 4;
 
 /// The local a `let` binding's text after the name moves, borrows or
-/// clones from: `= other`, `= &other`, `= &mut other`, `= other.clone()`,
-/// `= Rc::clone(&other)` (also `Arc::`), each also as the tail of a block
-/// (`= { other }`, `= { ..; other }`), with no annotation.
-fn moved_from(binding: &str) -> Option<&str> {
+/// clones from, with its byte offset in `binding`: `= other`, `= &other`,
+/// `= &mut other`, `= other.clone()` (repeated), `= Rc::clone(&other)`
+/// (also `Arc::`), each also as the tail of a block (`= { other }`,
+/// `= { ..; other }`), with no annotation. The source is read at its own
+/// offset, so a `let` inside the block that it names is the live one.
+/// `.clone()` is followed only when `workspace_clone` is false: a workspace method
+/// named `clone` may return another type. Comments and strings are masked
+/// first, so a `;` or a name inside them (`{ s // ; other }`) is not read.
+fn moved_from(binding: &str, workspace_clone: bool) -> Option<(&str, usize)> {
+    let masked = mask_comments_and_strings(binding);
+    let (value, offset) = masked_moved_from(&masked, workspace_clone)?;
+    // Masking keeps every byte offset, and the value is unmasked text.
+    Some((binding.get(offset..offset + value.len())?, offset))
+}
+
+/// [`moved_from`] over the masked binding text.
+fn masked_moved_from(binding: &str, workspace_clone: bool) -> Option<(&str, usize)> {
     let mut value = binding.trim_start().strip_prefix('=')?.trim();
     while let Some(inner) = value
         .strip_prefix('{')
@@ -319,23 +344,54 @@ fn moved_from(binding: &str) -> Option<&str> {
     {
         value = inner.rsplit(';').next()?.trim();
     }
-    for pointer in ["Rc", "Arc", "std::rc::Rc", "std::sync::Arc"] {
-        if let Some(argument) = value
-            .strip_prefix(pointer)
-            .and_then(|rest| rest.strip_prefix("::clone("))
-            .and_then(|rest| rest.strip_suffix(')'))
-        {
-            value = argument.trim();
+    if !workspace_clone {
+        for pointer in ["Rc", "Arc", "std::rc::Rc", "std::sync::Arc"] {
+            if let Some(argument) = value
+                .strip_prefix(pointer)
+                .and_then(|rest| rest.strip_prefix("::clone("))
+                .and_then(|rest| rest.strip_suffix(')'))
+            {
+                value = argument.trim();
+            }
+        }
+        while let Some(rest) = value.strip_suffix(".clone()") {
+            value = rest.trim_end();
         }
     }
-    let value = value.strip_suffix(".clone()").map_or(value, str::trim_end);
     let value = value.strip_prefix('&').map_or(value, |rest| {
         let rest = rest.trim_start();
         rest.strip_prefix("mut")
             .filter(|after| after.starts_with(char::is_whitespace))
             .map_or(rest, str::trim_start)
     });
-    is_plain_identifier(value).then_some(value)
+    let offset = (value.as_ptr() as usize).checked_sub(binding.as_ptr() as usize)?;
+    is_plain_identifier(value).then_some((value, offset))
+}
+
+/// The return type `function` declares, with a whole-word `Self` read as
+/// its impl's self type (`fn clone(&self) -> Self` in `impl Clone for
+/// Square` returns `Square`). A `Self` whose impl type is unknown stays.
+fn self_resolved_return(function: &super::FunctionSummary) -> Option<String> {
+    let returned = super::declared_return_type(&function.body)?;
+    let Some(self_type) = super::super::related_tests::impl_self_type_name(&function.id.0) else {
+        return Some(returned);
+    };
+    let masked = mask_comments_and_strings(&returned);
+    let mut resolved = returned.clone();
+    for offset in whole_word_offsets(&masked, "Self").into_iter().rev() {
+        resolved.replace_range(offset..offset + "Self".len(), &self_type);
+    }
+    Some(resolved)
+}
+
+/// Whether some workspace function named `clone` declares a return type
+/// other than `Self`, so a `.clone()` may yield a value of another type.
+fn workspace_clone_changes_type(index: &RustIndex) -> bool {
+    index.functions().iter().any(|function| {
+        function.name == "clone"
+            && super::declared_return_type(&function.body)
+                .is_none_or(|returned| returned.trim() != "Self")
+    })
 }
 
 /// #15752: the one binding of `receiver` among `bindings` (slices of
@@ -351,13 +407,21 @@ fn live_binding_at<'t>(
     receiver: &str,
     at: usize,
 ) -> Option<&'t str> {
+    let live = live_binding_in_scope(body, bindings, at)?;
+    (!reads_receiver(live, receiver)).then_some(live)
+}
+
+/// The binding among `bindings` whose `let` statement ends before byte
+/// `at` of `body` and whose block still covers `at`: the last such one.
+/// `None` for a lone binding or when the body does not parse.
+fn live_binding_in_scope<'t>(body: &'t str, bindings: &[&'t str], at: usize) -> Option<&'t str> {
     if bindings.len() < 2 {
         return None;
     }
     let parse = parse_clean_source_file(body)?;
     let root = parse.tree().syntax().clone();
     let base = body.as_ptr() as usize;
-    let live = bindings
+    bindings
         .iter()
         .copied()
         .filter(|binding| {
@@ -367,11 +431,7 @@ fn live_binding_at<'t>(
                     start + binding.len() < at && let_scope_holds(&root, start, at)
                 })
         })
-        .max_by_key(|binding| binding.as_ptr() as usize)?;
-    let masked = mask_comments_and_strings(live);
-    whole_word_offsets(&masked, receiver)
-        .is_empty()
-        .then_some(live)
+        .max_by_key(|binding| binding.as_ptr() as usize)
 }
 
 /// Whether the `let` statement covering byte `start` of the parsed body
@@ -611,10 +671,398 @@ pub(in crate::analysis::classify) fn method_receiver_is_untyped(
     if receiver.is_empty() {
         return masked_body[..dot].trim_end().ends_with(']');
     }
-    if !is_plain_identifier(receiver) || masked_body[..start].ends_with("..") {
+    if masked_body[..start].ends_with("..") {
         return false;
     }
-    masked_body[..start].ends_with('.') || receiver_is_untied(test, receiver)
+    // `p.0.area()`: a tuple field.
+    if receiver.bytes().all(|byte| byte.is_ascii_digit()) {
+        return masked_body[..start].ends_with('.');
+    }
+    is_plain_identifier(receiver)
+        && (masked_body[..start].ends_with('.') || receiver_is_untied(test, receiver))
+}
+
+/// #15752: the plain local a method call whose name starts at byte `at` of
+/// `masked_body` is made on (`s` of `s.area()`), if it is one.
+pub(in crate::analysis::classify) fn method_receiver_local(
+    masked_body: &str,
+    at: usize,
+) -> Option<&str> {
+    let dot = at.checked_sub(1)?;
+    if masked_body.as_bytes().get(dot) != Some(&b'.') {
+        return None;
+    }
+    let start = masked_body[..dot]
+        .char_indices()
+        .rev()
+        .find(|&(_, character)| !(character.is_alphanumeric() || character == '_'))
+        .map_or(0, |(offset, character)| offset + character.len_utf8());
+    let receiver = &masked_body[start..dot];
+    (is_plain_identifier(receiver) && !masked_body[..start].trim_end().ends_with(['.', ':']))
+        .then_some(receiver)
+}
+
+/// #15752: the declared return types of the workspace functions the `let`
+/// bindings of `receiver` live at byte `at` call last (`let t = c.clone();`
+/// or `let s = make();`), after `?`, `.unwrap()` and `.expect(..)`.
+pub(in crate::analysis::classify) fn local_initializer_returns(
+    test: &TestSummary,
+    receiver: &str,
+    at: usize,
+    index: &RustIndex,
+) -> Vec<String> {
+    let Some(bindings) = receiver_let_bindings(test, receiver) else {
+        return Vec::new();
+    };
+    // A live `let s = to_circle(s);` reads the shadowed `s`, but the call
+    // still runs on what `to_circle` returns. Its declared return types the
+    // receiver when each names a workspace struct or enum and comes from a
+    // function without generic parameters; a generic or unresolved return
+    // (`fn id<T>(t: T) -> T`, even beside a `struct T`) keeps every binding.
+    let bindings = match live_binding_in_scope(&test.body, &bindings, at) {
+        Some(live) if !reads_receiver(live, receiver) => vec![live],
+        Some(live) => {
+            let returns = initializer_returns_typed(test, live, index, 0);
+            if !returns.is_empty()
+                && returns
+                    .iter()
+                    .all(|returned| !returned.generic && returns_declared_type(&returned.ty, index))
+            {
+                return returns.into_iter().map(|returned| returned.ty).collect();
+            }
+            bindings
+        }
+        None => bindings,
+    };
+    bindings
+        .iter()
+        .flat_map(|binding| initializer_returns(test, binding, index, 0))
+        .collect()
+}
+
+/// Whether the head of the declared return type `returned` (after `&`,
+/// `mut` and a path) is a struct or enum some workspace file declares.
+fn returns_declared_type(returned: &str, index: &RustIndex) -> bool {
+    declares_type(type_head(returned), index)
+}
+
+/// The last path segment of a type spelling, after `&`, `mut` and before
+/// its generic arguments: `Circle` for `&mut shapes::Circle<T>`.
+fn type_head(ty: &str) -> &str {
+    let ty = ty
+        .trim()
+        .trim_start_matches(|character: char| character == '&' || character.is_whitespace());
+    let ty = ty
+        .strip_prefix("mut")
+        .filter(|rest| rest.starts_with(char::is_whitespace))
+        .map_or(ty, str::trim_start);
+    let path = ty.split('<').next().unwrap_or(ty).trim();
+    path.rsplit("::").next().unwrap_or(path).trim()
+}
+
+/// Whether some workspace file declares a struct or enum named `head`.
+fn declares_type(head: &str, index: &RustIndex) -> bool {
+    is_plain_identifier(head)
+        && index.files().values().any(|facts| {
+            let masked = mask_comments_and_strings(&facts.source);
+            ["struct", "enum"].iter().any(|keyword| {
+                whole_word_offsets(&masked, keyword).into_iter().any(|at| {
+                    masked[at + keyword.len()..]
+                        .trim_start()
+                        .strip_prefix(head)
+                        .is_some_and(|tail| {
+                            !tail.starts_with(|character: char| {
+                                character.is_alphanumeric() || character == '_'
+                            })
+                        })
+                })
+            })
+        })
+}
+
+/// The workspace functions named `name` (methods when `method`), narrowed
+/// to those implemented on `self_type` when that type is known and has
+/// one: `Circle::new` reads `Circle`'s `new`, not `Square`'s, so its
+/// `-> Self` names `Circle`. An untyped call keeps every candidate.
+fn candidate_returns(
+    index: &RustIndex,
+    name: &str,
+    method: bool,
+    self_type: Option<&str>,
+) -> Vec<DeclaredReturn> {
+    let candidates: Vec<_> = index
+        .functions()
+        .iter()
+        .filter(|function| function.name == name && function.item.has_self_param == method)
+        .collect();
+    let own: Vec<_> = self_type
+        .map(|self_type| {
+            candidates
+                .iter()
+                .copied()
+                .filter(|function| {
+                    super::super::related_tests::impl_self_type_name(&function.id.0).as_deref()
+                        == Some(self_type)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let chosen = if own.is_empty() { candidates } else { own };
+    chosen
+        .into_iter()
+        .filter_map(|function| {
+            self_resolved_return(function).map(|ty| DeclaredReturn {
+                ty,
+                generic: declares_generics(function),
+            })
+        })
+        .collect()
+}
+
+/// One declared return type, and whether its function or enclosing impl
+/// declares generic parameters (so a return named `T` may be one of them,
+/// whatever workspace type shares the name).
+struct DeclaredReturn {
+    ty: String,
+    generic: bool,
+}
+
+/// Whether `function` declares generic parameters: `fn id<T>(..)`, or an
+/// impl whose header carries arguments (`impl<T> Conv for Holder<T>`; an
+/// impl parameter must appear in the trait or self type).
+fn declares_generics(function: &super::FunctionSummary) -> bool {
+    let id = &function.id.0;
+    let impl_generic = id.find("::impl ").is_some_and(|start| {
+        id.rfind("::")
+            .filter(|end| *end > start)
+            .is_some_and(|end| id[start..end].contains('<'))
+    });
+    let masked = mask_comments_and_strings(&function.body);
+    let fn_generic = whole_word_offsets(&masked, "fn")
+        .into_iter()
+        .find_map(|at| {
+            let rest = masked[at + "fn".len()..].trim_start();
+            rest.strip_prefix(function.name.as_str())
+                .map(|tail| tail.trim_start().starts_with('<'))
+        })
+        .unwrap_or(true);
+    impl_generic || fn_generic
+}
+
+/// Depth limit for typing a local through the locals it is built from.
+const LOCAL_TYPE_HOPS: usize = 4;
+
+/// #15752: the workspace struct or enum a plain local `local` holds at
+/// byte `at` of the test body, when its live `let` settles it: an
+/// annotation (`let c: Circle = ..`), a constructor (`Circle(3)`,
+/// `Circle { .. }`, unit `Circle`) or a call whose declared returns all
+/// name one such type (`Circle::new(3)`, `make()`). `None` otherwise.
+fn local_concrete_type(
+    test: &TestSummary,
+    local: &str,
+    at: usize,
+    index: &RustIndex,
+    depth: usize,
+) -> Option<String> {
+    if depth > LOCAL_TYPE_HOPS || !is_plain_identifier(local) {
+        return None;
+    }
+    let bindings = receiver_let_bindings(test, local)?;
+    let base = test.body.as_ptr() as usize;
+    let before_call = |binding: &&str| {
+        (binding.as_ptr() as usize)
+            .checked_sub(base)
+            .is_some_and(|start| start + binding.len() < at)
+    };
+    let binding = match bindings.as_slice() {
+        [only] => Some(*only).filter(before_call)?,
+        _ => live_binding_in_scope(&test.body, &bindings, at)?,
+    };
+    let masked = mask_comments_and_strings(binding);
+    let text = masked.trim_start();
+    if let Some(annotation) = text.strip_prefix(':') {
+        let ty = annotation.split('=').next().unwrap_or(annotation).trim();
+        let head = type_head(ty);
+        return (!ty.contains('<') && declares_type(head, index)).then(|| head.to_owned());
+    }
+    let initializer = text
+        .strip_prefix('=')?
+        .trim()
+        .trim_end_matches(';')
+        .trim_end();
+    let constructor = initializer
+        .find(['(', '{'])
+        .map_or(initializer, |open| initializer[..open].trim_end());
+    let closes_at_end = match initializer.find(['(', '{']) {
+        None => true,
+        Some(open) => {
+            let (opening, closing) = if initializer.as_bytes().get(open) == Some(&b'(') {
+                (b'(', b')')
+            } else {
+                (b'{', b'}')
+            };
+            matching_close(initializer, open, opening, closing) == Some(initializer.len() - 1)
+        }
+    };
+    let head = constructor
+        .rsplit("::")
+        .next()
+        .unwrap_or(constructor)
+        .trim();
+    if closes_at_end
+        && constructor
+            .chars()
+            .all(|character| character.is_alphanumeric() || matches!(character, '_' | ':'))
+        && declares_type(head, index)
+    {
+        return Some(head.to_owned());
+    }
+    let returns = initializer_returns_typed(test, binding, index, depth + 1);
+    let mut heads = returns.iter().map(|returned| type_head(&returned.ty));
+    let first = heads.next()?;
+    (heads.all(|head| head == first)
+        && !returns
+            .iter()
+            .any(|returned| returned.generic || returned.ty.contains('<'))
+        && declares_type(first, index))
+    .then(|| first.to_owned())
+}
+
+/// Whether `binding` (the text after a `let` name) mentions `receiver`
+/// outside comments and strings.
+fn reads_receiver(binding: &str, receiver: &str) -> bool {
+    !whole_word_offsets(&mask_comments_and_strings(binding), receiver).is_empty()
+}
+
+/// The declared return types of the workspace functions named by the final
+/// call of one `let` binding's initializer (a slice of `test.body`):
+/// methods for `x.m(..)`, free functions for a plain path `m(..)`. A
+/// type-qualified path (`Circle::new`) or a typed local receiver (`c` in
+/// `c.clone()`) narrows the candidates to that type's own functions.
+fn initializer_returns(
+    test: &TestSummary,
+    binding: &str,
+    index: &RustIndex,
+    depth: usize,
+) -> Vec<String> {
+    initializer_returns_typed(test, binding, index, depth)
+        .into_iter()
+        .map(|returned| returned.ty)
+        .collect()
+}
+
+/// As [`initializer_returns`], keeping whether each return comes from a
+/// generic function.
+fn initializer_returns_typed(
+    test: &TestSummary,
+    binding: &str,
+    index: &RustIndex,
+    depth: usize,
+) -> Vec<DeclaredReturn> {
+    let masked = mask_comments_and_strings(binding);
+    let Some(initializer) = masked.trim_start().strip_prefix('=') else {
+        return Vec::new();
+    };
+    let mut call = initializer.trim();
+    loop {
+        let before = call;
+        call = call.strip_suffix('?').unwrap_or(call).trim_end();
+        call = call.strip_suffix(".unwrap()").unwrap_or(call).trim_end();
+        if call.ends_with(')')
+            && let Some(open) = call.rfind(".expect(")
+            && matching_close(call, open + ".expect".len(), b'(', b')') == Some(call.len() - 1)
+        {
+            call = call[..open].trim_end();
+        }
+        if call == before {
+            break;
+        }
+    }
+    let Some(open) = final_call_open(call) else {
+        return Vec::new();
+    };
+    let callee = call[..open].trim_end();
+    let name_start = callee
+        .char_indices()
+        .rev()
+        .find(|&(_, character)| !(character.is_alphanumeric() || character == '_'))
+        .map_or(0, |(offset, character)| offset + character.len_utf8());
+    let name = &callee[name_start..];
+    let method = callee[..name_start].trim_end().ends_with('.')
+        && !callee[..name_start].trim_end().ends_with("..");
+    if !is_plain_identifier(name)
+        || (!method
+            && !callee
+                .chars()
+                .all(|character| character.is_alphanumeric() || matches!(character, '_' | ':')))
+    {
+        return Vec::new();
+    }
+    let qualifier = callee[..name_start].trim_end();
+    let self_type = if method {
+        let at = (binding.as_ptr() as usize).saturating_sub(test.body.as_ptr() as usize);
+        local_concrete_type(
+            test,
+            qualifier.trim_end_matches('.').trim_end(),
+            at,
+            index,
+            depth,
+        )
+    } else {
+        qualifier
+            .strip_suffix("::")
+            .map(|path| path.rsplit("::").next().unwrap_or(path).to_owned())
+            .filter(|ty| ty != "Self" && is_plain_identifier(ty))
+    };
+    candidate_returns(index, name, method, self_type.as_deref())
+}
+
+/// #15752: the declared return types of the workspace methods a method-call
+/// receiver may call: for `h.get().area()` with the call name at byte `at`
+/// of `masked_body`, every indexed method named `get` taking `self`.
+pub(in crate::analysis::classify) fn method_call_receiver_returns(
+    test: &TestSummary,
+    masked_body: &str,
+    at: usize,
+    index: &RustIndex,
+) -> Vec<String> {
+    let Some(dot) = at.checked_sub(1) else {
+        return Vec::new();
+    };
+    if masked_body.as_bytes().get(dot) != Some(&b'.') {
+        return Vec::new();
+    }
+    let receiver = masked_body[..dot].trim_end();
+    let Some(open) = final_call_open(receiver) else {
+        return Vec::new();
+    };
+    let callee = receiver[..open].trim_end();
+    let name_start = callee
+        .char_indices()
+        .rev()
+        .find(|&(_, character)| !(character.is_alphanumeric() || character == '_'))
+        .map_or(0, |(offset, character)| offset + character.len_utf8());
+    let name = &callee[name_start..];
+    let before = callee[..name_start].trim_end();
+    if !is_plain_identifier(name) || !before.ends_with('.') || before.ends_with("..") {
+        return Vec::new();
+    }
+    // `c.dup().area()` with `c` a local ripr can type reads that type's
+    // own `dup`; any other receiver keeps every method named `dup`.
+    let inner = before.trim_end_matches('.').trim_end();
+    let inner_start = inner
+        .char_indices()
+        .rev()
+        .find(|&(_, character)| !(character.is_alphanumeric() || character == '_'))
+        .map_or(0, |(offset, character)| offset + character.len_utf8());
+    let self_type = (inner_start == 0
+        || !inner[..inner_start].trim_end().ends_with(['.', ':', ')']))
+    .then(|| local_concrete_type(test, &inner[inner_start..], at, index, 0))
+    .flatten();
+    candidate_returns(index, name, true, self_type.as_deref())
+        .into_iter()
+        .map(|returned| returned.ty)
+        .collect()
 }
 
 /// #15752: whether `receiver` is a local with no `let` binding in `test`
@@ -667,7 +1115,12 @@ fn only_read_as_a_value(masked: &str, name: &str) -> bool {
 
 /// Whether the masked body of `test` names any of `types` as a whole word.
 pub(in crate::analysis::classify) fn names_any_type(test: &TestSummary, types: &[String]) -> bool {
-    let masked = mask_comments_and_strings(&test.body);
+    text_names_any_type(&test.body, types)
+}
+
+/// Whether masked `text` names any of `types` as a whole word.
+pub(in crate::analysis::classify) fn text_names_any_type(text: &str, types: &[String]) -> bool {
+    let masked = mask_comments_and_strings(text);
     types
         .iter()
         .any(|ty| !whole_word_offsets(&masked, ty).is_empty())

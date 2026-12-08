@@ -231,12 +231,43 @@ fn trait_object_call_may_run_override(
         .map(|id| impl_self_type_name(id).filter(|ty| declared_once(ty, index)))
         .collect();
     let Some(boxed_types) = boxed_types else {
+        let Some(types) = override_types.as_deref() else {
+            return false;
+        };
         // An argument ripr cannot type may hold a value of any type the
         // test names; naming an overriding type leaves the override open.
-        return untyped_argument
-            && override_types
-                .as_deref()
-                .is_some_and(|types| dyn_box::names_any_type(test, types));
+        // A method-call receiver (`h.get().area()`) holds what a workspace
+        // method of that name returns.
+        // A local bound by a workspace call (`let t = c.clone();`) holds
+        // what that function returns.
+        let local = match qualified {
+            Some(QualifiedReceiver::Local(receiver)) => Some(receiver),
+            Some(QualifiedReceiver::Place) => None,
+            None => dyn_box::method_receiver_local(masked, at),
+        };
+        // Types whose own impl of the trait answers a call on them.
+        let implementors: Vec<String> = index
+            .functions()
+            .iter()
+            .filter(|function| owner_trait_name(&function.id.0).as_deref() == Some(trait_name))
+            .filter_map(|function| impl_self_type_name(&function.id.0))
+            .filter(|ty| declared_once(ty, index))
+            .collect();
+        let returns_override = |returns: Vec<String>| {
+            returns
+                .iter()
+                .any(|returned| returned_may_run_override(returned, types, &implementors))
+        };
+        return (untyped_argument && dyn_box::names_any_type(test, types))
+            || (qualified.is_none()
+                && returns_override(dyn_box::method_call_receiver_returns(
+                    test, masked, at, index,
+                )))
+            || local.is_some_and(|receiver| {
+                returns_override(dyn_box::local_initializer_returns(
+                    test, receiver, at, index,
+                ))
+            });
     };
     let Some(override_types) = override_types else {
         return true;
@@ -246,6 +277,86 @@ fn trait_object_call_may_run_override(
             declared_once(ty, index) && !override_types.iter().any(|other| other == ty)
         })
     })
+}
+
+/// #15752: whether a value of the declared return type `returned` may run
+/// one of `override_types`' impls. `Square`, `&Square` and `&'a mut Square`
+/// name an override. A type with its own impl of the trait (`Holder<Square>`
+/// beside `impl Shape for Holder<T>`, one of `implementors`) answers the
+/// call itself, so a type argument it carries runs nothing. A std wrapper
+/// (`Box<Square>`, `Option<Square>`, `Result<Square, E>`) is read through
+/// its first type argument, so `Result<Circle, ErrorSquare>` runs `Circle`.
+/// Any other type that names an override may hand it to the call.
+fn returned_may_run_override(
+    returned: &str,
+    override_types: &[String],
+    implementors: &[String],
+) -> bool {
+    use crate::analysis::classify::owner_pin::dyn_box;
+    let mut ty = returned.trim();
+    loop {
+        let before = ty;
+        ty = ty.strip_prefix('&').map_or(ty, str::trim_start);
+        if let Some(rest) = ty.strip_prefix('\'') {
+            ty = rest
+                .trim_start_matches(|character: char| {
+                    character.is_alphanumeric() || character == '_'
+                })
+                .trim_start();
+        }
+        if let Some(rest) = ty
+            .strip_prefix("mut")
+            .filter(|rest| rest.starts_with(char::is_whitespace))
+        {
+            ty = rest.trim_start();
+        }
+        if ty == before {
+            break;
+        }
+    }
+    let path = ty.split('<').next().unwrap_or(ty).trim();
+    let head = path.rsplit("::").next().unwrap_or(path).trim();
+    if override_types
+        .iter()
+        .any(|override_type| override_type == head)
+    {
+        return true;
+    }
+    if implementors.iter().any(|implementor| implementor == head) {
+        return false;
+    }
+    // A std wrapper hands the call its first type argument: the value of
+    // `Box<T>`, `Rc<T>`, `Arc<T>` or `Option<T>`, and the success value of
+    // `Result<T, E>`. The error type of a `Result` never answers the call.
+    if matches!(head, "Result" | "Option" | "Box" | "Rc" | "Arc")
+        && let Some(inner) = first_type_argument(ty)
+    {
+        return returned_may_run_override(inner, override_types, implementors);
+    }
+    dyn_box::text_names_any_type(ty, override_types)
+}
+
+/// The first top-level type argument of a type spelled `Head<A, ..>`, or
+/// `None` when the spelling does not close cleanly.
+fn first_type_argument(ty: &str) -> Option<&str> {
+    let open = ty.find('<')?;
+    let mut depth = 0usize;
+    let bytes = ty.as_bytes();
+    for (offset, &byte) in bytes.iter().enumerate().skip(open + 1) {
+        match byte {
+            b'<' | b'(' | b'[' => depth += 1,
+            b'>' if offset.checked_sub(1).and_then(|prior| bytes.get(prior)) == Some(&b'-') => {
+                return None;
+            }
+            b'>' | b')' | b']' if depth > 0 => depth -= 1,
+            b'>' | b',' if depth == 0 => {
+                let inner = ty[open + 1..offset].trim();
+                return (!inner.is_empty()).then_some(inner);
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// The first argument of a trait-qualified call, read as its receiver.
@@ -315,9 +426,15 @@ fn trait_qualified_receiver<'t>(
         .find(|character: char| !(character.is_alphanumeric() || character == '_'))
         .unwrap_or(argument.len());
     let rest = &argument[head_len..];
-    let field = rest
-        .strip_prefix('.')
-        .is_some_and(|field| field.split('.').all(plain));
+    // A named or tuple field (`h.s`, `p.0`).
+    let field = rest.strip_prefix('.').is_some_and(|field| {
+        field.split('.').all(|part| {
+            !part.is_empty()
+                && part
+                    .chars()
+                    .all(|character| character.is_alphanumeric() || character == '_')
+        })
+    });
     let indexed = rest.starts_with('[') && rest.ends_with(']');
     (plain(&argument[..head_len]) && (field || indexed)).then_some(QualifiedReceiver::Place)
 }
