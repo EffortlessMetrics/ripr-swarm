@@ -927,14 +927,17 @@ pub(super) fn snapshot_serves_empty_scope_marker(snapshot: &AnalysisSnapshot) ->
 /// or the incomplete-analysis marker (#13562, `data.kind` `incomplete_analysis`).
 /// It is never line-local evidence and never part of the committed baseline.
 pub(super) fn is_empty_scope_marker(diagnostic: &Diagnostic) -> bool {
-    diagnostic
-        .data
-        .as_ref()
-        .is_some_and(|data| data["kind"] == "empty_scope" || data["kind"] == "incomplete_analysis")
-        && diagnostic.code
-            == Some(NumberOrString::String(
-                super::diagnostic_catalog::DIAGNOSTIC_LANGUAGE_NOT_ANALYZED_CODE.to_string(),
-            ))
+    let Some(kind) = diagnostic.data.as_ref().map(|data| &data["kind"]) else {
+        return false;
+    };
+    let expected_code = if kind == "empty_scope" {
+        super::diagnostic_catalog::DIAGNOSTIC_EMPTY_SCOPE_CODE
+    } else if kind == "incomplete_analysis" {
+        super::diagnostic_catalog::DIAGNOSTIC_LANGUAGE_NOT_ANALYZED_CODE
+    } else {
+        return false;
+    };
+    diagnostic.code == Some(NumberOrString::String(expected_code.to_string()))
 }
 
 /// The marker payload a snapshot would serve, or `None`. Comparing payloads
@@ -982,9 +985,10 @@ pub(super) fn empty_scope_marker_payload(snapshot: &AnalysisSnapshot) -> Option<
     })
 }
 
-/// The marker for an empty analysis scope. Shares the governed
-/// `ripr-diagnostic-language-not-analyzed` code (nothing was analyzed, so an
-/// empty list is not a clean result) with `data.kind` `empty_scope`.
+/// The marker for an empty analysis scope, under its own governed
+/// `ripr-diagnostic-empty-scope` code (#17338) with `data.kind` `empty_scope`:
+/// the language was analyzed, but the diff held no behavior change, so an
+/// empty list is not a clean result.
 pub(super) fn empty_scope_diagnostic(snapshot: &AnalysisSnapshot) -> Diagnostic {
     // The not-all-clear fact and recovery route come from the shared wording
     // owner (#12416), so the marker cannot drift from hover and status.
@@ -1015,7 +1019,7 @@ pub(super) fn empty_scope_diagnostic(snapshot: &AnalysisSnapshot) -> Diagnostic 
         range: Range::default(),
         severity: Some(DiagnosticSeverity::INFORMATION),
         code: Some(NumberOrString::String(
-            super::diagnostic_catalog::DIAGNOSTIC_LANGUAGE_NOT_ANALYZED_CODE.to_string(),
+            super::diagnostic_catalog::DIAGNOSTIC_EMPTY_SCOPE_CODE.to_string(),
         )),
         source: Some("ripr".to_string()),
         message: format!("ripr: {disclosure} This is a static advisory, not runtime evidence."),
