@@ -1,0 +1,33 @@
+name: winpath install scratch (#17379)
+on:
+  push:
+    branches: [claude/winpath-install-scratch-wv2jre]
+permissions:
+  contents: read
+jobs:
+  install:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - name: long-path settings in effect
+        shell: pwsh
+        run: |
+          git --version
+          git config --show-origin --get-all core.longpaths; "core.longpaths exit=$LASTEXITCODE (1 = unset at every level)"
+          (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem').LongPathsEnabled | ForEach-Object { "LongPathsEnabled=$_" }
+          "USERPROFILE=$env:USERPROFILE CARGO_HOME=$env:CARGO_HOME"
+          cargo --version
+      - name: cargo install --git at the pinned PR head
+        shell: pwsh
+        run: |
+          cargo install --locked --git https://github.com/EffortlessMetrics/ripr-swarm --rev 3cc87e774b94a293dde1cf2a25083f06cd7877e7 ripr
+          if ($LASTEXITCODE -ne 0) { "result=install_failed"; exit 1 }
+          "result=install_ok"
+      - name: installed ripr and checkout path lengths
+        shell: pwsh
+        run: |
+          ripr --version
+          $co = Get-ChildItem "$env:USERPROFILE\.cargo\git\checkouts" -Directory | Get-ChildItem -Directory | Select-Object -First 1
+          "checkout_root=$($co.FullName)\ prefix_len=$($co.FullName.Length + 1)"
+          $long = Get-ChildItem $co.FullName -Recurse -File | Sort-Object { $_.FullName.Length } -Descending | Select-Object -First 1
+          "longest_len=$($long.FullName.Length) path=$($long.FullName)"
