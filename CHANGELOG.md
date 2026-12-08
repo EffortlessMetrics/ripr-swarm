@@ -2551,6 +2551,7 @@ entries below are the complete record.
 - The Rust repo-seam arm readings reuse one scan per test file for the
   foreign-import and macro-defined-name check, instead of re-parsing the
   test file for every seam that asks (#8664).
+- `ripr check` on a large Rust workspace reads module declarations and cfg gates for base-owner identity on a worker pool, with one shared token walk per file, instead of serially on one thread (ripr-swarm, 1,842 files: about 11 s to about 3.3 s for this phase), with unchanged findings (#13577).
 
 ### Added
 
@@ -13501,6 +13502,62 @@ shell, unbounded, or otherwise unsupported subprocess shapes.
   function whose whole body is an `if` chain, no longer grades the changed
   predicate `exposed` or `strongly_gripped` (#17066).
 - Instant and other partial-index diff runs abstain as `static_unknown` instead of reporting a definite `no_static_path` when unchanged test files, or unchanged source files with inline `#[cfg(test)]` modules, were excluded from the index (#5316).
+- Rust: in a crate shaped like `bitflags`, `Vec::contains` in a test is no longer read as a direct call of a changed trait default `Flags::contains` when the trait is implemented by a macro for an `$name:ident` metavariable (`impl $crate::Flags for $PublicBitFlags`). An identifier is one name, and when no local macro call or definition spells the std type or a name that may denote it (a type alias, a `use ... as` rename, a dependency import), no expansion implements the trait for it. The test is now related by name only, so the finding no longer tells you to harden an unrelated test's assertion. A `ty` or `tt` metavariable, a local call that passes `Vec` or a name for it, and type-generic impls keep the relation (#11113).
+- A changed error arm inside a tail `if .. else if .. else` chain, such as `else if count > 3 { Err(OrderError::TooMany(2)) }`, now reads `exposed` under an exact owner pin when every other arm is an `Ok(..)` exit or a different variant of the same enum, as a plain tail `if`/`else` arm already did. A chain where another arm may build the same variant (a second `TooMany` arm or an opaque `Err(f())`) stays `weakly_exposed` (#15274). An exact pin on a changed error arm or early return no longer reads `exposed` when the diff also removes other lines of the owner, such as an inserted `else if` arm or a changed condition beside a removed `Err(..)` arm, since the old owner may have returned the pinned error from the removed code; those stay `weakly_exposed`.
+- An integration test that pins a changed guard `return` through the package's own library path with no `use`, such as `assert_eq!(pkg::capped(4), 11)` after `return 10;` became `return 11;`, now reads `exposed`, as the same pin after a `use` already did. A pin whose input takes the tail, whose expected value neither version returns, or whose compared value the test rewrites stays `weakly_exposed` (#15274).
+- Diff reports prefer a test whose assertion the analyzer tied to the changed behavior. The compact human and agent views, the JSON oracle summary, and a capped context packet use the same selection (#15347).
+- Python: the printed pytest verify command for a `src/`-layout project whose test imports the package by its bare name is no longer labelled `high` when nothing statically puts the package on the import path (no pytest `pythonpath` naming `src`, no `conftest.py` that edits `sys.path`, no install in the project venv). Run from the project directory, that command fails with `found no collectors`, so it now reads `medium`. A test importing through `src.` keeps `high` (#15619).
+- A changed Rust trait default no longer gets direct owner credit (on main,
+  one shape read `exposed`) from a call that runs an override through a block
+  tail naming an inner `let` that shadows an outer binding, a chained
+  `.clone().clone()`, a tuple field (`p.0.area()`), a method-call receiver
+  (`h.get().area()`), or a local bound by a workspace function or method,
+  `clone` included, declared to return the overriding type. The same
+  receivers of a type that keeps the default keep their credit (#15752).
+- A changed Rust trait default no longer gets direct owner credit from a call
+  whose receiver ripr cannot follow to its value: a move chain longer than
+  four hops, a block tail (`let t = { s };`), a clone (`s.clone()`,
+  `Rc::clone(&s)`), a block initializer holding statements, or an indexed
+  element, struct field or closure parameter in a test that names an
+  overriding type. Tests that name only types keeping the default keep their
+  credit (#15752).
+- `ripr agent stub --at` decodes the stable path text `ripr check` prints, so `--at src/a%5Cb.rs:LINE` stubs the Unix file `src/a\b.rs` even when a file literally named `src/a%5Cb.rs` also exists (#16087).
+- `ripr agent repair --gap-id` accepts the canonical Rust gap id that
+  `ripr check` prints as `Gap ID (for scripts)` and routes it through the
+  existing seam repair loop, while TypeScript and Python gap ids keep their
+  base-bound repair flow (#16327).
+- `ripr first-action` and the CI first-run panel show the suggested test and verification command for a current, repairable Python preview gap (#16335).
+- `ripr explain` and the JSON `discriminate` summary no longer say `No assertion found on related tests` beside related-test rows that carry assertion text, such as a name-only test with strong exact-value assertions. They now say the related tests contain assertions but none is established as observing the changed behavior; the state, confidence and rows are unchanged (#16609).
+- `ripr check` (human and markdown formats) writing to a closed stdout pipe (for example `ripr check | head`) now stops quietly with exit `2` instead of printing a bare `ripr progress: failed` line with no reason (#17037).
+- A changed field whose new value is a nested record literal (`inner: Inner { x: dx, lift: 1 }`) no longer reads `exposed` for a test that reads only an unchanged part of it (`p.inner.x`); a read of the changed sub-field or of the field whole still confirms (#17154).
+- An error payload that applies an operator to a value of a user type, such as `Err(CartError::Full(n + 1))` with `n: Count` and `type Count = Score`, or after `let n = Score(n);`, no longer reads `exposed`: a `Score` with a capping `Add` can return the same payload for both versions. The payload's operands must be primitive integers by the owner's own declarations, as for a payload offset; `n: usize` and the index of a `text.lines().enumerate()` or `xs.iter().enumerate()` loop over a `&str` or `&[T]` parameter still read `exposed` under an exact pin; an index from any other receiver does not (#17227).
+- `ripr gate` no longer reads `pass` when a review-comments document lists `analysis_scope.absent_changed_files`, the changed files missing from the working tree the review read (sparse checkout, local delete, symlink). Nothing was read from them, so a non-empty or malformed list now adds a gate warning naming the files, and `calibrated-gate` blocks (exit `3`) as it does for a file the parser declined. With `--gap-ledger` the list is carried into the ledger's scope ([#17231](https://github.com/EffortlessMetrics/ripr-swarm/issues/17231)).
+- CI packet first-run retries recover the selected current Python ledger after
+  a ledger-only step. Concurrent writers to the reserved ledger paths now
+  report contention before replacing the evidence (#17254).
+- Target discovery resolves `edition.workspace = true` through the workspace's `[workspace.package]`
+  edition, so an inherited-2015 package with an explicit `[[test]]` no longer counts an undeclared
+  `tests/*.rs` file as a test target, and `ripr agent stub` proposes a new registered file instead (#17260).
+- Outside a Git work tree, `ripr doctor` on a root that holds only source ripr does not analyze (for example a Go module) no longer suggests `ripr pilot` in the Git check's fix: pilot reads the same source and has nothing to analyze there. Roots with Rust or preview-language source keep the pilot route (#17269).
+- `ripr doctor` on a repository that holds only source ripr does not analyze (for example a Go module) no longer fails with "no Cargo.toml found" and a `cargo init` fix, or says no check command can run. It skips the Rust checks with a reason naming the unanalyzed languages and recommends no command, matching what `ripr check` reports there. A root with no source at all, Rust source below the top-level markers, or a `ripr.toml` whose `[languages] enabled` names Rust keeps the Cargo.toml requirement (#17269).
+- A dependency alias of a std collection brought in by a glob import (`use dep::*;`) and passed to a
+  local `$name:ident` impl macro keeps the trait-default relation for a test that calls it, instead of
+  reading name-only. Real bitflags still reads name-only for its unrelated `Vec::contains` test (#17277).
+- An exact pin on an error arm no longer reads `exposed` when the owner's only changed line holds a whole reroute, such as `if count > 50 { Err(OrderError::TooMany(2)) } else { Ok(count) }` replacing a line whose other arm already returned that error at the test's input. The edit must stay inside one `Err(..)` payload of that line; otherwise the finding stays `weakly_exposed` (#17305).
+- A changed Rust trait default no longer gets `direct_owner_call` credit
+  from a call whose receiver is the overriding type through an enum variant
+  (`E::A.area()`, or `A` after `use E::*`), a `const` or `static` (bare,
+  path-qualified or associated) that is the only declaration of its name, a
+  `use Square as Circle` rename or a `type` alias used as a type in the
+  test's scope, a lowercase variant or tuple-struct pattern, a factory
+  declared to return an alias, a `Deref` holder, a trait-level generic or
+  `Self::` projection return, or an unboxed move, reborrow (`&*s`),
+  labelled or plain block tail. Default-type receivers spelled the same way
+  keep their credit, with two fail-closed exceptions: a receiver named with
+  non-ASCII characters, and a `const` or `static` declared `&dyn Shape`,
+  lose credit whatever value they hold. A value traced back through more
+  than eight `let` bindings also fails closed (#17310).
+- Python: the `src/`-layout verify-confidence check now fails closed and reads code with the Python lexer. It reads every `conftest.py` from the project down to the test's directory, so a string, comment, continuation or one-line compound statement can neither hide nor invent an import. It treats a local or relative helper import, a non-literal `importlib.import_module` or `__import__`, and `pytest_plugins` as possibly needing `src` on the import path. A conftest `sys.path` edit counts as evidence only when it names a `src` directory. Those routes no longer read `high` while pytest would fail collection (#17314).
 
 ### Docs
 
@@ -15770,6 +15827,14 @@ shell, unbounded, or otherwise unsupported subprocess shapes.
 - Added a bounded TypeScript real-mutant calibration slice (#12901): 19 real mutant edits across comparison, arithmetic and constant operators on three authored TypeScript verdict-corpus subjects, each executed against the subject's own node:test suite and scored against `ripr check --diff` verdicts, with a committed receipt under `benchmarks/mutation_spot_check/` reporting honest precision/recall counts (unknown, weak and incomplete verdicts unscored, never successes; denominators disclosed).
 - Add the `release-publication.yml` controller workflow for ripr#1646: eligibility runs the live route verifier, and one statically named environment job per reviewed route repeats admission under a release-identity concurrency group before its start record and single channel writer. It ships as a no-publication canary; its start and writer steps carry a literal `if: false`, and policy tests bind the file to the reviewed route table and refuse any secret reference outside those steps' own env (#17124).
 - Native qualification recognizes the skipped gate-failure and test-failure stop jobs on successful merge groups, allowing their dependency seeds to proceed to the remaining eligibility checks. (#17114)
+- The DX scoreboard baseline records the workload identity of its four
+  retained Rust samples, and the committed-inventory check rejects mismatched
+  identities (#16641). Speed samples stay uncompared until a baseline records
+  its build compiler.
+- TypeScript and JavaScript preview evidence: expanded the false-actionable
+  audit corpus to 29 checked rows covering packet-validator refusals, named
+  limitations, observer uncertainty, and static limits while preserving the
+  advisory-only boundary (#17223).
 
 ### Removed
 
