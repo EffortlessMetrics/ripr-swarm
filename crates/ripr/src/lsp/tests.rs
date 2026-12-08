@@ -24200,8 +24200,9 @@ fn spec_0105_non_deferred_snapshot_has_run_status_not_seams_deferred() -> Result
 }
 
 /// Control 4 (RIPR-SPEC-0105): A seams_deferred snapshot applies the limited
-/// policy — severity downgrade (WARNING → INFORMATION) and gap-record
-/// suppression exactly like other non-full statuses (stale/cache_limited/limited).
+/// policy — seam downgrade and gap-record suppression like other non-full
+/// statuses (stale/cache_limited/limited). Finding severity is the exception
+/// (#17338, `finding_severity_ignores_seam_inventory_state`).
 /// This test verifies `snapshot_run_status` + `is_full_run` wiring in
 /// diagnostics.rs by checking the `seams_deferred` flag flow through the
 /// snapshot-construction path via `workspace_diagnostics_with_config`.

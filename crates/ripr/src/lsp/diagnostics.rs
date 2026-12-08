@@ -1807,7 +1807,8 @@ pub(super) fn workspace_diagnostics_with_config_and_open_rust_paths_and_progress
 
     // Validate gap artifacts first so we can determine run status before
     // assembling diagnostics. Run status governs severity downgrade/suppression
-    // policy: finding WARNINGs become INFORMATION. Gap-record diagnostics are
+    // policy: finding WARNINGs become INFORMATION (unless the seam inventory is
+    // the only limitation, #17338). Gap-record diagnostics are
     // normally suppressed outside a full run, with one narrow exception for a
     // usable, preview-only ledger: preview languages are intentionally limited,
     // but their producer-backed advisory evidence still belongs in the editor.
@@ -1936,6 +1937,14 @@ pub(super) fn workspace_diagnostics_with_config_and_open_rust_paths_and_progress
         analysis_outcome.as_ref(),
     );
     let is_full_run = run_status == "full";
+    let finding_severity_full = finding_severity_run_is_full(
+        &status_findings,
+        &gap_artifact_report.rejections,
+        &gap_artifact_report.artifacts,
+        partial_scope.is_some(),
+        &component_outcomes,
+        analysis_outcome.as_ref(),
+    );
 
     // The session analyzed the saved worktree (#3183), so the witness
     // command replays that diff source against the workspace root, the same
@@ -1946,7 +1955,7 @@ pub(super) fn workspace_diagnostics_with_config_and_open_rust_paths_and_progress
         &root,
         &findings,
         config.repo_config().severity(),
-        is_full_run,
+        finding_severity_full,
         FindingDiagnosticProjection::new(
             config.diagnostic_profile,
             &config.position_encoding,
@@ -3014,8 +3023,9 @@ pub(super) fn oversized_diff_limited_diagnostics(
 /// `"limited_partial_scope"`, `"limited_incomplete_input"`, or
 /// `"seams_deferred"`. `"seams_deferred"` is
 /// returned when `defer_seam_inventory` is `true` and no other limitation
-/// applies; it is a member of the `limited` family for severity-downgrade
-/// policy purposes. `"limited_partial_scope"` (RIPR-PROP-0019) is returned
+/// applies; it is a member of the `limited` family for seam-downgrade and
+/// gap-suppression policy purposes (finding severity: see
+/// `finding_severity_run_is_full`). `"limited_partial_scope"` (RIPR-PROP-0019) is returned
 /// when the run analyzed a bounded partition of an over-budget diff; the
 /// run-level scope limitation dominates per-finding static limitations.
 #[cfg(test)]
@@ -3036,6 +3046,41 @@ pub(super) fn derive_run_status(
         component_outcomes,
         None,
     )
+}
+
+/// #17338: whether finding diagnostics keep their configured severity, or
+/// downgrade WARNING to INFORMATION under the limited-run policy
+/// (RIPR-SPEC-0076).
+///
+/// Finding diagnostics come from the diff-scoped pass, which is complete
+/// whether or not the repo-wide seam inventory ran (RIPR-SPEC-0105), and every
+/// seam-inventory outcome records `findings_trustworthy`. So this is the one
+/// run-status derivation with the seam-inventory component and its interactive
+/// deferral left out: the same finding keeps one severity on open/save and after
+/// an explicit refresh. Seam diagnostics, gap-record suppression and the
+/// disclosed run status still use the full derivation.
+pub(super) fn finding_severity_run_is_full(
+    findings: &[Finding],
+    rejections: &[GapArtifactRejection],
+    gap_artifacts: &[super::gap_artifacts::ValidatedGapArtifact],
+    has_partial_scope: bool,
+    component_outcomes: &[ComponentOutcome],
+    analysis_outcome: Option<&AnalysisOutcome>,
+) -> bool {
+    let without_seam_inventory = component_outcomes
+        .iter()
+        .filter(|outcome| outcome.component != AnalysisComponent::SeamInventory)
+        .cloned()
+        .collect::<Vec<_>>();
+    derive_run_status_with_outcome(
+        findings,
+        rejections,
+        gap_artifacts,
+        false,
+        has_partial_scope,
+        &without_seam_inventory,
+        analysis_outcome,
+    ) == "full"
 }
 
 pub(super) fn derive_run_status_with_outcome(
