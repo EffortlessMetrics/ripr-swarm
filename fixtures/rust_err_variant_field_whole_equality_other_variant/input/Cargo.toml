@@ -1,0 +1,8 @@
+[package]
+name = "rust_err_variant_field_whole_equality_other_variant_fixture"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "rust_err_variant_field_whole_equality_other_variant_fixture"
+path = "src/lib.rs"
