@@ -54,6 +54,11 @@ impl Work {
 /// Runs one step with both traces on one worker and reads its work. A
 /// failed command, or a missing count, is an error rather than a zero.
 fn step(project: &Path, args: &[&str]) -> TestResult<(String, String, Work)> {
+    // The workspace's own default cache location, named explicitly: an
+    // inherited RIPR_CACHE_DIR shared across tests would make the cold steps
+    // warm. It stays under the ignored `target/`, so the repair fixture's
+    // tree stays clean, and is the same for every step of one subject.
+    let cache_dir = project.join("target/ripr/cache").display().to_string();
     let output = run_command_with_env(
         env!("CARGO_BIN_EXE_ripr"),
         project,
@@ -62,6 +67,7 @@ fn step(project: &Path, args: &[&str]) -> TestResult<(String, String, Work)> {
             (super::parse_work_budget::TRACE_ENV, "1"),
             (super::check_work_budget::TRACE_ENV, "1"),
             ("RAYON_NUM_THREADS", "1"),
+            ("RIPR_CACHE_DIR", &cache_dir),
         ],
     )?;
     let stdout = String::from_utf8(output.stdout)?;

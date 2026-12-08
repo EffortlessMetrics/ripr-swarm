@@ -191,8 +191,10 @@ It also fails when:
 - any step's line or rows are missing or malformed, or another language's
   parse count is not zero.
 
-Measured on 2026-12-08 (Linux x86_64, dev profile): identical counts in three
-runs from fresh fixtures. A single-gap step costs as much classifier work as
+Measured on 2026-12-08 (Linux x86_64, dev profile): identical counts in every
+run from fresh fixtures, on one or four CPUs, and with an inherited
+`RIPR_CACHE_DIR`: each step points `RIPR_CACHE_DIR` at its own workspace's
+`target/ripr/cache`, so a shared cache cannot make a cold step warm. A single-gap step costs as much classifier work as
 the whole check today, because `explain` and `context` classify every probe in
 the diff before selecting one; the relation pins that as a ceiling rather than
 an aim.
