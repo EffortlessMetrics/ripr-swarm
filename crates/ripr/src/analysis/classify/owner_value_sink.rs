@@ -11,6 +11,13 @@
 //! an argument a helper may ignore, and a lazy arm or closure that may never
 //! run.
 //!
+//! A one-argument helper is read as forwarding its argument, except a helper
+//! the test's own file declares once whose body never reads its parameter
+//! (#17066: `fn ignore(v: bool) -> bool { let _ = v; true }`). A helper the
+//! file does not declare, or one that reads its parameter and still answers
+//! a constant (`fn f(v: bool) -> bool { v || true }`), keeps the forwarding
+//! reading: a static limit, not a claim that the helper forwards.
+//!
 //! This module answers one question about one assertion: does the owner
 //! call's value reach a compared operand? It reads the compared operands only
 //! (never the message arguments) and follows a `let` the operand names when
@@ -181,6 +188,7 @@ pub(in crate::analysis) fn owner_field_value_flow(
     owner: &str,
     kept_field: Option<&str>,
     test_index: Option<&RustIndex>,
+    helper_ignores_argument: &dyn Fn(&str) -> bool,
 ) -> OwnerValueFlow {
     if owner.is_empty() {
         return OwnerValueFlow::Absent;
@@ -206,6 +214,7 @@ pub(in crate::analysis) fn owner_field_value_flow(
         credit: false,
         strict: false,
         test_index,
+        helper_ignores_argument,
         owner_aliases: OnceCell::new(),
     };
     let mut flow = OwnerValueFlow::Absent;
@@ -256,6 +265,7 @@ pub(in crate::analysis) fn owner_record_read_masked_anywhere(
         credit: false,
         strict: true,
         test_index: None,
+        helper_ignores_argument: &|_| false,
         owner_aliases: OnceCell::new(),
     };
     // A sub-expression the operand's own reading never visits (a closure
@@ -358,6 +368,7 @@ pub(in crate::analysis) fn bool_field_assertion(
         credit: true,
         strict: false,
         test_index: None,
+        helper_ignores_argument: &|_| false,
         owner_aliases: OnceCell::new(),
     };
     reader.inner(read.expr(), 0) == Sink::Record
@@ -604,7 +615,7 @@ fn has_identifier(text: &str, name: &str) -> bool {
 /// from text with string, char and comment contents erased, so a comma or
 /// bracket inside a literal cannot split an argument; the arguments
 /// themselves keep their source text.
-fn macro_arguments(call: &ast::MacroCall) -> Option<Vec<String>> {
+pub(super) fn macro_arguments(call: &ast::MacroCall) -> Option<Vec<String>> {
     let tokens = call.token_tree()?.syntax().text().to_string();
     let masked = mask_comments_and_strings(&tokens);
     // Masking preserves length, and the token tree keeps its one-byte
@@ -758,6 +769,9 @@ struct Reader<'a> {
     /// cannot follow to one `let` is not read as unrelated.
     strict: bool,
     test_index: Option<&'a RustIndex>,
+    /// #17066: whether a bare one-argument call of this name runs a helper
+    /// that never reads its argument ([`helper_ignores_its_argument`]).
+    helper_ignores_argument: &'a dyn Fn(&str) -> bool,
     owner_aliases: OnceCell<BTreeSet<String>>,
 }
 
@@ -1135,6 +1149,22 @@ impl Reader<'_> {
                 .is_some_and(|qualifier| WRAPPING_NEW_TYPES.contains(&qualifier))
         {
             return self.container(parts);
+        }
+        // #17066: a helper with only the owner's value to answer from can
+        // still ignore it (`fn ignore(v: bool) -> bool { let _ = v; true }`).
+        // Only a bare call the test cannot have rebound to a local reads
+        // the file's helper; the owner value it receives is masked.
+        if let [part] = parts.as_slice()
+            && *part != Sink::Absent
+            && callee.qualifier().is_none()
+            && !self
+                .test
+                .let_bindings
+                .iter()
+                .any(|binding| binding.name.trim_start_matches("r#") == name)
+            && (self.helper_ignores_argument)(&name)
+        {
+            return Sink::Masked;
         }
         // A function may ignore an argument when it has another input to
         // answer from (`first(true, over(10))`). A one-argument call is read
@@ -1529,6 +1559,153 @@ impl Reader<'_> {
         }
         initial
     }
+}
+
+/// #17066: whether `source`, the test's file, declares exactly one free
+/// `fn name` with exactly one parameter, and that function's body never reads
+/// the parameter. The parameter is `_`, or every use of its name is a
+/// discarding statement (`let _ = v;`, `_ = v;`, `v;`). Such a helper returns
+/// the same value for any argument, so an owner call passed to it cannot
+/// reach the comparison.
+///
+/// Fail-closed toward today's forwarding reading: a file that does not
+/// parse cleanly, a second item of that name anywhere in the file (another
+/// module's helper, a nested `fn`), a `use` that binds the name, a method, a
+/// destructuring or `ref`
+/// parameter, or any other mention of the name (a macro token, a field or
+/// path segment spelled the same) answers `false`. A helper that reads its
+/// parameter and still answers a constant is not recognised here.
+pub(in crate::analysis) fn helper_ignores_its_argument(source: &str, name: &str) -> bool {
+    let Some(parse) = parse_clean_source_file_memoized(source) else {
+        return false;
+    };
+    let tree = parse.tree();
+    let mut helpers = tree
+        .syntax()
+        .descendants()
+        .filter_map(ast::Fn::cast)
+        .filter(|item| {
+            item.name()
+                .is_some_and(|bound| bound.text().trim_start_matches("r#") == name)
+        });
+    let (Some(helper), None) = (helpers.next(), helpers.next()) else {
+        return false;
+    };
+    // #17066 review: a `use` that binds the name (`use crate::fwd::ignore;`,
+    // `use x::y as ignore;`) may be what the test calls, with the declared
+    // helper sitting unused in another module.
+    if tree
+        .syntax()
+        .descendants()
+        .filter_map(ast::UseTree::cast)
+        .any(|leaf| {
+            leaf.use_tree_list().is_none()
+                && match leaf.rename() {
+                    Some(rename) => rename
+                        .name()
+                        .is_some_and(|bound| bound.text().trim_start_matches("r#") == name),
+                    None => leaf
+                        .path()
+                        .and_then(|path| path.segment())
+                        .and_then(|segment| segment.name_ref())
+                        .is_some_and(|bound| bound.text().trim_start_matches("r#") == name),
+                }
+        })
+    {
+        return false;
+    }
+    if helper
+        .syntax()
+        .parent()
+        .is_some_and(|parent| ast::AssocItemList::can_cast(parent.kind()))
+    {
+        return false;
+    }
+    let Some(params) = helper.param_list() else {
+        return false;
+    };
+    if params.self_param().is_some() {
+        return false;
+    }
+    let mut each = params.params();
+    let (Some(param), None) = (each.next(), each.next()) else {
+        return false;
+    };
+    let Some(body) = helper.body() else {
+        return false;
+    };
+    match param.pat() {
+        Some(ast::Pat::WildcardPat(_)) => true,
+        Some(ast::Pat::IdentPat(pattern))
+            if pattern.pat().is_none() && pattern.ref_token().is_none() =>
+        {
+            pattern
+                .name()
+                .is_some_and(|bound| !body_reads_name(&body, bound.text().trim_start_matches("r#")))
+        }
+        _ => false,
+    }
+}
+
+/// Whether `body` mentions `name` anywhere but a discarding statement. A
+/// macro's tokens (format strings included) count as a read.
+fn body_reads_name(body: &ast::BlockExpr, name: &str) -> bool {
+    let in_macro = body
+        .syntax()
+        .descendants()
+        .filter_map(ast::TokenTree::cast)
+        .any(|tree| contains_as_whole_word(&tree.syntax().text().to_string(), name));
+    in_macro
+        || body
+            .syntax()
+            .descendants()
+            .filter_map(ast::NameRef::cast)
+            .filter(|reference| reference.text().trim_start_matches("r#") == name)
+            .any(|reference| !is_discarded_read(&reference))
+}
+
+/// Whether `reference` is the whole of a bare path expression whose value a
+/// statement drops: `let _ = v;`, `_ = v;` or `v;`.
+fn is_discarded_read(reference: &ast::NameRef) -> bool {
+    let Some(segment) = reference.syntax().parent().and_then(ast::PathSegment::cast) else {
+        return false;
+    };
+    let path = segment.parent_path();
+    if path.qualifier().is_some() {
+        return false;
+    }
+    let Some(expr) = path.syntax().parent().and_then(ast::PathExpr::cast) else {
+        return false;
+    };
+    let Some(parent) = expr.syntax().parent() else {
+        return false;
+    };
+    if let Some(statement) = ast::LetStmt::cast(parent.clone()) {
+        return matches!(statement.pat(), Some(ast::Pat::WildcardPat(_)))
+            && statement.let_else().is_none()
+            && statement
+                .initializer()
+                .is_some_and(|initializer| initializer.syntax() == expr.syntax());
+    }
+    if let Some(statement) = ast::ExprStmt::cast(parent.clone()) {
+        return statement
+            .expr()
+            .is_some_and(|value| value.syntax() == expr.syntax());
+    }
+    if let Some(assignment) = ast::BinExpr::cast(parent) {
+        return matches!(
+            assignment.op_kind(),
+            Some(ast::BinaryOp::Assignment { op: None })
+        ) && matches!(assignment.lhs(), Some(ast::Expr::UnderscoreExpr(_)))
+            && assignment
+                .rhs()
+                .is_some_and(|value| value.syntax() == expr.syntax())
+            && assignment
+                .syntax()
+                .parent()
+                .is_some_and(|statement| ast::ExprStmt::can_cast(statement.kind()));
+    }
+    false
 }
 
 /// `text` parsed as one expression.

@@ -1816,6 +1816,7 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
     let mut no_strong = 0usize;
     let mut orthogonal = 0usize;
     let mut family_selection = 0usize;
+    let mut direct_through_module = 0usize;
     for entry in fs::read_dir(&fixture_root).map_err(|error| error.to_string())? {
         let entry = entry.map_err(|error| error.to_string())?;
         let name = entry.file_name().to_string_lossy().to_string();
@@ -1876,6 +1877,16 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
                     no_strong += 1;
                     if !eligible {
                         return Err(format!("no-strong fixture denied: {name}"));
+                    }
+                }
+                // #16973: a strong oracle on `src.lib.months(...)` through
+                // `import src.lib` aligns directly, but the ledger has no
+                // delegatable route for that pair, so the card stays out of
+                // agent packets (fail-closed).
+                (Some("direct"), Some("strong_oracle_observes_owner_call_through_module")) => {
+                    direct_through_module += 1;
+                    if eligible {
+                        return Err(format!("through-module fixture eligible: {name}"));
                     }
                 }
                 (_, Some("no_family_relevant_assertion"))
@@ -2116,6 +2127,8 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
     // the strong result assertion on `tick`, one more direct-aligned card.
     // The private-container assert-message fixture also pins the owner
     // return on a bound receiver and needs a recorded-value discriminator.
+    // #16300: the row on the retained sequence misses the scalar in
+    // python_match_or_mixed_sequence, adding one direct-aligned card.
     // #15292: `python_related_test_changed_parameter_keyword` places no
     // input at `age >= max_age`; its weak card names the boundary, one
     // more direct-aligned card.
@@ -2124,7 +2137,22 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
     // raise; its card reads `no_family_relevant_assertion` and stays
     // packet-ineligible, one more family-selection card. With #12539's
     // `python_family_selection_passed_over_card` the inventory reads four.
-    if (direct, no_strong, orthogonal, family_selection) != (43, 37, 51, 4) {
+    // #15356: `python_imported_builtin_alias_raise_match` keeps an exact
+    // context on an imported class its module binds as a builtin alias
+    // weakly exposed; its card reads `no_family_relevant_assertion` and
+    // stays packet-ineligible, a fifth family-selection card.
+    // #16973: `python_constant_arithmetic_no_exposed_credit` keeps a changed
+    // divisor no related call separates weakly exposed; its card names a
+    // separating input and stays direct-aligned, one more direct card.
+    // `python_constant_arithmetic_qualified_import_no_exposed_credit` is the
+    // same gap through `import src.lib`; its card aligns through the module
+    // and is counted on its own below.
+    if direct_through_module != 1 {
+        return Err(format!(
+            "corpus inventory drift: direct_through_module={direct_through_module}"
+        ));
+    }
+    if (direct, no_strong, orthogonal, family_selection) != (45, 37, 51, 5) {
         return Err(format!(
             "corpus inventory drift: direct={direct}, unknown={no_strong}, orthogonal={orthogonal}, family_selection={family_selection}"
         ));
@@ -2344,6 +2372,102 @@ fn check_output_typescript_repair_packet_becomes_agent_packet_gap_record() -> Re
     assert!(
         packet.contains("\"receipt_status\": \"available\""),
         "expected packet receipt availability in {packet}"
+    );
+    Ok(())
+}
+
+#[test]
+fn check_output_typescript_family_no_action_preserves_language() {
+    for language in ["typescript", "javascript"] {
+        let payload = serde_json::json!({
+            "findings": [{
+                "id": format!("probe:src_discount.js:typescript_preview:2396aec1:no_action:{language}"),
+                "language": language,
+                "language_status": "preview",
+                "classification": "exposed",
+                "probe": {"file": "src/discount.js", "line": 2, "family": "predicate"}
+            }]
+        });
+        let report = check_output_ledger(payload.to_string());
+        assert_eq!(report.records.len(), 1, "{language}: {:?}", report.warnings);
+        let record = &report.records[0];
+        assert_eq!(record.language, language);
+        assert_eq!(record.repairability, "no_action");
+        // The synthesized identity stays in the TypeScript-family namespace
+        // while the record reports the producer language.
+        assert!(
+            record
+                .canonical_gap_id
+                .starts_with("gap:typescript:src/discount.js:"),
+            "{language}: {}",
+            record.canonical_gap_id
+        );
+        assert_eq!(record.gap_id, format!("gap:pr:{}", record.canonical_gap_id));
+    }
+}
+
+#[test]
+fn check_output_typescript_family_repair_packet_preserves_language() -> Result<(), String> {
+    for language in ["typescript", "javascript"] {
+        for supplied_id in [true, false] {
+            let mut packet = serde_json::json!({
+                "source": "typescript_preview_projection",
+                "gap_id": format!("probe:src_discount.js:typescript_preview:2396aec1:{language}"),
+                "language": language,
+                "language_status": "preview",
+                "authority_boundary": "preview_advisory_only",
+                "file": "src/discount.js",
+                "line": 2,
+                "owner": "applyDiscount",
+                "verify_command": "jest tests/discount.test.js",
+                "receipt_command": "ripr receipt write --gap gap:typescript:typescript_preview:2396aec1 --verify-command 'jest tests/discount.test.js' --status not_run",
+                "allowed_edit_surface": ["tests/discount.test.js"],
+                "assertion_shape": "expect(applyDiscount(100, 100)).toBe(expected)",
+                "repair_kind": "AddBoundaryAssertion",
+                "target_test": "tests/discount.test.js::discounts",
+                "missing_discriminator": "amount == threshold"
+            });
+            if supplied_id {
+                packet["canonical_gap_id"] =
+                    Value::from("gap:typescript:typescript_preview:2396aec1");
+            }
+            let payload = serde_json::json!({
+                "findings": [{
+                    "id": format!("probe:src_discount.js:typescript_preview:2396aec1:{language}"),
+                    "language": language,
+                    "language_status": "preview",
+                    "classification": "weakly_exposed",
+                    "probe": {"file": "src/discount.js", "line": 2, "family": "predicate"},
+                    "related_tests": [{"name": "discounts", "file": "tests/discount.test.js", "line": 3}],
+                    "typescript_preview_card": {"changed_behavior": "predicate changed"},
+                    "typescript_repair_packet": packet
+                }]
+            });
+            let report = check_output_ledger(payload.to_string());
+            assert_eq!(report.records.len(), 1, "{language}: {:?}", report.warnings);
+            let record = &report.records[0];
+            assert_eq!(record.language, language);
+            let expected = if supplied_id {
+                "gap:typescript:typescript_preview:2396aec1".to_string()
+            } else {
+                "gap:typescript:check-output:item_0".to_string()
+            };
+            assert_eq!(
+                record.canonical_gap_id, expected,
+                "{language} {supplied_id}"
+            );
+            assert_eq!(record.gap_id, format!("gap:pr:{expected}"));
+        }
+    }
+
+    let mut mismatched: Value = serde_json::from_str(&typescript_preview_gap_before_check_output())
+        .map_err(|error| format!("parse TypeScript fixture: {error}"))?;
+    mismatched["findings"][0]["language"] = Value::from("javascript");
+    assert!(
+        check_output_ledger(mismatched.to_string())
+            .records
+            .is_empty(),
+        "a packet/finding language mismatch must fail closed"
     );
     Ok(())
 }
@@ -5395,4 +5519,95 @@ fn a_hand_written_minimal_repo_exposure_document_earns_no_coverage() {
         records_json: Ok(enveloped.to_string()),
     });
     assert!(report.analysis_coverage.is_none());
+}
+
+#[test]
+fn rust_repo_exposure_carries_only_one_complete_drafted_boundary() -> Result<(), String> {
+    let positive = serde_json::json!({
+        "value": "threshold (equality boundary)",
+        "reason": "the existing tests never exercise equality",
+        "flow_sink": null,
+        "drafted_boundary": {"arguments": ["100", "100"], "expected": "90"}
+    });
+    let mut no_expected = positive.clone();
+    no_expected["drafted_boundary"]["expected"] = Value::Null;
+    let mut blank_arg = positive.clone();
+    blank_arg["drafted_boundary"]["arguments"] = serde_json::json!(["100", " "]);
+    let mut malformed_reason = positive.clone();
+    malformed_reason["reason"] = serde_json::json!([]);
+    for (label, missing, expected) in [
+        (
+            "complete",
+            serde_json::json!([positive.clone()]),
+            Some("threshold (equality boundary)"),
+        ),
+        ("absent", serde_json::json!([]), None),
+        (
+            "ambiguous",
+            serde_json::json!([positive.clone(), positive]),
+            None,
+        ),
+        ("no expected", serde_json::json!([no_expected]), None),
+        ("blank argument", serde_json::json!([blank_arg]), None),
+        (
+            "malformed reason",
+            serde_json::json!([malformed_reason]),
+            None,
+        ),
+    ] {
+        let mut seam =
+            make_repo_exposure_seam("actionable", "add_focused_test", "predicate_boundary");
+        seam["evidence_record"]["missing_discriminators"] = missing;
+        seam["evidence_record"]["recommendation"]["assertion_shape"]["example"] =
+            serde_json::json!("assert_eq!(discount(100, 100), 90)");
+        seam["evidence_record"]["canonical_item"]["receipt_command"] = serde_json::json!(
+            "ripr agent receipt --root . --verify-json target/ripr/workflow/agent-verify.json --seam-id seam:test --json"
+        );
+        let records =
+            gap_records_from_repo_exposure_json(&serde_json::json!({"seams": [seam]}).to_string())?;
+        let [record] = records.as_slice() else {
+            return Err(format!("{label}: expected one record"));
+        };
+        let route = record.repair_route.as_ref().ok_or("missing route")?;
+        assert_eq!(route.route_kind, "AddBoundaryAssertion", "{label}");
+        assert_eq!(
+            route.target_file.as_deref(),
+            Some("tests/lib_test.rs"),
+            "{label}"
+        );
+        assert_eq!(route.missing_discriminator.as_deref(), expected, "{label}");
+        let packet = crate::output::agent_seam_packets::render_agent_gap_record_packet_json(
+            "ledger.json",
+            record,
+        )?;
+        let packet: Value = serde_json::from_str(&packet).map_err(|err| err.to_string())?;
+        let p = &packet["packets"][0];
+        let copyable = p["llm_guidance"]["copyable_packet"]["markdown"]
+            .as_str()
+            .ok_or("missing markdown")?;
+        if expected.is_some() {
+            assert_eq!(p["task"], "write_targeted_test", "{label}");
+            assert_eq!(
+                p["recommended_test"]["file"], "tests/lib_test.rs",
+                "{label}"
+            );
+            assert!(p["recommended_test"]["name"].is_null(), "{label}");
+            assert!(
+                copyable.contains("leave existing tests unchanged"),
+                "{label}"
+            );
+        } else {
+            assert_eq!(p["task"], "inspect_static_limitation", "{label}");
+            assert!(p["recommended_test"]["file"].is_null(), "{label}");
+            assert!(
+                copyable.contains("Do not write or promote a targeted test"),
+                "{label}"
+            );
+        }
+        assert!(
+            !copyable.contains("Add or strengthen this check"),
+            "{label}"
+        );
+    }
+    Ok(())
 }

@@ -469,6 +469,20 @@ Updated:
 Reason:
 RIPR-SPEC-0122: describe the Hidden and removed-code test evidence without assuming owner reach (#16456)
 
+RIPR-SPEC-0224: project the selected related-test observer or disclose that no eligible row identifies one (#15347).
+
+Command:
+`cargo xtask goldens bless match_arm_tuple_terminal_imported_formatter --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+
+## Pending — match_arm_tuple_terminal_imported_formatter (38)
+
+Reason:
+RIPR-SPEC-0093: hosted formatting-only re-bless (renderer prose drift; PR #17185 merge 775a7772cd68208d06e36ba827c2d16b89e3dcd1; run https://github.com/EffortlessMetrics/ripr-swarm/actions/runs/47878954238); note: Evidence legend prints once after the top finding (DX default-output layout); re-bless after main merge 775a7772
+
 Command:
 `cargo xtask goldens bless match_arm_tuple_terminal_imported_formatter --reason "..."`
 

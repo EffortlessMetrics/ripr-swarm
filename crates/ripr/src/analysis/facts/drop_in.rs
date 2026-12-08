@@ -126,10 +126,7 @@ fn audited_version_locked(directory: &Path, krate: &str) -> bool {
         })
 }
 
-type LiteralJsonMemo = Option<(
-    String,
-    Option<crate::analysis::workspace::LiteralJsonIdentity>,
-)>;
+use crate::analysis::workspace::ProviderPass;
 
 /// The key a binding scan passes to its verification callback for a plain
 /// `use alloc::<macro>;` import (#15263). It is not a crate name (it holds
@@ -142,9 +139,8 @@ pub(crate) const ALLOC_MACRO_IMPORT_ROOT: &str = "alloc::<macro import>";
 /// file's directory. Clones share the cache.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct DropInManifests {
-    root: Option<PathBuf>,
+    providers: Option<Arc<ProviderPass>>,
     json_root_eligibility: Arc<crate::analysis::workspace::JsonRootEligibilityMemo>,
-    json: Arc<Mutex<LiteralJsonMemo>>,
     json_verdicts: Arc<Mutex<BTreeMap<PathBuf, bool>>>,
     verdicts: Arc<Mutex<BTreeMap<(PathBuf, String), bool>>>,
     standard_roots: Arc<Mutex<BTreeMap<(PathBuf, String), bool>>>,
@@ -155,7 +151,7 @@ pub(crate) struct DropInManifests {
 impl DropInManifests {
     /// Whether two snapshots share the same cached manifest authority.
     pub(crate) fn same_authority(&self, other: &Self) -> bool {
-        self.root == other.root
+        self.root() == other.root()
             && Arc::ptr_eq(&self.verdicts, &other.verdicts)
             && Arc::ptr_eq(&self.standard_roots, &other.standard_roots)
     }
@@ -218,20 +214,37 @@ impl DropInManifests {
     /// The workspace root the manifests are read under, `None` for an index
     /// assembled without one.
     pub(crate) fn root(&self) -> Option<&Path> {
-        self.root.as_deref()
+        self.providers.as_deref().map(ProviderPass::root)
     }
 
     pub(crate) fn new(root: &Path) -> Self {
+        Self::with_providers(Arc::new(ProviderPass::new(root)))
+    }
+
+    pub(crate) fn with_providers(providers: Arc<ProviderPass>) -> Self {
         Self {
-            root: Some(root.to_path_buf()),
+            providers: Some(providers),
             json_root_eligibility: Arc::default(),
-            json: Arc::default(),
             json_verdicts: Arc::default(),
             verdicts: Arc::default(),
             standard_roots: Arc::default(),
             #[cfg(test)]
             before_standard_lock: Arc::default(),
         }
+    }
+
+    pub(crate) fn providers_for(&self, root: &Path) -> Arc<ProviderPass> {
+        self.providers
+            .as_ref()
+            .filter(|pass| {
+                pass.root() == root
+                    || pass
+                        .root()
+                        .canonicalize()
+                        .is_ok_and(|canonical| canonical == root)
+            })
+            .cloned()
+            .unwrap_or_else(|| Arc::new(ProviderPass::new(root)))
     }
 
     /// Closed literal json! admission requires a fresh resolved registry edge
@@ -243,7 +256,7 @@ impl DropInManifests {
     /// snapshot for each question made a check of ripr's own tree ten times
     /// slower (#16038).
     pub(crate) fn verified_literal_json(&self, file: &Path) -> bool {
-        let Some(root) = &self.root else {
+        let Some(root) = self.root() else {
             return false;
         };
         let key = root.join(file);
@@ -270,37 +283,26 @@ impl DropInManifests {
         let Some(directory) = directory else {
             return false;
         };
-        let Some(snapshot) = crate::analysis::workspace::config_snapshot_identity(root) else {
+        let Some(providers) = &self.providers else {
             return false;
         };
-        let Ok(mut memo) = self.json.lock() else {
-            return false;
-        };
-        if memo
-            .as_ref()
-            .is_none_or(|(previous, _)| *previous != snapshot)
-        {
-            let identity = crate::analysis::workspace::verified_json_identity(root);
-            if crate::analysis::workspace::config_snapshot_identity(root).as_ref()
-                != Some(&snapshot)
-            {
-                return false;
-            }
-            *memo = Some((snapshot, identity));
-        }
-        if crate::analysis::workspace::config_snapshot_identity(&directory).is_none() {
-            return false;
-        }
-        memo.as_ref()
-            .and_then(|(_, identity)| identity.as_ref())
-            .is_some_and(|identity| identity.admits_file(root, file))
+        providers
+            .json()
+            .result()
+            .ok()
+            .flatten()
+            .is_some_and(|identity| {
+                identity.snapshot_matches(root)
+                    && crate::analysis::workspace::config_snapshot_identity(&directory).is_some()
+                    && identity.admits_file(root, file)
+            })
     }
 
     /// Whether `krate`, imported by `file`, is the plain registry package of
     /// that name. `file` is root-relative, as index and dependent-scope paths
     /// are; an absolute path is used as is.
     pub(crate) fn verified(&self, file: &Path, krate: &str) -> bool {
-        let Some(root) = &self.root else {
+        let Some(root) = self.root() else {
             return false;
         };
         let file = root.join(file);
@@ -353,7 +355,9 @@ impl DropInManifests {
     }
 
     fn manifest_unbound_root(&self, file: &Path, krate: &str) -> bool {
-        let Some(root) = &self.root else { return false };
+        let Some(root) = self.root() else {
+            return false;
+        };
         let file = root.join(file);
         let Some(directory) = file.parent() else {
             return false;

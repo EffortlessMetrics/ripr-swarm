@@ -745,7 +745,7 @@ kind = "rust_toolchain_pin"
 owner = "lsp/editor"
 surface = "editor"
 classification = "config"
-reason = "Names the wasm32-wasip2 target so rustup installs it when Zed builds the extension under the repository's 1.95.0 pin (#4460)."
+reason = "Names the wasm32-wasip2 target so rustup installs it when Zed builds the extension under the repository's exact compiler pin (#4460)."
 covered_by = ["cd editors/zed && cargo build --locked --release --target wasm32-wasip2"]
 
 # ---------------------------------------------------------------------------
@@ -1048,6 +1048,15 @@ surface = "fixtures"
 classification = "fixture"
 reason = "Pinned upstream Kani contract examples and an authored no-promotion report projection; no native-run capture claim."
 covered_by = ["cargo test -p ripr --test kani_report_cli"]
+
+[[allow]]
+glob = "xtask/tests/fixtures/sarif-2.1.0/sarif-schema-2.1.0.json"
+kind = "external_schema_fixture"
+owner = "output/sarif"
+surface = "fixtures"
+classification = "fixture"
+reason = "Value-identical one-line copy of the normative OASIS SARIF 2.1.0 errata01 JSON schema (provenance and SHA-256s in the sibling README); rendered SARIF and committed SARIF goldens are validated against it."
+covered_by = ["cargo test -p xtask output_properties::committed_sarif_goldens_validate_against_oasis_schema", "cargo xtask check-file-policy"]
 
 [[allow]]
 glob = "xtask/tests/fixtures/kani-cover-evidence/provenance.json"

@@ -229,6 +229,31 @@ Test discovery:
   carry this one decision; renderers never read the filesystem, and the
   native pytest route accepts only `python`, `.venv/bin/python` or
   `venv/bin/python` as its program
+- a `src/`-layout project (packages under `src/`, no `src/__init__.py`)
+  imports its own package only when something puts it on the import path
+  (#15619). When nothing statically does, a pytest route run from that
+  project directory drops from `high` to `medium`, because it fails with
+  `found no collectors` until the project is installed. Established means a
+  pytest `pythonpath` setting naming `src` (`pyproject.toml`, `pytest.ini`,
+  `setup.cfg`, `tox.ini`), a `conftest.py` pytest loads for the test (the
+  project directory and every directory down to the test's) whose code
+  calls `sys.path.insert`, `append` or `extend` with a string naming a `src`
+  directory, or the project venv's `site-packages` holding the package, an
+  `__editable__` hook or a `.pth` naming a `src` directory. The cap is
+  skipped only when the test file and those `conftest.py` files are read
+  and none may need `src` on the import path: `python -m pytest` puts the
+  project directory on `sys.path`, so `from src.pkg import ...` resolves
+  `src` as a namespace package and keeps `high`. The files are read with the
+  Python lexer, so strings, comments, continuations and one-line compound
+  statements are handled as Python handles them (#17314). It fails closed: a
+  bare import of a `src` package, an import of a helper module beside the
+  project or test (relative imports included), `importlib.import_module` or
+  `__import__` of such a module or of anything but a complete plain string
+  literal, the name `pytest_plugins` in code, and a test or conftest file
+  that cannot be read or tokenized all keep the cap. For a nested project
+  the test path is taken relative to that project. A test file
+  under `src/` is left alone: pytest's default import mode puts its package
+  root on `sys.path`
 
 The default name prefix is case-sensitive and does not require an underscore:
 `test`, `testCamelCase`, and `test_with_underscore` all qualify. `_test_private`,
@@ -1959,7 +1984,15 @@ commands then follow that card's route instead of the diff-first
 command, unless the card carries one; then the test edit, the card's verify
 command, and the receipt command), and that `ripr first-pr`
 can route an existing Python preview GapRecord into a preview-limited
-start-here packet for a Python project root. The first-PR mapping also covers
+start-here packet for a Python project root. A Python project root is one with
+Python markers or source at the root, or one whose resolved `ripr.toml` (its
+own or one inherited from an ancestor, as `ripr check` resolves it) explicitly
+enables Python while Python source sits below it (a nested `py/pyproject.toml`
+layout `ripr check` already analyzes, #15573); first-pr's root admission,
+project preflight row and check-output ledger route share that one decision.
+No config, a config enabling only another language, or a tooling-only
+`pyproject.toml` with no Python source does not admit the root, and the
+`wrong_root` reason names any Python packages found below it. The first-PR mapping also covers
 the direct `--check-output <check.json>` bridge that materializes the
 check-output-derived gap decision ledger before selecting the same preview
 Python repair card. When that start-here packet ends with a

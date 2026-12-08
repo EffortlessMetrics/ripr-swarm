@@ -9671,3 +9671,168 @@ fn uncommitted_inline_target_refuses_every_surface_and_names_the_commit() -> Res
     }
     Ok(())
 }
+
+/// A ready packet carries the route that closes its item: the card's test
+/// goal, the worktree re-check with the snapshot's base, and a close-out on
+/// the same canonical id. After that re-check the session attempt reads
+/// `superseded`, and its data routes to the gap read instead of only to a
+/// fresh prepare, so an agent that follows the packet reaches the moved gap.
+#[test]
+fn ready_packet_routes_the_test_edit_to_a_gap_close_out() -> Result<(), String> {
+    const REFRESH_TIMEOUT: Duration = Duration::from_mins(3);
+    const REPLY_TIMEOUT: Duration = Duration::from_mins(1);
+    let changed = ERRVAR_BASE.replace("Err(E::Empty)", "Err(E::TooLong)");
+    let root = install_inline_fixture("errvar-close-out", ERRVAR_BASE, &changed)?;
+    let _guard = FixtureGuard { root: root.clone() };
+    let mut session = SequentialStdio::spawn(&root)?;
+    session.call("discover", "server/discover", json!({}), REPLY_TIMEOUT)?;
+    let refresh = session.call_tool(
+        "refresh",
+        "ripr_refresh",
+        json!({ "base": "main" }),
+        REFRESH_TIMEOUT,
+    )?;
+    structured_tool_success(&refresh, "ripr_refresh")?;
+    let list = session.call_tool("list", "ripr_list_gaps", json!({}), REPLY_TIMEOUT)?;
+    let list = structured_tool_success(&list, "ripr_list_gaps")?;
+    let before = list
+        .pointer("/items")
+        .and_then(Value::as_array)
+        .and_then(|items| {
+            items.iter().find(|item| {
+                item.pointer("/canonical_id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| id.contains("err_e_toolong"))
+            })
+        })
+        .ok_or_else(|| format!("no err_e_toolong item: {list}"))?
+        .clone();
+    let canonical_id = before
+        .pointer("/canonical_id")
+        .and_then(Value::as_str)
+        .ok_or("item omitted canonical_id")?
+        .to_string();
+    let prepare = session.call_tool(
+        "prepare",
+        "ripr_prepare_repair",
+        json!({ "canonical_id": canonical_id }),
+        REPLY_TIMEOUT,
+    )?;
+    let packet = structured_prepare_document(&prepare, "ripr_prepare_repair")?;
+    if packet["repair_packet_ready"] != true {
+        return Err(format!("the fixture item must be ready: {packet}"));
+    }
+    let card = session.call_tool(
+        "card",
+        "ripr_get_repair_card",
+        json!({ "canonical_id": canonical_id }),
+        REPLY_TIMEOUT,
+    )?;
+    let card = card
+        .pointer("/result/structuredContent/card")
+        .ok_or_else(|| format!("card missing: {card}"))?
+        .clone();
+    let next = packet.pointer("/next").ok_or("ready packet omitted next")?;
+    let goal = next.pointer("/test_goal").ok_or("next omitted test_goal")?;
+    // The packet names the card's own goal, and a real one: the fixture's
+    // weak `is_err()` test is missing the variant discriminator.
+    let blocker = goal["missing_discriminator"].as_str().unwrap_or_default();
+    if next["kind"] != "edit_focused_test"
+        || card["exact_blocker"].as_str() != Some(blocker)
+        || !blocker.contains("TooLong")
+        || goal["suggested_assertion"] != card["assertion_goal_detail"]
+    {
+        return Err(format!(
+            "packet goal must be the card's: {goal} card {card}"
+        ));
+    }
+    if next.pointer("/after_editing_tests/mcp")
+        != Some(
+            &json!({ "tool": "ripr_refresh", "arguments": { "source": "worktree", "base": "main" } }),
+        )
+        || next.pointer("/close_out/mcp")
+            != Some(
+                &json!({ "tool": "ripr_get_gap", "arguments": { "canonical_id": canonical_id } }),
+            )
+    {
+        return Err(format!("next must name the re-check and close-out: {next}"));
+    }
+    // No stop condition may tell the agent to prepare again after its own
+    // re-check; the move away from the snapshot it names excludes the edit.
+    let stops = packet["stop_conditions"].to_string();
+    if !stops.contains("close_out") || stops.contains("and prepare a fresh transaction") {
+        return Err(format!("stop conditions contradict the close-out: {stops}"));
+    }
+    let attempt_id = packet
+        .pointer("/attempt/attempt_id")
+        .and_then(Value::as_str)
+        .ok_or("ready packet omitted attempt_id")?
+        .to_string();
+
+    // The agent's edit: pin the changed variant.
+    let edited = changed.replace(
+        "    #[test]\n    fn ok_len()",
+        "    #[test]\n    fn empty_is_too_long() { assert_eq!(check(\"\"), Err(E::TooLong)); }\n    #[test]\n    fn ok_len()",
+    );
+    if edited == changed {
+        return Err("the fixture edit did not apply".to_string());
+    }
+    std::fs::write(root.join("src/lib.rs"), edited).map_err(|error| error.to_string())?;
+    let recheck = session.call_tool(
+        "recheck",
+        "ripr_refresh",
+        next.pointer("/after_editing_tests/mcp/arguments")
+            .cloned()
+            .unwrap_or(Value::Null),
+        REFRESH_TIMEOUT,
+    )?;
+    structured_tool_success(&recheck, "ripr_refresh worktree")?;
+    let attempt = session.call_tool(
+        "attempt",
+        "ripr_get_repair_attempt",
+        json!({ "attempt_id": attempt_id }),
+        REPLY_TIMEOUT,
+    )?;
+    let receipt = session.call_tool(
+        "receipt",
+        "ripr_get_receipt_status",
+        json!({ "receipt_id": attempt_id }),
+        REPLY_TIMEOUT,
+    )?;
+    // Both reads of the superseded session attempt route to the close-out,
+    // in data and in the recovery text a text-only host reads.
+    let close_out =
+        json!({ "tool": "ripr_get_gap", "arguments": { "canonical_id": canonical_id } });
+    for (label, reply) in [("attempt", &attempt), ("receipt", &receipt)] {
+        let failure = reply
+            .pointer("/result/structuredContent/failure")
+            .ok_or_else(|| format!("the session {label} must read superseded: {reply}"))?;
+        let recovery = failure["recovery"].as_str().unwrap_or_default();
+        if failure["code"] != "superseded"
+            || failure.pointer("/data/next/close_out") != Some(&close_out)
+            || !recovery.contains("ripr_get_gap")
+            || recovery.contains("and prepare a fresh transaction")
+        {
+            return Err(format!(
+                "superseded {label} must route to the close-out: {reply}"
+            ));
+        }
+    }
+    let gap = session.call_tool(
+        "gap",
+        "ripr_get_gap",
+        next.pointer("/close_out/mcp/arguments")
+            .cloned()
+            .unwrap_or(Value::Null),
+        REPLY_TIMEOUT,
+    )?;
+    let gap = structured_tool_success(&gap, "ripr_get_gap close-out")?;
+    let class_before = before.pointer("/class").cloned().unwrap_or(Value::Null);
+    let class_after = gap.pointer("/item/class").cloned().unwrap_or(Value::Null);
+    if class_after != json!("exposed") || class_before == class_after {
+        return Err(format!(
+            "the close-out must show the moved gap: before {class_before} after {gap}"
+        ));
+    }
+    Ok(())
+}

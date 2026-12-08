@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tar::Builder;
 
-use crate::{command_success_owned, run_output, run_owned};
+use crate::run_output;
 
 pub(crate) fn release_server_archive(args: &[String]) -> Result<(), String> {
     if let Some(artifacts) = optional_release_arg(args, "packages-from") {
@@ -575,58 +575,6 @@ pub(crate) fn bound_descriptor_source(
         generation,
         expected_sha256,
     ))
-}
-
-pub(crate) fn release_upload_assets(args: &[String]) -> Result<(), String> {
-    let version = normalize_release_version(&required_release_arg(args, "version", "RAW_VERSION")?);
-    let tag = format!("v{version}");
-    if !command_success_owned(
-        "gh",
-        &["release".to_string(), "view".to_string(), tag.clone()],
-    )? {
-        run_owned(
-            "gh",
-            &[
-                "release".to_string(),
-                "create".to_string(),
-                tag.clone(),
-                "--title".to_string(),
-                format!("ripr {version}"),
-            ],
-        )?;
-    }
-
-    let mut upload_args = vec!["release".to_string(), "upload".to_string(), tag];
-    for path in release_server_public_asset_paths(Path::new("dist"), &version)? {
-        upload_args.push(path.to_string_lossy().to_string());
-    }
-    upload_args.push("--clobber".to_string());
-    run_owned("gh", &upload_args)
-}
-
-pub(crate) fn release_server_public_asset_paths(
-    dist_dir: &Path,
-    version: &str,
-) -> Result<Vec<PathBuf>, String> {
-    let assets = release_server_assets(dist_dir, version)?;
-    let mut paths = Vec::with_capacity(assets.len() * 2 + 2);
-    for asset in assets {
-        paths.push(dist_dir.join(&asset.file_name));
-        paths.push(dist_dir.join(format!("{}.sha256", asset.file_name)));
-    }
-    paths.push(dist_dir.join(format!("ripr-server-manifest-v{version}.json")));
-    paths.push(dist_dir.join("SHA256SUMS"));
-    for path in &paths {
-        let metadata = fs::symlink_metadata(path)
-            .map_err(|err| format!("release asset {} is unavailable: {err}", path.display()))?;
-        if !metadata.file_type().is_file() {
-            return Err(format!(
-                "release asset is not a regular file: {}",
-                path.display()
-            ));
-        }
-    }
-    Ok(paths)
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -1303,6 +1251,31 @@ pub(crate) fn hex_lower(bytes: &[u8]) -> String {
         output.push(char::from(HEX[usize::from(byte & 0x0f)]));
     }
     output
+}
+
+pub(crate) fn release_server_public_asset_paths(
+    dist_dir: &Path,
+    version: &str,
+) -> Result<Vec<PathBuf>, String> {
+    let assets = release_server_assets(dist_dir, version)?;
+    let mut paths = Vec::with_capacity(assets.len() * 2 + 2);
+    for asset in assets {
+        paths.push(dist_dir.join(&asset.file_name));
+        paths.push(dist_dir.join(format!("{}.sha256", asset.file_name)));
+    }
+    paths.push(dist_dir.join(format!("ripr-server-manifest-v{version}.json")));
+    paths.push(dist_dir.join("SHA256SUMS"));
+    for path in &paths {
+        let metadata = fs::symlink_metadata(path)
+            .map_err(|err| format!("release asset {} is unavailable: {err}", path.display()))?;
+        if !metadata.file_type().is_file() {
+            return Err(format!(
+                "release asset is not a regular file: {}",
+                path.display()
+            ));
+        }
+    }
+    Ok(paths)
 }
 
 fn sorted_dist_files(dist_dir: &Path) -> Result<Vec<PathBuf>, String> {

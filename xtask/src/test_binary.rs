@@ -1,37 +1,10 @@
-//! Resolve-only lookup for the built `ripr` analyzer binary in xtask unit tests.
+//! Select the analyzer for replay, feedback, report and eval-sweep refresh tests.
 //!
-//! Several test harnesses execute the real analyzer binary (never a stub) and
-//! bind its explicit identity (path, `--version`, sha256) into their records.
-//! `CARGO_BIN_EXE_ripr` is only set for integration tests inside the `ripr`
-//! package itself, so these cross-package unit tests must locate the binary on
-//! the filesystem. Resolution is strictly resolve-only: a test never spawns a
-//! nested `cargo build`, it reports the probed locations and asks for
-//! `cargo build -p ripr` first.
-//!
-//! Candidate order: the `RIPR_TEST_BINARY` explicit override first, then
-//! a configured `CARGO_LLVM_COV_TARGET_DIR` (public's coverage workflow
-//! exports this absolute path and binds the instrumented analyzer through it), then the active `CARGO_TARGET_DIR` (routed CI points it at
-//! scratch), then the workspace `target/` directory. The profile follows the
-//! test build itself (`cargo test --release` looks under `release/`).
-//!
-//! The explicit override is identity, not a hint: when `RIPR_TEST_BINARY` is
-//! configured (even empty), it must name the analyzer file or resolution
-//! fails closed — it never falls through to another executable. A configured
-//! (non-empty) llvm-cov target is likewise the selected coverage identity:
-//! its instrumented analyzer must exist or resolution fails closed, never
-//! falling back to an ordinary (uninstrumented) executable. Empty target-dir
-//! values are treated as unset. Relative target dirs resolve from the xtask
-//! package test cwd; an absolute explicit override avoids that ambiguity.
-//!
-//! [`resolve_built_ripr_binary`] is the pure core and is unit-tested below
-//! against staged synthetic target layouts.
-//!
-//! Adoption state in this repository: no harness or workflow calls this
-//! resolver yet. Public `ripr` #1800 wired it into the coverage workflow and
-//! four analyzer-spawning harnesses; the swarm coverage workflow pre-builds an
-//! ordinary analyzer (#3764) and the harnesses use `ripr_worktree_binary`.
-//! The candidate order below describes the resolver, not a workflow that
-//! exports these variables. #16128 tracks the adoption.
+//! Accept an explicit `RIPR_TEST_BINARY` or the analyzer under a selected
+//! `CARGO_LLVM_COV_TARGET_DIR`. Both selections fail closed. With neither
+//! configured, look in the ordinary Cargo target and the workspace target.
+//! The caller owns the build and its instrumentation. The swarm Coverage job selects the
+//! normal analyzer built in cargo-llvm-cov's target directory (#16128).
 
 use std::path::{Path, PathBuf};
 
@@ -72,9 +45,7 @@ pub(crate) fn resolve_built_ripr_binary(search: &BinarySearch) -> Result<String,
     let candidates = built_ripr_binary_candidates(search);
     for candidate in &candidates {
         if candidate.is_file() {
-            return std::path::absolute(candidate)
-                .map(|path| path.to_string_lossy().into_owned())
-                .map_err(|error| format!("resolve built ripr binary: {error}"));
+            return selected_path(candidate);
         }
     }
     Err(format!(
@@ -85,6 +56,16 @@ pub(crate) fn resolve_built_ripr_binary(search: &BinarySearch) -> Result<String,
             .collect::<Vec<_>>()
             .join(", ")
     ))
+}
+
+// These harnesses pass the selected path as a String. A lossy conversion
+// could name a different file when the replacement character occurs on disk.
+fn selected_path(path: &Path) -> Result<String, String> {
+    std::path::absolute(path)
+        .map_err(|error| format!("resolve built ripr binary: {error}"))?
+        .into_os_string()
+        .into_string()
+        .map_err(|path| format!("selected analyzer path is not UTF-8: {path:?}"))
 }
 
 /// Resolve the explicit override verbatim or fail closed: a configured
@@ -120,9 +101,7 @@ fn resolve_explicit_override(override_binary: &Path) -> Result<String, String> {
             override_binary.display()
         ));
     }
-    std::path::absolute(override_binary)
-        .map(|path| path.to_string_lossy().into_owned())
-        .map_err(|error| format!("resolve built ripr binary: {error}"))
+    selected_path(override_binary)
 }
 
 /// Resolve the selected coverage target or fail closed: a configured
@@ -135,9 +114,7 @@ fn resolve_llvm_cov_target(target_dir: &Path, profile: &str) -> Result<String, S
     let file_name = format!("ripr{}", std::env::consts::EXE_SUFFIX);
     let candidate = target_dir.join(profile).join(&file_name);
     if candidate.is_file() {
-        return std::path::absolute(&candidate)
-            .map(|path| path.to_string_lossy().into_owned())
-            .map_err(|error| format!("resolve built ripr binary: {error}"));
+        return selected_path(&candidate);
     }
     let resolved = std::path::absolute(&candidate)
         .map(|path| path.display().to_string())
@@ -158,6 +135,29 @@ fn resolve_llvm_cov_target(target_dir: &Path, profile: &str) -> Result<String, S
         "CARGO_LLVM_COV_TARGET_DIR=`{}` does not name an existing instrumented analyzer at `{resolved}`; the selected coverage target is the analyzer identity and never falls back to another binary; run the instrumented coverage build first, or unset CARGO_LLVM_COV_TARGET_DIR to allow ordinary target lookup (tests resolve the binary and never spawn a nested build)",
         target_dir.display()
     ))
+}
+
+/// Thin environment wrapper over [`resolve_built_ripr_binary`]: the override,
+/// active target dir, and llvm-cov target dir come from the environment, the
+/// workspace root from the xtask manifest location, and the profile from the
+/// test build itself.
+pub(crate) fn resolve_built_ripr_binary_from_env() -> Result<String, String> {
+    let workspace_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .map(Path::to_path_buf)
+        .ok_or("xtask manifest has no repository parent")?;
+    let profile = if cfg!(debug_assertions) {
+        "debug"
+    } else {
+        "release"
+    };
+    resolve_built_ripr_binary(&BinarySearch {
+        override_binary: std::env::var_os("RIPR_TEST_BINARY").map(PathBuf::from),
+        cargo_target_dir: std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from),
+        llvm_cov_target_dir: std::env::var_os("CARGO_LLVM_COV_TARGET_DIR").map(PathBuf::from),
+        workspace_root,
+        profile,
+    })
 }
 
 fn built_ripr_binary_candidates(search: &BinarySearch) -> Vec<PathBuf> {
@@ -639,5 +639,24 @@ fn empty_target_dirs_are_skipped() -> Result<(), String> {
         error.contains("no-such-workspace"),
         &format!("the miss error must name the workspace probe, got: {error}"),
     )?;
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn non_utf8_selection_cannot_name_its_lossy_neighbor() -> Result<(), String> {
+    use std::os::unix::ffi::OsStrExt;
+    let temp = TempRoot::new("non-utf8")?;
+    let selected = temp.root.join(std::ffi::OsStr::from_bytes(b"ripr-\xff"));
+    temp.touch("ripr-�")?;
+    // The conversion must reject these bytes even on filesystems which cannot store them.
+    assert!(selected_path(&selected).is_err_and(|error| error.contains("not UTF-8")));
+    // The override names the raw bytes, which were never created; it must not
+    // resolve to the lossy neighbor. `is_err_and` keeps
+    // clippy::assertions_on_result_states satisfied and pins the miss.
+    assert!(
+        resolve_explicit_override(&selected)
+            .is_err_and(|error| error.contains("does not name an existing file"))
+    );
     Ok(())
 }

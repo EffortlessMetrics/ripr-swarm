@@ -6,6 +6,7 @@
 
 use crate::output::review_comments_receipt::{
     CANONICAL_ANALYSIS_NOT_RESUMABLE_NON_CLAIM, REVIEW_COMMENTS_RECEIPT_SCHEMA_VERSION,
+    REVIEW_GUIDANCE_BUDGET_PARTIAL_LIMITATION_CATEGORY, REVIEW_GUIDANCE_BUDGET_PARTIAL_NON_CLAIM,
     REVIEW_GUIDANCE_INDEX_RECOMPUTE_LIMITATION_CATEGORY, REVIEW_GUIDANCE_INDEX_RECOMPUTE_NON_CLAIM,
     REVIEW_GUIDANCE_INDEX_RECOMPUTE_REPAIR_ROUTE, REVIEW_GUIDANCE_OVERSIZED_LIMITATION_CATEGORY,
     ReviewCommentsPhaseEvidence, ReviewCommentsReceiptLimitation, ReviewCommentsRunReceipt,
@@ -216,6 +217,24 @@ impl ReviewCommentsReceiptRun {
         }
     }
 
+    /// The review-guidance second stage stopped at its sub-budget (#12940)
+    /// with `pending` seams unevaluated. The run still completes and writes
+    /// its artifacts; the limitation names the routes that evaluate the rest.
+    pub(crate) fn guidance_budget_partial(&mut self, pending: usize) {
+        self.receipt
+            .limitations
+            .push(ReviewCommentsReceiptLimitation {
+                category: REVIEW_GUIDANCE_BUDGET_PARTIAL_LIMITATION_CATEGORY.to_string(),
+                repair_route: format!(
+                    "{pending} related-test and same-file seams were not evaluated; {}",
+                    self.timeout_repair_route("canonical_analysis")
+                ),
+            });
+        self.receipt
+            .non_claims
+            .push(REVIEW_GUIDANCE_BUDGET_PARTIAL_NON_CLAIM.to_string());
+    }
+
     pub fn failed(&mut self, active_phase: &str, category: &str, error: &str) {
         self.receipt.status = "failed";
         self.receipt.active_phase = Some(active_phase.to_string());
@@ -342,7 +361,7 @@ impl ReviewCommentsReceiptRun {
     }
 }
 
-fn reusable_cache_identity(root: &str, base: &str, head: &str) -> String {
+pub(crate) fn reusable_cache_identity(root: &str, base: &str, head: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(b"ripr-review-comments\0");
     hasher.update(root.as_bytes());

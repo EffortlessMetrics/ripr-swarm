@@ -199,6 +199,8 @@ public vocabulary, asset verification) that the v0.5.0 release surfaced.
   `0.3.0`; `0.3.0` predates `ripr pilot` and `ripr outcome`.
 - The root workspace uses Rust edition `2024`.
 - The root workspace `rust-version` is `1.95`.
+- The build/release compiler in `rust-toolchain.toml` is `1.100.0`; compiler
+  identity and matching LLVM evidence follow [the upgrade guide](ci/rust-1.100-upgrade.md).
 - `repository` points at `https://github.com/EffortlessMetrics/ripr/`, and no
   `homepage` repeats it: cargo 1.100's `redundant_homepage` lint warns when the
   two are identical.

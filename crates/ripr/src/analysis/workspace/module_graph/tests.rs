@@ -109,10 +109,7 @@ fn workspace_listing_reads_a_root_given_as_the_current_directory() -> Result<(),
 }
 
 fn fixture(name: &str, files: &[(&str, &str)]) -> Result<PathBuf, String> {
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or(0);
+    let stamp = crate::testing::unique_temp_suffix();
     let root = std::env::temp_dir().join(format!("ripr-module-graph-{name}-{stamp}"));
     for (path, text) in files {
         let path = root.join(path);

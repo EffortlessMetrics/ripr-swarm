@@ -2617,7 +2617,34 @@ fn project_renderer_cwd(text: &str) -> String {
         // comparison fails loudly instead of passing on machine paths.
         return text.to_string();
     };
-    project_cwd_prefix(text, &format!("{}/", normalize_path(&cwd)))
+    let root = normalize_path(&cwd);
+    project_bare_root(&project_cwd_prefix(text, &format!("{root}/")), &root)
+}
+
+/// Replace the checkout path itself, with no path after it, by `<cwd>`. A
+/// withheld repair start names the Git top-level a fixture's `input/` root
+/// sits in, which is the checkout (#16428), so the rendered line carries the
+/// bare path: `(… top-level (/w), … rerun `ripr check` from /w, …`. Only an
+/// occurrence followed by a character that cannot continue a path segment
+/// is projected, so `/w-other` or `/w/x` (already projected) stay as they are.
+fn project_bare_root(text: &str, root: &str) -> String {
+    if root.is_empty() {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(root) {
+        let after = &rest[at + root.len()..];
+        let ends_path = after
+            .chars()
+            .next()
+            .is_none_or(|c| !(c.is_alphanumeric() || matches!(c, '/' | '\\' | '-' | '_' | '.')));
+        out.push_str(&rest[..at]);
+        out.push_str(if ends_path { "<cwd>" } else { root });
+        rest = after;
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Replace `prefix` with `<cwd>/`. A checkout path that needs shell quoting
@@ -4369,6 +4396,19 @@ mod tests {
     }
 
     #[test]
+    fn bare_root_projection_names_only_the_whole_checkout_path() {
+        let line = "not the exact Git top-level (/w/repo), rerun `ripr check` from /w/repo, then";
+        assert_eq!(
+            project_bare_root(line, "/w/repo"),
+            "not the exact Git top-level (<cwd>), rerun `ripr check` from <cwd>, then"
+        );
+        assert_eq!(project_bare_root("at /w/repo", "/w/repo"), "at <cwd>");
+        for kept in ["/w/repo-other", "/w/repo/x", "/w/repo.bak", "/w/repo_2"] {
+            assert_eq!(project_bare_root(kept, "/w/repo"), kept, "{kept}");
+        }
+    }
+
+    #[test]
     fn human_normalizer_never_rewrites_source_text_backslashes() {
         let human = [
             "root: \\u{7b}",
@@ -5837,9 +5877,9 @@ mod tests {
         let gripped = line(&format!("{} but", transitional::SEAM_GRIPPED));
         let untied_list = transitional::NO_SEAM_UNTIED_SURFACES;
         let gripped_list = transitional::NO_SEAM_GRIPPED_SURFACES;
-        if untied_list.len() != 44 || gripped_list.len() != 94 {
+        if untied_list.len() != 44 || gripped_list.len() != 93 {
             return Err(format!(
-                "expected 44 untied and 94 gripped surfaces, got {} and {}",
+                "expected 44 untied and 93 gripped surfaces, got {} and {}",
                 untied_list.len(),
                 gripped_list.len()
             ));

@@ -5,7 +5,9 @@
 //! module exposes only the serializable receipt shape and rendering helpers
 //! consumers need.
 
-use serde::Serialize;
+mod completion;
+
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub(crate) const REVIEW_COMMENTS_RECEIPT_SCHEMA_VERSION: &str = "0.2";
@@ -25,19 +27,30 @@ pub(crate) const REVIEW_GUIDANCE_INDEX_RECOMPUTE_REPAIR_ROUTE: &str =
 
 pub(crate) const REVIEW_GUIDANCE_INDEX_RECOMPUTE_NON_CLAIM: &str = "compatible analysis index reuse did not occur; guidance rebuilt the workspace index on the documented compatibility route";
 
+/// Named limitation when the review-guidance second stage (related-test and
+/// same-file seams) stopped at its share of the budget (#12940). The guidance
+/// lists only seams on changed lines and in changed owner functions (the
+/// first-stage selection) and says how many seams it skipped.
+pub(crate) const REVIEW_GUIDANCE_BUDGET_PARTIAL_LIMITATION_CATEGORY: &str =
+    "review_guidance_budget_partial";
+
+pub(crate) const REVIEW_GUIDANCE_BUDGET_PARTIAL_NON_CLAIM: &str = "related-test and same-file review seams were not all evaluated; guidance lists only seams on changed lines and in changed owner functions, and no all-clear is claimed for the rest";
+
 /// Non-claim added when the budget expires inside `canonical_analysis` (#11107).
 /// Whether a partial classification may be stored and reused is an open design
 /// question (what it may claim, and the exact inputs each classification read);
 /// until it is settled nothing from the timed-out phase is kept.
 pub(crate) const CANONICAL_ANALYSIS_NOT_RESUMABLE_NON_CLAIM: &str = "canonical_analysis work done before the timeout is not persisted; an unchanged retry restarts it and no reuse is claimed";
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct ReviewCommentsReceiptLimitation {
     pub(crate) category: String,
     pub(crate) repair_route: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct ReviewCommentsPhaseEvidence {
     pub(crate) phase: String,
     pub(crate) duration_ms: u64,
@@ -47,7 +60,8 @@ pub(crate) struct ReviewCommentsPhaseEvidence {
     pub(crate) input_identity_digest: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct ReviewCommentsFailure {
     pub(crate) phase: String,
     pub(crate) category: String,
@@ -55,10 +69,11 @@ pub(crate) struct ReviewCommentsFailure {
     pub(crate) secondary_diagnostics: Vec<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub(crate) struct ReviewCommentsRunReceipt {
-    pub(crate) schema_version: &'static str,
-    pub(crate) status: &'static str,
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ReviewCommentsRunReceipt<S = &'static str> {
+    pub(crate) schema_version: S,
+    pub(crate) status: S,
     pub(crate) root_identity: String,
     pub(crate) base_sha: String,
     pub(crate) head_sha: String,
@@ -86,7 +101,42 @@ pub(crate) struct ReviewCommentsRunReceipt {
     pub(crate) reusable_cache_identity: String,
     pub(crate) limitations: Vec<ReviewCommentsReceiptLimitation>,
     pub(crate) non_claims: Vec<String>,
-    pub(crate) atomic_write_status: &'static str,
+    pub(crate) atomic_write_status: S,
+}
+
+/// Admit the persisted producer DTO only after a terminal, committed write.
+pub(crate) fn is_completed_receipt(value: &Value) -> bool {
+    let Some(object) = value.as_object() else {
+        return false;
+    };
+    let Ok(receipt) = serde_json::from_value::<ReviewCommentsRunReceipt<String>>(value.clone())
+    else {
+        return false;
+    };
+    let mut violations = Vec::new();
+    completion::validate_completion(object, &mut violations);
+    violations.is_empty()
+        && receipt.schema_version == REVIEW_COMMENTS_RECEIPT_SCHEMA_VERSION
+        && receipt.status == "complete"
+        && receipt.atomic_write_status == "committed"
+        && !object.contains_key("active_step")
+        && !object.contains_key("canonical_analysis_evaluated_seams")
+        && receipt.configured_timeout_ms > 0
+        && receipt.reusable_cache_identity
+            == crate::app::review_comments_receipt::reusable_cache_identity(
+                &receipt.root_identity,
+                &receipt.base_sha,
+                &receipt.head_sha,
+            )
+        && receipt
+            .completed_artifacts
+            .iter()
+            .all(|p| !p.trim().is_empty())
+        && receipt.non_claims.iter().all(|s| !s.trim().is_empty())
+        && receipt
+            .limitations
+            .iter()
+            .all(|l| !l.category.trim().is_empty() && !l.repair_route.trim().is_empty())
 }
 
 pub(crate) fn attach_to_json(

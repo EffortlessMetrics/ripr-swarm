@@ -400,6 +400,7 @@ pub(in crate::analysis) fn withhold_read_limited_workspace_gap(
         &finding.class,
         &ConfidenceBasisInputs {
             has_related_test: false,
+            has_heuristic_related_test: false,
             strong_oracle_present: false,
             boundary_input_matched: true,
         },

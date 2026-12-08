@@ -304,7 +304,7 @@ fn matching_close(tokens: &[Tok], open: usize) -> Option<usize> {
     None
 }
 
-fn base_type_name(self_ty: &str) -> Option<&str> {
+pub(in crate::analysis::classify) fn base_type_name(self_ty: &str) -> Option<&str> {
     let without_generics = self_ty.trim().split('<').next()?.trim();
     let base = without_generics.rsplit("::").next()?.trim();
     let plain = base.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
@@ -609,7 +609,10 @@ fn enclosing_call_open(tokens: &[Tok], index: usize) -> Option<usize> {
 /// The declared field types of the self type's one `struct` definition in
 /// the workspace, by field name; `None` when it is missing, defined more than
 /// once, generic or not a braced struct.
-fn self_type_field_types(self_ty: &str, index: &RustIndex) -> Option<BTreeMap<String, String>> {
+pub(in crate::analysis::classify) fn self_type_field_types(
+    self_ty: &str,
+    index: &RustIndex,
+) -> Option<BTreeMap<String, String>> {
     let mut found = None;
     for facts in index.files().values() {
         let source =

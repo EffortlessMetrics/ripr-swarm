@@ -22,17 +22,7 @@ Start here:
     executed path, and that it resolves to the intended standard macro, then check the changed
     returned value
   Evidence: reach yes · infection yes · propagation yes · observation no · assertion no
-    Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
-      propagation = changed effect reaches output; observation = related test/assertion evidence;
-      assertion = a test assertion tells intended from wrong behavior
-    States: yes = evidence found; weak = partial evidence; no = evidence not found; unknown/opaque = analysis limited;
-      missing = a needed test input or assertion is absent; not established = assertion unconfirmed; not applicable = stage unused
-    Summary terms: changed behavior = one change point ripr checked; appear noticed by tests = a test appears to notice the change;
-      partly noticed = tests appear to notice it only partly; reached but not noticed = linked to a test, but nothing appears to notice;
-      both can rest on a test link ripr could not confirm; the reach stage says which;
-      no test path = no test path found; unclear = analysis limited, not a verdict;
-      found = listed for review; suppressed by your settings = hidden by your suppression policy;
-      base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
+    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach selection_request: checks_unknown
     - infection yes: Reachable tests can plausibly activate this changed behavior
     - 6 more detail line(s) in --format human-full
@@ -44,6 +34,18 @@ Next: drill into the top finding:
   no repair start offered: the producer did not establish the owner identity for this bounded match-arm scope; inspect the current workspace and rerun `ripr check`
 No test stub here: the owner's tests live in an out-of-line `mod tests;` file
 Write this test by hand: call the function with an input that reaches the changed line and assert the exact value it returns; then rerun `ripr check`.
+  Evidence terms:
+    Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
+      propagation = changed effect reaches output; observation = related test/assertion evidence;
+      assertion = a test assertion tells intended from wrong behavior
+    States: yes = evidence found; weak = partial evidence; no = evidence not found; unknown/opaque = analysis limited;
+      missing = a needed test input or assertion is absent; not established = assertion unconfirmed; not applicable = stage unused
+    Summary terms: changed behavior = one change point ripr checked; appear noticed by tests = a test appears to notice the change;
+      partly noticed = tests appear to notice it only partly; reached but not noticed = linked to a test, but nothing appears to notice;
+      both can rest on a test link ripr could not confirm; the reach stage says which;
+      no test path = no test path found; unclear = analysis limited, not a verdict;
+      found = listed for review; suppressed by your settings = hidden by your suppression policy;
+      base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
 
 More:
   Full evidence: rerun with --format human-full

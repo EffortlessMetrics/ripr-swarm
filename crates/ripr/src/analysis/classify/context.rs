@@ -115,6 +115,12 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// have returned the pinned value too; no direct return completes. A new
     /// owner (nothing removed inside it) has no old return to agree with.
     pub bare_name_tail_unpaired: bool,
+    /// #15274 (#17301 review 7491260436): the diff removes lines inside the
+    /// owner and the probe's line is not the owner's only change
+    /// ([`Self::owner_sole_change`]). An error-variant pin reads only the
+    /// new owner, so a removed arm or early return may have built the pinned
+    /// error at the test's input too.
+    pub owner_removes_unpaired: bool,
 }
 
 impl<'a> ProbeContext<'a> {
@@ -160,6 +166,7 @@ impl<'a> ProbeContext<'a> {
             owner_sole_change: None,
             byte_peek_change: None,
             bare_name_tail_unpaired: false,
+            owner_removes_unpaired: false,
         }
     }
 
@@ -244,7 +251,8 @@ impl<'a> ProbeContext<'a> {
     /// Whether the related test file `file` (indexed source `source`)
     /// imports `callee` from a foreign path; see
     /// `use_statements_import_foreign_callee_name`. Uses the run-scoped scan when
-    /// the classifier attached one.
+    /// the classifier attached one, else the index's own, so a context built
+    /// per seam still scans each test file once (#8664).
     pub(in crate::analysis) fn test_file_imports_foreign_callee_name(
         &self,
         file: &std::path::Path,
@@ -252,8 +260,9 @@ impl<'a> ProbeContext<'a> {
         callee: &str,
     ) -> bool {
         let names = self.own_crate_names(file, callee);
-        let local = FileUseStatements::default();
-        let memo = self.file_use_statements.unwrap_or(&local);
+        let memo = self
+            .file_use_statements
+            .unwrap_or(&self.index.call_identity_memos.file_use_statements);
         // #7985: a macro in the test file that may define an item of the
         // name rebinds it just as a foreign import does.
         memo.imports_foreign_callee_name(file, source, callee, &names)

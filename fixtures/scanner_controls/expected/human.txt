@@ -28,6 +28,17 @@ Start here:
     tighten a test only if this finds a gap; compare old and new code with the project's configured
     test runner (`cargo test` for ordinary Cargo tests). The static class may remain unknown
   Evidence: reach yes · infection unknown · propagation yes · observation yes · assertion not established
+    Terms: rerun with `--legend` for the stage, state and summary definitions
+    - reach yes: Related tests appear to reach classify_bound: bound_long_trailing_space_is_blank, bound_long_word_is_word
+    - propagation yes: Changed behavior appears to influence returned value: "word"
+    - 9 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/scanner_controls/input --diff <cwd>/fixtures/scanner_controls/diff.patch --mode fast probe:src_lib.rs:predicate:f4ed635d
+  ripr context --root <cwd>/fixtures/scanner_controls/input --diff <cwd>/fixtures/scanner_controls/diff.patch --mode fast --at probe:src_lib.rs:predicate:f4ed635d
+  no repair start offered: ripr cannot build a repair packet for this finding yet because it is still missing: a test assertion that pins the changed boundary value exactly; a test input that reaches the changed code; follow the Next step above, then rerun `ripr check`
+  Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
       assertion = a test assertion tells intended from wrong behavior
@@ -39,15 +50,6 @@ Start here:
       no test path = no test path found; unclear = analysis limited, not a verdict;
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
-    - reach yes: Related tests appear to reach classify_bound: bound_long_trailing_space_is_blank, bound_long_word_is_word
-    - propagation yes: Changed behavior appears to influence returned value: "word"
-    - 9 more detail line(s) in --format human-full
-
-Next: drill into the top finding:
-  (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/scanner_controls/input --diff <cwd>/fixtures/scanner_controls/diff.patch --mode fast probe:src_lib.rs:predicate:f4ed635d
-  ripr context --root <cwd>/fixtures/scanner_controls/input --diff <cwd>/fixtures/scanner_controls/diff.patch --mode fast --at probe:src_lib.rs:predicate:f4ed635d
-  no repair start offered: ripr cannot build a repair packet for this finding yet because it is still missing: a test assertion that pins the changed boundary value exactly; a test input that reaches the changed code; follow the Next step above, then rerun `ripr check`
 
 Hidden:
   3 lower-priority finding(s) omitted from default human output.

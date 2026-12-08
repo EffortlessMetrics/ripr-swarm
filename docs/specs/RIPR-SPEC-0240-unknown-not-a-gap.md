@@ -1330,11 +1330,24 @@ through `withhold_gap`, as `static_unknown` under
 - the probe has no owner and no indexed function spans its line;
 - the diff pairs the changed line with one removed line by position
   (`ChangedFile::replaced_line_counterpart`), and the two differ only inside
-  string literals, read by the shared `string_literal_spans` scan;
+  string literals, read by the shared `string_literal_spans` scan. A one-line
+  struct row (`C { id: "init", w: 1 },`) yields a probe for each side; the
+  base-side probe has no head text and sits at the coordinate where its
+  replacement run starts, so its pair is the one paired removed line recorded
+  there whose text is the probe expression. Two such lines with the same text
+  are no pair;
 - every related test is a proximity relation
-  (`RelationReason::establishes_reach` is false).
+  (`RelationReason::establishes_reach` is false);
+- no test assertion contains, quotes included, a string literal the head
+  side added. The base-side probe relates through the old text, so a test
+  updated to quote the new text relates only to the head-side probe;
+  withholding the base side would then say no test reads a row the head side
+  says a test asserts.
 
-Reach, related tests and stages are unchanged. A test whose assertion quotes
+Reach and stages are unchanged. The withheld finding links no test: its
+proximity relations never reach the text, so they are dropped and counted in
+a `proximity_tests_unlinked:` evidence line instead of pointing an agent at an
+unrelated assertion. A test whose assertion quotes
 the changed literal whole is related by `assertion_target_affinity`, which
 establishes reach for a probe with no function owner, and keeps its reading.
 A changed identifier, number or call beside the literal, an added line, a

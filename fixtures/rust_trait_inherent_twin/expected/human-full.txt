@@ -34,7 +34,7 @@ Evidence
   - infection yes: Reachable tests can plausibly activate this changed behavior
   - propagation yes: Complete propagation witness reaches returned value: self.0 + self.0
   - observation no: Related tests were found, but no assertion appears to observe the changed value, error, field, or effect
-  - discriminator no: No assertion found on related tests
+  - discriminator no: Related tests contain assertions, but none is established as observing the changed behavior
   - local flow reaches returned value: self.0 + self.0 (line 8)
   - related test src/lib.rs:25 square_area uses strong exact value oracle: assert_eq!(Square(3).area(), 9); misses: no established call path to the changed code; linked by name only
   - source assertion argument value 9 at line 26

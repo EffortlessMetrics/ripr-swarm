@@ -141,6 +141,7 @@ pub(crate) fn capture_process_output_in(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn run_process_status(program: &str, args: &[String]) -> Result<(), ProcessError> {
     let status = Command::new(program)
         .args(args)
@@ -299,6 +300,7 @@ pub(crate) fn command_success_owned(program: &str, args: &[String]) -> Result<bo
     Ok(status.success())
 }
 
+#[cfg(test)]
 pub(crate) fn run_owned(program: &str, args: &[String]) -> Result<(), String> {
     run_process_status(program, args).map_err(|error| error.message)
 }

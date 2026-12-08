@@ -166,7 +166,13 @@ The first implementation should start with deterministic routing:
 2. Missing required evidence routes to `generate_missing_artifact`.
 3. Explicit repairable stable Rust `GapRecord` inputs with PR-local new or
    reintroduced policy state can route the first action without requiring a raw
-   assistant-proof chain.
+   assistant-proof chain. At the same routing step, stable Rust takes precedence
+   over Python preview. For Python, first-action uses the first repairable,
+   candidate-current PR-local row eligible for both the agent packet and the CI
+   summary. It checks the ledger and check producer's absolute roots, base,
+   head and named-file digests against the checkout. A repair row with an
+   unconfirmed subject calls for refreshed evidence. The target and verify
+   text are advisory.
 4. New PR-local actionable seams beat baseline-only debt.
 5. Complete test-oracle assistant proof beats a raw artifact chain for the same
    seam.
@@ -175,6 +181,49 @@ The first implementation should start with deterministic routing:
    action unless there is no unsuppressed PR-local work.
 8. No actionable seam returns `no_actionable_seam` and `no_action` rather than
    silence.
+
+The CI packet passes the gap decision ledger to first-action. If the packet's
+repo-exposure stage replaces a current Python check-output ledger with a
+repo-exposure ledger containing only repository-scoped rows or no rows, it
+retains the Python input for the first-run consumers. A retry of either first-run step
+rechecks the saved input. When the event names a base, CI passes it to
+first-action as `--gap-base REV` to check an isolated step against that range.
+The standard ledger still records the repo-exposure result. The CI summary
+prefers a current start-here packet and uses first-action when start-here is
+absent. For a saved Python ledger repair, first-pr records the ledger digest.
+A changed ledger or stale check-output source subject makes the first-run panel
+stale and withholds the saved repair command. A persisted actionable Python
+first-action report is checked independently against its own ledger, revision
+range, named source and test files, and selected action. The optional
+`inputs.gap_base` retains an explicitly supplied base. Absolute and
+checkout-relative paths to the same ledger identify the same input. A current
+blocked start-here packet retains its reason while stale first-action advice
+and its artifact navigation are withheld.
+
+Within `target/ripr/reports`, packet producers and first-run consumers share
+a persistent, nonblocking file lock for `gap-decision-ledger.json` and
+`first-run-gap-decision-ledger.json`. Standalone `reports gap-ledger` and
+`first-pr --check-output` participate when writing either ledger. Contention
+refuses the operation before replacing the reports. A redirected reports
+directory must still resolve to a physical `target/ripr/reports` directory
+so writers addressing it directly can identify the same lock. The packet child that
+renders the canonical ledger binds its own bytes to the saved Python input.
+Each packet consumer checks that pair and the live Python subject while holding
+ownership through consumption. If publication was interrupted with a pending
+choice, the next lock owner restores any displaced saved input from its
+digest-checked rollback file. A producer retry may recover its selected
+Python input only when the pending receipt still matches the rendered canonical
+bytes, the retained bytes and the live Python subject. Rerun the ledger
+producer to commit a decision before either packet consumer uses it.
+
+When an actionable Python ledger selection also consumed PR guidance, the
+report records the SHA-256 of the guidance bytes in `inputs.pr_guidance_sha256`
+and identifies the digest basis as `file_bytes` in `inputs.pr_guidance_digest_basis`. CI summary
+requires that digest when reusing the selection. Regenerate older Python
+actions that name guidance but lack a file-byte digest or its basis. BOMs and UTF-16 encodings are part of this byte identity. Python actions without guidance retain their original validation path. Moved-package TypeScript
+guidance can yield to a Python repair only when its original check and ledger
+reproduce the suppressed records for the same checkout and Git range. The
+summary repeats this validation before presenting the saved mixed action.
 
 The producer must expose why the selected action came first. It must not hide
 lower-priority evidence when it explains the fallback state.

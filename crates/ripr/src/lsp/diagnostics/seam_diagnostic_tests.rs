@@ -524,8 +524,9 @@ fn emitted_named_family_codes_keep_catalog_metadata() -> Result<(), String> {
     use crate::domain::FixInstructionState;
     use crate::lsp::diagnostic_budget::DocumentDeliveryOmission;
     use crate::lsp::diagnostic_catalog::{
-        CatalogRecoveryKind, DIAGNOSTIC_ANALYSIS_PENDING_CODE, DIAGNOSTIC_BUDGET_OMITTED_CODE,
-        DIAGNOSTIC_LANGUAGE_NOT_ANALYZED_CODE, allow_recovery, metadata_for, resolve,
+        CatalogRecoveryKind, DIAGNOSTIC_ANALYSIS_FAILED_CODE, DIAGNOSTIC_ANALYSIS_PENDING_CODE,
+        DIAGNOSTIC_BUDGET_OMITTED_CODE, DIAGNOSTIC_LANGUAGE_NOT_ANALYZED_CODE, allow_recovery,
+        metadata_for, resolve,
     };
 
     let pending = analysis_pending_diagnostic(AnalysisPendingRecovery::SaveOrRefresh);
@@ -546,6 +547,56 @@ fn emitted_named_family_codes_keep_catalog_metadata() -> Result<(), String> {
             .contains(&CatalogRecoveryKind::SelectWorkspaceRoot)
     {
         return Err("pending catalog metadata drifted".to_string());
+    }
+    // #17006: only a failed attempt (pending or withdrawn) carries the
+    // failure code; every other recovery keeps the pending code, so a client
+    // filtering by code can tell "not run yet" from "failed".
+    let failed = || AnalysisPendingRecovery::AnalysisFailed {
+        kind: AnalysisFailureKind::AnalysisError,
+        detail: "not inside a Git work tree".to_string(),
+    };
+    for (label, diagnostic, expected) in [
+        (
+            "running",
+            analysis_pending_diagnostic(AnalysisPendingRecovery::AnalysisRunning),
+            DIAGNOSTIC_ANALYSIS_PENDING_CODE,
+        ),
+        (
+            "configuration",
+            analysis_pending_diagnostic(AnalysisPendingRecovery::FixConfiguration),
+            DIAGNOSTIC_ANALYSIS_PENDING_CODE,
+        ),
+        (
+            "root blocked",
+            analysis_pending_diagnostic(AnalysisPendingRecovery::RootBlocked("refresh")),
+            DIAGNOSTIC_ANALYSIS_PENDING_CODE,
+        ),
+        (
+            "configuration withdrawal",
+            analysis_pending_withdrawal_diagnostics(AnalysisPendingRecovery::FixConfiguration)
+                .remove(0),
+            DIAGNOSTIC_ANALYSIS_PENDING_CODE,
+        ),
+        (
+            "failed",
+            analysis_pending_diagnostic(failed()),
+            DIAGNOSTIC_ANALYSIS_FAILED_CODE,
+        ),
+        (
+            "failure withdrawal",
+            analysis_pending_withdrawal_diagnostics(failed()).remove(0),
+            DIAGNOSTIC_ANALYSIS_FAILED_CODE,
+        ),
+    ] {
+        if diagnostic.code != Some(NumberOrString::String(expected.to_string())) {
+            return Err(format!(
+                "{label}: code {:?}, expected {expected}",
+                diagnostic.code
+            ));
+        }
+        if metadata_for(expected).is_none() {
+            return Err(format!("{label}: {expected} must be catalogued"));
+        }
     }
     if pending.data.as_ref().and_then(|data| data.get("recovery"))
         != Some(&serde_json::json!("save_or_refresh"))
@@ -1662,4 +1713,58 @@ fn partition_drops_anchors_no_module_tree_reaches() -> Result<(), String> {
         vec![root.join("src/used.rs")]
     );
     fs::remove_dir_all(&root).map_err(|err| err.to_string())
+}
+
+/// #15500: a nested Python project's verify command is spelled relative to
+/// the record's `verify_cwd`. The copy payload binds it to that directory, or
+/// carries nothing when the directory is not confined under the root; a
+/// root-level record (no `verify_cwd`) keeps its previous payload exactly.
+#[test]
+fn nested_python_gap_clipboard_runs_from_the_project_directory() -> Result<(), String> {
+    let root = temp_gap_root()?;
+    let result = (|| {
+        let ledger = Path::new("target/ripr/reports/gap-decision-ledger.json");
+        let command = "python -m unittest tests.test_price.TestPrice.test_discount";
+        let mut record = gap_record(true);
+        record.language = "python".to_string();
+        record.verification_commands = vec![command.to_string()];
+        let root_level = gap_record_diagnostic_data_with_causal(&root, ledger, &record, None);
+        if root_level.get("verify_cwd").is_some()
+            || root_level.get("verify_command_clipboard").is_some()
+        {
+            return Err(format!("root-level record changed shape: {root_level}"));
+        }
+
+        fs::create_dir_all(root.join("py"))
+            .map_err(|err| format!("create nested project failed: {err}"))?;
+        record.verify_cwd = Some("py".to_string());
+        let nested = gap_record_diagnostic_data_with_causal(&root, ledger, &record, None);
+        let project = root
+            .join("py")
+            .canonicalize()
+            .map_err(|err| format!("canonicalize nested project failed: {err}"))?;
+        let clipboard = nested["verify_command_clipboard"]
+            .as_str()
+            .ok_or_else(|| format!("nested record carried no clipboard: {nested}"))?;
+        if nested["verify_cwd"] != "py"
+            || !clipboard.contains(project.to_string_lossy().as_ref())
+            || !clipboard.ends_with(&format!("&& {command})"))
+        {
+            return Err(format!("clipboard does not run from py: {nested}"));
+        }
+
+        record.verify_cwd = Some("absent".to_string());
+        let unconfined = gap_record_diagnostic_data_with_causal(&root, ledger, &record, None);
+        if unconfined["verify_cwd"] != "absent"
+            || unconfined.get("verify_command_clipboard").is_some()
+        {
+            return Err(format!(
+                "an unconfined directory must withhold the clipboard: {unconfined}"
+            ));
+        }
+        Ok(())
+    })();
+    fs::remove_dir_all(&root)
+        .map_err(|err| format!("remove temp root {} failed: {err}", root.display()))?;
+    result
 }

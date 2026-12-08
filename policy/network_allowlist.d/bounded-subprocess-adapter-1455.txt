@@ -1,3 +1,3 @@
-crates/ripr/src/analysis/probes/subprocess.rs|curl|1|analysis/probes|RIPR-SPEC-0456 (public ripr #1455): the bounded subprocess adapter recognizes one literal allowlisted command name; it never performs a request.
-crates/ripr/src/analysis/probes/subprocess/tests.rs|curl|5|analysis/probes|RIPR-SPEC-0456 (public ripr #1455): the bounded subprocess adapter fixtures name the literal commands it recognizes; no request is performed.
-crates/ripr/src/analysis/probes/subprocess/tests.rs|wget|1|analysis/probes|RIPR-SPEC-0456 (public ripr #1455): the bounded subprocess adapter fixtures name the literal commands it recognizes; no request is performed.
+crates/ripr/src/analysis/probes/subprocess.rs|curl|1|analysis/probes|RIPR-SPEC-0459 (public ripr #1455): the bounded subprocess adapter recognizes one literal allowlisted command name; it never performs a request.
+crates/ripr/src/analysis/probes/subprocess/tests.rs|curl|5|analysis/probes|RIPR-SPEC-0459 (public ripr #1455): the bounded subprocess adapter fixtures name the literal commands it recognizes; no request is performed.
+crates/ripr/src/analysis/probes/subprocess/tests.rs|wget|1|analysis/probes|RIPR-SPEC-0459 (public ripr #1455): the bounded subprocess adapter fixtures name the literal commands it recognizes; no request is performed.

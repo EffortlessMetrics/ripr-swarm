@@ -115,7 +115,6 @@ pub(crate) enum XtaskCommand {
     ReleaseBindServerDescriptor(Vec<String>),
     ReleaseFinalServerSubjects(Vec<String>),
     ReleaseDistributionCatalog(Vec<String>),
-    ReleaseUploadAssets(Vec<String>),
     ReleaseUploadVsix(Vec<String>),
     ReleaseGithubTransactionPlan(Vec<String>),
     ReleaseGithubTransactionObserve(Vec<String>),
@@ -380,7 +379,6 @@ impl XtaskCommand {
             "release-bind-server-descriptor" => Self::ReleaseBindServerDescriptor(rest),
             "release-final-server-subjects" => Self::ReleaseFinalServerSubjects(rest),
             "release-distribution-catalog" => Self::ReleaseDistributionCatalog(rest),
-            "release-upload-assets" => Self::ReleaseUploadAssets(rest),
             "release-upload-vsix" => Self::ReleaseUploadVsix(rest),
             "release-github-transaction-plan" => Self::ReleaseGithubTransactionPlan(rest),
             "release-github-transaction-observe" => Self::ReleaseGithubTransactionObserve(rest),
@@ -655,6 +653,8 @@ pub(crate) fn known_commands() -> Vec<&'static str> {
         "release-authority prepare-tag --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --executor-id <id> [--push exact-tag] [--fixture <dir>] [--out <dir>]",
         "release-authority verify-event --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --event-name <name> --event-payload <event.json> --actor-id <id> --workflow-sha <sha> [--request <request.json>] [--pre-event-receipt <receipt.json>] [--fixture <dir>] [--out <dir>]",
         "release-authority record-publication-start --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --ship-packet <ship.json> --retained-catalog <catalog.json> --transaction-request <request.json> [--out <dir>]",
+        "release-authority publish-github --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --ship-packet <ship.json> --retained-catalog <catalog.json> --transaction-request <request.json> [--out <dir>]",
+        "release-authority publish-crates-io --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --ship-packet <ship.json> --retained-catalog <catalog.json> --transaction-request <request.json> [--out <dir>]",
         "module-health [--threshold <n>]",
         "windows-advisory-summary --run1 <path> --run1-status <path> --run2 <path> --run2-status <path> [--run1-part <log> <status>]... [--run2-part <log> <status>]... [--expected-targets <build-log> <build-status>]",
         "windows-advisory-run --timeout-minutes <n> --log <path> --status <path> -- <program> [args...]",
@@ -789,7 +789,6 @@ pub(crate) fn known_commands() -> Vec<&'static str> {
         "release-server-archive (--version <product>|--release-version <placement>) --target <triple> --executable <name> --archive <zip|tar.gz>",
         "release-server-manifest (--version <product>|--release-version <placement>) --repository <owner/repo>",
         "release-final-server-subjects --version <version> --repository <owner/repo> --candidate-sha <sha> --candidate-tree <tree> --dist <directory> --out <fresh-directory>",
-        "release-upload-assets --version <version>",
         "release-upload-vsix --tag <tag>",
         "source-promotion verify --preflight <receipt.json> --resolution-manifest <manifest.json> --join-head <sha> --source-main <sha> [--main-head <sha>] [--out <dir>]",
         "source-promotion resolve-network-policy --preflight <receipt.json> --decisions <decisions.json> --preflight-sha256 <digest> --p0-artifact-sha256 <digest> --source <sha> --swarm <sha> --merge-base <sha> --preview-tree <tree> --rejected-j5 <sha> --rejected-j5-tree <tree> --output-dir <dir>",
@@ -1139,6 +1138,22 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             true,
             false,
             "Revalidates the live workflow, authenticated input bytes, fixed environment and control account. Records or verifies the exact run's execution start before any publication. An uncertain POST is reconciled by fresh readback.",
+        ),
+        command_entry(
+            "release-authority publish-github --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --ship-packet <ship.json> --retained-catalog <catalog.json> --transaction-request <request.json> [--out <dir>]",
+            "external_state_mutating",
+            "<out>/github-publication-receipt.json and, when admitted, one GitHub draft release, its exact assets and its finalization",
+            true,
+            false,
+            "Inside the admitted GitHub environment job after record-publication-start, drives the GitHub release transaction (ripr#1644) with the reviewed route's publication credential. Every write follows a fresh revalidation of the event, start and retained inputs and a fresh read that decides exactly that step. It never creates or moves a tag, never replaces an asset and never retries a write whose outcome is unknown; exit is zero only when a fresh read shows the release complete.",
+        ),
+        command_entry(
+            "release-authority publish-crates-io --repository <owner/name> --issue <number> --comment <id> --expected-body-sha256 <hex> --bindings <bindings.json> --remote <remote> --ship-packet <ship.json> --retained-catalog <catalog.json> --transaction-request <request.json> [--out <dir>]",
+            "external_state_mutating",
+            "<out>/crates-io-publication-receipt.json; crates.io uploads of the exact retained packages; a per-package attempt record in RUNNER_TEMP",
+            true,
+            false,
+            "Inside the admitted crates.io environment job, after record-publication-start: revalidates the live workflow, inputs and route, requires this run's durable execution start, then drives the crates.io transaction (ripr#1649). Each upload is decided from a fresh registry read, recorded durably before it starts, sends only the captured exact payload and is never retried. Judgment required: this publishes to crates.io.",
         ),
         command_entry(
             "module-health [--threshold <n>]",
@@ -2159,14 +2174,6 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             false,
             false,
             "Prepares exact final server subjects without attestation, credentials, or publication authority; #1502 live provenance wiring remains separate.",
-        ),
-        command_entry(
-            "release-upload-assets --version <version>",
-            "external_state_mutating",
-            "GitHub release assets",
-            true,
-            false,
-            "Uploads legacy stable release assets; channel-suffixed inputs stop before transport. Exact RC authorization/transport remains separate.",
         ),
         command_entry(
             "release-upload-vsix --tag <tag>",
@@ -3517,7 +3524,30 @@ fn levenshtein(lhs: &str, rhs: &str) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::{XtaskCommand, command_catalog, help_message, known_commands, levenshtein};
+    use super::{
+        XtaskCommand, command_catalog, help_message, known_command_root, known_commands,
+        levenshtein,
+    };
+
+    #[test]
+    fn legacy_release_upload_has_no_dispatch_or_catalog_entry() {
+        let legacy = "release-upload-assets";
+        let args = [legacy, "--version", "0.11.0"].map(String::from);
+        assert_eq!(
+            XtaskCommand::parse(args),
+            XtaskCommand::Unknown(legacy.into())
+        );
+        assert!(
+            known_commands()
+                .iter()
+                .all(|command| known_command_root(command) != legacy)
+        );
+        assert!(
+            command_catalog()
+                .iter()
+                .all(|entry| known_command_root(entry.command) != legacy)
+        );
+    }
 
     #[test]
     fn top_level_help_pins_start_here_front_door_language() -> Result<(), String> {

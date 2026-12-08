@@ -522,7 +522,7 @@ pub(crate) fn probes_for_file_with_relations(
         if opens_new_function_with_added_body(index, changed, added_index, &signature_cx) {
             continue;
         }
-        // RIPR-SPEC-0456 (public ripr #1455): a bounded literal allowlisted
+        // RIPR-SPEC-0459 (public ripr #1455): a bounded literal allowlisted
         // subprocess adapter is recognized ahead of the parser-shape pipeline so
         // the adapter family is not reclassified by generic syntax shapes.
         if let Some(family) =

@@ -1,0 +1,604 @@
+//! #15619: a `src/`-layout project imports its package by its bare name only
+//! when it is installed or put on the import path. Run from the project
+//! directory with neither established, a test importing the bare package
+//! fails `python -m pytest tests/...` with `found no collectors`, so the
+//! printed route must not be labelled `high`.
+//!
+//! The flat layout and three ways of establishing the import (a pytest
+//! `pythonpath` setting, a `conftest.py` that edits `sys.path`, an editable
+//! install in the project venv) are the controls that keep `high`.
+
+// The venv control is POSIX-only (`.venv/bin/python`); the whole target is
+// unconfigured on Windows so its helpers are not dead code there.
+#![cfg(all(feature = "lang-python", not(windows)))]
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+#[path = "common/mod.rs"]
+mod common;
+
+use common::fixture_git::fixture_git_ok;
+
+struct TempDirGuard(PathBuf);
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        if let Ok(()) = std::fs::remove_dir_all(&self.0) {}
+    }
+}
+
+static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+const PRICE_BASE: &str =
+    "def discount(price, qty):\n    if qty >= 10:\n        return price * 0.9\n    return price\n";
+const PRICE_HEAD: &str =
+    "def discount(price, qty):\n    if qty >= 5:\n        return price * 0.9\n    return price\n";
+const TEST: &str =
+    "from acme.price import discount\n\n\ndef test_discount():\n    assert discount(10, 10) > 0\n";
+const PYPROJECT: &str = "[project]\nname = \"acme\"\nversion = \"0.0.0\"\n";
+const CONFIG: &str = "[languages]\nenabled = [\"python\"]\n";
+const CONFIDENCE: &str = "suggested_verify_command_confidence: ";
+
+fn write(root: &Path, file: &str, text: &str) -> Result<(), String> {
+    let path = root.join(file);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| format!("create {file}: {error}"))?;
+    }
+    std::fs::write(&path, text).map_err(|error| format!("write {file}: {error}"))
+}
+
+/// A git repository whose head commit moves the `qty` boundary of
+/// `<package_dir>/acme/price.py`. `package_dir` is `src` for the src layout
+/// or `""` for the flat layout.
+fn materialize(
+    package_dir: &str,
+    extra: &[(&str, &str)],
+) -> Result<(TempDirGuard, PathBuf), String> {
+    let root = std::env::temp_dir().join(format!(
+        "ripr-src-layout-verify-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    let guard = TempDirGuard(root.clone());
+    let at = |file: &str| {
+        if package_dir.is_empty() {
+            file.to_string()
+        } else {
+            format!("{package_dir}/{file}")
+        }
+    };
+    std::fs::create_dir_all(&root).map_err(|error| format!("create root: {error}"))?;
+    write(&root, ".gitignore", ".venv/\n")?;
+    write(&root, "ripr.toml", CONFIG)?;
+    write(&root, "pyproject.toml", PYPROJECT)?;
+    write(&root, &at("acme/__init__.py"), "")?;
+    write(&root, &at("acme/price.py"), PRICE_BASE)?;
+    write(&root, "tests/test_price.py", TEST)?;
+    for (file, text) in extra {
+        write(&root, file, text)?;
+    }
+    fixture_git_ok(&root, &["init", "-q", "-b", "main"])?;
+    fixture_git_ok(&root, &["config", "core.autocrlf", "false"])?;
+    fixture_git_ok(&root, &["config", "commit.gpgsign", "false"])?;
+    fixture_git_ok(&root, &["config", "user.name", "fixture"])?;
+    fixture_git_ok(&root, &["config", "user.email", "fixture@example.invalid"])?;
+    fixture_git_ok(&root, &["add", "-A"])?;
+    fixture_git_ok(&root, &["commit", "-q", "-m", "base"])?;
+    write(&root, &at("acme/price.py"), PRICE_HEAD)?;
+    fixture_git_ok(&root, &["add", "-A"])?;
+    fixture_git_ok(&root, &["commit", "-q", "-m", "head"])?;
+    Ok((guard, root))
+}
+
+/// The printed verify command and its confidence for the weak Python finding.
+fn route(root: &Path) -> Result<(String, String), String> {
+    route_from(root, "HEAD~1")
+}
+
+/// [`route`] against an explicit `base`.
+fn route_from(root: &Path, base: &str) -> Result<(String, String), String> {
+    let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .current_dir(root)
+        .args(["check", "--quiet", "--base", base, "--format", "json"])
+        .output()
+        .map_err(|error| format!("spawn ripr: {error}"))?;
+    let json = String::from_utf8_lossy(&output.stdout).into_owned();
+    if !output.status.success() {
+        return Err(format!(
+            "check failed:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    let document: serde_json::Value =
+        serde_json::from_str(&json).map_err(|error| format!("check JSON: {error}"))?;
+    let finding = document["findings"]
+        .as_array()
+        .and_then(|findings| {
+            findings.iter().find(|finding| {
+                finding["classification"] == "weakly_exposed" && finding["language"] == "python"
+            })
+        })
+        .ok_or_else(|| format!("premise: a weakly exposed python finding:\n{json}"))?;
+    let line = |prefix: &str| {
+        finding["evidence"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(serde_json::Value::as_str)
+            .find_map(|line| line.strip_prefix(prefix))
+            .map(str::to_string)
+            .ok_or_else(|| format!("premise: `{prefix}` line:\n{json}"))
+    };
+    Ok((line("suggested_verify_command: ")?, line(CONFIDENCE)?))
+}
+
+#[test]
+fn src_layout_without_an_established_import_is_not_high() -> Result<(), String> {
+    let (_guard, root) = materialize("src", &[])?;
+    let (command, confidence) = route(&root)?;
+    assert_eq!(
+        command,
+        "python -m pytest tests/test_price.py::test_discount"
+    );
+    assert_eq!(confidence, "medium");
+    Ok(())
+}
+
+#[test]
+fn flat_layout_keeps_high() -> Result<(), String> {
+    let (_guard, root) = materialize("", &[])?;
+    let (command, confidence) = route(&root)?;
+    assert_eq!(
+        command,
+        "python -m pytest tests/test_price.py::test_discount"
+    );
+    assert_eq!(confidence, "high");
+    Ok(())
+}
+
+#[test]
+fn src_layout_with_an_established_import_keeps_high() -> Result<(), String> {
+    let site = ".venv/lib/python3.13/site-packages";
+    let pytest_dist = format!("{site}/pytest-9.2.0.dist-info/METADATA");
+    let editable = format!("{site}/_acme.pth");
+    let cases: [(&str, Vec<(&str, &str)>); 4] = [
+        (
+            "pytest pythonpath",
+            vec![(
+                "pyproject.toml",
+                "[project]\nname = \"acme\"\nversion = \"0.0.0\"\n\n[tool.pytest.ini_options]\npythonpath = [\"src\"]\n",
+            )],
+        ),
+        (
+            "pytest.ini pythonpath",
+            vec![("pytest.ini", "[pytest]\npythonpath = src\n")],
+        ),
+        (
+            "conftest sys.path",
+            vec![("conftest.py", "import sys\nsys.path.insert(0, \"src\")\n")],
+        ),
+        (
+            "editable install",
+            vec![
+                (".venv/bin/python", ""),
+                (".venv/pyvenv.cfg", "version = 3.13.1\n"),
+                (pytest_dist.as_str(), ""),
+                (editable.as_str(), "/somewhere/acme/src\n"),
+            ],
+        ),
+    ];
+    for (name, extra) in cases {
+        let (_guard, root) = materialize("src", &extra)?;
+        let (_, confidence) = route(&root)?;
+        assert_eq!(confidence, "high", "{name}");
+    }
+    // Control: the same venv without the install hook does not establish it.
+    let (_guard, root) = materialize(
+        "src",
+        &[
+            (".venv/bin/python", ""),
+            (".venv/pyvenv.cfg", "version = 3.13.1\n"),
+            (pytest_dist.as_str(), ""),
+        ],
+    )?;
+    let (command, confidence) = route(&root)?;
+    assert_eq!(
+        command,
+        ".venv/bin/python -m pytest tests/test_price.py::test_discount"
+    );
+    assert_eq!(confidence, "medium");
+    Ok(())
+}
+
+/// `python -m pytest` puts the project directory on `sys.path`, so a test that
+/// imports through `src.` resolves `src` as a namespace package and needs no
+/// install. Only a bare package import (in the test or a `conftest.py` pytest
+/// loads) needs `src` itself on the import path.
+#[test]
+fn only_a_bare_package_import_caps_the_src_layout_route() -> Result<(), String> {
+    let through_src = "from src.acme.price import discount\n\n\ndef test_discount():\n    assert discount(10, 10) > 0\n";
+    let (_guard, root) = materialize("src", &[("tests/test_price.py", through_src)])?;
+    let (command, confidence) = route(&root)?;
+    assert_eq!(
+        command,
+        "python -m pytest tests/test_price.py::test_discount"
+    );
+    assert_eq!(confidence, "high", "import through src.");
+
+    let bare_cases: [(&str, Vec<(&str, &str)>); 2] = [
+        (
+            "bare import among others",
+            vec![(
+                "tests/test_price.py",
+                "import os, acme.price as price\n\n\ndef test_discount():\n    assert price.discount(10, 10) > 0\n",
+            )],
+        ),
+        (
+            "bare import in conftest",
+            vec![
+                ("tests/test_price.py", through_src),
+                ("conftest.py", "import acme\n"),
+            ],
+        ),
+    ];
+    for (name, extra) in bare_cases {
+        let (_guard, root) = materialize("src", &extra)?;
+        let (_, confidence) = route(&root)?;
+        assert_eq!(confidence, "medium", "{name}");
+    }
+    Ok(())
+}
+
+/// A named scratch project: extra files and the expected route confidence.
+type Case<'a> = (&'a str, Vec<(&'a str, &'a str)>, &'a str);
+
+/// A `conftest.py` that exists but cannot be read may import anything, so it
+/// keeps the cap; an absent one loads nothing.
+#[test]
+fn unreadable_conftest_keeps_the_cap() -> Result<(), String> {
+    let through_src = "from src.acme.price import discount\n\n\ndef test_discount():\n    assert discount(10, 10) > 0\n";
+    let (_guard, root) = materialize("src", &[("tests/test_price.py", through_src)])?;
+    let (_, absent) = route(&root)?;
+    assert_eq!(absent, "high", "absent conftest");
+    // A directory at the conftest path exists but fails `read_to_string`.
+    std::fs::create_dir_all(root.join("tests/conftest.py/unreadable"))
+        .map_err(|error| format!("create unreadable conftest: {error}"))?;
+    std::fs::write(root.join("tests/conftest.py/unreadable/keep"), "")
+        .map_err(|error| format!("write keep file: {error}"))?;
+    let (_, unreadable) = route(&root)?;
+    assert_eq!(unreadable, "medium", "unreadable conftest");
+    Ok(())
+}
+
+/// pytest also loads every intermediate `conftest.py` between the project and
+/// the test's directory. A bare import in `tests/conftest.py` fails collection
+/// of `tests/unit/test_price.py`, and a `sys.path` edit there establishes it.
+#[test]
+fn intermediate_conftest_imports_and_path_edits_count() -> Result<(), String> {
+    let through_src = "from src.acme.price import discount\n\n\ndef test_discount():\n    assert discount(10, 10) > 0\n";
+    let bare = "from acme.price import discount\n\n\ndef test_discount():\n    assert discount(10, 10) > 0\n";
+    let cases: [Case; 6] = [
+        (
+            "sys.path edit naming another directory",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import sys\nsys.path.insert(0, 'vendor')\n",
+                ),
+            ],
+            "medium",
+        ),
+        (
+            "sys.path read without an edit",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                ("tests/conftest.py", "import sys\nprint(sys.path)\n"),
+            ],
+            "medium",
+        ),
+        (
+            "sys.path only in an intermediate conftest comment",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                ("tests/conftest.py", "# sys.path\n"),
+            ],
+            "medium",
+        ),
+        (
+            "namespace-only nested test",
+            vec![("tests/unit/test_price.py", through_src)],
+            "high",
+        ),
+        (
+            "bare import in intermediate conftest",
+            vec![
+                ("tests/unit/test_price.py", through_src),
+                ("tests/conftest.py", "import acme\n"),
+            ],
+            "medium",
+        ),
+        (
+            "sys.path edit in intermediate conftest",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import sys\nsys.path.insert(0, \"src\")\n",
+                ),
+            ],
+            "high",
+        ),
+    ];
+    for (name, extra, expected) in cases {
+        let (_guard, root) = materialize("src", &extra)?;
+        std::fs::remove_file(root.join("tests/test_price.py"))
+            .map_err(|error| format!("{name}: drop flat test: {error}"))?;
+        fixture_git_ok(&root, &["add", "-A"])?;
+        fixture_git_ok(&root, &["commit", "-q", "-m", "nest test"])?;
+        let (command, confidence) = route_from(&root, "HEAD~2")?;
+        assert_eq!(
+            command, "python -m pytest tests/unit/test_price.py::test_discount",
+            "{name}"
+        );
+        assert_eq!(confidence, expected, "{name}");
+    }
+    Ok(())
+}
+
+/// #17314: the cap fails closed. Every spelling below needs `src` on the
+/// import path (or cannot be shown not to), so none may read `high`; the
+/// namespace-only and standard-library spellings keep `high`.
+#[test]
+fn import_spellings_the_scan_cannot_clear_are_not_high() -> Result<(), String> {
+    let body = "\n\n\ndef test_discount():\n    assert discount(10, 10) > 0\n";
+    let test = |imports: &str| format!("{imports}{body}");
+    let semicolon = test("import os; from acme.price import discount");
+    let backslash = test("import os, \\\n    acme.price as price\ndiscount = price.discount");
+    let parenthesised = test("from acme.price import (\n    discount,\n)");
+    let helper = test("from helper import discount");
+    let dynamic =
+        test("import importlib\ndiscount = importlib.import_module(\"acme.price\").discount");
+    let plugins = test("from src.acme.price import discount");
+    let namespace = test("import os\nimport pytest\nfrom src.acme.price import discount");
+    let unbalanced =
+        format!("\"\"\"Price (see below.\"\"\"\nimport os\nfrom acme.price import discount{body}");
+    let hash_docstring =
+        format!("\"\"\"Pricing tests (see #12).\"\"\"\nfrom acme.price import discount{body}");
+    let open_string = format!("OPEN = '('\nfrom acme.price import discount{body}");
+    let hash_string = format!("MARK = str('#')\nfrom acme.price import discount{body}");
+    let tab = test("import\tacme.price as price\ndiscount = price.discount");
+    let one_line_try = test(
+        "try: import acme.price as price\nexcept ImportError: raise\ndiscount = price.discount",
+    );
+    let one_line_if = test("if True: import acme.price as price\ndiscount = price.discount");
+    let unrelated_importlib = test(
+        "import importlib\nfrom importlib import import_module\njson = importlib.import_module(\"json\")\nfrom src.acme.price import discount",
+    );
+    let plugins_text = test("NOTE = \"pytest_plugins\"\nfrom src.acme.price import discount");
+    let spaced_call = test(
+        "import importlib\nprice = importlib.import_module (\"acme.price\")\nfrom src.acme.price import discount",
+    );
+    let via_src = "from src.acme.price import discount";
+    let concatenated = test(&format!(
+        "import importlib\nprice = importlib.import_module(\"ac\" + \"me.price\")\n{via_src}"
+    ));
+    let escaped = test(&format!(
+        "import importlib\nprice = importlib.import_module(\"\\x61cme.price\")\n{via_src}"
+    ));
+    let dunder_concat = test(&format!("price = __import__('a' + 'cme.price')\n{via_src}"));
+    let relative = test("from .helper import discount");
+    let continued_after_hash = test(&format!("MARK = str('#'); import \\\n    acme\n{via_src}"));
+    let inline_hash_suite = test(&format!("if \"#\": import acme\n{via_src}"));
+    let colon_text = test(&format!("NOTE = \"note: import acme please\"\n{via_src}"));
+    let semicolon_text = test(&format!("NOTE = \"; import acme.price\"\n{via_src}"));
+    let cases: [Case; 28] = [
+        (
+            "continued import after a quoted hash",
+            vec![("tests/test_price.py", continued_after_hash.as_str())],
+            "medium",
+        ),
+        (
+            "inline suite after a quoted hash",
+            vec![("tests/test_price.py", inline_hash_suite.as_str())],
+            "medium",
+        ),
+        (
+            "import-like text after a colon in a string",
+            vec![("tests/test_price.py", colon_text.as_str())],
+            "high",
+        ),
+        (
+            "import-like text after a semicolon in a string",
+            vec![("tests/test_price.py", semicolon_text.as_str())],
+            "high",
+        ),
+        (
+            "relative helper import",
+            vec![
+                ("tests/__init__.py", ""),
+                ("tests/test_price.py", relative.as_str()),
+                ("tests/helper.py", "from acme.price import discount\n"),
+            ],
+            "medium",
+        ),
+        (
+            "concatenated import_module argument",
+            vec![("tests/test_price.py", concatenated.as_str())],
+            "medium",
+        ),
+        (
+            "escaped import_module literal",
+            vec![("tests/test_price.py", escaped.as_str())],
+            "medium",
+        ),
+        (
+            "concatenated __import__ argument",
+            vec![("tests/test_price.py", dunder_concat.as_str())],
+            "medium",
+        ),
+        (
+            "chained pytest_plugins assignment",
+            vec![
+                ("tests/test_price.py", plugins.as_str()),
+                ("conftest.py", "alias = pytest_plugins = [\"acme.price\"]\n"),
+            ],
+            "medium",
+        ),
+        (
+            "quoted hash before an import on the same line",
+            vec![
+                ("tests/test_price.py", plugins.as_str()),
+                ("conftest.py", "MARK = str('#'); import acme\n"),
+            ],
+            "medium",
+        ),
+        (
+            "whitespace before the import_module call",
+            vec![("tests/test_price.py", spaced_call.as_str())],
+            "medium",
+        ),
+        (
+            "tab after import",
+            vec![("tests/test_price.py", tab.as_str())],
+            "medium",
+        ),
+        (
+            "one-line try",
+            vec![("tests/test_price.py", one_line_try.as_str())],
+            "medium",
+        ),
+        (
+            "one-line if",
+            vec![("tests/test_price.py", one_line_if.as_str())],
+            "medium",
+        ),
+        (
+            "importlib of a standard-library module",
+            vec![("tests/test_price.py", unrelated_importlib.as_str())],
+            "high",
+        ),
+        (
+            "pytest_plugins only inside a string",
+            vec![("tests/test_price.py", plugins_text.as_str())],
+            "high",
+        ),
+        (
+            "unbalanced bracket in a docstring before the import",
+            vec![("tests/test_price.py", unbalanced.as_str())],
+            "medium",
+        ),
+        (
+            "docstring with a bracket and a hash",
+            vec![("tests/test_price.py", hash_docstring.as_str())],
+            "medium",
+        ),
+        (
+            "string holding an open bracket",
+            vec![("tests/test_price.py", open_string.as_str())],
+            "medium",
+        ),
+        (
+            "string holding a hash",
+            vec![("tests/test_price.py", hash_string.as_str())],
+            "medium",
+        ),
+        (
+            "intermediate conftest with an open-bracket string",
+            vec![
+                (
+                    "tests/test_price.py",
+                    "from src.acme.price import discount\n\n\ndef test_discount():\n    assert discount(10, 10) > 0\n",
+                ),
+                ("tests/conftest.py", "OPEN = '('\nimport acme\n"),
+            ],
+            "medium",
+        ),
+        (
+            "semicolon",
+            vec![("tests/test_price.py", semicolon.as_str())],
+            "medium",
+        ),
+        (
+            "backslash continuation",
+            vec![("tests/test_price.py", backslash.as_str())],
+            "medium",
+        ),
+        (
+            "parenthesised import",
+            vec![("tests/test_price.py", parenthesised.as_str())],
+            "medium",
+        ),
+        (
+            "local helper module",
+            vec![
+                ("tests/test_price.py", helper.as_str()),
+                ("tests/helper.py", "from acme.price import discount\n"),
+            ],
+            "medium",
+        ),
+        (
+            "importlib",
+            vec![("tests/test_price.py", dynamic.as_str())],
+            "medium",
+        ),
+        (
+            "pytest_plugins",
+            vec![
+                ("tests/test_price.py", plugins.as_str()),
+                ("conftest.py", "pytest_plugins = [\"acme.price\"]\n"),
+            ],
+            "medium",
+        ),
+        (
+            "namespace and standard-library imports",
+            vec![("tests/test_price.py", namespace.as_str())],
+            "high",
+        ),
+    ];
+    for (name, extra, expected) in cases {
+        let (_guard, root) = materialize("src", &extra)?;
+        let (_, confidence) = route(&root)?;
+        assert_eq!(confidence, expected, "{name}");
+    }
+    Ok(())
+}
+
+/// A pytest project nested below the analysis root (`services/app`): its own
+/// `tests/conftest.py` that adds `src` establishes the import, and without it
+/// a bare import is capped. The test-file evidence carries the
+/// `services/app/` prefix, which must be rebased before walking conftests.
+#[test]
+fn nested_project_conftest_path_edit_counts() -> Result<(), String> {
+    let bare = "from acme.price import discount\n\n\ndef test_discount():\n    assert discount(10, 10) > 0\n";
+    for (name, conftest, expected) in [
+        ("no path setup", None, "medium"),
+        (
+            "project conftest adds src",
+            Some("import sys\nsys.path.insert(0, 'src')\n"),
+            "high",
+        ),
+    ] {
+        let (_guard, root) = materialize("services/app/src", &[])?;
+        let app = root.join("services/app");
+        std::fs::rename(root.join("tests"), app.join("tests"))
+            .map_err(|error| format!("{name}: move tests: {error}"))?;
+        std::fs::rename(root.join("pyproject.toml"), app.join("pyproject.toml"))
+            .map_err(|error| format!("{name}: move pyproject: {error}"))?;
+        write(&app, "tests/test_price.py", bare)?;
+        if let Some(conftest) = conftest {
+            write(&app, "tests/conftest.py", conftest)?;
+        }
+        fixture_git_ok(&root, &["add", "-A"])?;
+        fixture_git_ok(&root, &["commit", "-q", "-m", "nest project"])?;
+        let (command, confidence) = route_from(&root, "HEAD~2")?;
+        assert!(
+            command.contains("tests/test_price.py::test_discount"),
+            "{name}: {command}"
+        );
+        assert_eq!(confidence, expected, "{name}");
+    }
+    Ok(())
+}

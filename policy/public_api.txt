@@ -114,6 +114,14 @@ pub use ripr::cli::split_long_flag_values
 # must read the same switch as `ripr::cli::run`; covered_by: cargo test -p
 # ripr --lib cli::progress, cargo xtask check-public-api.
 pub fn ripr::cli::verbose_requested_by_env
+# Closed-stdout classifier (#17037): owner cli; reason: the binary's exit
+# route and `ripr check`'s progress sink must agree on which stdout write
+# errors mean the reader closed the pipe, so the one owner is re-exported at
+# the cli boundary instead of kept as a second copy in main.rs; covered_by:
+# cargo test -p ripr --bin ripr, cargo test -p ripr --test cli_smoke
+# closed_stdout, cargo xtask check-public-api.
+pub use ripr::cli::CLOSED_PIPE_MARKERS
+pub use ripr::cli::is_closed_stdout_error
 pub fn ripr::domain::language_availability::resolve_language_availability
 pub fn ripr::domain::language_availability::resolve_language_availability_all
 pub fn ripr::domain::language_availability::unavailable_recovery

@@ -8,7 +8,9 @@ the two through `ripr calibrate cargo-mutants`, so the join has one owner.
 cargo-mutants records no source revision, so before scoring the harness checks
 that every mutant diff's original lines still match the checkout. If any
 differ, or a mutant has no diff (cargo-mutants before 27), it refuses the
-directory and says why.
+directory and says why. The classified calibration records must also cover the
+independent `mutants.json` population exactly; a duplicate merge, omission or
+substitution refuses scoring instead of shrinking the denominator.
 
 There is no committed corpus. The harness takes checkouts, records each
 checkout's `HEAD`, and reports against those revisions. The first run used:

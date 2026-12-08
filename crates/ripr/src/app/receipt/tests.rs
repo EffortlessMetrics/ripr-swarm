@@ -1290,10 +1290,7 @@ fn written_at_rfc3339_produces_valid_timestamp() -> Result<(), String> {
 
 /// Create a temp git repo with one commit and return (root, head_sha).
 fn temp_git_repo() -> Result<(std::path::PathBuf, String), String> {
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|err| err.to_string())?
-        .as_nanos();
+    let stamp = crate::testing::unique_temp_suffix();
     let dir = std::env::temp_dir().join(format!("ripr-receipt-head-{stamp}"));
     std::fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
     let run = |args: &[&str]| -> Result<(), String> {

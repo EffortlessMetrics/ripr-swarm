@@ -1,29 +1,30 @@
 use crate::analysis::classify::{
     ASSERTION_CONTEXT_UNESTABLISHED, ASSERTION_CONTEXT_UNESTABLISHED_DISCRIMINATE_SUMMARY,
-    ArgumentReceiver, ArmSelector, AssertionRefusal, BindingReturnFlow, ConstFlow,
-    EffectStateCarrier, HELPER_RESULT_NOT_FORWARDED, NO_ASSERTION_DISCRIMINATE_SUMMARY,
-    NO_OBSERVING_ASSERTION_SUMMARY, OwnerInputs, OwnerPinSyntax, OwnerReturnPin, ProbeContext,
-    PropagationWitnessV1, RecordFieldLine, ReturnOracleAdmission, TransitiveReachIndex,
-    WrapperEntryPairing, activation_and_boundary_input, assertion_compares_hand_built_field,
-    assertion_observes_collection_argument, assertion_observes_scope_end, assertion_out_parameter,
-    assertion_pins_pushed_collection_count, body_contains_owner_call, bool_field_assertion,
-    call_parameter_names, call_text_may_call_free_function, callee_is_unique,
-    chain_entry_pin_admits, chain_forwards_to_observed_hops,
-    chain_passes_effect_target_to_observed_hops, classify, confidence_score,
-    constructor_starts_empty, contains_as_whole_word, current_path_witness_with,
-    direct_collection_mutation_receiver, error_path_arm_probe, expected_operand_value,
-    fallible_check_receipt, fallible_literal_witness, function_returns_value, getter_plainly_reads,
-    getter_plainly_reads_key, has_same_test_boundary_oracle_pairing, helper_only_reach,
-    infection_evidence_for_owner, is_drop_destructor, local_flow_sinks, method_cannot_store,
-    observes_returned_array_value, observes_returned_element_field, operand_only_pin,
-    oracle_crediting_relations, outer_imported_names, owner_record_read_masked_anywhere,
-    owner_returns_record, owner_touches_field_only_at, package_prefix, parameter_rebound,
-    predicate_initialized_field, propagation_evidence_with_witness,
-    pushed_collection_compared_whole, pushed_collection_compared_whole_with_getter,
-    pushed_literal_path, reach_evidence, returned_array_construction_plain,
-    returned_boundary_probe, reveal_outcome, same_test_pairing_missing_summary,
-    setter_plainly_writes, signature_parameters, unconditional_owner_insert_field,
-    unexercised_mask_bits, use_may_rebind_owner, wrapper_return_boundary_pinned,
+    ASSERTIONS_NOT_OBSERVING_DISCRIMINATE_SUMMARY, ArgumentReceiver, ArmSelector, AssertionRefusal,
+    BindingReturnFlow, ConstFlow, EffectStateCarrier, HELPER_RESULT_NOT_FORWARDED,
+    NO_ASSERTION_DISCRIMINATE_SUMMARY, NO_OBSERVING_ASSERTION_SUMMARY, OwnerInputs, OwnerPinSyntax,
+    OwnerReturnPin, ProbeContext, PropagationWitnessV1, RecordFieldLine, ReturnOracleAdmission,
+    TransitiveReachIndex, WrapperEntryPairing, activation_and_boundary_input,
+    assertion_compares_hand_built_field, assertion_observes_collection_argument,
+    assertion_observes_scope_end, assertion_out_parameter, assertion_pins_pushed_collection_count,
+    body_contains_owner_call, bool_field_assertion, call_parameter_names,
+    call_text_may_call_free_function, callee_is_unique, chain_entry_pin_admits,
+    chain_forwards_to_observed_hops, chain_passes_effect_target_to_observed_hops, classify,
+    confidence_score, constructor_starts_empty, contains_as_whole_word,
+    current_path_witness_with_operators, direct_collection_mutation_receiver, error_path_arm_probe,
+    expected_operand_value, fallible_check_receipt, fallible_literal_witness,
+    function_returns_value, getter_plainly_reads, getter_plainly_reads_key,
+    has_same_test_boundary_oracle_pairing, helper_only_reach, infection_evidence_for_owner,
+    is_drop_destructor, local_flow_sinks, method_cannot_store, observes_returned_array_value,
+    observes_returned_element_field, operand_only_pin, oracle_crediting_relations,
+    outer_imported_names, owner_record_read_masked_anywhere, owner_returns_record,
+    owner_touches_field_only_at, package_prefix, parameter_rebound, predicate_initialized_field,
+    propagation_evidence_with_witness, pushed_collection_compared_whole,
+    pushed_collection_compared_whole_with_getter, pushed_literal_path, reach_evidence,
+    returned_array_construction_plain, returned_boundary_probe, reveal_outcome,
+    same_test_pairing_missing_summary, setter_plainly_writes, signature_parameters,
+    unconditional_owner_insert_field, unexercised_mask_bits, use_may_rebind_owner,
+    wrapper_return_boundary_pinned,
 };
 use crate::analysis::extract::{
     PlaceholderScope, assertion_reads_placeholder, mask_comments_and_strings,
@@ -369,15 +370,28 @@ impl ClassifiedProbeEvidence {
             }
             _ => None,
         };
-        let propagation_witness = current_path_witness_with(context.probe, &flow_sinks, &|path| {
-            context.owner_fn.is_some_and(|owner| {
-                crate::analysis::classify::owner_builds_declared_error_variant(
-                    path,
-                    owner,
-                    context.index,
-                )
-            })
-        })
+        let propagation_witness = current_path_witness_with_operators(
+            context.probe,
+            &flow_sinks,
+            &|path| {
+                context.owner_fn.is_some_and(|owner| {
+                    crate::analysis::classify::owner_builds_declared_error_variant(
+                        path,
+                        owner,
+                        context.index,
+                    )
+                })
+            },
+            &|core| {
+                context.owner_fn.is_some_and(|owner| {
+                    crate::analysis::classify::offset_core_is_primitive_integer(
+                        core,
+                        owner,
+                        context.index,
+                    )
+                })
+            },
+        )
         .or_else(|| {
             fallible_checks
                 .iter()
@@ -1113,7 +1127,19 @@ impl ClassifiedProbeEvidence {
             // with only the changed line swapped back, which holds only when
             // the diff changes no other line of the owner.
             .filter(|pin| pin.closed_guard_old_line_matches(context.owner_sole_change.as_deref()))
-            .filter(|pin| context.workspace_complete || !pin.needs_complete_dispatch_context());
+            .filter(|pin| context.workspace_complete || !pin.needs_complete_dispatch_context())
+            .filter(|pin| {
+                // #17305: the new text of the owner's only changed line.
+                let sole_change = context
+                    .owner_sole_change
+                    .as_deref()
+                    .zip(context.owner_fn)
+                    .and_then(|(old, owner)| {
+                        let line = context.probe.location.line.checked_sub(owner.start_line)?;
+                        Some((old, owner.body.lines().nth(line)?))
+                    });
+                pin.err_variant_old_owner_established(context.owner_removes_unpaired, sole_change)
+            });
         let async_result_identity = context
             .workspace_complete
             .then(|| {
@@ -1742,9 +1768,26 @@ impl ClassifiedProbeEvidence {
         // identity checks) and, like the reached-tail credit, refuses a test
         // body that rebinds the owner's name: fail closed, not a reader of
         // which binding a call resolves to.
+        // #15274: a changed guard `return <lit>;` is not the tail, so the
+        // reached-tail reader cannot run the owner into it. The closed
+        // reader below needs no such run: it credits the pin only when the
+        // two versions return different values for the call's literal
+        // arguments, which already means the call takes the changed exit.
+        // The guard route keeps the reached-tail pin's admission (an
+        // `assert_eq!` equality, a unique primitive owner, execution and
+        // `use` admission) and the same qualified spelling, identity and
+        // shadowing checks.
+        let guard_return_qualified_pin = |test: &TestSummary, assertion: &OracleFact| {
+            context.probe.family == ProbeFamily::ReturnValue
+                && context.probe.expression.trim_start().starts_with("return ")
+                && assertion.text.trim_start().starts_with("assert_eq!")
+                && owner_name_unique
+                && owner_types_are_primitive()
+                && bool_field_pin_admitted(test, assertion)
+        };
         let inline_arm_reached_pin = |test: &TestSummary, assertion: &OracleFact| {
-            inline_tail_if_arm_pin_required
-                && reached_tail_pin(test, assertion)
+            (inline_tail_if_arm_pin_required && reached_tail_pin(test, assertion)
+                || guard_return_qualified_pin(test, assertion))
                 && context
                     .owner_fn
                     .zip(owner_return_pin.as_ref())
@@ -1919,6 +1962,14 @@ impl ClassifiedProbeEvidence {
                     })
                 },
                 owner_parameters: &owner_parameters,
+                owner_value_helper_ignores_argument: &|test, name| {
+                    context.index.files().get(&test.file).is_some_and(|facts| {
+                        crate::analysis::classify::helper_ignores_its_argument(
+                            facts.data().source.as_ref(),
+                            name,
+                        )
+                    })
+                },
                 expected_reaches_owner: &expected_reaches_owner,
                 expected_operand_value: &|test, operand| {
                     context.owner_fn.and_then(|owner| {
@@ -3006,6 +3057,24 @@ impl ClassifiedProbeEvidence {
             )
         } else {
             (observe, discriminate)
+        };
+
+        // #16609: the generic "no assertion" summary is false when a retained
+        // related-test row carries assertion text that is not established as
+        // observing the change (a name-only link, for example). Only the
+        // summary sentence changes; the state, confidence and every row stay.
+        let discriminate = if observe.state == StageState::No
+            && discriminate.state == StageState::No
+            && discriminate.summary == NO_ASSERTION_DISCRIMINATE_SUMMARY
+            && related_tests.iter().any(|row| row.oracle.is_some())
+        {
+            StageEvidence::new(
+                StageState::No,
+                discriminate.confidence.clone(),
+                ASSERTIONS_NOT_OBSERVING_DISCRIMINATE_SUMMARY,
+            )
+        } else {
+            discriminate
         };
 
         let ripr = RiprEvidence {

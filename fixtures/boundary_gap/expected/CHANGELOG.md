@@ -4,6 +4,13 @@
 
 The joined public-import tree takes analyzer cache schema 1.242. The portable
 unchanged-attempt snapshots now carry generation 1.242. Their content
+
+## Pending — corpus cache generation 1.243 for the variant-arm repair start (#11111)
+
+A test whose one owner call the shared arm reading reads as selecting an
+enum-variant arm now starts a match-arm repair, which bumps the analyzer cache
+schema to 1.243 (1.242 is claimed in flight by #17103). The portable
+unchanged-attempt snapshots now carry generation 1.243. Their content
 commitments, verify bindings and receipt hashes were recomputed. The test
 evidence and unchanged movement are identical to the prior fixture.
 
@@ -2266,3 +2273,22 @@ Updated:
 - `expected/gate-adoption/calibrated-gate/gate-decision.json`
 - `expected/gate-adoption/missing-baseline-config/gate-decision.json`
 - `expected/gate-adoption/visible-only/gate-decision.json`
+
+RIPR-SPEC-0318: the fixture input root sits below the checkout's Git top-level, where the repair attempt refuses, so check names the top-level instead of printing a start (#16428, #16498)
+
+Command:
+`cargo xtask goldens bless boundary_gap --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — boundary_gap (43)
+
+Reason:
+RIPR-SPEC-0001: hosted formatting-only re-bless (renderer prose drift; PR #17185 merge 775a7772cd68208d06e36ba827c2d16b89e3dcd1; run https://github.com/EffortlessMetrics/ripr-swarm/actions/runs/47878954238); note: Evidence legend prints once after the top finding (DX default-output layout); re-bless after main merge 775a7772
+
+Command:
+`cargo xtask goldens bless boundary_gap --reason "..."`
+
+Updated:
+- `expected/human.txt`

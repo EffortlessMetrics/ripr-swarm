@@ -457,7 +457,7 @@ use run::{
     capture_stdout_to_file_with_timeout, command_success_owned, run, run_in_dir,
     run_in_dir_with_envs, run_output, run_output_bytes, run_output_optional,
     run_output_optional_bytes, run_output_owned, run_output_owned_in,
-    run_output_owned_with_timeout, run_owned, run_with_envs, tool_build_timeout,
+    run_output_owned_with_timeout, run_with_envs, tool_build_timeout,
 };
 
 /// Process-wide fair reader-writer gate serialising tests that mutate the process
@@ -2004,7 +2004,6 @@ fn vscode_verify_vsix(args: &[String]) -> Result<(), String> {
     let vsix_path = vscode_verify_vsix_path(args)?;
     let notices = load_repository_license_notices(&repo_root()?)?;
     let summary = verify_packaged_vsix(&vsix_path, &notices)?;
-    verify_packaged_vsix_version(&vsix_path)?;
     println!("{summary}");
     Ok(())
 }
@@ -2119,15 +2118,14 @@ fn vscode_verify_vsix_path(args: &[String]) -> Result<PathBuf, String> {
         .ok_or_else(|| "vscode-verify-vsix requires a VSIX path".to_string())
 }
 
-/// Reads the built VSIX and applies the production inventory bounds plus
-/// regular-file complete-notice membership. Returns the one-line summary
-/// `vscode-package` prints.
+/// Verify the inventory, license notices and version of a freshly built or reused VSIX.
 fn verify_packaged_vsix(
     vsix_path: &Path,
     notices: &RepositoryLicenseNotices,
 ) -> Result<String, String> {
     let summary = verify_packaged_vsix_inventory(vsix_path)?;
     verify_packaged_vsix_license_notices(vsix_path, notices)?;
+    verify_packaged_vsix_version(vsix_path)?;
     Ok(summary)
 }
 
@@ -3172,7 +3170,7 @@ type WorkflowXtaskInvocation = (String, String);
 
 /// Scans one workflow file and returns the xtask invocations CI enforces:
 /// run-block commands without `|| true` shielding and outside any job or step
-/// marked `continue-on-error: true`. Line-scanning on purpose: check-workflows
+/// marked `continue-on-error: true`, or any step disabled by a literal `if: false`. Line-scanning on purpose: check-workflows
 /// reads workflows the same way and the repo does not take a YAML dependency.
 fn ci_enforced_xtask_invocations(workflow: &str) -> BTreeSet<WorkflowXtaskInvocation> {
     let mut enforced = BTreeSet::new();
@@ -3227,7 +3225,9 @@ fn ci_enforced_xtask_invocations(workflow: &str) -> BTreeSet<WorkflowXtaskInvoca
             continue;
         }
         if indent == 8 {
-            if trimmed == "continue-on-error: true" {
+            // A literal `if: false` step never runs, so CI cannot enforce it
+            // (the #1646 publication canary's start and writer steps).
+            if trimmed == "continue-on-error: true" || trimmed == "if: false" {
                 step_continue_on_error = true;
                 continue;
             }

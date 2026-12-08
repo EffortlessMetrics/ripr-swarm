@@ -26,11 +26,8 @@ fn analyze(
     files: &[(&str, &str)],
     change: ChangedFile,
 ) -> Result<LanguageDiffResult, String> {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|err| err.to_string())?
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!("ripr-ts-ambient-{label}-{nanos}"));
+    let suffix = crate::testing::unique_temp_suffix();
+    let root = std::env::temp_dir().join(format!("ripr-ts-ambient-{label}-{suffix}"));
     for (path, source) in files {
         let path = root.join(path);
         if let Some(parent) = path.parent() {

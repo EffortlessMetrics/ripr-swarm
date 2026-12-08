@@ -93,6 +93,7 @@ fn module_shadow_exempts_only_the_owners_nearest_module() -> Result<(), String> 
 
 mod glob_prelude_macros;
 mod nested_json_pass_through;
+mod rebound_integer_memo;
 mod shared_macro_scan;
 mod shared_target_context;
 mod standalone_proptest_wrapper;
@@ -16362,4 +16363,120 @@ fn the_include_pair_stays_unbounded_in_owner_code() {
         "let n = include_bytes!(\"n\"); n.len()"
     ));
     assert!(assertion_context_macros().contains(&"include_str"));
+}
+
+/// #15274: a changed `Err(Type::Variant ..)` arm of the owner's tail
+/// `if COND { A } else { B }` takes the variant gate when no `return` builds
+/// it and the other arm cannot build it either.
+#[test]
+fn a_tail_if_err_arm_is_pinned_when_the_other_arm_cannot_build_its_variant() {
+    let body = |then: &str, other: &str| {
+        format!(
+            "fn f(x: u32) -> Result<u32, E> {{\n    if x > 3 {{\n        {then}\n    }} else {{\n        {other}\n    }}\n}}"
+        )
+    };
+    let changed = "Err(E::TooMany(2))";
+    let line = 2;
+    for (text, reads) in [
+        (body(changed, "Ok(x)"), true),
+        (body(changed, "Err(E::Empty)"), true),
+        // The changed arm may be the `else` arm.
+        (
+            body("Ok(x)", changed).replace("if x > 3", "if x <= 3"),
+            false,
+        ),
+        // Another arm of the same variant, or an opaque error, may build it.
+        (body(changed, "Err(E::TooMany(x))"), false),
+        (body(changed, "Err(e(x))"), false),
+        // An arm holding a statement is not one value.
+        (body(changed, "let y = x; Ok(y)"), false),
+    ] {
+        let gate = return_path_gate(&text, changed, line);
+        assert_eq!(
+            matches!(&gate, Some(ReturnPathGate::ErrVariant { qualifier, variant, .. })
+                if qualifier == "E" && variant == "TooMany"),
+            reads,
+            "{text}"
+        );
+    }
+    let else_arm = "fn f(x: u32) -> Result<u32, E> {\n    if x <= 3 {\n        Ok(x)\n    } else {\n        Err(E::TooMany(2))\n    }\n}";
+    assert!(matches!(
+        return_path_gate(else_arm, changed, 4),
+        Some(ReturnPathGate::ErrVariant { .. })
+    ));
+    // #15274: an `else if` arm reads through the chain when every other arm
+    // (`Err(E::Empty)`, `Ok(x)`) cannot build the changed variant.
+    let chain_arm = "fn f(x: u32) -> Result<u32, E> {\n    if x == 0 {\n        Err(E::Empty)\n    } else if x > 3 {\n        Err(E::TooMany(2))\n    } else {\n        Ok(x)\n    }\n}";
+    assert!(matches!(
+        return_path_gate(chain_arm, changed, 4),
+        Some(ReturnPathGate::ErrVariant { qualifier, variant, .. })
+            if qualifier == "E" && variant == "TooMany"
+    ));
+    for refused in [
+        // The changed text sits on another line than the probe.
+        (
+            "fn f(x: u32) -> Result<u32, E> {\n    if x > 3 {\n        Err(E::TooMany(2))\n    } else {\n        Ok(x)\n    }\n}",
+            4,
+        ),
+        // A `return` building the variant, a `?`, and a tail `if` that is a
+        // `let` initializer all refuse.
+        (
+            "fn f(x: u32) -> Result<u32, E> {\n    if x == 9 {\n        return Err(E::TooMany(9));\n    }\n    if x > 3 {\n        Err(E::TooMany(2))\n    } else {\n        Ok(x)\n    }\n}",
+            5,
+        ),
+        (
+            "fn f(x: u32) -> Result<u32, E> {\n    g(x)?;\n    if x > 3 {\n        Err(E::TooMany(2))\n    } else {\n        Ok(x)\n    }\n}",
+            3,
+        ),
+        (
+            "fn f(x: u32) -> Result<u32, E> {\n    let r = if x > 3 {\n        Err(E::TooMany(2))\n    } else {\n        Ok(x)\n    };\n    r\n}",
+            2,
+        ),
+    ] {
+        assert!(
+            !matches!(
+                return_path_gate(refused.0, changed, refused.1),
+                Some(ReturnPathGate::ErrVariant { .. })
+            ),
+            "{}",
+            refused.0
+        );
+    }
+}
+
+/// #15274: the propagation witness reads a guard `return <lit>;` beside a
+/// parameter tail through the closed subset, which needs the diff's old line.
+#[test]
+fn a_guard_return_literal_beside_a_parameter_tail_reads_through_the_closed_subset() {
+    let body = "fn capped(n: u32) -> u32 {\n    if n > 3 {\n        return 11;\n    }\n    n\n}";
+    assert!(closed_guard_return_reads(
+        body,
+        "capped",
+        2,
+        "return 11",
+        Some("return 10")
+    ));
+    // No old line, a tail-branch value, or a body outside the subset (a
+    // closure) refuses.
+    assert!(!closed_guard_return_reads(
+        body,
+        "capped",
+        2,
+        "return 11",
+        None
+    ));
+    assert!(!closed_guard_return_reads(
+        "fn capped(n: u32) -> u32 {\n    if n > 3 {\n        11\n    } else {\n        n\n    }\n}",
+        "capped",
+        2,
+        "11",
+        Some("10")
+    ));
+    assert!(!closed_guard_return_reads(
+        "fn capped(n: u32) -> u32 {\n    let f = |x: u32| x;\n    if n > 3 {\n        return 11;\n    }\n    f(n)\n}",
+        "capped",
+        3,
+        "return 11",
+        Some("return 10")
+    ));
 }

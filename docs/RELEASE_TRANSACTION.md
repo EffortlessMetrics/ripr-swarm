@@ -204,11 +204,14 @@ The transaction reuses this repository's standing operator contracts. They are
 restated here only as pointers; their semantics stay with their owners:
 
 - Any repair PR created during the transaction, and every queued PR
-  dispositioned in section 1, converges through the ordinary PR qualification
-  route: exactly one required context, earned by a fresh `merge-ready` label
-  event on the exact head, never by an in-place rerun; resolve conflicts
-  before re-firing the label. See
-  [the PR convergence runbook](agent-context/convergence-runbook.md).
+  dispositioned in section 1, follows its repository's protected route. On
+  swarm, a fresh `merge-ready` label requests the PR Result for the reviewed
+  head. With native head admission active, product qualification runs on the
+  actual merge group after final review and native enqueue. Inspect both
+  Results before recording the protected landing. Follow the
+  [swarm merge flow](MERGE_FLOW.md#native-h-admission-and-g-qualification)
+  for the bootstrap exception and the [convergence runbook](agent-context/convergence-runbook.md)
+  for recovery.
 - Several autonomous actors may converge on the same transaction PR. Record
   one `Converging this PR: <actor id>` claim comment and respect an existing
   actor's claim ([PR automation](PR_AUTOMATION.md#multi-actor-ownership-signaling));
@@ -247,8 +250,6 @@ git -C "$SWARM_ROOT" fetch origin --prune --tags
 git -C "$SOURCE_ROOT" fetch origin --prune --tags
 git -C "$SWARM_ROOT" status --short --branch
 git -C "$SOURCE_ROOT" status --short --branch
-gh pr list --repo EffortlessMetrics/ripr-swarm --state open --limit 100
-gh pr list --repo EffortlessMetrics/ripr --state open --limit 100
 SOURCE_ORIGIN="$(git -C "$SOURCE_ROOT" remote get-url origin)"
 SWARM_ORIGIN="$(git -C "$SWARM_ROOT" remote get-url origin)"
 case "$SOURCE_ORIGIN" in
@@ -259,6 +260,44 @@ case "$SWARM_ORIGIN" in
   git@github.com:EffortlessMetrics/ripr-swarm.git|https://github.com/EffortlessMetrics/ripr-swarm|https://github.com/EffortlessMetrics/ripr-swarm.git) ;;
   *) echo "unexpected swarm origin: $SWARM_ORIGIN" >&2; exit 1 ;;
 esac
+```
+
+At observation `O`, capture every open PR in both repositories. Each page
+reports the current main SHA and total number of open PRs. Keep the two
+inventories with the observed heads in #2766's evidence. Pagination is a
+live read. Reconcile opens, closes and changed heads with the owners before
+accepting any disposition. Preserve each observation under its recorded SHAs.
+
+```bash
+set -euo pipefail
+# [LOCAL-MUTATING] repo=packet; read both repositories and retain complete rosters
+capture_open_prs() {
+  local repo="$1" main_sha="$2" out="$3"
+  gh api graphql --paginate -f repo="$repo" -f query='
+    query($repo: String!, $endCursor: String) {
+      repository(owner: "EffortlessMetrics", name: $repo) {
+        ref(qualifiedName: "refs/heads/main") { target { oid } }
+        pullRequests(states: OPEN, first: 100, after: $endCursor,
+                    orderBy: {field: CREATED_AT, direction: ASC}) {
+          totalCount
+          nodes { number title headRefName headRefOid baseRefName isDraft updatedAt }
+          pageInfo { hasNextPage endCursor }
+        }
+      }
+    }' | jq -se --arg sha "$main_sha" '
+      map(.data.repository) as $pages |
+      [$pages[].pullRequests.nodes[]] as $rows |
+      if ($pages | length) > 0 and
+         all($pages[]; .ref.target.oid == $sha and .pullRequests.totalCount == ($rows | length)) and
+         $pages[-1].pullRequests.pageInfo.hasNextPage == false and
+         ($rows | unique_by(.number) | length) == ($rows | length)
+      then $rows else error("incomplete or changed open-PR census") end
+    ' > "$out.tmp" && mv "$out.tmp" "$out"
+}
+OBSERVED_SWARM_MAIN="$(git -C "$SWARM_ROOT" rev-parse refs/remotes/origin/main)"
+OBSERVED_SOURCE_MAIN="$(git -C "$SOURCE_ROOT" rev-parse refs/remotes/origin/main)"
+capture_open_prs ripr-swarm "$OBSERVED_SWARM_MAIN" "$PACKET_ROOT/swarm-open-prs-at-$OBSERVED_SWARM_MAIN.json"
+capture_open_prs ripr "$OBSERVED_SOURCE_MAIN" "$PACKET_ROOT/source-open-prs-at-$OBSERVED_SOURCE_MAIN.json"
 ```
 
 Admit only bounded final swarm cleanup: a release-blocking candidate failure,
@@ -278,11 +317,14 @@ capture or replace the product identity with the control tip.
 
 ```bash
 set -euo pipefail
-# [LOCAL-MUTATING] repo=packet; capture exact heads and pin files
+# [LOCAL-MUTATING] repo=both checkouts and packet; refresh and verify the selected product head
+git -C "$SWARM_ROOT" fetch origin main
+git -C "$SOURCE_ROOT" fetch origin main
 test -z "$(git -C "$SOURCE_ROOT" status --short)"
 test -z "$(git -C "$SWARM_ROOT" status --short)"
 SOURCE_OBSERVED_HEAD="$(git -C "$SOURCE_ROOT" rev-parse refs/remotes/origin/main)"
 SWARM_PARENT="$(git -C "$SWARM_ROOT" rev-parse refs/remotes/origin/main)"
+test "$SWARM_PARENT" = "${SELECTED_M:?full landed selection-only commit from #2766}"
 test "$(git -C "$SOURCE_ROOT" rev-parse "$SOURCE_OBSERVED_HEAD^{commit}")" = "$SOURCE_OBSERVED_HEAD"
 test "$(git -C "$SWARM_ROOT" rev-parse "$SWARM_PARENT^{commit}")" = "$SWARM_PARENT"
 printf '%s\n' "$SOURCE_OBSERVED_HEAD" > "$PACKET_ROOT/source-observed-head"
@@ -298,9 +340,9 @@ SWARM_PARENT="$(tr -d '\r\n' < "$PACKET_ROOT/SWARM_PARENT")"
 test "$(git -C "$SWARM_ROOT" rev-parse refs/remotes/origin/main)" = "$SWARM_PARENT"
 ```
 
-The queue snapshot is produced by the two `gh pr list` calls above and bound
-to the exact observed heads. Source observation is not a held SOURCE_PARENT.
-Keep the producer output, not a hand-edited table:
+Keep the O inventories for selection. The separate observation below records
+the open PRs at landed M and the observed source head. Reconcile differences
+against #2766. The source observation does not establish a held SOURCE_PARENT.
 
 ```bash
 set -euo pipefail
@@ -316,8 +358,8 @@ jq -e --arg path "$LIVE_HEAD_TEMPLATE" --arg sha "$TEMPLATE_SHA256" '[.artifacts
 ```bash
 set -euo pipefail
 # [LOCAL-MUTATING] repo=packet; retain observations, not candidate admission
-gh pr list --repo EffortlessMetrics/ripr-swarm --state open --limit 100 --json number,title,headRefName,headRefOid,baseRefName,isDraft,updatedAt > "$PACKET_ROOT/swarm-open-prs.json"
-gh pr list --repo EffortlessMetrics/ripr --state open --limit 100 --json number,title,headRefName,headRefOid,baseRefName,isDraft,updatedAt > "$PACKET_ROOT/source-open-prs.json"
+capture_open_prs ripr-swarm "$SWARM_PARENT" "$PACKET_ROOT/swarm-open-prs.json"
+capture_open_prs ripr "$SOURCE_OBSERVED_HEAD" "$PACKET_ROOT/source-open-prs.json"
 jq -n --arg observed_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg source_observed_head "$SOURCE_OBSERVED_HEAD" --arg swarm_parent "$SWARM_PARENT" --slurpfile swarm "$PACKET_ROOT/swarm-open-prs.json" --slurpfile source "$PACKET_ROOT/source-open-prs.json" '{schema_version: 1, kind: "precut_queue_observation", observed_at_utc: $observed_at, source_observed_head: $source_observed_head, swarm_parent: $swarm_parent, queues: {swarm: $swarm[0], source: $source[0]}, claim: "observation only; not a candidate manifest or source hold"}' > "$PACKET_ROOT/precut-queue-observation.json"
 ```
 

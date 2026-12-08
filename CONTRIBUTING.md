@@ -6,6 +6,11 @@ traceability without reconstructing intent from chat history.
 
 ## Local Setup
 
+The build/release compiler is Rust **1.100.0**; the source MSRV remains **1.95**.
+The [compiler upgrade guide](docs/ci/rust-1.100-upgrade.md) explains the separate
+compiler, LLVM, CI and source-compatibility checks. New APIs must still support
+the declared source minimum.
+
 ### Codex Cloud Install script
 
 For a Rust development task, choose a glibc Linux x64 or arm64 image with
@@ -31,7 +36,7 @@ check. The provisioner runs under the image's selected Node. It bootstraps
 Rustup if needed, refreshes Rust `stable` for general tooling, and installs
 the checkout's Rust pin, matching components, Nextest and locked Cargo dependencies.
 The pin comes from [rust-toolchain.toml](rust-toolchain.toml) (currently
-1.95.0). The workspace declares its MSRV in [Cargo.toml](Cargo.toml) (1.95).
+1.100.0). The workspace declares its MSRV in [Cargo.toml](Cargo.toml) (1.95).
 Editor checks use the workflow's Node major. Wheel qualification uses its own
 [`UV_VERSION`](.github/workflows/python-wheel-qualification.yml).
 
@@ -498,7 +503,7 @@ toolchain to be installed, and compares the complete `rustc -vV` identities.
 If only the rolling alias is installed, run the printed command to install the
 exact release once and retry. Store the printed exact selector in the task's
 startup command, for example
-`source tools/activate-rust.sh 1.95.0-x86_64-unknown-linux-gnu` for that release
+`source tools/activate-rust.sh 1.100.0-x86_64-unknown-linux-gnu` for that release
 and host. Reuse the exact selector on restored tasks; using `stable` again
 deliberately resolves the alias again. This does not change the repository's
 toolchain pin or MSRV obligation.

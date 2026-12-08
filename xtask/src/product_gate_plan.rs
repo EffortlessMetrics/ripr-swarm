@@ -688,9 +688,21 @@ mod tests {
             Vec::<String>::new()
         );
 
-        let filtered =
-            format!("{NEXTEST_CONFIG}\n[profile.default]\ndefault-filter = \"not test(slow)\"\n");
-        assert!(!nextest_config_violations(&filtered).is_empty());
+        // The committed config already declares `[profile.default]`; add the filter
+        // inside it so the refusal names the filter, not a duplicate-table error.
+        let filtered = NEXTEST_CONFIG.replace(
+            "[profile.default]\n",
+            "[profile.default]\ndefault-filter = \"not test(slow)\"\n",
+        );
+        assert_ne!(
+            filtered, NEXTEST_CONFIG,
+            "fixture must add a default filter"
+        );
+        assert!(
+            nextest_config_violations(&filtered)
+                .iter()
+                .any(|v| v.contains("profile.default.default-filter"))
+        );
 
         let overridden =
             format!("{NEXTEST_CONFIG}\n[[profile.ci.overrides]]\nfilter = \"test(slow)\"\n");

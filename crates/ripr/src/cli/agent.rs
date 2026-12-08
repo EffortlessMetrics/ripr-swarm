@@ -568,10 +568,17 @@ fn parse_agent_repair_command(args: &[String]) -> Result<AgentCommand, String> {
     // printed. It is exclusive with `--seam-id` and belongs to the before
     // phase: the after and verify phases select the recorded attempt. It is
     // the unbound start for both languages; the governed Python repair-trust
-    // binding (RIPR-SPEC-0176) stays seam-scoped.
+    // binding (RIPR-SPEC-0176) stays seam-scoped. A Rust producer gap id is
+    // the same canonical identity `--seam-id` already resolves (#16327), so
+    // it is normalized to that existing seam repair route below rather than
+    // admitted to the TypeScript/Python snapshot loop.
     if seam_id.is_some() && gap_id.is_some() {
         return Err("agent repair takes either --seam-id or --gap-id".to_string());
     }
+    let rust_gap = gap_id.as_deref().is_some_and(|gap| {
+        gap.strip_prefix("gap:rust:")
+            .is_some_and(|rest| !rest.is_empty())
+    });
     if let Some(gap) = gap_id.as_deref() {
         if phase != AgentRepairPhase::Before {
             return Err(
@@ -579,28 +586,31 @@ fn parse_agent_repair_command(args: &[String]) -> Result<AgentCommand, String> {
                     .to_string(),
             );
         }
-        if !crate::app::gap_bound_repair::is_gap_bound_subject(gap) {
+        if !rust_gap && !crate::app::gap_bound_repair::is_gap_bound_subject(gap) {
             return Err(match crate::app::task_first::non_rust_item_language(gap) {
                 Some(language) if !matches!(language, "TypeScript" | "Python") => format!(
-                    "agent repair --gap-id `{gap}` is not a TypeScript or Python gap: {}",
+                    "agent repair --gap-id `{gap}` is not a Rust, TypeScript, or Python gap: {}",
                     crate::app::task_first::no_seam_inventory_reason(language, "")
                 ),
                 _ if gap.starts_with("probe:") => format!(
                     "agent repair --gap-id `{gap}` is a finding id, not a gap id: `ripr explain` and `ripr context` take it, `agent repair` does not. Use the start command `ripr check` prints for that finding (a `ripr agent repair --gap-id <gap> --base <ref> ...` line for a ready TypeScript or Python gap, or a `ripr repair <id> ...` line for a Rust finding); when it prints no start, follow the manual route it prints, then rerun `ripr check`"
                 ),
                 _ => format!(
-                    "agent repair --gap-id accepts only a canonical TypeScript preview gap (`{GAP_BOUND_REPAIR_GAP_PREFIX}<id>`) or Python gap (`{PYTHON_GAP_BOUND_PREFIX}<file>:...`) as `ripr check` prints it; got `{gap}`"
+                    "agent repair --gap-id accepts a canonical Rust gap (`gap:rust:<file>:...`), TypeScript preview gap (`{GAP_BOUND_REPAIR_GAP_PREFIX}<id>`), or Python gap (`{PYTHON_GAP_BOUND_PREFIX}<file>:...`) as `ripr check` prints it; got `{gap}`"
                 ),
             });
         }
-        if base.is_none() {
+        if !rust_gap && base.is_none() {
             return Err(
-                "agent repair --gap-id requires --base <ref>; the gap's findings are diff-scoped, so the base the check ran against must be recorded; pass `--base <ref>` with the ref you gave `ripr check`"
+                "agent repair --gap-id requires --base <ref> for a TypeScript or Python gap; those findings are diff-scoped, so the base the check ran against must be recorded; pass `--base <ref>` with the ref you gave `ripr check`"
                     .to_string(),
             );
         }
     } else if base.is_some() {
         return Err("agent repair --base is only valid with --gap-id".to_string());
+    }
+    if rust_gap {
+        seam_id = gap_id.take();
     }
 
     // The trust flags are a pair and belong to the before phase only: the
@@ -636,7 +646,7 @@ fn parse_agent_repair_command(args: &[String]) -> Result<AgentCommand, String> {
         (None, None) => None,
     };
 
-    if gap_id.is_some() && python_repair_trust.is_some() {
+    if (gap_id.is_some() || rust_gap) && python_repair_trust.is_some() {
         return Err(
             "agent repair --gap-id does not take the Python repair-trust flags; a gap-bound start carries no Python trust binding; drop the Python repair-trust flags, or use `--seam-id` instead of `--gap-id`"
                 .to_string(),
