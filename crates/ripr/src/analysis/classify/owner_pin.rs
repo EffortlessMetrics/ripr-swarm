@@ -3420,9 +3420,10 @@ struct TargetRoots {
     src_dirs: BTreeSet<PathBuf>,
     /// Per-file answers, so repeated admissions do not recompute them.
     memo: SyncMemo<BTreeMap<PathBuf, Option<BTreeSet<PathBuf>>>>,
-    /// #10191: all contexts must be non-importable binary crates before
-    /// opaque expansions or exported bindings can be confined to them.
-    binary_macro_roots: SyncMemo<BTreeMap<PathBuf, Option<BTreeSet<PathBuf>>>>,
+    /// #10191, #17332: all contexts must be non-importable crates (binaries,
+    /// integration tests, benches, examples) before opaque expansions or
+    /// exported bindings can be confined to them.
+    unimportable_macro_roots: SyncMemo<BTreeMap<PathBuf, Option<BTreeSet<PathBuf>>>>,
 }
 
 const UNINDEXED_MEMBER_SOURCE_BYTES: usize = 256 * 1024;
@@ -3691,7 +3692,7 @@ impl TargetRoots {
             mounted: mounted.unwrap_or_default(),
             src_dirs,
             memo: SyncMemo::default(),
-            binary_macro_roots: SyncMemo::default(),
+            unimportable_macro_roots: SyncMemo::default(),
         }
     }
 
@@ -3755,26 +3756,40 @@ impl TargetRoots {
                 return Some(roots);
             }
         }
-        self.binary_roots(file, index)
+        self.unimportable_roots(file, index)
     }
 
-    fn binary_roots(&self, file: &Path, index: &RustIndex) -> Option<BTreeSet<PathBuf>> {
+    /// The crate roots `file` composes under when every one of them is a
+    /// crate no other crate can depend on: an established binary (#10191),
+    /// or an integration test, bench or example (#17332). Nothing such a
+    /// crate defines or exports is importable elsewhere, so an opaque
+    /// expansion or exported binding in `file` reaches only tests compiled
+    /// into those roots. `None` when any root may be a library, or the
+    /// file's composition is not established.
+    fn unimportable_roots(&self, file: &Path, index: &RustIndex) -> Option<BTreeSet<PathBuf>> {
         if self.disabled || self.is_mounted(file) {
             return None;
         }
-        if let Some(roots) = self.binary_macro_roots.borrow().get(file) {
+        if let Some(roots) = self.unimportable_macro_roots.borrow().get(file) {
             return roots.clone();
         }
+        // #17332: a test, bench or example root is recognized by its layout,
+        // so it needs manifest authority to rule out a `[lib] path` that
+        // moves a library onto that root or onto `file` itself.
+        let manifest_target = |root: &Path| {
+            index.member_crates.has_manifest_root()
+                && !index.member_crates.is_custom_lib_path_root(file)
+                && root_is_unimportable_target(index, root)
+        };
         let roots = index.execution_context(file).and_then(|context| {
             (!context.roots.is_empty()
                 && context.roots.is_disjoint(&self.tainted)
-                && context
-                    .roots
-                    .iter()
-                    .all(|root| index.member_crates.is_binary_target_root(root)))
+                && context.roots.iter().all(|root| {
+                    index.member_crates.is_binary_target_root(root) || manifest_target(root)
+                }))
             .then_some(context.roots)
         });
-        self.binary_macro_roots
+        self.unimportable_macro_roots
             .borrow_mut()
             .insert(file.to_path_buf(), roots.clone());
         roots
@@ -4537,7 +4552,7 @@ fn workspace_macro_binding_site_for(
             // Preserve the selected manifest overlay before entering rayon.
             if test_root.is_some() {
                 let _ = roots.roots(path, index);
-                let _ = roots.binary_roots(path, index);
+                let _ = roots.unimportable_roots(path, index);
             }
             let placed = roots.roots(path, index).is_some();
             (path, facts, placed)

@@ -6358,6 +6358,130 @@ fn a_crate_local_binding_in_another_target_does_not_reach_the_test() {
     ));
 }
 
+/// #17332: ripgrep's `rgtest!(.., |dir, cmd| { assert_eq!(..) })` in
+/// `tests/feature.rs`, a module of the `[[test]]` crate `tests/tests.rs`,
+/// cannot rebind `assert_eq!` in the library's own unit tests: no crate can
+/// depend on an integration test, bench or example, so even an exported
+/// macro its expansion defines stays in that crate. An invocation the
+/// library compiles, or one in the test's own crate, still refuses, and
+/// without manifest authority the site stays workspace-wide.
+#[test]
+fn a_macro_argument_in_an_unimportable_target_does_not_reach_other_crates() -> Result<(), String> {
+    let manifest = "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[[test]]\nname = \"integration\"\npath = \"tests/tests.rs\"\n";
+    let rgtest = "rgtest!(f, |dir, cmd| { assert_eq!(1, 1); });\n";
+    let unit = "pub fn weight(x: u32) -> u32 {\n    x * 3\n}\n#[cfg(test)]\nmod tests {\n    use super::weight;\n    #[test]\n    fn weighs() { assert_eq!(weight(4), 12); }\n}\n";
+    let with_other = format!("mod other;\n{unit}");
+    let mounting = format!("#[path = \"../tests/feature.rs\"]\nmod feature;\n{unit}");
+    let integration = "#[test]\nfn integrates() { assert_eq!(demo::weight(4), 12); }\n";
+    let helper = [
+        ("tests/tests.rs", "mod feature;\n"),
+        ("tests/feature.rs", rgtest),
+    ];
+    type Case<'a> = (
+        &'a str,
+        Option<&'a str>,
+        Vec<(&'a str, &'a str)>,
+        &'a str,
+        bool,
+    );
+    let cases: [Case<'_>; 6] = [
+        (
+            "integration-test module",
+            Some(manifest),
+            [vec![("src/lib.rs", unit)], helper.to_vec()].concat(),
+            "src/lib.rs",
+            false,
+        ),
+        (
+            "bench and example roots",
+            Some(manifest),
+            vec![
+                ("src/lib.rs", unit),
+                ("benches/b.rs", rgtest),
+                ("examples/e.rs", rgtest),
+            ],
+            "src/lib.rs",
+            false,
+        ),
+        (
+            "library module",
+            Some(manifest),
+            vec![("src/lib.rs", &with_other), ("src/other.rs", rgtest)],
+            "src/lib.rs",
+            true,
+        ),
+        (
+            "file the library also mounts",
+            Some(manifest),
+            [vec![("src/lib.rs", mounting.as_str())], helper.to_vec()].concat(),
+            "src/lib.rs",
+            true,
+        ),
+        (
+            "test's own crate",
+            Some(manifest),
+            vec![
+                ("src/lib.rs", unit),
+                ("tests/tests.rs", "mod feature;\nmod it;\n"),
+                ("tests/feature.rs", rgtest),
+                ("tests/it.rs", integration),
+            ],
+            "tests/it.rs",
+            true,
+        ),
+        (
+            "no manifest authority",
+            None,
+            [vec![("src/lib.rs", unit)], helper.to_vec()].concat(),
+            "src/lib.rs",
+            true,
+        ),
+    ];
+    for (label, manifest, files, test_file, refused) in cases {
+        let mut workspace = files.clone();
+        workspace.extend(manifest.map(|manifest| ("Cargo.toml", manifest)));
+        let root = crate::analysis::facts::drop_in::temp_workspace("17332-macro-arg", &workspace)?;
+        let mut index = RustIndex::default();
+        index.package_names.insert("demo".to_string());
+        for (path, text) in &files {
+            let facts = summarize_file(PathBuf::from(path), (*text).to_string());
+            index.extend_functions(facts.functions.iter().cloned());
+            index.extend_tests(facts.tests.iter().cloned());
+            index.insert_file_only(PathBuf::from(path), facts);
+        }
+        if manifest.is_some() {
+            index.member_crates = crate::analysis::facts::member_crates::MemberCrates::new(&root);
+        }
+        crate::analysis::facts::compose_fixture_source_roles(&mut index, &root);
+        let test = index
+            .tests()
+            .iter()
+            .find(|test| test.file == Path::new(test_file))
+            .ok_or(format!("{label}: the fixture test must be indexed"))?;
+        let assertion = test
+            .assertions
+            .first()
+            .ok_or(format!("{label}: the test's assertion must parse"))?;
+        let refusal = OwnerPinSyntax::default().refusal(test, assertion, &index);
+        let _ = std::fs::remove_dir_all(&root);
+        if refused {
+            assert!(
+                matches!(
+                    &refusal,
+                    Some(
+                        AssertionRefusal::MacroBinding { .. }
+                            | AssertionRefusal::Syntax(AssertionContextRefusal::MacroBinding(_))
+                    )
+                ),
+                "{label}: {refusal:?}"
+            );
+        } else {
+            assert_eq!(refusal, None, "{label}");
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn any_mention_in_another_macros_arguments_stays_ambiguous() {
     let tests = "use demo::weight;\n#[test]\nfn weighs() { assert_eq!(weight(4), 12); }\n";
