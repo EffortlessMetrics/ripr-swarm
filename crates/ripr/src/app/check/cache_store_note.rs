@@ -59,8 +59,10 @@ mod tests {
         assert_eq!(cache_store_failure_note(base, None, &[]), None);
         let mut rust = FileFactCacheStats::zero_work();
         rust.stores = 3;
-        let mut preview = PreviewFactCacheStats::default();
-        preview.stores = 2;
+        let preview = PreviewFactCacheStats {
+            stores: 2,
+            ..Default::default()
+        };
         assert_eq!(
             cache_store_failure_note(base, Some(&rust), &[&preview]),
             None
@@ -93,15 +95,19 @@ mod tests {
     #[test]
     fn a_preview_store_failure_is_reported_with_or_without_a_reason() {
         let base = Path::new("cache");
-        let mut failed = PreviewFactCacheStats::default();
-        failed.store_errors = 2;
+        let failed = PreviewFactCacheStats {
+            store_errors: 2,
+            ..Default::default()
+        };
         let note = cache_store_failure_note(base, None, &[&failed]).unwrap_or_default();
         assert!(
             note.starts_with("ripr: could not write the cache under cache; results are correct"),
             "{note}"
         );
-        let mut unusable = PreviewFactCacheStats::default();
-        unusable.unusable_base = Some("cache base is a file".to_string());
+        let unusable = PreviewFactCacheStats {
+            unusable_base: Some("cache base is a file".to_string()),
+            ..Default::default()
+        };
         let note = cache_store_failure_note(base, None, &[&unusable]).unwrap_or_default();
         assert!(
             note.starts_with("ripr: could not write the cache under cache (cache base is a file);"),
