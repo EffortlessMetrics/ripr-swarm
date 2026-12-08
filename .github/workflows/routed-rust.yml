@@ -782,8 +782,8 @@ jobs:
   # three hosted jobs per superseded run. Each new queue run cancels the other
   # in-progress queue runs of this workflow whose exact native ref is now
   # absent or names a different commit; that is the guard's own `superseded`
-  # fact, read once from a complete ref collection. Any unreadable, malformed
-  # or ambiguous answer cancels nothing. It never cancels its own run or one
+  # fact, read once from a ref collection that must also show this run's own
+  # live ref. Any unreadable, malformed or ambiguous answer cancels nothing. It never cancels its own run or one
   # younger than two minutes, whose ref may still be propagating. It runs no
   # candidate code and feeds no Result; a superseded run's Result is already
   # moot because its composition is no longer queued.
@@ -802,6 +802,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ github.run_id }}
           REPO: ${{ github.repository }}
+          OWN_REF: ${{ github.event.merge_group.head_ref }}
+          OWN_SHA: ${{ github.event.merge_group.head_sha }}
         run: |
           set -u
           runs=$(for status in queued in_progress; do
@@ -811,6 +813,10 @@ jobs:
           refs=$(gh api "repos/$REPO/git/matching-refs/heads/gh-readonly-queue/main/" \
             --jq 'if type == "array" then .[] | [.ref, .object.sha] | @tsv else error("not a ref collection") end') ||
             { echo "::notice::queue refs unavailable; cancelling nothing"; exit 0; }
+          # The collection must show this run's own live ref; an empty, stale or
+          # partial read must never make every other composition look gone.
+          own=$(printf '%s\n' "$refs" | awk -F '\t' -v ref="$OWN_REF" -v sha="$OWN_SHA" '$1 == ref && $2 == sha' | wc -l)
+          [ "$own" -eq 1 ] || { echo "::notice::own queue ref not observed; cancelling nothing"; exit 0; }
           cancelled=0
           now=$(date -u +%s)
           while IFS=$'\t' read -r id branch sha created; do

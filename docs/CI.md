@@ -148,7 +148,8 @@ native queue ref is now absent or names a different commit, the same
 `superseded` fact the guard proves. It never cancels its own run or a run
 younger than two minutes, whose ref may still be propagating, and an
 unreadable run list or ref collection, a duplicated exact ref or a refused
-cancel cancels nothing and still succeeds. A queue edit rebuilds every later
+cancel cancels nothing and still succeeds, and so does a ref collection that
+does not show the run's own live ref. A queue edit rebuilds every later
 composition under new refs, so this stops the old compositions' three hosted
 jobs within about a minute instead of at their next guard boundary (3 to 20
 minutes later). The main-health observer accepts the job as optional

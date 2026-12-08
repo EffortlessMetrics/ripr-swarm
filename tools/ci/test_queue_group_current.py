@@ -512,7 +512,11 @@ class SupersededSweep(unittest.TestCase):
 
     OWN = 900
 
-    def sweep(self, runs, refs, refs_fail=False, runs_fail=False, cancel_fail=()):
+    OWN_REF = "refs/heads/gh-readonly-queue/main/pr-9-" + "b" * 40
+    OWN_SHA = "9" * 40
+
+    def sweep(self, runs, refs, refs_fail=False, runs_fail=False, cancel_fail=(), own=True):
+        refs = [*refs, (self.OWN_REF, self.OWN_SHA)] if own else refs
         root = Path(tempfile.mkdtemp(prefix="sweep-", dir=SUITE))
         (root / "bin").mkdir()
         old = "2026-12-08T10:00:00Z"
@@ -533,7 +537,7 @@ class SupersededSweep(unittest.TestCase):
             "  *) exit 9;;\nesac\n")
         stub.chmod(0o755)
         env = dict(os.environ, PATH=f"{root / 'bin'}:{os.environ['PATH']}", GH_TOKEN="t",
-                   RUN_ID=str(self.OWN), REPO=REPOSITORY)
+                   RUN_ID=str(self.OWN), REPO=REPOSITORY, OWN_REF=self.OWN_REF, OWN_SHA=self.OWN_SHA)
         result = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", sweep_script()], env=env,
                                 capture_output=True, text=True, timeout=30)
         cancelled = (root / "cancelled").read_text().split() if (root / "cancelled").exists() else []
@@ -578,6 +582,14 @@ class SupersededSweep(unittest.TestCase):
             with self.subTest(**kwargs):
                 result, cancelled = self.sweep(runs, [], **kwargs)
                 self.assertEqual((0, []), (result.returncode, cancelled), result.stderr)
+
+    def test_a_collection_without_this_runs_own_ref_cancels_nothing(self):
+        runs = [(102, self.branch(2), "2" * 40)]
+        result, cancelled = self.sweep(runs, [], own=False)
+        self.assertEqual((0, []), (result.returncode, cancelled), result.stderr)
+        moved = [(self.OWN_REF, "8" * 40)]
+        result, cancelled = self.sweep(runs, moved, own=False)
+        self.assertEqual((0, []), (result.returncode, cancelled), result.stderr)
 
     def test_ambiguous_duplicate_ref_cancels_nothing(self):
         gone = self.branch(2)
