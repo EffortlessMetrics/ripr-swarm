@@ -61,8 +61,10 @@ Render review comments as GitHub Actions warning annotations.
 Usage: ripr annotations [--comments <path>] [--out <path>] [--check]
 
 Options:
-  --comments <path>  Path to comments.json (default: target/ripr/review/comments.json)
-  --out <path>       Output annotations path (default: target/ripr/review/annotations.txt)
+  --comments <path>  Path to comments.json (default:
+                     target/ripr/review/comments.json)
+  --out <path>       Output annotations path (default:
+                     target/ripr/review/annotations.txt)
   --check            Verify the existing annotations are up to date.
 ";
 
