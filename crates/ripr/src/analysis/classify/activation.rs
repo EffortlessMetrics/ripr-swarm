@@ -6586,6 +6586,51 @@ fn assertion_restates_seeded_field(test: &TestSummary, path: &str, assertion: &O
         })
 }
 
+/// #14407 composed with the public mutation identity: a changed plain
+/// `self.<field> = <literal>;` is pinned only by an expected value equal to
+/// that literal (another literal fails with or without the write), and a
+/// receiver seeded by a visible struct literal keeps the seed rule
+/// ([`assigned_field_seed_is_visible`]): a seed equal to the expected value
+/// passes with or without the write.
+pub(in crate::analysis) fn mutation_read_keeps_assigned_field_rules(
+    test: &TestSummary,
+    owner_name: &str,
+    path: &str,
+    written: Option<&str>,
+    assertion: &OracleFact,
+) -> bool {
+    let Some(operands) = macro_arguments(&assertion.text) else {
+        return false;
+    };
+    if let Some(written) = written
+        && super::builder_override::literals_equal(written, written).is_some()
+        && !operands.iter().take(2).any(|operand| {
+            super::builder_override::literals_equal(written, operand.trim()) == Some(true)
+        })
+    {
+        return false;
+    }
+    let body = test.body.as_str();
+    let end = body
+        .split_inclusive('\n')
+        .take(assertion.line.saturating_sub(test.start_line))
+        .map(str::len)
+        .sum::<usize>()
+        .min(body.len());
+    let Some(raw) = body.get(..end) else {
+        return false;
+    };
+    let masked = crate::analysis::extract::mask_comments_and_strings(raw);
+    let seeded_by_literal =
+        super::propagation_witness::assertion_whole_collection_equality(&assertion.text, path)
+            .iter()
+            .any(|read| {
+                super::reveal::owner_call_binding_let_initializer(&masked, &read.binding)
+                    .is_some_and(super::related_tests::initializer_is_struct_literal)
+            });
+    !seeded_by_literal || assigned_field_seed_is_visible(test, owner_name, path, written, assertion)
+}
+
 /// #14407: whether every binding the assertion reads the field `path` from
 /// has a pre-call value of that field that reveal can read and tell apart
 /// from the expected value. Before the read:

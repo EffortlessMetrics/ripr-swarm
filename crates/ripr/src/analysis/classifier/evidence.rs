@@ -2110,6 +2110,47 @@ impl ClassifiedProbeEvidence {
                                         pin_syntax,
                                     )
                                 })
+                        } else if matches!(context.probe.family, ProbeFamily::FieldConstruction)
+                            && context.owner_fn.is_some_and(|owner| {
+                                assigned_path
+                                    .get_or_init(|| {
+                                        crate::analysis::classify::assigned_field_of(
+                                            owner,
+                                            context.probe,
+                                            context.index,
+                                        )
+                                    })
+                                    .is_some()
+                            })
+                        {
+                            // RIPR-SPEC-0228 (#14407): a changed `self.<field> = ..`
+                            // assignment keeps the exact-read rule
+                            // (`assigned_field_observed`) as its literal authority,
+                            // which requires the written value and a differing seed.
+                            // The literal-pinned field fallback checks neither, so
+                            // only the value-evaluating mutation identity applies.
+                            crate::analysis::classify::builder_override::owner_field_mutation_identity(
+                                context.probe,
+                                context.index,
+                                test,
+                                assertion,
+                                pin_syntax,
+                                &expansion,
+                            ) && context.owner_fn.zip(assigned_path.get().cloned().flatten()).is_some_and(
+                                |(owner, path)| {
+                                    crate::analysis::classify::mutation_read_keeps_assigned_field_rules(
+                                        test,
+                                        &owner.name,
+                                        &path,
+                                        crate::analysis::classify::owner_plain_written_value(
+                                            &owner.body,
+                                            &path,
+                                        )
+                                        .as_deref(),
+                                        assertion,
+                                    )
+                                },
+                            )
                         } else {
                             crate::analysis::classify::builder_override::owner_field_read_identity(
                                 context.probe,

@@ -315,6 +315,19 @@ pub(in crate::analysis) fn owner_field_read_identity(
     mutation::field_read_identity(probe, index, test, assertion, syntax, expansion)
         || field_identity(probe, index, test, assertion, syntax, expansion).is_some()
 }
+/// The value-evaluating mutation identity alone, without the literal-pinned
+/// field fallback. A changed `self.<field> = ..` assignment keeps the
+/// RIPR-SPEC-0228 exact-read rule as its literal authority (#14407).
+pub(in crate::analysis) fn owner_field_mutation_identity(
+    probe: &crate::domain::Probe,
+    index: &RustIndex,
+    test: &TestSummary,
+    assertion: &OracleFact,
+    syntax: &super::OwnerPinSyntax,
+    expansion: &super::implicit_effect::ImplicitExpansionContext<'_>,
+) -> bool {
+    mutation::field_read_identity(probe, index, test, assertion, syntax, expansion)
+}
 fn field_identity(
     probe: &crate::domain::Probe,
     index: &RustIndex,
