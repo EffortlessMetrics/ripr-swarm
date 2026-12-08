@@ -132,14 +132,16 @@ pub(crate) enum CoverageEnumeration {
     /// Hosted H admission (`ci-policy` with
     /// `RIPR_CI_POLICY_COVERAGE=deferred-to-merge-queue`, #17438). Every path,
     /// declaration and other policy check runs; the selectors are parsed, but
-    /// no Cargo build or listing runs and no coverage is claimed. The merge
-    /// queue's own `ci-policy` run enumerates in full before anything lands.
+    /// no Cargo build or listing runs and no coverage is claimed. G owns the
+    /// listing under the existing rule: the Rust route's `ci-policy`
+    /// enumerates in full; the docs-only route skips only an unaffected change
+    /// set, whose listings equal the already-landed base's (#13705).
     DeferredToMergeQueue,
 }
 
 /// Disclosure row published in place of coverage observations when the
 /// enumeration is skipped. It must never read as an enumerated selector.
-const COVERAGE_DEFERRED_TO_QUEUE_DISCLOSURE: &str = "not_enumerated; H admission defers the test-valued covered_by build and listing to the merge-queue `ci-policy` run, which enumerates every applicable selector before anything lands. This run claims no coverage.";
+const COVERAGE_DEFERRED_TO_QUEUE_DISCLOSURE: &str = "not_enumerated; H admission defers the test-valued covered_by build and listing to the merge-queue run. Its Rust route enumerates every applicable selector; its docs-only route skips only a change set that touches no Rust source, manifest, workspace-wide Rust control file or `policy/` path, whose listings equal the already-landed base's. This run claims no coverage.";
 
 const COVERAGE_NOT_ENUMERATED_DISCLOSURE: &str = "not_enumerated; the local change set touches no Rust source, manifest, workspace-wide Rust control file or `policy/` path, so no test-valued selector was built or listed in this run. Hosted qualification and `cargo xtask check-file-policy` enumerate every applicable selector after source validation succeeds.";
 

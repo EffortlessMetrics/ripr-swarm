@@ -75,8 +75,14 @@ admitted preview (`github.sha`, whose second parent must be the admitted head)
 in the separate `Repository policy preflight for the admitted head` job, with
 `RIPR_CI_POLICY_COVERAGE=deferred-to-merge-queue`. Every path, declaration and
 architecture check runs; only `check-file-policy`'s test-valued `covered_by`
-build and listing is deferred to the queue's own full `ci-policy`, and the
-report discloses it as not enumerated. The first H run without the deferral
+build and listing is deferred to G, and the report discloses it as not
+enumerated. G keeps the existing rule (#13705): the Rust route's `ci-policy`
+enumerates in full, and the docs-only route's precommit skips the listing only
+when the change set touches no Rust source, manifest, workspace-wide Rust
+control file or `policy/` path. Such a change cannot alter any listing, so its
+listings are the already-landed base's, which an earlier G enumerated. This is a
+deliberate scope: a selector that is already broken on main is not re-detected
+by a docs-only entry. The first H run without the deferral
 took 19 minutes, 11 of them that build; with it the job is about 6 minutes,
 mostly the xtask build. The Result requires it to succeed on H and to be
 skipped on every qualification. G still runs the full gates, so this job proves

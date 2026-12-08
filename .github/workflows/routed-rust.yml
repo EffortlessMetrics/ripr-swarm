@@ -747,9 +747,11 @@ jobs:
 
       # Every path, declaration and architecture check runs. The test-valued
       # covered_by build and listing (~11 of the first H job's 19 minutes, the
-      # ripr and xtask test builds) is deferred: the queue's own ci-policy run
-      # enumerates it in full before anything lands, and this run's report
-      # discloses it as not enumerated.
+      # ripr and xtask test builds) is deferred to G, which uses the existing
+      # rule: the Rust route's ci-policy enumerates in full, and the docs-only
+      # route's precommit skips only when no Rust source, manifest, workspace
+      # control file or policy/ path changed, so no listing can differ from the
+      # already-landed base. This run's report discloses it as not enumerated.
       - name: Repository policy preflight
         env:
           RIPR_CI_POLICY_COVERAGE: deferred-to-merge-queue
