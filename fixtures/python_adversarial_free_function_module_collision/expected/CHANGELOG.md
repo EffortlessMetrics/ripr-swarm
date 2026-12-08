@@ -768,3 +768,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_adversarial_free_function_module_collision (45)
+
+Reason:
+RIPR-SPEC-0008: GitHub annotation segments end with a period before the next labelled segment (#17342)
+
+Command:
+`cargo xtask goldens bless python_adversarial_free_function_module_collision --reason "..."`
+
+Updated:
+- `expected/github.txt`
