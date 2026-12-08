@@ -212,9 +212,6 @@ pub(crate) fn execute(command: XtaskCommand) -> Result<(), String> {
         XtaskCommand::ReleaseCratesIoTransactionPlan(args) => {
             super::release_crates_io_transaction::plan_command(&args)
         }
-        XtaskCommand::ReleaseUploadAssets(args) => {
-            super::reports::release_server::release_upload_assets(&args)
-        }
         XtaskCommand::TargetedTestOutcome(args) => super::reports::targeted_test_outcome(&args),
         XtaskCommand::NativeLibtest(args) => super::native_libtest::run(&args),
         XtaskCommand::MutationCalibration(args) => super::reports::mutation_calibration(&args),
@@ -348,9 +345,9 @@ pub(crate) fn execute(command: XtaskCommand) -> Result<(), String> {
             [flag, path] if flag == "--fixture" => {
                 crate::policy::check_release_milestone_fixture(path)
             }
-            _ => Err(
-                "usage: cargo xtask check-release-targets [--fixture <path> | --live]".to_string(),
-            ),
+            [flag, path] if flag == "--retention-pr" => crate::policy::check_release_retention(path, None),
+            [flag, path, option, sha] if flag == "--retention-pr" && option == "--accepted-amendment" => crate::policy::check_release_retention(path, Some(sha)),
+            _ => Err("usage: cargo xtask check-release-targets [--fixture <path> | --live | --retention-pr <snapshot> [--accepted-amendment <sha>]]".to_string()),
         },
         XtaskCommand::PackageQualificationGate(args) => super::package_qualification::run(&args),
         XtaskCommand::SizeScaling(args) => super::size_scaling::run(&args),
@@ -377,6 +374,11 @@ pub(crate) fn execute(command: XtaskCommand) -> Result<(), String> {
             &args,
             "publish-precheck",
             super::publish_rehearsal::precheck,
+        ),
+        XtaskCommand::PublishStageVerify(args) => no_arg_command(
+            &args,
+            "publish-stage-verify",
+            super::publish_rehearsal::verify_retained_stage,
         ),
         XtaskCommand::IssueIntake(args) => super::reports::issue_intake(&args),
         XtaskCommand::WorkPortfolio(args) => super::work_portfolio::work_portfolio_command(&args),

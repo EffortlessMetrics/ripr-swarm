@@ -1031,11 +1031,16 @@ fn check_format_agent_prints_the_compact_report() -> Result<(), String> {
 /// so these tests never point the binary at this repository or at a fixture
 /// inside the checkout.
 fn repo_fixture_root(tag: &str) -> Result<PathBuf, String> {
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let root = std::env::temp_dir().join(format!("ripr-cli-progress-{tag}-{stamp}"));
+    // Several tests share a tag and nextest starts them as concurrent
+    // processes, so a clock stamp can name one directory twice (#17292);
+    // `tempfile` creates the root exclusively.
+    let parent = std::env::temp_dir();
+    std::fs::create_dir_all(&parent).map_err(|error| format!("create temp parent: {error}"))?;
+    let root = tempfile::Builder::new()
+        .prefix(&format!("ripr-cli-progress-{tag}-"))
+        .tempdir_in(&parent)
+        .map_err(|error| format!("create fixture root: {error}"))?
+        .keep();
     std::fs::create_dir_all(root.join("src")).map_err(|error| format!("create src: {error}"))?;
     std::fs::write(
         root.join("Cargo.toml"),

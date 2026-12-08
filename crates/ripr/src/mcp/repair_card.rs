@@ -34,7 +34,8 @@ use crate::analysis::repair_route::repair_packet_eligibility;
 use crate::app::agent_brief::AgentBriefPolicy;
 use crate::app::repair_card_handoff::{
     AgentCardError, SeamCardFacts, assemble_repair_card, bound_finding_gap_id, card_packet_json,
-    finding_for_seam, latest_attempt_for_seam, witness_from_findings, workspace_identity_for,
+    card_test_goal, finding_for_seam, latest_attempt_for_seam, witness_from_findings,
+    workspace_identity_for,
 };
 use crate::app::task_first::{
     RepairSubjectOutcome, resolve_repair_subject_in, unknown_repair_item_is_terminal,
@@ -226,8 +227,14 @@ pub(crate) fn gather_seam_inventory(
         })?;
         completeness = match scoped.repo_seam_limit {
             Some(limit) => {
-                // A default-cap cut within the repair ceiling is judged the way
-                // `ripr repair` judges it: rerun once at the exact total (#1887).
+                // The scoped walk already lifts a default-cap cut within the
+                // repair ceiling when every Rust file was admitted
+                // (`repair_widens_cut`), so a cut that reaches here is the
+                // operator's explicit limit, past the ceiling, has declined
+                // Rust files, or comes from a scoped result stored before the
+                // walk lifted it. The last two still take one rerun at the
+                // exact total, judged the way `ripr repair` judges it (#1887);
+                // with declined files that rerun keeps the cut too.
                 let widen = matches!(
                     &limit,
                     Ok(Some(info)) if crate::app::task_first::repair_widened_cap(info).is_some()
@@ -429,6 +436,38 @@ fn item_bound_by_seam<'a>(
         candidate_seams,
     )?;
     snapshot.items.iter().find(|item| item.finding_id == hit.id)
+}
+
+/// The test goal of a ready item's bound seam, as `ripr_get_repair_card`
+/// projects it (`card.exact_blocker`, `card.assertion_goal_detail`), read
+/// from the snapshot's retained producers without filesystem access. The
+/// binding is re-verified with the shared bind rule, as the card read does;
+/// an unbound or stale binding yields nulls, never another seam's goal.
+pub(super) fn prepared_test_goal(snapshot: &Snapshot, item: &GapItem) -> Value {
+    let goal = snapshot.card_producers.as_ref().and_then(|producers| {
+        let binding = producers
+            .bindings
+            .iter()
+            .find(|binding| binding.item_canonical_id == item.canonical_id)?;
+        let entry = &binding.seam;
+        let rebound = item_bound_by_seam(snapshot, entry, &producers.candidate_seams)?;
+        if rebound.canonical_id != item.canonical_id {
+            return None;
+        }
+        let readiness = repair_packet_eligibility(entry).readiness;
+        let witness = witness_from_findings(
+            &snapshot.findings,
+            entry,
+            readiness.canonical_gap_id.as_deref(),
+            &producers.candidate_seams,
+        )
+        .map(|(_, witness)| witness);
+        Some(card_test_goal(entry, witness.as_ref()))
+    });
+    json!({
+        "missing_discriminator": goal.as_ref().and_then(|goal| goal.missing_discriminator.clone()),
+        "suggested_assertion": goal.and_then(|goal| goal.suggested_assertion),
+    })
 }
 
 /// Drop every binding whose item more than one seam claims. A shared
@@ -788,6 +827,9 @@ impl WorkspaceSession {
             workspace_identity: &workspace_identity,
             currentness: binding.currentness,
             next_command: Some(next_command),
+            // #16981: the routes replay the snapshot's explicit base; a
+            // default-base snapshot keeps the short routes.
+            analysis_base: snapshot.base.as_deref(),
         })
         .map_err(agent_card_failure)?;
         let card_value = serde_json::to_value(&card).map_err(|error| {

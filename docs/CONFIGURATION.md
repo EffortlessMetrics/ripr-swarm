@@ -232,8 +232,9 @@ directly inside a child directory such as `web/`. `ripr doctor` uses a looser
 check (a bare `package.json`, `.d.ts` files, or JavaScript also count), so it
 can still suggest TypeScript after `init`; enable it by hand if that fits.
 Review the list before committing. With `--ci github`, `ripr init` also writes
-a non-blocking GitHub Actions workflow for pilot/report/agent artifacts and optional SARIF
-rendering/upload. It does not run mutation
+a non-blocking GitHub Actions workflow that builds the PR evidence packet,
+writes an advisory job summary and optional review comments, uploads the
+report artifacts, and optionally renders and uploads SARIF. It does not run mutation
 testing, enable CI blocking policy, or unlock basic CLI usefulness.
 
 ```text
@@ -266,7 +267,7 @@ remains but its executable refresh command is omitted.
 | Flag | Default | Notes |
 | --- | --- | --- |
 | `--root PATH` | current directory | Workspace root where `ripr.toml` should be written. |
-| `--ci github` | _(off)_ | Also write `.github/workflows/ripr.yml`. The workflow installs `ripr`, runs `ripr pilot`, uploads pilot/report/agent artifacts, writes repo badge JSON, optionally renders and uploads SARIF when `RIPR_UPLOAD_SARIF` is true, and uses `continue-on-error` so the default path is advisory. |
+| `--ci github\|gitlab` | _(off)_ | Also write `.github/workflows/ripr.yml`. The workflow installs `ripr` through the `ripr-check` action (`install-only`), runs `ripr reports ci-packet` for the PR evidence packet, publishes a summary comment (and inline comments when `RIPR_COMMENT_MODE=inline`), writes `ripr reports ci-summary` to the job summary, uploads the `target/ripr` and `target/ci` report artifacts, renders and uploads diff or repo SARIF while `RIPR_UPLOAD_SARIF` is true, and uses `continue-on-error` so the default path is advisory. A development build pins the last published release; if that is 0.10.0, which has no `reports ci-packet`, the workflow fails (see [CI first hour](QUICKSTART.md#ci-first-hour)). `--ci gitlab` writes `.gitlab-ci.yml` with a merge-request check and review-comments flow instead. |
 | `--mcp` | _(off)_ | Also add the `ripr` MCP server to `.mcp.json` (Claude Code project config). Other servers in an existing file are kept; an existing `ripr` entry is kept unless `--force`; a symlink or a file that is not a JSON object is refused. The file is rewritten with sorted keys. Like `--ci`, `--mcp` keeps an existing `ripr.toml`. Codex config is user-global and is never written: `init` prints the `codex mcp add` command instead. |
 | `--agents TARGET` | _(off)_ | Also add the short ripr loop (find a gap, write a test, verify, with an explicit done and stop rule) for a coding agent: `claude` writes `CLAUDE.md`, `codex` writes `AGENTS.md`, `cursor` writes `.cursor/rules/ripr.mdc`, `all` writes all three; repeatable. The text sits in a `<!-- ripr:agents:begin -->` / `<!-- ripr:agents:end -->` section appended to an existing file, so your other content is never touched; a rerun changes nothing, an edited section is kept unless `--force` refreshes it, and a symlink, a non-UTF-8 file or an unterminated marker is refused. Like `--ci` and `--mcp`, `--agents` keeps an existing `ripr.toml`. With `cursor`, `--mcp` also merges the `ripr` server into `.cursor/mcp.json`. See [Agent quickstart](AGENT_QUICKSTART.md). |
 | `--dry-run` | _(off)_ | Preview the run without writing. Prints a plan naming each target path and what would happen to it (`create`, `overwrite`, `leave existing`), then the body of each file that would be written. |
@@ -1250,8 +1251,9 @@ The `badge-plus-*` and `repo-badge-plus-*` formats read
 neutral "needs test-efficiency" badge and warns on stderr. See
 [Badge adoption](BADGE_ADOPTION.md).
 
-The `context` command does not accept `--format`; its output is always
-JSON-shaped, and `--json` is accepted for parity with `check`.
+The `context` command's output is always JSON: `--json` and `--format json`
+are accepted for parity with `check`, and `--format json-compact` removes JSON
+whitespace. Any other `--format` value is a usage error (exit 2).
 
 ## `ripr.toml`
 
@@ -1386,6 +1388,13 @@ SARIF finding result levels, the `severity` field of `ripr context` packets,
 `warning`, and `note`. Use suppressions for accepted debt; Finding severities
 cannot be `off`.
 
+`warning` is the only stronger level. `info` and `note` render the same way
+everywhere a level is shown: a GitHub `notice` annotation, a SARIF `note`
+result and an LSP Information diagnostic. The configured word itself is still
+printed in human output and JSON `severity`; human output shows a configured
+`warning` as `note` for base-side evidence or an unconfirmed test link. In
+`ripr agent brief` seam ordering, `info` sorts ahead of `note`.
+
 | Key | Default |
 | --- | --- |
 | `exposed` | `info` |
@@ -1401,7 +1410,8 @@ cannot be `off`.
 Seam severities apply to LSP seam diagnostics, SARIF seam results, the seam
 `severity` field in `review-comments` output, and agent results: agent-brief
 seam selection and its `severity` field, `ripr agent start` and `ripr agent
-card`. Valid values are `off`, `info`, `warning`, and `note`. A class set to `off` publishes no LSP diagnostic or SARIF result and is
+card`. Valid values are `off`, `info`, `warning`, and `note`; as for findings,
+`info` and `note` give the same LSP and SARIF level. A class set to `off` publishes no LSP diagnostic or SARIF result and is
 left out of agent results with the omission reason named (agent start and agent
 card refuse it); `review-comments` output still lists it, labelled `off`.
 `ripr check` findings use `[severity.findings]`.

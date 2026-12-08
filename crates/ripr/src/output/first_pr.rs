@@ -3,7 +3,7 @@ use crate::agent::loop_commands::{
     PILOT_BEFORE_SNAPSHOT_ARTIFACT, check_repo_exposure_command, display_path, shell_arg,
 };
 use crate::app::agent_status::pilot_select_command;
-use crate::config::{detect_python_project, detect_typescript_project};
+use crate::config::{TYPESCRIPT_PROJECT_MARKERS, detect_python_project, detect_typescript_project};
 use crate::domain::{CommandSpec, LanguageId};
 use crate::output::gap_decision_ledger::projection_eligible_from_value;
 use crate::output::receipt_lifecycle::receipt_lifecycle_state;
@@ -337,12 +337,44 @@ fn write_first_pr(repo: &Path, options: &FirstPrOptions) -> Result<(), String> {
         .clone()
         .or_else(|| git_preflight_recovery(&root, options));
     let output_root = if root_recovery.is_some() { repo } else { &root };
-    if preflight_recovery.is_none() {
-        materialize_check_output_gap_ledger(&root, options)?;
-    }
+    let packet_base = std::env::var(super::first_run_ledger::PACKET_BASE).ok();
+    let path = resolve_path(&root, &options.gap_ledger);
+    let transaction = if preflight_recovery.is_none()
+        && (packet_base.is_some() || options.check_output.is_some())
+    {
+        super::first_run_ledger::check_output_path(&path, &root, true)?;
+        super::first_run_ledger::Transaction::acquire(&path, &root)?
+    } else {
+        None
+    };
+    let mut selected;
+    let options = if let (Some(owner), Some(base), None) =
+        (&transaction, packet_base, &options.check_output)
+    {
+        selected = options.clone();
+        selected.gap_ledger = owner
+            .select(Path::new(&options.gap_ledger), &root, &base)?
+            .to_str()
+            .ok_or("invalid first-run ledger path; pass a UTF-8 path to --gap-ledger")?
+            .to_owned();
+        &selected
+    } else {
+        options
+    };
     let packet = match preflight_recovery {
         Some(selection) => render_start_here_recovery_packet(&root, options, selection),
-        None => render_start_here_packet(&root, options),
+        None => {
+            let check_digest =
+                materialize_check_output_gap_ledger(&root, options, transaction.as_ref())?;
+            let mut packet = render_start_here_packet(&root, options);
+            if packet["status"] == "actionable"
+                && packet["inputs"]["gap_ledger_sha256"].is_string()
+                && let Some(digest) = check_digest
+            {
+                packet["inputs"]["check_output_text_sha256"] = Value::String(digest);
+            }
+            packet
+        }
     };
     let out_dir = resolve_path(output_root, &options.out_dir);
     crate::output::file_write::create_output_dir(&out_dir, "--output-dir")?;
@@ -431,6 +463,33 @@ fn check_first_pr(repo: &Path, options: &FirstPrOptions) -> Result<(), String> {
             first_pr_write_command(options, out_dir, false)
         )
     })?;
+    let requested_base = if options.base_explicit {
+        options.base.as_str()
+    } else {
+        packet["inputs"]["base"].as_str().unwrap_or(&options.base)
+    };
+    let requested_range = Some((requested_base, options.head.as_str()));
+    let resolve_input =
+        |locator: &str| {
+            let explicit = [
+                options
+                    .gap_ledger_explicit
+                    .then_some(options.gap_ledger.as_str()),
+                options.check_output.as_deref(),
+            ];
+            if let Some(path) = explicit.into_iter().flatten().find(|arg| {
+                crate::output::first_useful_action::same_artifact_path(&root, locator, arg)
+            }) {
+                let path = resolve_path(&root, path);
+                return path.is_file().then_some(path);
+            }
+            crate::output::first_useful_action::checkout_ledger_path(&root, locator)
+        };
+    if saved_python_repair_is_stale(&packet, &root, requested_range, resolve_input) {
+        return Err(format!(
+            "{command} --check: stale_evidence; the saved Python repair could not be confirmed for this checkout and revision range. Refresh the original check output, rebuild the gap ledger and rerun `{command}` before relying on it"
+        ));
+    }
     // Historical packets can already contain the old no-action projection.
     // `--check` must not validate that conclusion merely because its schema
     // and producer version are intact. This is validation only: do not run
@@ -620,13 +679,101 @@ fn render_start_here_packet(root: &Path, options: &FirstPrOptions) -> Value {
         warnings.extend(preflight.warnings());
     }
 
-    let no_action = matches!(&selection, Selection::NoAction { .. });
+    let bind_ledger = matches!(&selection, Selection::NoAction { .. })
+        || matches!(&selection, Selection::TopGap(gap)
+            if gap.language.as_deref() == Some("python") && gap.source_artifact == options.gap_ledger);
     let mut packet =
         render_start_here_packet_with_selection(root, options, selection, warnings, preflight);
-    if no_action && let Some(digest) = ledger_digest {
+    if bind_ledger && let Some(digest) = ledger_digest {
         packet["inputs"]["gap_ledger_sha256"] = Value::String(digest);
     }
     packet
+}
+
+/// A saved Python ledger repair can outlive both its input ledger and the
+/// checkout it described. Validate the same bytes that supplied the selection.
+pub(super) fn saved_python_repair_is_stale(
+    packet: &Value,
+    root: &Path,
+    requested_range: Option<(&str, &str)>,
+    resolve_input: impl Fn(&str) -> Option<PathBuf>,
+) -> bool {
+    let selected = &packet["selected"];
+    let inputs = &packet["inputs"];
+    if packet["status"] != "actionable" || selected["language"] != "python" {
+        return false;
+    }
+    let Some(path) = inputs["gap_ledger"].as_str() else {
+        return true;
+    };
+    let Some(source) = selected["source_artifact"].as_str() else {
+        return true;
+    };
+    if !crate::output::first_useful_action::same_artifact_path(root, source, path) {
+        // A real review-card selection has its own source and currentness contract.
+        return !inputs["review_comments"].as_str().is_some_and(|comments| {
+            crate::output::first_useful_action::same_artifact_path(root, source, comments)
+        });
+    }
+    let Some(path) = resolve_input(path) else {
+        return true;
+    };
+    let Ok((ledger, digest)) = read_json_with_digest(&path) else {
+        return true;
+    };
+    // Older non-check-output ledgers retain their existing display contract.
+    if inputs["gap_ledger_sha256"].is_null() && !is_check_output_derived(&ledger) {
+        return false;
+    }
+    if inputs["gap_ledger_sha256"].as_str() != Some(digest.as_str()) {
+        return true;
+    }
+    if !is_check_output_derived(&ledger) {
+        return false;
+    }
+    let (Some(base), Some(head)) = (inputs["base"].as_str(), inputs["head"].as_str()) else {
+        return true;
+    };
+    if let Some((requested_base, requested_head)) = requested_range
+        && (crate::agent::artifact::resolve_commit_rev(root, requested_base)
+            .ok()
+            .as_deref()
+            != ledger["check_output_provenance"]["base_commit"].as_str()
+            || crate::agent::artifact::resolve_commit_rev(root, requested_head)
+                .ok()
+                .as_deref()
+                != ledger["check_output_provenance"]["head"]["commit"].as_str())
+    {
+        return true;
+    }
+    let range = Some((base, head));
+    if let Some(check) = inputs["check_output"].as_str() {
+        let Some(check) = resolve_input(check) else {
+            return true;
+        };
+        let Ok(text) = crate::bounded_input::read_artifact_text(check) else {
+            return true;
+        };
+        // Direct materialization records the CLI root spelling (often ".").
+        // The original check still has to bind this checkout by absolute root.
+        if ledger["root"] != packet["root"]
+            || inputs["check_output_text_sha256"] != text_digest(&text)
+        {
+            return true;
+        }
+        let row = gap_records(&ledger)
+            .into_iter()
+            .find(is_first_run_repairable_gap);
+        return row.is_none_or(|row| {
+            row["gap_id"] != selected["gap_id"]
+                || crate::output::first_useful_action::current_record_subject(
+                    &ledger, root, row, range,
+                )
+                .is_none()
+        });
+    }
+    crate::output::first_useful_action::current_python_gap(&ledger, root, range)
+        .is_none_or(|row| row["gap_id"] != selected["gap_id"])
 }
 
 fn render_start_here_recovery_packet(
@@ -838,12 +985,17 @@ fn create_gap_ledger_parent(parent: &Path) -> Result<(), String> {
     })
 }
 
+fn text_digest(text: &str) -> String {
+    format!("sha256:{:x}", Sha256::digest(text.as_bytes()))
+}
+
 fn materialize_check_output_gap_ledger(
     root: &Path,
     options: &FirstPrOptions,
-) -> Result<(), String> {
+    transaction: Option<&super::first_run_ledger::Transaction>,
+) -> Result<Option<String>, String> {
     let Some(check_output) = options.check_output.as_deref() else {
-        return Ok(());
+        return Ok(None);
     };
     let check_output_path = resolve_path(root, check_output);
     let contents = crate::bounded_input::read_artifact_text(&check_output_path).map_err(|err| {
@@ -857,6 +1009,7 @@ fn materialize_check_output_gap_ledger(
             )
         )
     })?;
+    let digest = text_digest(&contents);
     let mut report = crate::output::gap_decision_ledger::build_gap_decision_ledger_report(
         crate::output::gap_decision_ledger::GapDecisionLedgerInput {
             root: options.root.clone(),
@@ -877,6 +1030,9 @@ fn materialize_check_output_gap_ledger(
     if let Some(parent) = gap_ledger_path.parent() {
         create_gap_ledger_parent(parent)?;
     }
+    if let Some(owner) = transaction {
+        owner.begin(&gap_ledger_path, json.as_bytes(), None)?;
+    }
     crate::output::file_write::write(&gap_ledger_path, json.as_bytes())
         .map_err(|err| crate::output::file_write::write_failure_message(&gap_ledger_path, &err))?;
     let gap_ledger_markdown = resolve_path(root, &with_extension(&options.gap_ledger, "md"));
@@ -886,7 +1042,10 @@ fn materialize_check_output_gap_ledger(
     crate::output::file_write::write(&gap_ledger_markdown, markdown.as_bytes()).map_err(|err| {
         crate::output::file_write::write_failure_message(&gap_ledger_markdown, &err)
     })?;
-    Ok(())
+    if let Some(owner) = transaction {
+        owner.finish(json.as_bytes(), None)?;
+    }
+    Ok(Some(digest))
 }
 
 fn missing_base_command(options: &FirstPrOptions) -> String {
@@ -988,12 +1147,12 @@ fn root_preflight_recovery(root: &Path, options: &FirstPrOptions) -> Option<Sele
         ));
     }
     if !root.join("Cargo.toml").is_file() {
-        if detect_python_project(root) || detect_typescript_project(root) {
+        if preview_project(root).is_some() {
             return None;
         }
         // `doctor` detects TypeScript or JavaScript from a `package.json` or
         // shallow source files, but the no-config rule above enables the
-        // adapter only from a `tsconfig.json`/`jsconfig.json` marker, or from a
+        // adapter from a supported project marker, detectable source, or a
         // `package.json` beside JavaScript or TypeScript source at the root or
         // in `src`/`test`/`tests` (`package.json` alone is deliberately not a
         // marker). The root is the right one in that case, so name the
@@ -1014,11 +1173,12 @@ fn root_preflight_recovery(root: &Path, options: &FirstPrOptions) -> Option<Sele
             } else {
                 ("TypeScript", "tsconfig.json")
             };
+            let project_markers = TYPESCRIPT_PROJECT_MARKERS.join("` or `");
             return Some(Selection::blocked_with_reason(
                 "blocked_artifact",
                 "typescript_project_marker_missing",
                 format!(
-                    "The first-pr root `{}` looks like a {kind} project, but first-pr needs a `tsconfig.json` or `jsconfig.json` at the root, or a `package.json` with JavaScript or TypeScript files at the root or under `src/`, `test/` or `tests/`; a `package.json` alone is not enough. This root is not necessarily wrong: add a `{marker}` (an empty `{{}}` is enough) and rerun `ripr first-pr`.",
+                    "The first-pr root `{}` looks like a {kind} project, but first-pr needs a `{project_markers}` at the root, or a `package.json` with JavaScript or TypeScript files at the root or under `src/`, `test/` or `tests/`; a `package.json` alone is not enough. This root is not necessarily wrong: add a `{marker}` (an empty `{{}}` is enough) and rerun `ripr first-pr`.",
                     options.root
                 ),
                 None,
@@ -1044,6 +1204,25 @@ fn root_preflight_recovery(root: &Path, options: &FirstPrOptions) -> Option<Sele
                     options.root
                 ),
                 0,
+            ));
+        }
+        // #15573: Python packages below a root whose `ripr.toml` does not
+        // enable Python are named, instead of reporting that no markers
+        // exist. The hint names the two routes `ripr check` itself accepts.
+        let nested = crate::config::language_detection::nested_python_packages_unclaimed(root);
+        if !nested.is_empty() {
+            let names = nested
+                .iter()
+                .map(|package| format!("`{}`", package.display()))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Some(Selection::blocked(
+                "wrong_root",
+                format!(
+                    "The first-pr root `{}` has no Cargo.toml and no Python or TypeScript project markers at the root, but Python packages were found below it: {names}. Pass the package with the changes as `--root`, or enable Python for this root with `[languages] enabled = [\"python\"]` in its ripr.toml, then rerun `ripr check` and `ripr first-pr`.",
+                    options.root
+                ),
+                Some(doctor_command(&options.command_root())),
             ));
         }
         return Some(Selection::blocked(
@@ -1626,8 +1805,34 @@ fn select_from_gap_ledger(gap_ledger: &Value, root: &Path, options: &FirstPrOpti
         );
     }
     if let Some(record) = records.iter().copied().find(is_first_run_repairable_gap) {
-        let top_gap = top_gap_from_record(record, gap_ledger, root, options);
-        if let Some(edited) = check_output_evidence_predates_edit(root, options, &top_gap) {
+        let confirmed_record =
+            if record["language"] == "python" && is_check_output_derived(gap_ledger) {
+                let range = Some((options.base.as_str(), options.head.as_str()));
+                // A direct check binds the selected row. A persisted ledger must
+                // also satisfy the Python first-action ledger contract.
+                if options.check_output.is_some() {
+                    crate::output::first_useful_action::current_record_subject(
+                        gap_ledger, root, record, range,
+                    )
+                } else {
+                    crate::output::first_useful_action::current_python_gap(gap_ledger, root, range)
+                }
+            } else {
+                Some(record)
+            };
+        // Keep the original row only for the stale-input recovery diagnostic.
+        let top_gap = top_gap_from_record(
+            confirmed_record.unwrap_or(record),
+            gap_ledger,
+            root,
+            options,
+        );
+        // Keep the existing mtime recovery, except for an unconfirmed
+        // caller-supplied ledger: never suggest rewriting that input.
+        let supplied_ledger = options.gap_ledger_explicit && options.check_output.is_none();
+        if (confirmed_record.is_some() || !supplied_ledger)
+            && let Some(edited) = check_output_evidence_predates_edit(root, options, &top_gap)
+        {
             return Selection::blocked(
                 "stale_artifact",
                 format!(
@@ -1637,6 +1842,11 @@ fn select_from_gap_ledger(gap_ledger: &Value, root: &Path, options: &FirstPrOpti
                 // the recovery must rewrite it, not only the ledger.
                 Some(rerun_check_output_gap_ledger_command(options)),
             );
+        }
+        if confirmed_record.is_none() {
+            return Selection::blocked("blocked_artifact",
+                "The Python ledger could not confirm a repair for this checkout and revision range. Refresh the original check output and rebuild the gap ledger.".to_string(),
+                None);
         }
         return Selection::TopGap(Box::new(top_gap));
     }
@@ -2582,6 +2792,7 @@ fn first_pr_language_is_supported(record: &Value) -> bool {
         (Some("rust"), Some("stable"))
             | (Some("python"), Some("preview"))
             | (Some("typescript"), Some("preview"))
+            | (Some("javascript"), Some("preview"))
     )
 }
 
@@ -2646,7 +2857,10 @@ fn top_gap_from_record(
     let target_file = string_from_sources(&[(repair_route, &["target_file"])]);
     let related_test = string_from_sources(&[(repair_route, &["related_test"])]);
     let suggested_assertion = string_from_sources(&[(repair_route, &["assertion_shape"])]);
-    let missing_discriminator = if matches!(language.as_deref(), Some("python" | "typescript")) {
+    let missing_discriminator = if matches!(
+        language.as_deref(),
+        Some("python" | "typescript" | "javascript")
+    ) {
         string_from_sources(&[
             (repair_route, &["missing_discriminator"]),
             (Some(record), &["missing_discriminator"]),
@@ -2727,7 +2941,7 @@ fn recommended_gap_repair_command(
     use crate::output::agent_seam_packets::validate_agent_gap_record_packet;
     use crate::output::gap_decision_ledger::GapRecord;
     let language = string_path(record, &["language"])?;
-    if !matches!(language.as_str(), "python" | "typescript") {
+    if !matches!(language.as_str(), "python" | "typescript" | "javascript") {
         return None;
     }
     if string_path(record, &["gap_state"]).as_deref() != Some("actionable") {
@@ -2787,7 +3001,16 @@ fn recommended_gap_repair_command(
     ))
 }
 
+/// The TypeScript-family wording, with JavaScript named for JavaScript records.
 fn current_evidence_strength_for_gap(kind: &str, language: Option<&str>) -> String {
+    if language == Some("javascript") {
+        return current_evidence_strength_for_gap_inner(kind, Some("typescript"))
+            .replace("TypeScript", "JavaScript");
+    }
+    current_evidence_strength_for_gap_inner(kind, language)
+}
+
+fn current_evidence_strength_for_gap_inner(kind: &str, language: Option<&str>) -> String {
     match (language, kind) {
         (Some("python"), "MissingBoundaryAssertion")
         | (Some("python"), "MissingValueAssertion")
@@ -2840,7 +3063,12 @@ fn missing_discriminator_for_gap(kind: &str, suggested_assertion: Option<&str>) 
             "Error discriminator assertion for the changed behavior.".to_string()
         }
         _ => suggested_assertion
-            .map(|assertion| format!("Assertion or output proof shaped as `{assertion}`."))
+            .map(|assertion| {
+                format!(
+                    "Assertion or output proof shaped as {}.",
+                    crate::output::markdown::code_span(assertion)
+                )
+            })
             .unwrap_or_else(|| {
                 "Specific assertion or output proof that observes the changed behavior.".to_string()
             }),
@@ -2855,33 +3083,69 @@ fn focused_proof_intent(
 ) -> String {
     let target = target_file
         .or(related_test)
-        .map(|target| format!(" in `{target}`"))
+        .map(|target| format!(" in {}", crate::output::markdown::code_span(target)))
         .unwrap_or_default();
     match repair_route {
         "AddOutputGolden" => suggested_assertion
-            .map(|assertion| format!("Add or update the output proof{target} so `{assertion}`."))
+            .map(|assertion| {
+                format!(
+                    "Add or update the output proof{target} so {}.",
+                    crate::output::markdown::code_span(assertion)
+                )
+            })
             .unwrap_or_else(|| format!("Add or update the output proof{target}.")),
         "AddBoundaryAssertion" => suggested_assertion
-            .map(|assertion| format!("Add a focused boundary assertion{target}: `{assertion}`."))
+            .map(|assertion| {
+                format!(
+                    "Add a focused boundary assertion{target}: {}.",
+                    crate::output::markdown::code_span(assertion)
+                )
+            })
             .unwrap_or_else(|| format!("Add a focused boundary assertion{target}.")),
         "StrengthenExistingTest" => suggested_assertion
             .map(|assertion| {
-                format!("Strengthen the existing related test{target}: `{assertion}`.")
+                format!(
+                    "Strengthen the existing related test{target}: {}.",
+                    crate::output::markdown::code_span(assertion)
+                )
             })
             .unwrap_or_else(|| format!("Strengthen the existing related test{target}.")),
         "AddValueAssertion" => suggested_assertion
-            .map(|assertion| format!("Add a focused value assertion{target}: `{assertion}`."))
+            .map(|assertion| {
+                format!(
+                    "Add a focused value assertion{target}: {}.",
+                    crate::output::markdown::code_span(assertion)
+                )
+            })
             .unwrap_or_else(|| format!("Add a focused value assertion{target}.")),
         "AddErrorDiscriminator" => suggested_assertion
-            .map(|assertion| format!("Add a focused error-path assertion{target}: `{assertion}`."))
+            .map(|assertion| {
+                format!(
+                    "Add a focused error-path assertion{target}: {}.",
+                    crate::output::markdown::code_span(assertion)
+                )
+            })
             .unwrap_or_else(|| format!("Add a focused error-path assertion{target}.")),
         _ => suggested_assertion
-            .map(|assertion| format!("Add the focused proof{target}: `{assertion}`."))
+            .map(|assertion| {
+                format!(
+                    "Add the focused proof{target}: {}.",
+                    crate::output::markdown::code_span(assertion)
+                )
+            })
             .unwrap_or_else(|| format!("Add the focused proof{target}.")),
     }
 }
 
+/// The TypeScript-family wording, with JavaScript named for JavaScript records.
 fn why_for_gap(kind: &str, language: Option<&str>) -> String {
+    if language == Some("javascript") {
+        return why_for_gap_inner(kind, Some("typescript")).replace("TypeScript", "JavaScript");
+    }
+    why_for_gap_inner(kind, language)
+}
+
+fn why_for_gap_inner(kind: &str, language: Option<&str>) -> String {
     match (language, kind) {
         (Some("python"), "MissingBoundaryAssertion") => {
             "A related Python test reaches this change, but no boundary discriminator was found for the changed behavior.".to_string()
@@ -3256,8 +3520,75 @@ fn regenerate_blocked_gap_ledger_command(root: &Path, options: &FirstPrOptions) 
 }
 
 fn uses_check_output_gap_ledger(root: &Path) -> bool {
-    !root.join("Cargo.toml").is_file()
-        && (detect_python_project(root) || detect_typescript_project(root))
+    preview_project(root).is_some()
+}
+
+/// The preview-language project a first-pr root without `Cargo.toml` holds.
+/// Root admission, the packet's project row and the check-output ledger
+/// route all read this one decision, so they cannot disagree (#15573).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PreviewProject {
+    /// Python project markers or source at the root.
+    Python,
+    /// TypeScript or JavaScript project markers at the root.
+    TypeScript,
+    /// The `ripr.toml` resolved for the root enables Python and Python source sits
+    /// below the root (a nested `py/pyproject.toml` monorepo layout).
+    ConfiguredPython,
+    /// The `ripr.toml` resolved for the root enables TypeScript and TypeScript or
+    /// JavaScript source sits below the root.
+    ConfiguredTypeScript,
+}
+
+pub(super) fn preview_project(root: &Path) -> Option<PreviewProject> {
+    if root.join("Cargo.toml").is_file() {
+        return None;
+    }
+    if detect_python_project(root) {
+        return Some(PreviewProject::Python);
+    }
+    if detect_typescript_project(root) {
+        return Some(PreviewProject::TypeScript);
+    }
+    configured_nested_preview_project(root)
+}
+
+/// A nested project counts only when the configuration `ripr check` resolves
+/// for this root explicitly enables its language: the root's own `ripr.toml`
+/// or one inherited from an ancestor inside the repository. `ripr check`
+/// analyzes the nested project on exactly that evidence, so first-pr admits
+/// the root on the same evidence. Marker presence below the root is not
+/// enough on its own: a tooling-only `tools/pyproject.toml` is not a project
+/// `ripr check` reads, and source of that language must sit below the root.
+fn configured_nested_preview_project(root: &Path) -> Option<PreviewProject> {
+    let config = crate::config::load_for_root(root).ok()?;
+    if !crate::config::languages_enabled_is_explicit(&config) {
+        return None;
+    }
+    let enabled = |language: LanguageId| {
+        language.is_available() && config.languages.enabled.contains(&language)
+    };
+    let python = enabled(LanguageId::Python);
+    let typescript = enabled(LanguageId::TypeScript) || enabled(LanguageId::JavaScript);
+    if !python && !typescript {
+        return None;
+    }
+    let files = crate::analysis::workspace_preview_language_files(root);
+    if python
+        && files
+            .iter()
+            .any(|(language, _)| *language == LanguageId::Python)
+    {
+        return Some(PreviewProject::ConfiguredPython);
+    }
+    if typescript
+        && files.iter().any(|(language, _)| {
+            matches!(language, LanguageId::TypeScript | LanguageId::JavaScript)
+        })
+    {
+        return Some(PreviewProject::ConfiguredTypeScript);
+    }
+    None
 }
 
 /// `ripr reports gap-ledger` resolves `--repo-exposure`, `--out` and

@@ -1237,6 +1237,14 @@ fn render_pilot_summary_md_with_target(
                 out.push('\n');
                 return out;
             }
+            // #16534: nothing ranked, so no focused test was named and the
+            // snapshot pair would only measure an edit nobody was asked to
+            // make. Close the way the terminal does: checked-clean, cut
+            // scope, declined Rust files or the changed-code check route.
+            if top.is_empty() {
+                push_empty_ranking_follow_up(&mut out, context);
+                return out;
+            }
             match top.first() {
                 Some(entry)
                     if targeted_test_brief_outline_for_classified_seam(entry)
@@ -2223,13 +2231,21 @@ fn push_inventory_evidence_limitations(
         };
         // #13624: an unreadable-path skip names the path, not the changed-file label.
         let what = match limitation.path.as_deref() {
-            Some(path) => format!("Rust path `{path}` could not be read and was skipped"),
+            Some(path) => {
+                let path = prose_path_text(path);
+                let path = if markdown {
+                    code_span(&path)
+                } else {
+                    format!("`{path}`")
+                };
+                format!("Rust path {path} could not be read and was skipped")
+            }
             None => limitation.kind.plain_label().to_string(),
         };
         out.push_str(&terminal_safe(format!(
             "{prefix}: {}: {what}; spot counts and rankings below are not an inventory result. {}\n",
             limitation.kind.as_str(),
-            limitation.recovery.detail
+            prose_path_text(&limitation.recovery.detail)
         )));
     }
 }

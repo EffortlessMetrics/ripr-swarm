@@ -175,7 +175,11 @@ and without execution authority (ADR 0022):
   identity, analyzed head, nine detail-reference families, null next action
   on a gated route); refusal kinds map onto their pinned wire spellings with
   detail and recovery; an owner-mismatched finding never credits the seam
-  with another owner's item.
+  with another owner's item; a snapshot refreshed with an explicit `base`
+  serves `ripr explain --base <base> <finding>` and
+  `ripr check --base <base> --json` detail routes (card and
+  `mcp_detail_routes`), while a default-base snapshot keeps the short
+  routes (#16981).
 - Wire controls: the SDK session discovers all eight tools and five
   templates; the stdio fail-closed control pins the typed pre-refresh
   `no_snapshot` failure for the card tool; the stdio success control

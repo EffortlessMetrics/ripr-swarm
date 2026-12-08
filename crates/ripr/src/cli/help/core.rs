@@ -173,23 +173,18 @@ unchanged, regressed, new, and removed gaps or seams. Rust `ripr check --json`
 findings carry canonical_gap_id and are compared by it. Check output whose
 findings carry no canonical_gap_id is refused rather than compared; repo
 exposure carries no Python or TypeScript seams, so preview findings without a
-canonical_gap_id have no comparable receipt. When head-identity verification
-matters, capture both snapshots with `ripr check --format repo-exposure-json`,
-because check JSON carries no repository head. The
+canonical_gap_id have no comparable receipt. The
 review receipt summarizes what changed, what RIPR flagged before, which focused
 proof signals moved, what remains weak or unknown, and what reviewers should
 inspect or avoid inferring. It does not run analysis, edit source, generate
 tests, run mutation testing, claim runtime correctness or coverage adequacy,
 approve merges, or decide CI policy.
 
-Limitation: the comparison matches seams/findings by id. Whether ripr can say
-anything about provenance depends on the artifacts. A snapshot written through
-the artifact-identity path, such as `ripr check --format repo-exposure-json`,
-carries the repository head, and ripr reports on stderr whether the two
-snapshots name the same head. A snapshot written without that identity,
-including the `repo-exposure.json` that `ripr pilot` writes, carries no head;
-ripr then says so and cannot verify the pair came from the same repository or
-adjacent commits. Matching heads still do not mean matching working trees.
+The comparison matches seams/findings by id. It reports the commit named by
+head.commit in check JSON or artifact.repository.head in repo-exposure JSON.
+A matching SHA alone cannot establish repository identity or identical working
+trees. Missing, malformed, and conflicting heads are disclosed in the receipt
+and on stderr.
 "#;
 /// The one-screen default for `ripr check --help` (#8158 item 2). The
 /// exhaustive reference stays in [`CHECK_HELP`], reachable with `--help --all`;
@@ -209,8 +204,8 @@ Common options:
                     drill-in commands; json (or --json) for scripts and CI;
                     json-compact keeps the same JSON with less whitespace;
                     agent gives compact triage; github/sarif for annotations.
-  --mode MODE       instant, draft (default), fast, deep, or ready: how much
-                    of the workspace is indexed (never changes a class).
+  --mode MODE       instant, draft (default), fast (same as draft), deep, or
+                    ready: how much is indexed (never changes a class).
   --root PATH       Workspace root. Defaults to the current directory, then
                     walks up to the enclosing workspace or package, or the git
                     top level (never past the repository); `--root .` pins
@@ -698,7 +693,7 @@ Output is always JSON; `--json` is accepted and changes nothing.
 `--format json-compact` removes JSON whitespace. To read the same finding as
 prose, run `ripr explain` with the same selector.
 
-Usage: ripr context [--root PATH] [--base REV] [--worktree|--committed|--diff PATH] [--from PATH] [--path GLOB] [--exclude GLOB] [--mode MODE] [--no-unchanged-tests] [--perl-facts PATH] [--suppression-policy PATH] --at <finding-id|file:line> [--max-related-tests N] [--json|--format json|json-compact] [--quiet]
+Usage: ripr context [--root PATH] [--base REV] [--worktree|--committed|--diff PATH] [--from PATH] [--path GLOB] [--exclude GLOB] [--mode MODE] [--no-unchanged-tests] [--perl-facts PATH] [--suppression-policy PATH] (--at <finding-id|file:line> | --finding ID) [--max-related-tests N] [--json|--format json|json-compact] [--quiet]
 
 Options:
   --at <finding-id|file:line>
@@ -805,9 +800,9 @@ Usage: ripr completions <bash|zsh|fish|powershell>
 Options:
   --help  Show this help.
 
-The script completes ripr command names and the word after a command, such as
-`cache status`. It does not complete flags. It prints to stdout and changes
-nothing on your machine.
+The script completes ripr command names, subcommands such as `cache status`,
+per-command flags, and closed flag values (for example `--format` and `--ci`).
+It prints to stdout and changes nothing on your machine.
 
 Try it in the current shell:
   bash        source <(ripr completions bash)

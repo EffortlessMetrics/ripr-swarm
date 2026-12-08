@@ -121,7 +121,7 @@ published-versus-development split and build times.
 | Write a focused test | Prepare a supported repair, edit the test yourself or with an agent, and compare the static evidence afterward. | [Repair a gap](docs/QUICKSTART.md#agent-or-reviewer-first-hour) |
 | Work in Muse | Install the native plugin, approve its MCP server, and use guided setup and test repair with an MCP-capable development build. | [Muse plugin guide](plugins/muse/ripr/README.md) |
 | Work in VS Code | Inspect saved-workspace diagnostics, open a related test, and copy a test brief. | [Editor quickstart](docs/QUICKSTART.md#vs-code-first-hour) |
-| Review in GitHub | Run `ripr init --ci github` to generate an advisory PR workflow with a summary and downloadable evidence. | [CI quickstart](docs/QUICKSTART.md#ci-first-hour) |
+| Review in GitHub | Preview an advisory PR workflow (summary and downloadable evidence) with `ripr init --ci github --dry-run`. If the preview pins ripr 0.10.0, stop: that workflow fails, because 0.10.0 has no `reports ci-packet`. With a newer pin, write it with `ripr init --ci github`. | [CI quickstart](docs/QUICKSTART.md#ci-first-hour) |
 
 `ripr check` inspects a change. `ripr pilot` is optional broader repository exploration.
 `ripr repair` records a supported before/edit/after attempt, continued with
@@ -177,7 +177,8 @@ a promise that every surface is available from the published package.
 With no `ripr.toml`, ripr analyzes Rust and also enables Python preview when
 it detects Python project markers or Python source under `src/` or `tests/`;
 TypeScript preview is likewise enabled when it detects a root `tsconfig.json`,
-`jsconfig.json`, `deno.json` or `deno.jsonc`, or TypeScript source under `src/` or `tests/`; otherwise
+`jsconfig.json`, `deno.json` or `deno.jsonc`, TypeScript source under `src/` or `tests/`, or a root
+`package.json` with JavaScript or TypeScript source; otherwise
 TypeScript/JavaScript is enabled through `[languages] enabled` in `ripr.toml`,
 and a `ripr.toml` that sets `enabled = ["rust"]` keeps Python off (and
 TypeScript off too)

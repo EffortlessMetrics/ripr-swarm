@@ -205,6 +205,12 @@ its prompt in a non-interactive shell), which would run an unlocked version.
 manifest's `scripts.test`, so they are never emitted when that script is the
 `npm init` placeholder (`echo "Error: no test specified" && exit 1`).
 
+Choose the verification route from package runner evidence. An import in a
+related test cannot establish that the entire file runs directly under Node.
+File startup still evaluates skipped registration calls, which may rely on a
+package script to supply their runner. Retain the package route when test
+extraction is the only evidence for a direct Node command.
+
 An unresolved or ambiguous runner becomes the named limitation
 `typescript_test_runner_unresolved`. No command is ever synthesized from
 the file extension alone.

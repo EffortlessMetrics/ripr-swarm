@@ -248,7 +248,8 @@ shared renderer's byte for byte. The finding header line, `--format agent`,
 JSON, MCP, LSP and selector identities keep the shared `./` spelling.
 
 When the hidden identity list exceeds its 20-row window, its remainder
-line names `--format json with RIPR_CHECK_FINDINGS_BYTES=0` for every identity.
+line tells readers to set `RIPR_CHECK_FINDINGS_BYTES=0` for all JSON IDs.
+The Machine data line supplies the `--format json` flag once.
 Default check JSON has its own findings-array byte budget; the explicit
 opt-out recovers the full finding set without changing either display cap.
 When that JSON budget engages, it keeps the highest-priority findings
@@ -261,9 +262,8 @@ the omitted findings need more than 20 rows, so a gap in a late-sorting file is
 named ahead of an already-noticed finding in an early one. The chosen rows
 still print in report (file, line) order, and the remainder line counts the
 findings outside the window by class, for example `… and 7 more omitted
-finding(s): 7 exposed; every identity is in --format json with
-RIPR_CHECK_FINDINGS_BYTES=0.` At 20 or fewer rows every row is listed
-(#14233). The hidden test-stub rows use a separate report-order cutoff: they
+finding(s): 7 exposed. For all JSON IDs, set RIPR_CHECK_FINDINGS_BYTES=0.` At 20 or
+fewer rows every row is listed (#14233). The hidden test-stub rows use a separate report-order cutoff: they
 take the first 20 omitted findings in report order and keep the ones that offer
 a stub route, so a routed stub row can fall outside the displayed `Hidden:`
 window and a row inside that window can have no stub route (#14687).
@@ -313,6 +313,17 @@ decisive stages behind a remainder count (#4324):
 
 ```text
   Evidence: reach yes · infection weak · propagation yes · observation yes · assertion missing
+    Terms: rerun with `--legend` for the stage, state and summary definitions
+```
+
+The digest keeps that one `Terms:` pointer beside the compact line on every run,
+so the finding, its missing evidence and its next step stay adjacent. On a
+first run the full legend prints once, after the top finding and its routes
+(`Next:` drill-down and any repair or stub start), under an `Evidence terms:`
+heading (#10481):
+
+```text
+  Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
       assertion = a test assertion tells intended from wrong behavior
@@ -326,8 +337,8 @@ decisive stages behind a remainder count (#4324):
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
 ```
 
-The ten-line legend immediately follows the compact line, once for the selected
-digest, including an exposed finding when selected. It explains static evidence,
+The legend prints once for the selected digest, including an exposed finding when
+selected. It explains static evidence,
 not execution or test adequacy. `weak` means partial evidence across the stages,
 and `no` means evidence was not found, never that a behavior is impossible.
 The `Summary terms` lines define the words the `Summary:` count line prints
@@ -335,14 +346,16 @@ The `Summary terms` lines define the words the `Summary:` count line prints
 no test path) in the same static vocabulary (#9244 item 4); its last lines also define
 `found`, `suppressed by your settings`, the `unclear` bucket, `base-side`
 and the Counts line's `candidate line` (#9244 item 4 leftovers, #10691). They claim no runtime mutation outcome.
-The CLI prints the legend on the first standalone human run in a build tree that
+The CLI prints the legend block on the first standalone human run in a build tree that
 selects a digest (a `--output-dir` fanout member always carries it and does not
-count) and records that in `target/ripr/legend-seen`; later runs replace the eleven lines with one
-`Terms: ` pointer to `--legend`, which prints them again. Library
+count) and records that in `target/ripr/legend-seen` only when the block actually
+rendered; later runs omit the block and keep only the `Terms:` pointer to
+`--legend`, which prints it again. Library
 callers and an unwritable output tree always get the full legend (#10481).
-No legend renders when there is no selected digest (empty, all-suppressed,
-base-side-only, or unresolved-currentness-only findings). The legend adds a fixed
-eleven lines; it does not expand the per-stage detail window. Full human and
+No legend block renders when there is no selected digest (empty, all-suppressed,
+base-side-only, or unresolved-currentness-only findings). The block adds a fixed
+twelve lines (the `Evidence terms:` heading and eleven legend lines) after the
+routes; it does not expand the per-stage detail window. Full human and
 machine formats retain their existing contracts. This addresses item 1 and #9244
 item 4 only; the shared class vocabulary and per-class discoverability in items 2
 and 3 are unchanged.
@@ -548,12 +561,13 @@ the stub producer refuses them.
 The check pipeline runs that same `--at` resolver for the selected finding
 before rendering (#5471), with the configuration `ripr agent stub` loads for
 the same root. For a file under the root and a `--kind`, which the printed
-route always carries, that resolver reads the seams of
-that one file from a parse of the file alone, with no workspace index, test
-evidence, or seam classification: `check` already judged the location a gap,
-so the stub is not re-judged by a second classifier. (A bare `--at`, with no
-finding vouching for the location, classifies that one file and tries only
-its reported gaps.) Candidates are the seams
+route always carries, candidate selection reads the seams of that one file
+from a parse of the file alone, with no workspace index, test evidence, or
+seam classification used to pick the seam. Once selected, the exact classified
+entry owns placement and its refusals, including integration-file targets and
+unresolved cross-language targets, so the printed route and the command agree.
+(A bare `--at`, with no finding vouching for the location, classifies that one
+file and tries only its reported gaps.) Candidates are the seams
 on the finding line, then the seams in the same function nearest first,
 limited to seams whose kind matches `--kind` (the one seam kind each of the
 four families names: `predicate` boundary, `return_value`, `error_path` error
@@ -561,9 +575,9 @@ variant, `match_arm`), so a seam of another kind never answers for the
 finding. Two equally near seams of that kind whose source spans do not nest
 (`a > 10 && b > 20`) are refused with their seam IDs rather than guessed.
 Concrete match arms use their parser ranges, so a long pattern cannot make
-its sibling arm on the same line appear nested. The stub is placed inline
-(integration-file placement needs classified evidence and stays with
-`--seam-id`). The block is printed only when the resolver produces a stub. When it refuses, the block is replaced by one line,
+its sibling arm on the same line appear nested. The stub then follows the
+selected classified entry's inline or integration-file placement. The block is
+printed only when the resolver produces a stub. When it refuses, the block is replaced by one line,
 `No test stub here: <reason>`, naming the producer's refusal. When that
 finding also prints no repair start, one further line follows (#10710):
 `Write this test by hand: <what to call and assert>. ripr has no repair

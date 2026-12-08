@@ -1735,7 +1735,7 @@ fn deleted_line_finding_stamps_the_changed_related_test_and_leads_the_headline()
         "{deleted:?}"
     );
     assert_eq!(
-        crate::domain::python_headline_related_test(deleted).map(|row| row.file.clone()),
+        deleted.headline_related_test().map(|row| row.file.clone()),
         Some(PathBuf::from("tests/test_z.py"))
     );
     Ok(())
@@ -1811,7 +1811,9 @@ fn stamping_changed_related_rows_is_exact_and_skips_a_changed_first_row() -> Res
         "a changed row 0 below the anchor does not suppress the marks"
     );
     assert_eq!(
-        crate::domain::python_headline_related_test(&blind_first).map(|row| row.file.clone()),
+        blind_first
+            .headline_related_test()
+            .map(|row| row.file.clone()),
         Some(PathBuf::from("tests/bb.py")),
         "the changed row sharing the anchor's tier leads"
     );

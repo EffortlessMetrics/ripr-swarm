@@ -247,16 +247,7 @@ pub(super) fn outcome(args: &[String]) -> Result<(), String> {
         output::outcome::display_path(&options.before),
         output::outcome::display_path(&options.after),
     )?;
-    // Disclose on stderr (machine JSON output on stdout is unchanged) what
-    // can actually be said about the two snapshots' provenance, so a user who
-    // did not read the help knows what the movement report assumes. See
-    // #1942; the line used to assert unconditionally that the artifacts carry
-    // no head SHA, which is false for any snapshot written through the
-    // artifact-identity path.
-    eprintln!(
-        "{}",
-        output::outcome::head_provenance_disclosure(&before_json, &after_json)
-    );
+    eprintln!("{}", report.head_provenance_disclosure());
     let rendered = match options.format {
         OutcomeFormat::Markdown => output::outcome::render_targeted_test_outcome_md(&report),
         OutcomeFormat::Json => output::outcome::render_targeted_test_outcome_json(&report)?,

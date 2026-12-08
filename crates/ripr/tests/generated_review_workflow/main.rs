@@ -3599,29 +3599,38 @@ fn generated_summary_prints_repository_relative_commands() -> Result<(), Box<dyn
     );
     let agent = format!("ripr agent brief --root '{checkout}' --seam-id s1 --json");
     fs::write(
-        root.join("target/ripr/reports/pr-review-front-panel.json"),
-        serde_json::json!({
-            "status": "ready",
-            "top_issue": {"verify_command": verify, "agent_command": agent},
-        })
-        .to_string(),
-    )?;
-    fs::write(
-        root.join("target/ripr/reports/pr-review-front-panel.md"),
-        format!("- Verify after the test edit: `{verify}`\n- Notes: `{sibling}`\n"),
-    )?;
-    fs::write(
         root.join("target/ripr/reports/first-useful-action.json"),
         serde_json::json!({
-            "status": "ready",
-            "commands": {"verify": verify, "receipt": receipt},
+            "kind": "first_useful_action",
+            "status": "actionable",
+            "selected": {"source": "pr_guidance", "seam_id": "s1"},
+            "commands": {"verify": verify, "receipt": receipt, "context_packet": agent},
         })
         .to_string(),
     )?;
     fs::write(
         root.join("target/ripr/reports/first-useful-action.md"),
-        format!("- Verify after the test edit: `{verify}`\n- Receipt after verify: `{receipt}`\n"),
+        format!(
+            "- Verify after the test edit: `{verify}`\n- Receipt after verify: `{receipt}`\n- Notes: `{sibling}`\n"
+        ),
     )?;
+
+    let generated = replay::ripr(
+        &root,
+        &[
+            "pr-review",
+            "front-panel",
+            "--root",
+            ".",
+            "--first-action",
+            "target/ripr/reports/first-useful-action.json",
+        ],
+    )?;
+    assert!(
+        generated.status.success(),
+        "{}",
+        String::from_utf8_lossy(&generated.stderr)
+    );
 
     // The generated step runs this command from the checkout root, on a pull
     // request event of its own rather than the runner's.
@@ -4458,6 +4467,25 @@ mod archive_replay {
         Ok((install, version, base))
     }
 
+    /// Whether the test double's `unzip` extracted the symlink entry at
+    /// `path` as a symlink. When it did not, the installer's link refusal was
+    /// never exercised: that is an error under GitHub Actions and a printed
+    /// NOT OBSERVED line elsewhere, never a silent pass.
+    pub(super) fn symlink_materialized(path: &Path) -> TestResult<bool> {
+        if fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+            return Ok(true);
+        }
+        let why = format!(
+            "this host's unzip did not extract the symlink entry as a symlink ({}), so the installer's link refusal was not exercised",
+            path.display()
+        );
+        if std::env::var_os("GITHUB_ACTIONS").is_some() {
+            return Err(why.into());
+        }
+        eprintln!("NOT OBSERVED zip symlink refusal: {why}");
+        Ok(false)
+    }
+
     pub(super) fn tools_present() -> bool {
         let path = std::env::var_os("PATH").unwrap_or_default();
         ["bash", "unzip", "sha256sum", "tar"]
@@ -4728,23 +4756,31 @@ fn generated_install_windows_zip_route_replays_securely() -> Result<(), Box<dyn 
     }
 
     // A symlink entry named ripr.exe passes the listing but is not a regular
-    // file once extracted.
+    // file once extracted. The link points at a regular file inside the
+    // archive root: the installer refuses any link (`-L`) whatever its
+    // target, and some hosts' `unzip` saves a link that leads outside the
+    // folder as a plain file holding its target, which would test nothing.
     let link = Case::new("zip-symlink", &version)?;
     link.serve_verified(
         &asset,
-        &zip_bytes(&[Entry {
-            name: "ripr.exe",
-            data: b"/bin/sh",
-            mode: 0o120_777,
-        }])?,
+        &zip_bytes(&[
+            file("ripr-real", good_exe.as_bytes()),
+            Entry {
+                name: "ripr.exe",
+                data: b"ripr-real",
+                mode: 0o120_777,
+            },
+        ])?,
     )?;
     let run = link.run(&install, "Windows", "X64")?;
     let out = String::from_utf8_lossy(&run.stdout);
-    assert_eq!(run.status.code(), Some(1), "{out}");
-    assert!(
-        out.contains("did not extract a regular file named ripr.exe"),
-        "{out}"
-    );
+    if archive_replay::symlink_materialized(&link.temp.join("ripr-bin/ripr.exe"))? {
+        assert_eq!(run.status.code(), Some(1), "{out}");
+        assert!(
+            out.contains("did not extract a regular file named ripr.exe"),
+            "{out}"
+        );
+    }
     assert!(link.cargo_calls().is_empty());
 
     // Falsifier 3: a checksum published for another target's archive does not
@@ -6064,3 +6100,6 @@ fn a_manual_run_summary_says_there_is_no_pull_request() -> Result<(), Box<dyn Er
     );
     Ok(())
 }
+
+#[cfg(all(unix, feature = "lang-python"))]
+mod python_summary;

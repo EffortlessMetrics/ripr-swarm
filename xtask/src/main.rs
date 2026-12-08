@@ -112,6 +112,8 @@ mod schema_compat;
 mod schema_pattern;
 mod size_scaling;
 mod termination_qualification;
+#[cfg(test)]
+mod test_binary;
 mod tool_capabilities;
 mod types;
 mod warm_ab;
@@ -1955,7 +1957,6 @@ fn vscode_verify_vsix(args: &[String]) -> Result<(), String> {
     let vsix_path = vscode_verify_vsix_path(args)?;
     let notices = load_repository_license_notices(&repo_root()?)?;
     let summary = verify_packaged_vsix(&vsix_path, &notices)?;
-    verify_packaged_vsix_version(&vsix_path)?;
     println!("{summary}");
     Ok(())
 }
@@ -2079,15 +2080,14 @@ fn package_and_verify_vsix(
     verify_packaged_vsix(&dist.join(format!("ripr-{version}.vsix")), notices)
 }
 
-/// Reads the built VSIX and applies the production inventory bounds plus
-/// regular-file complete-notice membership. Returns the one-line summary
-/// `vscode-package` prints.
+/// Verify the inventory, license notices and version of a freshly built or reused VSIX.
 fn verify_packaged_vsix(
     vsix_path: &Path,
     notices: &RepositoryLicenseNotices,
 ) -> Result<String, String> {
     let summary = verify_packaged_vsix_inventory(vsix_path)?;
     verify_packaged_vsix_license_notices(vsix_path, notices)?;
+    verify_packaged_vsix_version(vsix_path)?;
     Ok(summary)
 }
 
@@ -3121,7 +3121,7 @@ type WorkflowXtaskInvocation = (String, String);
 
 /// Scans one workflow file and returns the xtask invocations CI enforces:
 /// run-block commands without `|| true` shielding and outside any job or step
-/// marked `continue-on-error: true`. Line-scanning on purpose: check-workflows
+/// marked `continue-on-error: true`, or any step disabled by a literal `if: false`. Line-scanning on purpose: check-workflows
 /// reads workflows the same way and the repo does not take a YAML dependency.
 fn ci_enforced_xtask_invocations(workflow: &str) -> BTreeSet<WorkflowXtaskInvocation> {
     let mut enforced = BTreeSet::new();
@@ -3176,7 +3176,9 @@ fn ci_enforced_xtask_invocations(workflow: &str) -> BTreeSet<WorkflowXtaskInvoca
             continue;
         }
         if indent == 8 {
-            if trimmed == "continue-on-error: true" {
+            // A literal `if: false` step never runs, so CI cannot enforce it
+            // (the #1646 publication canary's start and writer steps).
+            if trimmed == "continue-on-error: true" || trimmed == "if: false" {
                 step_continue_on_error = true;
                 continue;
             }
@@ -23166,6 +23168,16 @@ pub(crate) fn non_rust_programming_retention_reason(path: &str) -> Option<&'stat
     ) {
         return Some(
             "The advisory sentinel reads landed GitHub qualification with runner-provided stdlib Python and gh, without building Rust or executing product code; its API and tracker-shell controls run on Linux through the Rust-owned main_health_sentinel_contract target (#14500).",
+        );
+    }
+    if path == "benchmarks/mutation_spot_check/test_run_typescript_calibration.py" {
+        return Some(
+            "Unit tests for the TypeScript calibration runner must import the stdlib runner it pins; they cover timeout, encoding, verdict and path helpers without launching node or ripr (#12901).",
+        );
+    }
+    if path == "benchmarks/mutation_spot_check/run_typescript_calibration.py" {
+        return Some(
+            "Bounded TypeScript real-mutant calibration must run the authored subjects' own node:test suites with the subject runtime and drive ripr check --diff per mutant; it is stdlib-only, never on the default CI path, and its receipt is re-derived by the Rust-owned typescript_calibration tests (#12901).",
         );
     }
     if matches!(
