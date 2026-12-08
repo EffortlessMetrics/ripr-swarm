@@ -308,7 +308,7 @@ fn nested_python_package_roots_name_monorepo_packages_only() -> Result<(), Strin
 #[test]
 fn non_product_rule_names_docs_config_type_check_examples_and_build_scripts() {
     // #17404: attrs' `typing_tests/` and `docs/conf.py` were reported as
-    // untested production code with "add a test that calls it".
+    // production code with no test path and "add a test that calls it".
     for path in [
         "docs/conf.py",
         "docs/source/conf.py",
