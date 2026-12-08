@@ -712,3 +712,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — unwrap_err_sibling_variant (60)
+
+Reason:
+RIPR-SPEC-0108: #16609 discriminate summary says assertions exist but none is established as observing the change, instead of no assertion found
+
+Command:
+`cargo xtask goldens bless unwrap_err_sibling_variant --reason "..."`
+
+Updated:
+- `expected/check.json`

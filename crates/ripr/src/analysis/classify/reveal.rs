@@ -6562,6 +6562,11 @@ pub(in crate::analysis) const NO_OBSERVING_ASSERTION_SUMMARY: &str = "Related te
 pub(in crate::analysis) const NO_ASSERTION_DISCRIMINATE_SUMMARY: &str =
     "No assertion found on related tests";
 
+/// The discriminate summary when retained related-test rows carry assertion
+/// text but none is established as observing the change (#16609).
+pub(in crate::analysis) const ASSERTIONS_NOT_OBSERVING_DISCRIMINATE_SUMMARY: &str =
+    "Related tests contain assertions, but none is established as observing the changed behavior";
+
 fn build_observe_evidence(matched_any: bool, refused_context: bool) -> StageEvidence {
     if matched_any {
         StageEvidence::new(

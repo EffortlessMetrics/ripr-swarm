@@ -270,3 +270,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — inherent_receiver_operand_item_shadow (23)
+
+Reason:
+RIPR-SPEC-0108: #16609 discriminate summary says assertions exist but none is established as observing the change, instead of no assertion found
+
+Command:
+`cargo xtask goldens bless inherent_receiver_operand_item_shadow --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human-full.txt`

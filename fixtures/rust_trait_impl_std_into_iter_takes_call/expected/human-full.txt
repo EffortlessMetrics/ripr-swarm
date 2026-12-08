@@ -34,7 +34,7 @@ Evidence
   - infection weak: Related tests contain the changed boundary literal [0, 3] only outside the changed owner's inputs (for example as an expected value); no test input at the changed boundary was detected
   - propagation yes: Changed behavior appears to influence returned value: 1
   - observation no: Related tests were found, but no assertion appears to observe the changed value, error, field, or effect
-  - discriminator no: No assertion found on related tests
+  - discriminator no: Related tests contain assertions, but none is established as observing the changed behavior
   - local flow reaches returned value: 1 (line 18)
   - related test src/lib.rs:25 via_new uses strong exact value oracle: assert_eq!(Foo::new(3).into_iter().count(), 0); misses: no established call path to the changed code; linked by name only
   - source assertion argument value 0 at line 26
