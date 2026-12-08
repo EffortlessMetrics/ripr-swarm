@@ -19,7 +19,11 @@ stderr is a terminal to choose how progress is shown
 itself with a carriage return, and off one it is written as plain lines or not
 at all. It also asks whether stdin is a terminal before printing a note on
 stderr that it is waiting for input. Those checks select stderr behavior only.
-They never select styling and never change the report on stdout.
+They never select styling and never change the report on stdout. A stderr
+terminal counts as interactive for progress only when `TERM` is not `dumb` and
+no CI system is detected (`CI` or `TF_BUILD` set to anything but empty, `0` or
+`false`): a CI job that allocates a pseudo-terminal keeps every carriage-return
+redraw in its log, so there progress is written as plain lines, as on a pipe.
 
 That behavior was pinned for one route only: `ripr help --json` must be
 byte-identical under those variables
@@ -38,7 +42,9 @@ reader can take the absence of styling for an unfinished feature.
   or off one. The carriage return that redraws the stderr progress row on a
   terminal is the one control character `ripr` writes for presentation.
 - `NO_COLOR`, `CLICOLOR`, `CLICOLOR_FORCE`, `FORCE_COLOR`, `TERM` and
-  `COLORTERM` are intentionally inert. `NO_COLOR` is satisfied trivially. The
+  `COLORTERM` are intentionally inert for styling. (`TERM=dumb`, like a
+  detected CI system, only switches the stderr progress row from in-place
+  redraw to plain lines; see Context.) `NO_COLOR` is satisfied trivially. The
   force variables do not turn styling on, because there is none to turn on.
 - Emphasis in human output is carried by text: headings, labels, indentation
   and the fixed vocabulary of exposure classes. The `✓` marks in `ripr doctor`
