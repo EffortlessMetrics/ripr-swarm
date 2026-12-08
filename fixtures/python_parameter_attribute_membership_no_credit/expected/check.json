@@ -1,0 +1,163 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/python_parameter_attribute_membership_no_credit/input",
+  "config_path": "<cwd>/fixtures/python_parameter_attribute_membership_no_credit/input/ripr.toml",
+  "summary": {"changed_rust_files":0,"probes":1,"findings":1,"exposed":0,"weakly_exposed":1,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"python","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":"fnv1a64:22d926b58d6300e8","base_revision":null,"input_identity":"sha256:e53e86a666dd9c68b746ac0522984b625574377603da24c80221bb1eb745e977","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:app_cache.py:python_preview:faf3b5d9",
+      "canonical_gap_id": "gap:python:app/cache.py:View.patch_cache_headers:predicate_boundary:predicate:cacheable=response.status_code_in_200_and_self.max_age",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:python:app/cache.py:View.patch_cache_headers:predicate_boundary:predicate:cacheable=response.status_code_in_200_and_self.max_age",
+        "language": "python",
+        "file": "app/cache.py",
+        "owner": "View.patch_cache_headers",
+        "behavior_kind": "predicate_boundary",
+        "probe_kind": "predicate",
+        "normalized_discriminator": "cacheable=response.status_code_in_200_and_self.max_age"
+
+      },
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.40,
+      "confidence_basis": [
+        {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (Python)"},
+        {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
+        {"code": "boundary_input_not_matched", "summary": "no observed call supplies the changed boundary input"}
+      ],
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; no observed call supplies the changed boundary input. Preview score, not on the same scale as Rust confidence.",
+      "probe": {
+        "id": "probe:app_cache.py:python_preview:faf3b5d9",
+        "family": "predicate",
+        "delta": "control",
+        "file": "app/cache.py",
+        "line": 11,
+        "expression": "        cacheable = response.status_code in (200,) and self.max_age",
+        "owner": "python:app/cache.py::View.patch_cache_headers"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"low","summary":"1 related Python test(s) found for owner `patch_cache_headers`"},
+        "infect": {"state":"weak","confidence":"low","summary":"Related tests reach the changed predicate, but no strong related test call places an input at the changed boundary."},
+        "propagate": {"state":"weak","confidence":"low","summary":"Changed Python fallback expression can propagate through selected behavior; preview evidence does not prove the concrete downstream sink."},
+        "observe": {"state":"yes","confidence":"low","summary":"Strongest extracted Python oracle kind: `exact_value` (rank 5)"},
+        "discriminate": {"state":"weak","confidence":"low","summary":"Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior."}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"low"},
+        {"stage":"infect","state":"weak","confidence":"low"},
+        {"stage":"propagate","state":"weak","confidence":"low"},
+        {"stage":"observe","state":"yes","confidence":"low"},
+        {"stage":"discriminate","state":"weak","confidence":"low"}
+      ],
+      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `patch_cache_headers`", "infection weak: Related tests reach the changed predicate, but no strong related test call places an input at the changed boundary.", "propagation weak: Changed Python fallback expression can propagate through selected behavior; preview evidence does not prove the concrete downstream sink.", "observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches unknown sink: cacheable = response.status_code in (200,) and self.max_age (line 11)", "related test tests/test_cache.py:4 test_cacheable_response uses strong exact value oracle: assert View().patch_cache_headers(Response(200))[\"Cache-Control\"] == \"public, max-age=30\"", "missing discriminator response.status_code == 500: The edit changes the members of a literal `response.status_code in` collection whose subject is an attribute of `response`, and the objects tests pass are not read as inputs, so no test input is placed on the altered members. Add a test case whose `response` has `response.status_code` equal to 500"],
+      "flow_sinks": [
+        {"kind":"unknown","text":"cacheable = response.status_code in (200,) and self.max_age","line":11}
+      ],
+      "evidence": ["owner: View.patch_cache_headers", "owner_kind: method", "missing_discriminator: response.status_code == 500", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_cache.py", "suggested_test_name: test_cacheable_response", "suggested_test_node_id: tests/test_cache.py::test_cacheable_response", "suggested_verify_command: python -m pytest tests/test_cache.py::test_cacheable_response", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_cacheable_response)", "test_verify_command: python -m pytest tests/test_cache.py::test_cacheable_response (test_cacheable_response)", "related_test_relation: syntactic_call (test_cacheable_response)", "test_oracle: exact_value strong (test_cacheable_response)", "test_oracle_shape: field_assertion (test_cacheable_response)"],
+      "missing": ["A strong Python oracle reaches `patch_cache_headers`, but static evidence does not place a related test input at the changed predicate boundary `response.status_code == 500`. The edit changes the members of a literal `response.status_code in` collection whose subject is an attribute of `response`, and the objects tests pass are not read as inputs, so no test input is placed on the altered members. Add a test case whose `response` has `response.status_code` equal to 500."],
+      "assertion_texts": {
+      },
+      "activation": {
+        "observed_values": [
+        ],
+        "missing_discriminators": [
+          {
+            "value": "response.status_code == 500",
+            "reason": "The edit changes the members of a literal `response.status_code in` collection whose subject is an attribute of `response`, and the objects tests pass are not read as inputs, so no test input is placed on the altered members. Add a test case whose `response` has `response.status_code` equal to 500",
+            "flow_sink": {"kind":"unknown","text":"cacheable = response.status_code in (200,) and self.max_age","line":11}
+          }
+        ]
+      },
+      "observed_values": [
+      ],
+      "missing_discriminators": [
+        {
+          "value": "response.status_code == 500",
+          "reason": "The edit changes the members of a literal `response.status_code in` collection whose subject is an attribute of `response`, and the objects tests pass are not read as inputs, so no test input is placed on the altered members. Add a test case whose `response` has `response.status_code` equal to 500",
+          "flow_sink": {"kind":"unknown","text":"cacheable = response.status_code in (200,) and self.max_age","line":11}
+        }
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "test_cacheable_response",
+          "file": "tests/test_cache.py",
+          "line": 4,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert View().patch_cache_headers(Response(200))[\"Cache-Control\"] == \"public, max-age=30\""
+        }
+      ],
+      "repair_placement": {
+        "suggested_test_file": "tests/test_cache.py",
+        "suggested_test_name": "test_cacheable_response",
+        "suggested_test_node_id": "tests/test_cache.py::test_cacheable_response",
+        "verify_command": "python -m pytest tests/test_cache.py::test_cacheable_response",
+        "verify_command_confidence": "high"
+       },
+      "python_repair_card": {
+        "card_version": "python_repair_card.v1",
+        "source": "check_python_preview",
+        "canonical_gap_id": "gap:python:app/cache.py:View.patch_cache_headers:predicate_boundary:predicate:cacheable=response.status_code_in_200_and_self.max_age",
+        "language": "python",
+        "language_status": "preview",
+        "authority_boundary": "preview_advisory_only",
+        "repair_action": "strengthen_existing_test",
+        "changed_owner": "View.patch_cache_headers",
+        "changed_behavior": "predicate_boundary changed at app/cache.py:11: `cacheable = response.status_code in (200,) and self.max_age`",
+        "current_test_evidence": "tests/test_cache.py:4 test_cacheable_response currently has oracle_strength=strong, oracle_kind=exact_value: assert View().patch_cache_headers(Response(200))[\"Cache-Control\"] == \"public, max-age=30\"",
+        "missing_discriminator": "response.status_code == 500",
+        "recommended_test_shape": "Strengthen the existing pytest boundary assertion for `response.status_code == 500`.",
+        "suggested_assertion": "Assert the owner result or effect at the boundary `response.status_code == 500`.",
+        "suggested_location": {
+          "test_file": "tests/test_cache.py",
+          "test_name": "test_cacheable_response",
+          "pytest_node_id": "tests/test_cache.py::test_cacheable_response"
+         },
+        "verify": {
+          "command": "python -m pytest tests/test_cache.py::test_cacheable_response",
+          "confidence": "high"
+         },
+        "receipt": {
+          "command": null,
+          "status": "unavailable_until_python_gap_ledger",
+          "guidance": "Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command."
+         },
+        "stop_conditions": ["Stop if imports, fixtures, or test setup cannot call the changed owner.", "Stop if the expected value for the missing discriminator is ambiguous.", "Stop if adding the test appears to require a production-code edit."],
+        "limits": ["Syntax-first Python preview evidence only.", "No source edits, generated tests, mutation execution, provider calls, or gate authority.", "Verify success alone is not a gap-closure receipt."]
+       },
+      "stop_reasons": [],
+      "oracle_kind": "exact_value",
+      "oracle_strength": "strong",
+      "recommended_next_step": "Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `response.status_code == 500`.",
+      "suggested_next_action": "Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `response.status_code == 500`.",
+      "language": "python",
+      "language_status": "preview",
+      "owner_kind": "method",
+      "changed_sink": "cacheable, response, status_code, max_age",
+      "observed_sink": "assert View().patch_cache_headers(Response(200))[\"Cache-Control\"] == \"public, max-age=30\"",
+      "oracle_alignment": "direct",
+      "alignment_reason": "strong_oracle_observes_owner_method_on_bound_receiver",
+      "source_currentness": "candidate_current"
+    }
+  ],
+  "preview_languages": [
+    {
+      "language": "python",
+      "file_count": 1,
+      "sample_paths": ["app/cache.py"],
+      "enabled": true,
+      "analyzed": true,
+      "category": "preview_language_advisory",
+      "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
+    }
+  ],
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"app/cache.py","digest":"sha256:f2fdec37eb7bc3d81cfa1452bcef7e22016301d4ea978e960b992e19d2ef8e67"},{"path":"tests/test_cache.py","digest":"sha256:d7b5d6e59083ed481977196d8e4873acaac3c6ebdd9f76272992abeddec6d91c"}]}
+}

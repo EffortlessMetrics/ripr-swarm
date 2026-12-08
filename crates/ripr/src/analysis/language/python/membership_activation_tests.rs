@@ -577,3 +577,68 @@ fn a_local_from_another_source_keeps_the_existing_verdict() -> Result<(), String
     );
     Ok(())
 }
+
+/// #17686: a membership subject that is an attribute of a parameter.
+const ATTR_OWNER: &str =
+    "def cacheable(response):\n    return response.status_code in (200, 500)\n";
+const ATTR_OLD: &str = "    return response.status_code in (200, 500, 404)";
+
+fn attr_tests(status: &str) -> String {
+    format!(
+        "from src.conv import cacheable\n\n\nclass Response:\n    def __init__(self, status):\n        self.status_code = status\n\n\ndef test_cacheable():\n    assert cacheable(Response({status})) is True\n"
+    )
+}
+
+#[test]
+fn a_parameter_attribute_subject_withholds_credit() -> Result<(), String> {
+    let finding = finding_at(ATTR_OWNER, 2, ATTR_OLD, &attr_tests("200"))?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    assert_eq!(
+        discriminators(&finding),
+        vec!["response.status_code == 404".to_string()]
+    );
+    // The object a test builds is not read as an input, so even a case that
+    // builds the removed member is not credited: the rule abstains.
+    assert_eq!(
+        class_at(ATTR_OWNER, 2, ATTR_OLD, &attr_tests("404"))?,
+        ExposureClass::WeaklyExposed
+    );
+    // `not in` engages the same way.
+    let negated = ATTR_OWNER.replace(" in (200, 500)", " not in (200, 500)");
+    assert_eq!(
+        class_at(
+            &negated,
+            2,
+            &ATTR_OLD.replace(" in (", " not in ("),
+            &attr_tests("200").replace("is True", "is False")
+        )?,
+        ExposureClass::WeaklyExposed
+    );
+    Ok(())
+}
+
+#[test]
+fn a_self_or_nested_attribute_subject_keeps_the_existing_verdict() -> Result<(), String> {
+    // `self.attr` and `p.a.b` do not engage: no attribute discriminator.
+    for (owner, old) in [
+        (
+            "class View:\n    def cacheable(self):\n        return self.status_code in (200, 500)\n",
+            "        return self.status_code in (200, 500, 404)",
+        ),
+        (
+            "def cacheable(response):\n    return response.meta.status_code in (200, 500)\n",
+            "    return response.meta.status_code in (200, 500, 404)",
+        ),
+    ] {
+        let line = owner.lines().count();
+        let finding = finding_at(owner, line, old, &attr_tests("200"))?;
+        assert!(
+            discriminators(&finding)
+                .iter()
+                .all(|value| !value.contains("status_code ==")),
+            "{owner}: {:?}",
+            discriminators(&finding)
+        );
+    }
+    Ok(())
+}
