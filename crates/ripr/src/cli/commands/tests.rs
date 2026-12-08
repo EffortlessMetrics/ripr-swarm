@@ -2527,7 +2527,7 @@ fn typescript_preview_receipt_command_parses_as_receipt_write() -> Result<(), St
     );
     assert_eq!(
         options.verify_command,
-        "npx --no-install jest tests/discount.test.ts"
+        "npx --no-install jest --coverage=false tests/discount.test.ts"
     );
     assert_eq!(
         Some(options.verify_command.as_str()),

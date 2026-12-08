@@ -2996,7 +2996,7 @@ fn check_output_typescript_fixture_synthesizes_receipt_write_for_packet() -> Res
     assert!(!projection_eligible(record, "gate_candidate"));
     assert_eq!(
         record.verification_commands,
-        vec!["npx --no-install jest tests/discount.test.ts".to_string()]
+        vec!["npx --no-install jest --coverage=false tests/discount.test.ts".to_string()]
     );
     let route = record
         .repair_route

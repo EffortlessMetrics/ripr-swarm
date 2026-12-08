@@ -68,7 +68,7 @@ TypeScript preview card (advisory)
   oracle: exact_value (strong)
   missing discriminator: 時 == 3600000
   suggested assertion shape: Exact-value evidence is present; verify it targets the changed discriminator.
-  verify: npx --no-install jest test/format.test.ts
+  verify: npx --no-install jest --coverage=false test/format.test.ts
   repair packet ready: true
   why actionable: complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)
   repair action: add a focused assertion for the missing check `時 == 3600000` in the related test, shaped like `expect(formatShort(5, 3_600_000)).toBe(expected)`
@@ -83,8 +83,8 @@ TypeScript repair packet (advisory)
   related test: test/format.test.ts::format
   oracle: expect(formatShort(5, 3_600_000)).toBe(expected)
   edit surface: test/format.test.ts
-  verify: npx --no-install jest test/format.test.ts
-  receipt: ripr receipt write --gap gap:typescript:typescript_preview:0e5f2be6 --verify-command 'npx --no-install jest test/format.test.ts' --status not_run --out target/ripr/receipts/gap-typescript-typescript_preview-0e5f2be6.json
+  verify: npx --no-install jest --coverage=false test/format.test.ts
+  receipt: ripr receipt write --gap gap:typescript:typescript_preview:0e5f2be6 --verify-command 'npx --no-install jest --coverage=false test/format.test.ts' --status not_run --out target/ripr/receipts/gap-typescript-typescript_preview-0e5f2be6.json
   must not change:
     - Do not edit production code unless the focused proof exposes a real product defect.
     - Do not broaden the change beyond this GapRecord and its repair route.
