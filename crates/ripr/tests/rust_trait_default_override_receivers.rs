@@ -1380,6 +1380,48 @@ fn override_values_through_variants_aliases_and_moves_run_the_override() -> Resu
             "use shapes::A;\n",
             "use shapes::E::*;\n    assert_eq!(A.area(), 7);",
         ),
+        (
+            "braced import of lib alias",
+            "impl Square { pub fn new(n: u32) -> Self { Square(n) } }\nimpl Circle { pub fn new(n: u32) -> Self { Circle(n) } }\npub mod al { pub type Circle = super::Square; }\n",
+            "use shapes::al::{Circle};\n",
+            "let c = Circle::new(3);\n    assert_eq!(c.area(), 7);",
+        ),
+        (
+            "nested braced import of lib alias",
+            "impl Square { pub fn new(n: u32) -> Self { Square(n) } }\nimpl Circle { pub fn new(n: u32) -> Self { Circle(n) } }\npub mod al { pub type Circle = super::Square; }\n",
+            "use shapes::{al::{Circle}};\n",
+            "let c = Circle::new(3);\n    assert_eq!(c.area(), 7);",
+        ),
+        (
+            "re-export of lib alias through another mod",
+            "impl Square { pub fn new(n: u32) -> Self { Square(n) } }\nimpl Circle { pub fn new(n: u32) -> Self { Circle(n) } }\npub mod al { pub type Circle = super::Square; }\npub mod pre { pub use crate::al::Circle; }\n",
+            "use shapes::pre::Circle;\n",
+            "let c = Circle::new(3);\n    assert_eq!(c.area(), 7);",
+        ),
+        (
+            "re-export of lib rename through another mod",
+            "impl Square { pub fn new(n: u32) -> Self { Square(n) } }\nimpl Circle { pub fn new(n: u32) -> Self { Circle(n) } }\npub mod al { pub use super::Square as Circle; }\npub mod pre { pub use super::al::Circle; }\n",
+            "use shapes::pre::Circle;\n",
+            "let c = Circle::new(3);\n    assert_eq!(c.area(), 7);",
+        ),
+        (
+            "two-hop re-export of lib alias",
+            "impl Square { pub fn new(n: u32) -> Self { Square(n) } }\nimpl Circle { pub fn new(n: u32) -> Self { Circle(n) } }\npub mod al { pub type Circle = super::Square; }\npub mod pre { pub use crate::al::Circle; }\npub mod pre2 { pub use crate::pre::Circle; }\n",
+            "use shapes::pre2::Circle;\n",
+            "let c = Circle::new(3);\n    assert_eq!(c.area(), 7);",
+        ),
+        (
+            "fully qualified lib alias path",
+            "impl Square { pub fn new(n: u32) -> Self { Square(n) } }\nimpl Circle { pub fn new(n: u32) -> Self { Circle(n) } }\npub mod al { pub type Circle = super::Square; }\n",
+            "",
+            "let c = shapes::al::Circle::new(3);\n    assert_eq!(c.area(), 7);",
+        ),
+        (
+            "module import then alias path",
+            "impl Square { pub fn new(n: u32) -> Self { Square(n) } }\nimpl Circle { pub fn new(n: u32) -> Self { Circle(n) } }\npub mod al { pub type Circle = super::Square; }\n",
+            "use shapes::al;\n",
+            "let c = al::Circle::new(3);\n    assert_eq!(c.area(), 7);",
+        ),
     ] {
         assert_no_direct_credit_with_lib(lib, &test_file(items, body))
             .map_err(|error| format!("{label}: {error}"))?;
@@ -1679,6 +1721,36 @@ fn default_values_through_variants_aliases_and_moves_keep_credit() -> Result<(),
             "pub enum E { A, B(u32) }\nimpl Shape for E { fn base(&self) -> u32 { 1 } fn area(&self) -> u32 { 7 } }\npub const A: Circle = Circle(3);\n",
             "use shapes::E::*;\nuse shapes::A;\n",
             "assert_eq!(A.area(), 6);",
+        ),
+        (
+            "nested module re-exporting real type keeps",
+            "impl Square { pub fn new(n: u32) -> Self { Square(n) } }\nimpl Circle { pub fn new(n: u32) -> Self { Circle(n) } }\npub mod al { pub type Circle = super::Square; }\npub mod b { pub mod al { pub use crate::Circle; } }\n",
+            "use shapes::b::al::Circle;\n",
+            "let c = Circle::new(3);\n    assert_eq!(c.area(), 6);",
+        ),
+        (
+            "re-export of real type beside lib alias keeps",
+            "impl Square { pub fn new(n: u32) -> Self { Square(n) } }\nimpl Circle { pub fn new(n: u32) -> Self { Circle(n) } }\npub mod al { pub type Circle = super::Square; }\npub mod pre { pub use crate::Circle; }\n",
+            "use shapes::pre::Circle;\n",
+            "let c = Circle::new(3);\n    assert_eq!(c.area(), 6);",
+        ),
+        (
+            "fully qualified real type beside lib alias keeps",
+            "impl Square { pub fn new(n: u32) -> Self { Square(n) } }\nimpl Circle { pub fn new(n: u32) -> Self { Circle(n) } }\npub mod al { pub type Circle = super::Square; }\n",
+            "",
+            "let c = shapes::Circle::new(3);\n    assert_eq!(c.area(), 6);",
+        ),
+        (
+            "braced import of real type beside lib alias keeps",
+            "impl Square { pub fn new(n: u32) -> Self { Square(n) } }\nimpl Circle { pub fn new(n: u32) -> Self { Circle(n) } }\npub mod al { pub type Circle = super::Square; }\n",
+            "use shapes::{Circle};\n",
+            "let c = Circle::new(3);\n    assert_eq!(c.area(), 6);",
+        ),
+        (
+            "module import beside qualified real type keeps",
+            "impl Square { pub fn new(n: u32) -> Self { Square(n) } }\nimpl Circle { pub fn new(n: u32) -> Self { Circle(n) } }\npub mod al { pub type Circle = super::Square; }\n",
+            "use shapes::al;\n",
+            "let c = shapes::Circle::new(3);\n    assert_eq!(c.area(), 6);",
         ),
     ] {
         assert_direct_credit_with_lib(lib, &test_file(items, body))
