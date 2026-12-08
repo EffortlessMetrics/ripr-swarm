@@ -1072,3 +1072,30 @@ fn bare_repository_reports_its_work_tree_next_action() -> Result<(), String> {
     assert!(!message.contains("committed-source probe"), "{message}");
     Ok(())
 }
+
+/// #17333: when ripr's `target/ripr` cache creates `target/` before cargo
+/// does, cargo writes no `CACHEDIR.TAG`, so the build output under it was
+/// disclosed as gitignored source with a `git add -f` repair. Cargo's
+/// `.rustc_info.json` marks the directory as build output too.
+#[test]
+fn cargo_rustc_info_marks_target_as_build_output_without_cachedir_tag() -> Result<(), String> {
+    let root = std::env::temp_dir().join(format!(
+        "ripr-cargo-build-output-{}",
+        crate::testing::unique_temp_suffix()
+    ));
+    let target = root.join("target");
+    std::fs::create_dir_all(target.join("ripr"))
+        .map_err(|err| format!("create target/ripr: {err}"))?;
+    let out = "target/debug/build/serde-x/out/private.rs";
+    // Negative control: ripr's cache alone does not make `target/` cargo's.
+    let unmarked = is_cargo_build_output(&root, out);
+    std::fs::write(target.join(".rustc_info.json"), "{}\n")
+        .map_err(|err| format!("write .rustc_info.json: {err}"))?;
+    let marked = is_cargo_build_output(&root, out);
+    let nested = is_cargo_build_output(&root, "crates/alpha/target/gen.rs");
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(!unmarked, "an unmarked target/ stays authored content");
+    assert!(marked, "cargo's rustc info marks target/ as build output");
+    assert!(!nested, "a nested target/ inside a crate stays disclosed");
+    Ok(())
+}
