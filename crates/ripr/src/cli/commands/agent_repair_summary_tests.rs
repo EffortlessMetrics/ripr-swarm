@@ -8,7 +8,7 @@ fn repair_after_summary_names_a_receipt_it_could_not_read() {
     let missing = std::env::temp_dir()
         .join(format!("ripr-missing-receipt-{}", std::process::id()))
         .join("agent-receipt.json");
-    let lines = repair_after_summary_lines(&missing, None);
+    let lines = repair_after_summary_lines(&missing, None, None);
     assert_eq!(lines.len(), 1, "expected one read-failure line: {lines:?}");
     // Diagnostics print through human_path: `/` separators on Windows,
     // the native spelling on Unix.
@@ -35,7 +35,7 @@ fn repair_summary_names_movement_and_next_action_from_the_receipt() {
             "summary": {"next_action": {"summary": "Static grip improved.", "recommended_action": "Run the focused test and keep it only if it passes; ripr did not run it. Then include this receipt in review."}}
         }"#;
     assert_eq!(
-        repair_receipt_summary_lines(receipt, None),
+        repair_receipt_summary_lines(receipt, None, None),
         vec![
             "result for gap `67fc764ba37d77bd`: weak -> exposed (weakly_gripped -> strongly_gripped, improved). Static grip improved.".to_string(),
             "next: Run the focused test and keep it only if it passes; ripr did not run it. Then include this receipt in review.".to_string(),
@@ -62,7 +62,7 @@ fn repair_summary_reports_a_recorded_caller_run_instead_of_none_recorded() {
         edited_test: None,
     };
     let line = |run: Option<&ReportedTestRun>| {
-        repair_receipt_summary_lines(receipt, run)
+        repair_receipt_summary_lines(receipt, run, None)
             .into_iter()
             .find(|line| line.starts_with("test run: "))
     };
@@ -93,7 +93,7 @@ fn repair_summary_reports_unchanged_movement_verbatim() {
             "provenance": {"before_class": "weakly_gripped", "after_class": "weakly_gripped", "movement": "unchanged"}
         }"#;
     assert_eq!(
-        repair_receipt_summary_lines(receipt, None),
+        repair_receipt_summary_lines(receipt, None, None),
         vec![
             "result for gap `s`: weak -> weak (weakly_gripped -> weakly_gripped, unchanged)."
                 .to_string()
@@ -113,7 +113,7 @@ fn repair_summary_forwards_the_receipt_owned_next_step_for_a_non_advisory_receip
         r#"{{"status": "invalid", {movement}, "summary": {{"next_action": {{"summary": "Static grip improved.", "recommended_action": "{step}"}}}}}}"#
     );
     assert_eq!(
-        repair_receipt_summary_lines(&invalid, None),
+        repair_receipt_summary_lines(&invalid, None, None),
         vec![result.clone(), format!("next: {step}")]
     );
     // Without a status nothing vouches for the receipt, so its
@@ -121,13 +121,16 @@ fn repair_summary_forwards_the_receipt_owned_next_step_for_a_non_advisory_receip
     let unstated = format!(
         r#"{{{movement}, "summary": {{"next_action": {{"summary": "Static grip improved.", "recommended_action": "Run the focused test and keep it only if it passes; ripr did not run it. Then include this receipt in review."}}}}}}"#
     );
-    assert_eq!(repair_receipt_summary_lines(&unstated, None), vec![result]);
+    assert_eq!(
+        repair_receipt_summary_lines(&unstated, None, None),
+        vec![result]
+    );
 }
 
 #[test]
 fn repair_summary_is_empty_when_the_receipt_lacks_movement() {
-    assert!(repair_receipt_summary_lines(r#"{"seam": {"seam_id": "s"}}"#, None).is_empty());
-    assert!(repair_receipt_summary_lines("not json", None).is_empty());
+    assert!(repair_receipt_summary_lines(r#"{"seam": {"seam_id": "s"}}"#, None, None).is_empty());
+    assert!(repair_receipt_summary_lines("not json", None, None).is_empty());
 }
 
 fn temp_root(label: &str) -> Result<std::path::PathBuf, String> {

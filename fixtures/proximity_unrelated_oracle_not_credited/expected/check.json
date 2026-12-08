@@ -39,7 +39,7 @@
         "infect": {"state":"yes","confidence":"medium","summary":"Reachable tests can plausibly activate this changed behavior"},
         "propagate": {"state":"yes","confidence":"high","summary":"Complete propagation witness reaches returned value: input + 2"},
         "observe": {"state":"no","confidence":"medium","summary":"Related tests were found, but no assertion appears to observe the changed value, error, field, or effect"},
-        "discriminate": {"state":"no","confidence":"medium","summary":"No assertion found on related tests"}
+        "discriminate": {"state":"no","confidence":"medium","summary":"Related tests contain assertions, but none is established as observing the changed behavior"}
        },
       "evidence_stages": [
         {"stage":"reach","state":"yes","confidence":"medium"},
@@ -48,11 +48,11 @@
         {"stage":"observe","state":"no","confidence":"medium"},
         {"stage":"discriminate","state":"no","confidence":"medium"}
       ],
-      "evidence_path": ["reach yes: Related tests appear to reach make: make_smoke", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches returned value: input + 2", "observation no: Related tests were found, but no assertion appears to observe the changed value, error, field, or effect", "discriminator no: No assertion found on related tests", "local flow reaches returned value: input + 2 (line 2)", "related test src/lib.rs:14 make_smoke uses no oracle", "related test src/lib.rs:19 other_test uses strong exact value oracle: assert_eq!(other(1), 2);", "source function argument value input = 3 at line 15", "source assertion argument value 1 at line 20", "source assertion argument value 2 at line 20"],
+      "evidence_path": ["reach yes: Related tests appear to reach make: make_smoke", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches returned value: input + 2", "observation no: Related tests were found, but no assertion appears to observe the changed value, error, field, or effect", "discriminator no: Related tests contain assertions, but none is established as observing the changed behavior", "local flow reaches returned value: input + 2 (line 2)", "related test src/lib.rs:14 make_smoke uses no oracle", "related test src/lib.rs:19 other_test uses strong exact value oracle: assert_eq!(other(1), 2);", "source function argument value input = 3 at line 15", "source assertion argument value 1 at line 20", "source assertion argument value 2 at line 20"],
       "flow_sinks": [
         {"kind":"return_value","text":"input + 2","line":2}
       ],
-      "evidence": ["Complete propagation witness reaches returned value: input + 2", "No assertion found on related tests", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach make: make_smoke", "Related tests were found, but no assertion appears to observe the changed value, error, field, or effect"],
+      "evidence": ["Complete propagation witness reaches returned value: input + 2", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach make: make_smoke", "Related tests contain assertions, but none is established as observing the changed behavior", "Related tests were found, but no assertion appears to observe the changed value, error, field, or effect"],
       "missing": ["No detected assertion observes the changed value, error, field, or effect", "No relevant oracle was detected", "No strong discriminator was detected"],
       "assertion_texts": {
         "15": "let _made = make(3);",

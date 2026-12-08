@@ -2,7 +2,6 @@ use super::*;
 use crate::analysis::workspace::discover_rust_files;
 use std::fs;
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 fn files(paths: &[&str]) -> Vec<PathBuf> {
     paths.iter().map(PathBuf::from).collect()
@@ -47,10 +46,7 @@ fn host_walk_membership_keeps_nfc_and_nfd_distinct_off_macos() {
 }
 
 fn temp_dir(name: &str) -> Result<PathBuf, String> {
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|err| format!("system clock before unix epoch: {err}"))?
-        .as_nanos();
+    let stamp = crate::testing::unique_temp_suffix();
     let dir = std::env::temp_dir().join(format!("ripr-workspace-{name}-{stamp}"));
     fs::create_dir_all(&dir).map_err(|err| format!("create temp dir failed: {err}"))?;
     Ok(dir)

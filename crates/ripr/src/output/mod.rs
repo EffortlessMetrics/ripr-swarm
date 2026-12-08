@@ -27,6 +27,7 @@ pub(crate) mod executed_control;
 pub(crate) mod feedback;
 pub(crate) mod file_write;
 pub(crate) mod first_pr;
+pub(crate) mod first_run_ledger;
 pub(crate) mod first_useful_action;
 pub(crate) mod flow_sink_line;
 pub(crate) mod format;
@@ -96,8 +97,8 @@ pub(crate) mod ripr_zero_status;
 pub(crate) mod sarif;
 pub(crate) mod schemas;
 pub(crate) mod stage_rows;
-pub(crate) mod style;
 pub mod start_here_state;
+pub(crate) mod style;
 pub(crate) mod suppression_health;
 #[path = "suppressions_confined.rs"]
 pub(crate) mod suppressions;

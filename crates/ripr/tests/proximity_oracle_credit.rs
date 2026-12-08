@@ -388,8 +388,12 @@ fn calling_the_grid_smoke_as_a_helper_preserves_uncertain_reach() -> Result<(), 
         "eviction_smoke();\n        stats.record_hit();",
     );
     let actual = finding_for(&source, GRID_DIFF, "self.evictions += 1")?;
-    assert_eq!(actual["oracle_strength"], "strong");
+    // RIPR-SPEC-0224 (#15347): the finding's oracle summary describes the
+    // headline row. The strong rows here are file neighbours that establish no
+    // reach, so they keep their own grades but cannot lend the summary one.
+    assert_eq!(actual["oracle_strength"], "none");
     let row = grid_row(&actual, "one_hit_counts_one")?;
+    assert_eq!(row["oracle_strength"], "strong");
     assert_eq!(row["relation_reason"], "same_test_file");
     assert_eq!(row["miss"], "missing_exact_assertion");
     Ok(())

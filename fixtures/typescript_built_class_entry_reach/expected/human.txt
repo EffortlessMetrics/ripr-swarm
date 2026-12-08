@@ -25,8 +25,20 @@ Start here:
     assertions, so whether a test checks the changed behavior is not established either way
   Related test: tests/serialize.test.ts:5 serialize orders object keys
   Next step — TypeScript preview advisory: the related test reaches the changed owner only through a
-    same-module caller, so no new assertion is needed on that evidence; no repair packet is emitted
+    same-module caller, so that evidence cannot show whether a new assertion is needed; check that
+    path by hand. No repair packet is emitted
   Evidence: reach yes · infection unknown · propagation unknown · observation unknown · assertion unknown
+    Terms: rerun with `--legend` for the stage, state and summary definitions
+    - reach yes: 1 related test(s) found for owner `compareStrings`
+    - infection unknown: TypeScript preview adapter does not yet model infection
+    - 4 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/typescript_built_class_entry_reach/input --diff <cwd>/fixtures/typescript_built_class_entry_reach/diff.patch --mode fast probe:src_serialize.ts:typescript_preview:beca786a
+  ripr context --root <cwd>/fixtures/typescript_built_class_entry_reach/input --diff <cwd>/fixtures/typescript_built_class_entry_reach/diff.patch --mode fast --at probe:src_serialize.ts:typescript_preview:beca786a
+  no repair start offered: ripr has no complete repair packet for this TypeScript finding (TypeScript preview found related test evidence but cannot name a safe target check or observer shape); add or strengthen the test by hand as the Next step above says, then rerun `ripr check`
+  Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
       assertion = a test assertion tells intended from wrong behavior
@@ -38,15 +50,6 @@ Start here:
       no test path = no test path found; unclear = analysis limited, not a verdict;
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
-    - reach yes: 1 related test(s) found for owner `compareStrings`
-    - infection unknown: TypeScript preview adapter does not yet model infection
-    - 4 more detail line(s) in --format human-full
-
-Next: drill into the top finding:
-  (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/typescript_built_class_entry_reach/input --diff <cwd>/fixtures/typescript_built_class_entry_reach/diff.patch --mode fast probe:src_serialize.ts:typescript_preview:beca786a
-  ripr context --root <cwd>/fixtures/typescript_built_class_entry_reach/input --diff <cwd>/fixtures/typescript_built_class_entry_reach/diff.patch --mode fast --at probe:src_serialize.ts:typescript_preview:beca786a
-  no repair start offered: ripr has no complete repair packet for this TypeScript finding (TypeScript preview found related test evidence but cannot name a safe target check or observer shape); add or strengthen the test by hand as the Next step above says, then rerun `ripr check`
 
 Hidden:
   2 lower-priority finding(s) omitted from default human output (TypeScript preview: 2).
