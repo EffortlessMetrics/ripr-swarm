@@ -162,6 +162,7 @@ pub(in crate::analysis::classify) fn name_may_be_alias(
 }
 
 /// One alias declaration a test may see.
+#[derive(Clone)]
 struct AliasDeclaration {
     alias: String,
     /// The last segment of the path it renames or aliases, when a path.
@@ -171,19 +172,24 @@ struct AliasDeclaration {
     /// A glob import of `target`'s items (`use shapes::E::*;`), not an
     /// alias; `alias` is then `*`.
     glob: bool,
-    /// The module declaring it: its enclosing `mod`, else its file's module
-    /// (`geom` for `geom.rs`); `None` at a crate root.
-    module: Option<String>,
+    /// The path of the module declaring it, from the crate root: its file's
+    /// module (`geom` for `src/geom.rs`) then any enclosing `mod`s; empty at
+    /// the library's root. `None` in a file of another crate (`tests/`),
+    /// which no path from the test reaches.
+    module: Option<Vec<String>>,
     /// The range of the block or module declaring it, when that is in the
     /// test's file.
     scope: Option<ra_ap_syntax::TextRange>,
 }
 
 /// A plain `use` in the test's scope that names one item: `use
-/// shapes::al::Circle;` has parent `al` and name `Circle`.
+/// shapes::al::Circle;` (or `use shapes::al::{Circle};`) has qualifier
+/// `shapes::al` and name `Circle`.
 struct ScopedImport {
-    parent: Option<String>,
+    qualifier: Vec<String>,
     name: String,
+    /// The module the `use` is written in (`None` in another crate's file).
+    module: Option<Vec<String>>,
     /// The range of the block or module holding the `use`.
     scope: ra_ap_syntax::TextRange,
 }
@@ -193,27 +199,45 @@ struct ScopedImport {
 struct AliasScan {
     declarations: Vec<AliasDeclaration>,
     imports: Vec<ScopedImport>,
+    /// The masked text of the test body, for paths it spells in full
+    /// (`shapes::al::Circle::new(3)`, `al::Circle` after `use shapes::al;`).
+    masked_test: String,
+    /// The module the test is written in (`None` in another crate's file,
+    /// such as an integration test).
+    test_module: Option<Vec<String>>,
+    /// The names that imports in the test's scope bind, with the library
+    /// path each names (`al` -> `x::al` after `use shapes::x::al;`).
+    bindings: Vec<(String, Vec<String>)>,
 }
 
 impl AliasScan {
     /// Whether `declaration` may decide what its name means in the test:
-    /// it is in the test's scope, a `use` in that scope names it through its
-    /// module (`use shapes::al::Circle;` for `mod al`), or no struct, enum or
+    /// it is in the test's scope, a `use` in that scope or a path in the
+    /// test body names it through its module (`use shapes::al::Circle;`,
+    /// `shapes::al::Circle::new(3)` for `mod al`), or no struct, enum or
     /// union takes its name.
     fn counts(&self, declaration: &AliasDeclaration, index: &RustIndex) -> bool {
         declaration.in_scope
             || declared_count(&declaration.alias, index) == 0
             || self.imports.iter().any(|import| {
                 import.name == declaration.alias
-                    && match (import.parent.as_deref(), declaration.module.as_deref()) {
-                        (Some(parent), Some(module)) => parent == module,
-                        (Some(parent), None) => {
-                            matches!(parent, "crate" | "self" | "super")
-                                || !module_named(parent, index)
-                        }
-                        (None, _) => false,
-                    }
+                    && names_declaring_module(
+                        &import.qualifier,
+                        import.module.as_deref(),
+                        &self.bindings,
+                        declaration,
+                    )
             })
+            || spelled_qualifiers(&self.masked_test, &declaration.alias, true)
+                .iter()
+                .any(|qualifier| {
+                    names_declaring_module(
+                        qualifier,
+                        self.test_module.as_deref(),
+                        &self.bindings,
+                        declaration,
+                    )
+                })
     }
 
     /// Whether an explicit import in the test's scope names `variant` from
@@ -224,43 +248,180 @@ impl AliasScan {
         glob.scope.is_some_and(|scope| {
             self.imports.iter().any(|import| {
                 import.name == variant
-                    && import.parent.as_deref() != Some(ty)
+                    && import.qualifier.last().map(String::as_str) != Some(ty)
                     && scope.contains_range(import.scope)
             })
         })
     }
 }
 
-/// Whether some workspace file declares `mod name`, or is the file of a
-/// module `name` (`name.rs`, `name/mod.rs`).
-fn module_named(name: &str, index: &RustIndex) -> bool {
-    index.files().iter().any(|(path, facts)| {
-        file_module(path).as_deref() == Some(name)
-            || (facts.source.contains(name) && {
-                let masked = mask_comments_and_strings(&facts.source);
-                masked.match_indices("mod").any(|(at, _)| {
-                    ident_boundary(&masked, at, at + 3)
-                        && masked[at + 3..]
-                            .trim_start()
-                            .strip_prefix(name)
-                            .is_some_and(|tail| {
-                                !tail.starts_with(|c: char| c.is_alphanumeric() || c == '_')
-                            })
-                })
-            })
-    })
+/// The library module a path's qualifier names, written in `module` (a
+/// library module path, or `None` in another crate's file such as an
+/// integration test) where `bindings` are the imported names in scope:
+/// `crate`, `self` and `super` resolve against `module`; a bound first
+/// segment against its import; any other first segment is a child module
+/// in the library, and the library crate's name in another crate.
+fn resolve_module_path(
+    qualifier: &[String],
+    module: Option<&[String]>,
+    bindings: &[(String, Vec<String>)],
+) -> Option<Vec<String>> {
+    let (first, rest) = qualifier.split_first()?;
+    let mut path = match first.as_str() {
+        "crate" => {
+            module?;
+            Vec::new()
+        }
+        "self" => module?.to_vec(),
+        "super" => {
+            let mut path = module?.to_vec();
+            path.pop()?;
+            path
+        }
+        _ => match bindings.iter().find(|(name, _)| name == first) {
+            Some((_, bound)) => bound.clone(),
+            None => match module {
+                Some(module) => {
+                    let mut path = module.to_vec();
+                    path.push(first.clone());
+                    path
+                }
+                None => Vec::new(),
+            },
+        },
+    };
+    for segment in rest {
+        match segment.as_str() {
+            "super" => {
+                path.pop()?;
+            }
+            "self" => {}
+            _ => path.push(segment.clone()),
+        }
+    }
+    Some(path)
 }
 
-/// The module a source file is, by its path: `geom` for `geom.rs` or
-/// `geom/mod.rs`; `None` for a crate root (`lib.rs`, `main.rs`).
-fn file_module(path: &std::path::Path) -> Option<String> {
-    let stem = path.file_stem()?.to_str()?;
-    match stem {
-        "lib" | "main" => None,
-        "mod" => path.parent()?.file_name()?.to_str().map(str::to_owned),
-        _ => Some(stem.to_owned()),
-    }
+/// Whether `qualifier`, written in `module`, names the module declaring
+/// `declaration`.
+fn names_declaring_module(
+    qualifier: &[String],
+    module: Option<&[String]>,
+    bindings: &[(String, Vec<String>)],
+    declaration: &AliasDeclaration,
+) -> bool {
+    declaration.module.is_some()
+        && resolve_module_path(qualifier, module, bindings) == declaration.module
 }
+
+/// The qualifiers `masked` spells before `name` in a path: `shapes::al` for
+/// `shapes::al::Circle::new(3)`. A tuple-constructor call (`al::Circle(3)`)
+/// counts only `with_constructors`.
+fn spelled_qualifiers(masked: &str, name: &str, with_constructors: bool) -> Vec<Vec<String>> {
+    let mut qualifiers = Vec::new();
+    for (at, _) in masked.match_indices(name) {
+        if !ident_boundary(masked, at, at + name.len())
+            || (!with_constructors && masked[at + name.len()..].trim_start().starts_with('('))
+        {
+            continue;
+        }
+        let mut segments = Vec::new();
+        let mut rest = masked[..at].trim_end();
+        while let Some(before) = rest.strip_suffix("::") {
+            let before = before.trim_end();
+            let Some(segment) = ident_ending_at(before, before.len()) else {
+                break;
+            };
+            segments.push(segment.to_owned());
+            rest = before[..before.len() - segment.len()].trim_end();
+        }
+        if !segments.is_empty() {
+            segments.reverse();
+            qualifiers.push(segments);
+        }
+    }
+    qualifiers
+}
+
+/// The module path a library source file is, from its crate root: `geom`
+/// for `src/geom.rs` or `src/geom/mod.rs`, `a::b` for `src/a/b.rs`, empty
+/// for `src/lib.rs`. `None` for a file of another crate: a binary
+/// (`main.rs`, `src/bin/*`), a test, bench or example outside `src`.
+fn file_module_path(path: &std::path::Path) -> Option<Vec<String>> {
+    let components: Vec<&str> = path
+        .components()
+        .filter_map(|component| component.as_os_str().to_str())
+        .collect();
+    let src = components
+        .iter()
+        .rposition(|component| *component == "src")?;
+    let mut segments: Vec<String> = components[src + 1..]
+        .iter()
+        .map(|component| (*component).to_owned())
+        .collect();
+    let file = segments.pop()?;
+    if segments.first().is_some_and(|segment| segment == "bin") {
+        return None;
+    }
+    let stem = file.strip_suffix(".rs").unwrap_or(&file);
+    if segments.is_empty() && stem == "main" {
+        return None;
+    }
+    if !matches!(stem, "lib" | "main" | "mod") {
+        segments.push(stem.to_owned());
+    }
+    Some(segments)
+}
+
+/// The segments of `path`, outermost first (`crate`, `al`, `Circle`).
+fn path_segments(path: Option<ast::Path>) -> Vec<String> {
+    let mut segments = Vec::new();
+    let mut current = path;
+    while let Some(path) = current {
+        if let Some(segment) = path.segment() {
+            segments.push(segment.syntax().text().to_string());
+        }
+        current = path.qualifier();
+    }
+    segments.reverse();
+    segments
+}
+
+/// The whole path a use tree names, with the paths of the trees around it
+/// (`shapes::al::Circle` for the `Circle` in `use shapes::al::{Circle};`).
+fn use_tree_path(tree: &ast::UseTree) -> Vec<String> {
+    let mut segments = path_segments(tree.path());
+    for outer in tree
+        .syntax()
+        .ancestors()
+        .skip(1)
+        .filter_map(ast::UseTree::cast)
+    {
+        let mut prefix = path_segments(outer.path());
+        prefix.extend(segments);
+        segments = prefix;
+    }
+    segments
+}
+
+/// The path from the crate root of the module holding `node` in the file
+/// at `path`: the file's module, then each enclosing `mod`.
+fn module_path_of(path: &std::path::Path, node: &ra_ap_syntax::SyntaxNode) -> Option<Vec<String>> {
+    let mut module = file_module_path(path)?;
+    let mut inner: Vec<String> = node
+        .ancestors()
+        .filter_map(ast::Module::cast)
+        .filter_map(|item| item.name())
+        .map(|name| name.text().to_string())
+        .collect();
+    inner.reverse();
+    module.extend(inner);
+    Some(module)
+}
+
+/// How many re-exports (`pub mod pre { pub use crate::al::Circle; }`) an
+/// alias is followed through.
+const REEXPORT_HOPS: usize = 4;
 
 /// The block, module or file whose items `node` belongs to.
 fn item_scope(node: &ra_ap_syntax::SyntaxNode) -> Option<ra_ap_syntax::SyntaxNode> {
@@ -337,6 +498,8 @@ fn test_offset(source: &str, test: &TestSummary) -> Option<ra_ap_syntax::TextSiz
 fn alias_declarations(test: &TestSummary, index: &RustIndex, mentions: &[&str]) -> AliasScan {
     let mut declarations = Vec::new();
     let mut imports = Vec::new();
+    let mut renames: Vec<(String, Vec<String>, Option<Vec<String>>)> = Vec::new();
+    let mut test_module = None;
     let masked_test = mask_comments_and_strings(&test.body);
     let last_segment = |path: Option<ast::Path>| {
         path.and_then(|path| path.segment())
@@ -364,13 +527,12 @@ fn alias_declarations(test: &TestSummary, index: &RustIndex, mentions: &[&str]) 
         let at = test_file
             .then(|| test_offset(&facts.source, test))
             .flatten();
-        let module_of = |node: &ra_ap_syntax::SyntaxNode| {
-            node.ancestors()
-                .find_map(ast::Module::cast)
-                .and_then(|module| module.name())
-                .map(|name| name.text().to_string())
-                .or_else(|| file_module(path))
-        };
+        let module_of = |node: &ra_ap_syntax::SyntaxNode| module_path_of(path, node);
+        if let Some(token) = at.and_then(|at| root.token_at_offset(at).right_biased())
+            && let Some(node) = token.parent()
+        {
+            test_module = module_of(&node);
+        }
         let scope_of = |node: &ra_ap_syntax::SyntaxNode| {
             test_file
                 .then(|| item_scope(node))
@@ -385,20 +547,37 @@ fn alias_declarations(test: &TestSummary, index: &RustIndex, mentions: &[&str]) 
                 if at.is_some()
                     && tree.use_tree_list().is_none()
                     && in_test_scope(&root, at, tree.syntax())
-                    && let (Some(name), Some(scope)) =
-                        (last_segment(tree.path()), item_scope(tree.syntax()))
+                    && let Some(scope) = item_scope(tree.syntax())
                 {
-                    let parent = tree
-                        .path()
-                        .and_then(|path| path.qualifier())
-                        .and_then(|qualifier| last_segment(Some(qualifier)));
-                    imports.push(ScopedImport {
-                        parent,
-                        name,
-                        scope: scope.text_range(),
-                    });
+                    let mut qualifier = use_tree_path(&tree);
+                    // `use shapes::al::{self};` imports `al`.
+                    if qualifier.last().is_some_and(|segment| segment == "self") {
+                        qualifier.pop();
+                    }
+                    if let Some(name) = qualifier.pop() {
+                        imports.push(ScopedImport {
+                            qualifier,
+                            name,
+                            module: module_of(tree.syntax()),
+                            scope: scope.text_range(),
+                        });
+                    }
                 }
                 continue;
+            }
+            // A rename in the test's scope binds its name too (`use shapes
+            // as s;`, `use shapes::al as m;`).
+            if !glob
+                && at.is_some()
+                && tree.use_tree_list().is_none()
+                && in_test_scope(&root, at, tree.syntax())
+                && let Some(name) = &rename
+            {
+                renames.push((
+                    name.text().to_string(),
+                    use_tree_path(&tree),
+                    module_of(tree.syntax()),
+                ));
             }
             let alias = match rename {
                 Some(name) => name.text().to_string(),
@@ -415,14 +594,19 @@ fn alias_declarations(test: &TestSummary, index: &RustIndex, mentions: &[&str]) 
         }
         // A `type` alias names a type, not a value: `Circle(3)` beside
         // `type Circle = Square;` still builds the glob-imported `Circle`.
+        // In the test's scope it counts only where the test spells it bare
+        // in a type position; a qualified spelling (`shapes::al::Circle::new`)
+        // counts only through its own path.
         for item in root.descendants().filter_map(ast::TypeAlias::cast) {
             let Some(alias) = item.name().map(|name| name.text().to_string()) else {
                 continue;
             };
-            if !crate::analysis::classify::owner_pin::dyn_box::used_outside_constructor(
-                &masked_test,
-                &alias,
-            ) {
+            let bare_type_use =
+                crate::analysis::classify::owner_pin::dyn_box::used_outside_constructor(
+                    &masked_test,
+                    &alias,
+                );
+            if !bare_type_use && spelled_qualifiers(&masked_test, &alias, false).is_empty() {
                 continue;
             }
             let target = match item.ty() {
@@ -432,16 +616,122 @@ fn alias_declarations(test: &TestSummary, index: &RustIndex, mentions: &[&str]) 
             declarations.push(AliasDeclaration {
                 alias,
                 target,
-                in_scope: in_test_scope(&root, at, item.syntax()),
+                in_scope: bare_type_use && in_test_scope(&root, at, item.syntax()),
                 glob: false,
                 module: module_of(item.syntax()),
                 scope: scope_of(item.syntax()),
             });
         }
     }
+    follow_reexports(&mut declarations, test, index);
+    // Each imported name binds the library path it names; a `use` path
+    // resolves its own first segment without the other bindings.
+    let bindings = imports
+        .iter()
+        .map(|import| {
+            let mut path = import.qualifier.clone();
+            path.push(import.name.clone());
+            (import.name.clone(), path, import.module.clone())
+        })
+        .chain(renames)
+        .filter_map(|(name, path, module)| {
+            resolve_module_path(&path, module.as_deref(), &[]).map(|resolved| (name, resolved))
+        })
+        .collect();
     AliasScan {
         declarations,
         imports,
+        masked_test,
+        test_module,
+        bindings,
+    }
+}
+
+/// Adds, for each alias in `declarations`, the modules that re-export it
+/// with a plain `use` (`pub mod pre { pub use crate::al::Circle; }` makes
+/// `pre::Circle` the alias too), up to [`REEXPORT_HOPS`] deep.
+fn follow_reexports(
+    declarations: &mut Vec<AliasDeclaration>,
+    test: &TestSummary,
+    index: &RustIndex,
+) {
+    let names: Vec<String> = declarations
+        .iter()
+        .filter(|declaration| !declaration.glob)
+        .map(|declaration| declaration.alias.clone())
+        .collect();
+    if names.is_empty() {
+        return;
+    }
+    // (module re-exporting, qualifier, name) for each plain `use` outside
+    // the test's file that names one of the aliases.
+    let mut reexports: Vec<(Option<Vec<String>>, Vec<String>, String)> = Vec::new();
+    for (path, facts) in index.files().iter() {
+        if *path == test.file
+            || !names
+                .iter()
+                .any(|name| facts.source.contains(name.as_str()))
+            || !facts.source.contains("use ")
+        {
+            continue;
+        }
+        let Some(parse) = parse_clean_source_file(&facts.source) else {
+            continue;
+        };
+        for tree in parse
+            .tree()
+            .syntax()
+            .descendants()
+            .filter_map(ast::UseTree::cast)
+        {
+            if tree.star_token().is_some()
+                || tree.rename().is_some()
+                || tree.use_tree_list().is_some()
+            {
+                continue;
+            }
+            let mut qualifier = use_tree_path(&tree);
+            let Some(name) = qualifier.pop() else {
+                continue;
+            };
+            if names.contains(&name)
+                && let Some(module) = module_path_of(path, tree.syntax())
+            {
+                reexports.push((Some(module), qualifier, name));
+            }
+        }
+    }
+    for _ in 0..REEXPORT_HOPS {
+        let mut added = Vec::new();
+        for (module, qualifier, name) in &reexports {
+            let Some(origin) = declarations.iter().find(|declaration| {
+                !declaration.glob
+                    && declaration.alias == *name
+                    && declaration.module != *module
+                    && names_declaring_module(qualifier, module.as_deref(), &[], declaration)
+            }) else {
+                continue;
+            };
+            if declarations
+                .iter()
+                .chain(&added)
+                .any(|declaration: &AliasDeclaration| {
+                    declaration.alias == *name && declaration.module == *module
+                })
+            {
+                continue;
+            }
+            added.push(AliasDeclaration {
+                module: module.clone(),
+                in_scope: false,
+                scope: None,
+                ..origin.clone()
+            });
+        }
+        if added.is_empty() {
+            break;
+        }
+        declarations.extend(added);
     }
 }
 
