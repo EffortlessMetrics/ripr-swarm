@@ -2758,6 +2758,21 @@ pub(crate) fn module_export_facts(
                         && variables.kind == oxc_ast::ast::VariableDeclarationKind::Const
                     {
                         for declarator in &variables.declarations {
+                            // `export const M = local as T` over a module
+                            // binding: a self-hop, as `export { local as M }`
+                            // records below (#17395).
+                            if let Some((exported, local)) =
+                                export_value_alias::exported_const_value_alias(
+                                    body,
+                                    variables.kind,
+                                    declarator,
+                                )
+                            {
+                                let key = (module.clone(), exported.to_string());
+                                facts
+                                    .entries
+                                    .push((key, (local.to_string(), module.clone())));
+                            }
                             if let Some(exported) = declarator.id.get_binding_identifier()
                                 && let Some(Expression::Identifier(local)) = declarator
                                     .init

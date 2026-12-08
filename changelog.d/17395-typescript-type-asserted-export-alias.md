@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript: a function exported under a new name through a type assertion (`export const persist = persistImpl as unknown as Persist`, also `as T`, `satisfies T`, `x!` and parentheses) is now linked to the tests that call the exported name, the same as `export { persistImpl as persist }`. Before, every edit inside `persistImpl` read `no_static_path` even though tests called it (zustand middleware) (#17395).
