@@ -186,6 +186,15 @@ reaching test with no assertion therefore yields `reachable_unrevealed`, and the
 unrelated assertion stays visible as `no_call_path`. A test that reaches the
 owner through a helper keeps its credit.
 
+A same-file/module test "may reach" the owner through a call ripr does not
+index (a std or dependency method such as `to_string`) only when the owner is,
+or is reached from, a trait method or a function of unknown container (#17469).
+Unindexed code reaches crate code only through such a method, so without one
+a derived `Size::default()` or a std `iter().sum()` in an unrelated test does
+not keep that test's exact assertion credited. A real cargo-mutants mutant on
+bytesize (`size * EB` to `size + EB`) survived while that credit read
+`exposed`.
+
 For a changed Rust field assignment, the producer may also account for uses
 of the owner itself (#16213). In a dependency-closed, single-source library with
 no opaque expansion, a unique inherent method can have every use accounted

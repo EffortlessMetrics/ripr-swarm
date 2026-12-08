@@ -1,0 +1,9 @@
+[[extend]]
+id = "RIPR-SPEC-0240"
+tests = [
+  "crates/ripr/src/analysis/classify/transitive_reach/tests.rs::unindexed_call_reaches_only_a_trait_reachable_owner",
+  "fixtures/unindexed_call_proximity_oracle_control",
+]
+code = [
+  "crates/ripr/src/analysis/classify/transitive_reach.rs",
+]
