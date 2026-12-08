@@ -78,9 +78,27 @@ fn unknown_argument_message(command: &str, arg: &str, pointer: &str) -> String {
     }
     match closest_flag(command, arg) {
         Some(suggestion) => format!(
-            "unknown {command} argument {arg:?}. Did you mean `{suggestion}`? Run `{pointer}`."
+            "unknown {command} argument {arg:?}. Did you mean `{suggestion}`?{} Run `{pointer}`.",
+            timeout_unit_note(arg, &suggestion)
         ),
         None => format!("unknown {command} argument {arg:?}. Run `{pointer}`."),
+    }
+}
+
+/// `check` takes its deadlines in seconds (`--timeout`, `--git-timeout`)
+/// while `pilot`, `gate` and `review-comments` take `--timeout-ms`. A user
+/// who carries `--timeout-ms 5000` over to `check` and follows the bare
+/// suggestion would ask for 5000 seconds, so name the unit when the
+/// suggestion crosses between the two spellings.
+fn timeout_unit_note(arg: &str, suggestion: &str) -> &'static str {
+    const SECONDS_FLAGS: [&str; 2] = ["--timeout", "--git-timeout"];
+    let typed = arg.split_once('=').map_or(arg, |(flag, _)| flag);
+    if typed.ends_with("-ms") && SECONDS_FLAGS.contains(&suggestion) {
+        " It takes seconds, not milliseconds."
+    } else if SECONDS_FLAGS.contains(&typed) && suggestion.ends_with("-ms") {
+        " It takes milliseconds, not seconds."
+    } else {
+        ""
     }
 }
 
