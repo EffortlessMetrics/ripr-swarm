@@ -1587,6 +1587,25 @@ impl WorkspaceSession {
         Ok((document, snapshot.gap_item_recovery.clone()))
     }
 
+    /// Refuse an evidence read whose item source changed on disk after the
+    /// snapshot captured it, with the same typed `stale_snapshot` the card
+    /// and prepare return. With no workspace root there is nothing to read
+    /// back, so the read is served as before.
+    pub(crate) fn require_item_sources_unchanged(
+        &self,
+        root: Option<&std::path::Path>,
+        canonical_id: &str,
+        requested: Option<&str>,
+        surface: &str,
+    ) -> Result<(), AttemptFailure> {
+        let Some(root) = root else {
+            return Ok(());
+        };
+        let snapshot = self.active_snapshot(requested)?;
+        let item = snapshot.require_item(canonical_id)?;
+        super::repair::verify_item_sources_unchanged(root, snapshot, item, surface)
+    }
+
     /// Whether the current completed snapshot holds an item with exactly this
     /// canonical id. Route disambiguation only; it reports no failure.
     pub(crate) fn has_current_item(&self, canonical_id: &str) -> bool {
