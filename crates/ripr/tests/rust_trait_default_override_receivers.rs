@@ -696,6 +696,26 @@ fn receivers_typed_through_shadows_clones_and_returns_run_the_override() -> Resu
             "fn make() -> Box<Square> { Box::new(Square(3)) }\n",
             "let s = make();\n    assert_eq!(s.area(), 7);",
         ),
+        (
+            "Rc::clone beside an unrelated workspace clone",
+            "pub struct Other;\nimpl Clone for Other { fn clone(&self) -> Self { Other } }\n",
+            "let s = std::rc::Rc::new(Square(3));\n    let t = std::rc::Rc::clone(&s);\n    assert_eq!(t.area(), 7);",
+        ),
+        (
+            "a boxed clone beside an unrelated workspace clone",
+            "pub struct Other;\nimpl Clone for Other { fn clone(&self) -> Self { Other } }\n",
+            "let s = Box::new(Square(3));\n    let t = s.clone();\n    assert_eq!(t.area(), 7);",
+        ),
+        (
+            "an Arc::clone beside a workspace clone naming its type",
+            "pub struct Other;\nimpl Clone for Other { fn clone(&self) -> Other { Other } }\n",
+            "let s = std::sync::Arc::new(Square(3));\n    let t = std::sync::Arc::clone(&s);\n    assert_eq!(t.area(), 7);",
+        ),
+        (
+            "a workspace method returning Self",
+            "trait Dup { fn dup(&self) -> Self; }\nimpl Dup for Square { fn dup(&self) -> Self { Square(self.0) } }\n",
+            "let s = Square(3);\n    let t = s.dup();\n    assert_eq!(t.area(), 7);",
+        ),
     ] {
         assert_no_direct_credit(&shape_file(items, body))
             .map_err(|error| format!("{label}: {error}"))?;
@@ -753,6 +773,16 @@ fn receivers_typed_through_shadows_clones_and_returns_keep_default_credit() -> R
             "a block tail beside a commented-out override",
             "",
             "let s = Box::new(Circle(3));\n    let other = Box::new(Square(3));\n    let t = { s // ; other\n    };\n    assert_eq!(t.area(), 7);\n    assert_eq!(other.base(), 3);",
+        ),
+        (
+            "a boxed clone beside an unrelated workspace clone",
+            "pub struct Other;\nimpl Clone for Other { fn clone(&self) -> Self { Other } }\n",
+            "let s = Box::new(Circle(3));\n    let t = s.clone();\n    assert_eq!(t.area(), 7);",
+        ),
+        (
+            "a workspace method returning Self",
+            "trait Dup { fn dup(&self) -> Self; }\nimpl Dup for Circle { fn dup(&self) -> Self { Circle(self.0) } }\n",
+            "let s = Circle(3);\n    let t = s.dup();\n    assert_eq!(t.area(), 7);",
         ),
         (
             "a factory returning a type with its own impl",

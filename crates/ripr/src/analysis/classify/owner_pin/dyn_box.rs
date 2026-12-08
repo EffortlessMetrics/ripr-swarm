@@ -254,8 +254,8 @@ fn local_receiver_types_at<'t>(
     // read where it is moved or borrowed, not at the call: a later
     // `let s = ..` shadows it only for code after it.
     if let [binding] = bindings.as_slice()
-        && let Some((source, source_at)) = moved_from(binding, workspace_defines(index, "clone"))
-            .filter(|(source, _)| *source != receiver)
+        && let Some((source, source_at)) =
+            moved_from(binding, false).filter(|(source, _)| *source != receiver)
         && let Some(moved_at) = (binding.as_ptr() as usize)
             .checked_sub(test.body.as_ptr() as usize)
             .map(|start| start + source_at)
@@ -266,6 +266,12 @@ fn local_receiver_types_at<'t>(
             return Some(vec![None]);
         }
         let mutable = binding_is_mut(masked_body, receiver);
+        // A workspace `clone` that names its return type may return another
+        // type than its receiver's, so a clone of a value this can type
+        // holds an unknown type; one this cannot type is left to the
+        // declared-return reading. A `clone` returning `Self` keeps it.
+        let unknown_clone =
+            moved_from(binding, true).is_none() && workspace_clone_changes_type(index);
         return local_receiver_types_at(
             test,
             masked_body,
@@ -276,6 +282,9 @@ fn local_receiver_types_at<'t>(
             depth + 1,
         )
         .map(|types| {
+            if unknown_clone {
+                return vec![None];
+            }
             types
                 .into_iter()
                 .map(|ty| ty.filter(|_| !mutable))
@@ -359,12 +368,30 @@ fn masked_moved_from(binding: &str, workspace_clone: bool) -> Option<(&str, usiz
     is_plain_identifier(value).then_some((value, offset))
 }
 
-/// Whether the workspace index declares a function or method `name`.
-fn workspace_defines(index: &RustIndex, name: &str) -> bool {
-    index
-        .functions()
-        .iter()
-        .any(|function| function.name == name)
+/// The return type `function` declares, with a whole-word `Self` read as
+/// its impl's self type (`fn clone(&self) -> Self` in `impl Clone for
+/// Square` returns `Square`). A `Self` whose impl type is unknown stays.
+fn self_resolved_return(function: &super::FunctionSummary) -> Option<String> {
+    let returned = super::declared_return_type(&function.body)?;
+    let Some(self_type) = super::super::related_tests::impl_self_type_name(&function.id.0) else {
+        return Some(returned);
+    };
+    let masked = mask_comments_and_strings(&returned);
+    let mut resolved = returned.clone();
+    for offset in whole_word_offsets(&masked, "Self").into_iter().rev() {
+        resolved.replace_range(offset..offset + "Self".len(), &self_type);
+    }
+    Some(resolved)
+}
+
+/// Whether some workspace function named `clone` declares a return type
+/// other than `Self`, so a `.clone()` may yield a value of another type.
+fn workspace_clone_changes_type(index: &RustIndex) -> bool {
+    index.functions().iter().any(|function| {
+        function.name == "clone"
+            && super::declared_return_type(&function.body)
+                .is_none_or(|returned| returned.trim() != "Self")
+    })
 }
 
 /// #15752: the one binding of `receiver` among `bindings` (slices of
@@ -738,7 +765,7 @@ fn initializer_returns(binding: &str, index: &RustIndex) -> Vec<String> {
         .functions()
         .iter()
         .filter(|function| function.name == name && function.item.has_self_param == method)
-        .filter_map(|function| super::declared_return_type(&function.body))
+        .filter_map(|function| self_resolved_return(function))
         .collect()
 }
 
@@ -775,7 +802,7 @@ pub(in crate::analysis::classify) fn method_call_receiver_returns(
         .functions()
         .iter()
         .filter(|function| function.name == name && function.item.has_self_param)
-        .filter_map(|function| super::declared_return_type(&function.body))
+        .filter_map(|function| self_resolved_return(function))
         .collect()
 }
 
