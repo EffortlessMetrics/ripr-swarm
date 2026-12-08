@@ -782,6 +782,16 @@ fn receivers_typed_through_shadows_clones_and_returns_run_the_override() -> Resu
             "let s = make();\n    let s = id(s);\n    assert_eq!(s.area(), 7);",
         ),
         (
+            "a shadowing generic identity beside a namesake struct",
+            "pub struct T;\nfn make() -> Square { Square(3) }\nfn id<T>(t: T) -> T { t }\n",
+            "let s = make();\n    let s = id(s);\n    assert_eq!(s.area(), 7);",
+        ),
+        (
+            "a shadowing method of a generic impl beside a namesake struct",
+            "pub struct T;\nstruct W<T>(T);\nimpl<T> W<T> { fn get(self) -> T { self.0 } }\nfn make() -> Square { Square(3) }\n",
+            "let s = make();\n    let s = W(s).get();\n    assert_eq!(s.area(), 7);",
+        ),
+        (
             "an unwrapped Result factory",
             "fn make() -> Result<Square, String> { Ok(Square(3)) }\n",
             "let s = make().unwrap();\n    assert_eq!(s.area(), 7);",

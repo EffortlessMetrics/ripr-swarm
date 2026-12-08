@@ -716,18 +716,19 @@ pub(in crate::analysis::classify) fn local_initializer_returns(
     };
     // A live `let s = to_circle(s);` reads the shadowed `s`, but the call
     // still runs on what `to_circle` returns. Its declared return types the
-    // receiver when each names a workspace struct or enum; a generic or
-    // unresolved return (`fn id<T>(t: T) -> T`) keeps every binding.
+    // receiver when each names a workspace struct or enum and comes from a
+    // function without generic parameters; a generic or unresolved return
+    // (`fn id<T>(t: T) -> T`, even beside a `struct T`) keeps every binding.
     let bindings = match live_binding_in_scope(&test.body, &bindings, at) {
         Some(live) if !reads_receiver(live, receiver) => vec![live],
         Some(live) => {
-            let returns = initializer_returns(test, live, index, 0);
+            let returns = initializer_returns_typed(test, live, index, 0);
             if !returns.is_empty()
                 && returns
                     .iter()
-                    .all(|returned| returns_declared_type(returned, index))
+                    .all(|returned| !returned.generic && returns_declared_type(&returned.ty, index))
             {
-                return returns;
+                return returns.into_iter().map(|returned| returned.ty).collect();
             }
             bindings
         }
@@ -788,7 +789,7 @@ fn candidate_returns(
     name: &str,
     method: bool,
     self_type: Option<&str>,
-) -> Vec<String> {
+) -> Vec<DeclaredReturn> {
     let candidates: Vec<_> = index
         .functions()
         .iter()
@@ -809,8 +810,43 @@ fn candidate_returns(
     let chosen = if own.is_empty() { candidates } else { own };
     chosen
         .into_iter()
-        .filter_map(self_resolved_return)
+        .filter_map(|function| {
+            self_resolved_return(function).map(|ty| DeclaredReturn {
+                ty,
+                generic: declares_generics(function),
+            })
+        })
         .collect()
+}
+
+/// One declared return type, and whether its function or enclosing impl
+/// declares generic parameters (so a return named `T` may be one of them,
+/// whatever workspace type shares the name).
+struct DeclaredReturn {
+    ty: String,
+    generic: bool,
+}
+
+/// Whether `function` declares generic parameters: `fn id<T>(..)`, or an
+/// impl whose header carries arguments (`impl<T> Conv for Holder<T>`; an
+/// impl parameter must appear in the trait or self type).
+fn declares_generics(function: &super::FunctionSummary) -> bool {
+    let id = &function.id.0;
+    let impl_generic = id.find("::impl ").is_some_and(|start| {
+        id.rfind("::")
+            .filter(|end| *end > start)
+            .is_some_and(|end| id[start..end].contains('<'))
+    });
+    let masked = mask_comments_and_strings(&function.body);
+    let fn_generic = whole_word_offsets(&masked, "fn")
+        .into_iter()
+        .find_map(|at| {
+            let rest = masked[at + "fn".len()..].trim_start();
+            rest.strip_prefix(function.name.as_str())
+                .map(|tail| tail.trim_start().starts_with('<'))
+        })
+        .unwrap_or(true);
+    impl_generic || fn_generic
 }
 
 /// Depth limit for typing a local through the locals it is built from.
@@ -881,11 +917,13 @@ fn local_concrete_type(
     {
         return Some(head.to_owned());
     }
-    let returns = initializer_returns(test, binding, index, depth + 1);
-    let mut heads = returns.iter().map(|returned| type_head(returned));
+    let returns = initializer_returns_typed(test, binding, index, depth + 1);
+    let mut heads = returns.iter().map(|returned| type_head(&returned.ty));
     let first = heads.next()?;
     (heads.all(|head| head == first)
-        && !returns.iter().any(|returned| returned.contains('<'))
+        && !returns
+            .iter()
+            .any(|returned| returned.generic || returned.ty.contains('<'))
         && declares_type(first, index))
     .then(|| first.to_owned())
 }
@@ -907,6 +945,20 @@ fn initializer_returns(
     index: &RustIndex,
     depth: usize,
 ) -> Vec<String> {
+    initializer_returns_typed(test, binding, index, depth)
+        .into_iter()
+        .map(|returned| returned.ty)
+        .collect()
+}
+
+/// As [`initializer_returns`], keeping whether each return comes from a
+/// generic function.
+fn initializer_returns_typed(
+    test: &TestSummary,
+    binding: &str,
+    index: &RustIndex,
+    depth: usize,
+) -> Vec<DeclaredReturn> {
     let masked = mask_comments_and_strings(binding);
     let Some(initializer) = masked.trim_start().strip_prefix('=') else {
         return Vec::new();
@@ -1008,6 +1060,9 @@ pub(in crate::analysis::classify) fn method_call_receiver_returns(
     .then(|| local_concrete_type(test, &inner[inner_start..], at, index, 0))
     .flatten();
     candidate_returns(index, name, true, self_type.as_deref())
+        .into_iter()
+        .map(|returned| returned.ty)
+        .collect()
 }
 
 /// #15752: whether `receiver` is a local with no `let` binding in `test`
