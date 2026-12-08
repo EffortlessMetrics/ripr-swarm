@@ -8,7 +8,6 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::Command,
-    sync::atomic::{AtomicU64, Ordering},
 };
 
 const WEAK: &str = "import unittest\nfrom calculator import discount\n\nclass DiscountTests(unittest.TestCase):\n    def test_boundary(self):\n        self.assertIsInstance(discount(100), (int, float))\n";
@@ -90,12 +89,15 @@ fn first_pr(root: &Path, input: &Path, output: &Path, ledger: &Path) -> Result<V
         .map_err(|e| e.to_string())
 }
 fn fixture() -> Result<PathBuf, String> {
-    static N: AtomicU64 = AtomicU64::new(0);
-    let p = std::env::temp_dir().join(format!(
-        "ripr-10983-{}-{}",
-        std::process::id(),
-        N.fetch_add(1, Ordering::Relaxed)
-    ));
+    Ok(owned_fixture()?.keep())
+}
+
+fn owned_fixture() -> Result<tempfile::TempDir, String> {
+    let dir = tempfile::Builder::new()
+        .prefix("ripr-10983-")
+        .tempdir()
+        .map_err(|e| e.to_string())?;
+    let p = dir.path().to_owned();
     fs::create_dir_all(p.join("tests")).map_err(|e| e.to_string())?;
     fs::write(p.join(".gitignore"), "/target/\n").map_err(|e| e.to_string())?;
     fs::write(p.join("calculator.py"), "def discount(total):\n    if total >= 100:\n        return total * 0.9\n    return total\n").map_err(|e| e.to_string())?;
@@ -113,7 +115,7 @@ fn fixture() -> Result<PathBuf, String> {
     .map_err(|e| e.to_string())?;
     git(&p, &["add", "calculator.py"])?;
     git(&p, &["commit", "-qm", "change"])?;
-    Ok(p)
+    Ok(dir)
 }
 
 fn unknown_root_cases(

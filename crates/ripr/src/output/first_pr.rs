@@ -337,10 +337,35 @@ fn write_first_pr(repo: &Path, options: &FirstPrOptions) -> Result<(), String> {
         .clone()
         .or_else(|| git_preflight_recovery(&root, options));
     let output_root = if root_recovery.is_some() { repo } else { &root };
+    let packet_base = std::env::var(super::first_run_ledger::PACKET_BASE).ok();
+    let path = resolve_path(&root, &options.gap_ledger);
+    let transaction = if preflight_recovery.is_none()
+        && (packet_base.is_some() || options.check_output.is_some())
+    {
+        super::first_run_ledger::check_output_path(&path, &root, true)?;
+        super::first_run_ledger::Transaction::acquire(&path, &root)?
+    } else {
+        None
+    };
+    let mut selected;
+    let options = if let (Some(owner), Some(base), None) =
+        (&transaction, packet_base, &options.check_output)
+    {
+        selected = options.clone();
+        selected.gap_ledger = owner
+            .select(Path::new(&options.gap_ledger), &root, &base)?
+            .to_str()
+            .ok_or("invalid first-run ledger path; pass a UTF-8 path to --gap-ledger")?
+            .to_owned();
+        &selected
+    } else {
+        options
+    };
     let packet = match preflight_recovery {
         Some(selection) => render_start_here_recovery_packet(&root, options, selection),
         None => {
-            let check_digest = materialize_check_output_gap_ledger(&root, options)?;
+            let check_digest =
+                materialize_check_output_gap_ledger(&root, options, transaction.as_ref())?;
             let mut packet = render_start_here_packet(&root, options);
             if packet["status"] == "actionable"
                 && packet["inputs"]["gap_ledger_sha256"].is_string()
@@ -967,6 +992,7 @@ fn text_digest(text: &str) -> String {
 fn materialize_check_output_gap_ledger(
     root: &Path,
     options: &FirstPrOptions,
+    transaction: Option<&super::first_run_ledger::Transaction>,
 ) -> Result<Option<String>, String> {
     let Some(check_output) = options.check_output.as_deref() else {
         return Ok(None);
@@ -1004,6 +1030,9 @@ fn materialize_check_output_gap_ledger(
     if let Some(parent) = gap_ledger_path.parent() {
         create_gap_ledger_parent(parent)?;
     }
+    if let Some(owner) = transaction {
+        owner.begin(&gap_ledger_path, json.as_bytes(), None)?;
+    }
     crate::output::file_write::write(&gap_ledger_path, json.as_bytes())
         .map_err(|err| crate::output::file_write::write_failure_message(&gap_ledger_path, &err))?;
     let gap_ledger_markdown = resolve_path(root, &with_extension(&options.gap_ledger, "md"));
@@ -1013,6 +1042,9 @@ fn materialize_check_output_gap_ledger(
     crate::output::file_write::write(&gap_ledger_markdown, markdown.as_bytes()).map_err(|err| {
         crate::output::file_write::write_failure_message(&gap_ledger_markdown, &err)
     })?;
+    if let Some(owner) = transaction {
+        owner.finish(json.as_bytes(), None)?;
+    }
     Ok(Some(digest))
 }
 
