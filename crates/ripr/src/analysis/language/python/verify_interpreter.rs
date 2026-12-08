@@ -244,7 +244,8 @@ fn src_import_unestablished(project: &Path, test_file: Option<&Path>) -> bool {
 /// lives beside the project or test, or a relative import (a helper whose own
 /// imports are not read); `importlib.import_module` or `__import__` of such a
 /// module or of anything but a complete plain string literal; the name
-/// `pytest_plugins` in code; and a module that cannot be read or tokenized.
+/// `pytest_plugins` in code or as a literal key written on the current module;
+/// and a module that cannot be read or tokenized.
 fn src_import_need(
     project: &Path,
     test_file: Option<&Path>,
