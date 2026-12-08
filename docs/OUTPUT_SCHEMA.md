@@ -5251,6 +5251,20 @@ equivalent. Repo seam fingerprints retain their prior trailing line: their
 native IDs also include normalized byte offsets, so seam line moves are not
 stable. No universal collision freedom or live viewer migration is established.
 
+`riprFingerprintV1` is ripr's own identity for baselines and other SARIF
+consumers. GitHub code scanning does not read it: code scanning matches
+alerts across runs only by `partialFingerprints.primaryLocationLineHash`,
+which ripr does not emit. Upload with `github/codeql-action/upload-sarif`,
+which computes that hash from the checked-out source and adds it next to
+`riprFingerprintV1`. A direct `POST /repos/{owner}/{repo}/code-scanning/sarifs`
+upload carries no line hash, and GitHub documents that such uploads may show
+duplicate alerts. Give `sarif` and `repo-sarif` uploads for the same commit
+different `category` inputs, as the `ripr init --ci github` workflow does
+(`ripr-findings` and `ripr-seams`): both runs name the driver `ripr`, so
+without a category a later upload can replace the other's alerts. ripr does
+not set `runs[].automationDetails`, because `upload-sarif` keeps a SARIF
+file's own `automationDetails.id` and then ignores its `category` input.
+
 Finding and repo-seam runs declare `columnKind: "unicodeCodePoints"`, matching
 the producers' 1-based Unicode scalar-value columns. A non-BMP character counts
 as one column, even though its UTF-16 encoding uses two code units. Consumers

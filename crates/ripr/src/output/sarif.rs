@@ -891,9 +891,10 @@ fn finding_result(
         "partialFingerprints".to_string(),
         json!({ "riprFingerprintV1": finding_fingerprint(&rule_id, finding, &file) }),
     );
-    // #2627: also emit top-level fingerprints for GitHub Code Scanning cross-run
-    // dedup. partialFingerprints alone is insufficient — GitHub reads
-    // fingerprints as the primary dedup key.
+    // #2627: also emit the identity as a top-level `fingerprints` entry for
+    // SARIF consumers that read it. GitHub code scanning matches alerts only
+    // by `partialFingerprints.primaryLocationLineHash`, which `upload-sarif`
+    // computes from source; it does not use `riprFingerprintV1` (#17458).
     result.insert(
         "fingerprints".to_string(),
         json!({ "riprFingerprintV1": finding_fingerprint(&rule_id, finding, &file) }),
@@ -941,7 +942,8 @@ fn seam_result(
         "partialFingerprints".to_string(),
         json!({ "riprFingerprintV1": seam_fingerprint(&rule_id, entry, &file, ordinal) }),
     );
-    // #2627: also emit top-level fingerprints for GitHub Code Scanning cross-run dedup.
+    // #2627: also emit the identity as top-level `fingerprints`; GitHub code
+    // scanning itself matches by `primaryLocationLineHash` (see above).
     result.insert(
         "fingerprints".to_string(),
         json!({ "riprFingerprintV1": seam_fingerprint(&rule_id, entry, &file, ordinal) }),
