@@ -1,0 +1,22 @@
+name: operand scratch 17349
+on:
+  push:
+    branches: [claude/operand-scratch-17349]
+permissions:
+  contents: read
+jobs:
+  focused:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: ledger inventory
+        run: cargo test -p ripr --lib 'gap_decision_ledger'
+      - name: python and typescript analysis
+        if: always()
+        run: cargo test -p ripr --lib 'analysis::'
+      - name: metamorphic relations
+        if: always()
+        run: cargo test -p ripr --test metamorphic_relations
