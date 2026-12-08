@@ -265,13 +265,17 @@ fn test_imports_bare_src_package(
     })
 }
 
-/// The logical statements of `text`: comments dropped, backslash and bracket
-/// continuations joined, and `;`-separated statements split. A string holding
-/// `#`, `;` or a bracket can split or join wrongly; that only adds or hides
-/// a module name in an unusual statement, which the caller treats as a need
-/// when it names a `src` package or a local module.
+/// The statements of `text` to scan for imports: each logical statement
+/// (comments dropped, backslash and bracket continuations joined, `;`-split)
+/// and also each physical line, `;`-split. Brackets are counted on raw
+/// characters, so an unbalanced bracket inside a string or docstring can join
+/// the rest of the file into one statement; the physical lines keep every
+/// import that starts a line visible, so a mis-join cannot hide one.
 fn python_logical_statements(text: &str) -> Vec<String> {
     let mut statements = Vec::new();
+    for line in text.lines() {
+        split_statements(line.split('#').next().unwrap_or_default(), &mut statements);
+    }
     let mut current = String::new();
     let mut depth = 0_i32;
     for line in text.lines() {

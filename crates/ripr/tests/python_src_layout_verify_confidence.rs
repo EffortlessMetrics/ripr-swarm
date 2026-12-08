@@ -318,7 +318,44 @@ fn import_spellings_the_scan_cannot_clear_are_not_high() -> Result<(), String> {
         test("import importlib\ndiscount = importlib.import_module(\"acme.price\").discount");
     let plugins = test("from src.acme.price import discount");
     let namespace = test("import os\nimport pytest\nfrom src.acme.price import discount");
-    let cases: [Case; 7] = [
+    let unbalanced =
+        format!("\"\"\"Price (see below.\"\"\"\nimport os\nfrom acme.price import discount{body}");
+    let hash_docstring =
+        format!("\"\"\"Pricing tests (see #12).\"\"\"\nfrom acme.price import discount{body}");
+    let open_string = format!("OPEN = '('\nfrom acme.price import discount{body}");
+    let hash_string = format!("MARK = str('#')\nfrom acme.price import discount{body}");
+    let cases: [Case; 12] = [
+        (
+            "unbalanced bracket in a docstring before the import",
+            vec![("tests/test_price.py", unbalanced.as_str())],
+            "medium",
+        ),
+        (
+            "docstring with a bracket and a hash",
+            vec![("tests/test_price.py", hash_docstring.as_str())],
+            "medium",
+        ),
+        (
+            "string holding an open bracket",
+            vec![("tests/test_price.py", open_string.as_str())],
+            "medium",
+        ),
+        (
+            "string holding a hash",
+            vec![("tests/test_price.py", hash_string.as_str())],
+            "medium",
+        ),
+        (
+            "intermediate conftest with an open-bracket string",
+            vec![
+                (
+                    "tests/test_price.py",
+                    "from src.acme.price import discount\n\n\ndef test_discount():\n    assert discount(10, 10) > 0\n",
+                ),
+                ("tests/conftest.py", "OPEN = '('\nimport acme\n"),
+            ],
+            "medium",
+        ),
         (
             "semicolon",
             vec![("tests/test_price.py", semicolon.as_str())],
