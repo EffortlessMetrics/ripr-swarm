@@ -470,7 +470,7 @@ impl ops::Sub<ByteSize> for ByteSize {
 
     #[inline(always)]
     fn sub(self, rhs: ByteSize) -> ByteSize {
-        ByteSize(self.0 - rhs.0)
+        ByteSize(self.0.saturating_sub(rhs.0))
     }
 }
 
