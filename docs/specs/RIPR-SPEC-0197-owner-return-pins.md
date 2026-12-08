@@ -2403,12 +2403,25 @@ idx + 1 });` got no pin and read as a gap although
    or nested `fn`, and the changed value evaluates all of its parts, as for
    the head gate. The owner's file must not bind `Ok` or `Err` as a value.
    The changed construction may instead be one arm of the owner's tail
-   `if COND { A } else { B }` when no `return` builds `Type::Variant` (#15274):
-   each arm holds only its value, the condition holds no block or `return`,
-   the `if` is not an `else if` and nothing follows it, and the other arm is
-   an exit of the same kinds the tail may be. A second arm of the same
-   variant refuses, since either arm may then build the pinned value
-   (`fixtures/err_tail_if_arm_same_variant_control`).
+   `if C1 { A } else if C2 { B } .. else { Z }` chain when no `return` builds
+   `Type::Variant` (#15274): each arm holds only its value, no condition
+   holds a block, `?` or `return`, the chain ends in a plain `else` and
+   nothing follows it, and every other arm is an exit of the same kinds the
+   tail may be, so the changed arm is the only source of the variant
+   whichever conditions hold (`fixtures/err_else_if_arm_exact_pin`,
+   `fixtures/err_else_if_final_arm_exact_pin`). A second arm of the same
+   variant or an opaque `Err(f())` arm refuses, since that arm may then build
+   the pinned value (`fixtures/err_tail_if_arm_same_variant_control`,
+   `fixtures/err_else_if_arm_same_variant_control`,
+   `fixtures/err_else_if_arm_opaque_sibling_control`).
+   The gate reads only the new owner, so every error-variant pin (early
+   return, tail arm or chain arm) also refuses when the diff removes lines
+   of the owner other than the changed line's own old text: a removed arm or
+   return may have built the pinned error at the test's input, and an
+   inserted arm or changed condition may route that input to it
+   (`fixtures/err_else_if_inserted_arm_control`,
+   `fixtures/err_tail_if_rerouted_condition_control`,
+   `fixtures/err_early_return_rerouted_condition_control`).
 2. Owner's enum. `Type` is declared once in the workspace and every sibling
    the gate read is one of its declared variants (an associated constant
    such as `Type::NO_EQUALS` may hold any variant). The owner's file must
@@ -2460,7 +2473,18 @@ idx + 1 });` got no pin and read as a gap although
    braces, macro, closure, `?` or string: the declared-variant condition
    below is what tells its parentheses from a call, so `Err(Wrapper::new(x))`
    (no declared variant `new`) and `Err(E::V(f(x)))` stay candidates
-   (#15274). A one-argument tuple payload that calls also qualifies when
+   (#15274). A call-free payload value that applies an operator
+   (`Full(n + 1)`, `V { line: idx + 1 }`, `Full(-n)`) qualifies only when
+   that value passes the integer-core evidence below, since an operand of a
+   user type may route the operator through an overload that maps both
+   versions to one value: `n: Count` with `type Count = Score`
+   (`fixtures/err_tuple_payload_type_alias_control`) and a
+   `let n = Score(n);` rebinding
+   (`fixtures/err_tuple_payload_rebound_local_control`) stay candidates,
+   while `n: usize` qualifies
+   (`fixtures/err_tuple_payload_integer_parameter_exact_pin`). A value with
+   no operator (`Full(n)`, `Full(-2)`, `V { line }`) needs no evidence
+   (#17227). A one-argument tuple payload that calls also qualifies when
    the diff changes only a trailing `+ <lit>` / `- <lit>` around the same
    core (`Full(self.items.len() + 1)` to `Full(self.items.len())`), and the
    core's top level holds no operator that binds looser than `+`/`-`: the
@@ -2471,7 +2495,24 @@ idx + 1 });` got no pin and read as a gap although
    primitive integer by the owner's own declarations, since an overloaded
    `+` may clamp both versions to one value: every term is an integer
    literal, a parameter declared with a primitive integer type that the body
-   does not rebind, or `.len()` on such a parameter or a `self` field
+   does not rebind, the index of a `for (idx, ..) in <p>.<src>(..).enumerate()`
+   loop where `<p>` is a parameter declared with exactly one shared
+   reference, `&str` (with `<src>` an inherent `str` iterator source such as
+   `lines` or `chars`) or `&[T]` (with `iter`, `windows` or `chunks`), or
+   one `&mut [T]` with `iter_mut`, so the inherent source is the
+   parameter's own by-value method; `&&[T]` and `&mut [T]` with `iter`
+   refuse (`fixtures/err_tuple_payload_double_reference_iter_control`,
+   `fixtures/err_tuple_payload_mut_slice_iter_control`). The owner declares `idx` and `<p>`
+   once and no macro or `use` names them
+   (`fixtures/err_tuple_payload_std_enumerate_index_exact_pin`). A trait
+   cannot shadow those inherent sources, and their std iterators' `enumerate`
+   is `Iterator::enumerate`. Any other receiver refuses, since a trait from the
+   workspace or a dependency may supply its own `iter` or `enumerate`
+   (`fixtures/err_tuple_payload_workspace_enumerate_control`,
+   `fixtures/err_tuple_payload_raw_identifier_enumerate_control`,
+   `fixtures/err_tuple_payload_macro_enumerate_control`,
+   `fixtures/err_tuple_payload_included_enumerate_control`),
+   or `.len()` on such a parameter or a `self` field
    declared as a standard collection, `str` or slice, joined by
    `+ - * / %` and parentheses. A constructor or call such as
    `Score(self.items.len())` refuses whether its `Add` lives in the

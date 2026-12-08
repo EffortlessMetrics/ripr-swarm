@@ -546,6 +546,7 @@ pub(super) fn missing(
         });
     Some(PythonBoundaryEvidence {
         activation: BoundaryActivation::Missing,
+        observed_calls: Default::default(),
         reason: format!(
             "No strong related test row establishes that this edit changes the arm selected by `match {}`. Check earlier arms and pin the result for a distinguishing input",
             new.subject

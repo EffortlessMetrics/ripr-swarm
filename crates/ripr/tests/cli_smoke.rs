@@ -190,6 +190,9 @@ mod receipt_recovery_root;
 mod receipt_write_containment;
 #[path = "cli_smoke/related_test_count.rs"]
 mod related_test_count;
+#[cfg(feature = "lang-typescript")]
+#[path = "cli_smoke/related_test_headline.rs"]
+mod related_test_headline;
 #[cfg(feature = "lang-rust")]
 #[path = "cli_smoke/related_test_miss.rs"]
 mod related_test_miss;
@@ -2555,11 +2558,15 @@ fn check_no_unchanged_tests_restates_the_recall_tradeoff_on_stderr() -> sample_o
 /// The tests analyze the live temp tree and may write caches under it, so
 /// they never point the binary at this repository.
 fn config_unchanged_fixture(tag: &str) -> Result<std::path::PathBuf, String> {
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let root = std::env::temp_dir().join(format!("ripr-cli-smoke-{tag}-{stamp}"));
+    // A clock stamp is not unique across concurrent nextest processes
+    // (#17292); `tempfile` creates the root exclusively.
+    let parent = std::env::temp_dir();
+    std::fs::create_dir_all(&parent).map_err(|error| format!("create temp parent: {error}"))?;
+    let root = tempfile::Builder::new()
+        .prefix(&format!("ripr-cli-smoke-{tag}-"))
+        .tempdir_in(&parent)
+        .map_err(|error| format!("create fixture root: {error}"))?
+        .keep();
     std::fs::create_dir_all(root.join("src"))
         .map_err(|error| format!("create src dir: {error}"))?;
     std::fs::write(
@@ -38608,6 +38615,36 @@ fn check_json_into_closed_stdout_exits_two_quietly() -> Result<(), std::io::Erro
     Ok(())
 }
 
+/// docs/EXIT_CODES.md / #17037: human `check` into a closed stdout pipe exits
+/// `2` quietly without leaving a bare `ripr progress: failed` line on stderr.
+#[test]
+fn check_human_into_closed_stdout_exits_two_without_bare_progress_failed()
+-> Result<(), std::io::Error> {
+    let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/sample");
+    let (reader, writer) = std::io::pipe()?;
+    drop(reader);
+    let output = probe_command(env!("CARGO_BIN_EXE_ripr"))
+        .args(["check", "--root"])
+        .arg(&sample)
+        .arg("--diff")
+        .arg(sample.join("example.diff"))
+        .stdin(Stdio::null())
+        .stdout(writer)
+        .stderr(Stdio::piped())
+        .output()?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
+    assert!(
+        !stderr.contains("ripr progress: failed"),
+        "closed stdout pipe must not leave bare progress failure on stderr: {stderr}"
+    );
+    assert!(
+        !stderr.contains("stdout failed") && !stderr.contains("Broken pipe"),
+        "a closed reader must not produce an error report: {stderr}"
+    );
+    Ok(())
+}
+
 /// docs/EXIT_CODES.md: an unknown `--seam-id` is one typed refusal with one
 /// exit, `3`, on `agent repair --phase before` too. A stale cross-namespace
 /// id (`probe:`, `gap:`, `file:line`) used to exit `2` there while a plain
@@ -38743,6 +38780,11 @@ fn review_guidance_windows_preserve_output_and_bound_retained_payloads()
     let mut expected = None;
     for width in ["1", "7", "32", "33"] {
         let out = root.join("target").join("window/comments.json");
+        if expected.is_some() {
+            // Each width must publish both files at the same paths.
+            std::fs::remove_file(&out)?;
+            std::fs::remove_file(out.with_extension("md"))?;
+        }
         let output = run_command_with_env(
             env!("CARGO_BIN_EXE_ripr"),
             &root,
@@ -38799,6 +38841,45 @@ fn review_guidance_windows_preserve_output_and_bound_retained_payloads()
             assert!(retained <= 10);
         }
         assert!(windows > 1, "fixture must span windows: {trace}");
+        // Live payloads (evidence the pass issued that the consumer has not
+        // yet observed, plus the consumer's retained set) stay within one
+        // window plus the retained cap at every stage. The count is taken at
+        // the producer/consumer boundary, so a design that holds every window
+        // until a terminal check, before or after classification, holds all
+        // 80 seams here, past the bound at every width (#4292).
+        let width = width.parse::<usize>()?;
+        let mut stages = 0;
+        let mut max_peak = 0;
+        for line in trace
+            .lines()
+            .filter(|line| line.contains("phase=review_evidence_live"))
+        {
+            stages += 1;
+            let peak = line
+                .split("peak_live_payloads_")
+                .nth(1)
+                .and_then(|rest| rest.split_once("_width_"))
+                .ok_or("missing live payload trace")?;
+            assert_eq!(
+                peak.1.split_whitespace().next(),
+                Some(width.to_string().as_str())
+            );
+            let peak = peak.0.parse::<usize>()?;
+            assert!(
+                peak <= width + 10,
+                "width {width}: peak live payloads {peak} exceed width + 10"
+            );
+            max_peak = max_peak.max(peak);
+        }
+        assert!(
+            stages >= 1,
+            "every evidence stage reports its live peak: {trace}"
+        );
+        // The count is not vacuous: one complete window was live at once.
+        assert!(
+            max_peak >= width.min(40),
+            "width {width}: peak {max_peak} never held a full window"
+        );
         let receipt: serde_json::Value = serde_json::from_slice(&std::fs::read(
             out.parent()
                 .ok_or("output parent")?

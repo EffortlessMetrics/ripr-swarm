@@ -1112,7 +1112,8 @@ impl ClassifiedProbeEvidence {
             // #14387: a guard-return pin reads the old owner as the new one
             // with only the changed line swapped back, which holds only when
             // the diff changes no other line of the owner.
-            .filter(|pin| pin.closed_guard_old_line_matches(context.owner_sole_change.as_deref()));
+            .filter(|pin| pin.closed_guard_old_line_matches(context.owner_sole_change.as_deref()))
+            .filter(|pin| pin.err_variant_old_owner_established(context.owner_removes_unpaired));
         // RIPR-SPEC-0229: which owner-call input selects a changed arm.
         // A same-named function elsewhere (a trait method on another enum
         // with the same variant names) makes a direct call ambiguous; a
@@ -1603,9 +1604,26 @@ impl ClassifiedProbeEvidence {
         // identity checks) and, like the reached-tail credit, refuses a test
         // body that rebinds the owner's name: fail closed, not a reader of
         // which binding a call resolves to.
+        // #15274: a changed guard `return <lit>;` is not the tail, so the
+        // reached-tail reader cannot run the owner into it. The closed
+        // reader below needs no such run: it credits the pin only when the
+        // two versions return different values for the call's literal
+        // arguments, which already means the call takes the changed exit.
+        // The guard route keeps the reached-tail pin's admission (an
+        // `assert_eq!` equality, a unique primitive owner, execution and
+        // `use` admission) and the same qualified spelling, identity and
+        // shadowing checks.
+        let guard_return_qualified_pin = |test: &TestSummary, assertion: &OracleFact| {
+            context.probe.family == ProbeFamily::ReturnValue
+                && context.probe.expression.trim_start().starts_with("return ")
+                && assertion.text.trim_start().starts_with("assert_eq!")
+                && owner_name_unique
+                && owner_types_are_primitive()
+                && bool_field_pin_admitted(test, assertion)
+        };
         let inline_arm_reached_pin = |test: &TestSummary, assertion: &OracleFact| {
-            inline_tail_if_arm_pin_required
-                && reached_tail_pin(test, assertion)
+            (inline_tail_if_arm_pin_required && reached_tail_pin(test, assertion)
+                || guard_return_qualified_pin(test, assertion))
                 && context
                     .owner_fn
                     .zip(owner_return_pin.as_ref())
