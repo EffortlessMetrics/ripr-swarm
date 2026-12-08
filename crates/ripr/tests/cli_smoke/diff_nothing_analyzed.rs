@@ -356,7 +356,10 @@ fn a_mode_only_diff_is_not_labelled_unparseable() -> TestResult {
             json,
         ))
     };
-    for (name, section) in [("diff-binary-patch-label", BINARY_PATCH_LOGO)] {
+    for (name, section) in [
+        ("diff-binary-patch-label", BINARY_PATCH_LOGO),
+        ("diff-binary-sentinel-label", BINARY_LOGO),
+    ] {
         let (human, stderr, json) = run(name, &[section])?;
         let detail = &json["analysis_outcome"]["outcome"]["limitations"][0]["bounded_detail"];
         assert!(
