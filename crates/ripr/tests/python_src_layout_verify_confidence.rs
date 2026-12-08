@@ -272,6 +272,43 @@ fn unreadable_conftest_keeps_the_cap() -> Result<(), String> {
     Ok(())
 }
 
+/// The kernel resolves a `sys.path` entry, so `jump/../src` with `jump` a
+/// symlink to `decoy/inner` names `decoy/src`, not the project's `src`. Only
+/// the project's `src` holds `acme`: pytest fails collection.
+#[cfg(unix)]
+#[test]
+fn symlinked_path_edit_resolves_through_the_file_system() -> Result<(), String> {
+    let bare = "from acme.price import discount\n\n\ndef test_discount():\n    assert discount(10, 10) > 0\n";
+    for (name, inserted, expected) in [
+        ("jump/../src through a symlink", "jump/../src", "medium"),
+        ("project src", "src", "high"),
+    ] {
+        let conftest = format!("import sys\nsys.path.insert(0, '{inserted}')\n");
+        let (_guard, root) = materialize(
+            "src",
+            &[
+                ("tests/unit/test_price.py", bare),
+                ("tests/conftest.py", &conftest),
+                ("decoy/inner/keep.py", ""),
+                ("decoy/src/decoy.py", ""),
+            ],
+        )?;
+        std::fs::remove_file(root.join("tests/test_price.py"))
+            .map_err(|error| format!("{name}: drop flat test: {error}"))?;
+        std::os::unix::fs::symlink("decoy/inner", root.join("jump"))
+            .map_err(|error| format!("{name}: symlink: {error}"))?;
+        fixture_git_ok(&root, &["add", "-A"])?;
+        fixture_git_ok(&root, &["commit", "-q", "-m", "nest test"])?;
+        let (command, confidence) = route_from(&root, "HEAD~2")?;
+        assert_eq!(
+            command, "python -m pytest tests/unit/test_price.py::test_discount",
+            "{name}"
+        );
+        assert_eq!(confidence, expected, "{name}");
+    }
+    Ok(())
+}
+
 /// pytest also loads every intermediate `conftest.py` between the project and
 /// the test's directory. A bare import in `tests/conftest.py` fails collection
 /// of `tests/unit/test_price.py`, and a `sys.path` edit there establishes it.

@@ -391,28 +391,35 @@ fn conftest_dirs(project: &Path, test_dir: Option<&Path>) -> Vec<std::path::Path
 /// A `conftest.py` pytest loads for the test (see [`conftest_dirs`]) whose
 /// code adds the project's own `src` directory to `sys.path`
 /// (`sys.path.insert(0, "src")`, or `os.path.join(os.path.dirname(__file__),
-/// "..", "src")` from `tests/`). The added directory is rebuilt lexically
-/// and must equal `project/src`: a comment, `print(sys.path)`, `'vendor'` or
+/// "..", "src")` from `tests/`). The added directory is rebuilt from the
+/// call and must resolve, through the file system, to `project/src`: a comment, `print(sys.path)`, `'vendor'` or
 /// `'vendor/src'` is not evidence.
 fn conftest_edits_sys_path(project: &Path, test_dir: Option<&Path>) -> bool {
     let Ok(project) = std::path::absolute(project) else {
         return false;
     };
-    let target = lexical_normal(&project.join("src"));
+    // Python resolves a `sys.path` entry through the file system, so
+    // `jump/../src` follows a `jump` symlink before `..` applies. Compare
+    // canonical paths; an entry that does not exist adds nothing.
+    let Ok(target) = std::fs::canonicalize(project.join("src")) else {
+        return false;
+    };
     conftest_dirs(&project, test_dir).iter().any(|dir| {
         std::fs::read_to_string(dir.join("conftest.py"))
             .ok()
             .and_then(|text| import_scan::scan(&text))
             .is_some_and(|facts| {
                 facts.path_edits.iter().any(|edit| {
-                    path_edit_target(&project, dir, edit).is_some_and(|added| added == target)
+                    path_edit_target(&project, dir, edit)
+                        .and_then(|added| std::fs::canonicalize(added).ok())
+                        .is_some_and(|added| added == target)
                 })
             })
     })
 }
 
-/// The absolute directory `edit` adds when pytest runs from `project` and
-/// the edit sits in `module_dir`'s `conftest.py`.
+/// The directory `edit` adds when pytest runs from `project` and the edit
+/// sits in `module_dir`'s `conftest.py`, before the file system resolves it.
 fn path_edit_target(
     project: &Path,
     module_dir: &Path,
@@ -435,22 +442,7 @@ fn path_edit_target(
         // and `Path /` do.
         path.push(part);
     }
-    Some(lexical_normal(&path))
-}
-
-/// `path` with `.` dropped and `..` applied, without touching the file system.
-fn lexical_normal(path: &Path) -> std::path::PathBuf {
-    let mut out = std::path::PathBuf::new();
-    for component in path.components() {
-        match component {
-            std::path::Component::CurDir => {}
-            std::path::Component::ParentDir => {
-                out.pop();
-            }
-            other => out.push(other),
-        }
-    }
-    out
+    Some(path)
 }
 
 /// Whether the project venv's site-packages holds one of `packages`, an

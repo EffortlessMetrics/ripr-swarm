@@ -238,10 +238,11 @@ Test discovery:
   `setup.cfg`, `tox.ini`), a `conftest.py` pytest loads for the test (the
   project directory and every directory down to the test's) whose code
   calls `sys.path.insert`, `append` or `extend` with a path that resolves to
-  the project's own `src` (rebuilt lexically from the call's string literals,
-  relative to the project directory, or to the conftest's directory when it
-  starts from `__file__`; `'vendor/src'` or another project's absolute `src`
-  does not count), or the project venv's `site-packages` holding the package, an
+  the project's own `src` (rebuilt from the call's string literals, relative
+  to the project directory, or to the conftest's directory when it starts
+  from `__file__`, then resolved through the file system so a symlink before
+  `..` is followed; `'vendor/src'`, a missing directory or another project's
+  absolute `src` does not count), or the project venv's `site-packages` holding the package, an
   `__editable__` hook or a `.pth` naming a `src` directory. The cap is
   skipped only when the test file and those `conftest.py` files are read
   and none may need `src` on the import path: `python -m pytest` puts the
