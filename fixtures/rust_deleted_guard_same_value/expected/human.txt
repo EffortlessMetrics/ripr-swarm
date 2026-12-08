@@ -18,10 +18,10 @@ Start here:
 
 Hidden:
   All 4 finding(s) are base-side evidence, not candidate edit targets — rerun with --format human-full for the full evidence.
-    - ./src/lib.rs:4 (unknown: propagation unclear); kind: predicate; reason: No clear propagation path from changed behavior to an observable sink
-    - ./src/lib.rs:4 (weak); kind: return_value; reason: No assertion was tied to the changed value
-    - ./src/lib.rs:8 (unknown: propagation unclear); kind: predicate; reason: No clear propagation path from changed behavior to an observable sink
-    - ./src/lib.rs:8 (exposed); kind: return_value; reason: Strong oracle found: exact value or pattern assertion
+    - ./src/lib.rs (old line 4) (unknown: propagation unclear); kind: predicate; reason: No clear propagation path from changed behavior to an observable sink
+    - ./src/lib.rs (old line 4) (weak); kind: return_value; reason: No assertion was tied to the changed value
+    - ./src/lib.rs (old line 9) (unknown: propagation unclear); kind: predicate; reason: No clear propagation path from changed behavior to an observable sink
+    - ./src/lib.rs (old line 9) (exposed); kind: return_value; reason: Strong oracle found: exact value or pattern assertion
   Hidden classes:
     exposed = tests appear to notice the change
     weak = linked to a test, with only weak evidence of a check
