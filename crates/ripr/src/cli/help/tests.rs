@@ -1250,6 +1250,11 @@ fn extract_flags(help: &str) -> Vec<String> {
             scan_usage_flag_tokens(line, &mut flags);
             continue;
         }
+        // A long form wraps onto indented continuation lines (#17342).
+        if in_usage_block && crate::cli::suggest::is_usage_continuation(line) {
+            scan_usage_flag_tokens(line, &mut flags);
+            continue;
+        }
         in_usage_block = false;
         // Options definitions are indented; a column-start `--` line is
         // prose, which known_flags in suggest.rs also skips. The two

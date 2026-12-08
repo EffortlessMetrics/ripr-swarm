@@ -575,3 +575,19 @@ fn single_command_help_still_mines_the_full_option_list() {
     assert!(flags.contains(&"--format"), "{flags:?}");
     assert!(flags.contains(&"--worktree"), "{flags:?}");
 }
+
+/// #17342: a wrapped `Usage:` form keeps its continuation-line flags for
+/// the owning command only; a sibling's continuation lines do not leak.
+#[test]
+fn known_flags_read_wrapped_usage_continuation_lines() {
+    let body = "Usage: ripr demo alpha [--root PATH]\n                       [--wrapped-flag PATH]\n       ripr demo beta [--root PATH]\n                      [--beta-only PATH]\n\nOptions:\n  --root PATH  Root.\n";
+    let flags = known_flags("demo alpha", body);
+    assert!(flags.contains(&"--wrapped-flag"), "{flags:?}");
+    assert!(!flags.contains(&"--beta-only"), "{flags:?}");
+    assert!(is_usage_continuation(
+        "                       [--wrapped-flag PATH]"
+    ));
+    assert!(!is_usage_continuation(
+        "       ripr demo beta [--root PATH]"
+    ));
+}

@@ -1,6 +1,7 @@
 pub(super) const INIT_HELP: &str = r#"Write an optional repo policy file (ripr.toml) and, with --ci, a non-blocking advisory CI preset.
 
-Usage: ripr init [--root PATH] [--ci github|gitlab] [--mcp] [--agents claude|codex|cursor|all] [--dry-run] [--force]
+Usage: ripr init [--root PATH] [--ci github|gitlab] [--mcp]
+                 [--agents claude|codex|cursor|all] [--dry-run] [--force]
 
 `ripr init` is optional. It writes the built-in defaults to a repo-local
 ripr.toml so teams can commit, review, and tune policy. Missing ripr.toml is
@@ -75,7 +76,8 @@ target, languages.*.handwritten_files) must each name a file under the root.
 "#;
 pub(super) const PILOT_HELP: &str = r#"Find the top test gap in this repo and write a packet you can act on.
 
-Usage: ripr pilot [--root PATH] [--out PATH] [--mode MODE] [--max-seams N] [--timeout-ms MS] [--format FORMAT] [--quiet]
+Usage: ripr pilot [--root PATH] [--out PATH] [--mode MODE] [--max-seams N]
+                  [--timeout-ms MS] [--format FORMAT] [--quiet]
 
 Options:
   --root PATH       Workspace root. Defaults to the current directory, then
@@ -159,7 +161,8 @@ run reads as success.
 "#;
 pub(super) const OUTCOME_HELP: &str = r#"Compare before/after static evidence after adding a focused test.
 
-Usage: ripr outcome --before PATH --after PATH [--format md|markdown|text|json] [--out PATH]
+Usage: ripr outcome --before PATH --after PATH [--format md|markdown|text|json]
+                    [--out PATH]
 
 Options:
   --before PATH    Static snapshot before the focused test: repo exposure or check JSON.
@@ -581,7 +584,8 @@ Examples:
 "#;
 pub(super) const DIFF_HELP: &str = r#"Analyze the changed surface first and report full-repo context as an explicit bounded state.
 
-Usage: ripr diff [--root PATH] [--base REV] [--head REV] [--mode MODE] [--format FORMAT] [--json]
+Usage: ripr diff [--root PATH] [--base REV] [--head REV] [--mode MODE]
+                 [--format FORMAT] [--json]
 
 Options:
   --root PATH              Workspace root. Defaults to the current directory, then
@@ -610,7 +614,12 @@ Exit status:
 "#;
 pub(super) const EXPLAIN_HELP: &str = r#"Print why ripr flagged a specific change.
 
-Usage: ripr explain [--root PATH] [--base REV] [--worktree|--committed|--diff PATH] [--from PATH] [--path GLOB] [--exclude GLOB] [--mode MODE] [--no-unchanged-tests] [--perl-facts PATH] [--suppression-policy PATH] [--format human|agent] [--quiet] [--at] <finding-id|file:line>
+Usage: ripr explain [--root PATH] [--base REV]
+                    [--worktree|--committed|--diff PATH] [--from PATH]
+                    [--path GLOB] [--exclude GLOB] [--mode MODE]
+                    [--no-unchanged-tests] [--perl-facts PATH]
+                    [--suppression-policy PATH] [--format human|agent] [--quiet]
+                    [--at] <finding-id|file:line>
 
 Options:
   --at <finding-id|file:line>
@@ -693,7 +702,14 @@ Output is always JSON; `--json` is accepted and changes nothing.
 `--format json-compact` removes JSON whitespace. To read the same finding as
 prose, run `ripr explain` with the same selector.
 
-Usage: ripr context [--root PATH] [--base REV] [--worktree|--committed|--diff PATH] [--from PATH] [--path GLOB] [--exclude GLOB] [--mode MODE] [--no-unchanged-tests] [--perl-facts PATH] [--suppression-policy PATH] (--at <finding-id|file:line> | --finding ID) [--max-related-tests N] [--json|--format json|json-compact] [--quiet]
+Usage: ripr context [--root PATH] [--base REV]
+                    [--worktree|--committed|--diff PATH] [--from PATH]
+                    [--path GLOB] [--exclude GLOB] [--mode MODE]
+                    [--no-unchanged-tests] [--perl-facts PATH]
+                    [--suppression-policy PATH]
+                    (--at <finding-id|file:line> | --finding ID)
+                    [--max-related-tests N] [--json|--format json|json-compact]
+                    [--quiet]
 
 Options:
   --at <finding-id|file:line>
@@ -815,7 +831,8 @@ To keep it, add that line to your shell startup file (for example ~/.bashrc,
 "#;
 pub(super) const DOCTOR_HELP: &str = r#"Diagnose the local ripr setup (workspace, config, toolchains, paths).
 
-Usage: ripr doctor [--root PATH] [--json] [--timings] [--profile analysis|source-build]
+Usage: ripr doctor [--root PATH] [--json] [--timings]
+                   [--profile analysis|source-build]
 
 Options:
   --root PATH   Workspace to diagnose. Defaults to the root `ripr check` would

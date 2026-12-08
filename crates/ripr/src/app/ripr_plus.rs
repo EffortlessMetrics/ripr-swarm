@@ -266,7 +266,8 @@ fn clear_last_good_markdown_file(repo: &Path) -> Result<(), String> {
 pub(crate) const PLUS_HELP: &str = "\
 Compose the repo-wide RIPR+ receipt from an existing report artifact.
 
-Usage: ripr plus (--repo-exposure-summary <path> | --gap-ledger <path>) [--check]
+Usage: ripr plus (--repo-exposure-summary <path> | --gap-ledger <path>)
+                 [--check]
 
 Options:
   --repo-exposure-summary <path>  Compose the receipt from a repo-exposure-summary-json artifact (pure composition).
