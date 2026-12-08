@@ -182,7 +182,8 @@ enum ScrutineeBinding {
     Parameter(usize),
     /// `match (a, b) { .. }` on plain parameters: the call's arguments at
     /// these indexes, in the scrutinee's order (#17419).
-    Tuple(Vec<usize>),
+    /// A projected component reads entry `N` of a tuple-literal argument.
+    Tuple(Vec<(usize, Option<usize>)>),
 }
 
 /// The changed arm, the scrutinee binding, and the owner call shape that
@@ -546,8 +547,10 @@ impl ArmSelector {
             .iter()
             .map(|pattern| earlier_arm(pattern))
             .collect::<Vec<_>>();
-        let field = scrutinee
-            .split_once('.')
+        let field = tuple_scrutinee::scrutinee_parameters(&scrutinee)
+            .is_none()
+            .then(|| scrutinee.split_once('.'))
+            .flatten()
             .map(|(parameter, field)| (parameter.to_string(), field.to_string()));
         if field.is_some()
             && unresolved_parameter_field_selector(probe, owner).as_deref() != Some(&scrutinee)
@@ -572,17 +575,28 @@ impl ArmSelector {
                     .filter(|name| is_identifier(name))
                     .map(str::to_string);
                 (ScrutineeBinding::Receiver, self_type, bare)
-            } else if let Some(names) = tuple_scrutinee::scrutinee_parameters(&scrutinee) {
+            } else if let Some(components) = tuple_scrutinee::scrutinee_parameters(&scrutinee) {
                 let parameters = function_parameters(owner);
-                let mut positions = Vec::with_capacity(names.len());
-                let mut declared = Vec::with_capacity(names.len());
-                for name in &names {
-                    positions.push(
+                let signature = owner.body.lines().next().unwrap_or_default();
+                let mut positions = Vec::with_capacity(components.len());
+                let mut declared = Vec::with_capacity(components.len());
+                for component in &components {
+                    let name = component.name;
+                    positions.push((
                         parameters
                             .iter()
-                            .position(|candidate| parameter_name(candidate) == *name)?,
-                    );
-                    declared.push((*name, parameter_declaration(owner, name)?.mutable));
+                            .position(|candidate| parameter_name(candidate) == name)?,
+                        component.projection,
+                    ));
+                    if component.projection.is_some()
+                        && !tuple_scrutinee::parameter_is_tuple(signature, name)
+                    {
+                        return None;
+                    }
+                    let mutable = parameter_declaration(owner, name)?.mutable;
+                    if !declared.contains(&(name, mutable)) {
+                        declared.push((name, mutable));
+                    }
                 }
                 if tuple_scrutinee::parameters_may_change(
                     &owner_body_after_signature(owner),
