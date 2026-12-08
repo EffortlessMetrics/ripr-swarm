@@ -5524,10 +5524,16 @@ artifact file is printed as a resolved path, stdin stays `--diff -`, and a
 `--base` or `--worktree` scope is repeated as given.
 
 The context packet selects one finding for coding agents and editor commands.
-It retains that finding's complete observed-value list. Check JSON displays at
-most 32 observed values per finding, with `observed_values_total` when values
-are omitted, so a context packet can be larger than a check report.
-`--max-related-tests` limits related-test rows, not observed values.
+Its `observed_values` is the same bounded projection check JSON and SARIF
+render: at most 32 values per finding, input-shaped values (call arguments,
+table rows, builder calls, constants, returns) ahead of bare assertion
+arguments, in their original order. The values come from every matched
+related test, not only the displayed `related_tests` window, so a same-file
+match over a large test module used to fill most of the packet with unrelated
+literals. When values are omitted, the additive `observed_values_total`
+integer carries the pre-cap count; it is absent otherwise. Classification and
+missing discriminators still use the full list. `--max-related-tests` limits
+related-test rows, not observed values.
 Its additive `related_tests_total`
 integer carries the finding's matched related-test row count before the
 packet's display limit, including when that limit is zero. It uses the same
