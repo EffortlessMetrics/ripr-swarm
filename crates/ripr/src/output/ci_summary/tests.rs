@@ -780,7 +780,7 @@ fn given_ci_summary_why_markup_when_rendered_then_one_literal_span() -> TestResu
 
 /// Legacy field spelling is retained outside the explicitly repaired fields.
 #[test]
-fn field_values_are_escaped_into_one_inline_code_span() -> TestResult {
+fn field_values_are_fenced_into_one_inline_code_span() -> TestResult {
     let fixture = Fixture::new("inline")?;
     fixture.json(
         "target/ripr/reports/first-useful-action.json",
@@ -788,8 +788,11 @@ fn field_values_are_escaped_into_one_inline_code_span() -> TestResult {
     )?;
     let summary = fixture.render(&[])?;
     let first_run = block(&summary, "#### First-run status");
-    // Trailing newlines drop, inner ones become spaces, backticks escape.
-    assert!(first_run.contains("- Title: `a \\`b\\` c `"), "{first_run}");
+    // Trailing newlines drop and inner ones become spaces. A backslash does
+    // not escape a backtick inside a code span, so the value takes a fence
+    // longer than its own backtick runs instead (#17514).
+    assert!(first_run.contains("- Title: ``a `b` c ``"), "{first_run}");
+    assert!(!first_run.contains("\\`"), "{first_run}");
     assert!(first_run.contains("- Why: `7`"));
     assert!(
         first_run.contains("- Safe next action: `[   \"x\" ]`"),
@@ -992,7 +995,7 @@ fn workflow_settings_choose_the_sarif_baseline_and_comment_lines() -> TestResult
             .starts_with("- SARIF upload: disabled by `RIPR_UPLOAD_SARIF`\n")
     );
     let comments = block(&disabled, "### PR inline comments");
-    assert!(comments.starts_with("- Mode: `plan\\`x`\n- Status: `planned`\n- Counts: publishable=`1`, skipped=`0`, blocked=`0`\n- Safe to publish: `true`\n"), "{comments}");
+    assert!(comments.starts_with("- Mode: ``plan`x``\n- Status: `planned`\n- Counts: publishable=`1`, skipped=`0`, blocked=`0`\n- Safe to publish: `true`\n"), "{comments}");
 
     let empty = Fixture::new("settings-empty")?;
     let without = empty.render_with(&[], "", "", "")?;

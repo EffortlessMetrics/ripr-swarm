@@ -8,9 +8,12 @@
 //! still renders the same fallback rather than a new error shape. Only the
 //! jq behaviours those queries depend on are modelled here.
 
+use crate::output::markdown::code_span;
 use serde_json::{Map, Value};
 use std::cmp::Ordering;
+use std::fmt;
 use std::fs;
+use std::ops::Deref;
 use std::path::Path;
 
 /// A query that failed the way a jq type error does; the caller renders its
@@ -123,10 +126,58 @@ pub(super) fn captured(text: &str) -> String {
     text.trim_end_matches('\n').to_string()
 }
 
-/// The workflow's `markdown_inline`: one line, with backticks escaped so
-/// the value cannot close the surrounding code span.
-pub(super) fn inline(text: &str) -> String {
-    text.replace(['\r', '\n'], " ").replace('`', "\\`")
+/// One artifact field value on one line, as the workflow's
+/// `markdown_inline` flattened it, bound for a Markdown code span.
+///
+/// The value comes from reports about the analyzed repository, so its
+/// file paths, test names, titles and commands are repository-controlled
+/// (#17514). A backslash does not escape a backtick inside a CommonMark
+/// code span, so the old `\``-escaped value between single backticks
+/// could close the span and render a live link or image. Displaying the
+/// value renders the shared [`code_span`] fence instead, which is longer
+/// than any backtick run in the value; format strings interpolate it
+/// without backticks of their own. Comparisons and borrows see the
+/// flattened text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Inline(String);
+
+impl Inline {
+    /// The value for prose outside a code span: backticks backslash-escaped,
+    /// which is a real escape there.
+    pub(super) fn bare(&self) -> String {
+        self.0.replace('`', "\\`")
+    }
+}
+
+impl Deref for Inline {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl PartialEq<str> for Inline {
+    fn eq(&self, other: &str) -> bool {
+        self.0 == other
+    }
+}
+
+impl PartialEq<&str> for Inline {
+    fn eq(&self, other: &&str) -> bool {
+        self.0 == *other
+    }
+}
+
+impl fmt::Display for Inline {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&code_span(&self.0))
+    }
+}
+
+/// The workflow's `markdown_inline`: every line ending becomes a space.
+pub(super) fn inline(text: &str) -> Inline {
+    Inline(text.replace(['\r', '\n'], " "))
 }
 
 /// `jq -r` output for one value.
