@@ -255,3 +255,35 @@ fn append_line_refuses_a_symlink_and_keeps_its_target() -> Result<(), String> {
     let _ = fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[test]
+fn a_full_disk_or_unwritable_destination_names_the_next_step() {
+    let path = Path::new("target/ripr/reports/start-here.json");
+    for (kind, step) in [
+        (std::io::ErrorKind::StorageFull, "free space there"),
+        (std::io::ErrorKind::QuotaExceeded, "free space there"),
+        (
+            std::io::ErrorKind::ReadOnlyFilesystem,
+            "fix its permissions",
+        ),
+        (std::io::ErrorKind::PermissionDenied, "fix its permissions"),
+    ] {
+        for windows in [false, true] {
+            let message =
+                super::write_failure_message_for_host(path, &std::io::Error::from(kind), windows);
+            assert!(message.contains("start-here.json"), "{kind:?}: {message}");
+            assert!(message.contains(step), "{kind:?}: {message}");
+            assert!(
+                message.contains("write to another location, then rerun"),
+                "{kind:?}: {message}"
+            );
+        }
+    }
+    // Other causes keep the plain OS reason: no guessed remedy.
+    let message = super::write_failure_message_for_host(
+        path,
+        &std::io::Error::from(std::io::ErrorKind::InvalidData),
+        false,
+    );
+    assert!(!message.contains("then rerun"), "{message}");
+}

@@ -543,7 +543,15 @@ fn map_replace_failure(
 ) -> String {
     let subject = error_path_policy.suffix(&failure.subject);
     let err = failure.error;
-    match failure.stage {
+    // A refused special destination already explains itself; its error kind
+    // is ripr's own, not the filesystem's.
+    let next = match failure.stage {
+        Stage::NoFileName | Stage::SpecialDestination => None,
+        _ => write_destination_next_step(&err),
+    }
+    .map(|step| format!("; {step}"))
+    .unwrap_or_default();
+    let message = match failure.stage {
         Stage::CreateDirectory => format!("failed to create {label} directory{subject}: {err}"),
         Stage::NoFileName => format!("atomic write path{subject} has no file name"),
         Stage::SpecialDestination => format!("refusing to replace {label}{subject}: {err}"),
@@ -554,6 +562,23 @@ fn map_replace_failure(
         }
         Stage::Sync => format!("failed to fsync {label} temp file{subject}: {err}"),
         Stage::Finalize => format!("failed to finalize {label}{subject}: {err}"),
+    };
+    format!("{message}{next}")
+}
+
+/// The next step for a write refused because of where it goes, or `None`
+/// when the OS reason names no destination problem. A full disk or an
+/// unwritable location is fixed by freeing space or writing elsewhere, not
+/// by rerunning unchanged (#17623).
+pub(crate) fn write_destination_next_step(err: &std::io::Error) -> Option<&'static str> {
+    match err.kind() {
+        std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded => {
+            Some("the disk is full: free space there or write to another location, then rerun")
+        }
+        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem => Some(
+            "that location is not writable: fix its permissions or write to another location, then rerun",
+        ),
+        _ => None,
     }
 }
 
