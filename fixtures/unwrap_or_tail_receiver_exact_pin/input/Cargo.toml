@@ -1,0 +1,4 @@
+[package]
+name = "unwrap_or_tail_receiver_exact_pin"
+version = "0.1.0"
+edition = "2024"

@@ -50,6 +50,7 @@ pub(in crate::analysis::classify) mod deref_receiver;
 pub(super) mod dyn_box;
 mod exit_record_types;
 mod expected_binding;
+mod fallback_receiver;
 mod fallible_check;
 mod fixture_receiver;
 mod helper_arguments;
@@ -10776,10 +10777,10 @@ pub(super) fn changed_part_evaluates_conditionally(changed: &str, before: Option
     }) {
         return true;
     }
-    !span
-        .enclosing()
-        .iter()
-        .all(|(ancestor, _)| evaluates_every_operand(ancestor))
+    !span.enclosing().iter().all(|(ancestor, child)| {
+        evaluates_every_operand(ancestor)
+            || fallback_receiver::receiver_passes_through_fallback(ancestor, child)
+    })
 }
 
 /// Whether `text` holds one of `keywords` as a whole word.
