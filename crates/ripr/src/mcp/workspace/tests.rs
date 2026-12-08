@@ -4302,12 +4302,30 @@ fn failure_recovery_bound_is_exact_byte_counted_and_never_truncated() {
 
 #[test]
 fn available_root_serves_the_resolved_root_and_names_a_restart_otherwise() -> Result<(), String> {
+    // A root that does not exist resolves unavailable with `root_missing`.
+    let (status, resolved) = crate::workspace_status::WorkspaceStatus::resolve_with_root(Some(
+        PathBuf::from("target/ripr-17445-no-such-root/nested"),
+    ));
+    if resolved.is_some() {
+        return Err("a missing explicit root must not resolve".to_string());
+    }
     let root = PathBuf::from("resolved-root");
-    assert_eq!(available_root(Some(&root)), Ok(root.as_path()));
-    let Err(failure) = available_root(None) else {
+    assert_eq!(available_root(Some(&root), &status), Ok(root.as_path()));
+    let Err(failure) = available_root(None, &status) else {
         return Err("an unresolved root must not yield a path".to_string());
     };
     assert_eq!(failure.code, CODE_WORKSPACE_UNAVAILABLE);
+    // #17445: the reply names the startup cause and its next step, not only
+    // that the root is unusable; the code rides `data` for clients.
+    assert_eq!(failure.data["root_error_code"], json!("root_missing"));
+    assert!(
+        failure
+            .detail
+            .contains("the configured root does not exist")
+            && failure.detail.contains("check the path for typos"),
+        "{}",
+        failure.detail
+    );
     assert!(
         failure
             .recovery

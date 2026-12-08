@@ -63,7 +63,7 @@ impl McpServer {
         // discloses a language gate the analysis does not have.
         let profile = workspace::SessionProfile::resolve(analysis_root.as_deref());
         let session = workspace::WorkspaceSession {
-            workspace_failure: workspace::available_root(analysis_root.as_deref()).err(),
+            workspace_failure: workspace::available_root(analysis_root.as_deref(), &status).err(),
             ..Default::default()
         };
         let mut server = Self {
@@ -152,7 +152,7 @@ impl McpServer {
                 })),
             ));
         }
-        let root = match workspace::available_root(self.analysis_root.as_deref()) {
+        let root = match workspace::available_root(self.analysis_root.as_deref(), &self.status) {
             Ok(root) => root.to_path_buf(),
             Err(failure) => {
                 return self.typed_failure(failure, workspace::REFRESH_SCHEMA_VERSION);
