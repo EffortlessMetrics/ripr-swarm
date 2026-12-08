@@ -543,9 +543,9 @@ beside the workflow. Its `[languages] enabled` list starts at `["rust"]` and
 adds `python` or `typescript` when `init` detects that project (for example
 `enabled = ["rust", "python"]`). Once the file exists that list is
 authoritative: a preview language it does not name is no longer auto-enabled.
-Add a language you start using later. Marker-based detection applies only
-when no `ripr.toml` exists: a file without an `enabled` list analyzes Rust
-alone. On a PR, read the summary comment it posts on the
+Add a language you start using later. Marker-based detection applies
+whenever no `enabled` list is set, so a `ripr.toml` that only tunes other
+settings keeps the detected languages. On a PR, read the summary comment it posts on the
 conversation (one comment, updated on every push; same-repository PRs only), then the job summary
 and the linked artifacts for the evidence and suggested test.
 The generated workflow is non-blocking by default; a policy gate is a separate,
