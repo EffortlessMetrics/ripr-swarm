@@ -17,4 +17,4 @@ jobs:
         run: cargo test -p ripr --lib framed_lsp_saved_workspace_session -- --nocapture
       - name: all lsp tests
         if: always()
-        run: cargo test -p ripr --lib lsp::
+        run: cargo test -p ripr --lib 'lsp::'
