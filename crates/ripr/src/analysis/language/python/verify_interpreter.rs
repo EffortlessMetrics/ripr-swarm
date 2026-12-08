@@ -266,11 +266,29 @@ fn test_imports_bare_src_package(
         code.iter().any(|statement| {
             dynamic_import_may_need(statement, "import_module", &needs)
                 || dynamic_import_may_need(statement, "__import__", &needs)
-                || statement.starts_with("pytest_plugins")
+                || assigns_pytest_plugins(statement)
         }) || code
             .iter()
             .flat_map(|statement| imported_module_heads(statement))
             .any(&needs)
+    })
+}
+
+/// Whether `statement` assigns `pytest_plugins` (`pytest_plugins = [...]`,
+/// `pytest_plugins += ...`, or a chained `alias = pytest_plugins = [...]`).
+/// The name only inside a string or expression is not an assignment.
+fn assigns_pytest_plugins(statement: &str) -> bool {
+    let Some((targets, _)) = statement.rsplit_once('=') else {
+        return false;
+    };
+    targets.split('=').any(|target| {
+        target
+            .trim()
+            .trim_end_matches(['+', '-', '*', '/', '|', '&', ':'])
+            .trim_end()
+            .split(':')
+            .next()
+            .is_some_and(|name| name.trim() == "pytest_plugins")
     })
 }
 
@@ -294,9 +312,15 @@ fn dynamic_import_may_need(statement: &str, call: &str, needs: &dyn Fn(&str) -> 
         else {
             return true;
         };
-        let Some(module) = argument[1..].split(quote).next() else {
+        // Only a complete plain literal is read: `"json"` followed by `)` or
+        // `,`. Concatenation, escapes or any other expression counts as a need.
+        let Some((module, rest)) = argument[1..].split_once(quote) else {
             return true;
         };
+        let complete = rest.trim_start().starts_with([')', ',']);
+        if !complete || module.contains('\\') {
+            return true;
+        }
         let head = module.split('.').next().unwrap_or_default();
         head.is_empty() || needs(head)
     })
@@ -311,7 +335,11 @@ fn dynamic_import_may_need(statement: &str, call: &str, needs: &dyn Fn(&str) -> 
 fn python_logical_statements(text: &str) -> Vec<String> {
     let mut statements = Vec::new();
     for line in text.lines() {
+        // Also read the whole line: a `#` inside a string (`str('#'); import
+        // acme`) must not cut off a later statement. Reading comment text as
+        // code can only add a need, never hide one.
         split_statements(line.split('#').next().unwrap_or_default(), &mut statements);
+        split_statements(line, &mut statements);
     }
     let mut current = String::new();
     let mut depth = 0_i32;
@@ -469,7 +497,14 @@ fn conftest_dirs(project: &Path, test_dir: Option<&Path>) -> Vec<std::path::Path
 /// treated as establishing the import, so this never under-reports.
 fn conftest_edits_sys_path(project: &Path, test_dir: Option<&Path>) -> bool {
     conftest_dirs(project, test_dir).iter().any(|dir| {
-        std::fs::read_to_string(dir.join("conftest.py")).is_ok_and(|text| text.contains("sys.path"))
+        // Only code counts: a `# sys.path` comment edits nothing.
+        std::fs::read_to_string(dir.join("conftest.py")).is_ok_and(|text| {
+            text.lines().any(|line| {
+                line.split('#')
+                    .next()
+                    .is_some_and(|code| code.contains("sys.path"))
+            })
+        })
     })
 }
 

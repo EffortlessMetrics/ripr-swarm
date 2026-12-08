@@ -279,7 +279,15 @@ fn unreadable_conftest_keeps_the_cap() -> Result<(), String> {
 fn intermediate_conftest_imports_and_path_edits_count() -> Result<(), String> {
     let through_src = "from src.acme.price import discount\n\n\ndef test_discount():\n    assert discount(10, 10) > 0\n";
     let bare = "from acme.price import discount\n\n\ndef test_discount():\n    assert discount(10, 10) > 0\n";
-    let cases: [Case; 3] = [
+    let cases: [Case; 4] = [
+        (
+            "sys.path only in an intermediate conftest comment",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                ("tests/conftest.py", "# sys.path\n"),
+            ],
+            "medium",
+        ),
         (
             "namespace-only nested test",
             vec![("tests/unit/test_price.py", through_src)],
@@ -354,7 +362,46 @@ fn import_spellings_the_scan_cannot_clear_are_not_high() -> Result<(), String> {
     let spaced_call = test(
         "import importlib\nprice = importlib.import_module (\"acme.price\")\nfrom src.acme.price import discount",
     );
-    let cases: [Case; 18] = [
+    let via_src = "from src.acme.price import discount";
+    let concatenated = test(&format!(
+        "import importlib\nprice = importlib.import_module(\"ac\" + \"me.price\")\n{via_src}"
+    ));
+    let escaped = test(&format!(
+        "import importlib\nprice = importlib.import_module(\"\\x61cme.price\")\n{via_src}"
+    ));
+    let dunder_concat = test(&format!("price = __import__('a' + 'cme.price')\n{via_src}"));
+    let cases: [Case; 23] = [
+        (
+            "concatenated import_module argument",
+            vec![("tests/test_price.py", concatenated.as_str())],
+            "medium",
+        ),
+        (
+            "escaped import_module literal",
+            vec![("tests/test_price.py", escaped.as_str())],
+            "medium",
+        ),
+        (
+            "concatenated __import__ argument",
+            vec![("tests/test_price.py", dunder_concat.as_str())],
+            "medium",
+        ),
+        (
+            "chained pytest_plugins assignment",
+            vec![
+                ("tests/test_price.py", plugins.as_str()),
+                ("conftest.py", "alias = pytest_plugins = [\"acme.price\"]\n"),
+            ],
+            "medium",
+        ),
+        (
+            "quoted hash before an import on the same line",
+            vec![
+                ("tests/test_price.py", plugins.as_str()),
+                ("conftest.py", "MARK = str('#'); import acme\n"),
+            ],
+            "medium",
+        ),
         (
             "whitespace before the import_module call",
             vec![("tests/test_price.py", spaced_call.as_str())],
