@@ -1001,6 +1001,15 @@ fn check_inner(
             "--color" => {
                 i += 1;
                 let value = expect_value(args, i, "--color")?;
+                // An empty value names the flag as the refusal token, like
+                // the other value flags; an empty unknown-value token would
+                // not validate against the CLI refusal schema.
+                if value.trim().is_empty() {
+                    return Err(crate::cli::usage_refusal::empty_value(
+                        "--color",
+                        "--color requires a value: auto, always, or never",
+                    ));
+                }
                 color_choice = Some(match value {
                     "auto" => crate::output::style::ColorChoice::Auto,
                     "always" => crate::output::style::ColorChoice::Always,
