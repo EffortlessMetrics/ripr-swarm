@@ -4,4 +4,4 @@
   every extended-header section (rename, copy, mode, binary, new, deleted,
   symlink, submodule, quoted path), and structurally mutated
   `receipt check` and `gate evaluate --pr-guidance` JSON inputs. A seed test
-  proves each unmutated seed reaches validation (#17443).
+  proves each unmutated seed reaches validation (#17540).
