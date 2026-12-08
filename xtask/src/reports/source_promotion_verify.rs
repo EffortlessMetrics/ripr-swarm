@@ -966,7 +966,7 @@ fn digest_lines(values: &[String]) -> String {
     let mut hasher = Sha256::new();
     for value in values {
         hasher.update(value.as_bytes());
-        hasher.update([b'\n']);
+        hasher.update(b"\n");
     }
     format!("sha256:{:x}", hasher.finalize())
 }

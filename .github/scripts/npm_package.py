@@ -67,7 +67,7 @@ def source_contract(root=ROOT):
     require(parts is not None, "prerelease version required")
     python_version = parts[1] + {"alpha": "a", "beta": "b", "rc": "rc"}[parts[2]] + parts[3]
     toolchain = re.search(r'^channel = "([^"]+)"$', (root / "rust-toolchain.toml").read_text(), re.MULTILINE)
-    require(toolchain is not None and toolchain[1] == "1.95.0", "unsupported native build toolchain")
+    require(toolchain is not None and toolchain[1] == "1.100.0", "unsupported native build toolchain")
     features = re.search(r"^features = (\[[^\n]+\])$", (root / "packaging/python/pyproject.toml").read_text(), re.MULTILINE)
     require(features is not None and json.loads(features[1]) == ["lang-python", "lang-rust", "lang-typescript"], "native adapter feature contract changed")
     return dict(schema_version=2, repository=REPOSITORY, native_version=version, python_version=python_version,

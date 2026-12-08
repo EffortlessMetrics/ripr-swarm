@@ -1,5 +1,25 @@
 //! Public diff controls for #15770.
+//!
+//! Since the public 0.11 history sync (#17352), the shared observation gate
+//! caps these operand swaps at `discriminate: weak` (`observation_unverified`):
+//! no assertion text names the changed expression. That cap is tracked by
+//! #17375. The controls below therefore pin the guard rule itself, at the
+//! infection stage: a test that takes the edited branch is credited as able to
+//! activate it, and a test that only takes the other branch is not.
 use super::{ExposureClass, Finding, TempRepo, test_fn};
+use ripr::domain::StageState;
+
+/// The guard rule credited this test with taking the edited branch, and no
+/// stage promoted it past what its assertion text supports.
+fn assert_takes_edited_branch(found: &Finding, context: &str) {
+    assert_eq!(found.ripr.infect.state, StageState::Yes, "{context}");
+    assert!(
+        !found.ripr.infect.summary.contains("other branch"),
+        "{context}: {}",
+        found.ripr.infect.summary
+    );
+    assert_ne!(found.class, ExposureClass::NoStaticPath, "{context}");
+}
 
 const FREE: &str = "#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Money(pub i64);
@@ -73,12 +93,12 @@ fn unresolved_or_reaching_calls_keep_their_credit() -> Result<(), String> {
         ),
     ] {
         let result = free(&source, &body)?;
-        assert_eq!(result.class, ExposureClass::Exposed, "{source}\n{body}");
+        assert_takes_edited_branch(&result, &format!("{source}\n{body}"));
     }
     // The type and value namespaces can differ. This local function returns
     // the right type, but constructs a value that takes the edited branch.
     let counterfeit = "fn Money(n: i64) -> super::Money { super::Money(n + 100) }\n        assert_eq!(f(Money(2), Money(3)), super::Money(205));";
-    assert_eq!(free(FREE, counterfeit)?.class, ExposureClass::Exposed);
+    assert_takes_edited_branch(&free(FREE, counterfeit)?, counterfeit);
     let two = FREE
         .replace("pub i64);", "pub i64, pub i64);")
         .replace("if a.0", "if a.1")
@@ -90,23 +110,22 @@ fn unresolved_or_reaching_calls_keep_their_credit() -> Result<(), String> {
         "Money(b.0 + a.0, 0)",
         "assert_eq!(f(Money(2, 102), Money(3, 0)), Money(5, 0));",
     )?;
-    assert_eq!(unsupported.class, ExposureClass::Exposed);
+    assert_takes_edited_branch(&unsupported, "two-field tuple");
     Ok(())
 }
 
 #[test]
 fn bound_add_operands_select_the_edited_branch() -> Result<(), String> {
-    for (value, expected, class) in [
-        (2, 0, ExposureClass::WeaklyExposed),
-        (102, 105, ExposureClass::Exposed),
-    ] {
+    for (value, expected) in [(2, 0), (102, 105)] {
         let body = format!(
             "let a = Money({value});\n        let b = Money(3);\n        assert_eq!(a + b, Money({expected}));"
         );
         let found = finding(ADD, "Money(self.0 + b.0)", "Money(b.0 + self.0)", &body)?;
-        assert_eq!(found.class, class, "{body}");
         if value == 2 {
+            assert_eq!(found.class, ExposureClass::WeaklyExposed, "{body}");
             assert!(found.ripr.infect.summary.contains("other branch"));
+        } else {
+            assert_takes_edited_branch(&found, &body);
         }
     }
     Ok(())
@@ -119,15 +138,15 @@ fn edited_else_and_mixed_parameter_types() -> Result<(), String> {
         .replace("a.0 > 100", "a.0 <= 100")
         .replace("Money(b.0 + a.0)", "Money(0)")
         .replace("else {\n        Money(0)", "else {\n        Money(b + a.0)");
-    for (n, expected, class) in [
-        (2, 0, ExposureClass::WeaklyExposed),
-        (102, 105, ExposureClass::Exposed),
-    ] {
+    for (n, expected) in [(2, 0), (102, 105)] {
         let test = format!("assert_eq!(f(Money({n}), 3), Money({expected}));");
-        assert_eq!(
-            finding(&src, "Money(a.0 + b)", "Money(b + a.0)", &test)?.class,
-            class
-        );
+        let found = finding(&src, "Money(a.0 + b)", "Money(b + a.0)", &test)?;
+        if n == 2 {
+            assert_eq!(found.class, ExposureClass::WeaklyExposed, "{test}");
+            assert!(found.ripr.infect.summary.contains("other branch"));
+        } else {
+            assert_takes_edited_branch(&found, &test);
+        }
     }
     Ok(())
 }

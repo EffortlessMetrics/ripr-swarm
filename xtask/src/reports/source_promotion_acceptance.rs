@@ -122,8 +122,10 @@ fn deserialize_bytes_hex<'de, D: serde::Deserializer<'de>>(
     };
     Ok(encoded
         .as_bytes()
-        .chunks_exact(2)
-        .map(|pair| (nibble(pair[0]) << 4) | nibble(pair[1]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&[high, low]| (nibble(high) << 4) | nibble(low))
         .collect())
 }
 #[derive(Deserialize)]

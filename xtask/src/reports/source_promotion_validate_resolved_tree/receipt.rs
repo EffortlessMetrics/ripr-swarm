@@ -534,8 +534,5 @@ pub(crate) fn resolved_tree_receipt_is_admissible(report: &Value) -> bool {
         Some(commands) => commands,
         None => return false,
     };
-    if !commands_are_terminal_green(commands) {
-        return false;
-    }
-    true
+    commands_are_terminal_green(commands)
 }

@@ -106,13 +106,7 @@ fn parse_named_values(args: &[String]) -> Result<BTreeMap<String, String>, Strin
         return Err("resolution arguments must be --name value pairs".to_string());
     }
     let mut values = BTreeMap::new();
-    for pair in args.chunks_exact(2) {
-        let name = pair
-            .first()
-            .ok_or_else(|| "named argument pair is missing its name".to_string())?;
-        let value = pair
-            .get(1)
-            .ok_or_else(|| format!("named argument {name} is missing its value"))?;
+    for [name, value] in args.as_chunks::<2>().0 {
         if !name.starts_with("--") {
             return Err(format!("expected named argument, found {name}"));
         }

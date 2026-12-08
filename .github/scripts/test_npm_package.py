@@ -142,7 +142,7 @@ def native_evidence_fixture():
                    scope="linux-x64-glibc-only", features=["lang-python", "lang-rust", "lang-typescript"],
                    wheel=dict(filename=filename, sha256=pin["wheel_sha256"], tag=qualification["platform_tag"],
                               installed_payload_sha256=pin["payload_sha256"]),
-                   toolchain=dict(rustc="rustc 1.95.0 (fixture)\nhost: x86_64-unknown-linux-gnu\n"))
+                   toolchain=dict(rustc="rustc 1.100.0 (fixture)\nhost: x86_64-unknown-linux-gnu\n"))
     files = {"qualification.json": PACKAGE.canonical(qualification),
              "wheel-receipt.json": PACKAGE.canonical(receipt), "wheelhouse/" + filename: wheel}
     archive = zip_bytes(files)
