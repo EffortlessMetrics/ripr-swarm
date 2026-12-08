@@ -517,7 +517,7 @@ pub(crate) fn ts_match_object_listed_field_limitation(
                         candidate.test.evidence_line(assertion)
                     ),
                     why_not_actionable: format!(
-                        "the test's `{}(...)` lists field `{key}`, which the changed line sets, so it may already compare the changed value; the adapter cannot tell which object the changed line builds",
+                        "the test's `{}(...)` lists field `{key}`, which the change writes, but ripr cannot confirm that it compares the value the changed line builds",
                         assertion.matcher
                     ),
                     repair_route: "analysis/typescript-match-object-field-pin",
