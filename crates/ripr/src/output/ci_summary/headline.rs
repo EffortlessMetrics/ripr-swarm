@@ -81,7 +81,9 @@ pub(super) fn headline_lines(report: &Value) -> Vec<String> {
             .filter(|command| command.starts_with("ripr agent repair "))
             .filter(|command| is_plain_command(command))
         {
-            lines.push(format!("- Next step: {}", code_span(command)));
+            // #17620: the public `ripr repair` spelling `ripr check` prints.
+            let command = crate::output::evidence_record::displayed_repair_start(command);
+            lines.push(format!("- Next step: {}", code_span(&command)));
         }
     } else {
         lines.push("- The report lists a count without individual spot details.".to_string());
