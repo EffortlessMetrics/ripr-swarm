@@ -1170,6 +1170,24 @@ fn override_values_through_variants_aliases_and_moves_run_the_override() -> Resu
             "",
             "let f = |\u{df}: Square| \u{df}.area();\n    assert_eq!(f(Square(3)), 7);",
         ),
+        (
+            "alias then clone",
+            "impl Clone for Square { fn clone(&self) -> Self { Square(self.0) } }\nimpl Clone for Circle { fn clone(&self) -> Self { Circle(self.0) } }\n",
+            "use shapes::Square as Circle;\n",
+            "let c = Circle(3);\n    let t = c.clone();\n    assert_eq!(t.area(), 7);",
+        ),
+        (
+            "type alias then clone",
+            "impl Clone for Square { fn clone(&self) -> Self { Square(self.0) } }\nimpl Clone for Circle { fn clone(&self) -> Self { Circle(self.0) } }\n",
+            "type Circle = shapes::Square;\n",
+            "let c = Circle(3);\n    assert_eq!(c.clone().area(), 7);",
+        ),
+        (
+            "trait param named Circle default body",
+            "impl Default for Square { fn default() -> Self { Square(3) } }\npub trait Mk2<Circle: Default> { fn mk2(&self) -> Circle { Circle::default() } }\nimpl Mk2<Square> for Circle {}\n",
+            "",
+            "let s = Circle(1).mk2();\n    assert_eq!(s.area(), 7);",
+        ),
     ] {
         assert_no_direct_credit_with_lib(lib, &shape_file(items, body))
             .map_err(|error| format!("{label}: {error}"))?;
@@ -1319,6 +1337,12 @@ fn default_values_through_variants_aliases_and_moves_keep_credit() -> Result<(),
             "pub const CI: &Circle = &Circle(3);\n",
             "",
             "assert_eq!(CI.area(), 7);",
+        ),
+        (
+            "clone of circle beside square clone keeps",
+            "impl Clone for Square { fn clone(&self) -> Self { Square(self.0) } }\nimpl Clone for Circle { fn clone(&self) -> Self { Circle(self.0) } }\n",
+            "",
+            "let c = Circle(3);\n    let t = c.clone();\n    assert_eq!(t.area(), 7);",
         ),
     ] {
         assert_direct_credit_with_lib(lib, &shape_file(items, body))
