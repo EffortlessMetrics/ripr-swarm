@@ -355,7 +355,7 @@ fn write_first_pr(repo: &Path, options: &FirstPrOptions) -> Result<(), String> {
         selected.gap_ledger = owner
             .select(Path::new(&options.gap_ledger), &root, &base)?
             .to_str()
-            .ok_or("invalid first-run ledger path")?
+            .ok_or("invalid first-run ledger path; pass a UTF-8 path to --gap-ledger")?
             .to_owned();
         &selected
     } else {

@@ -97,7 +97,7 @@ impl Transaction {
                 any(target_arch = "x86_64", target_arch = "aarch64")
             )
         )) {
-            return Err("safe first-run ledger locking is unavailable on this platform".into());
+            return Err("safe first-run ledger locking is unavailable on this platform; run the packet on a supported Windows, Linux, or macOS host".into());
         }
         crate::atomic_file::ensure_relative_output_contained(path)?;
         fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
@@ -162,7 +162,7 @@ impl Transaction {
         };
         let old = self
             .read_optional(ROLLBACK)?
-            .ok_or("missing first-run ledger rollback file")?;
+            .ok_or_else(|| format!("missing first-run ledger rollback file {}; use a backup to restore that file before retrying", self.dir.join(ROLLBACK).display()))?;
         if sha256_bytes(&old) != digest {
             return Err("first-run ledger rollback digest mismatch".into());
         }
