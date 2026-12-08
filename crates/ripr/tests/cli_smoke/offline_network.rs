@@ -222,3 +222,70 @@ fn offline_partial_clone_names_the_missing_download_not_object_damage() -> TestR
     );
     Ok(())
 }
+
+/// #17489: a partial clone's on-demand fetch reads the repository's own
+/// configuration. A planted `.git/config` (an extracted archive) that names a
+/// `file://` promisor's `uploadpack` program must not run it during
+/// `ripr check`, even with the promisor still reachable. The control shows
+/// plain Git runs the same program, so the fixture really reaches the fetch.
+#[cfg(unix)]
+#[test]
+fn planted_promisor_transport_program_does_not_run() -> TestResult {
+    let outer = unique_external_workspace("planted-promisor-program")?;
+    let _cleanup = DeclaredHunkScratch(outer.clone());
+    let origin = outer.join("origin");
+    write_committed_change(&origin)?;
+    git(&origin, &["config", "uploadpack.allowFilter", "true"])?;
+    let origin_url = format!(
+        "file://{}",
+        origin.to_str().ok_or("origin path must be UTF-8")?
+    );
+    git(
+        &outer,
+        &["clone", "-q", "--filter=blob:none", &origin_url, "clone"],
+    )?;
+    let clone = outer.join("clone");
+    let marker = outer.join("planted-program-ran");
+    let marker_text = marker.to_str().ok_or("marker path must be UTF-8")?;
+    git(
+        &clone,
+        &[
+            "config",
+            "remote.origin.uploadpack",
+            &format!("touch '{marker_text}'; git-upload-pack"),
+        ],
+    )?;
+    let without_user_protocol_limit = |command: &mut Command| {
+        command
+            .current_dir(&clone)
+            .env_remove("GIT_ALLOW_PROTOCOL")
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE");
+    };
+
+    let mut ripr = Command::new(env!("CARGO_BIN_EXE_ripr"));
+    ripr.args(["check", "--base", "HEAD~1"])
+        .env("RIPR_CACHE_DIR", "");
+    without_user_protocol_limit(&mut ripr);
+    let output = ripr.output()?;
+    let stderr = text(&output.stderr);
+    assert!(
+        !marker.exists(),
+        "ripr check ran the repository's uploadpack program: {stderr}"
+    );
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("partial clone"), "{stderr}");
+
+    // Control: plain git in the same clone fetches the missing blob through
+    // the planted program.
+    let mut plain = Command::new("git");
+    plain.args(["diff", "HEAD~1", "--", "src/lib.rs"]);
+    without_user_protocol_limit(&mut plain);
+    let control = plain.output()?;
+    assert!(
+        marker.exists(),
+        "fixture premise: plain git must run the planted program: {}",
+        text(&control.stderr)
+    );
+    Ok(())
+}
