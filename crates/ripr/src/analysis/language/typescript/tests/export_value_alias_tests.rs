@@ -124,3 +124,70 @@ fn an_alias_of_a_let_or_derived_binding_stays_unrelated() -> Result<(), String> 
     }
     Ok(())
 }
+
+#[test]
+fn an_alias_of_a_named_default_function_relates_like_an_explicit_rename() -> Result<(), String> {
+    let function = |export: &str| {
+        format!(
+            "type P = (n: number) => number;\nexport default function scaleImpl(n: number): number {{\n{CHANGED}\n    return n * 2;\n  }}\n  return n;\n}}\n{export}\n"
+        )
+    };
+    let baseline = finding(
+        "eva-default-explicit-rename",
+        &workspace(function("export { scaleImpl as scale };")),
+    )?;
+    assert_eq!(
+        reasons(&baseline),
+        vec![Some(RelationReason::ReExportChainFollowed)],
+        "the explicit rename baseline reaches the owner"
+    );
+    let finding = finding(
+        "eva-default-alias",
+        &workspace(function("export const scale = scaleImpl as P;")),
+    )?;
+    assert_eq!(reasons(&finding), reasons(&baseline));
+    assert_eq!(finding.class, baseline.class);
+    Ok(())
+}
+
+/// A `const` alias is its own export binding. Two star sources that export
+/// `scale` as the alias and as the original are ambiguous, as in ECMAScript,
+/// while two that both forward the original stay one binding.
+#[test]
+fn a_const_alias_stays_a_distinct_binding_in_star_ambiguity() -> Result<(), String> {
+    let source = owner(
+        "const",
+        "export { scaleImpl };\nexport const alias = scaleImpl as P;",
+    );
+    let barrels = |second: &str| {
+        vec![
+            ("src/scale.ts", source.clone()),
+            (
+                "src/a.ts",
+                "export { scaleImpl as scale } from './scale';\n".to_string(),
+            ),
+            (
+                "src/b.ts",
+                format!("export {{ {second} as scale }} from './scale';\n"),
+            ),
+            (
+                "src/index.ts",
+                "export * from './a';\nexport * from './b';\n".to_string(),
+            ),
+        ]
+    };
+    let same = finding("eva-star-same-binding", &barrels("scaleImpl"))?;
+    assert_eq!(
+        reasons(&same),
+        vec![Some(RelationReason::ReExportChainFollowed)],
+        "two forwards of one binding are not ambiguous"
+    );
+    let mixed = finding("eva-star-alias-and-original", &barrels("alias"))?;
+    assert!(
+        mixed.related_tests.is_empty(),
+        "the alias and the original are different bindings: {:?}",
+        mixed.related_tests
+    );
+    assert_eq!(mixed.class, ExposureClass::NoStaticPath);
+    Ok(())
+}
