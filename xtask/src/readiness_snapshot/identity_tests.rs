@@ -132,46 +132,65 @@ fn rehearsal_identity_rejects_index_masks_and_uses_committed_bytes() -> Result<(
 #[cfg(unix)]
 #[test]
 fn rehearsal_identity_does_not_execute_configured_helpers() -> Result<(), String> {
-    let fixture = Fixture::new()?;
-    let monitor_marker = fixture.root.join(".git/fsmonitor-marker");
-    fs::write(
-        fixture.root.join(".git/fsmonitor.sh"),
-        "#!/bin/sh\nprintf helper > .git/fsmonitor-marker\nprintf 'token\\0'\n",
-    )
-    .map_err(|e| e.to_string())?;
-    fixture.git(&["config", "core.fsmonitor", "sh .git/fsmonitor.sh"])?;
-    assert!(git_worktree_clean()?);
-    assert!(!monitor_marker.exists(), "planning executed fsmonitor");
-    fixture.git(&["config", "--unset", "core.fsmonitor"])?;
-    fs::write(
-        fixture.root.join(".gitattributes"),
-        "Cargo.lock filter=rehearsal\n",
-    )
-    .map_err(|e| e.to_string())?;
-    fixture.git(&["add", ".gitattributes"])?;
-    fixture.git(&[
-        "-c",
-        "user.name=Rehearsal Test",
-        "-c",
-        "user.email=rehearsal@example.invalid",
-        "commit",
-        "-qm",
-        "attributes",
-    ])?;
-    for key in ["filter.rehearsal.clean", "filter.rehearsal.process"] {
-        fixture.git(&["config", key, "sh .git/clean.sh"])?;
-        fs::write(
-            fixture.root.join(".git/clean.sh"),
-            "#!/bin/sh\nprintf helper > .git/clean-marker\ncat\n",
-        )
-        .map_err(|e| e.to_string())?;
-        fs::write(fixture.root.join("Cargo.lock"), "changed-lock\n").map_err(|e| e.to_string())?;
-        assert!(git_worktree_clean().is_err(), "accepted helper {key}");
-        assert!(
-            !fixture.root.join(".git/clean-marker").exists(),
-            "planning executed {key}"
+    const CHILD: &str = "RIPR_REHEARSAL_FILTER_CASE";
+    const NAME: &str = "readiness_snapshot::identity_tests::rehearsal_identity_does_not_execute_configured_helpers";
+    if let Ok(case) = std::env::var(CHILD) {
+        let fixture = Fixture::new()?;
+        let missing = ".git/absent-rehearsal-helper";
+        assert!(!fixture.root.join(missing).exists());
+        fixture.git(&["config", "core.fsmonitor", missing])?;
+        match case.as_str() {
+            "fsmonitor" => {
+                let effective =
+                    super::identity::git_output(&["config", "--get", "core.fsmonitor"])?;
+                assert!(effective.status.success());
+                assert_eq!(effective.stdout.as_slice(), b"false\n");
+                assert!(git_worktree_clean()?);
+                return Ok(());
+            }
+            "ambient" => {
+                fixture.git(&["config", "--global", "filter.unused.clean", missing])?;
+            }
+            "clean" | "process" => {
+                fs::write(
+                    fixture.root.join(".gitattributes"),
+                    "Cargo.lock filter=rehearsal\n",
+                )
+                .map_err(|e| e.to_string())?;
+                fs::write(fixture.root.join("Cargo.lock"), "changed-lock\n")
+                    .map_err(|e| e.to_string())?;
+                fixture.git(&["config", &format!("filter.rehearsal.{case}"), missing])?;
+            }
+            _ => return Err(format!("unknown filter fixture case: {case}")),
+        }
+        assert_eq!(
+            git_worktree_clean().unwrap_err(),
+            "source inspection refuses configured clean/process filter helpers"
         );
-        fixture.git(&["config", "--unset", key])?;
+        return Ok(());
+    }
+
+    let executable = std::env::current_exe().map_err(|e| e.to_string())?;
+    for case in ["fsmonitor", "ambient", "clean", "process"] {
+        let output = std::process::Command::new(&executable)
+            .args(["--exact", NAME, "--nocapture"])
+            .current_dir("/")
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").ok_or("missing PATH")?)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            // Every fixture Git command runs from its own repository root.
+            .env("GIT_CONFIG_GLOBAL", ".git/rehearsal-global-config")
+            .env("GIT_TEMPLATE_DIR", "")
+            .env("GIT_ATTR_NOSYSTEM", "1")
+            .env(CHILD, case)
+            .output()
+            .map_err(|e| e.to_string())?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{case}: {stdout} {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
     Ok(())
 }
