@@ -53,11 +53,11 @@ fn call_wrapper_payload_function(body: &str) -> Option<(String, String)> {
     let mut shared_type: Option<String> = None;
     for param in param_list.params() {
         let ty = param.ty()?.syntax().text().to_string();
-        if !is_primitive_integer(ty.trim()) || shared_type.as_deref().is_some_and(|seen| seen != ty)
-        {
+        let ty = ty.trim();
+        if !is_primitive_integer(ty) || shared_type.as_deref().is_some_and(|seen| seen != ty) {
             return None;
         }
-        shared_type = Some(ty);
+        shared_type = Some(ty.to_string());
     }
     let payload_type = shared_type?;
     let statements = function.body()?.stmt_list()?;
@@ -98,7 +98,7 @@ fn call_wrapper_payload_function(body: &str) -> Option<(String, String)> {
             "fn {}{} -> {} {{\n    {}\n}}\n",
             function.name()?.text(),
             param_list.syntax().text(),
-            payload_type.trim(),
+            payload_type,
             payload.syntax().text()
         ),
     ))
