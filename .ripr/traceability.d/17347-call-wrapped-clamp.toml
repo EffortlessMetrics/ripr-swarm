@@ -1,0 +1,13 @@
+# A clamp passed through a shared call wrapper is read through the call (#17347).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/tests.rs::a_shared_call_wrapper_hides_a_clamp_no_asserted_input_reaches",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/tests.rs::a_shared_call_wrapper_input_past_the_clamp_keeps_the_credit",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/tests.rs::a_call_wrapper_peel_refuses_casts_mixed_parameters_and_different_callees",
+]
+fixtures = [
+  "fixtures/invisible_change_call_wrapped_clamp",
+  "fixtures/call_wrapped_clamp_separating_input_exposed",
+]
+code = ["crates/ripr/src/analysis/test_grip_evidence/value_contradiction/call_wrapper_peel.rs"]
