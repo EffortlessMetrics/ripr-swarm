@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: removing a value from a literal membership set (`value.casefold() in {"1", "true", "y"}`) no longer reads `exposed` when `value` is read from the environment (`os.environ.get`, `os.getenv`, `os.environ[...]`) and tests set it with `monkeypatch.setenv` or `mock.patch.dict(os.environ, ...)`. Those settings are not read as inputs, so the finding names the removed value as the missing check instead (#17643).
