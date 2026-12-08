@@ -25,6 +25,9 @@
 //!   moved (`let t = s`) or borrowed (`let r = &b`) local, and the
 //!   qualified calls `<dyn Shape>::area(&*s)`, `Shape::area(s.as_ref())`
 //!   and `Shape::area(&*v[0])`.
+//! - a move chain past the hop limit, a block tail (`{ s }`, `{ ..; s }`),
+//!   a clone, a block initializer holding statements, and an indexed
+//!   element, field or closure parameter of a test that names `Square`.
 //!
 //! The controls call a type that keeps the default, so their credit stays.
 
@@ -448,6 +451,178 @@ fn further_receiver_spellings_of_a_default_type_keep_credit() -> Result<(), Stri
         (
             "a moved local whose source is shadowed after the move",
             "let s = Box::new(Circle(3));\n    let t = s;\n    let s = Box::new(Square(3));\n    assert_eq!(t.area(), 7);\n    assert_eq!(s.base(), 3);",
+        ),
+    ] {
+        assert_direct_credit(&shape_test(body)).map_err(|error| format!("{label}: {error}"))?;
+    }
+    Ok(())
+}
+
+/// Each receiver this cannot read past (a chain beyond the hop limit, a
+/// block tail, a clone, an untyped place or parameter) may hold the
+/// overriding `Square`, so none is a direct owner call.
+#[test]
+fn unread_receivers_of_an_override_get_no_credit() -> Result<(), String> {
+    for (label, body) in [
+        (
+            "a move chain past the hop limit",
+            "let a = Box::new(Square(3));\n    let b = a;\n    let c = b;\n    let d = c;\n    let e = d;\n    let f = e;\n    let g = f;\n    assert_eq!(g.area(), 7);",
+        ),
+        (
+            "a block tail",
+            "let s = Box::new(Square(3));\n    let t = { s };\n    assert_eq!(t.area(), 7);",
+        ),
+        (
+            "a block tail bound inside the block",
+            "let t = { let s = Box::new(Square(3)); s };\n    assert_eq!(t.area(), 7);",
+        ),
+        (
+            "a clone",
+            "let s: std::rc::Rc<dyn Shape> = std::rc::Rc::new(Square(3));\n    let t = s.clone();\n    assert_eq!(t.area(), 7);",
+        ),
+        (
+            "Rc::clone",
+            "let s: std::rc::Rc<dyn Shape> = std::rc::Rc::new(Square(3));\n    let t = std::rc::Rc::clone(&s);\n    assert_eq!(t.area(), 7);",
+        ),
+        (
+            "a block initializer holding a statement",
+            "let s = { let x = 3; Box::new(Square(x)) };\n    assert_eq!(s.area(), 7);",
+        ),
+        (
+            "a closure parameter, qualified",
+            "let f = |s: Box<Square>| Shape::area(&*s);\n    assert_eq!(f(Box::new(Square(3))), 7);",
+        ),
+        (
+            "a closure parameter, method",
+            "let f = |s: Box<Square>| s.area();\n    assert_eq!(f(Box::new(Square(3))), 7);",
+        ),
+        (
+            "an indexed element, qualified",
+            "let v = vec![Square(3)];\n    assert_eq!(Shape::area(&v[0]), 7);",
+        ),
+        (
+            "an indexed element, method",
+            "let v = vec![Square(3)];\n    assert_eq!(v[0].area(), 7);",
+        ),
+        (
+            "a field, qualified",
+            "struct H { s: Square }\n    let h = H { s: Square(3) };\n    assert_eq!(Shape::area(&h.s), 7);",
+        ),
+        (
+            "a field, method",
+            "struct H { s: Square }\n    let h = H { s: Square(3) };\n    assert_eq!(h.s.area(), 7);",
+        ),
+        (
+            "a three-hop move chain",
+            "let a = Box::new(Square(3));\n    let b = a;\n    let c = b;\n    let d = c;\n    assert_eq!(d.area(), 7);",
+        ),
+        (
+            "an uppercase closure parameter, method",
+            "let f = |S: Box<Square>| S.area();\n    assert_eq!(f(Box::new(Square(3))), 7);",
+        ),
+        (
+            "an uppercase closure parameter, qualified",
+            "let f = |S: Box<Square>| Shape::area(&*S);\n    assert_eq!(f(Box::new(Square(3))), 7);",
+        ),
+        (
+            "an uppercase helper parameter",
+            "fn run(S: &Square) -> u32 { S.area() }\n    assert_eq!(run(&Square(3)), 7);",
+        ),
+    ] {
+        assert_no_direct_credit(&shape_test(body)).map_err(|error| format!("{label}: {error}"))?;
+    }
+    Ok(())
+}
+
+/// An uppercase closure or helper parameter is a local even when another
+/// module declares a unit struct, `const` or `static` of the same name: the
+/// parameter binds the name in its own scope, so it may hold the overriding
+/// `Square` and gets no credit.
+#[test]
+fn uppercase_parameters_beside_a_same_named_item_get_no_credit() -> Result<(), String> {
+    for (label, item, body) in [
+        (
+            "a unit struct in another module, closure",
+            "mod other { pub struct S; }",
+            "let f = |S: Box<Square>| S.area();\n    assert_eq!(f(Box::new(Square(3))), 7);",
+        ),
+        (
+            "a const in another module, closure",
+            "mod other { pub const S: u32 = 1; }",
+            "let f = |S: Box<Square>| Shape::area(&*S);\n    assert_eq!(f(Box::new(Square(3))), 7);",
+        ),
+        (
+            "a static in another module, helper parameter",
+            "mod other { pub static S: u32 = 1; }",
+            "fn run(S: &Square) -> u32 { S.area() }\n    assert_eq!(run(&Square(3)), 7);",
+        ),
+    ] {
+        assert_no_direct_credit(&format!(
+            "use shapes::*;\n{item}\n#[test]\nfn upper() {{\n    {body}\n}}\n"
+        ))
+        .map_err(|error| format!("{label}: {error}"))?;
+    }
+    Ok(())
+}
+
+/// Control: a unit struct, `const` or `static` that the test spells only
+/// where a value is read is that value, not an untied local (an uppercase
+/// closure or helper parameter binds a local, and stays refused above). A test that calls
+/// the overriding `Square`'s twin `Circle` through a unit struct beside an
+/// override keeps credit: one call runs the default.
+#[test]
+fn unit_struct_receivers_beside_an_override_keep_credit() -> Result<(), String> {
+    for body in [
+        "pub struct Dot;\nimpl Shape for Dot { fn base(&self) -> u32 { 1 } }\n#[test]\nfn mixed() {\n    assert_eq!(Square(3).area(), 7);\n    assert_eq!(Dot.area(), 3);\n}\n",
+        "pub struct Dot;\nimpl Shape for Dot { fn base(&self) -> u32 { 1 } }\n#[test]\nfn mixed_qualified() {\n    assert_eq!(Square(3).area(), 7);\n    assert_eq!(Shape::area(&Dot), 3);\n}\n",
+        "pub struct Dot;\nimpl Shape for Dot { fn base(&self) -> u32 { 1 } }\nconst DOT: Dot = Dot;\n#[test]\nfn mixed_const() {\n    assert_eq!(Square(3).area(), 7);\n    assert_eq!(DOT.area(), 3);\n}\n",
+        "pub struct Dot;\nimpl Shape for Dot { fn base(&self) -> u32 { 1 } }\nstatic DOT: Dot = Dot;\n#[test]\nfn mixed_static() {\n    assert_eq!(Square(3).area(), 7);\n    assert_eq!(Shape::area(&DOT), 3);\n}\n",
+    ] {
+        assert_direct_credit(&format!("use shapes::*;\n{body}"))?;
+    }
+    Ok(())
+}
+
+/// Control: the same untyped receivers in a test that names only `Circle`
+/// keep credit; the type names no override.
+#[test]
+fn untyped_receivers_of_a_default_type_keep_credit() -> Result<(), String> {
+    for (label, body) in [
+        (
+            "a block tail",
+            "let s = Box::new(Circle(3));\n    let t = { s };\n    assert_eq!(t.area(), 7);",
+        ),
+        (
+            "a block initializer holding a statement",
+            "let s = { let x = 3; Box::new(Circle(x)) };\n    assert_eq!(s.area(), 7);",
+        ),
+        (
+            "a closure parameter, qualified",
+            "let f = |s: Box<Circle>| Shape::area(&*s);\n    assert_eq!(f(Box::new(Circle(3))), 7);",
+        ),
+        (
+            "a closure parameter, method",
+            "let f = |s: Box<Circle>| s.area();\n    assert_eq!(f(Box::new(Circle(3))), 7);",
+        ),
+        (
+            "an indexed element, qualified",
+            "let v = vec![Circle(3)];\n    assert_eq!(Shape::area(&v[0]), 7);",
+        ),
+        (
+            "an indexed element, method",
+            "let v = vec![Circle(3)];\n    assert_eq!(v[0].area(), 7);",
+        ),
+        (
+            "a field, qualified",
+            "struct H { s: Circle }\n    let h = H { s: Circle(3) };\n    assert_eq!(Shape::area(&h.s), 7);",
+        ),
+        (
+            "a field, method",
+            "struct H { s: Circle }\n    let h = H { s: Circle(3) };\n    assert_eq!(h.s.area(), 7);",
+        ),
+        (
+            "a three-hop move chain",
+            "let a = Box::new(Circle(3));\n    let b = a;\n    let c = b;\n    let d = c;\n    assert_eq!(d.area(), 7);",
         ),
     ] {
         assert_direct_credit(&shape_test(body)).map_err(|error| format!("{label}: {error}"))?;

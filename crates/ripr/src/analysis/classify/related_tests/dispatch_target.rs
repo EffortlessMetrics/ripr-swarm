@@ -211,20 +211,33 @@ fn trait_object_call_may_run_override(
     index: &RustIndex,
 ) -> bool {
     use crate::analysis::classify::owner_pin::dyn_box;
-    let boxed_types = match trait_qualified_receiver(masked, at, trait_name) {
+    let qualified = trait_qualified_receiver(masked, at, trait_name);
+    // A place (`v[0]`, `h.s`) or a local with no readable `let` (a closure
+    // or pattern parameter) as the receiver or trait-qualified argument.
+    let untyped_argument = match qualified {
+        Some(QualifiedReceiver::Local(receiver)) => dyn_box::receiver_is_untied(test, receiver),
+        Some(QualifiedReceiver::Place) => true,
+        None => dyn_box::method_receiver_is_untyped(test, masked, at),
+    };
+    let boxed_types = match qualified {
         Some(QualifiedReceiver::Local(receiver)) => {
             dyn_box::local_receiver_types(test, masked, receiver, at, trait_name, index)
         }
         Some(QualifiedReceiver::Place) => dyn_box::element_receiver_types(test, trait_name),
         None => dyn_box::trait_object_receiver_types(test, masked, at, trait_name, index),
     };
-    let Some(boxed_types) = boxed_types else {
-        return false;
-    };
     let override_types: Option<Vec<String>> = override_ids
         .iter()
         .map(|id| impl_self_type_name(id).filter(|ty| declared_once(ty, index)))
         .collect();
+    let Some(boxed_types) = boxed_types else {
+        // An argument ripr cannot type may hold a value of any type the
+        // test names; naming an overriding type leaves the override open.
+        return untyped_argument
+            && override_types
+                .as_deref()
+                .is_some_and(|types| dyn_box::names_any_type(test, types));
+    };
     let Some(override_types) = override_types else {
         return true;
     };
