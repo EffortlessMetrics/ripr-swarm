@@ -1114,7 +1114,11 @@ module-qualified call or a result local that is an asserted operand
 Balanced parentheses also preserve a synchronous result, as in
 `result = (f(..))`; tuple construction and boolean fallbacks do not, #14803 and #14846); `changed_sink_token` from the changed-line token
 delta; `direct` through the channel a changed write reaches (rule 17);
-else `orthogonal`. A free-function owner's identity, delta-token and
+else `orthogonal`. When the token delta is empty and the changed line is
+control flow, the delta falls back to the line's tokens without the plain name
+a function or method owner's line assigns (`code = 200 if ok else 503`): that
+name is the owner's local, which no test reads, so `response.code` in an
+assertion is another object's field (#17644). A free-function owner's identity, delta-token and
 effect-channel credit need module identity. An empty owner or changed-sink token
 set does not itself establish observation. All owners, including `<module>` and
 one-letter free functions, require an assertion that satisfies a credit branch
