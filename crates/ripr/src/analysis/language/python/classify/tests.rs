@@ -6061,6 +6061,54 @@ fn loop_boundary_non_literal_elements_or_pins_keep_prior_class() -> Result<(), S
 }
 
 #[test]
+fn loop_boundary_empty_input_none_pin_beside_a_value_pin_is_infection_unknown() -> Result<(), String>
+{
+    // An empty input never enters the loop, so `owner([]) is None` cannot
+    // observe the changed comparison; beside a literal value pin the
+    // selector still reads unresolved, in one test or in two.
+    let source = "def largest(xs):\n    it = iter(xs)\n    try:\n        best = next(it)\n    except StopIteration:\n        return None\n    for x in it:\n        if x >= best:\n            best = x\n    return best\n";
+    for tests in [
+        "from src.subject import largest\n\ndef test_largest():\n    assert largest([1, 5, 3]) == 5\n    assert largest([]) is None\n",
+        "from src.subject import largest\n\ndef test_largest():\n    assert largest([1, 5, 3]) == 5\n\ndef test_empty():\n    assert largest(()) == None\n",
+    ] {
+        let finding = classify_edit_case(
+            source,
+            tests,
+            8,
+            "        if x > best:",
+            "        if x >= best:",
+        )?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::InfectionUnknown,
+            "{tests}: {finding:?}"
+        );
+        assert!(finding.recommended_next_step.is_none(), "{finding:?}");
+    }
+    // A `None` pin on a non-empty input, or an `is not None` check, is
+    // outside the rule and keeps the prior class.
+    for body in [
+        "assert largest([1, 5, 3]) == 5\n    assert largest([None]) is None",
+        "assert largest([1, 5, 3]) == 5\n    assert largest([]) is not None",
+    ] {
+        let tests = format!("from src.subject import largest\n\ndef test_largest():\n    {body}\n");
+        let finding = classify_edit_case(
+            source,
+            &tests,
+            8,
+            "        if x > best:",
+            "        if x >= best:",
+        )?;
+        assert_ne!(
+            finding.class,
+            ExposureClass::InfectionUnknown,
+            "{body}: {finding:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn loop_boundary_issue_repro_with_annotations_is_infection_unknown() -> Result<(), String> {
     // #12954's own repro: a generic annotated signature over the iterator
     // selector. The annotations do not change the closed body.

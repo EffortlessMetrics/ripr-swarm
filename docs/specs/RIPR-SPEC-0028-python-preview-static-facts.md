@@ -2679,6 +2679,10 @@ or passes the module on. Another import of the module (`import math as m`),
 a private attribute such as `math.__dict__`, a `"math"` string (a by-name lookup
 such as `sys.modules["math"]`) or a star import also refuses the seed. The
 result-alias form reads the test's own assignment; an earlier test's call
-assigned to a local of the same name does not stand in for it. The finding carries an infection stop
+assigned to a local of the same name does not stand in for it. An assertion
+that the owner call on an empty literal list or tuple `is None` (or `== None`)
+may sit beside those pins in any of these tests: the empty input never enters
+the loop, so it cannot observe the changed comparison. A `None` pin on a
+non-empty input or an `is not None` check is outside the rule. The finding carries an infection stop
 reason and no repair suggestion. Other source and test shapes retain their
 existing behavior.

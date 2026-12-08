@@ -2950,6 +2950,8 @@ mod call_line_text_tests;
 /// the first statement of a loop, observed by one direct literal-sequence or literal-tuple value
 /// assertion. The loop element and accumulator are not owner arguments, so a
 /// literal list alone does not place either operand at the changed boundary.
+/// An `owner([]) is None` (or `== None`) assertion on an empty literal input
+/// may sit beside those pins: the empty input never enters the loop (#12954).
 /// Identity assertions and other test shapes retain their existing treatment.
 pub(super) fn unresolved_loop_list_boundary(
     line: usize,
@@ -3253,11 +3255,21 @@ fn is_direct_integer_sequence_assertion(
         let Expr::Compare(compare) = expr else {
             return false;
         };
-        let ([ast::CmpOp::Eq], [right]) = (compare.ops.as_slice(), compare.comparators.as_slice())
-        else {
+        let (op, [right]) = (compare.ops.as_slice(), compare.comparators.as_slice()) else {
             return false;
         };
-        let observed = if selection_literal(right) {
+        // #12954: `owner([]) is None` (or `== None`) pins the empty input,
+        // which never enters the loop, so it cannot observe the changed
+        // comparison either way. It may sit beside the value pins; any other
+        // `None` comparison is outside the rule.
+        let none_pin = match op {
+            [ast::CmpOp::Is | ast::CmpOp::Eq] if is_none_constant(right) => true,
+            [ast::CmpOp::Eq] => false,
+            _ => return false,
+        };
+        let observed = if none_pin {
+            compare.left.as_ref()
+        } else if selection_literal(right) {
             compare.left.as_ref()
         } else if selection_literal(&compare.left) {
             right
@@ -3329,7 +3341,13 @@ fn is_direct_integer_sequence_assertion(
             Expr::Tuple(tuple) => &tuple.elts,
             _ => return false,
         };
+        if none_pin {
+            return elements.is_empty();
+        }
         !elements.is_empty() && elements.iter().all(selection_literal)
+    }
+    fn is_none_constant(expr: &Expr) -> bool {
+        matches!(expr, Expr::Constant(value) if matches!(value.value, ast::Constant::None))
     }
     !module.body.is_empty() && module.body.iter().all(|statement| {
         matches!(statement, Stmt::Assert(assertion) if assertion.msg.is_none() && value_pin(&assertion.test, owner, candidate))
