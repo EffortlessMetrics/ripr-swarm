@@ -85,7 +85,9 @@ Every `ripr_refresh` result carries a top-level `fresh_for_working_tree`
 (`true` for a saved-worktree snapshot or a committed one with no uncommitted
 edits outside the analysis; `false` after a failed attempt or with edits the
 analysis cannot see; `null` with no snapshot) and a `verify` block naming
-`ripr_refresh {"source": "worktree"}` as the re-check after editing tests. ripr
+`ripr_refresh {"source": "worktree"}` as the re-check after editing tests,
+except a failed refresh with no snapshot, which analyzed nothing and so
+omits `verify`; its failure `recovery` is the next step (#17486). ripr
 runs no tests; run them yourself. A refresh whose attempt failed returns
 `isError: true`; the document keeps the typed `attempt.failure` and the
 `last_known_good` snapshot. `ripr_get_gap` bounds

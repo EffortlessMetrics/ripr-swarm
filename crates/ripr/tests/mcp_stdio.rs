@@ -4108,7 +4108,8 @@ fn structured_tool_success(reply: &Value, context: &str) -> Result<Value, String
     // be true exactly then (#11571). Every other success must be isError:false.
     let failed_refresh = result.pointer("/structuredContent/attempt/state")
         == Some(&json!("failed"))
-        && result.pointer("/structuredContent/verify").is_some();
+        && result.pointer("/structuredContent/schema_version")
+            == Some(&json!("ripr-mcp-refresh-v1"));
     let is_error = result
         .pointer("/isError")
         .and_then(Value::as_bool)

@@ -3859,7 +3859,9 @@ fn refresh_document_explains_an_empty_scope() -> Result<(), String> {
             ));
         }
         // No last-good snapshot: no hint at all, even with a desired base
-        // pending; only the verify route falls back to the request's base.
+        // pending. With the failed attempt still recorded there is nothing
+        // to re-check, so no verify route either (#17486); without the
+        // failure the route falls back to the request's base.
         let snapshot_slot = session.last_good.take();
         let no_snapshot_doc = refresh_document(&session);
         if no_snapshot_doc.get("empty_scope_hint").is_some() {
@@ -3867,12 +3869,20 @@ fn refresh_document_explains_an_empty_scope() -> Result<(), String> {
                 "no last-good snapshot must yield no hint: {no_snapshot_doc}"
             ));
         }
-        let no_snapshot = no_snapshot_doc["verify"]["mcp"]["arguments"].clone();
+        if no_snapshot_doc.get("verify").is_some() {
+            return Err(format!(
+                "a failed attempt with no snapshot must offer no verify route: {no_snapshot_doc}"
+            ));
+        }
+        let failure_slot = session.last_failure.take();
+        let pending_doc = refresh_document(&session);
+        let no_snapshot = pending_doc["verify"]["mcp"]["arguments"].clone();
         if no_snapshot != json!({ "source": "worktree", "base": "origin/main" }) {
             return Err(format!(
                 "no-snapshot fallback lost the request base: {no_snapshot}"
             ));
         }
+        session.last_failure = failure_slot;
         session.last_good = snapshot_slot;
         session.last_failure = None;
         if let Some(snapshot) = session.last_good.as_mut().and_then(Arc::get_mut) {
