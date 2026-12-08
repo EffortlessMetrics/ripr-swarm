@@ -813,8 +813,10 @@ fn ts_effect_observed_is_affirmatively_foreign(
     test: &TypeScriptTest,
 ) -> bool {
     // A bare local observes through its single-declaration initializer: only
-    // a foreign-call initializer is affirmative evidence. An owner-call (or
-    // unresolvable) initializer keeps the channel-candidate confirmation.
+    // a foreign-call initializer is affirmative evidence. An owner-call
+    // initializer never reaches here (`ts_effect_local_holds_owner_result`
+    // reads it as the owner's return, #17392); an unresolvable one keeps the
+    // channel-candidate confirmation.
     if ts_effect_is_bare_identifier(observed)
         && let Some(initializer) = ts_effect_single_declaration_initializer(test, observed.trim())
         && ts_effect_call_callee_is_foreign(&initializer, owner_names, changed_tokens, test)
@@ -1582,7 +1584,7 @@ fn ts_effect_local_holds_owner_result(
 }
 
 /// `true` when `expr` is shaped as a call to a BARE callee (`callee(...)`)
-/// that is affirmatively foreign:the callee names neither the owner, an
+/// that is affirmatively foreign: the callee names neither the owner, an
 /// admitted alias, nor a changed token (whole-identifier,
 /// [`ts_references_identifier`]), and the test never binds it — no body-local
 /// declaration ([`local_identifier_declared_in_test_body`]), no
