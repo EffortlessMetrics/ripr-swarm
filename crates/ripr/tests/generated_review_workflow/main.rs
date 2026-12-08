@@ -492,7 +492,7 @@ fn generated_workflow_replay_prints_only_runnable_next_steps() -> Result<(), Box
         .map(|command| command.text.as_str())
         .collect::<std::collections::BTreeSet<_>>();
     assert!(
-        runnable.contains(repair_command),
+        runnable.contains(repair_display.as_str()),
         "the repair start must be printed as runnable now: {runnable:?}"
     );
     assert!(
@@ -575,10 +575,11 @@ fn generated_workflow_replay_prints_only_runnable_next_steps() -> Result<(), Box
             clone.to_str().ok_or("non-utf8 path")?,
         ],
     )?;
-    let started = replay::bash(&clone, repair_command, &[])?;
+    // The summary prints the public spelling (#17620); run what it prints.
+    let started = replay::bash(&clone, &repair_display, &[])?;
     assert!(
         started.status.success(),
-        "`{repair_command}` failed from a fresh clone: {}",
+        "`{repair_display}` failed from a fresh clone: {}",
         String::from_utf8_lossy(&started.stderr)
     );
 
