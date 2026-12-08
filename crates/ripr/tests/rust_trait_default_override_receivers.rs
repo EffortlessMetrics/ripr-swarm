@@ -1344,6 +1344,42 @@ fn override_values_through_variants_aliases_and_moves_run_the_override() -> Resu
             "use shapes::E::*;\n",
             "assert_eq!(A.area(), 7);",
         ),
+        (
+            "imported lib type alias in mod",
+            "impl Square { pub fn new(n: u32) -> Self { Square(n) } }\nimpl Circle { pub fn new(n: u32) -> Self { Circle(n) } }\npub mod al { pub type Circle = super::Square; }\n",
+            "use shapes::al::Circle;\n",
+            "let c = Circle::new(3);\n    assert_eq!(c.area(), 7);",
+        ),
+        (
+            "imported lib rename in mod",
+            "impl Square { pub fn new(n: u32) -> Self { Square(n) } }\nimpl Circle { pub fn new(n: u32) -> Self { Circle(n) } }\npub mod al { pub use super::Square as Circle; }\n",
+            "use shapes::al::Circle;\n",
+            "let c = Circle::new(3);\n    assert_eq!(c.area(), 7);",
+        ),
+        (
+            "imported lib rename in mod, constructor",
+            "pub mod al { pub use super::Square as Circle; }\n",
+            "use shapes::al::Circle;\n",
+            "let c = Circle(3);\n    assert_eq!(c.area(), 7);",
+        ),
+        (
+            "imported alias inside test fn",
+            "impl Square { pub fn new(n: u32) -> Self { Square(n) } }\nimpl Circle { pub fn new(n: u32) -> Self { Circle(n) } }\npub mod al { pub type Circle = super::Square; }\n",
+            "",
+            "use shapes::al::Circle;\n    let c = Circle::new(3);\n    assert_eq!(c.area(), 7);",
+        ),
+        (
+            "explicit variant import beside glob",
+            "pub enum E { A, B(u32) }\nimpl Shape for E { fn base(&self) -> u32 { 1 } fn area(&self) -> u32 { 7 } }\npub const A: Circle = Circle(3);\n",
+            "use shapes::E::*;\nuse shapes::E::A;\n",
+            "assert_eq!(A.area(), 7);",
+        ),
+        (
+            "inner glob over outer explicit import",
+            "pub enum E { A, B(u32) }\nimpl Shape for E { fn base(&self) -> u32 { 1 } fn area(&self) -> u32 { 7 } }\npub const A: Circle = Circle(3);\n",
+            "use shapes::A;\n",
+            "use shapes::E::*;\n    assert_eq!(A.area(), 7);",
+        ),
     ] {
         assert_no_direct_credit_with_lib(lib, &test_file(items, body))
             .map_err(|error| format!("{label}: {error}"))?;
@@ -1624,6 +1660,24 @@ fn default_values_through_variants_aliases_and_moves_keep_credit() -> Result<(),
             "glob in another test fn beside root const keeps",
             "pub enum E { A, B(u32) }\nimpl Shape for E { fn base(&self) -> u32 { 1 } fn area(&self) -> u32 { 7 } }\npub const A: Circle = Circle(3);\n",
             "fn _other() { use shapes::E::*; let _ = A; }\n",
+            "assert_eq!(A.area(), 6);",
+        ),
+        (
+            "struct imported beside lib alias in mod keeps",
+            "impl Square { pub fn new(n: u32) -> Self { Square(n) } }\nimpl Circle { pub fn new(n: u32) -> Self { Circle(n) } }\npub mod al { pub type Circle = super::Square; }\n",
+            "use shapes::Circle;\n",
+            "let c = Circle::new(3);\n    assert_eq!(c.area(), 6);",
+        ),
+        (
+            "alias imported in another fn keeps",
+            "impl Square { pub fn new(n: u32) -> Self { Square(n) } }\nimpl Circle { pub fn new(n: u32) -> Self { Circle(n) } }\npub mod al { pub type Circle = super::Square; }\n",
+            "fn _other() { use shapes::al::Circle; let _ = Circle::new(1); }\n",
+            "let c = Circle::new(3);\n    assert_eq!(c.area(), 6);",
+        ),
+        (
+            "explicit import shadows in-scope glob keeps",
+            "pub enum E { A, B(u32) }\nimpl Shape for E { fn base(&self) -> u32 { 1 } fn area(&self) -> u32 { 7 } }\npub const A: Circle = Circle(3);\n",
+            "use shapes::E::*;\nuse shapes::A;\n",
             "assert_eq!(A.area(), 6);",
         ),
     ] {

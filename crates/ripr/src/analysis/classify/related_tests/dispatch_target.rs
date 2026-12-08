@@ -130,7 +130,8 @@ pub(super) fn every_call_runs_an_override(
 fn alias_names(types: &[String], test: &TestSummary, index: &RustIndex) -> Vec<String> {
     let mentions: Vec<&str> = types.iter().map(String::as_str).collect();
     let mut aliases: Vec<String> = Vec::new();
-    for declaration in alias_declarations(test, index, &mentions) {
+    let scan = alias_declarations(test, index, &mentions);
+    for declaration in &scan.declarations {
         if declaration
             .target
             .as_ref()
@@ -138,9 +139,9 @@ fn alias_names(types: &[String], test: &TestSummary, index: &RustIndex) -> Vec<S
             && !declaration.glob
             && !aliases.contains(&declaration.alias)
             && !types.contains(&declaration.alias)
-            && declaration.counts(index)
+            && scan.counts(declaration, index)
         {
-            aliases.push(declaration.alias);
+            aliases.push(declaration.alias.clone());
         }
     }
     aliases
@@ -154,9 +155,10 @@ pub(in crate::analysis::classify) fn name_may_be_alias(
     test: &TestSummary,
     index: &RustIndex,
 ) -> bool {
-    alias_declarations(test, index, &[name])
-        .into_iter()
-        .any(|declaration| declaration.alias == name && declaration.counts(index))
+    let scan = alias_declarations(test, index, &[name]);
+    scan.declarations
+        .iter()
+        .any(|declaration| declaration.alias == name && scan.counts(declaration, index))
 }
 
 /// One alias declaration a test may see.
@@ -169,14 +171,162 @@ struct AliasDeclaration {
     /// A glob import of `target`'s items (`use shapes::E::*;`), not an
     /// alias; `alias` is then `*`.
     glob: bool,
+    /// The module declaring it: its enclosing `mod`, else its file's module
+    /// (`geom` for `geom.rs`); `None` at a crate root.
+    module: Option<String>,
+    /// The range of the block or module declaring it, when that is in the
+    /// test's file.
+    scope: Option<ra_ap_syntax::TextRange>,
 }
 
-impl AliasDeclaration {
-    /// In scope, or declared elsewhere under a name no struct, enum or
-    /// union takes.
-    fn counts(&self, index: &RustIndex) -> bool {
-        self.in_scope || declared_count(&self.alias, index) == 0
+/// A plain `use` in the test's scope that names one item: `use
+/// shapes::al::Circle;` has parent `al` and name `Circle`.
+struct ScopedImport {
+    parent: Option<String>,
+    name: String,
+    /// The range of the block or module holding the `use`.
+    scope: ra_ap_syntax::TextRange,
+}
+
+/// The alias declarations a test may see, and the plain imports in its
+/// scope that may reach one declared elsewhere.
+struct AliasScan {
+    declarations: Vec<AliasDeclaration>,
+    imports: Vec<ScopedImport>,
+}
+
+impl AliasScan {
+    /// Whether `declaration` may decide what its name means in the test:
+    /// it is in the test's scope, a `use` in that scope names it through its
+    /// module (`use shapes::al::Circle;` for `mod al`), or no struct, enum or
+    /// union takes its name.
+    fn counts(&self, declaration: &AliasDeclaration, index: &RustIndex) -> bool {
+        declaration.in_scope
+            || declared_count(&declaration.alias, index) == 0
+            || self.imports.iter().any(|import| {
+                import.name == declaration.alias
+                    && match (import.parent.as_deref(), declaration.module.as_deref()) {
+                        (Some(parent), Some(module)) => parent == module,
+                        (Some(parent), None) => {
+                            matches!(parent, "crate" | "self" | "super")
+                                || !module_named(parent, index)
+                        }
+                        (None, _) => false,
+                    }
+            })
     }
+
+    /// Whether an explicit import in the test's scope names `variant` from
+    /// somewhere other than `ty`, in the scope of `glob` or inside it, so it
+    /// takes precedence over the glob (`use shapes::A;` beside `use
+    /// shapes::E::*;`).
+    fn shadows_glob(&self, glob: &AliasDeclaration, ty: &str, variant: &str) -> bool {
+        glob.scope.is_some_and(|scope| {
+            self.imports.iter().any(|import| {
+                import.name == variant
+                    && import.parent.as_deref() != Some(ty)
+                    && scope.contains_range(import.scope)
+            })
+        })
+    }
+}
+
+/// Whether some workspace file declares `mod name`, or is the file of a
+/// module `name` (`name.rs`, `name/mod.rs`).
+fn module_named(name: &str, index: &RustIndex) -> bool {
+    index.files().iter().any(|(path, facts)| {
+        file_module(path).as_deref() == Some(name)
+            || (facts.source.contains(name) && {
+                let masked = mask_comments_and_strings(&facts.source);
+                masked.match_indices("mod").any(|(at, _)| {
+                    ident_boundary(&masked, at, at + 3)
+                        && masked[at + 3..]
+                            .trim_start()
+                            .strip_prefix(name)
+                            .is_some_and(|tail| {
+                                !tail.starts_with(|c: char| c.is_alphanumeric() || c == '_')
+                            })
+                })
+            })
+    })
+}
+
+/// The module a source file is, by its path: `geom` for `geom.rs` or
+/// `geom/mod.rs`; `None` for a crate root (`lib.rs`, `main.rs`).
+fn file_module(path: &std::path::Path) -> Option<String> {
+    let stem = path.file_stem()?.to_str()?;
+    match stem {
+        "lib" | "main" => None,
+        "mod" => path.parent()?.file_name()?.to_str().map(str::to_owned),
+        _ => Some(stem.to_owned()),
+    }
+}
+
+/// The block, module or file whose items `node` belongs to.
+fn item_scope(node: &ra_ap_syntax::SyntaxNode) -> Option<ra_ap_syntax::SyntaxNode> {
+    node.ancestors().skip(1).find(|ancestor| {
+        ast::BlockExpr::can_cast(ancestor.kind())
+            || ast::Module::can_cast(ancestor.kind())
+            || ast::SourceFile::can_cast(ancestor.kind())
+    })
+}
+
+/// Whether the item `node`, in the file whose tree is `root`, is in the
+/// scope of the test starting at byte `at` of that file: the scope declaring
+/// it holds the test, either the test fn's own body (or a block holding the
+/// test), or a module (the file or a `mod`) whose every child `mod` down to
+/// the test glob-imports `super`. An item in another fn's body, or in a
+/// parent module the test's `mod` does not import, is not.
+fn in_test_scope(
+    root: &ra_ap_syntax::SyntaxNode,
+    at: Option<ra_ap_syntax::TextSize>,
+    node: &ra_ap_syntax::SyntaxNode,
+) -> bool {
+    let Some(at) = at else {
+        return false;
+    };
+    let Some(scope) = item_scope(node) else {
+        return false;
+    };
+    if ast::BlockExpr::can_cast(scope.kind()) {
+        return scope.text_range().contains(at)
+            || scope
+                .parent()
+                .and_then(ast::Fn::cast)
+                .is_some_and(|function| function.syntax().text_range().contains(at));
+    }
+    if !scope.text_range().contains(at) {
+        return false;
+    }
+    let Some(token) = root.token_at_offset(at).right_biased() else {
+        return false;
+    };
+    token
+        .parent_ancestors()
+        .take_while(|ancestor| *ancestor != scope)
+        .filter_map(ast::Module::cast)
+        .all(|module| {
+            module.item_list().is_some_and(|items| {
+                ast::HasModuleItem::items(&items).any(|item| {
+                    matches!(item, ast::Item::Use(_))
+                        && item
+                            .syntax()
+                            .text()
+                            .to_string()
+                            .split_whitespace()
+                            .collect::<String>()
+                            .contains("super::*")
+                })
+            })
+        })
+}
+
+/// The byte where the test's first line of code starts in `source`, the
+/// text of the test's file.
+fn test_offset(source: &str, test: &TestSummary) -> Option<ra_ap_syntax::TextSize> {
+    let line = line_start_offset(source, test.start_line)?;
+    let at = line + source[line..].len() - source[line..].trim_start().len();
+    u32::try_from(at).ok().map(ra_ap_syntax::TextSize::from)
 }
 
 /// The renames and `type` aliases in workspace files that mention one of
@@ -184,133 +334,115 @@ impl AliasDeclaration {
 /// `type Circle = Square;` still builds the glob-imported `Circle` (or does
 /// not compile), so it is listed only when `test` also spells it in a type
 /// position (`Circle::new`, `let c: Circle`).
-fn alias_declarations(
-    test: &TestSummary,
-    index: &RustIndex,
-    mentions: &[&str],
-) -> Vec<AliasDeclaration> {
+fn alias_declarations(test: &TestSummary, index: &RustIndex, mentions: &[&str]) -> AliasScan {
     let mut declarations = Vec::new();
+    let mut imports = Vec::new();
     let masked_test = mask_comments_and_strings(&test.body);
+    let last_segment = |path: Option<ast::Path>| {
+        path.and_then(|path| path.segment())
+            .and_then(|segment| segment.name_ref())
+            .map(|name| name.text().to_string())
+    };
     for (path, facts) in index.files().iter() {
-        // Only a `use .. as`, a `type` item or a glob declares one.
-        if !mentions
-            .iter()
-            .any(|mention| facts.source.contains(mention))
-            || !(facts.source.contains(" as ")
-                || facts.source.contains("type ")
-                || facts.source.contains("::*"))
+        let test_file = *path == test.file;
+        // Only a `use .. as`, a `type` item or a glob declares one; the
+        // test's own file also holds its imports.
+        if !test_file
+            && (!mentions
+                .iter()
+                .any(|mention| facts.source.contains(mention))
+                || !(facts.source.contains(" as ")
+                    || facts.source.contains("type ")
+                    || facts.source.contains("::*")))
         {
             continue;
         }
         let Some(parse) = parse_clean_source_file(&facts.source) else {
             continue;
         };
-        let last_segment = |path: Option<ast::Path>| {
-            path.and_then(|path| path.segment())
-                .and_then(|segment| segment.name_ref())
-                .map(|name| name.text().to_string())
-        };
         let root = parse.tree().syntax().clone();
-        // The byte where the test starts, when it sits in this file.
-        let test_at = (*path == test.file)
-            .then(|| line_start_offset(&facts.source, test.start_line))
+        let at = test_file
+            .then(|| test_offset(&facts.source, test))
             .flatten();
-        // An alias is in the test's scope when the scope declaring it holds
-        // the test: the test fn's own body (or a block holding the test),
-        // or a module (the file or a `mod`) whose every child `mod` down to
-        // the test glob-imports `super`. An alias in another fn's body, or
-        // in a parent module the test's `mod` does not import, is not.
-        let in_test_scope = |node: &ra_ap_syntax::SyntaxNode| {
-            let Some(at) = test_at
-                .map(|line| {
-                    line + facts.source[line..].len() - facts.source[line..].trim_start().len()
-                })
-                .and_then(|at| u32::try_from(at).ok())
-                .map(ra_ap_syntax::TextSize::from)
-            else {
-                return false;
-            };
-            let Some(scope) = node.ancestors().skip(1).find(|ancestor| {
-                ast::BlockExpr::can_cast(ancestor.kind())
-                    || ast::Module::can_cast(ancestor.kind())
-                    || ast::SourceFile::can_cast(ancestor.kind())
-            }) else {
-                return false;
-            };
-            if ast::BlockExpr::can_cast(scope.kind()) {
-                return scope.text_range().contains(at)
-                    || scope
-                        .parent()
-                        .and_then(ast::Fn::cast)
-                        .is_some_and(|function| function.syntax().text_range().contains(at));
-            }
-            if !scope.text_range().contains(at) {
-                return false;
-            }
-            let Some(token) = root.token_at_offset(at).right_biased() else {
-                return false;
-            };
-            token
-                .parent_ancestors()
-                .take_while(|ancestor| *ancestor != scope)
-                .filter_map(ast::Module::cast)
-                .all(|module| {
-                    module.item_list().is_some_and(|items| {
-                        ast::HasModuleItem::items(&items).any(|item| {
-                            matches!(item, ast::Item::Use(_))
-                                && item
-                                    .syntax()
-                                    .text()
-                                    .to_string()
-                                    .split_whitespace()
-                                    .collect::<String>()
-                                    .contains("super::*")
-                        })
-                    })
-                })
+        let module_of = |node: &ra_ap_syntax::SyntaxNode| {
+            node.ancestors()
+                .find_map(ast::Module::cast)
+                .and_then(|module| module.name())
+                .map(|name| name.text().to_string())
+                .or_else(|| file_module(path))
         };
-        let renames = root
-            .descendants()
-            .filter_map(ast::UseTree::cast)
-            .filter_map(|tree| {
-                let glob = tree.star_token().is_some();
-                let alias = if glob {
-                    "*".to_owned()
-                } else {
-                    tree.rename()?.name()?.text().to_string()
-                };
-                Some(AliasDeclaration {
-                    alias,
-                    target: last_segment(tree.path()),
-                    in_scope: in_test_scope(tree.syntax()),
-                    glob,
-                })
-            });
-        let type_aliases = root
-            .descendants()
-            .filter_map(ast::TypeAlias::cast)
-            .filter_map(|item| {
-                let alias = item.name()?.text().to_string();
-                if !crate::analysis::classify::owner_pin::dyn_box::used_outside_constructor(
-                    &masked_test,
-                    &alias,
-                ) {
-                    return None;
+        let scope_of = |node: &ra_ap_syntax::SyntaxNode| {
+            test_file
+                .then(|| item_scope(node))
+                .flatten()
+                .map(|scope| scope.text_range())
+        };
+        for tree in root.descendants().filter_map(ast::UseTree::cast) {
+            let glob = tree.star_token().is_some();
+            let rename = tree.rename().and_then(|rename| rename.name());
+            if !glob && rename.is_none() {
+                // A plain import in the test's scope (`use shapes::al::Circle;`).
+                if at.is_some()
+                    && tree.use_tree_list().is_none()
+                    && in_test_scope(&root, at, tree.syntax())
+                    && let (Some(name), Some(scope)) =
+                        (last_segment(tree.path()), item_scope(tree.syntax()))
+                {
+                    let parent = tree
+                        .path()
+                        .and_then(|path| path.qualifier())
+                        .and_then(|qualifier| last_segment(Some(qualifier)));
+                    imports.push(ScopedImport {
+                        parent,
+                        name,
+                        scope: scope.text_range(),
+                    });
                 }
-                let target = match item.ty() {
-                    Some(ast::Type::PathType(target)) => last_segment(target.path()),
-                    _ => None,
-                };
-                Some(AliasDeclaration {
-                    alias,
-                    target,
-                    in_scope: in_test_scope(item.syntax()),
-                    glob: false,
-                })
+                continue;
+            }
+            let alias = match rename {
+                Some(name) => name.text().to_string(),
+                None => "*".to_owned(),
+            };
+            declarations.push(AliasDeclaration {
+                alias,
+                target: last_segment(tree.path()),
+                in_scope: in_test_scope(&root, at, tree.syntax()),
+                glob,
+                module: module_of(tree.syntax()),
+                scope: scope_of(tree.syntax()),
             });
-        declarations.extend(renames.chain(type_aliases));
+        }
+        // A `type` alias names a type, not a value: `Circle(3)` beside
+        // `type Circle = Square;` still builds the glob-imported `Circle`.
+        for item in root.descendants().filter_map(ast::TypeAlias::cast) {
+            let Some(alias) = item.name().map(|name| name.text().to_string()) else {
+                continue;
+            };
+            if !crate::analysis::classify::owner_pin::dyn_box::used_outside_constructor(
+                &masked_test,
+                &alias,
+            ) {
+                continue;
+            }
+            let target = match item.ty() {
+                Some(ast::Type::PathType(target)) => last_segment(target.path()),
+                _ => None,
+            };
+            declarations.push(AliasDeclaration {
+                alias,
+                target,
+                in_scope: in_test_scope(&root, at, item.syntax()),
+                glob: false,
+                module: module_of(item.syntax()),
+                scope: scope_of(item.syntax()),
+            });
+        }
     }
-    declarations
+    AliasScan {
+        declarations,
+        imports,
+    }
 }
 
 /// The byte offset where 1-based line `line` of `text` starts.
@@ -928,13 +1060,16 @@ fn call_on_override_value(
 /// one elsewhere when no const, static, fn, struct, enum or union takes
 /// the variant's name, so the glob is all a bare `variant` can mean.
 fn glob_imports_type(ty: &str, variant: &str, test: &TestSummary, index: &RustIndex) -> bool {
-    alias_declarations(test, index, &[ty])
-        .into_iter()
-        .any(|declaration| {
-            declaration.glob
-                && declaration.target.as_deref() == Some(ty)
-                && (declaration.in_scope || !item_named(variant, index))
-        })
+    let scan = alias_declarations(test, index, &[ty]);
+    scan.declarations.iter().any(|declaration| {
+        declaration.glob
+            && declaration.target.as_deref() == Some(ty)
+            && if declaration.in_scope {
+                !scan.shadows_glob(declaration, ty, variant)
+            } else {
+                !item_named(variant, index)
+            }
+    })
 }
 
 /// Whether some workspace file declares an item named `name` that a bare
