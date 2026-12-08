@@ -76,6 +76,9 @@ mod discarded_matches;
 #[cfg(feature = "lang-rust")]
 #[path = "cli_smoke/doctest_selected_package.rs"]
 mod doctest_selected_package;
+#[cfg(feature = "lang-rust")]
+#[path = "cli_smoke/parse_work_budget.rs"]
+mod parse_work_budget;
 #[path = "cli_smoke/removed_base_line.rs"]
 mod removed_base_line;
 // The fixtures assert the Rust + Python enablement tip, which only names
