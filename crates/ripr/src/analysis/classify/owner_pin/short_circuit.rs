@@ -995,5 +995,87 @@ fn helper_column(test: &TestSummary, loan: &HelperLoan, parameter: &str) -> Opti
         .collect()
 }
 
+/// #17328: the operator of a settled-chain tail, a bool owner's whole tail
+/// that is one `&&` chain or one `||` chain whose operands may read fields
+/// and call methods (`self.major >= 1 && self.pre.is_empty()`), which
+/// [`ShortCircuitTail`] does not read.
+///
+/// `&&` cannot be overloaded, so a call of such an owner that returns `true`
+/// (for `&&`) or `false` (for `||`) evaluated every operand on the way:
+/// any other operand value stops the chain at that operand and returns the
+/// other result. An exact pin at that settled value therefore shows the
+/// changed tail ran to its end on the pinned call without reading the
+/// call's arguments. The pinned value is checked per assertion
+/// ([`super::ReturnPathGate::SettledChain`]).
+///
+/// Each operand must also evaluate all of itself: no closure, block, macro,
+/// branch, loop, `?`, early exit, `.await`, nested `&&`/`||`, or skipping
+/// combinator, so the changed part inside an evaluated operand ran too.
+///
+/// `before`, the changed line's old text, must be a chain of the same
+/// operator with as many top-level operands: an added or dropped guard
+/// operand (#8361) is at its identity value on exactly that settled run,
+/// so both versions agree there. Returns the operator and whether `before`
+/// was read; a caller holding no old text must establish the owner is new.
+pub(in crate::analysis::classify) fn settled_chain_operator(
+    changed: &str,
+    before: Option<&str>,
+) -> Option<(&'static str, bool)> {
+    let operator = sole_chain_operator(changed)?;
+    let operands = top_level_operands(changed, operator)?;
+    if operands.len() < 2 || !operands.iter().all(|operand| operand_runs_whole(operand)) {
+        return None;
+    }
+    let Some(before) = before else {
+        return Some((operator, false));
+    };
+    let before = before.trim().trim_end_matches(';').trim();
+    let before = before.strip_prefix("return ").map_or(before, str::trim);
+    if sole_chain_operator(before) != Some(operator)
+        || top_level_operands(before, operator)?.len() != operands.len()
+    {
+        return None;
+    }
+    Some((operator, true))
+}
+
+/// `&&` or `||` when `text` holds exactly one of them outside strings and
+/// comments.
+fn sole_chain_operator(text: &str) -> Option<&'static str> {
+    let masked = mask_comments_and_strings(text);
+    if masked.len() != text.len() {
+        return None;
+    }
+    match (masked.contains("&&"), masked.contains("||")) {
+        (true, false) => Some("&&"),
+        (false, true) => Some("||"),
+        _ => None,
+    }
+}
+
+/// Whether a chain operand evaluates every part of itself whenever it is
+/// evaluated (see [`settled_chain_operator`]).
+fn operand_runs_whole(operand: &str) -> bool {
+    let masked = mask_comments_and_strings(operand);
+    let bytes = masked.as_bytes();
+    // `name!(..)`, `name![..]` or `name! {..}`: a macro may expand to
+    // anything, including a branch the settled value does not run.
+    let invokes_macro = masked.match_indices('!').any(|(at, _)| {
+        at > 0
+            && (bytes[at - 1] == b'_' || bytes[at - 1].is_ascii_alphanumeric())
+            && masked[at + 1..].trim_start().starts_with(['(', '[', '{'])
+    });
+    !masked.trim().is_empty()
+        && !invokes_macro
+        && !masked.contains(['{', '}', '|', '?'])
+        && !super::evaluates_conditionally(&masked)
+        && !super::has_keyword(
+            &masked,
+            &[
+                "return", "await", "async", "unsafe", "let", "yield", "break", "continue",
+            ],
+        )
+}
+
 #[cfg(test)]
 mod tests;

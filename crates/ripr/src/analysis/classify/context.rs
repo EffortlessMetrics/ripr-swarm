@@ -122,6 +122,9 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// new owner, so a removed arm or early return may have built the pinned
     /// error at the test's input too.
     pub owner_removes_unpaired: bool,
+    /// #17328: the diff is at hand and adds every line of the owner and
+    /// removes none inside it, so the owner has no old version.
+    pub owner_added: bool,
 }
 
 impl<'a> ProbeContext<'a> {
@@ -168,6 +171,7 @@ impl<'a> ProbeContext<'a> {
             byte_peek_change: None,
             bare_name_tail_unpaired: false,
             owner_removes_unpaired: false,
+            owner_added: false,
         }
     }
 

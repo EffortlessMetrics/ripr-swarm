@@ -2330,6 +2330,32 @@ and only per pinned call:
    call with no run, or any shape outside this one keeps its current
    result. This is a withholding rule only and admits no new pin.
 
+6. Settled chains (#17328). A chain item 1 cannot read, because an operand
+   reads a field or calls a function or method
+   (`self.major >= 1 && self.pre.is_empty()`), is pinned only at its
+   settled value: `true` for `&&`, `false` for `||`. `&&` and `||` cannot
+   be overloaded, so a call returns that value only after evaluating every
+   operand, and an exact pin at it shows the changed chain ran to its end
+   on the pinned call without reading the call's arguments. A pin at the
+   other value (`assert_eq!(v.is_stable(), false)`, `assert!(!v.is_stable())`)
+   may have stopped at the first operand and does not credit. The owner
+   declares `-> bool`, has no `?` or other `return`, and holds the changed
+   chain as its whole tail; the chain uses one operator, with none of it
+   inside a parenthesis, bracket or brace. Each operand must evaluate all
+   of itself whenever it runs: no closure, block, macro, `if`, `match`,
+   loop, `?`, early exit, `.await` or skipping combinator (`map_or`,
+   `is_some_and`, ..), so a changed part inside an evaluated operand ran
+   too. The old side must be established: when the diff pairs the changed
+   line, its old text must be a chain of the same operator with as many
+   top-level operands (an added or dropped guard is at its identity value
+   on exactly the settled run, so both versions agree there, as in item 5);
+   with no paired old text the diff must add every line of the owner and
+   remove none inside it. Every other rule (call identity, `assert_eq!` or
+   bare `assert!` of a bool owner, the binding rules, `assert_ne!` and
+   `#[should_panic]` refusals) holds unchanged. Whether the pinned input
+   also tells the old and new values apart stays the infection stage's
+   question, as for any rule 3 tail.
+
 The run check reads values, not mutants: it shows the changed chain runs
 to its end on a pinned input, which is what rule 3 asks of any tail.
 Whether those inputs discriminate a boundary stays the infection stage's

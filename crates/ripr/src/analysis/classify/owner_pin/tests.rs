@@ -2792,16 +2792,28 @@ fn a_tail_that_skips_its_changed_part_on_some_inputs_is_not_established() {
             "Option::map(x, triple)",
         ),
         (
-            "fn f(a: i32, b: i32) -> bool {\n    a > 0 && check(b)\n}",
-            "a > 0 && check(b)",
-        ),
-        (
             "fn f(c: bool, a: i32) -> Result<i32, E> {\n    Ok(if c { a * 3 } else { 0 })\n}",
             "Ok(if c { a * 3 } else { 0 })",
         ),
     ] {
         assert!(gate(body, changed).is_none(), "{body}");
     }
+    // #17328: a `&&` chain the parameter reader cannot read is pinned only
+    // at `true`, which `f` returns only after running `check(b)`; at
+    // `false` the call may have stopped at `a > 0`.
+    let chain = gate(
+        "fn f(a: i32, b: i32) -> bool {\n    a > 0 && check(b)\n}",
+        "a > 0 && check(b)",
+    );
+    assert!(matches!(
+        chain,
+        Some(ReturnPathGate::SettledChain {
+            operator: "&&",
+            paired: false
+        })
+    ));
+    assert!(chain.as_ref().is_some_and(|gate| gate.admits("true")));
+    assert!(chain.as_ref().is_some_and(|gate| !gate.admits("false")));
     // Control: an unconditional tail with a `map` in its name is not a
     // combinator.
     assert!(matches!(

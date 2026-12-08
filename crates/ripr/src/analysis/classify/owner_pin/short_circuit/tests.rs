@@ -609,3 +609,67 @@ fn whitespace_inside_a_raw_string_with_an_inner_quote_is_content() {
         Some(1)
     );
 }
+
+/// #17328: a settled chain reads fields and calls in whole operands, refuses
+/// any operand that may skip part of itself, and needs the same chain on a
+/// read old side.
+#[test]
+fn a_settled_chain_needs_whole_operands_and_the_same_old_chain() {
+    for (changed, operator) in [
+        ("self.major >= 1 && self.pre.is_empty()", "&&"),
+        ("self.major == 0 || !self.pre.is_empty()", "||"),
+        ("a > 0 && check(b) && self.v[0] == 2", "&&"),
+    ] {
+        assert_eq!(
+            settled_chain_operator(changed, None),
+            Some((operator, false)),
+            "{changed}"
+        );
+    }
+    for changed in [
+        // Not a chain, or a mixed one.
+        "self.pre.is_empty()",
+        "a || b && c",
+        // A nested chain, closure, block, macro, branch, `?`, `.await` or
+        // skipping combinator inside an operand.
+        "a && (b || c)",
+        "a && (b && c)",
+        "a && xs.iter().all(|x| *x > 0)",
+        "a && { b }",
+        "a && matches!(k, K::A)",
+        "a && if b { c } else { d }",
+        "a && f()?",
+        "a && f().await",
+        "a && x.map_or(false, g)",
+        "a && x.is_some_and(g)",
+    ] {
+        assert_eq!(settled_chain_operator(changed, None), None, "{changed}");
+    }
+    let changed = "self.major >= 1 && self.pre.is_empty()";
+    assert_eq!(
+        settled_chain_operator(
+            changed,
+            Some("        self.major >= 2 && self.pre.is_empty()")
+        ),
+        Some(("&&", true))
+    );
+    assert_eq!(
+        settled_chain_operator(
+            changed,
+            Some("return self.major > 1 && self.pre.len() == 0;")
+        ),
+        Some(("&&", true))
+    );
+    for before in [
+        // An added guard, a dropped one, or another operator.
+        "self.pre.is_empty()",
+        "self.major >= 1 && self.pre.is_empty() && self.ok",
+        "self.major >= 1 || self.pre.is_empty()",
+    ] {
+        assert_eq!(
+            settled_chain_operator(changed, Some(before)),
+            None,
+            "{before}"
+        );
+    }
+}

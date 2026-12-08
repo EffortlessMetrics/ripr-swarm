@@ -439,6 +439,19 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
                 .iter()
                 .any(|removed| (owner.start_line..=owner.end_line).contains(&removed.new_side_line))
         });
+    context.owner_added = changed_file.zip(owner_fn).is_some_and(|(changed, owner)| {
+        let inside = |at: usize| (owner.start_line..=owner.end_line).contains(&at);
+        !changed
+            .removed_lines
+            .iter()
+            .any(|removed| inside(removed.new_side_line))
+            && (owner.start_line..=owner.end_line).all(|line| {
+                changed
+                    .added_lines
+                    .iter()
+                    .any(|added| added.new_side_line == line)
+            })
+    });
     context.bare_name_tail_unpaired = bare_name_tail && context.owner_removes_unpaired;
     let reveal_expression = parser_expression_for_probe(
         index,

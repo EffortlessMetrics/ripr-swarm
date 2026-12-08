@@ -5405,6 +5405,18 @@ enum ReturnPathGate {
     /// one pure `&&` or `||` chain over its parameters. The pinned call
     /// must evaluate every operand on some run.
     ShortCircuit(short_circuit::ShortCircuitTail),
+    /// #17328: the changed tail is one pure `&&` or `||` chain of a bool
+    /// owner, with no early exit, whose operands each run whole
+    /// ([`short_circuit::settled_chain_operator`]). The pinned value must be
+    /// the chain's settled value (`true` for `&&`, `false` for `||`), which
+    /// a call returns only after evaluating every operand. `paired`: the
+    /// changed line's old text was read as the same chain with as many
+    /// operands; without it the owner must be new in the diff
+    /// ([`OwnerReturnPin::settled_chain_old_owner_established`]).
+    SettledChain {
+        operator: &'static str,
+        paired: bool,
+    },
     /// #9766: literal helper data reaches a receiver-field tuple projection.
     FixtureReceiver(fixture_receiver::FixtureReceiver),
     /// RIPR-SPEC-0225: field `field` of the `type_name { .. }` literal the
@@ -5758,6 +5770,21 @@ impl OwnerReturnPin {
     /// short-circuit and adaptor paths require their own pinned-input gates.
     pub(in crate::analysis) fn is_unconditional_boolean_tail(&self) -> bool {
         self.returns_bool && matches!(self.path, ReturnPathGate::Any)
+    }
+
+    /// #17328: whether a settled-chain pin's old side is established. A
+    /// chain read without the changed line's old text stands only when the
+    /// diff adds the whole owner (`owner_added`), so no old operand set
+    /// exists for an added or dropped guard (#8361) to agree with. Every
+    /// other gate answers `true`.
+    pub(in crate::analysis) fn settled_chain_old_owner_established(
+        &self,
+        owner_added: bool,
+    ) -> bool {
+        !matches!(
+            self.path,
+            ReturnPathGate::SettledChain { paired: false, .. }
+        ) || owner_added
     }
 
     /// Whether this pin is the RIPR-SPEC-0225 whole-value field authority (#7894).
@@ -9088,6 +9115,9 @@ impl ReturnPathGate {
                 constructor_call_span(expected.trim(), head).is_some()
             }
             Self::Exact(value) => expected.trim() == *value,
+            Self::SettledChain { operator, .. } => {
+                expected.trim() == if *operator == "&&" { "true" } else { "false" }
+            }
             Self::EarlyScalar { literal } => {
                 super::boundary_pairing::same_scalar_literal(expected.trim(), literal)
             }
@@ -10144,10 +10174,19 @@ fn return_path_gate_from(
         // RIPR-SPEC-0197 rule 3: a pure `&&`/`||` chain is the one
         // conditional tail a pin may observe, and only on a pinned call
         // that evaluates every operand (checked per test).
-        return (early_exits == 0)
-            .then(|| short_circuit::ShortCircuitTail::parse(body, changed))
-            .flatten()
-            .map(ReturnPathGate::ShortCircuit);
+        //
+        // #17328: a chain the parameter reader cannot read (`self.major >= 1
+        // && self.pre.is_empty()`) is pinned only at its settled value,
+        // which no run reaches without evaluating every operand.
+        if early_exits != 0 {
+            return None;
+        }
+        return short_circuit::ShortCircuitTail::parse(body, changed)
+            .map(ReturnPathGate::ShortCircuit)
+            .or_else(|| {
+                short_circuit::settled_chain_operator(changed, before)
+                    .map(|(operator, paired)| ReturnPathGate::SettledChain { operator, paired })
+            });
     }
     if early_exits == 0 {
         return Some(ReturnPathGate::Any);

@@ -1,0 +1,14 @@
+# Registers the #17328 settled-chain owner-return pin (RIPR-SPEC-0197
+# short-circuit tails, item 6) on its own fragment.
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/short_circuit_or_tail.rs::an_exact_pin_at_the_settled_value_exposes_a_new_field_chain",
+  "crates/ripr/tests/short_circuit_or_tail.rs::a_pin_that_may_stop_early_or_misses_the_owner_value_stays_below_exposed",
+  "crates/ripr/tests/short_circuit_or_tail.rs::a_changed_line_needs_the_same_chain_on_its_old_side",
+  "crates/ripr/src/analysis/classify/owner_pin/short_circuit/tests.rs::a_settled_chain_needs_whole_operands_and_the_same_old_chain",
+]
+fixtures = [
+  "fixtures/settled_chain_return_exact_pin",
+  "fixtures/settled_chain_return_unsettled_pin_control",
+]

@@ -472,3 +472,143 @@ fn a_word_merged_across_a_space_is_a_rewritten_operand_not_a_dropped_guard() -> 
     assert_ne!(class, ExposureClass::Exposed, "{test}");
     Ok(())
 }
+
+// #17328: a chain whose operands read fields and call methods
+// (`self.major >= 1 && self.pre.is_empty()`) is outside the parameter
+// reader above. `&&` returns `true` only after evaluating every operand, so
+// an exact pin of a call at `true` shows the changed chain ran to its end on
+// that call; a pin at `false` may have stopped at the first operand. The
+// audit's shape: the diff adds `is_stable` whole.
+const SETTLED_HEAD: &str = "pub struct Version {\n    pub major: u64,\n    pub patch: u64,\n    pub pre: String,\n}\n\nimpl Version {\n    pub fn new(major: u64) -> Self {\n        Version { major, patch: 0, pre: String::new() }\n    }\n";
+const SETTLED_TAIL: &str = "self.major >= 1 && self.pre.is_empty()";
+const SETTLED_LINE: usize = 13;
+
+fn settled_source(name: &str, tail: &str) -> String {
+    format!("{SETTLED_HEAD}\n    pub fn {name}(&self) -> bool {{\n        {tail}\n    }}\n}}\n")
+}
+
+/// The diff that adds the whole `name` method (its blank line included).
+fn settled_added_diff(name: &str, tail: &str) -> String {
+    format!(
+        "diff --git a/src/lib.rs b/src/lib.rs\nindex 1111111..2222222 100644\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -10,2 +10,6 @@\n     }}\n+\n+    pub fn {name}(&self) -> bool {{\n+        {tail}\n+    }}\n }}\n"
+    )
+}
+
+/// The diff that changes only the tail line of `name`, from `old`.
+fn settled_line_diff(old: &str, tail: &str) -> String {
+    format!(
+        "diff --git a/src/lib.rs b/src/lib.rs\nindex 1111111..2222222 100644\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -{SETTLED_LINE},1 +{SETTLED_LINE},1 @@\n-        {old}\n+        {tail}\n"
+    )
+}
+
+fn settled_test(body: &str) -> String {
+    format!("use short_circuit_or_tail::*;\n\n#[test]\nfn stable() {{\n{body}}}\n")
+}
+
+/// The class of the one return-value finding on the chain's line.
+fn settled_class(
+    source: &str,
+    diff: &str,
+    tail: &str,
+    test: &str,
+) -> Result<ExposureClass, String> {
+    let repo = TempRepo::create(source, test, diff)?;
+    let output = repo.check()?;
+    let mut matches = output.findings.iter().filter(|finding| {
+        finding.probe.family == ProbeFamily::ReturnValue
+            && finding.probe.location.line == SETTLED_LINE
+    });
+    let finding = matches
+        .next()
+        .ok_or_else(|| format!("missing return_value finding at line {SETTLED_LINE}"))?;
+    if matches.next().is_some() {
+        return Err(format!(
+            "duplicate return_value findings at line {SETTLED_LINE}"
+        ));
+    }
+    if finding.probe.expression.trim() != tail {
+        return Err(format!(
+            "return_value finding is `{}`, not the changed tail",
+            finding.probe.expression
+        ));
+    }
+    Ok(finding.class.clone())
+}
+
+#[test]
+fn an_exact_pin_at_the_settled_value_exposes_a_new_field_chain() -> Result<(), String> {
+    let source = settled_source("is_stable", SETTLED_TAIL);
+    let diff = settled_added_diff("is_stable", SETTLED_TAIL);
+    for body in [
+        // The audit's three test shapes, one statement per line.
+        "    let v = Version::new(1);\n    assert_eq!(v.is_stable(), true);\n    let w = Version::new(0);\n    assert_eq!(w.is_stable(), false);\n",
+        "    assert!(Version::new(1).is_stable());\n    assert!(!Version::new(0).is_stable());\n",
+        "    let s = Version::new(1).is_stable();\n    assert_eq!(s, true);\n",
+        // The expected value first.
+        "    assert_eq!(true, Version::new(2).is_stable());\n",
+    ] {
+        let test = settled_test(body);
+        let class = settled_class(&source, &diff, SETTLED_TAIL, &test)?;
+        assert_eq!(class, ExposureClass::Exposed, "{test}");
+    }
+    // An `||` chain settles at `false`.
+    let tail = "self.major == 0 || !self.pre.is_empty()";
+    let source = settled_source("is_unstable", tail);
+    let diff = settled_added_diff("is_unstable", tail);
+    let test = settled_test("    assert_eq!(Version::new(1).is_unstable(), false);\n");
+    let class = settled_class(&source, &diff, tail, &test)?;
+    assert_eq!(class, ExposureClass::Exposed, "{test}");
+    Ok(())
+}
+
+#[test]
+fn a_pin_that_may_stop_early_or_misses_the_owner_value_stays_below_exposed() -> Result<(), String> {
+    let source = settled_source("is_stable", SETTLED_TAIL);
+    let diff = settled_added_diff("is_stable", SETTLED_TAIL);
+    for body in [
+        // `false` may come from `self.major >= 1` alone.
+        "    assert_eq!(Version::new(0).is_stable(), false);\n",
+        "    assert!(!Version::new(0).is_stable());\n",
+        // `assert_ne!` pins nothing.
+        "    assert_ne!(Version::new(1).is_stable(), false);\n",
+        // The owner's value is dropped; the assertion reads another field.
+        "    let v = Version::new(1);\n    let _ = v.is_stable();\n    assert_eq!(v.patch, 0);\n",
+        // A same-named method of another type is not the owner.
+        "    struct Other;\n    impl Other {\n        fn is_stable(&self) -> bool {\n            true\n        }\n    }\n    let _ = Version::new(1).is_stable();\n    assert_eq!(Other.is_stable(), true);\n",
+    ] {
+        let test = settled_test(body);
+        let class = settled_class(&source, &diff, SETTLED_TAIL, &test)?;
+        assert_ne!(class, ExposureClass::Exposed, "{test}");
+    }
+    // An `||` chain at `true` may have stopped at its first operand.
+    let tail = "self.major == 0 || !self.pre.is_empty()";
+    let source = settled_source("is_unstable", tail);
+    let diff = settled_added_diff("is_unstable", tail);
+    let test = settled_test("    assert_eq!(Version::new(0).is_unstable(), true);\n");
+    let class = settled_class(&source, &diff, tail, &test)?;
+    assert_ne!(class, ExposureClass::Exposed, "{test}");
+    // An operand with a closure may skip the changed part even at `true`.
+    let tail = "self.major >= 1 && self.pre.chars().all(|c| c != '-')";
+    let source = settled_source("is_stable", tail);
+    let diff = settled_added_diff("is_stable", tail);
+    let test = settled_test("    assert_eq!(Version::new(1).is_stable(), true);\n");
+    let class = settled_class(&source, &diff, tail, &test)?;
+    assert_ne!(class, ExposureClass::Exposed, "{test}");
+    Ok(())
+}
+
+#[test]
+fn a_changed_line_needs_the_same_chain_on_its_old_side() -> Result<(), String> {
+    let source = settled_source("is_stable", SETTLED_TAIL);
+    let test = settled_test("    assert_eq!(Version::new(1).is_stable(), true);\n");
+    // A rewritten operand of the same chain: the `true` run evaluated it.
+    let rewritten = settled_line_diff("self.major >= 2 && self.pre.is_empty()", SETTLED_TAIL);
+    let class = settled_class(&source, &rewritten, SETTLED_TAIL, &test)?;
+    assert_eq!(class, ExposureClass::Exposed, "{test}");
+    // An added guard is `true` on exactly that run, where both versions
+    // return the same value (#8361).
+    let added = settled_line_diff("self.pre.is_empty()", SETTLED_TAIL);
+    let class = settled_class(&source, &added, SETTLED_TAIL, &test)?;
+    assert_ne!(class, ExposureClass::Exposed, "{test}");
+    Ok(())
+}

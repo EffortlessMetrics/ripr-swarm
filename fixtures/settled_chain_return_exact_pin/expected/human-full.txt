@@ -1,0 +1,77 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/settled_chain_return_exact_pin/input
+
+Summary: 2 changed behavior(s) checked: 1 exposed, 0 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 1 infection_unknown, 0 propagation_unknown, 0 static_unknown; 2 of 2 finding(s) unsuppressed
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
+
+Analysis outcome: findings below (analysis complete; complete_with_findings)
+  Counts: 1 changed file(s), 4 changed line(s), 1 candidate line(s), 2 changed behavior(s) checked, 2 finding(s)
+
+Shared evidence and guidance
+  E1 [findings 1, 2]: reach yes: Related tests appear to reach is_stable: a_release_is_stable
+  E2 [findings 1, 2]: observation yes: A related test observes a value or effect near the changed behavior
+  E3 [findings 1, 2]: related test tests/check.rs:4 a_release_is_stable uses strong exact value oracle: assert_eq!(v.is_stable(), true);
+  E4 [findings 1, 2]: source assertion argument value true at line 6
+
+Finding 1: WARNING ./src/lib.rs:12
+  id: probe:src_lib.rs:predicate:58cd1a88
+Changed
+  after:  self.major >= 1 && self.pre.is_empty()
+Change type
+  a condition or comparison changed
+  family: predicate
+  delta:  control (changes which code path runs)
+  owner:  src/lib.rs::impl Version::is_stable
+  gap id (for scripts): gap:rust:src/lib.rs:impl Version::is_stable:predicate_boundary:predicate:self.major==1
+Static exposure
+  infection_unknown (warning, confidence 0.66)
+Evidence
+  shared evidence: E1
+  - infection unknown: Changed boundary input is unresolved: the changed boundary `self.major >= 1` decides the result only when `self.pre.is_empty() = true`, and ripr does not read which test rows reach it here (for example a guard that may be rebound, a moved threshold, operators that agree at the boundary, a boundary value it cannot see, or rows that do not spell each guard as a literal); activation/infection is unknown
+  - propagation unknown: Propagation is not statically obvious from syntax-first analysis
+  shared evidence: E2
+  - discriminator not established (infection_unknown); related oracle: Strong oracle found: exact value or pattern assertion
+  shared evidence: E3, E4
+Weakness
+  - Changed boundary input is unresolved: the changed boundary `self.major >= 1` decides the result only when `self.pre.is_empty() = true`, and ripr does not read which test rows reach it here (for example a guard that may be rebound, a moved threshold, operators that agree at the boundary, a boundary value it cannot see, or rows that do not spell each guard as a literal); activation/infection is unknown
+  - No detected boundary input for the changed predicate
+Stop reasons:
+  - ripr could not tell whether a test input reaches a value that makes the change matter (infection_evidence_unknown)
+    Next: Add a test input that reaches the changed value, such as a boundary value, then assert on the result.
+Next step
+  - Open the related test, check whether it reaches the changed code, and inspect other existing tests. Trace their inputs through the local or computed operand (including default and empty cases) to see which side of the changed condition they exercise, then name an input that would exercise the other side. ripr.toml does not support fixture/builder value mappings. Add or tighten a test only if this finds a gap; compare old and new code with the project's configured test runner (`cargo test` for ordinary Cargo tests). The static class may remain unknown
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/settled_chain_return_exact_pin/input --diff <cwd>/fixtures/settled_chain_return_exact_pin/diff.patch --mode fast probe:src_lib.rs:predicate:58cd1a88
+  ripr context --root <cwd>/fixtures/settled_chain_return_exact_pin/input --diff <cwd>/fixtures/settled_chain_return_exact_pin/diff.patch --mode fast --at probe:src_lib.rs:predicate:58cd1a88
+
+Finding 2: INFO ./src/lib.rs:12
+  id: probe:src_lib.rs:return_value:7b521813
+Changed
+  after:  self.major >= 1 && self.pre.is_empty()
+Change type
+  a returned value changed
+  family: return_value
+  delta:  value (changes a computed value)
+  owner:  src/lib.rs::impl Version::is_stable
+  gap id (for scripts): gap:rust:src/lib.rs:impl Version::is_stable:return_value:return_value:self.major>=1_self.pre.is_empty
+Static exposure
+  exposed (info, confidence 1.00)
+Evidence
+  shared evidence: E1
+  - infection yes: Reachable tests can plausibly activate this changed behavior
+  - propagation yes: Complete propagation witness reaches returned value: self.major >= 1 && self.pre.is_empty()
+  shared evidence: E2
+  - discriminator yes: Strong oracle found: exact value or pattern assertion
+  - local flow reaches returned value: self.major >= 1 && self.pre.is_empty() (line 12)
+  shared evidence: E3, E4
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/settled_chain_return_exact_pin/input --diff <cwd>/fixtures/settled_chain_return_exact_pin/diff.patch --mode fast probe:src_lib.rs:return_value:7b521813
+  ripr context --root <cwd>/fixtures/settled_chain_return_exact_pin/input --diff <cwd>/fixtures/settled_chain_return_exact_pin/diff.patch --mode fast --at probe:src_lib.rs:return_value:7b521813

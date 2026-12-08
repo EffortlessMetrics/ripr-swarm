@@ -1114,6 +1114,9 @@ impl ClassifiedProbeEvidence {
             // with only the changed line swapped back, which holds only when
             // the diff changes no other line of the owner.
             .filter(|pin| pin.closed_guard_old_line_matches(context.owner_sole_change.as_deref()))
+            // #17328: a settled-chain pin with no old text of its line
+            // stands only for an owner the diff adds whole.
+            .filter(|pin| pin.settled_chain_old_owner_established(context.owner_added))
             .filter(|pin| {
                 // #17305: the new text of the owner's only changed line.
                 let sole_change = context
