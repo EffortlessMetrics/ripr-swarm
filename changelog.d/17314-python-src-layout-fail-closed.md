@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: the `src/`-layout verify-confidence check now fails closed. It reads every `conftest.py` from the project down to the test's directory, and joins continued lines and splits `;` statements. It treats a local helper import, `importlib.import_module`, `__import__` or `pytest_plugins` as possibly needing `src` on the import path. Those routes no longer read `high` while pytest would fail collection (#17314).

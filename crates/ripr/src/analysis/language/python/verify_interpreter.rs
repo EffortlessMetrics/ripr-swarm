@@ -29,8 +29,9 @@
 //!
 //! - A `src/`-layout project (#15619) imports its package by its bare name
 //!   only when it is installed or put on the import path. When the test (or
-//!   a `conftest.py` pytest loads for it) imports a `src` package by
-//!   its bare name and neither is statically established, a pytest route
+//!   a `conftest.py` pytest loads for it) may need that bare import (it is
+//!   not shown otherwise, #17314) and neither is statically established, a
+//!   pytest route
 //!   drops from `high` to `medium`: run from the project directory, pytest
 //!   fails with `found no collectors`. A test importing through `src.` keeps
 //!   `high`, because `python -m pytest` puts the project directory on
@@ -217,12 +218,16 @@ fn src_import_unestablished(project: &Path, test_file: Option<&Path>) -> bool {
 }
 
 /// Whether the test module, or a `conftest.py` pytest loads for it (see
-/// [`conftest_dirs`]), imports one of `packages` by its bare name (`import acme`,
-/// `from acme.price import ...`). Only a bare import needs `src` on the import
-/// path: `python -m pytest` puts the project directory on `sys.path`, so
+/// [`conftest_dirs`]), may need `src` itself on the import path. This fails
+/// closed (#17314): only a positive reading keeps the route `high`.
+///
+/// `python -m pytest` puts the project directory on `sys.path`, so
 /// `from src.pricing import ...` resolves `src` as a namespace package, and a
-/// test importing nothing from `src` needs nothing. An unreadable test module
-/// is not evidence that the import is unneeded, so it counts as bare.
+/// standard-library or installed module needs nothing. Any of these counts as
+/// a need: a bare import of one of `packages`; an import of a module that
+/// lives beside the project or test (a helper whose own imports are not read);
+/// `importlib.import_module`, `__import__` or `pytest_plugins`, whose targets
+/// the scan cannot name; and an unreadable test module.
 fn test_imports_bare_src_package(
     project: &Path,
     test_file: Option<&Path>,
@@ -235,38 +240,92 @@ fn test_imports_bare_src_package(
     let Ok(test_text) = std::fs::read_to_string(project.join(test_file)) else {
         return true;
     };
+    let dirs = conftest_dirs(project, test_dir);
     let mut texts = vec![test_text];
     texts.extend(
-        conftest_dirs(project, test_dir)
-            .iter()
+        dirs.iter()
             .filter_map(|dir| std::fs::read_to_string(dir.join("conftest.py")).ok()),
     );
+    let local = |head: &str| {
+        head != "src"
+            && dirs
+                .iter()
+                .any(|dir| dir.join(format!("{head}.py")).is_file() || dir.join(head).is_dir())
+    };
     texts.iter().any(|text| {
-        imported_module_heads(text).any(|head| packages.iter().any(|package| package == head))
+        let code = python_logical_statements(text);
+        code.iter().any(|statement| {
+            statement.contains("import_module(")
+                || statement.contains("__import__(")
+                || statement.contains("pytest_plugins")
+        }) || code
+            .iter()
+            .flat_map(|statement| imported_module_heads(statement))
+            .any(|head| packages.iter().any(|package| package == head) || local(head))
     })
 }
 
-/// The first dotted segment of each absolute module named by an `import` or
-/// `from ... import` statement at the start of a line. Relative imports
-/// (`from . import x`) name no top-level module and are skipped.
-fn imported_module_heads(text: &str) -> impl Iterator<Item = &str> {
-    text.lines().flat_map(|line| {
-        let line = line.trim();
-        let modules: Vec<&str> = if let Some(rest) = line.strip_prefix("from ") {
-            rest.split_whitespace().next().into_iter().collect()
-        } else if let Some(rest) = line.strip_prefix("import ") {
-            rest.split(',')
-                .filter_map(|item| item.split_whitespace().next())
-                .collect()
-        } else {
-            Vec::new()
+/// The logical statements of `text`: comments dropped, backslash and bracket
+/// continuations joined, and `;`-separated statements split. A string holding
+/// `#`, `;` or a bracket can split or join wrongly; that only adds or hides
+/// a module name in an unusual statement, which the caller treats as a need
+/// when it names a `src` package or a local module.
+fn python_logical_statements(text: &str) -> Vec<String> {
+    let mut statements = Vec::new();
+    let mut current = String::new();
+    let mut depth = 0_i32;
+    for line in text.lines() {
+        let code = line.split('#').next().unwrap_or_default();
+        let (code, continued) = match code.trim_end().strip_suffix('\\') {
+            Some(code) => (code, true),
+            None => (code, false),
         };
-        modules
-            .into_iter()
-            .filter(|module| !module.starts_with('.'))
-            .filter_map(|module| module.split('.').next())
-            .filter(|head| !head.is_empty())
-    })
+        for ch in code.chars() {
+            match ch {
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' => depth = (depth - 1).max(0),
+                _ => {}
+            }
+        }
+        current.push(' ');
+        current.push_str(code);
+        if !continued && depth == 0 {
+            split_statements(&current, &mut statements);
+            current.clear();
+        }
+    }
+    split_statements(&current, &mut statements);
+    statements
+}
+
+fn split_statements(line: &str, statements: &mut Vec<String>) {
+    statements.extend(
+        line.split(';')
+            .map(str::trim)
+            .filter(|statement| !statement.is_empty())
+            .map(str::to_string),
+    );
+}
+
+/// The first dotted segment of each absolute module named by one `import` or
+/// `from ... import` statement. Relative imports (`from . import x`) name no
+/// top-level module and are skipped.
+fn imported_module_heads(statement: &str) -> Vec<&str> {
+    let modules: Vec<&str> = if let Some(rest) = statement.strip_prefix("from ") {
+        rest.split_whitespace().next().into_iter().collect()
+    } else if let Some(rest) = statement.strip_prefix("import ") {
+        rest.split(',')
+            .filter_map(|item| item.split_whitespace().next())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    modules
+        .into_iter()
+        .filter(|module| !module.starts_with('.'))
+        .filter_map(|module| module.split('.').next())
+        .filter(|head| !head.is_empty())
+        .collect()
 }
 
 /// Names of the importable packages and modules directly under `src`: a

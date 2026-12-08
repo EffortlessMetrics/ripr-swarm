@@ -251,6 +251,9 @@ fn only_a_bare_package_import_caps_the_src_layout_route() -> Result<(), String> 
     Ok(())
 }
 
+/// A named scratch project: extra files and the expected route confidence.
+type Case<'a> = (&'a str, Vec<(&'a str, &'a str)>, &'a str);
+
 /// pytest also loads every intermediate `conftest.py` between the project and
 /// the test's directory. A bare import in `tests/conftest.py` fails collection
 /// of `tests/unit/test_price.py`, and a `sys.path` edit there establishes it.
@@ -258,7 +261,7 @@ fn only_a_bare_package_import_caps_the_src_layout_route() -> Result<(), String> 
 fn intermediate_conftest_imports_and_path_edits_count() -> Result<(), String> {
     let through_src = "from src.acme.price import discount\n\n\ndef test_discount():\n    assert discount(10, 10) > 0\n";
     let bare = "from acme.price import discount\n\n\ndef test_discount():\n    assert discount(10, 10) > 0\n";
-    let cases: [(&str, Vec<(&str, &str)>, &str); 3] = [
+    let cases: [Case; 3] = [
         (
             "namespace-only nested test",
             vec![("tests/unit/test_price.py", through_src)],
@@ -295,6 +298,72 @@ fn intermediate_conftest_imports_and_path_edits_count() -> Result<(), String> {
             command, "python -m pytest tests/unit/test_price.py::test_discount",
             "{name}"
         );
+        assert_eq!(confidence, expected, "{name}");
+    }
+    Ok(())
+}
+
+/// #17314: the cap fails closed. Every spelling below needs `src` on the
+/// import path (or cannot be shown not to), so none may read `high`; the
+/// namespace-only and standard-library spellings keep `high`.
+#[test]
+fn import_spellings_the_scan_cannot_clear_are_not_high() -> Result<(), String> {
+    let body = "\n\n\ndef test_discount():\n    assert discount(10, 10) > 0\n";
+    let test = |imports: &str| format!("{imports}{body}");
+    let semicolon = test("import os; from acme.price import discount");
+    let backslash = test("import os, \\\n    acme.price as price\ndiscount = price.discount");
+    let parenthesised = test("from acme.price import (\n    discount,\n)");
+    let helper = test("from helper import discount");
+    let dynamic =
+        test("import importlib\ndiscount = importlib.import_module(\"acme.price\").discount");
+    let plugins = test("from src.acme.price import discount");
+    let namespace = test("import os\nimport pytest\nfrom src.acme.price import discount");
+    let cases: [Case; 7] = [
+        (
+            "semicolon",
+            vec![("tests/test_price.py", semicolon.as_str())],
+            "medium",
+        ),
+        (
+            "backslash continuation",
+            vec![("tests/test_price.py", backslash.as_str())],
+            "medium",
+        ),
+        (
+            "parenthesised import",
+            vec![("tests/test_price.py", parenthesised.as_str())],
+            "medium",
+        ),
+        (
+            "local helper module",
+            vec![
+                ("tests/test_price.py", helper.as_str()),
+                ("tests/helper.py", "from acme.price import discount\n"),
+            ],
+            "medium",
+        ),
+        (
+            "importlib",
+            vec![("tests/test_price.py", dynamic.as_str())],
+            "medium",
+        ),
+        (
+            "pytest_plugins",
+            vec![
+                ("tests/test_price.py", plugins.as_str()),
+                ("conftest.py", "pytest_plugins = [\"acme.price\"]\n"),
+            ],
+            "medium",
+        ),
+        (
+            "namespace and standard-library imports",
+            vec![("tests/test_price.py", namespace.as_str())],
+            "high",
+        ),
+    ];
+    for (name, extra, expected) in cases {
+        let (_guard, root) = materialize("src", &extra)?;
+        let (_, confidence) = route(&root)?;
         assert_eq!(confidence, expected, "{name}");
     }
     Ok(())

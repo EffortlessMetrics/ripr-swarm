@@ -239,10 +239,15 @@ Test discovery:
   project directory and every directory down to the test's) that edits
   `sys.path`, or the project venv's `site-packages` holding the
   package, an `__editable__` hook or a `.pth` naming a `src` directory. The
-  cap applies only when the test file, or one of those `conftest.py` files,
-  imports a `src` package by its bare name: `python -m
-  pytest` puts the project directory on `sys.path`, so `from src.pkg import
-  ...` resolves `src` as a namespace package and keeps `high`. A test file
+  cap is skipped only when the test file and those `conftest.py` files are
+  read and none may need `src` on the import path: `python -m pytest` puts
+  the project directory on `sys.path`, so `from src.pkg import ...` resolves
+  `src` as a namespace package and keeps `high`. The scan fails closed
+  (#17314): a bare import of a `src` package, an import of a helper module
+  beside the project or test, `importlib.import_module`, `__import__`,
+  `pytest_plugins` or an unreadable test file all keep the cap. Statements
+  are read after joining backslash and bracket continuations and splitting
+  on `;`. A test file
   under `src/` is left alone: pytest's default import mode puts its package
   root on `sys.path`
 
