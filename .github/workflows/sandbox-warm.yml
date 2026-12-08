@@ -1,0 +1,15 @@
+name: sandbox warm ripr cache
+# SANDBOX ONLY: builds the unreleased ripr once on the base branch so every
+# PR run restores it from the base branch's cache instead of rebuilding.
+on:
+  push:
+    branches: [claude/ripr-pr-sandbox/trunk]
+permissions:
+  contents: read
+jobs:
+  warm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.sandbox/provide-ripr
+      - run: ripr --version
