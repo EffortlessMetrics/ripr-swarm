@@ -608,14 +608,8 @@ pub(super) fn review_recommendation_json(
         .filter(|limitation| limitation.category == NO_TEST_REACHES_OWNER_CATEGORY)
         .map(|limitation| limitation.reason.clone());
     let non_claims = if gap_state == "static_limitation" {
-        let lang_status = entry
-            .evidence
-            .related_tests
-            .first()
-            .map(|_| "preview_advisory")
-            .unwrap_or("advisory");
         json!({
-            "language_status": lang_status,
+            "language_status": "advisory",
             "authority_boundary": "advisory_static_evidence_only",
         })
     } else {

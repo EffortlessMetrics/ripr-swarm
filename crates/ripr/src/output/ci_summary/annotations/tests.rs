@@ -290,3 +290,19 @@ fn a_value_of_the_wrong_type_stops_the_output_with_the_lines_so_far() {
         Err((String::new(), message.to_string()))
     );
 }
+
+#[test]
+fn withheld_findings_become_notices_only_on_confirmed_changed_lines() {
+    let report = serde_json::json!({"comments":[], "suppressed":[
+        {"reason":"static_limitation","file":"src/a.rs","line":4,"on_changed_line":true,"message":"no_static_path for is_stable"},
+        {"reason":"static_limitation","file":"src/a.rs","line":3,"on_changed_line":false,"message":"context"},
+        {"reason":"static_limitation","file":"src/a.rs","line":2,"message":"old record"},
+        {"reason":"summary_cap","file":"src/a.rs","line":1,"on_changed_line":true,"message":"other"}
+    ]});
+    assert_eq!(
+        render_workflow_annotations(&report).as_deref(),
+        Ok(
+            "::notice file=src/a.rs,line=4,title=RIPR targeted test guidance::no_static_path for is_stable\n"
+        )
+    );
+}

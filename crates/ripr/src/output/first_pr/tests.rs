@@ -2925,6 +2925,7 @@ fn review_card(seam: &str, repair_command: Option<&str>) -> Value {
         "oracle_strength": "strong",
         "owner": format!("pricing::{seam}"),
         "dedupe_key": format!("ripr:{seam}:src/pricing.rs:88"),
+        "placement": {"path": "src/pricing.rs", "line": 88, "mode": "exact_seam_line"},
         "missing_discriminator": format!("{seam} == threshold"),
         "reason": format!("Static evidence names missing discriminator `{seam} == threshold`."),
         "receipt_command": format!("ripr agent receipt --root . --seam-id {seam} --json"),
@@ -3164,6 +3165,12 @@ fn review_card_outside_the_diff_is_not_the_pr_top_gap() -> Result<(), String> {
         "{reason}"
     );
 
+    for mode in ["owner_function_changed_line", "same_file_changed_line"] {
+        let mut anchored = summary_only_card(SUMMARY_REASON_INLINE_CAP_REACHED);
+        anchored["placement"]["mode"] = json!(mode);
+        anchored["placement"]["line"] = json!(90);
+        assert_eq!(packet_for(anchored)?["status"], "no_action");
+    }
     let capped = packet_for(summary_only_card(SUMMARY_REASON_INLINE_CAP_REACHED))?;
     assert_eq!(capped["status"], "actionable", "{capped}");
     assert_eq!(capped["selected"]["repair_command"], CARD_REPAIR_COMMAND);
@@ -3395,8 +3402,9 @@ fn limited_changed_line_card_hands_over_the_check_command() -> Result<(), String
     settled["gap_state"] = json!("already_observed");
     let mut unplaced = limited_card();
     unplaced["placement"] = Value::Null;
-    // Placement kept, so only the navigation-only guard can hold this.
+    // The native navigation-only producer explicitly omits the placement.
     let mut navigation_only = limited_card();
+    navigation_only["placement"] = Value::Null;
     navigation_only["summary_reason"] = json!(SUMMARY_REASON_NAVIGATION_ONLY_CROSS_LANGUAGE);
     for (name, card, options) in [
         (
@@ -3425,12 +3433,76 @@ fn limited_changed_line_card_hands_over_the_check_command() -> Result<(), String
         ),
     ] {
         let control = no_action_for(name, card, &options)?;
+        if name == "first-pr-limited-navigation" {
+            assert_eq!(control["status"], "no_action");
+        } else if name == "first-pr-limited-unplaced" {
+            assert_eq!(control["status"], "blocked");
+        }
         assert_ne!(
             control["selected"]["reason_code"], "changed_gaps_without_repair_start",
             "{name}: {control}"
         );
     }
     Ok(())
+}
+
+#[test]
+fn first_pr_reads_changed_line_limitations_without_promoting_context() -> Result<(), String> {
+    let repo = temp_repo("first-pr-withheld-line")?;
+    write_no_top_gap_ledger(&repo)?;
+    let mut report = review_comments_report(vec![]);
+    report["suppressed"] = json!([{"reason":"static_limitation","on_changed_line":true,
+        "file":"src/pricing.rs", "line":88, "message":"no_static_path for discount"}]);
+    write_json(&repo.join(DEFAULT_REVIEW_COMMENTS), report.clone())?;
+    let packet = render_start_here_packet(&repo, &FirstPrOptions::default());
+    assert_eq!(
+        packet["selected"]["reason_code"],
+        "changed_gaps_without_repair_start"
+    );
+    assert!(
+        packet["selected"]["message"]
+            .as_str()
+            .is_some_and(|s| s.contains("no_static_path for discount"))
+    );
+    assert!(
+        packet["selected"]["next_command"]
+            .as_str()
+            .is_some_and(|s| s.contains("--base origin/main --format human-full"))
+    );
+    report["suppressed"][0]
+        .as_object_mut()
+        .ok_or("expected suppression")?
+        .remove("on_changed_line");
+    write_json(&repo.join(DEFAULT_REVIEW_COMMENTS), report.clone())?;
+    let legacy = render_start_here_packet(&repo, &FirstPrOptions::default());
+    assert_eq!(legacy["selected"]["state"], "blocked_artifact");
+    assert!(
+        legacy["selected"]["next_command"]
+            .as_str()
+            .is_some_and(|cmd| cmd.contains("review-comments"))
+    );
+    report["suppressed"][0]["on_changed_line"] = json!(false);
+    write_json(&repo.join(DEFAULT_REVIEW_COMMENTS), report)?;
+    let context = render_start_here_packet(&repo, &FirstPrOptions::default());
+    assert_eq!(context["status"], "no_action");
+    for partial in [
+        json!({"summary": {"summary_only": 2}}),
+        json!({"analysis_outcome": {"analysis_complete": false}}),
+        json!({"analysis_scope": {"cap_omitted_seams": 1}}),
+    ] {
+        let mut report = review_comments_report(vec![]);
+        report.as_object_mut().ok_or("expected report")?.extend(
+            partial
+                .as_object()
+                .ok_or("expected partial fields")?
+                .clone(),
+        );
+        write_json(&repo.join(DEFAULT_REVIEW_COMMENTS), report)?;
+        let packet = render_start_here_packet(&repo, &FirstPrOptions::default());
+        assert_eq!(packet["status"], "blocked");
+        assert!(packet["selected"]["next_command"].is_string());
+    }
+    cleanup(&repo)
 }
 
 /// #7374: when the review cards were rendered from an empty `base..head`

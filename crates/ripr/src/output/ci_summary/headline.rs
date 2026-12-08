@@ -8,9 +8,9 @@
 //! unparsable report prints nothing, so the older sections still tell that
 //! story.
 
-use crate::output::gate::discloses_bounded_analysis_document;
 use crate::output::markdown::code_span;
 use crate::output::pr_summary_comment::is_plain_command;
+use crate::output::review_comments::digest::ReviewDigest;
 use serde_json::Value;
 
 const MAX_CELL_CHARS: usize = 160;
@@ -20,47 +20,31 @@ pub(super) fn headline_lines(report: &Value) -> Vec<String> {
     if !report.is_object() {
         return Vec::new();
     }
-    // A report without a `comments` array cannot show a clean result.
-    let rows = report.get("comments").and_then(Value::as_array);
-    let listed_rows = rows.map_or(0, |rows| rows.len() as u64);
-    let stated_rows = report["summary"]["comments"].as_u64().unwrap_or(0);
-    // The producer states summary-only items as a count and as an array;
-    // trust the larger so a missing count is never a false clean.
-    let counted = report["summary"]["summary_only"].as_u64().unwrap_or(0);
-    let listed = report
-        .get("summary_only")
-        .and_then(Value::as_array)
-        .map_or(0, |items| items.len() as u64);
-    let total = listed_rows.max(stated_rows) + counted.max(listed);
+    let digest = ReviewDigest::read(report);
     let mut lines = vec!["### What RIPR found in this pull request".to_string()];
-    if discloses_bounded_analysis_document(report) {
-        lines.push("- The producer returned a bounded findings document. Counts cover only the reported subset.".to_string());
+    if let Some(row) = digest.limited.first() {
+        lines.push(format!(
+            "**Changed-line findings requiring manual review: {}.**",
+            digest.limited.len()
+        ));
+        lines.push(format!(
+            "- {}: {}",
+            code_span(&format!("{}:{}", text(&row["file"]), row["line"])),
+            code_span(&clean(
+                &crate::output::review_comments::digest::limitation_label(row)
+            ))
+        ));
+        lines.push(
+            "- Next step: inspect the changed behavior and its tests in the diff check report."
+                .into(),
+        );
     }
-    if total == 0 {
-        let complete = report["analysis_outcome"]["analysis_complete"].as_bool() == Some(true);
-        if complete && rows.is_some() && !discloses_bounded_analysis_document(report) {
-            lines.push("No changed-behavior spot with weak test evidence (static and advisory; not a statement that the tests are sufficient).".to_string());
-        } else if !complete || rows.is_none() {
-            lines.push("The analysis did not complete or its report is unreadable for this revision, so this is not a clean result.".to_string());
-        }
-        return lines;
-    }
-    let spots = if total == 1 {
-        "1 changed-behavior spot where the tests may not notice a wrong result.".to_string()
-    } else {
-        format!("{total} changed-behavior spots where the tests may not notice a wrong result.")
-    };
-    lines.push(format!("**{spots}**"));
-    // The producer writes both a `summary.summary_only` count and a root
-    // `summary_only` array of cards shaped like `comments` rows; a report
-    // with only summary-only items still has a first spot to name.
-    let first = rows.and_then(|rows| rows.first()).or_else(|| {
-        report
-            .get("summary_only")
-            .and_then(Value::as_array)
-            .and_then(|items| items.first())
-    });
-    if let Some(row) = first {
+    let count = digest.changed.len();
+    if let Some(row) = digest.changed.first() {
+        let noun = if count == 1 { "spot" } else { "spots" };
+        lines.push(format!(
+            "**{count} changed-behavior {noun} where the tests may not notice a wrong result.**"
+        ));
         let place = format!(
             "{}:{}",
             text(&row["seam"]["file"]),
@@ -83,9 +67,12 @@ pub(super) fn headline_lines(report: &Value) -> Vec<String> {
         {
             lines.push(format!("- Next step: {}", code_span(command)));
         }
-    } else {
-        lines.push("- The report lists a count without individual spot details.".to_string());
     }
+    let notes = digest.notes();
+    if digest.is_clean() {
+        lines.push("No changed-behavior spot with weak test evidence (static and advisory; not a statement that the tests are sufficient).".into());
+    }
+    lines.extend(notes);
     lines
 }
 
