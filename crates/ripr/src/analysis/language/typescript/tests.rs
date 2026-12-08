@@ -23142,6 +23142,7 @@ mod ava_throws_message_tests;
 mod barrel_import_forward_tests;
 mod boolean_pin_tests;
 mod built_value_entry_tests;
+mod call_argument_field_tests;
 mod call_lexer_tests;
 mod catch_arm_tests;
 mod changed_field_scope_tests;

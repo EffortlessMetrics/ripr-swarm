@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript and JavaScript: a changed field of an object passed to a global call such as `fetch(url, { headers })` no longer reads `exposed` from an exact assertion on the function's return value. The field goes to the call, not into the result, and a stubbed `fetch` ignores it, so the finding now reads `weakly_exposed` and suggests asserting the argument the call receives. Calls to functions the file declares or imports, and value-building globals such as `JSON.stringify`, keep the old reading (#17554).

@@ -1,0 +1,232 @@
+//! A changed field of an object literal passed to a call (#17554).
+//!
+//! ```ts
+//! export async function loadText(slug: string): Promise<string> {
+//!   const response = await fetch(`/api/${slug}`, {
+//!     headers: { accept: "application/json" }, // changed
+//!   });
+//!   ...
+//! }
+//! ```
+//!
+//! The changed value goes to `fetch`, not into the owner's return value. An
+//! exact assertion on `loadText(...)` sees it only if the callee's result
+//! depends on it, which static reading does not establish (a stubbed `fetch`
+//! ignores it). So the owner's return is not an observer of such a field.
+//!
+//! The reading is syntax-only and narrow: the property on the changed line
+//! belongs to an object literal that is, directly or through enclosing
+//! object or array literals only, an argument of a call or `new` whose
+//! callee's root name is an unbound global such as `fetch`. A callee the
+//! file binds (declaration, parameter, any import) may return a value built
+//! from the field, so it keeps the old reading, and so do the value-building
+//! globals in [`VALUE_GLOBALS`] (`JSON.stringify({ .. })`). A literal bound
+//! to a name first, returned, or built inside a callback is not read as a
+//! call argument.
+
+use super::parse::parse_on_worker;
+use super::source_type_for;
+use oxc_ast::ast::{
+    ArrayExpression, ArrowFunctionExpression, BindingIdentifier, CallExpression, Expression,
+    Function, NewExpression, ObjectExpression, ObjectProperty,
+};
+use oxc_ast_visit::{Visit, walk};
+use oxc_parser::Parser;
+use oxc_syntax::scope::ScopeFlags;
+use std::collections::BTreeSet;
+use std::path::Path;
+
+/// Whether the object property starting on 1-based `line` of `source` sits in
+/// a literal that is a direct call or `new` argument. `false` when the source
+/// does not parse or no property starts on the line.
+pub(crate) fn changed_field_is_call_argument(file: &Path, source: &str, line: usize) -> bool {
+    let Some(line_start) = line_start_offset(source, line) else {
+        return false;
+    };
+    let line_end = source
+        .get(line_start..)
+        .and_then(|rest| rest.find('\n'))
+        .map_or(source.len(), |offset| line_start + offset);
+    parse_on_worker(file, source, move |file, source, allocator| {
+        let ret = Parser::new(allocator, source, source_type_for(file)).parse();
+        if !ret.errors.is_empty() {
+            return false;
+        }
+        let mut names = WorkspaceNames::default();
+        names.visit_program(&ret.program);
+        let mut finder = Finder {
+            local_names: names.names,
+            line_start,
+            line_end,
+            frames: Vec::new(),
+            found: None,
+        };
+        finder.visit_program(&ret.program);
+        finder.found.unwrap_or(false)
+    })
+    .unwrap_or(false)
+}
+
+fn line_start_offset(source: &str, line: usize) -> Option<usize> {
+    if line == 0 {
+        return None;
+    }
+    if line == 1 {
+        return Some(0);
+    }
+    source
+        .match_indices('\n')
+        .nth(line - 2)
+        .map(|(offset, _)| offset + 1)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Frame {
+    /// A literal that passes its value outward unchanged.
+    Literal,
+    /// An argument position of a call or `new`; `true` when the callee is
+    /// outside the workspace.
+    CallArgument(bool),
+    /// Anything else: a function body, a callee, ...
+    Other,
+}
+
+struct Finder {
+    local_names: BTreeSet<String>,
+    line_start: usize,
+    line_end: usize,
+    frames: Vec<Frame>,
+    /// The answer for the first property that starts on the line.
+    found: Option<bool>,
+}
+
+impl Finder {
+    /// Whether a callee's root name is an unbound global outside
+    /// [`VALUE_GLOBALS`]. `this`, `super` and any callee without a plain root
+    /// name do not count.
+    fn external_callee(&self, callee: &Expression<'_>) -> bool {
+        let mut current = callee;
+        loop {
+            match current {
+                Expression::Identifier(identifier) => {
+                    let name = identifier.name.as_str();
+                    return !self.local_names.contains(name) && !VALUE_GLOBALS.contains(&name);
+                }
+                Expression::StaticMemberExpression(member) => current = &member.object,
+                Expression::ComputedMemberExpression(member) => current = &member.object,
+                Expression::ParenthesizedExpression(inner) => current = &inner.expression,
+                Expression::AwaitExpression(inner) => current = &inner.argument,
+                _ => return false,
+            }
+        }
+    }
+
+    fn with<F: FnOnce(&mut Self)>(&mut self, frame: Frame, work: F) {
+        self.frames.push(frame);
+        work(self);
+        self.frames.pop();
+    }
+}
+
+impl<'a> Visit<'a> for Finder {
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        self.with(Frame::Other, |this| this.visit_expression(&call.callee));
+        let external = self.external_callee(&call.callee);
+        for argument in &call.arguments {
+            self.with(Frame::CallArgument(external), |this| {
+                this.visit_argument(argument);
+            });
+        }
+    }
+
+    fn visit_new_expression(&mut self, new: &NewExpression<'a>) {
+        self.with(Frame::Other, |this| this.visit_expression(&new.callee));
+        let external = self.external_callee(&new.callee);
+        for argument in &new.arguments {
+            self.with(Frame::CallArgument(external), |this| {
+                this.visit_argument(argument);
+            });
+        }
+    }
+
+    fn visit_object_expression(&mut self, object: &ObjectExpression<'a>) {
+        self.with(Frame::Literal, |this| {
+            walk::walk_object_expression(this, object);
+        });
+    }
+
+    fn visit_array_expression(&mut self, array: &ArrayExpression<'a>) {
+        self.with(Frame::Literal, |this| {
+            walk::walk_array_expression(this, array);
+        });
+    }
+
+    fn visit_object_property(&mut self, property: &ObjectProperty<'a>) {
+        let start = property.span.start as usize;
+        if self.found.is_none() && start >= self.line_start && start < self.line_end {
+            let answer = self
+                .frames
+                .iter()
+                .rev()
+                .find(|frame| **frame != Frame::Literal)
+                .is_some_and(|frame| *frame == Frame::CallArgument(true));
+            self.found = Some(answer);
+        }
+        // The property's value is still part of the same literal.
+        walk::walk_object_property(self, property);
+    }
+
+    fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
+        self.with(Frame::Other, |this| {
+            walk::walk_function(this, function, flags)
+        });
+    }
+
+    fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
+        self.with(Frame::Other, |this| {
+            walk::walk_arrow_function_expression(this, arrow);
+        });
+    }
+}
+
+/// Globals whose result carries the argument's value, so a field passed to
+/// them can still reach the owner's return.
+const VALUE_GLOBALS: &[&str] = &[
+    "Array",
+    "BigInt",
+    "Boolean",
+    "Date",
+    "Error",
+    "Headers",
+    "JSON",
+    "Map",
+    "Math",
+    "Number",
+    "Object",
+    "Promise",
+    "Proxy",
+    "Reflect",
+    "Request",
+    "Response",
+    "Set",
+    "String",
+    "Symbol",
+    "URL",
+    "URLSearchParams",
+    "WeakMap",
+    "WeakSet",
+    "structuredClone",
+];
+
+/// Every name the file binds: declarations, parameters, catch bindings and
+/// import specifiers.
+#[derive(Default)]
+struct WorkspaceNames {
+    names: BTreeSet<String>,
+}
+
+impl<'a> Visit<'a> for WorkspaceNames {
+    fn visit_binding_identifier(&mut self, identifier: &BindingIdentifier<'a>) {
+        self.names.insert(identifier.name.to_string());
+    }
+}
