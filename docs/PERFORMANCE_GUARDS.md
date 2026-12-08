@@ -1,8 +1,8 @@
 # Performance regression guards
 
 Which check notices when `ripr` gets slower to run, parses more, larger in
-what it prints, or slower to start, and where that check runs. Each guard is a regression
-ceiling over a fixed subject. None of them is a product guarantee, and passing
+what it prints, or slower to start, and where that check runs. Each guard is a
+regression ceiling over a fixed subject. None of them is a product guarantee, and passing
 one says nothing about workloads it does not measure (#12906).
 
 | Axis | Guard | Subject | Signal | Runs |
@@ -128,11 +128,14 @@ or malformed.
 | Rust | `rust_file_parses` | 149 | 75 | 186 |
 | Rust | `rust_syntax_parses` | 153 | 75 | 191 |
 | TypeScript | `typescript_parse_jobs` | 66 | 30 | 82 |
-| TypeScript | `typescript_parse_workers_started` | 3 | 1 | 6 |
+| TypeScript | `typescript_parse_workers_started` | 1-3 | 1 | 6 |
 | Python | `python_module_parses` | 123 | 60 | 154 |
 
-Measured on 2026-12-08 (Linux x86_64, dev profile): identical counts in every
-run. Negative experiments, all red: with the Rust parse memo bypassed the Rust
+Measured on 2026-12-08 (Linux x86_64, dev profile, cold cache): identical
+counts in every run and with 1, 2 or 4 CPUs, except that TypeScript starts one
+parse worker on one CPU and three on more, because fact prefetch adds calling
+threads. The test points `RIPR_CACHE_DIR` into its fresh workspace, since a
+warm cache skips parses. Negative experiments, all red: with the Rust parse memo bypassed the Rust
 subject made 441 file parses; with a new TypeScript worker per parse (the
 pre-#17053 shape) it started 66 workers; with each Python module parsed twice
 it made 246 parses.
