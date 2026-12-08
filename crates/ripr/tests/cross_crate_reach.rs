@@ -1471,7 +1471,12 @@ fn a_local_module_shadows_only_relative_dependency_imports() -> Result<(), Strin
             NOT_NOTICED,
         ),
         ("::wscore::sub::discount", "discount", None, NOTICED),
-        ("::{wscore::sub::discount}", "discount", None, INLINE_REEXPORT),
+        (
+            "::{wscore::sub::discount}",
+            "discount",
+            None,
+            INLINE_REEXPORT,
+        ),
         ("wscore::{sub::discount}", "discount", None, NOT_NOTICED),
         (
             "::wscore::sub::discount",
