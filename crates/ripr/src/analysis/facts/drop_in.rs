@@ -96,7 +96,7 @@ const AUDITED_VALUE_MACRO_VERSIONS: &[(&str, &str, &[&str])] = &[
     (
         "serde_json",
         "serde_json",
-        &["1.0.150", "1.0.151", "1.0.154"],
+        &["1.0.150", "1.0.151", "1.0.154", "1.0.157"],
     ),
 ];
 
