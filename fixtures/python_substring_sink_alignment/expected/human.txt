@@ -12,7 +12,7 @@ Analysis outcome: findings below (analysis complete)
 
 Start here:
   State: preview language, advisory only
-  Safe next action: preview-language evidence is advisory; apply the next step below to the suggested test and run its verify command before relying on it
+  Safe next action: this Python preview finding has no repair card (static evidence names no concrete missing check), so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; add or strengthen a test by hand, then rerun `ripr check`
   File: src/pack.py:3
   Language: python
   Language status: preview
@@ -21,15 +21,14 @@ Start here:
   Why weak: a related test reaches this change but does not observe the exact changed value
   Gap ID (for scripts): gap:python:src/pack.py:pack:predicate_boundary:predicate:len_buffer<=limit
   Changed behavior: if len(buffer) <= limit:
-  Missing check (1 of 2): A strong Python oracle reaches `pack`, but its assertion does not observe
-    the changed owner's output; static evidence cannot confirm the changed behavior is
-    discriminated. Add an assertion on the changed owner's output
+  Missing check: A strong Python oracle reaches `pack`, but its assertion does not observe the
+    changed owner's output; static evidence cannot confirm the changed behavior is discriminated.
+    Add an assertion on the changed owner's output
   Related test: tests/test_pack.py:4 test_pack_returns_buffered_output
   Suggested test file: tests/test_pack.py
   Suggested test: test_pack_returns_buffered_output
   Test node: tests/test_pack.py::test_pack_returns_buffered_output
   Verify command (Bash): (cd -P -- <cwd>/fixtures/python_substring_sink_alignment/input && python -m pytest tests/test_pack.py::test_pack_returns_buffered_output) (high)
-  Next step — Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `buffer == limit`
   Evidence: reach yes · infection yes · propagation weak · observation weak · assertion weak
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `pack`
