@@ -264,3 +264,54 @@ fn windows_keeps_path_python_even_with_a_venv_layout() -> std::io::Result<()> {
     assert_eq!(lines, ROUTE);
     Ok(())
 }
+
+/// #17400: a bare `python -m unittest` route for a test module that imports
+/// Django stops on unconfigured settings, so it reads `low` and says why; the
+/// same route for a plain unittest module keeps `high`.
+#[test]
+fn django_unittest_route_is_low_and_plain_unittest_keeps_high() -> std::io::Result<()> {
+    let dir = TempRoot::new("django-unittest")?;
+    std::fs::create_dir_all(dir.path().join("tests"))?;
+    std::fs::write(
+        dir.path().join("tests/test_django.py"),
+        "from django.test import TestCase\n\nclass A(TestCase):\n    def test_a(self):\n        pass\n",
+    )?;
+    std::fs::write(
+        dir.path().join("tests/test_plain.py"),
+        "import unittest\n\nclass A(unittest.TestCase):\n    def test_a(self):\n        pass\n",
+    )?;
+    let route = |module: &str| {
+        evidence(&[
+            &format!("suggested_test_file: tests/{module}.py"),
+            &format!("suggested_verify_command: python -m unittest tests.{module}.A.test_a"),
+            "suggested_verify_command_confidence: high",
+        ])
+    };
+    let mut django = route("test_django");
+    cap_django_unittest_route(dir.path(), None, &mut django);
+    assert_eq!(django[2], "suggested_verify_command_confidence: low");
+    assert!(
+        django[3].starts_with(DJANGO_SETTINGS) && django[3].contains("DJANGO_SETTINGS_MODULE"),
+        "{django:?}"
+    );
+    // Idempotent: a second pass adds no second line.
+    let once = django.clone();
+    cap_django_unittest_route(dir.path(), None, &mut django);
+    assert_eq!(django, once);
+
+    let mut plain = route("test_plain");
+    let before = plain.clone();
+    cap_django_unittest_route(dir.path(), None, &mut plain);
+    assert_eq!(plain, before);
+
+    // A pytest route for the Django module is left to pytest-django's settings.
+    let mut pytest = evidence(&[
+        "suggested_test_file: tests/test_django.py",
+        "suggested_verify_command: python -m pytest tests/test_django.py::A::test_a",
+        "suggested_verify_command_confidence: high",
+    ]);
+    let before = pytest.clone();
+    cap_django_unittest_route(dir.path(), None, &mut pytest);
+    assert_eq!(pytest, before);
+    Ok(())
+}
