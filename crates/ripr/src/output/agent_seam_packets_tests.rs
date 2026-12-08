@@ -3275,11 +3275,62 @@ fn error_variant_pattern_spells_tuple_unit_and_struct_shapes() {
         ),
         None
     );
+    // No direct `Err(...)` construction: the shape is unknown, so the
+    // pattern uses `{ .. }`, valid for unit, tuple and struct variants.
     assert_eq!(
         error_variant_pattern_for(
             "CartError::Empty",
             "match e { CartError::Empty => 0, _ => handle(CartError::Empty(1)) }"
         ),
+        Some("CartError::Empty { .. }".to_string())
+    );
+    assert_eq!(
+        error_variant_pattern_for(
+            "CartError::Wrapped",
+            "parse(raw).map_err(CartError::Wrapped)"
+        ),
+        Some("CartError::Wrapped { .. }".to_string())
+    );
+    // A same-named string payload or another enum's same-named variant is
+    // not a second construction shape (review finding on #17181).
+    assert_eq!(
+        error_variant_pattern_for(
+            "ParseError::BadLine",
+            r#"return Err(ParseError::BadLine("BadLine"))"#
+        ),
+        Some("ParseError::BadLine(..)".to_string())
+    );
+    assert_eq!(
+        error_variant_pattern_for(
+            "ParseError::BadLine",
+            "return Err(ParseError::BadLine(OtherError::BadLine))"
+        ),
+        Some("ParseError::BadLine(..)".to_string())
+    );
+    // A seam expression that is the constructor itself is direct.
+    assert_eq!(
+        error_variant_pattern_for("AuthError::RevokedToken", "AuthError::RevokedToken"),
+        Some("AuthError::RevokedToken".to_string())
+    );
+    assert_eq!(
+        error_variant_pattern_for("CartError::TooManyItems", "CartError::TooManyItems(3)"),
+        Some("CartError::TooManyItems(..)".to_string())
+    );
+    // `Self::` spells the same owner.
+    assert_eq!(
+        error_variant_pattern_for("CartError::Empty", "return Err(Self::Empty)"),
+        Some("CartError::Empty".to_string())
+    );
+    // A converted construction is not the value `expect_err` returns.
+    assert_eq!(
+        error_variant_pattern_for(
+            "CartError::Wrapped",
+            "return Err(CartError::Wrapped(e).into())"
+        ),
+        None
+    );
+    assert_eq!(
+        error_variant_pattern_for("CartError::Empty", "Err(CartError::Empty.into())"),
         None
     );
     // Repeated constructions of one shape still establish it.
@@ -3298,6 +3349,16 @@ fn error_variant_pattern_spells_tuple_unit_and_struct_shapes() {
     assert_eq!(
         error_variant_payload_pattern("CartError::BadLine { line }"),
         Some("CartError::BadLine { .. }".to_string())
+    );
+    // A constructor followed by a conversion does not occupy the whole
+    // payload, so no pattern for the unconverted value is offered.
+    assert_eq!(
+        error_variant_payload_pattern("Err(ParseError { line }.into())"),
+        None
+    );
+    assert_eq!(
+        error_variant_payload_pattern("Err(ParseError { line })"),
+        Some("ParseError { .. }".to_string())
     );
 }
 

@@ -4282,13 +4282,51 @@ fn error_variant_payload_pattern(variant: &str) -> Option<String> {
     // is always spellable as `(..)` / `{ .. }`, whatever the payload
     // expression is. Emitting the bare path would be invalid Rust for
     // those shapes (the #17116 review defect).
+    // The constructor must occupy the whole payload: `ParseError { line
+    // }.into()` converts the value (often into a boxed error), so a pattern
+    // for the unconverted constructor would not match `expect_err`'s value.
     if let Some(delim_at) = payload.find(['(', '{']) {
         let path = payload[..delim_at].trim();
-        if is_nameable_variant_path(path) {
+        if is_nameable_variant_path(path)
+            && matching_close_delimiter(payload, delim_at)
+                .is_some_and(|close| payload[close + 1..].trim().is_empty())
+        {
             return Some(match payload[delim_at..].chars().next() {
                 Some('{') => format!("{path} {{ .. }}"),
                 _ => format!("{path}(..)"),
             });
+        }
+    }
+    None
+}
+
+/// Byte index of the delimiter closing the `(`, `[` or `{` at `open`,
+/// skipping string literal contents. `None` when unbalanced.
+fn matching_close_delimiter(text: &str, open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    for (index, c) in text.char_indices().skip_while(|(index, _)| *index < open) {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match c {
+            '"' => in_string = true,
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(index);
+                }
+            }
+            _ => {}
         }
     }
     None
@@ -4301,17 +4339,24 @@ fn error_variant_payload_pattern(variant: &str) -> Option<String> {
 /// (`Err(CartError::TooManyItems(self.items.len()))`). A bare path emitted
 /// for a tuple or struct variant is not valid Rust, so the pattern gains
 /// `(..)` or `{ .. }` from the construction shape (#17116).
+///
+/// Only a construction that is the whole argument of `Err(...)`, or the
+/// whole seam expression, counts:
+/// a same-named string payload or another enum's variant is not evidence
+/// of the shape, and a converted construction (`Err(X::A(e).into())`) is
+/// not the value `expect_err` returns, so it withholds the pattern. When
+/// no direct construction is visible (`.map_err(CartError::Wrapped)`), the
+/// shape is unknown and `Path { .. }`, valid for unit, tuple and struct
+/// variants alike, is used instead of the bare path.
 fn error_variant_pattern_for(variant: &str, expression: &str) -> Option<String> {
     let pattern = error_variant_payload_pattern(variant)?;
     if !is_nameable_variant_path(&pattern) {
         return Some(pattern);
     }
-    let last_segment = pattern.rsplit("::").next().unwrap_or(&pattern);
-    // Collect the construction shape of every whole-word occurrence. When
-    // occurrences disagree (a tuple construction beside a unit mention, or
-    // two different payload shapes), the construction cannot be
-    // established from the expression, so withhold the concrete pattern
-    // instead of guessing from the first hit.
+    let mut segments = pattern.rsplit("::");
+    let last_segment = segments.next().unwrap_or(&pattern);
+    let owner_segment = segments.next();
+    let is_path_char = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == ':';
     let mut shapes = std::collections::BTreeSet::new();
     for (at, _) in expression.match_indices(last_segment) {
         let end = at + last_segment.len();
@@ -4319,7 +4364,6 @@ fn error_variant_pattern_for(variant: &str, expression: &str) -> Option<String> 
             .chars()
             .next_back()
             .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
-        let after = expression[end..].trim_start();
         let after_ok = !expression[end..]
             .chars()
             .next()
@@ -4327,14 +4371,53 @@ fn error_variant_pattern_for(variant: &str, expression: &str) -> Option<String> 
         if !before_ok || !after_ok {
             continue;
         }
-        shapes.insert(match after.chars().next() {
-            Some('(') => '(',
-            Some('{') => '{',
-            _ => ' ',
-        });
+        // The full spelled path ending at this occurrence.
+        let path_start = expression[..at]
+            .char_indices()
+            .rev()
+            .take_while(|(_, c)| is_path_char(*c))
+            .last()
+            .map_or(at, |(index, _)| index);
+        let spelled = &expression[path_start..end];
+        let spelled_owner = spelled.rsplit("::").nth(1);
+        let same_owner = match (spelled_owner, owner_segment) {
+            (None, _) | (Some("Self"), _) => true,
+            (Some(spelled), Some(owner)) => spelled == owner,
+            (Some(_), None) => false,
+        };
+        // Direct: the whole argument of `Err(...)`, or the whole expression
+        // (a seam whose expression is the constructor itself).
+        let prefix = expression[..path_start].trim_end();
+        let in_err = prefix.ends_with("Err(");
+        let whole_expression = prefix.is_empty() || prefix == "return";
+        if !same_owner || !(in_err || whole_expression) {
+            continue;
+        }
+        let rest = &expression[end..];
+        let after_trimmed = rest.trim_start();
+        let (shape, construction_end) = match after_trimmed.chars().next() {
+            Some(open @ ('(' | '{')) => {
+                let open_at = end + (rest.len() - after_trimmed.len());
+                let close = matching_close_delimiter(expression, open_at)?;
+                (open, close + 1)
+            }
+            _ => (' ', end),
+        };
+        // A conversion or method call after the construction changes the
+        // value `expect_err` returns; withhold the concrete pattern.
+        let tail = expression[construction_end..].trim_start();
+        let closes = if in_err {
+            tail.starts_with(')')
+        } else {
+            tail.is_empty() || tail == ";"
+        };
+        if !closes {
+            return None;
+        }
+        shapes.insert(shape);
     }
     match shapes.len() {
-        0 => Some(pattern),
+        0 => Some(format!("{pattern} {{ .. }}")),
         1 => {
             let shape = shapes.into_iter().next().unwrap_or(' ');
             Some(match shape {
