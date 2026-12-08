@@ -106,7 +106,7 @@ map is:
 | `ripr check --format json-compact` | `schema_version` | `0.2` (the `json` document minified; parsed values identical, #13103) |
 | `ripr check --format missed-txt` | none (plain text) | one `path:line:col: <classification> <probe family>: <expression> -> <missing discriminator>` line per gap; see "missed-txt" below (#13626) |
 | `ripr check --format json-terse` | `schema_version` | `0.2` (the `json` findings with repeated evidence prose coded against an `evidence_legend`; see "json-terse" below) |
-| `ripr check --format check-findings-json` | `schema_version` | `0.2` (the `json` document with a leading `artifact` provenance envelope; see "Check Findings Artifact") |
+| `ripr check --format check-findings-json` | `schema_version` | `0.2` (the unbounded check document, without `finding_routes` or `canonical_next_action`, with a leading `artifact` provenance envelope; see "Check Findings Artifact") |
 | `ripr context --json` (`context_packet`; versions via top-level `version` key) | `version` | `1.1` |
 | `ripr context` operational refusal (JSON or compact JSON) | `schema_version` | `1.1` |
 | `ripr check --format json` refusal envelope, `analysis_timeout` with input context (RIPR-SPEC-0241 amendment #10796) | `schema_version` | `0.3` |
@@ -322,7 +322,7 @@ terse document rewrites repeated content. Exactly what differs:
 | `related_tests[].oracle` and `related_tests[].why` (#13673) | each related-test row's assertion line and miss sentence, repeated across findings that list the same test | coded the same way; an oracle line shares the code of the identical `assertion_texts` value; every other row field stays verbatim |
 | Related-test row cores (#13673) | every finding's `related_tests` rows repeat the same test's `name`, `file`, `line`, `oracle`, `oracle_kind` and `oracle_strength` | a core that appears in two or more rows is emitted once in the document-level `related_test_table`; each row that used it omits those fields and carries `table_row`, the zero-based table index, next to its per-finding `relation_reason`, `relation_confidence`, `miss` and `why`. A core seen once stays verbatim. `table_row` is a reference only when `related_test_table` is present: if any producer row already has a `table_row` key, nothing is hoisted |
 | `evidence_legend` | absent | code → full template, emitted only when useful, in first-appearance order; codes avoid literal values on coded surfaces |
-| `finding_routes` | present when the CLI has navigation (each finding's `explain_command`, `stub_command` and `repair` route) | not emitted; the profile keeps per-finding commands out of the token budget. Run `ripr explain <id>` or read the routes from `json` when an agent needs them. This is the one top-level member terse does not carry, and it is not listed in `dropped_aliases` because it is not an alias of another field |
+| `finding_routes` | present when the CLI has navigation, the subject is not a candidate tree (#11976) and at least one finding is emitted (each finding's `explain_command`, `stub_command` and `repair` route) | not emitted; the profile keeps per-finding commands out of the token budget. Run `ripr explain <id>` or read the routes from `json` when an agent needs them. This is the one top-level member terse does not carry, and it is not listed in `dropped_aliases` because it is not an alias of another field |
 | Next-action alias | both keys emitted | `suggested_next_action` is omitted only when its value equals `recommended_next_step` and is at least 24 UTF-8 bytes; the alias is listed once in `dropped_aliases` |
 | Activation aliases (#13673) | finding-level `observed_values` and `missing_discriminators` repeat `activation` | each is omitted only when it is non-empty and equal to the same-named array in that finding's `activation`; each dropped alias is listed once in `dropped_aliases` |
 | Gap id and stage-row aliases (#13673) | `canonical_gap_id` repeats `canonical_gap.id`; `evidence_stages` rows repeat the `ripr` stage states | `canonical_gap_id` is omitted when equal to `canonical_gap.id`. `evidence_stages` is omitted only when it is exactly the five `{stage, state, confidence}` rows (no `basis`) that `ripr` yields in order `reach, infect, propagate, observe, discriminate`; restore each row from `ripr.<stage>.state` and `.confidence`. Each dropped alias is listed once in `dropped_aliases` |
@@ -11039,10 +11039,11 @@ Field contract:
 - `repair_attempt` - present only when the receipt is issued against a repair
   attempt (a saved `target/ripr/workflow/agent-packet.json` or an attempt
   store under `target/ripr/repair-attempts/` exists); absent otherwise, which
-  the example above shows. It binds the receipt to that attempt's recorded
-  after verdict:
-  `attempt_id`; `manifest` (the attempt's `attempt.json`, rendered from the
-  `--root` spelling, so an absolute root gives an absolute path); `seam_id`;
+  the example above shows. When an attempt exists but its binding does not
+  validate, the command refuses rather than issuing a receipt without this
+  member. It binds the receipt to that attempt's recorded after verdict:
+  `attempt_id`; `manifest` (the canonicalized absolute path of the attempt's
+  `attempt.json`, whatever spelling `--root` used); `seam_id`;
   `before_head` / `after_head` (repository HEAD the before and after phases
   recorded); `packet_sha256` and `delta_sha256` (`sha256:` digests of the
   packet and edit delta the after phase bound); `current` (whether the live
