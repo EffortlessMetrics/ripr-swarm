@@ -1,5 +1,14 @@
 # Golden Output Changes
 
+## Pending — corpus cache generation 1.246 for target-crate macro-binding scope (#17332)
+
+A macro-binding site in an integration-test, bench or example target is now
+confined to its own crate, which bumps the analyzer cache schema to 1.246
+(1.244 and 1.245 are claimed in flight by #17228 / #17352 and #17415). The
+portable unchanged-attempt snapshots now carry generation 1.246. Their content
+commitments, verify bindings and receipt hashes were recomputed. The test
+evidence and unchanged movement are identical to the prior fixture.
+
 ## Pending — corpus cache generation 1.243 for the variant-arm repair start (#11111)
 
 A test whose one owner call the shared arm reading reads as selecting an
