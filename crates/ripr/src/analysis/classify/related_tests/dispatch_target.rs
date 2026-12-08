@@ -188,6 +188,8 @@ struct AliasDeclaration {
 struct ScopedImport {
     qualifier: Vec<String>,
     name: String,
+    /// The module the `use` is written in (`None` in another crate's file).
+    module: Option<Vec<String>>,
     /// The range of the block or module holding the `use`.
     scope: ra_ap_syntax::TextRange,
 }
@@ -200,6 +202,12 @@ struct AliasScan {
     /// The masked text of the test body, for paths it spells in full
     /// (`shapes::al::Circle::new(3)`, `al::Circle` after `use shapes::al;`).
     masked_test: String,
+    /// The module the test is written in (`None` in another crate's file,
+    /// such as an integration test).
+    test_module: Option<Vec<String>>,
+    /// The names that imports in the test's scope bind, with the library
+    /// path each names (`al` -> `x::al` after `use shapes::x::al;`).
+    bindings: Vec<(String, Vec<String>)>,
 }
 
 impl AliasScan {
@@ -213,11 +221,23 @@ impl AliasScan {
             || declared_count(&declaration.alias, index) == 0
             || self.imports.iter().any(|import| {
                 import.name == declaration.alias
-                    && reaches_declaration(&import.qualifier, declaration, index)
+                    && names_declaring_module(
+                        &import.qualifier,
+                        import.module.as_deref(),
+                        &self.bindings,
+                        declaration,
+                    )
             })
             || spelled_qualifiers(&self.masked_test, &declaration.alias, true)
                 .iter()
-                .any(|qualifier| reaches_declaration(qualifier, declaration, index))
+                .any(|qualifier| {
+                    names_declaring_module(
+                        qualifier,
+                        self.test_module.as_deref(),
+                        &self.bindings,
+                        declaration,
+                    )
+                })
     }
 
     /// Whether an explicit import in the test's scope names `variant` from
@@ -235,31 +255,63 @@ impl AliasScan {
     }
 }
 
-/// Whether the qualifier of a path to an item (`shapes::al`, `crate::al`,
-/// `al`) names the module `module` (a path from the crate root): the same
-/// segments, relative to a module in scope, or after one root segment
-/// (`crate`, `self`, `super`, or a crate name, which no `mod` takes).
-fn path_reaches_module(qualifier: &[String], module: &[String], index: &RustIndex) -> bool {
-    if qualifier == module {
-        return true;
-    }
-    let Some((root, rest)) = qualifier.split_first() else {
-        return false;
+/// The library module a path's qualifier names, written in `module` (a
+/// library module path, or `None` in another crate's file such as an
+/// integration test) where `bindings` are the imported names in scope:
+/// `crate`, `self` and `super` resolve against `module`; a bound first
+/// segment against its import; any other first segment is a child module
+/// in the library, and the library crate's name in another crate.
+fn resolve_module_path(
+    qualifier: &[String],
+    module: Option<&[String]>,
+    bindings: &[(String, Vec<String>)],
+) -> Option<Vec<String>> {
+    let (first, rest) = qualifier.split_first()?;
+    let mut path = match first.as_str() {
+        "crate" => {
+            module?;
+            Vec::new()
+        }
+        "self" => module?.to_vec(),
+        "super" => {
+            let mut path = module?.to_vec();
+            path.pop()?;
+            path
+        }
+        _ => match bindings.iter().find(|(name, _)| name == first) {
+            Some((_, bound)) => bound.clone(),
+            None => match module {
+                Some(module) => {
+                    let mut path = module.to_vec();
+                    path.push(first.clone());
+                    path
+                }
+                None => Vec::new(),
+            },
+        },
     };
-    rest == module
-        && (matches!(root.as_str(), "crate" | "self" | "super") || !module_named(root, index))
+    for segment in rest {
+        match segment.as_str() {
+            "super" => {
+                path.pop()?;
+            }
+            "self" => {}
+            _ => path.push(segment.clone()),
+        }
+    }
+    Some(path)
 }
 
-/// Whether `qualifier` names the module declaring `declaration`.
-fn reaches_declaration(
+/// Whether `qualifier`, written in `module`, names the module declaring
+/// `declaration`.
+fn names_declaring_module(
     qualifier: &[String],
+    module: Option<&[String]>,
+    bindings: &[(String, Vec<String>)],
     declaration: &AliasDeclaration,
-    index: &RustIndex,
 ) -> bool {
-    declaration
-        .module
-        .as_deref()
-        .is_some_and(|module| path_reaches_module(qualifier, module, index))
+    declaration.module.is_some()
+        && resolve_module_path(qualifier, module, bindings) == declaration.module
 }
 
 /// The qualifiers `masked` spells before `name` in a path: `shapes::al` for
@@ -289,26 +341,6 @@ fn spelled_qualifiers(masked: &str, name: &str, with_constructors: bool) -> Vec<
         }
     }
     qualifiers
-}
-
-/// Whether some workspace file declares `mod name`, or is the file of a
-/// module `name` (`name.rs`, `name/mod.rs`).
-fn module_named(name: &str, index: &RustIndex) -> bool {
-    index.files().iter().any(|(path, facts)| {
-        file_module_path(path).is_some_and(|module| module.last().map(String::as_str) == Some(name))
-            || (facts.source.contains(name) && {
-                let masked = mask_comments_and_strings(&facts.source);
-                masked.match_indices("mod").any(|(at, _)| {
-                    ident_boundary(&masked, at, at + 3)
-                        && masked[at + 3..]
-                            .trim_start()
-                            .strip_prefix(name)
-                            .is_some_and(|tail| {
-                                !tail.starts_with(|c: char| c.is_alphanumeric() || c == '_')
-                            })
-                })
-            })
-    })
 }
 
 /// The module path a library source file is, from its crate root: `geom`
@@ -466,6 +498,8 @@ fn test_offset(source: &str, test: &TestSummary) -> Option<ra_ap_syntax::TextSiz
 fn alias_declarations(test: &TestSummary, index: &RustIndex, mentions: &[&str]) -> AliasScan {
     let mut declarations = Vec::new();
     let mut imports = Vec::new();
+    let mut renames: Vec<(String, Vec<String>, Option<Vec<String>>)> = Vec::new();
+    let mut test_module = None;
     let masked_test = mask_comments_and_strings(&test.body);
     let last_segment = |path: Option<ast::Path>| {
         path.and_then(|path| path.segment())
@@ -494,6 +528,11 @@ fn alias_declarations(test: &TestSummary, index: &RustIndex, mentions: &[&str]) 
             .then(|| test_offset(&facts.source, test))
             .flatten();
         let module_of = |node: &ra_ap_syntax::SyntaxNode| module_path_of(path, node);
+        if let Some(token) = at.and_then(|at| root.token_at_offset(at).right_biased())
+            && let Some(node) = token.parent()
+        {
+            test_module = module_of(&node);
+        }
         let scope_of = |node: &ra_ap_syntax::SyntaxNode| {
             test_file
                 .then(|| item_scope(node))
@@ -511,15 +550,34 @@ fn alias_declarations(test: &TestSummary, index: &RustIndex, mentions: &[&str]) 
                     && let Some(scope) = item_scope(tree.syntax())
                 {
                     let mut qualifier = use_tree_path(&tree);
+                    // `use shapes::al::{self};` imports `al`.
+                    if qualifier.last().is_some_and(|segment| segment == "self") {
+                        qualifier.pop();
+                    }
                     if let Some(name) = qualifier.pop() {
                         imports.push(ScopedImport {
                             qualifier,
                             name,
+                            module: module_of(tree.syntax()),
                             scope: scope.text_range(),
                         });
                     }
                 }
                 continue;
+            }
+            // A rename in the test's scope binds its name too (`use shapes
+            // as s;`, `use shapes::al as m;`).
+            if !glob
+                && at.is_some()
+                && tree.use_tree_list().is_none()
+                && in_test_scope(&root, at, tree.syntax())
+                && let Some(name) = &rename
+            {
+                renames.push((
+                    name.text().to_string(),
+                    use_tree_path(&tree),
+                    module_of(tree.syntax()),
+                ));
             }
             let alias = match rename {
                 Some(name) => name.text().to_string(),
@@ -566,10 +624,26 @@ fn alias_declarations(test: &TestSummary, index: &RustIndex, mentions: &[&str]) 
         }
     }
     follow_reexports(&mut declarations, test, index);
+    // Each imported name binds the library path it names; a `use` path
+    // resolves its own first segment without the other bindings.
+    let bindings = imports
+        .iter()
+        .map(|import| {
+            let mut path = import.qualifier.clone();
+            path.push(import.name.clone());
+            (import.name.clone(), path, import.module.clone())
+        })
+        .chain(renames)
+        .filter_map(|(name, path, module)| {
+            resolve_module_path(&path, module.as_deref(), &[]).map(|resolved| (name, resolved))
+        })
+        .collect();
     AliasScan {
         declarations,
         imports,
         masked_test,
+        test_module,
+        bindings,
     }
 }
 
@@ -634,7 +708,7 @@ fn follow_reexports(
                 !declaration.glob
                     && declaration.alias == *name
                     && declaration.module != *module
-                    && reaches_declaration(qualifier, declaration, index)
+                    && names_declaring_module(qualifier, module.as_deref(), &[], declaration)
             }) else {
                 continue;
             };

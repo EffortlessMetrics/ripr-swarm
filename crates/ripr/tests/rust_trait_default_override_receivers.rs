@@ -1422,6 +1422,42 @@ fn override_values_through_variants_aliases_and_moves_run_the_override() -> Resu
             "use shapes::al;\n",
             "let c = al::Circle::new(3);\n    assert_eq!(c.area(), 7);",
         ),
+        (
+            "X15 super re-export of nested alias",
+            "impl Square { pub fn new(n: u32) -> Self { Square(n) } }\nimpl Circle { pub fn new(n: u32) -> Self { Circle(n) } }\npub mod x { pub mod al { pub type Circle = crate::Square; } pub mod pre { pub use super::al::Circle; } }\n",
+            "use shapes::x::pre::Circle;\n",
+            "let c = Circle::new(3);\n    assert_eq!(c.area(), 7);",
+        ),
+        (
+            "X16 self re-export of nested alias",
+            "impl Square { pub fn new(n: u32) -> Self { Square(n) } }\nimpl Circle { pub fn new(n: u32) -> Self { Circle(n) } }\npub mod x { pub mod al { pub type Circle = crate::Square; } pub use self::al::Circle; }\n",
+            "use shapes::x::Circle;\n",
+            "let c = Circle::new(3);\n    assert_eq!(c.area(), 7);",
+        ),
+        (
+            "X11 module import of nested alias module",
+            "impl Square { pub fn new(n: u32) -> Self { Square(n) } }\nimpl Circle { pub fn new(n: u32) -> Self { Circle(n) } }\npub mod x { pub mod al { pub type Circle = crate::Square; } }\n",
+            "use shapes::x::al;\n",
+            "let c = al::Circle::new(3);\n    assert_eq!(c.area(), 7);",
+        ),
+        (
+            "library mod named like the crate, alias path",
+            "impl Square { pub fn new(n: u32) -> Self { Square(n) } }\nimpl Circle { pub fn new(n: u32) -> Self { Circle(n) } }\npub mod shapes { pub type Circle = crate::Square; }\n",
+            RAW_TEST_FILE,
+            "use shapes::Shape;\n#[test]\nfn shape_area() {\n    let c = shapes::shapes::Circle::new(3);\n    assert_eq!(c.area(), 7);\n}\n",
+        ),
+        (
+            "renamed crate then alias path",
+            "impl Square { pub fn new(n: u32) -> Self { Square(n) } }\nimpl Circle { pub fn new(n: u32) -> Self { Circle(n) } }\npub mod al { pub type Circle = super::Square; }\n",
+            "use shapes as s;\n",
+            "let c = s::al::Circle::new(3);\n    assert_eq!(c.area(), 7);",
+        ),
+        (
+            "self import of alias module",
+            "impl Square { pub fn new(n: u32) -> Self { Square(n) } }\nimpl Circle { pub fn new(n: u32) -> Self { Circle(n) } }\npub mod al { pub type Circle = super::Square; }\n",
+            "use shapes::al::{self};\n",
+            "let c = al::Circle::new(3);\n    assert_eq!(c.area(), 7);",
+        ),
     ] {
         assert_no_direct_credit_with_lib(lib, &test_file(items, body))
             .map_err(|error| format!("{label}: {error}"))?;
@@ -1751,6 +1787,30 @@ fn default_values_through_variants_aliases_and_moves_keep_credit() -> Result<(),
             "impl Square { pub fn new(n: u32) -> Self { Square(n) } }\nimpl Circle { pub fn new(n: u32) -> Self { Circle(n) } }\npub mod al { pub type Circle = super::Square; }\n",
             "use shapes::al;\n",
             "let c = shapes::Circle::new(3);\n    assert_eq!(c.area(), 6);",
+        ),
+        (
+            "K8 module import of nested real-type module keeps",
+            "impl Square { pub fn new(n: u32) -> Self { Square(n) } }\nimpl Circle { pub fn new(n: u32) -> Self { Circle(n) } }\npub mod al { pub type Circle = super::Square; }\npub mod x { pub mod al { pub use crate::Circle; } }\n",
+            "use shapes::x::al;\n",
+            "let c = al::Circle::new(3);\n    assert_eq!(c.area(), 6);",
+        ),
+        (
+            "K9 super re-export of nested real type keeps",
+            "impl Square { pub fn new(n: u32) -> Self { Square(n) } }\nimpl Circle { pub fn new(n: u32) -> Self { Circle(n) } }\npub mod al { pub type Circle = super::Square; }\npub mod x { pub mod al { pub use crate::Circle; } pub mod pre { pub use super::al::Circle; } }\n",
+            "use shapes::x::pre::Circle;\n",
+            "let c = Circle::new(3);\n    assert_eq!(c.area(), 6);",
+        ),
+        (
+            "K17 self re-export of nested real type keeps",
+            "impl Square { pub fn new(n: u32) -> Self { Square(n) } }\nimpl Circle { pub fn new(n: u32) -> Self { Circle(n) } }\npub mod al { pub type Circle = super::Square; }\npub mod x { pub mod al { pub use crate::Circle; } pub use self::al::Circle; }\n",
+            "use shapes::x::Circle;\n",
+            "let c = Circle::new(3);\n    assert_eq!(c.area(), 6);",
+        ),
+        (
+            "K16 crate path beside library mod named like the crate keeps",
+            "impl Square { pub fn new(n: u32) -> Self { Square(n) } }\nimpl Circle { pub fn new(n: u32) -> Self { Circle(n) } }\npub mod shapes { pub type Circle = crate::Square; }\n",
+            RAW_TEST_FILE,
+            "use shapes::Shape;\n#[test]\nfn shape_area() {\n    let c = shapes::Circle::new(3);\n    assert_eq!(c.area(), 6);\n}\n",
         ),
     ] {
         assert_direct_credit_with_lib(lib, &test_file(items, body))
