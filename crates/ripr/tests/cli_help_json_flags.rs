@@ -517,53 +517,6 @@ fn required_names_only_flags_every_usage_form_needs() -> Result<(), String> {
     Ok(())
 }
 
-/// A choice between flags is written `(A | B)`. A bare `--a X | --b Y` in a
-/// usage line reads as two required flags to the catalog (and to a person),
-/// so every own-body usage line keeps its flag alternatives in parentheses.
-/// A value list such as `--phase before|after` is not a flag choice.
-#[test]
-fn usage_lines_parenthesise_flag_choices() -> Result<(), String> {
-    let document = catalog()?;
-    let rows = document["commands"].as_array().ok_or("commands missing")?;
-    let mut offenders = Vec::new();
-    let mut usage_lines = 0;
-    for row in rows {
-        let Some(path) = row["path"].as_str() else {
-            continue;
-        };
-        let mut args: Vec<&str> = path.split(' ').collect();
-        args.push("--help");
-        let output = run_ripr(&args)?;
-        let body = String::from_utf8_lossy(&output.stdout);
-        let mut in_usage = false;
-        for line in body.lines() {
-            if line.starts_with("Usage:") {
-                in_usage = true;
-            } else if line.trim().is_empty() {
-                in_usage = false;
-            }
-            if !in_usage {
-                continue;
-            }
-            usage_lines += 1;
-            let mut depth = 0i32;
-            for (index, ch) in line.char_indices() {
-                match ch {
-                    '[' | '(' | '<' => depth += 1,
-                    ']' | ')' | '>' => depth -= 1,
-                    '|' if depth == 0 && line[index + 1..].trim_start().starts_with("--") => {
-                        offenders.push(format!("{path}: {line}"));
-                    }
-                    _ => {}
-                }
-            }
-        }
-    }
-    assert!(usage_lines >= 90, "only {usage_lines} usage lines read");
-    assert!(offenders.is_empty(), "{offenders:#?}");
-    Ok(())
-}
-
 /// #17342: `Usage:` forms wrap onto indented continuation lines at 80
 /// columns. A line may run longer only when it is one bracketed group that
 /// cannot be split without breaking `usage_lines_parenthesise_flag_choices`
@@ -625,5 +578,52 @@ fn usage_lines_wrap_at_80_columns_and_keep_their_flags() -> Result<(), String> {
             "policy readiness lost --previous-readiness from its catalog flags".to_string(),
         );
     }
+    Ok(())
+}
+
+/// A choice between flags is written `(A | B)`. A bare `--a X | --b Y` in a
+/// usage line reads as two required flags to the catalog (and to a person),
+/// so every own-body usage line keeps its flag alternatives in parentheses.
+/// A value list such as `--phase before|after` is not a flag choice.
+#[test]
+fn usage_lines_parenthesise_flag_choices() -> Result<(), String> {
+    let document = catalog()?;
+    let rows = document["commands"].as_array().ok_or("commands missing")?;
+    let mut offenders = Vec::new();
+    let mut usage_lines = 0;
+    for row in rows {
+        let Some(path) = row["path"].as_str() else {
+            continue;
+        };
+        let mut args: Vec<&str> = path.split(' ').collect();
+        args.push("--help");
+        let output = run_ripr(&args)?;
+        let body = String::from_utf8_lossy(&output.stdout);
+        let mut in_usage = false;
+        for line in body.lines() {
+            if line.starts_with("Usage:") {
+                in_usage = true;
+            } else if line.trim().is_empty() {
+                in_usage = false;
+            }
+            if !in_usage {
+                continue;
+            }
+            usage_lines += 1;
+            let mut depth = 0i32;
+            for (index, ch) in line.char_indices() {
+                match ch {
+                    '[' | '(' | '<' => depth += 1,
+                    ']' | ')' | '>' => depth -= 1,
+                    '|' if depth == 0 && line[index + 1..].trim_start().starts_with("--") => {
+                        offenders.push(format!("{path}: {line}"));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    assert!(usage_lines >= 90, "only {usage_lines} usage lines read");
+    assert!(offenders.is_empty(), "{offenders:#?}");
     Ok(())
 }
