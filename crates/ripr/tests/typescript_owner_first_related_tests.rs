@@ -144,3 +144,44 @@ fn a_sibling_test_alone_stays_related_and_verified() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// #17529: in a workspace the related test often lives in another package
+/// than the changed file. The verify command runs that test, so its package
+/// root, framework and runner come from the test's package: here only
+/// `packages/b` declares vitest, and the command is relative to `packages/b`,
+/// the `typescript_package_root` its working directory is taken from.
+#[test]
+fn a_test_in_another_workspace_package_is_verified_from_its_own_package() -> Result<(), String> {
+    let owner_diff = DIFF.replace("src/startOfWeek/index.ts", "packages/a/src/index.ts");
+    let cross_test = OWN_TEST.replace("'./index'", "'../../a/src/index'");
+    let subject = Subject::create(&[
+        (
+            "package.json",
+            r#"{"name":"ws","private":true,"workspaces":["packages/*"]}"#,
+        ),
+        ("package-lock.json", "{}"),
+        ("packages/a/package.json", r#"{"name":"a","type":"module"}"#),
+        ("packages/a/src/index.ts", OWNER),
+        ("packages/b/package.json", MANIFEST),
+        ("packages/b/test/b.test.ts", &cross_test),
+        ("change.diff", &owner_diff),
+    ])?;
+    let finding = subject.finding()?;
+    if related_files(&finding) != ["packages/b/test/b.test.ts"] {
+        return Err(format!("b's test must be related: {finding}"));
+    }
+    if verify_command(&finding).as_deref() != Some("npx --no-install vitest run test/b.test.ts") {
+        return Err(format!(
+            "verify must run b's test from b's package: {finding}"
+        ));
+    }
+    let evidence = finding["evidence"].to_string();
+    if !evidence.contains("typescript_package_root: packages/b")
+        || evidence.contains("typescript_test_runner_unresolved")
+    {
+        return Err(format!(
+            "package facts must be b's, with the runner resolved: {finding}"
+        ));
+    }
+    Ok(())
+}

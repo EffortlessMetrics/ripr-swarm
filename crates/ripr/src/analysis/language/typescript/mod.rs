@@ -1694,7 +1694,25 @@ impl TypeScriptAdapter {
                     });
                 if let Some(mut finding) = resolved_finding {
                     test_index_consumed = true;
-                    finding.evidence.extend(discovery_evidence.clone());
+                    let best_test = crate::domain::typescript_script_preview_related_test(&finding)
+                        .map(|test| (test.file.clone(), test.line));
+                    // #17529: the verify command runs the related test, so its
+                    // package, framework and runner come from the test file's
+                    // package. In a workspace the strongest test often lives in
+                    // another package than the changed file (B's test imports A
+                    // by package name); A's manifest may not declare B's
+                    // framework at all, and A's root is not where B's test runs.
+                    let test_discovery = best_test.as_ref().and_then(|(file, _)| {
+                        let discovery = resolve_package_discovery(file, &options.root);
+                        (discovery.package_root.is_some()
+                            && discovery.package_root != pkg_discovery.package_root)
+                            .then_some(discovery)
+                    });
+                    let verify_discovery = test_discovery.as_ref().unwrap_or(&pkg_discovery);
+                    match &test_discovery {
+                        Some(discovery) => finding.evidence.extend(discovery.evidence_lines()),
+                        None => finding.evidence.extend(discovery_evidence.clone()),
+                    }
                     // Inject verify-command evidence derived from the strongest
                     // related test and the package-discovery facts already
                     // resolved above. Fail-closed: invent no command when
@@ -1708,16 +1726,8 @@ impl TypeScriptAdapter {
                     // lockfile, …) omit the limitation rather than contradict
                     // the detected name. Do not invent a second limitation
                     // code for the no-related-test case (#7646).
-                    let inferred_cmd = crate::domain::typescript_script_preview_related_test(
-                        &finding,
-                    )
-                    .and_then(|best_test| {
-                        verify_command_for_test_file(
-                            &pkg_discovery,
-                            &best_test.file,
-                            best_test.line,
-                            &options.root,
-                        )
+                    let inferred_cmd = best_test.as_ref().and_then(|(file, line)| {
+                        verify_command_for_test_file(verify_discovery, file, *line, &options.root)
                     });
                     if let Some(cmd) = inferred_cmd {
                         finding
@@ -1738,8 +1748,8 @@ impl TypeScriptAdapter {
                             }
                         }
                         finding.evidence.retain(|ev| !ev.is_empty());
-                    } else if pkg_discovery.framework_hint.is_none()
-                        && pkg_discovery.runner_hint.is_none()
+                    } else if verify_discovery.framework_hint.is_none()
+                        && verify_discovery.runner_hint.is_none()
                     {
                         finding.evidence.push(
                             "typescript_package_limitation: typescript_test_runner_unresolved"
