@@ -807,7 +807,10 @@ fn candidate_returns(
         })
         .unwrap_or_default();
     let chosen = if own.is_empty() { candidates } else { own };
-    chosen.into_iter().filter_map(self_resolved_return).collect()
+    chosen
+        .into_iter()
+        .filter_map(self_resolved_return)
+        .collect()
 }
 
 /// Depth limit for typing a local through the locals it is built from.
@@ -846,7 +849,11 @@ fn local_concrete_type(
         let head = type_head(ty);
         return (!ty.contains('<') && declares_type(head, index)).then(|| head.to_owned());
     }
-    let initializer = text.strip_prefix('=')?.trim().trim_end_matches(';').trim_end();
+    let initializer = text
+        .strip_prefix('=')?
+        .trim()
+        .trim_end_matches(';')
+        .trim_end();
     let constructor = initializer
         .find(['(', '{'])
         .map_or(initializer, |open| initializer[..open].trim_end());
@@ -861,7 +868,11 @@ fn local_concrete_type(
             matching_close(initializer, open, opening, closing) == Some(initializer.len() - 1)
         }
     };
-    let head = constructor.rsplit("::").next().unwrap_or(constructor).trim();
+    let head = constructor
+        .rsplit("::")
+        .next()
+        .unwrap_or(constructor)
+        .trim();
     if closes_at_end
         && constructor
             .chars()
@@ -992,9 +1003,10 @@ pub(in crate::analysis::classify) fn method_call_receiver_returns(
         .rev()
         .find(|&(_, character)| !(character.is_alphanumeric() || character == '_'))
         .map_or(0, |(offset, character)| offset + character.len_utf8());
-    let self_type = (inner_start == 0 || !inner[..inner_start].trim_end().ends_with(['.', ':', ')']))
-        .then(|| local_concrete_type(test, &inner[inner_start..], at, index, 0))
-        .flatten();
+    let self_type = (inner_start == 0
+        || !inner[..inner_start].trim_end().ends_with(['.', ':', ')']))
+    .then(|| local_concrete_type(test, &inner[inner_start..], at, index, 0))
+    .flatten();
     candidate_returns(index, name, true, self_type.as_deref())
 }
 

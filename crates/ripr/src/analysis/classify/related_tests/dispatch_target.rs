@@ -260,7 +260,9 @@ fn trait_object_call_may_run_override(
         };
         return (untyped_argument && dyn_box::names_any_type(test, types))
             || (qualified.is_none()
-                && returns_override(dyn_box::method_call_receiver_returns(test, masked, at, index)))
+                && returns_override(dyn_box::method_call_receiver_returns(
+                    test, masked, at, index,
+                )))
             || local.is_some_and(|receiver| {
                 returns_override(dyn_box::local_initializer_returns(
                     test, receiver, at, index,

@@ -65,6 +65,16 @@ fn write(root: &Path, file: &str, text: &str) -> Result<(), String> {
 /// A crate whose head commit changes the `Shape::area` default, with
 /// `test_body` as its only integration test.
 fn materialize(test_body: &str) -> Result<(TempDirGuard, PathBuf), String> {
+    materialize_with_lib("", test_body)
+}
+
+/// As [`materialize`], with `lib_items` appended to the library source of
+/// both commits: impls on `Square` or `Circle` of a foreign trait such as
+/// `Clone`, or inherent impls, compile only in the crate that declares them.
+fn materialize_with_lib(
+    lib_items: &str,
+    test_body: &str,
+) -> Result<(TempDirGuard, PathBuf), String> {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let root = std::env::temp_dir().join(format!(
         "ripr-trait-default-override-{}-{}",
@@ -77,7 +87,7 @@ fn materialize(test_body: &str) -> Result<(TempDirGuard, PathBuf), String> {
         "Cargo.toml",
         "[package]\nname = \"shapes\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
     )?;
-    write(&root, "src/lib.rs", LIB_BASE)?;
+    write(&root, "src/lib.rs", &format!("{LIB_BASE}{lib_items}"))?;
     write(&root, "tests/area.rs", test_body)?;
     fixture_git_ok(&root, &["init", "-q", "-b", "main"])?;
     fixture_git_ok(&root, &["config", "core.autocrlf", "false"])?;
@@ -89,7 +99,10 @@ fn materialize(test_body: &str) -> Result<(TempDirGuard, PathBuf), String> {
     write(
         &root,
         "src/lib.rs",
-        &LIB_BASE.replace("self.base() * 2 }", "self.base() * 2 + 1 }"),
+        &format!(
+            "{}{lib_items}",
+            LIB_BASE.replace("self.base() * 2 }", "self.base() * 2 + 1 }")
+        ),
     )?;
     fixture_git_ok(&root, &["add", "-A"])?;
     fixture_git_ok(&root, &["commit", "-q", "-m", "head"])?;
@@ -132,7 +145,12 @@ fn relations(root: &Path) -> Result<Vec<(String, String)>, String> {
 }
 
 fn assert_no_direct_credit(test_body: &str) -> Result<(), String> {
-    let (_guard, root) = materialize(test_body)?;
+    assert_no_direct_credit_with_lib("", test_body)
+}
+
+/// As [`assert_no_direct_credit`], with `lib_items` in the library.
+fn assert_no_direct_credit_with_lib(lib_items: &str, test_body: &str) -> Result<(), String> {
+    let (_guard, root) = materialize_with_lib(lib_items, test_body)?;
     let rows = relations(&root)?;
     if rows.is_empty() || rows.iter().any(|(_, reason)| reason == "direct_owner_call") {
         return Err(format!(
@@ -144,7 +162,12 @@ fn assert_no_direct_credit(test_body: &str) -> Result<(), String> {
 
 /// Every related row of the finding is a direct owner call.
 fn assert_direct_credit(test_body: &str) -> Result<(), String> {
-    let (_guard, root) = materialize(test_body)?;
+    assert_direct_credit_with_lib("", test_body)
+}
+
+/// As [`assert_direct_credit`], with `lib_items` in the library.
+fn assert_direct_credit_with_lib(lib_items: &str, test_body: &str) -> Result<(), String> {
+    let (_guard, root) = materialize_with_lib(lib_items, test_body)?;
     let rows = relations(&root)?;
     if rows.is_empty() || rows.iter().any(|(_, reason)| reason != "direct_owner_call") {
         return Err(format!(
@@ -640,6 +663,18 @@ fn shape_file(items: &str, body: &str) -> String {
     format!("use shapes::*;\n{items}#[test]\nfn shape_area() {{\n    {body}\n}}\n")
 }
 
+/// Row items that start with [`IN_LIB`] go to the library crate (impls on
+/// `Square` or `Circle` the test crate may not write); others go to the
+/// test file. Returns `(library items, test items)`.
+fn split_items(items: &str) -> (&str, &str) {
+    items
+        .strip_prefix(IN_LIB)
+        .map_or(("", items), |lib| (lib, ""))
+}
+
+/// Marks row items that belong in the library crate.
+const IN_LIB: &str = "// in lib\n";
+
 /// Each receiver whose value is the overriding `Square` through an inner
 /// shadow, a clone chain, a tuple field or a workspace function's declared
 /// return reaches the override, so none is a direct owner call.
@@ -703,7 +738,7 @@ fn receivers_typed_through_shadows_clones_and_returns_run_the_override() -> Resu
         ),
         (
             "a boxed clone beside an unrelated workspace clone",
-            "pub struct Other;\nimpl Clone for Other { fn clone(&self) -> Self { Other } }\nimpl Clone for Square { fn clone(&self) -> Self { Square(self.0) } }\n",
+            "// in lib\npub struct Other;\nimpl Clone for Other { fn clone(&self) -> Self { Other } }\nimpl Clone for Square { fn clone(&self) -> Self { Square(self.0) } }\n",
             "let s = Box::new(Square(3));\n    let t = s.clone();\n    assert_eq!(t.area(), 7);",
         ),
         (
@@ -723,17 +758,17 @@ fn receivers_typed_through_shadows_clones_and_returns_run_the_override() -> Resu
         ),
         (
             "a type-qualified constructor returning Self beside the other type's",
-            "impl Square { pub fn new(n: u32) -> Self { Square(n) } }\nimpl Circle { pub fn new(n: u32) -> Self { Circle(n) } }\n",
+            "// in lib\nimpl Square { pub fn new(n: u32) -> Self { Square(n) } }\nimpl Circle { pub fn new(n: u32) -> Self { Circle(n) } }\n",
             "let c = Square::new(3);\n    assert_eq!(c.area(), 7);",
         ),
         (
             "a type-qualified factory returning Self beside the other type's",
-            "impl Square { pub fn make() -> Self { Square(3) } }\nimpl Circle { pub fn make() -> Self { Circle(3) } }\n",
+            "// in lib\nimpl Square { pub fn make() -> Self { Square(3) } }\nimpl Circle { pub fn make() -> Self { Circle(3) } }\n",
             "let c = Square::make();\n    assert_eq!(c.area(), 7);",
         ),
         (
             "a Self clone of a typed local beside the other type's",
-            "impl Clone for Square { fn clone(&self) -> Self { Square(self.0) } }\nimpl Clone for Circle { fn clone(&self) -> Self { Circle(self.0) } }\n",
+            "// in lib\nimpl Clone for Square { fn clone(&self) -> Self { Square(self.0) } }\nimpl Clone for Circle { fn clone(&self) -> Self { Circle(self.0) } }\n",
             "let c = Square(3);\n    let t = c.clone();\n    assert_eq!(t.area(), 7);",
         ),
         (
@@ -752,7 +787,8 @@ fn receivers_typed_through_shadows_clones_and_returns_run_the_override() -> Resu
             "let s = make().unwrap();\n    assert_eq!(s.area(), 7);",
         ),
     ] {
-        assert_no_direct_credit(&shape_file(items, body))
+        let (lib, items) = split_items(items);
+        assert_no_direct_credit_with_lib(lib, &shape_file(items, body))
             .map_err(|error| format!("{label}: {error}"))?;
     }
     Ok(())
@@ -811,7 +847,7 @@ fn receivers_typed_through_shadows_clones_and_returns_keep_default_credit() -> R
         ),
         (
             "a boxed clone beside an unrelated workspace clone",
-            "pub struct Other;\nimpl Clone for Other { fn clone(&self) -> Self { Other } }\nimpl Clone for Circle { fn clone(&self) -> Self { Circle(self.0) } }\n",
+            "// in lib\npub struct Other;\nimpl Clone for Other { fn clone(&self) -> Self { Other } }\nimpl Clone for Circle { fn clone(&self) -> Self { Circle(self.0) } }\n",
             "let s = Box::new(Circle(3));\n    let t = s.clone();\n    assert_eq!(t.area(), 7);",
         ),
         (
@@ -826,17 +862,17 @@ fn receivers_typed_through_shadows_clones_and_returns_keep_default_credit() -> R
         ),
         (
             "a type-qualified constructor returning Self beside the other type's",
-            "impl Circle { pub fn new(n: u32) -> Self { Circle(n) } }\nimpl Square { pub fn new(n: u32) -> Self { Square(n) } }\n",
+            "// in lib\nimpl Circle { pub fn new(n: u32) -> Self { Circle(n) } }\nimpl Square { pub fn new(n: u32) -> Self { Square(n) } }\n",
             "let c = Circle::new(3);\n    assert_eq!(c.area(), 7);",
         ),
         (
             "a type-qualified factory returning Self beside the other type's",
-            "impl Circle { pub fn make() -> Self { Circle(3) } }\nimpl Square { pub fn make() -> Self { Square(3) } }\n",
+            "// in lib\nimpl Circle { pub fn make() -> Self { Circle(3) } }\nimpl Square { pub fn make() -> Self { Square(3) } }\n",
             "let c = Circle::make();\n    assert_eq!(c.area(), 7);",
         ),
         (
             "a Self clone of a typed local beside the other type's",
-            "impl Clone for Circle { fn clone(&self) -> Self { Circle(self.0) } }\nimpl Clone for Square { fn clone(&self) -> Self { Square(self.0) } }\n",
+            "// in lib\nimpl Clone for Circle { fn clone(&self) -> Self { Circle(self.0) } }\nimpl Clone for Square { fn clone(&self) -> Self { Square(self.0) } }\n",
             "let c = Circle(3);\n    let t = c.clone();\n    assert_eq!(t.area(), 7);",
         ),
         (
@@ -855,7 +891,8 @@ fn receivers_typed_through_shadows_clones_and_returns_keep_default_credit() -> R
             "let s = make();\n    assert_eq!(s.area(), 2);",
         ),
     ] {
-        assert_direct_credit(&shape_file(items, body))
+        let (lib, items) = split_items(items);
+        assert_direct_credit_with_lib(lib, &shape_file(items, body))
             .map_err(|error| format!("{label}: {error}"))?;
     }
     Ok(())
