@@ -75,7 +75,7 @@ authority for #1999 (implementation) and for any future partition continuation.
 - A partial budget set above a hard guard could mask the guard. Mitigation:
   overrides are clamped to the guard and the clamp is disclosed (decision 3).
 - Selection drift between releases could make runs look comparable. Mitigation:
-  `partial-diff-v2` and `lang-tier-v1` are part of the partition identity
+  `partial-diff-v3` and `lang-tier-v1` are part of the partition identity
   (decision 7).
 
 ## Required decisions
@@ -95,9 +95,17 @@ Selection order is fully deterministic and content-independent:
 
 1. files carrying changed lines in the supported language (Rust), then
    preview-language files carrying changed lines;
-2. within a tier, package path ascending (lexicographic);
-3. within a package, file path ascending;
-4. ties impossible after (3).
+2. within a language tier, production files before files the file's own
+   language adapter names test files (`partial-diff-v3`, #17396: Rust
+   `tests/` directories and `tests.rs` / `*_tests.rs` / `*_test.rs` /
+   `test_*.rs` names, the TypeScript/JavaScript adapter's test files such as
+   `*.test.ts`, `*.spec.ts` and `__tests__/`, the Python adapter's
+   `test_*.py`, `*_test.py`, `tests.py` and `test/` or `tests/`
+   directories), so the budget reaches the changed behavior first; the
+   classification reads the path only;
+3. then package path ascending (lexicographic);
+4. within a package, file path ascending;
+5. ties impossible after (4).
 
 Context-only files (no changed lines) are **not selected and not budgeted**:
 they play their existing read-only context role and never consume the partial
@@ -214,7 +222,7 @@ key order is not guaranteed):
 
 ```text
 canonical form, one field per line, LF-separated, UTF-8:
-  "selection_version="  "partial-diff-v2"
+  "selection_version="  "partial-diff-v3"
   "language_tier_version="  "lang-tier-v1"
   "diff_identity="      <existing diff identity string, exactly as the
                          full-scope run computes it>
@@ -236,6 +244,8 @@ language's changed-line limit is left out of the partition instead of
 refusing the run, and a preview file its adapter's generated-name or
 excluded-directory authority refuses is no partition candidate (as generated
 Rust already was not); `partial-diff-v1` identities are not comparable with
+it. `partial-diff-v3` (#17396) orders a tier's production files before its
+test files (decision 2); `partial-diff-v2` identities are not comparable with
 it.
 
 ## Safety posture (normative shape)
