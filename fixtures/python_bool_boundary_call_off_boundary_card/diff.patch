@@ -1,0 +1,9 @@
+diff --git a/src/lib.py b/src/lib.py
+--- a/src/lib.py
++++ b/src/lib.py
+@@ -1,4 +1,4 @@
+ def at_least(items, n):
+-    if n < 2:
++    if n < 3:
+         return False
+     return len(items) >= n

@@ -849,3 +849,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_broad_boolean_assertion (42)
+
+Reason:
+RIPR-SPEC-0028: an uncredited truthiness assertion whose own owner call splits the changed comparison withholds the Python repair target and card (#17344)
+
+Command:
+`cargo xtask goldens bless python_broad_boolean_assertion --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

@@ -2355,6 +2355,28 @@ fn classify_change_for_owner_inner<'a>(
     if let Some(limit) = &static_limit {
         missing.push(limit.missing.clone());
     }
+    // #17344: a related test already feeds the changed comparison an input the
+    // edit treats differently, under a truthiness assertion that stays
+    // uncredited (#13620). It may already catch the edit, so no repair target
+    // or missing discriminator is named; the limitation is disclosed instead.
+    let bool_boundary_call = (matches!(class, ExposureClass::WeaklyExposed)
+        && static_limit.is_none()
+        && has_oracle_eligible_relation)
+        .then(|| {
+            super::bool_boundary_call::uncredited_bool_boundary_call(
+                line_text,
+                old_line_text,
+                owner,
+                owner_source,
+                &related_candidates,
+            )
+        })
+        .flatten();
+    if let Some(call) = &bool_boundary_call {
+        // Lead with the limitation: the generic weak-oracle line after it
+        // asks for an assertion this test may already make.
+        missing.insert(0, call.missing(&owner.name));
+    }
 
     // Surface the sink alignment only where the classifier actually consulted a
     // strong oracle: the `exposed` branch and the strong-but-orthogonal
@@ -2579,6 +2601,7 @@ fn classify_change_for_owner_inner<'a>(
         && has_oracle_eligible_relation
         && !unproven_list_equality
         && !imported_literal_gap
+        && bool_boundary_call.is_none()
     {
         if let Some(reading) = module_read {
             vec![MissingDiscriminatorFact {
@@ -2866,9 +2889,10 @@ fn classify_change_for_owner_inner<'a>(
     // the family, so a finding with one keeps the analysis family: a message
     // pin never reads as an "exact return-value assertion".
     let presentation_allowed = missing_discriminators.is_empty();
-    let repair_placement = (!unproven_list_equality && !imported_literal_gap)
-        .then(|| python_repair_placement(&class, &related_candidates))
-        .flatten();
+    let repair_placement =
+        (!unproven_list_equality && !imported_literal_gap && bool_boundary_call.is_none())
+            .then(|| python_repair_placement(&class, &related_candidates))
+            .flatten();
     let confidence_value = if matches!(class, ExposureClass::Exposed) {
         0.6
     } else if matches!(class, ExposureClass::StaticUnknown) {
@@ -2912,6 +2936,9 @@ fn classify_change_for_owner_inner<'a>(
     }
     if let Some(limit) = &static_limit {
         evidence.push(limit.evidence.clone());
+    }
+    if let Some(call) = &bool_boundary_call {
+        evidence.push(call.evidence());
     }
     // Name the unresolved boundary activation only where it qualifies a credited
     // `exposed` verdict; a finding that is already weak gains nothing from it.

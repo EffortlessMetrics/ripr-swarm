@@ -137,3 +137,16 @@ Command:
 Updated:
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — python_bool_owner_patched_callee (12)
+
+Reason:
+RIPR-SPEC-0028: an uncredited truthiness assertion whose own owner call splits the changed comparison withholds the Python repair target and card (#17344)
+
+Command:
+`cargo xtask goldens bless python_bool_owner_patched_callee --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

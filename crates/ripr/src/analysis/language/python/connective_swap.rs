@@ -37,7 +37,7 @@ pub(super) struct PythonConnectiveEvidence {
     pub(super) agreed: Vec<bool>,
 }
 
-type Token = (Tok, String);
+pub(super) type Token = (Tok, String);
 
 /// The two operands of a changed line whose only edit swaps its one
 /// top-level `and`/`or`, as spelled; None for anything else.
@@ -128,7 +128,7 @@ pub(super) fn python_connective_evidence(
 
 /// Each token of one trimmed line with its source spelling; None when the
 /// line does not lex on its own or holds a comment.
-fn spellings(line: &str) -> Option<Vec<Token>> {
+pub(super) fn spellings(line: &str) -> Option<Vec<Token>> {
     let text = line.trim();
     let mut tokens = Vec::new();
     let mut code_end = 0usize;
@@ -148,7 +148,7 @@ fn spellings(line: &str) -> Option<Vec<Token>> {
 
 /// One operand the rule can evaluate, as spelled: `name`, `not name`, or
 /// `x <cmp> y` with each side a name or a scalar literal (a sign allowed).
-fn simple_operand(tokens: &[Token]) -> Option<String> {
+pub(super) fn simple_operand(tokens: &[Token]) -> Option<String> {
     let side = |part: &[Token]| -> bool {
         matches!(
             part,
@@ -181,7 +181,7 @@ fn simple_operand(tokens: &[Token]) -> Option<String> {
     })
 }
 
-fn comparison(tok: &Tok) -> Option<&'static str> {
+pub(super) fn comparison(tok: &Tok) -> Option<&'static str> {
     Some(match tok {
         Tok::Less => "<",
         Tok::LessEqual => "<=",
