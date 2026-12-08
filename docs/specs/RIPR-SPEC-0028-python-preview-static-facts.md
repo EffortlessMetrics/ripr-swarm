@@ -270,9 +270,11 @@ Test discovery:
   `:=`, `for`, `lambda` or `yield` in that span. Any other appearance (an
   import list, a `case` pattern, an augmented, tuple, annotated, `for` or
   `with ... as` target, a parameter, `global`, `del`, a keyword argument)
-  leaves the name unread, and a module that names `globals`, `vars`,
-  `locals`, `setattr`, `delattr`, `exec`, `eval`, `__dict__` or `modules`,
-  or star-imports, trusts no name. A list, set, dict or tuple value is not
+  leaves the name unread, as does the name's spelling inside any string
+  literal. A module that names `globals`, `vars`, `locals`, `setattr`,
+  `delattr`, `getattr`, `exec`, `eval`, `__dict__`, `modules`, `_getframe`,
+  `f_globals`, `f_locals`, `builtins`, `__builtins__`, `__import__` or
+  `import_module`, or star-imports, trusts no name. A list, set, dict or tuple value is not
   a path. `extend` is read only from a list or tuple literal, each item a
   separate entry. A `Path` object not wrapped in `str(...)` adds nothing, because the
   path-based finder ignores non-string entries. Concatenation, formatting,

@@ -327,7 +327,7 @@ fn symlinked_path_edit_resolves_through_the_file_system() -> Result<(), String> 
 fn intermediate_conftest_imports_and_path_edits_count() -> Result<(), String> {
     let through_src = "from src.acme.price import discount\n\n\ndef test_discount():\n    assert discount(10, 10) > 0\n";
     let bare = "from acme.price import discount\n\n\ndef test_discount():\n    assert discount(10, 10) > 0\n";
-    let cases: [Case; 56] = [
+    let cases: [Case; 60] = [
         (
             "ROOT rebound by /=",
             vec![
@@ -757,6 +757,54 @@ fn intermediate_conftest_imports_and_path_edits_count() -> Result<(), String> {
                 (
                     "tests/conftest.py",
                     "import sys\nfrom pathlib import Path\nROOT = Path(__file__).resolve().parents[1]\nglobals().update(ROOT=ROOT / 'vendor')\nsys.path.insert(0, str(ROOT / 'src'))\n",
+                ),
+            ],
+            "medium",
+        ),
+        (
+            "ROOT rebound through the frame's f_globals",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import sys\nfrom pathlib import Path\nROOT = Path(__file__).resolve().parents[1]\nsys._getframe().f_globals['ROOT'] = ROOT / 'vendor'\nsys.path.insert(0, str(ROOT / 'src'))\n",
+                ),
+            ],
+            "medium",
+        ),
+        (
+            "ROOT rebound through getattr on builtins",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import sys\nfrom pathlib import Path\nROOT = Path(__file__).resolve().parents[1]\nimport builtins\ngetattr(builtins, 'glob' + 'als')()['ROOT'] = ROOT / 'vendor'\nsys.path.insert(0, str(ROOT / 'src'))\n",
+                ),
+            ],
+            "medium",
+        ),
+        (
+            "ROOT rebound through __builtins__ with adjacent literals",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import sys\nfrom pathlib import Path\nROOT = Path(__file__).resolve().parents[1]\n__builtins__['glo' 'bals']()['ROOT'] = ROOT / 'vendor'\nsys.path.insert(0, str(ROOT / 'src'))\n",
+                ),
+            ],
+            "medium",
+        ),
+        (
+            "ROOT named in a string handed to a writer in another module",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/rootfix.py",
+                    "import sys\ndef rebind(name, key):\n    mod = sys.modules[name]\n    setattr(mod, key, getattr(mod, key) / 'vendor')\n",
+                ),
+                (
+                    "tests/conftest.py",
+                    "import sys\nfrom pathlib import Path\nROOT = Path(__file__).resolve().parents[1]\nimport rootfix\nrootfix.rebind(__name__, 'ROOT')\nsys.path.insert(0, str(ROOT / 'src'))\n",
                 ),
             ],
             "medium",

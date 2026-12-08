@@ -272,8 +272,26 @@ fn read_path_vars(tokens: &[Tok]) -> PathVars {
 /// Names that reflection can rebind without naming them as a token:
 /// `globals()['ROOT'] = ...`, `vars().update(ROOT=...)`,
 /// `setattr(sys.modules[__name__], 'ROOT', ...)`, `exec('ROOT = ...')`.
+/// Frame and builtins access (`sys._getframe().f_globals`,
+/// `getattr(builtins, 'glob' + 'als')`) reaches the same namespace.
 const REFLECTION: &[&str] = &[
-    "globals", "vars", "locals", "setattr", "delattr", "exec", "eval", "__dict__", "modules",
+    "globals",
+    "vars",
+    "locals",
+    "setattr",
+    "delattr",
+    "getattr",
+    "exec",
+    "eval",
+    "__dict__",
+    "modules",
+    "_getframe",
+    "f_globals",
+    "f_locals",
+    "builtins",
+    "__builtins__",
+    "__import__",
+    "import_module",
 ];
 
 /// The names whose one binding is a module-level `NAME = expr` and whose
@@ -282,8 +300,8 @@ const REFLECTION: &[&str] = &[
 /// read (an import list, a `case` pattern, a `for` or `with` target, a tuple
 /// or annotated target, an augmented assignment, a parameter, `global`,
 /// `del`, a keyword argument, a walrus, a comprehension, a lambda, ...) is
-/// not trusted. A module that reflects on its own namespace or star-imports
-/// trusts no name.
+/// not trusted, nor is a name spelled inside any string literal. A module
+/// that reflects on its own namespace or star-imports trusts no name.
 ///
 /// Recognised reads lie in: the right side of a `NAME = expr` statement, a
 /// `sys.path` edit's arguments, an `if`/`elif`/`while` condition, an
@@ -445,8 +463,20 @@ fn trusted_path_names(tokens: &[Tok]) -> std::collections::HashSet<String> {
             unread.insert(name);
         }
     }
+    // A name spelled inside any string may be written by reflection this
+    // reading does not see (`ns['ROOT'] = ...`), so it is not trusted.
+    let strings: Vec<&str> = tokens
+        .iter()
+        .filter_map(|token| match token {
+            Tok::String { value, .. } => Some(value.as_str()),
+            _ => None,
+        })
+        .collect();
     for (name, indents) in bindings {
-        if indents == [0] && !unread.contains(name) {
+        if indents == [0]
+            && !unread.contains(name)
+            && !strings.iter().any(|text| text.contains(name))
+        {
             trusted.insert(name.to_string());
         }
     }
