@@ -725,7 +725,7 @@ fn error_review_comments_packet(
             }
         ],
         "limits_note": "Review guidance generation is advisory. The producer did not complete, so no comments are emitted.",
-        "run_receipt": receipt
+        "run_receipt": guidance_receipt(receipt.clone())
     });
     if let Some(static_fallback) = static_gap_fallback(repo, options) {
         packet["static_gap_fallback"] = static_fallback;
@@ -890,7 +890,7 @@ fn empty_review_comments_packet(
         "suppressed": [],
         "warnings": [],
         "limits_note": "No changed paths were detected, so no changed-line review guidance is emitted.",
-        "run_receipt": receipt
+        "run_receipt": guidance_receipt(receipt.clone())
     })
 }
 
@@ -908,6 +908,36 @@ fn remove_stale_review_artifacts(repo: &Path) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+// Observed timing belongs in the standalone receipt, not the reproducible
+// guidance packet. This includes error packets synthesized by the wrapper.
+fn guidance_receipt(mut receipt: Value) -> Value {
+    if let Some(fields) = receipt.as_object_mut() {
+        fields.remove("phase_timings");
+    }
+    receipt
+}
+
+fn completion_timings(repo: &Path, embedded: &Value) -> Option<Value> {
+    // The wrapper cleared old artifacts before invoking the producer. Credit
+    // only the fresh complete sidecar for the same receipt identity.
+    let text = fs::read_to_string(repo.join(REVIEW_COMMENTS_RECEIPT)).ok()?;
+    let sidecar: Value = serde_json::from_str(&text).ok()?;
+    if sidecar.get("status").and_then(Value::as_str) != Some("complete")
+        || ["schema_version", "root_identity", "base_sha", "head_sha"]
+            .into_iter()
+            .any(|key| {
+                let expected = embedded.get(key).and_then(Value::as_str);
+                expected.is_none() || expected != sidecar.get(key).and_then(Value::as_str)
+            })
+    {
+        return None;
+    }
+    sidecar
+        .get("phase_timings")
+        .filter(|timings| timings.is_array())
+        .cloned()
 }
 
 fn ensure_review_comments_receipt(
@@ -930,24 +960,28 @@ fn ensure_review_comments_receipt(
         .get("run_receipt")
         .cloned()
         .unwrap_or_else(|| review_comments_receipt(repo, options, status, error));
-    if status == "complete"
-        && let Some(object) = receipt.as_object_mut()
-    {
-        object.insert("status".to_string(), Value::String("complete".to_string()));
-        object.insert(
-            "last_completed_phase".to_string(),
-            Value::String("artifact_io".to_string()),
-        );
-        object.insert("active_phase".to_string(), Value::Null);
-        object.insert(
-            "completed_artifacts".to_string(),
-            serde_json::json!([REVIEW_COMMENTS_JSON, REVIEW_COMMENTS_MD]),
-        );
-        object.insert("missing_artifacts".to_string(), serde_json::json!([]));
+    if status == "complete" {
+        let timings = completion_timings(repo, &receipt);
+        if let Some(object) = receipt.as_object_mut() {
+            if let Some(timings) = timings {
+                object.insert("phase_timings".to_string(), timings);
+            }
+            object.insert("status".to_string(), Value::String("complete".to_string()));
+            object.insert(
+                "last_completed_phase".to_string(),
+                Value::String("artifact_io".to_string()),
+            );
+            object.insert("active_phase".to_string(), Value::Null);
+            object.insert(
+                "completed_artifacts".to_string(),
+                serde_json::json!([REVIEW_COMMENTS_JSON, REVIEW_COMMENTS_MD]),
+            );
+            object.insert("missing_artifacts".to_string(), serde_json::json!([]));
+        }
     }
     write_receipt_file(repo, &receipt)?;
     if let Some(object) = packet.as_object_mut() {
-        object.insert("run_receipt".to_string(), receipt);
+        object.insert("run_receipt".to_string(), guidance_receipt(receipt));
     }
     let rendered = serde_json::to_string_pretty(&packet)
         .map_err(|err| format!("serialize {REVIEW_COMMENTS_JSON} with receipt failed: {err}"))?;
@@ -977,8 +1011,13 @@ fn review_comments_receipt(
         .ok()
         .and_then(|text| serde_json::from_str::<Value>(&text).ok())
         .filter(|receipt| {
-            receipt.get("base_sha").and_then(Value::as_str) == Some(base_sha.as_str())
+            receipt.get("schema_version").and_then(Value::as_str) == Some("0.1")
+                && receipt.get("root_identity").and_then(Value::as_str)
+                    == Some(root_identity.as_str())
+                && receipt.get("base_sha").and_then(Value::as_str) == Some(base_sha.as_str())
                 && receipt.get("head_sha").and_then(Value::as_str) == Some(head_sha.as_str())
+                && (status != "complete"
+                    || receipt.get("status").and_then(Value::as_str) == Some("complete"))
         });
     let mut receipt = existing_receipt.unwrap_or_else(|| {
         serde_json::json!({
@@ -1813,6 +1852,99 @@ mod tests {
         assert_eq!(packet["run_receipt"]["active_phase"], Value::Null);
         fs::remove_dir_all(&repo).map_err(|err| format!("cleanup {}: {err}", repo.display()))?;
         Ok(())
+    }
+
+    #[test]
+    fn wrapper_keeps_only_bound_phase_timings_in_the_standalone_receipt() -> Result<(), String> {
+        let (repo, options) = prepared_review_repo("ripr-review-comments-timing-custody")?;
+        let timings = serde_json::json!([{
+            "phase": "language_facts", "elapsed_ms": 30, "completed": true,
+            "steps": [{"step": "corpus_admission", "elapsed_ms": 9, "completed": true}]
+        }]);
+        for case in [
+            "sidecar",
+            "timeout",
+            "wrong_root",
+            "wrong_head",
+            "unclosed",
+            "prior",
+            "legacy",
+        ] {
+            // A previous packet was written before this runner invocation.
+            if case == "prior" {
+                let packet = valid_packet_for_repo(&repo, &options);
+                let mut retired = packet["run_receipt"].clone();
+                retired["phase_timings"] = timings.clone();
+                write_receipt_file(&repo, &retired)?;
+            }
+            write_review_comments_with_runner(&repo, &options, |repo, options| {
+                let mut packet = valid_packet_for_repo(repo, options);
+                let mut sidecar = packet["run_receipt"].clone();
+                let root = PathBuf::from(command_root_arg(repo, &options.root));
+                sidecar["root_identity"] = canonical_root_identity(&root).into();
+                packet["run_receipt"]["root_identity"] = sidecar["root_identity"].clone();
+                sidecar["phase_timings"] = timings.clone();
+                match case {
+                    "sidecar" => write_receipt_file(repo, &sidecar)?,
+                    "timeout" => {
+                        sidecar["status"] = "in_progress".into();
+                        sidecar["last_completed_phase"] = "diff_discovery".into();
+                        sidecar["active_phase"] = "language_facts".into();
+                        sidecar["completed_artifacts"] = serde_json::json!([]);
+                        sidecar["missing_artifacts"] =
+                            serde_json::json!([REVIEW_COMMENTS_JSON, REVIEW_COMMENTS_MD]);
+                        sidecar["phase_timings"][0]["completed"] = false.into();
+                        write_receipt_file(repo, &sidecar)?;
+                        return Err(ReviewCommentsRunError::timed_out(
+                            "synthetic timeout".into(),
+                        ));
+                    }
+                    "wrong_root" => {
+                        sidecar["root_identity"] = "/different/root".into();
+                        write_receipt_file(repo, &sidecar)?;
+                    }
+                    "wrong_head" => {
+                        sidecar["head_sha"] = "another-head".into();
+                        write_receipt_file(repo, &sidecar)?;
+                    }
+                    "unclosed" => {
+                        sidecar["status"] = "in_progress".into();
+                        write_receipt_file(repo, &sidecar)?;
+                        if let Some(fields) = packet.as_object_mut() {
+                            fields.remove("run_receipt");
+                        }
+                    }
+                    "legacy" => packet["run_receipt"]["phase_timings"] = timings.clone(),
+                    _ => {}
+                }
+                let rendered =
+                    serde_json::to_string_pretty(&packet).map_err(|err| err.to_string())?;
+                write_review_comments_artifacts(repo, &rendered, "# RIPR PR Guidance\n")?;
+                Ok::<(), ReviewCommentsRunError>(())
+            })?;
+            check_review_comments(&repo, &options)?;
+            let packet = read_packet(&repo)?;
+            assert!(
+                packet["run_receipt"].get("phase_timings").is_none(),
+                "{case}: guidance"
+            );
+            let text = fs::read_to_string(repo.join(REVIEW_COMMENTS_RECEIPT))
+                .map_err(|err| format!("read receipt for {case}: {err}"))?;
+            let sidecar: Value = serde_json::from_str(&text).map_err(|err| err.to_string())?;
+            match case {
+                "sidecar" | "legacy" => {
+                    assert_eq!(sidecar["status"], "complete", "{case}");
+                    assert_eq!(sidecar["phase_timings"], timings, "{case}");
+                }
+                "timeout" => {
+                    assert_eq!(sidecar["status"], "limited_timeout", "{case}");
+                    assert_eq!(sidecar["phase_timings"][0]["elapsed_ms"], 30, "{case}");
+                    assert_eq!(sidecar["phase_timings"][0]["completed"], false, "{case}");
+                }
+                _ => assert!(sidecar.get("phase_timings").is_none(), "{case}: sidecar"),
+            }
+        }
+        fs::remove_dir_all(&repo).map_err(|err| format!("cleanup {}: {err}", repo.display()))
     }
 
     #[test]

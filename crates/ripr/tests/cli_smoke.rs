@@ -38541,6 +38541,24 @@ fn review_guidance_windows_preserve_output_and_bound_retained_payloads()
                 .join("run-receipt.json"),
         )?)?;
         assert_eq!(receipt["status"], "complete");
+        let timings = receipt["phase_timings"]
+            .as_array()
+            .ok_or("missing phase timings in the run receipt")?;
+        assert!(
+            !timings.is_empty(),
+            "standalone receipt logs completed phases"
+        );
+        for phase in timings {
+            assert!(phase["elapsed_ms"].is_u64(), "invalid phase duration");
+            for step in phase["steps"].as_array().ok_or("missing phase steps")? {
+                assert!(step["elapsed_ms"].is_u64(), "invalid step duration");
+            }
+        }
+        let guidance: serde_json::Value = serde_json::from_slice(&std::fs::read(&out)?)?;
+        assert!(
+            guidance["run_receipt"].get("phase_timings").is_none(),
+            "guidance JSON must not embed run-dependent timings"
+        );
     }
     // Invalid configuration cannot reuse a preceding complete run as authority.
     let out = root.join("target/window/comments.json");

@@ -101,11 +101,15 @@ pub(crate) fn attach_to_json(
     let object = value
         .as_object_mut()
         .ok_or_else(|| "review-comments JSON must be an object; regenerate the input with the command that wrote it, then rerun".to_string())?;
-    object.insert(
-        "run_receipt".to_string(),
-        serde_json::to_value(receipt)
-            .map_err(|err| format!("serialize review-comments receipt failed: {err}; this is a ripr bug, report it with the command you ran"))?,
-    );
+    let Value::Object(mut receipt_fields) = serde_json::to_value(receipt)
+        .map_err(|err| format!("serialize review-comments receipt failed: {err}; this is a ripr bug, report it with the command you ran"))?
+    else {
+        return Err("serialized review-comments receipt must be an object".to_string());
+    };
+    // Elapsed time is observed, not reproducible; keep it in the separately
+    // written run-receipt.json and preserve the deterministic guidance bytes.
+    receipt_fields.remove("phase_timings");
+    object.insert("run_receipt".to_string(), Value::Object(receipt_fields));
     serde_json::to_string_pretty(&value)
         .map_err(|err| format!("render review-comments JSON with receipt failed: {err}; this is a ripr bug, report it with the command you ran"))
 }

@@ -74,7 +74,7 @@ fn phase_timings_record_completed_steps_and_the_active_timeout_phase() -> Result
     let timings = value["phase_timings"]
         .as_array()
         .ok_or("phase_timings must be an array")?;
-    let recorded: Vec<(&str, bool, Vec<(&str, bool)>)> = timings
+    let recorded = timings
         .iter()
         .map(|timing| {
             let steps = timing["steps"]
@@ -97,7 +97,7 @@ fn phase_timings_record_completed_steps_and_the_active_timeout_phase() -> Result
                 steps,
             )
         })
-        .collect();
+        .collect::<Vec<_>>();
     assert_eq!(
         recorded,
         vec![
