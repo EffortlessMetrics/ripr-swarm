@@ -877,6 +877,8 @@ fn inventory_classified_seams_report_collect(
     // result answers neither tree: store it only when the corpus still reads
     // as hashed and no evidence was withdrawn for currentness; otherwise the
     // next stable run recomputes instead of replaying this run's timing.
+    #[cfg(test)]
+    between_passes::run_before_store(root);
     let (store_status, classified_store_stored) = if !evidence_limitations.is_empty() {
         ("skipped_evidence_incomplete".to_owned(), false)
     } else if classified
