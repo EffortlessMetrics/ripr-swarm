@@ -7,7 +7,7 @@ user-visible behavior, compatibility notes, and migration guidance. Internal
 planning, ADR, and spec changes are called out when they affect how future PRs
 are scoped or reviewed.
 
-## Unreleased
+## 0.11.0 - Rust repair routes, Python and TypeScript previews, and honest partial results
 
 Upgrading from 0.10? Start with the 0.11 release notes
 (`docs/releases/0.11.0-release-notes.md`): their upgrade notes list every

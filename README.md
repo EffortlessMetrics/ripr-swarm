@@ -64,11 +64,11 @@ mutants, and it does not prove that a test would fail.
 ## The first useful run
 
 Try it in a Rust repository on a branch with committed changes. This installs
-the checksummed prebuilt 0.10.0 CLI (no Rust toolchain needed; Linux x86-64
+the checksummed prebuilt 0.11.0 CLI (no Rust toolchain needed; Linux x86-64
 shown) and runs ripr on your change:
 
 ```bash
-v=0.10.0; t=x86_64-unknown-linux-gnu; f=ripr-server-v$v-$t.tar.gz
+v=0.11.0; t=x86_64-unknown-linux-gnu; f=ripr-server-v$v-$t.tar.gz
 b=https://github.com/EffortlessMetrics/ripr/releases/download/v$v
 curl -fsSLO "$b/$f" && curl -fsSLO "$b/$f.sha256" && \
   echo "$(cat $f.sha256)  $f" | { sha256sum -c - || shasum -a 256 -c -; } \
@@ -163,8 +163,7 @@ and [terminology](docs/TERMINOLOGY.md) for the precise model and classifications
 
 ## Status
 
-ripr is alpha software. The following describes this development checkout, not
-a promise that every surface is available from the published package.
+ripr is alpha software. The following describes the 0.11.0 release.
 
 | Language | Current scope |
 | --- | --- |

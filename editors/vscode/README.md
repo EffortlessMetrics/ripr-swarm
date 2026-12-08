@@ -64,12 +64,9 @@ and its analysis tooling there. The extension does not install that tooling.
 For offline use, a pinned binary, or a source-built server, set `ripr.server.path`.
 See [Server provisioning](https://github.com/EffortlessMetrics/ripr/blob/main/docs/SERVER_PROVISIONING.md).
 
-This checkout documents **0.11 development**. The latest GitHub release is
-[0.10.0](https://github.com/EffortlessMetrics/ripr/releases/tag/v0.10.0);
-its [extension README](https://github.com/EffortlessMetrics/ripr/blob/v0.10.0/editors/vscode/README.md)
-describes that release. A development extension needs a compatible local server
-until matching release assets are available. Do not assume an unreleased server
-can be downloaded.
+This README describes the 0.11.0 extension. It downloads the matching 0.11.0
+server from the [GitHub release](https://github.com/EffortlessMetrics/ripr/releases/tag/v0.11.0)
+unless `ripr.server.path` points at another one.
 
 ### Behind a proxy
 
@@ -96,7 +93,7 @@ explain the classifications used in detailed reports.
 
 ## Repair a gap
 
-In the development extension, `ripr: Start Current Repair` prepares a supported
+In the extension, `ripr: Start Current Repair` prepares a supported
 repair for the current selection. Read the packet's allowed test files,
 proposed assertion, verification route, and stop conditions before editing or
 delegating work. A diagnostic alone is not authorization or a complete repair
@@ -114,8 +111,7 @@ explains how to use an existing receipt in a PR packet.
 
 ## Settings
 
-The following describes the development extension. Most workspaces can start
-with the defaults.
+Most workspaces can start with the defaults.
 
 | Setting | Purpose | Default |
 | --- | --- | --- |
@@ -138,7 +134,7 @@ with the defaults.
 
 Start with `ripr: Show Status`, `ripr: Show Output`, and
 `ripr: Refresh Full Analysis`. Finding-specific code actions appear on diagnostics.
-The development extension also exposes the following commands:
+The extension also exposes the following commands:
 
 <details>
 <summary>Command reference</summary>
@@ -191,7 +187,7 @@ instead of `Ctrl` on macOS. All are configurable.
 
 ## Preview Limitations
 
-The development extension uses a universal VSIX and a matching native server.
+The extension uses a universal VSIX and a matching native server.
 It does not auto-install Rust tooling, run mutation tests, apply edits, or enable
 unsaved-buffer analysis by default. Rust repair requires a complete supported
 route. Other languages have separate preview conditions; see
