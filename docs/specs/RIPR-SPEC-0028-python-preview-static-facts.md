@@ -383,6 +383,16 @@ mock expectations, and custom `assert_*` helpers.
   (the pytest `is True` / `is False` forms take the #15310 parametrize-argname
   exception above; the unittest forms never do).
   `assertIs(x, True|False)` is recorded as a weak assertion otherwise.
+  Uncredited truthiness on the split input (#17344): when a changed
+  `if`/`elif`/`while`/`return` line holds one comparison of a literal, an
+  unrebound module constant or an owner parameter the body does not rebind,
+  and a related test's uncredited `assertTrue(owner(..))`,
+  `assertFalse(owner(..))`, `assert owner(..)` or `assert not owner(..)` binds
+  inputs for which the old and the new comparison differ, the finding stays
+  `weakly_exposed` with an `uncredited_bool_boundary_call:` evidence line and
+  a leading limitation, and names no missing discriminator, repair placement
+  or repair card. The assertion is not credited; the test may already catch
+  the edit, so a card asking for that boundary assertion is not established.
 - `mock.assert_called*` family (`assert_called_once_with`,
   `assert_called_with`, `assert_called`, `assert_not_called`) â†’
   side-effect/call oracle

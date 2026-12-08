@@ -296,6 +296,7 @@ const FACT_EXTRACTION_BATCH_FILES: usize = 256;
 
 mod approx_band;
 mod arm_activation;
+mod bool_boundary_call;
 mod bool_oracle;
 mod boundary;
 mod call_chain;
@@ -2669,6 +2670,8 @@ mod conftest_admission_tests;
 #[cfg(test)]
 mod source_facts_tests;
 
+#[cfg(test)]
+mod bool_boundary_call_tests;
 #[cfg(test)]
 mod call_variant_tests;
 #[cfg(test)]
