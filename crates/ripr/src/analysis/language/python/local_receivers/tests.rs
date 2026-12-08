@@ -79,3 +79,55 @@ fn a_test_class_that_could_inherit_the_owner_method_is_not_foreign() -> Result<(
     );
     Ok(())
 }
+
+#[test]
+fn a_test_double_that_may_delegate_to_the_owner_keeps_the_relation() -> Result<(), String> {
+    // The double's `get` calls the owner's `get`: the test still drives it.
+    let delegating = FAKE_CLIENT.replace(
+        "        return 200\n",
+        "        return StatusView(False).get(None)\n",
+    );
+    assert!(
+        extract_tests(Path::new("tests/test_api.py"), &delegating)[0].module_classes[0]
+            .methods
+            .is_empty()
+    );
+    assert_eq!(
+        relation(&delegating, "test_inline")?,
+        Some(PythonRelationKind::SyntacticCall)
+    );
+    // Any `.get(` call in the body keeps the relation, whatever the receiver.
+    let wrapped = FAKE_CLIENT.replace(
+        "        return 200\n",
+        "        return self.inner.get(path)\n",
+    );
+    assert_eq!(
+        relation(&wrapped, "test_local")?,
+        Some(PythonRelationKind::SyntacticCall)
+    );
+    // An imported name or a module-level helper may reach the owner.
+    let imported = FAKE_CLIENT.replace("        return 200\n", "        return StatusView\n");
+    assert_eq!(
+        relation(&imported, "test_inline")?,
+        Some(PythonRelationKind::SyntacticCall)
+    );
+    let helper = format!(
+        "{}\n\ndef make_status(path):\n    return 200\n",
+        FAKE_CLIENT.replace("        return 200\n", "        return make_status(path)\n")
+    );
+    assert_eq!(
+        relation(&helper, "test_inline")?,
+        Some(PythonRelationKind::SyntacticCall)
+    );
+    // A star import can bind the owner's class under any name.
+    let star = FAKE_CLIENT.replace(
+        "from app.views import StatusView\n",
+        "from app.views import *\n",
+    );
+    assert!(
+        extract_tests(Path::new("tests/test_api.py"), &star)[0]
+            .module_classes
+            .is_empty()
+    );
+    Ok(())
+}
