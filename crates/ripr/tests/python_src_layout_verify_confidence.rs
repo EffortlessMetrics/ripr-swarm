@@ -327,7 +327,62 @@ fn symlinked_path_edit_resolves_through_the_file_system() -> Result<(), String> 
 fn intermediate_conftest_imports_and_path_edits_count() -> Result<(), String> {
     let through_src = "from src.acme.price import discount\n\n\ndef test_discount():\n    assert discount(10, 10) > 0\n";
     let bare = "from acme.price import discount\n\n\ndef test_discount():\n    assert discount(10, 10) > 0\n";
-    let cases: [Case; 35] = [
+    let cases: [Case; 40] = [
+        (
+            "ROOT rebound by /=",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import sys\nfrom pathlib import Path\nROOT = Path(__file__).resolve().parent.parent\nROOT /= 'vendor'\nsys.path.insert(0, str(ROOT / 'src'))\n",
+                ),
+            ],
+            "medium",
+        ),
+        (
+            "ROOT rebound by a tuple assignment",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import sys\nfrom pathlib import Path\nROOT = Path(__file__).resolve().parent.parent\nROOT, _x = ROOT / 'vendor', 1\nsys.path.insert(0, str(ROOT / 'src'))\n",
+                ),
+            ],
+            "medium",
+        ),
+        (
+            "ROOT rebound by a for loop",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import sys\nfrom pathlib import Path\nROOT = Path(__file__).resolve().parent.parent\nfor ROOT in [ROOT / 'vendor']:\n    pass\nsys.path.insert(0, str(ROOT / 'src'))\n",
+                ),
+            ],
+            "medium",
+        ),
+        (
+            "ROOT rebound by a walrus",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import sys\nfrom pathlib import Path\nROOT = Path(__file__).resolve().parent.parent\nif (ROOT := ROOT / 'vendor'):\n    pass\nsys.path.insert(0, str(ROOT / 'src'))\n",
+                ),
+            ],
+            "medium",
+        ),
+        (
+            "ROOT rebound by with-as",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import sys\nfrom pathlib import Path\nROOT = Path(__file__).resolve().parent.parent\nimport contextlib\nwith contextlib.nullcontext(ROOT / 'vendor') as ROOT:\n    pass\nsys.path.insert(0, str(ROOT / 'src'))\n",
+                ),
+            ],
+            "medium",
+        ),
         (
             "module-level ROOT from __file__, stringified",
             vec![

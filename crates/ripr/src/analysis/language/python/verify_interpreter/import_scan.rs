@@ -227,6 +227,7 @@ type PathVars = std::collections::HashMap<String, Option<PathValue>>;
 /// Read the module's simple top-level path assignments, in order, so a later
 /// one may build on an earlier one (`SRC = ROOT / 'src'`).
 fn read_path_vars(tokens: &[Tok]) -> PathVars {
+    let bindings = count_bindings(tokens);
     let mut vars = PathVars::new();
     let mut indent = 0_usize;
     let mut depth = 0_usize;
@@ -249,7 +250,12 @@ fn read_path_vars(tokens: &[Tok]) -> PathVars {
                 let end = (at + 2..tokens.len())
                     .find(|&index| matches!(tokens[index], Tok::Newline | Tok::Semi))
                     .unwrap_or(tokens.len());
-                let value = if indent == 0 && !vars.contains_key(name) {
+                // Trusted only when this is the name's one binding anywhere
+                // in the module (see `count_bindings`).
+                let value = if indent == 0
+                    && !vars.contains_key(name)
+                    && bindings.get(name).copied() == Some(1)
+                {
                     read_entry(&tokens[at + 2..end], &vars)
                 } else {
                     None
@@ -263,6 +269,110 @@ fn read_path_vars(tokens: &[Tok]) -> PathVars {
         at += 1;
     }
     vars
+}
+
+/// How many times each name is bound anywhere in the module, counted
+/// generously: a name left of a top-level `=` in its statement (tuple and
+/// annotated targets included), before an augmented assignment or `:=`,
+/// between `for` and `in`, after `as`, `def`, `class`, `global`, `nonlocal`,
+/// `del` or `import`, and a `def` or `lambda` parameter. Over-counting only
+/// makes a name untrusted.
+fn count_bindings(tokens: &[Tok]) -> std::collections::HashMap<String, usize> {
+    let mut counts = std::collections::HashMap::<String, usize>::new();
+    let mut bump = |name: &str| *counts.entry(name.to_string()).or_default() += 1;
+    // Statement-level targets: names left of the last top-level `=`.
+    let mut start = 0;
+    let mut depth = 0_usize;
+    for (index, token) in tokens.iter().enumerate() {
+        match token {
+            Tok::Lpar | Tok::Lsqb | Tok::Lbrace => depth += 1,
+            Tok::Rpar | Tok::Rsqb | Tok::Rbrace => depth = depth.saturating_sub(1),
+            Tok::Newline | Tok::Semi | Tok::Indent | Tok::Dedent if depth == 0 => {
+                let statement = &tokens[start..index];
+                let mut level = 0_usize;
+                let mut last_equal = None;
+                for (offset, token) in statement.iter().enumerate() {
+                    match token {
+                        Tok::Lpar | Tok::Lsqb | Tok::Lbrace => level += 1,
+                        Tok::Rpar | Tok::Rsqb | Tok::Rbrace => level = level.saturating_sub(1),
+                        Tok::Equal if level == 0 => last_equal = Some(offset),
+                        _ => {}
+                    }
+                }
+                for token in &statement[..last_equal.unwrap_or(0)] {
+                    if let Tok::Name { name } = token {
+                        bump(name);
+                    }
+                }
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    // Every other binding form, by neighbouring tokens.
+    let mut in_for_target = false;
+    let mut in_params = 0_usize;
+    let mut in_lambda = false;
+    for (index, token) in tokens.iter().enumerate() {
+        let previous = index.checked_sub(1).and_then(|at| tokens.get(at));
+        let next = tokens.get(index + 1);
+        match token {
+            Tok::For => in_for_target = true,
+            Tok::In => in_for_target = false,
+            Tok::Lambda => in_lambda = true,
+            Tok::Colon if in_lambda => in_lambda = false,
+            Tok::Lpar if in_params > 0 => in_params += 1,
+            Tok::Lpar
+                if matches!(previous, Some(Tok::Name { .. }))
+                    && index >= 2
+                    && matches!(tokens[index - 2], Tok::Def) =>
+            {
+                in_params = 1;
+            }
+            Tok::Rpar if in_params > 0 => in_params -= 1,
+            Tok::Name { name } => {
+                let bound = in_for_target
+                    || in_params > 0
+                    || in_lambda
+                    || matches!(
+                        previous,
+                        Some(
+                            Tok::As
+                                | Tok::Def
+                                | Tok::Class
+                                | Tok::Global
+                                | Tok::Nonlocal
+                                | Tok::Del
+                                | Tok::Import
+                        )
+                    )
+                    || matches!(
+                        next,
+                        Some(
+                            Tok::ColonEqual
+                                | Tok::PlusEqual
+                                | Tok::MinusEqual
+                                | Tok::StarEqual
+                                | Tok::SlashEqual
+                                | Tok::DoubleSlashEqual
+                                | Tok::PercentEqual
+                                | Tok::DoubleStarEqual
+                                | Tok::AmperEqual
+                                | Tok::VbarEqual
+                                | Tok::CircumflexEqual
+                                | Tok::LeftShiftEqual
+                                | Tok::RightShiftEqual
+                                | Tok::AtEqual
+                        )
+                    );
+                if bound {
+                    bump(name);
+                }
+            }
+            _ => {}
+        }
+    }
+    counts
 }
 
 /// Rebuild one path expression from its tokens: plain string literals as

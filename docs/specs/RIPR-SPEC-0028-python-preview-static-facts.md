@@ -260,7 +260,9 @@ Test discovery:
   `__import__` or `import_module` counts as a dynamic import. A path edit is
   rebuilt only from plain literals, a `__file__` base with `dirname`,
   `parent` or `parents[n]` steps, known path helpers and module-level names
-  bound once to such a path (`ROOT = Path(__file__).resolve().parent.parent`);
+  bound to such a path by their only binding anywhere in the module
+  (`ROOT = Path(__file__).resolve().parent.parent`; an augmented, tuple,
+  `for`, `:=`, `with ... as` or other rebinding leaves the name unread);
   `extend` is read only from a list or tuple literal, each item a separate
   entry. A `Path` object not wrapped in `str(...)` adds nothing, because the
   path-based finder ignores non-string entries. Concatenation, formatting,
