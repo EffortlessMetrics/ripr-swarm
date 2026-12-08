@@ -7148,7 +7148,7 @@ fn classify_change_returns_no_static_path_without_related_test() -> Result<(), S
         .ok_or_else(|| "owner with no static link must carry guidance".to_string())?;
     for expected in [
         "no statically linked test calls `apply_discount(`",
-        "add a test that calls the changed owner",
+        "check the existing tests for a call ripr does not trace, and if none runs it, add a test that calls the changed owner",
         "an exact return-value assertion",
         "run the project's native Python test command",
         "rerun `ripr check`",
