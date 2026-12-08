@@ -29,7 +29,8 @@ report `verify=complete_with_limits`.
 The `return_value` finding reads `weakly_exposed`; the predicate finding for
 the new `self.pre.is_empty()` operand is unchanged. A test that calls the
 owner directly confirms a value probe through a shared name only when the
-assertion's compared operands carry the owner call's value.
+assertion's compared operands name the owner or a local that may hold its
+value; `v` was built without the owner and `let _` binds nothing.
 
 ```expected-classes
 probe:src_lib.rs:predicate:58cd1a88 -> propagation_unknown
