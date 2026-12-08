@@ -46,7 +46,7 @@ Write a test for it:
 
 Hidden:
   2 finding(s) omitted: 1 lower-priority, 1 base-side evidence (not candidate edit targets).
-    - ./src/lib.rs:2 (weak, base-side); kind: predicate; reason: Missing check value: t == 500
+    - ./src/lib.rs (old line 2) (weak, base-side); kind: predicate; reason: Missing check value: t == 500
     - ./src/lib.rs:3 (weak, lower-priority candidate); kind: return_value; reason: No assertion was tied to the changed value
   Hidden classes:
     weak = linked to a test, with only weak evidence of a check

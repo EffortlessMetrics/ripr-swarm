@@ -50,7 +50,8 @@ Next: drill into the top finding:
 
 Hidden:
   All 2 omitted finding(s) are base-side evidence, not candidate edit targets (Python preview: 2).
-    - src/cart.py:6 (exposed); 2 changed behaviors in `capped_total`; kinds: predicate, return_value; reason: Related Python test reaches `capped_total` with an `exact_value` oracle. Static evidence suggests the changed behavior is observed under an exact-value check.
+    - src/cart.py (old line 6) (exposed); kind: predicate; reason: Related Python test reaches `capped_total` with an `exact_value` oracle. Static evidence suggests the changed behavior is observed under an exact-value check.
+    - src/cart.py (old line 7) (exposed); kind: return_value; reason: same as above
   Hidden classes:
     exposed = tests appear to notice the change
   Full evidence: rerun with --format human-full

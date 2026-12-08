@@ -984,12 +984,12 @@ pub(crate) fn render_human_triage(
             };
             let mut row = String::new();
             row.push_str(&format!(
-                "    - {}:{} ({}{}); kind: {}; reason: {}\n",
+                "    - {}{} ({}{}); kind: {}; reason: {}\n",
                 crate::output::path::human_location_text(
                     &output.root,
                     &finding.probe.location.file
                 ),
-                finding.probe.location.line,
+                hidden_row_line_text(finding),
                 finding.class.plain_label_with_stage(),
                 currentness,
                 super::evidence_lines::plain_probe_family(&finding.probe.family),
@@ -1108,7 +1108,10 @@ fn hidden_rows(omitted: &[&Finding]) -> Vec<Vec<usize>> {
     for (index, finding) in omitted.iter().enumerate() {
         // An owner-less finding has no function to group by: unrelated
         // probes across a file would read as one contiguous region.
-        if offers_test_stub(finding) || finding.probe.owner.is_none() {
+        // #17421: a finding on a removed line is named by its old line, so
+        // it never joins a row whose span is built from head anchors.
+        if offers_test_stub(finding) || finding.probe.owner.is_none() || finding.base_line.is_some()
+        {
             rows.push(vec![index]);
             continue;
         }
@@ -1935,6 +1938,17 @@ fn no_selection_mix(omitted: &[&Finding]) -> NoSelectionMix {
             base_side: b,
             unresolved: u,
         },
+    }
+}
+
+/// #17421: the line part of a single `Hidden:` row. A finding on a removed
+/// line names its old-file line the way the `Removed code` rows do
+/// (#15335), because the head anchor points at code that was never removed;
+/// every other finding keeps `:line`.
+fn hidden_row_line_text(finding: &Finding) -> String {
+    match finding.base_line {
+        Some(old) => format!(" (old line {old})"),
+        None => format!(":{}", finding.probe.location.line),
     }
 }
 

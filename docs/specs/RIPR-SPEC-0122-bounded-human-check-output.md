@@ -237,6 +237,12 @@ workspace-relative path. Outside-root paths, parent-traversal remainders and
 unrooted relative paths retain the shared renderer's fallback spelling and
 encoding. This presentation rule also applies when no finding is selected;
 it does not re-coordinate base-side findings or change their currentness.
+A hidden finding that carries `base_line` (a finding on a removed line,
+RIPR-SPEC-0151) names that old-file line as `./path (old line N)`, the same
+wording as the `Removed code` rows, instead of `./path:N` with the head
+anchor, and it is never folded into a grouped multi-line row; rows for
+different old lines therefore stay separate (#17421). A finding without
+`base_line` keeps `./path:N`.
 
 When `ripr check` runs from a directory strictly below an absolute analysis
 root, the human location rows (the `File:` digest row, the arm-head note,
