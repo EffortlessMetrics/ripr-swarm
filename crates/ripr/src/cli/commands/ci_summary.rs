@@ -1,6 +1,6 @@
 //! `ripr reports ci-summary`: print the generated workflow's step summary.
 
-use crate::cli::commands_context::ensure_command_root;
+use crate::cli::commands_context::{STDOUT_WRITE_FAILURE_REMEDY, ensure_command_root};
 use crate::cli::parse::{expect_value, reconcile_root};
 use crate::cli::suggest::unknown_argument;
 use crate::output::ci_summary::{CiSummaryInput, render_ci_summary};
@@ -52,12 +52,10 @@ pub(super) fn ci_summary(args: &[String]) -> Result<(), String> {
 /// (docs/EXIT_CODES.md), instead of blaming a "summary path" that was
 /// never involved.
 fn write_summary(out: &mut impl Write, summary: &[u8]) -> Result<(), String> {
-    out.write_all(summary).map_err(|err| {
-        format!("write to stdout failed: {err}; check the reader of ripr's output is still open, then rerun")
-    })?;
-    out.flush().map_err(|err| {
-        format!("flush stdout failed: {err}; check the reader of ripr's output is still open, then rerun")
-    })
+    out.write_all(summary)
+        .map_err(|err| format!("write to stdout failed: {err}; {STDOUT_WRITE_FAILURE_REMEDY}"))?;
+    out.flush()
+        .map_err(|err| format!("flush stdout failed: {err}; {STDOUT_WRITE_FAILURE_REMEDY}"))
 }
 
 /// `RIPR_GATE_MODE` counts as set when it is non-empty, read raw as

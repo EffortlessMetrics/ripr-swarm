@@ -294,15 +294,22 @@ pub(super) fn write_stdout_chunked(text: &str) -> Result<(), String> {
         let stdout = std::io::stdout();
         let mut handle = stdout.lock();
         for chunk in text.as_bytes().chunks(CHUNK) {
-            handle
-                .write_all(chunk)
-                .map_err(|err| format!("write to stdout failed: {err}; check the reader of ripr's output is still open, then rerun"))?;
+            handle.write_all(chunk).map_err(|err| {
+                format!("write to stdout failed: {err}; {STDOUT_WRITE_FAILURE_REMEDY}")
+            })?;
         }
         handle
             .flush()
-            .map_err(|err| format!("flush stdout failed: {err}; check the reader of ripr's output is still open, then rerun"))
+            .map_err(|err| format!("flush stdout failed: {err}; {STDOUT_WRITE_FAILURE_REMEDY}"))
     }
 }
+
+/// Next step for a stdout write that failed for a reason other than a closed
+/// pipe. Closed pipes exit quietly (`is_closed_stdout_error`), so when this
+/// text is shown the reader is still there and the cause is the destination:
+/// a full disk, a read-only file, an I/O error. Same wording as the panic
+/// report for `println!` in `main.rs`.
+pub(crate) const STDOUT_WRITE_FAILURE_REMEDY: &str = "check where ripr's output goes (a full disk, a closed or read-only file) and rerun; the output is incomplete";
 
 /// Error-message markers produced when the reading end of a stdout pipe has
 /// closed: `EPIPE` on Unix, `ERROR_NO_DATA` (232) or `ERROR_BROKEN_PIPE`
