@@ -210,6 +210,99 @@ fn the_default_features_are_read_from_the_gated_files_own_package() -> Result<()
     Ok(())
 }
 
+/// #17399: a member naming its workspace root explicitly
+/// (`[package] workspace = ".."`, as regex-syntax does) still owns its test
+/// files and its own default feature closure. The explicit path only says
+/// which workspace the package joins; a `[features]` table is never
+/// inherited from it. The pinning test is a unit test in the member's
+/// library, as regex-syntax's `word_char` is.
+#[test]
+fn a_member_naming_its_workspace_explicitly_reads_its_own_default_features() -> Result<(), String> {
+    let class = |member_features: &str, gate: &str| -> Result<ExposureClass, String> {
+        let fixture = Fixture::with_files(&[
+            (
+                "Cargo.toml",
+                "[workspace]\nmembers = [\"demo\"]\nresolver = \"2\"\n",
+            ),
+            (
+                "demo/Cargo.toml",
+                &format!(
+                    "[package]\nname = \"demo\"\nversion = \"0.0.0\"\nworkspace = \"..\"\nedition = \"2024\"\n\n[features]\n{member_features}"
+                ),
+            ),
+            (
+                "demo/src/lib.rs",
+                &format!(
+                    "{LIB}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    {gate}#[test]\n    fn discount_boundary() {{\n        assert_eq!(discount(101), 91);\n        assert_eq!(discount(100), 90);\n    }}\n}}\n"
+                ),
+            ),
+            ("diff.patch", &diff("demo/src/lib.rs")),
+        ])?;
+        Ok(fixture
+            .changed_predicate("demo/src/lib.rs", "demo/src/lib.rs")?
+            .class)
+    };
+    assert_eq!(
+        class("slow = []\n", "")?,
+        ExposureClass::Exposed,
+        "the ungated test is the control"
+    );
+    for (features, gate) in [
+        // Directly default.
+        (
+            "default = [\"slow\"]\nslow = []\n",
+            "#[cfg(feature = \"slow\")]\n    ",
+        ),
+        // Reached through another default feature, as regex-syntax's
+        // `unicode-perl` is through `unicode`.
+        (
+            "default = [\"std\", \"unicode\"]\nstd = []\nunicode = [\"slow\"]\nslow = []\n",
+            "#[cfg(feature = \"slow\")]\n    ",
+        ),
+        // One provably true operand settles `any(..)`.
+        (
+            "default = [\"slow\"]\nslow = []\n",
+            "#[cfg(any(feature = \"absent\", feature = \"slow\"))]\n    ",
+        ),
+    ] {
+        assert_eq!(
+            class(features, gate)?,
+            ExposureClass::Exposed,
+            "a plain `cargo test` compiles this test: {features:?} {gate:?}"
+        );
+    }
+    for (features, gate) in [
+        // Off by default.
+        (
+            "default = [\"std\"]\nstd = []\nslow = []\n",
+            "#[cfg(feature = \"slow\")]\n    ",
+        ),
+        // No default list at all.
+        ("slow = []\n", "#[cfg(feature = \"slow\")]\n    "),
+        // A negation is never resolved, whichever way the defaults point.
+        (
+            "default = [\"slow\"]\nslow = []\n",
+            "#[cfg(not(feature = \"slow\"))]\n    ",
+        ),
+        (
+            "default = [\"slow\"]\nslow = []\n",
+            "#[cfg(not(feature = \"absent\"))]\n    ",
+        ),
+        // One unresolved operand keeps `all(..)` unresolved.
+        (
+            "default = [\"slow\"]\nslow = []\n",
+            "#[cfg(all(feature = \"slow\", feature = \"absent\"))]\n    ",
+        ),
+    ] {
+        assert_ne!(
+            class(features, gate)?,
+            ExposureClass::Exposed,
+            "the default run is not known to compile this test: {features:?} {gate:?}"
+        );
+    }
+    Ok(())
+}
+
 /// The class of the changed predicate when the pinning test sits in a unit
 /// test module of `src/gated.rs`, mounted from `src/lib.rs` by
 /// `{declaration_gate}mod gated;` (#14116).
