@@ -409,6 +409,14 @@ pub(crate) fn is_incomplete_stand_in(evidence: &TestGripEvidence) -> bool {
     .all(|stage| stage.summary == SEAM_EVIDENCE_INCOMPLETE)
 }
 
+/// Whether `evidence` was withdrawn because a file the pass read changed
+/// before the pass finished (#4292). Like the stand-in, that describes one
+/// run's filesystem timing, not the inputs a cache key names, so a result
+/// holding it is never stored or replayed as a later stable run's answer.
+pub(crate) fn is_currentness_withdrawn(evidence: &TestGripEvidence) -> bool {
+    evidence.reach.summary == FILESYSTEM_CURRENTNESS_WITHDRAWN
+}
+
 /// Test-only: arm the shared-table warm panic of every [`EvidencePass`] built
 /// on this thread until the guard drops, and force the warm even for a stage
 /// below [`WARM_MIN_SEAMS`]. Lets a test drive a cached entry point, which
