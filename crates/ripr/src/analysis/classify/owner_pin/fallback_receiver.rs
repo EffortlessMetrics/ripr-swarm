@@ -19,9 +19,10 @@ pub(super) fn receiver_passes_through_fallback(ancestor: &SyntaxNode, child: &Sy
     let Some(method) = ast::MethodCallExpr::cast(ancestor.clone()) else {
         return false;
     };
-    let named = method
-        .name_ref()
-        .is_some_and(|name| matches!(&*name.text(), "unwrap_or" | "unwrap_or_default"));
+    let named = method.name_ref().is_some_and(|name| {
+        let name = name.text();
+        name == "unwrap_or" || name == "unwrap_or_default"
+    });
     named
         && method
             .receiver()
