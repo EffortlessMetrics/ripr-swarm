@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: a change inside a nested function that its enclosing function returns instead of calling (`make_safe(f)` returning `safe`) no longer says "No Python test references `safe(`; add a test" when a test calls the enclosing function. It now names the `python_transitive_reach_unresolved` limitation through that function, so the test that may call the returned closure is pointed out instead of asking for a new one (#17437).
