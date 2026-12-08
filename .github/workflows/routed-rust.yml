@@ -810,15 +810,13 @@ jobs:
             gh api "repos/$REPO/actions/workflows/routed-rust.yml/runs?event=merge_group&status=$status&per_page=100" \
               --jq '.workflow_runs[] | [.id, .head_branch, .head_sha, .created_at] | @tsv' || exit 1
           done) || { echo "::notice::run list unavailable; cancelling nothing"; exit 0; }
-          refs=$(gh api "repos/$REPO/git/matching-refs/heads/gh-readonly-queue/main/" \
+          refs=$(gh api --paginate "repos/$REPO/git/matching-refs/heads/gh-readonly-queue/main/?per_page=100" \
             --jq 'if type == "array" then .[] | [.ref, .object.sha] | @tsv else error("not a ref collection") end') ||
             { echo "::notice::queue refs unavailable; cancelling nothing"; exit 0; }
           # The collection must show this run's own live ref; an empty, stale or
           # partial read must never make every other composition look gone.
           own=$(printf '%s\n' "$refs" | awk -F '\t' -v ref="$OWN_REF" -v sha="$OWN_SHA" '$1 == ref && $2 == sha' | wc -l)
           [ "$own" -eq 1 ] || { echo "::notice::own queue ref not observed; cancelling nothing"; exit 0; }
-          # A page-sized answer may be truncated; never infer absence from it.
-          [ "$(printf '%s\n' "$refs" | wc -l)" -lt 100 ] || { echo "::notice::ref collection may be paged; cancelling nothing"; exit 0; }
           cancelled=0
           now=$(date -u +%s)
           while IFS=$'\t' read -r id branch sha created; do

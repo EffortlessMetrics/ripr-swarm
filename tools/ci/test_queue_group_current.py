@@ -530,10 +530,10 @@ class SupersededSweep(unittest.TestCase):
             'if [ "$1" = run ] && [ "$2" = cancel ]; then\n'
             f'  case " {' '.join(map(str, cancel_fail))} " in *" $3 "*) exit 1;; esac\n'
             '  echo "$3" >> "$root/cancelled"; exit 0\nfi\n'
-            'case "$2" in\n'
+            'case "$*" in\n'
             f'  *"/runs?"*status=queued*) {"exit 1" if runs_fail else "exit 0"};;\n'
             '  *"/runs?"*status=in_progress*) cat "$root/runs.tsv";;\n'
-            f'  *matching-refs*) {"exit 1" if refs_fail else 'cat "$root/refs.tsv"'};;\n'
+            f'  *matching-refs*) {'head -30 "$root/refs.tsv"; exit 1' if refs_fail else 'case "$*" in *--paginate*) cat "$root/refs.tsv";; *) head -30 "$root/refs.tsv";; esac'};;\n'
             "  *) exit 9;;\nesac\n")
         stub.chmod(0o755)
         env = dict(os.environ, PATH=f"{root / 'bin'}:{os.environ['PATH']}", GH_TOKEN="t",
@@ -591,12 +591,17 @@ class SupersededSweep(unittest.TestCase):
         result, cancelled = self.sweep(runs, moved, own=False)
         self.assertEqual((0, []), (result.returncode, cancelled), result.stderr)
 
-    def test_a_page_sized_ref_collection_cancels_nothing(self):
-        refs = [(f"refs/heads/gh-readonly-queue/main/pr-{n}-" + "c" * 40, "1" * 40) for n in range(10, 109)]
-        result, cancelled = self.sweep([(102, self.branch(2), "2" * 40)], refs)
-        self.assertEqual((0, []), (result.returncode, cancelled), result.stderr)
-        result, cancelled = self.sweep([(102, self.branch(2), "2" * 40)], refs[:50])
+    def test_refs_are_read_completely_or_not_at_all(self):
+        refs = [(f"refs/heads/gh-readonly-queue/main/pr-{n}-" + "c" * 40, "1" * 40) for n in range(10, 45)]
+        runs = [(101, "gh-readonly-queue/main/pr-44-" + "c" * 40, "1" * 40), (102, self.branch(2), "2" * 40)]
+        # The live peer sits past any default page; only the absent run goes.
+        result, cancelled = self.sweep(runs, refs)
         self.assertEqual((0, [102]), (result.returncode, cancelled), result.stderr)
+        # A read that fails after emitting part of the collection cancels nothing.
+        result, cancelled = self.sweep(runs, refs, refs_fail=True)
+        self.assertEqual((0, []), (result.returncode, cancelled), result.stderr)
+        script = sweep_script()
+        self.assertIn('gh api --paginate "repos/$REPO/git/matching-refs/heads/gh-readonly-queue/main/?per_page=100"', script)
 
     def test_ambiguous_duplicate_ref_cancels_nothing(self):
         gone = self.branch(2)
