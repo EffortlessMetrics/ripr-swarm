@@ -554,6 +554,22 @@ fn held_success_then_user_fixable_refusal_prints_no_failed_line_but_unflagged_dr
 }
 
 #[test]
+fn suppress_held_failure_drops_without_emitting_failed_line() {
+    let suppressed = Buffer::new();
+    {
+        let sink =
+            CliProgressSink::with_writer(Box::new(suppressed.clone()), false, non_tty_policy());
+        sink.hold_success_terminal();
+        sink.emit(event(AnalysisProgressStage::BuildingOutput));
+        sink.emit(event(AnalysisProgressStage::Completed));
+        sink.suppress_held_failure();
+    }
+    let text = suppressed.text();
+    assert!(!text.contains("failed"), "#17037: got {text:?}");
+    assert!(!text.contains("completed"), "#17037: got {text:?}");
+}
+
+#[test]
 fn failure_terminal_never_emits_completed() {
     let buffer = Buffer::new();
     let sink = CliProgressSink::with_writer(Box::new(buffer.clone()), false, non_tty_policy());

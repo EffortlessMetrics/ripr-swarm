@@ -3121,7 +3121,7 @@ type WorkflowXtaskInvocation = (String, String);
 
 /// Scans one workflow file and returns the xtask invocations CI enforces:
 /// run-block commands without `|| true` shielding and outside any job or step
-/// marked `continue-on-error: true`. Line-scanning on purpose: check-workflows
+/// marked `continue-on-error: true`, or any step disabled by a literal `if: false`. Line-scanning on purpose: check-workflows
 /// reads workflows the same way and the repo does not take a YAML dependency.
 fn ci_enforced_xtask_invocations(workflow: &str) -> BTreeSet<WorkflowXtaskInvocation> {
     let mut enforced = BTreeSet::new();
@@ -3176,7 +3176,9 @@ fn ci_enforced_xtask_invocations(workflow: &str) -> BTreeSet<WorkflowXtaskInvoca
             continue;
         }
         if indent == 8 {
-            if trimmed == "continue-on-error: true" {
+            // A literal `if: false` step never runs, so CI cannot enforce it
+            // (the #1646 publication canary's start and writer steps).
+            if trimmed == "continue-on-error: true" || trimmed == "if: false" {
                 step_continue_on_error = true;
                 continue;
             }

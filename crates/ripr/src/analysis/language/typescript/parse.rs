@@ -111,6 +111,7 @@ fn unmodeled_confidence_basis() -> Vec<crate::domain::ConfidenceCap> {
         &ExposureClass::StaticUnknown,
         &crate::domain::ConfidenceBasisInputs {
             has_related_test: false,
+            has_heuristic_related_test: false,
             strong_oracle_present: false,
             boundary_input_matched: true,
         },

@@ -826,7 +826,16 @@ admits both forms while keeping the packet's top level closed. The packet also
 carries the edit-cage `must_not_change` statements, stop conditions, the
 before-evidence identity, an empty `command_routes` list with the typed
 limitation (concrete typed `CommandSpec` routes are published only by the
-durable CLI before phase), the shared non-claims, and the resource links. `inline_test_module`
+durable CLI before phase), the shared non-claims, and the resource links. A
+ready packet's `next` (`kind: edit_focused_test`) names the route that closes
+the item: `test_goal` carries `missing_discriminator` and
+`suggested_assertion`, the same goal `ripr_get_repair_card` projects as
+`exact_blocker` and `assertion_goal_detail` (null when the producer names none; `discriminator`
+stays the normalized causal token); `after_editing_tests` names `ripr_refresh`
+with `source: worktree` and the snapshot's base; and `close_out` names
+`ripr_get_gap` on the same `canonical_id`, whose class shows whether the edit
+moved the gap. That refresh replaces the prepared snapshot, so the session
+attempt then reads `superseded` by design. `inline_test_module`
 remains optional in the output schema because an ineligible packet omits it.
 An ineligible item returns `isError: true` with `repair_packet_ready: false`,
 the typed ineligibility reason, `attempt: null` and a machine-readable `next`
@@ -1043,7 +1052,8 @@ Before the first successful refresh the evidence tools fail with
 bound to a snapshot that is no longer current (a transaction still held in
 memory carries `data.canonical_id`, `data.item_in_current_snapshot` and a
 `data.next` route: `prepare_again` through `ripr_prepare_repair` while the item
-is in the current snapshot, `item_no_longer_listed` through `ripr_list_gaps`
+is in the current snapshot, with `close_out` naming `ripr_get_gap` for judging
+a test edit, `item_no_longer_listed` through `ripr_list_gaps`
 otherwise), while superseded tombstones
 older than the 64-entry session bound read `attempt_not_found` instead
 (oldest-first eviction); `attempt_invalid` reports a
@@ -1170,7 +1180,7 @@ only it is the mapping, not an observed `resources/read` response.
 | `no_snapshot` | `-32603` | retryable after refresh | call `ripr_refresh`, then retry |
 | `stale_snapshot` | `-32603` | retryable after refresh | re-read with the `current_snapshot_id` in `error.data` or refresh; a card refused because a bound source file changed since refresh needs `ripr_refresh` (the id alone still refuses) |
 | `analysis_in_flight` | `-32603` | retryable after wait | another attempt is running; wait and retry |
-| `superseded` | `-32603` | retryable after refresh | the transaction's snapshot is no longer current; refresh and re-prepare |
+| `superseded` | `-32603` | retryable after refresh | the transaction's snapshot is no longer current; after a test edit read the gap (`ripr_get_gap`), re-prepare only to start another repair |
 | `result_too_large` | `-32603` | bound; narrow the request where a narrower read exists | pageable lists: page or filter. Single-item resources and status/repair documents can have no narrower MCP read; follow `error.data.recovery`, which is authoritative. Retrying unchanged cannot succeed |
 | `budget_overflow` | `-32603` | bound; narrow the request | the card exceeds its detail budget; use `ripr agent card` |
 | `incomplete_inventory` | `-32603` | state; not retryable as-is | the repo-wide seam inventory is truncated or unverified |

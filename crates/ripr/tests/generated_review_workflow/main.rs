@@ -3599,29 +3599,38 @@ fn generated_summary_prints_repository_relative_commands() -> Result<(), Box<dyn
     );
     let agent = format!("ripr agent brief --root '{checkout}' --seam-id s1 --json");
     fs::write(
-        root.join("target/ripr/reports/pr-review-front-panel.json"),
-        serde_json::json!({
-            "status": "ready",
-            "top_issue": {"verify_command": verify, "agent_command": agent},
-        })
-        .to_string(),
-    )?;
-    fs::write(
-        root.join("target/ripr/reports/pr-review-front-panel.md"),
-        format!("- Verify after the test edit: `{verify}`\n- Notes: `{sibling}`\n"),
-    )?;
-    fs::write(
         root.join("target/ripr/reports/first-useful-action.json"),
         serde_json::json!({
-            "status": "ready",
-            "commands": {"verify": verify, "receipt": receipt},
+            "kind": "first_useful_action",
+            "status": "actionable",
+            "selected": {"source": "pr_guidance", "seam_id": "s1"},
+            "commands": {"verify": verify, "receipt": receipt, "context_packet": agent},
         })
         .to_string(),
     )?;
     fs::write(
         root.join("target/ripr/reports/first-useful-action.md"),
-        format!("- Verify after the test edit: `{verify}`\n- Receipt after verify: `{receipt}`\n"),
+        format!(
+            "- Verify after the test edit: `{verify}`\n- Receipt after verify: `{receipt}`\n- Notes: `{sibling}`\n"
+        ),
     )?;
+
+    let generated = replay::ripr(
+        &root,
+        &[
+            "pr-review",
+            "front-panel",
+            "--root",
+            ".",
+            "--first-action",
+            "target/ripr/reports/first-useful-action.json",
+        ],
+    )?;
+    assert!(
+        generated.status.success(),
+        "{}",
+        String::from_utf8_lossy(&generated.stderr)
+    );
 
     // The generated step runs this command from the checkout root, on a pull
     // request event of its own rather than the runner's.
@@ -6091,3 +6100,6 @@ fn a_manual_run_summary_says_there_is_no_pull_request() -> Result<(), Box<dyn Er
     );
     Ok(())
 }
+
+#[cfg(all(unix, feature = "lang-python"))]
+mod python_summary;

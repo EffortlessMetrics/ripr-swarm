@@ -263,6 +263,9 @@ pub(super) fn why_class_line(finding: &Finding) -> Option<String> {
     unresolved_fixture_hint(finding)
         .or_else(|| crate::domain::guard_refusal_digest_classification_hint(finding))
         .or_else(|| {
+            untraced_reach_no_path_finding(finding).then(|| UNTRACED_REACH_NO_PATH_HINT.to_string())
+        })
+        .or_else(|| {
             classification_hint(&finding.class, &finding.ripr, refused_macro)
                 .filter(|_| !limit_names_the_reason)
         })
@@ -278,6 +281,15 @@ fn restates_digest_fact(left: &str, right: &str) -> bool {
             .to_ascii_lowercase()
     };
     normalize(left) == normalize(right)
+}
+
+/// The full Evidence legend to print once after the top finding, or `None`
+/// when the run keeps only the pointer line (later runs, #10481). `check`
+/// records its first-run marker only when this block rendered, so a hidden
+/// legend is never recorded as displayed.
+pub(crate) fn evidence_legend_block(config: &RiprConfig) -> Option<&'static str> {
+    (config.reports().human_legend() == crate::config::HumanLegend::Full)
+        .then_some(HUMAN_EVIDENCE_LEGEND)
 }
 
 pub(crate) fn render_finding_digest_with_config(
@@ -404,6 +416,8 @@ fn render_finding_digest_block(finding: &Finding, config: &RiprConfig, root: &Pa
             test.line,
             test.name
         ));
+    } else if !finding.related_tests.is_empty() {
+        out.push_str(&format!("  {}\n", finding.missing_related_test_headline()));
     }
     if let Some(placement) = repair_placement_from_evidence(finding) {
         out.push_str(&format!("  Suggested test file: {}\n", placement.test_file));
@@ -466,17 +480,14 @@ fn render_finding_digest_block(finding: &Finding, config: &RiprConfig, root: &Pa
             finding.ripr.reveal.observe.state.as_str(),
             compact_discriminator_token(finding),
         ));
-        // #9373 item 1: explain the pipeline and its conservative tokens at
-        // the bounded surface; full human and machine evidence stay unchanged.
-        // #10481: after the first run the digest keeps one pointer line; the
-        // definitions stay one flag away.
-        if config.reports().human_legend() == crate::config::HumanLegend::Pointer {
-            out.push_str(
-                "    Terms: rerun with `--legend` for the stage, state and summary definitions\n",
-            );
-        } else {
-            out.push_str(HUMAN_EVIDENCE_LEGEND);
-        }
+        // #9373 item 1 / #10481: the digest keeps one pointer line beside the
+        // evidence, never the ten-line glossary between the finding and its
+        // next step. The full block prints once after the top finding on a
+        // first run (see `evidence_legend_block`), so first-run tracking in
+        // `check` still records only a legend that actually rendered.
+        out.push_str(
+            "    Terms: rerun with `--legend` for the stage, state and summary definitions\n",
+        );
         // A stage detail that repeats the missing-evidence line above adds
         // no fact to the two-line window; the full form keeps it.
         let details: Vec<String> = evidence
@@ -536,6 +547,24 @@ pub(super) fn untraced_reach_weak_finding(finding: &Finding) -> bool {
             )
         })
 }
+
+/// A `no_static_path` finding whose producer found a test entry that may
+/// reach the owner through a transitive or macro path it could not trace
+/// (RIPR-SPEC-0114/0117/0118). The class keeps its fail-closed name, but the
+/// plain words must not say no test reaches the change.
+pub(super) fn untraced_reach_no_path_finding(finding: &Finding) -> bool {
+    finding.class == ExposureClass::NoStaticPath
+        && finding.stop_reasons.iter().any(|reason| {
+            matches!(
+                reason,
+                crate::domain::StopReason::TransitiveReachUnresolved
+                    | crate::domain::StopReason::MacroReachUnresolved
+            )
+        })
+}
+
+/// The `Why no path` reason for [`untraced_reach_no_path_finding`].
+pub(super) const UNTRACED_REACH_NO_PATH_HINT: &str = "a test may reach this change through a call path ripr does not trace; this does not show that the tests miss it";
 
 /// Collapse a possibly-multi-line value to one bounded display line.
 ///

@@ -802,3 +802,41 @@ fn test_uri(uri: &str) -> Result<Uri, String> {
     uri.parse::<Uri>()
         .map_err(|err| format!("failed to parse test URI: {err}"))
 }
+
+/// #15500: a nested Python record's copied skeleton shows the verify command
+/// rooted in its project directory, never the bare project-relative command;
+/// with no confined clipboard form it is withheld.
+#[test]
+fn nested_python_skeleton_shows_the_rooted_verify_or_nothing() -> Result<(), String> {
+    let snapshot = python_snapshot();
+    let bare = "python -m pytest tests/test_pricing.py::test_boundary";
+    let rooted = "(cd -P -- /work/py && python -m pytest tests/test_pricing.py::test_boundary)";
+    let mut data = serde_json::json!({
+        "language": "python",
+        "canonical_gap_id": "gap:python:pricing",
+        "missing_discriminator": "amount == DISCOUNT_THRESHOLD",
+        "repair_route": {
+            "route_kind": "existing_test_strengthening",
+            "target_file": "py/tests/test_pricing.py",
+            "assertion_shape": "assert result == expected"
+        },
+        "verification_commands": [bare],
+        "verify_cwd": "py",
+        "verify_command_clipboard": rooted
+    });
+    let target = python_pytest_skeleton_target(&snapshot, &data)
+        .ok_or_else(|| "nested skeleton was omitted".to_string())?;
+    let brief = target["brief"]
+        .as_str()
+        .ok_or_else(|| "skeleton target must contain a text brief".to_string())?;
+    if !brief.contains(&format!("# Verify: {rooted}")) || !brief.contains("def test_boundary") {
+        return Err(format!("skeleton must show the rooted verify: {brief}"));
+    }
+    if let Some(object) = data.as_object_mut() {
+        object.remove("verify_command_clipboard");
+    }
+    if python_pytest_skeleton_target(&snapshot, &data).is_some() {
+        return Err("an unconfined nested verify must not be shown bare".to_string());
+    }
+    Ok(())
+}

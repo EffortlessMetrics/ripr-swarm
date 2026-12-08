@@ -31,6 +31,8 @@ pub(crate) use suggest::unknown_argument;
 
 #[doc(hidden)]
 pub use commands::impacted_evidence_command::run_impacted_evidence_at;
+#[doc(hidden)]
+pub use commands_context::{CLOSED_PIPE_MARKERS, is_closed_stdout_error};
 
 /// The command completed. Shared by `Ok(())` paths and by the
 /// `help --json` exit contract (`docs/EXIT_CODES.md`).

@@ -3600,7 +3600,7 @@ fn repair_route_lookup(
     // otherwise ineligible finding keeps its own reason instead of being
     // rewritten as a root problem.
     let subdirectory_refusal = || {
-        crate::edit_cage::enclosing_git_top_level_above(root).map(|top| {
+        crate::edit_cage::exact_git_top_level_above(root).map(|top| {
             CheckRepairRoute::Refused(RepairRouteRefusal::SubdirectoryRoot {
                 top_level: crate::agent::loop_commands::root_path_display(&top),
             })
@@ -3650,6 +3650,14 @@ fn repair_route_lookup(
             // takes the glossary words the Hidden list uses.
             return CheckRepairRoute::Refused(RepairRouteRefusal::PreviewPacketNotComplete {
                 language: language.display_name().to_string(),
+                reason: crate::output::human::plain_internal_wording(&reason),
+            });
+        }
+        if finding.language == Some(crate::domain::LanguageId::Python)
+            && let Some(reason) = crate::output::human::python_no_repair_packet_reason(finding)
+        {
+            return CheckRepairRoute::Refused(RepairRouteRefusal::PreviewPacketNotComplete {
+                language: crate::domain::LanguageId::Python.display_name().to_string(),
                 reason: crate::output::human::plain_internal_wording(&reason),
             });
         }
@@ -3823,8 +3831,8 @@ fn repair_route_lookup(
             },
         ));
     };
-    if let Some(reason) = seam_commit_step_refusal(output, &uncommitted_files) {
-        return CheckRepairRoute::Refused(RepairRouteRefusal::SeamRouteUnavailable { reason });
+    if let Some(refusal) = seam_commit_step_refusal(output, &uncommitted_files) {
+        return CheckRepairRoute::Refused(refusal);
     }
     if let Some(refusal) = subdirectory_refusal() {
         return refusal;
@@ -3882,24 +3890,30 @@ fn path_commit_refusal(
 /// Why the seam route cannot print a commit step for `uncommitted_files`, in
 /// the gap-bound route's terms for the same state (#13636, #10698): a run that
 /// did not analyze those files must not vouch for them with a commit step.
-/// `None` when nothing is dirty or the run analyzed the working tree.
+/// `None` when nothing is dirty or the run analyzed the working tree. A run
+/// with no analyzed revisions read a patch (`--diff`), and rerunning it
+/// refuses the same way, so that refusal names the Git-selected check.
 fn seam_commit_step_refusal(
     output: &super::CheckOutput,
     uncommitted_files: &[String],
-) -> Option<&'static str> {
+) -> Option<super::navigation::RepairRouteRefusal> {
+    use super::navigation::RepairRouteRefusal;
     if uncommitted_files.is_empty() {
         return None;
     }
+    let unavailable = |reason| Some(RepairRouteRefusal::SeamRouteUnavailable { reason });
     let Some(revisions) = output.analyzed_revisions.as_ref() else {
-        return Some("could not establish which revisions the check analyzed");
+        return Some(RepairRouteRefusal::PatchHasNoRevisions);
     };
     if !revisions.working_tree {
-        return Some(
+        return unavailable(
             "the committed-only check excluded dirty tracked files; commit or restore them before rerunning",
         );
     }
     if output.unanalyzed_working_tree {
-        return Some("the working tree contains source or test changes that were not analyzed");
+        return unavailable(
+            "the working tree contains source or test changes that were not analyzed",
+        );
     }
     None
 }
@@ -4406,6 +4420,18 @@ pub(crate) fn preview_seam_route(
 /// A diff probe can identify a changed expression for inspection even when
 /// its family has no corresponding seam. The id alone carries no diff scope.
 pub(crate) fn static_unknown_repair_hint(item: &str) -> Option<&'static str> {
+    // #17156: the canonical gap ID `ripr check` prints for the same finding
+    // (`gap:rust:{file}:{owner}:static_unknown:static_unknown:{expr}`) names
+    // the static_unknown family too, and no seam carries that family either.
+    // Owners hold `::` and expressions hold arbitrary text, so the family pair
+    // is matched as a whole single-colon segment rather than by splitting.
+    if let Some(rest) = item.strip_prefix("gap:rust:") {
+        return (rest.contains(":static_unknown:static_unknown:")
+            && !rest.starts_with(':'))
+        .then_some(
+            "a static_unknown gap ID has no repair seam; inspect this ID with `ripr explain` using the same root and diff options as the ripr check run that printed it",
+        );
+    }
     let (file, suffix) = item.strip_prefix("probe:")?.split_once(':')?;
     let fingerprint = suffix.strip_prefix("static_unknown:")?;
     let hash = match fingerprint.split_once('.') {

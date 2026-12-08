@@ -49,10 +49,11 @@ const MAX_FORWARD_DEPTH: usize = 4;
 /// Each test is decided from its own assertions, its file's bindings and the
 /// read-only owner index, so files are bound and tests decided in parallel;
 /// the result does not depend on the order.
-pub(super) fn demote_derived_expectations<'a>(
+pub(super) fn demote_derived_expectations<'a, 'b>(
     tests: &mut [PythonTest],
     owners: &[PythonOwner],
     read_source: impl Fn(&Path) -> Option<&'a str> + Sync,
+    stored_bindings: impl Fn(&Path) -> Option<&'b FileBindings> + Sync,
 ) {
     let index = OwnerIndex::new(owners, &read_source);
     if index.is_empty() {
@@ -67,14 +68,23 @@ pub(super) fn demote_derived_expectations<'a>(
         .filter(|test| test.assertions.iter().any(is_exact_comparison) && needs_bindings(test))
         .map(|test| test.file.clone())
         .collect();
-    let files: BTreeMap<PathBuf, Option<FileBindings>> = wanted
+    // The source-fact pass records each test file's bindings from its own
+    // parse; a file without them (not a workspace test file, or a parse that
+    // failed) is parsed here, so the answer is the same either way.
+    let files: BTreeMap<PathBuf, Option<(&'a str, Bindable<'b>)>> = wanted
         .into_par_iter()
         .map(|file| {
-            let bindings =
-                read_source(&file).and_then(|source| match parse_module_result(&file, source) {
-                    Ok(Mod::Module(module)) => Some(FileBindings::read(source, &module.body)),
+            let bindings = read_source(&file).and_then(|source| {
+                if let Some(stored) = stored_bindings(&file) {
+                    return Some((source, Bindable::Stored(stored)));
+                }
+                match parse_module_result(&file, source) {
+                    Ok(Mod::Module(module)) => {
+                        Some((source, Bindable::Read(FileBindings::read(&module.body))))
+                    }
                     _ => None,
-                });
+                }
+            });
             (file, bindings)
         })
         .collect();
@@ -82,7 +92,10 @@ pub(super) fn demote_derived_expectations<'a>(
         if !test.assertions.iter().any(is_exact_comparison) {
             return;
         }
-        let bindings = files.get(&test.file).and_then(|bindings| bindings.as_ref());
+        let bindings = files
+            .get(&test.file)
+            .and_then(Option::as_ref)
+            .map(|(source, bindings)| (*source, bindings.get()));
         let scope = TestScope::new(test, bindings);
         let imports: BTreeMap<String, String> = test
             .imports
@@ -469,59 +482,88 @@ fn tokens(text: &str) -> Vec<Token> {
     out
 }
 
-/// Candidate binding texts, by the name a test reads them under.
-#[derive(Default)]
+/// A byte range of the file's source: `[start, end)`.
+type Span = (u32, u32);
+
+/// The text of `span` in `source` (empty when out of range, as
+/// [`text_for_range`] reads it).
+fn span_text(source: &str, (start, end): Span) -> &str {
+    let start = (start as usize).min(source.len());
+    let end = (end as usize).min(source.len());
+    source.get(start..end).unwrap_or_default()
+}
+
+fn span_of(range: rustpython_parser::text_size::TextRange) -> Span {
+    (u32::from(range.start()), u32::from(range.end()))
+}
+
+/// Candidate binding texts (as spans of the file's source), by the name a
+/// test reads them under.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct Bindings {
-    by_name: BTreeMap<String, Vec<String>>,
+    by_name: BTreeMap<String, Vec<Span>>,
 }
 
 impl Bindings {
-    fn add(&mut self, name: String, text: String) {
-        self.by_name.entry(name).or_default().push(text);
+    fn add(&mut self, name: String, span: Span) {
+        self.by_name.entry(name).or_default().push(span);
     }
 }
 
 /// What one file binds outside any test: module constants, and per class its
-/// attributes and hook-assigned attributes.
-struct FileBindings {
+/// attributes and hook-assigned attributes. Texts are spans of the file's
+/// source, so the source-fact pass can persist them beside the file's facts
+/// and a warm run reads them without parsing the file again.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) struct FileBindings {
     module: Bindings,
     /// Class name to its attribute bindings (keys are `self.x`, `cls.x`,
     /// `Class.x`) and its base class names.
     classes: BTreeMap<String, (Bindings, Vec<String>)>,
-    /// Every function in the file: name to the text of its body, so a
-    /// same-file fixture or helper expands.
-    functions: BTreeMap<String, Vec<String>>,
+    /// Every function in the file: name to its body statements' spans
+    /// (read joined by newlines), so a same-file fixture or helper expands.
+    functions: BTreeMap<String, Vec<Vec<Span>>>,
     /// Test function body assignments, by qualified test name.
     locals: BTreeMap<String, Bindings>,
 }
 
+/// A file's bindings: persisted by the source-fact pass, or read here.
+enum Bindable<'b> {
+    Stored(&'b FileBindings),
+    Read(FileBindings),
+}
+
+impl Bindable<'_> {
+    fn get(&self) -> &FileBindings {
+        match self {
+            Self::Stored(stored) => stored,
+            Self::Read(read) => read,
+        }
+    }
+}
+
 impl FileBindings {
-    fn read(source: &str, body: &[Stmt]) -> Self {
-        let mut this = Self {
-            module: Bindings::default(),
-            classes: BTreeMap::new(),
-            functions: BTreeMap::new(),
-            locals: BTreeMap::new(),
-        };
-        collect_assigns(source, body, &mut this.module);
-        this.walk(source, body, &mut Vec::new());
+    pub(super) fn read(body: &[Stmt]) -> Self {
+        let mut this = Self::default();
+        collect_assigns(body, &mut this.module);
+        this.walk(body, &mut Vec::new());
         this
     }
 
-    fn walk(&mut self, source: &str, body: &[Stmt], path: &mut Vec<String>) {
+    fn walk(&mut self, body: &[Stmt], path: &mut Vec<String>) {
         for stmt in body {
             match stmt {
                 Stmt::ClassDef(class) => {
                     let name = class.name.to_string();
                     let mut attrs = Bindings::default();
                     let mut own = Bindings::default();
-                    collect_assigns(source, &class.body, &mut own);
-                    for (attr, texts) in own.by_name {
-                        for text in texts {
+                    collect_assigns(&class.body, &mut own);
+                    for (attr, spans) in own.by_name {
+                        for span in spans {
                             for receiver in ["self", "cls", name.as_str()] {
-                                attrs.add(format!("{receiver}.{attr}"), text.clone());
+                                attrs.add(format!("{receiver}.{attr}"), span);
                             }
-                            attrs.add(attr.clone(), text);
+                            attrs.add(attr.clone(), span);
                         }
                     }
                     for member in &class.body {
@@ -530,24 +572,21 @@ impl FileBindings {
                         };
                         if SETUP_HOOKS.contains(&function.name.as_str()) {
                             let mut hooked = Bindings::default();
-                            collect_assigns(source, &function.body, &mut hooked);
+                            collect_assigns(&function.body, &mut hooked);
                             // `cls.x` in a class hook is read as `self.x` by a test.
-                            for (key, texts) in hooked.by_name {
+                            for (key, spans) in hooked.by_name {
                                 let attr = key
                                     .strip_prefix("self.")
                                     .or_else(|| key.strip_prefix("cls."))
                                     .map(str::to_string);
-                                for text in texts {
+                                for span in spans {
                                     match &attr {
                                         Some(attr) => {
                                             for receiver in ["self", "cls", name.as_str()] {
-                                                attrs.add(
-                                                    format!("{receiver}.{attr}"),
-                                                    text.clone(),
-                                                );
+                                                attrs.add(format!("{receiver}.{attr}"), span);
                                             }
                                         }
-                                        None => attrs.add(key.clone(), text),
+                                        None => attrs.add(key.clone(), span),
                                     }
                                 }
                             }
@@ -565,32 +604,32 @@ impl FileBindings {
                         .classes
                         .entry(name.clone())
                         .or_insert_with(|| (Bindings::default(), Vec::new()));
-                    for (key, texts) in attrs.by_name {
-                        for text in texts {
-                            entry.0.add(key.clone(), text);
+                    for (key, spans) in attrs.by_name {
+                        for span in spans {
+                            entry.0.add(key.clone(), span);
                         }
                     }
                     entry.1.extend(bases);
                     path.push(name);
-                    self.walk(source, &class.body, path);
+                    self.walk(&class.body, path);
                     path.pop();
                 }
                 Stmt::FunctionDef(function) => {
                     let name = function.name.to_string();
-                    self.record_function(source, &name, &function.body, path);
+                    self.record_function(&name, &function.body, path);
                 }
                 Stmt::AsyncFunctionDef(function) => {
                     let name = function.name.to_string();
-                    self.record_function(source, &name, &function.body, path);
+                    self.record_function(&name, &function.body, path);
                 }
                 _ => {}
             }
         }
     }
 
-    fn record_function(&mut self, source: &str, name: &str, body: &[Stmt], path: &[String]) {
+    fn record_function(&mut self, name: &str, body: &[Stmt], path: &[String]) {
         let mut locals = Bindings::default();
-        collect_assigns(source, body, &mut locals);
+        collect_assigns(body, &mut locals);
         let qualified = path
             .iter()
             .map(String::as_str)
@@ -598,27 +637,23 @@ impl FileBindings {
             .collect::<Vec<_>>()
             .join(".");
         let slot = self.locals.entry(qualified).or_default();
-        for (key, texts) in locals.by_name {
-            for text in texts {
-                slot.add(key.clone(), text);
+        for (key, spans) in locals.by_name {
+            for span in spans {
+                slot.add(key.clone(), span);
             }
         }
-        let text = body
-            .iter()
-            .map(|stmt| text_for_range(source, stmt.range()))
-            .collect::<Vec<_>>()
-            .join("\n");
+        let spans = body.iter().map(|stmt| span_of(stmt.range())).collect();
         self.functions
             .entry(name.to_string())
             .or_default()
-            .push(text);
+            .push(spans);
     }
 }
 
 /// Every assignment in `stmts` (recursing through compound statements, not
-/// into nested definitions) as target-path to right-hand-side text.
-fn collect_assigns(source: &str, stmts: &[Stmt], out: &mut Bindings) {
-    let target_names = |target: &Expr, text: &str, out: &mut Bindings| {
+/// into nested definitions) as target-path to right-hand-side span.
+fn collect_assigns(stmts: &[Stmt], out: &mut Bindings) {
+    let target_names = |target: &Expr, span: Span, out: &mut Bindings| {
         fn names(target: &Expr, found: &mut Vec<String>) {
             match target {
                 Expr::Name(name) => found.push(name.id.to_string()),
@@ -636,63 +671,53 @@ fn collect_assigns(source: &str, stmts: &[Stmt], out: &mut Bindings) {
         let mut found = Vec::new();
         names(target, &mut found);
         for name in found {
-            out.add(name, text.to_string());
+            out.add(name, span);
         }
     };
     for stmt in stmts {
         match stmt {
             Stmt::Assign(assign) => {
-                let text = text_for_range(source, assign.value.range());
+                let span = span_of(assign.value.range());
                 for target in &assign.targets {
-                    target_names(target, &text, out);
+                    target_names(target, span, out);
                 }
             }
             Stmt::AnnAssign(assign) => {
                 if let Some(value) = &assign.value {
-                    target_names(&assign.target, &text_for_range(source, value.range()), out);
+                    target_names(&assign.target, span_of(value.range()), out);
                 }
             }
-            Stmt::AugAssign(assign) => target_names(
-                &assign.target,
-                &text_for_range(source, assign.value.range()),
-                out,
-            ),
+            Stmt::AugAssign(assign) => {
+                target_names(&assign.target, span_of(assign.value.range()), out)
+            }
             Stmt::For(stmt) => {
-                target_names(
-                    &stmt.target,
-                    &text_for_range(source, stmt.iter.range()),
-                    out,
-                );
-                collect_assigns(source, &stmt.body, out);
-                collect_assigns(source, &stmt.orelse, out);
+                target_names(&stmt.target, span_of(stmt.iter.range()), out);
+                collect_assigns(&stmt.body, out);
+                collect_assigns(&stmt.orelse, out);
             }
             Stmt::If(stmt) => {
-                collect_assigns(source, &stmt.body, out);
-                collect_assigns(source, &stmt.orelse, out);
+                collect_assigns(&stmt.body, out);
+                collect_assigns(&stmt.orelse, out);
             }
             Stmt::While(stmt) => {
-                collect_assigns(source, &stmt.body, out);
-                collect_assigns(source, &stmt.orelse, out);
+                collect_assigns(&stmt.body, out);
+                collect_assigns(&stmt.orelse, out);
             }
             Stmt::With(stmt) => {
                 for item in &stmt.items {
                     if let Some(vars) = &item.optional_vars {
-                        target_names(
-                            vars,
-                            &text_for_range(source, item.context_expr.range()),
-                            out,
-                        );
+                        target_names(vars, span_of(item.context_expr.range()), out);
                     }
                 }
-                collect_assigns(source, &stmt.body, out);
+                collect_assigns(&stmt.body, out);
             }
             Stmt::Try(stmt) => {
-                collect_assigns(source, &stmt.body, out);
-                collect_assigns(source, &stmt.orelse, out);
-                collect_assigns(source, &stmt.finalbody, out);
+                collect_assigns(&stmt.body, out);
+                collect_assigns(&stmt.orelse, out);
+                collect_assigns(&stmt.finalbody, out);
                 for handler in &stmt.handlers {
                     let ast::ExceptHandler::ExceptHandler(handler) = handler;
-                    collect_assigns(source, &handler.body, out);
+                    collect_assigns(&handler.body, out);
                 }
             }
             _ => {}
@@ -702,7 +727,8 @@ fn collect_assigns(source: &str, stmts: &[Stmt], out: &mut Bindings) {
 
 /// The bindings visible to one test.
 struct TestScope<'a> {
-    file: Option<&'a FileBindings>,
+    /// The test file's source and its bindings.
+    file: Option<(&'a str, &'a FileBindings)>,
     test: &'a PythonTest,
     /// The test function's own assignments.
     locals: Option<&'a Bindings>,
@@ -712,9 +738,9 @@ struct TestScope<'a> {
 }
 
 impl<'a> TestScope<'a> {
-    fn new(test: &'a PythonTest, file: Option<&'a FileBindings>) -> Self {
+    fn new(test: &'a PythonTest, file: Option<(&'a str, &'a FileBindings)>) -> Self {
         let mut classes = Vec::new();
-        if let Some(file) = file {
+        if let Some((_, file)) = file {
             let mut pending: Vec<String> = test
                 .qualified_name
                 .rsplit_once('.')
@@ -732,7 +758,7 @@ impl<'a> TestScope<'a> {
                 }
             }
         }
-        let locals = file.and_then(|file| file.locals.get(&test.qualified_name));
+        let locals = file.and_then(|(_, file)| file.locals.get(&test.qualified_name));
         Self {
             file,
             test,
@@ -890,18 +916,33 @@ impl<'a> TestScope<'a> {
 
     fn bound(&self, key: &str) -> Vec<String> {
         let mut out = Vec::new();
-        if let Some(file) = self.file {
+        if let Some((source, file)) = self.file {
+            let texts = |bindings: &Bindings| -> Vec<String> {
+                bindings
+                    .by_name
+                    .get(key)
+                    .into_iter()
+                    .flatten()
+                    .map(|span| span_text(source, *span).to_string())
+                    .collect()
+            };
             if let Some(locals) = self.locals {
-                out.extend(locals.by_name.get(key).cloned().unwrap_or_default());
+                out.extend(texts(locals));
             }
-            out.extend(file.module.by_name.get(key).cloned().unwrap_or_default());
+            out.extend(texts(&file.module));
             // The test's class and its same-file bases.
             for attrs in &self.classes {
-                out.extend(attrs.by_name.get(key).cloned().unwrap_or_default());
+                out.extend(texts(attrs));
             }
             // A same-file fixture or helper read by name.
             if !key.contains('.') {
-                out.extend(file.functions.get(key).cloned().unwrap_or_default());
+                out.extend(file.functions.get(key).into_iter().flatten().map(|spans| {
+                    spans
+                        .iter()
+                        .map(|span| span_text(source, *span))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                }));
             }
         }
         if !key.contains('.') {

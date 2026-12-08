@@ -871,9 +871,9 @@ fn bless_installs_the_pinned_toolchain() -> Result<(), String> {
         "the bless job must install the pinned action with an explicit `with: toolchain:` input (#14563)"
             .to_string()
     })?;
-    if value != "1.95.0" {
+    if value != "1.100.0" {
         return Err(format!(
-            "the bless toolchain must be 1.95.0 to match rust-toolchain.toml; found `{value}`"
+            "the bless toolchain must be 1.100.0 to match rust-toolchain.toml; found `{value}`"
         ));
     }
     Ok(())

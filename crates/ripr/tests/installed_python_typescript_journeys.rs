@@ -6065,6 +6065,49 @@ fn changed_typeof_kind_with_no_kind_input_still_starts() -> Result<(), String> {
     Ok(())
 }
 
+/// #17115 control for the positive above: the oracle only reads `result`, so
+/// the start introduces a new `resolveValue(...)` call. A sibling test that
+/// declares its own `resolveValue` means the bare name is not the import
+/// everywhere in the file, so the packet is withheld and no start is printed.
+#[cfg(feature = "lang-typescript")]
+#[test]
+fn changed_typeof_kind_withholds_the_start_when_the_owner_name_is_rebound() -> Result<(), String> {
+    let number_only_test = TYPEOF_CITTY_TEST.replace(
+        "\n  it(\"should resolve a function value correctly\", () => {\n    const value: Resolvable<number> = () => 42;\n    const result = resolveValue(value);\n    expect(result).toBe(42);\n  });\n",
+        "\n  it(\"keeps a local helper\", () => {\n    const resolveValue = (x: unknown) => x;\n    expect(resolveValue(1)).toBe(1);\n  });\n",
+    );
+    if number_only_test == TYPEOF_CITTY_TEST {
+        return Err("the control must replace the function-value test".to_string());
+    }
+    let base = [
+        ("package.json", TYPEOF_PACKAGE_JSON),
+        ("ripr.toml", TYPEOF_RIPR_TOML),
+        ("src/types.ts", TYPEOF_TYPES),
+        ("src/_utils.ts", TYPEOF_BASE_UTILS),
+        ("test/utils.test.ts", number_only_test.as_str()),
+    ];
+    let kind_edit = TYPEOF_BASE_UTILS.replace("=== \"function\"", "=== \"object\"");
+    let head = [("src/_utils.ts", kind_edit.as_str())];
+    let (_guard, launch, root, base_sha) =
+        inline_typescript_repo("ts-typeof-kind-rebound", &base, &head)?;
+    let root_arg = root.to_string_lossy().into_owned();
+    let (ok, check) = ripr(
+        &launch,
+        &["check", "--root", &root_arg, "--base", &base_sha],
+    )?;
+    expect_exit(ok, true, "check of the kind edit")?;
+    need(
+        &check,
+        "Related test: test/utils.test.ts:6",
+        "the value-only oracle row",
+    )?;
+    need(&check, "no repair start offered", "withheld start")?;
+    if gap_start_tokens(&check).is_some() {
+        return Err(format!("check printed a repair start:\n{check}"));
+    }
+    Ok(())
+}
+
 /// #12281 re-review: a negated `typeof` clause of a condition written over
 /// several lines is one operand among others, whichever line holds it.
 /// `f(42, false)` returns the same value under both versions, so each case

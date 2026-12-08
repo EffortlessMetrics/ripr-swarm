@@ -60,13 +60,13 @@ impl ProcessFactMemo {
             Arc::clone(state.by_path.get(path)?)
         };
         // The copy runs outside the lock so parallel lookups do not queue.
-        (remembered.source.as_bytes() == bytes).then(|| FileFacts::clone(&remembered))
+        read_from(&remembered.source, bytes).then(|| FileFacts::clone(&remembered))
     }
 
     /// Remember `facts` as the parse of `bytes` at `path`, replacing any
     /// facts for an earlier version of the file.
     pub(crate) fn remember(&self, path: &Path, bytes: &[u8], facts: &FileFacts) {
-        if facts.source.as_bytes() != bytes || facts.path != path {
+        if !read_from(&facts.source, bytes) || facts.path != path {
             return;
         }
         let Ok(mut state) = self.state.lock() else {
@@ -111,3 +111,15 @@ pub(super) fn process_fact_memo() -> Option<&'static ProcessFactMemo> {
 
 #[cfg(test)]
 mod tests;
+
+/// Whether `source` is the index's reading of `bytes`. A CRLF file is indexed
+/// as LF (#14230), so a byte comparison would never serve one from the memo;
+/// an undecodable file never matches, since two different invalid byte runs
+/// decode to the same replacement text.
+fn read_from(source: &str, bytes: &[u8]) -> bool {
+    if source.as_bytes() == bytes {
+        return true;
+    }
+    let read = super::build::rust_source_text(bytes);
+    !read.not_utf8 && read.text == source
+}

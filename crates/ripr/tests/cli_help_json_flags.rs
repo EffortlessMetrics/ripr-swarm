@@ -457,3 +457,109 @@ fn every_flag_an_own_body_row_lists_is_accepted_by_the_parser() -> Result<(), St
     );
     Ok(())
 }
+
+fn required_flags(document: &serde_json::Value, path: &str) -> Result<Vec<String>, String> {
+    let row = document["commands"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| row["path"] == path))
+        .ok_or_else(|| format!("{path} row missing"))?;
+    let flags = row["flags"]
+        .as_array()
+        .ok_or_else(|| format!("{path} flags missing"))?;
+    Ok(flags
+        .iter()
+        .filter(|flag| flag["required"] == true)
+        .filter_map(|flag| flag["name"].as_str().map(str::to_string))
+        .collect())
+}
+
+/// `required` names a flag every invocation must pass. One branch of a
+/// `(A|B)` choice, or a flag only one of several usage forms names, is not
+/// required: an agent that trusted the old inventory sent all four sources
+/// to `agent brief` and both `--remove-resolved` and
+/// `--migrate-legacy-identities` to `baseline update`.
+#[test]
+fn required_names_only_flags_every_usage_form_needs() -> Result<(), String> {
+    let document = catalog()?;
+    let cases: [(&str, &[&str]); 13] = [
+        // (--diff PATH|--base REV|--files PATHS|--seam-id ID) --json
+        ("agent brief", &["--json"]),
+        // four forms; only --phase appears outside brackets in each
+        ("agent repair", &["--phase"]),
+        // two forms that share --baseline and --current
+        ("baseline update", &["--baseline", "--current"]),
+        // (--from PATH | --from-check PATH)
+        ("baseline create", &[]),
+        // --seam-id form and --gap-ledger --gap-id form
+        ("agent packet", &["--json"]),
+        // one --records / --check-output / --repo-exposure per form
+        ("reports gap-ledger", &[]),
+        // single form: the controls stay required
+        ("reports kani", &["--binding", "--input"]),
+        (
+            "calibrate cargo-mutants",
+            &["--mutants-json", "--repo-exposure-json"],
+        ),
+        // (--at <finding-id|file:line> | --finding ID): --finding is an alias
+        ("context", &[]),
+        // (--repo-exposure-summary <path> | --gap-ledger <path>)
+        ("plus", &[]),
+        ("pr-ledger record", &["--base", "--head", "--pr-number"]),
+        // one shared body; only the `ripr gate check` form needs --base
+        ("gate check", &["--base"]),
+        ("gate evaluate", &[]),
+    ];
+    for (path, expected) in cases {
+        let mut actual = required_flags(&document, path)?;
+        actual.sort();
+        assert_eq!(actual, expected, "{path} required flags");
+    }
+    Ok(())
+}
+
+/// A choice between flags is written `(A | B)`. A bare `--a X | --b Y` in a
+/// usage line reads as two required flags to the catalog (and to a person),
+/// so every own-body usage line keeps its flag alternatives in parentheses.
+/// A value list such as `--phase before|after` is not a flag choice.
+#[test]
+fn usage_lines_parenthesise_flag_choices() -> Result<(), String> {
+    let document = catalog()?;
+    let rows = document["commands"].as_array().ok_or("commands missing")?;
+    let mut offenders = Vec::new();
+    let mut usage_lines = 0;
+    for row in rows {
+        let Some(path) = row["path"].as_str() else {
+            continue;
+        };
+        let mut args: Vec<&str> = path.split(' ').collect();
+        args.push("--help");
+        let output = run_ripr(&args)?;
+        let body = String::from_utf8_lossy(&output.stdout);
+        let mut in_usage = false;
+        for line in body.lines() {
+            if line.starts_with("Usage:") {
+                in_usage = true;
+            } else if line.trim().is_empty() {
+                in_usage = false;
+            }
+            if !in_usage {
+                continue;
+            }
+            usage_lines += 1;
+            let mut depth = 0i32;
+            for (index, ch) in line.char_indices() {
+                match ch {
+                    '[' | '(' | '<' => depth += 1,
+                    ']' | ')' | '>' => depth -= 1,
+                    '|' if depth == 0 && line[index + 1..].trim_start().starts_with("--") => {
+                        offenders.push(format!("{path}: {line}"));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    assert!(usage_lines >= 90, "only {usage_lines} usage lines read");
+    assert!(offenders.is_empty(), "{offenders:#?}");
+    Ok(())
+}

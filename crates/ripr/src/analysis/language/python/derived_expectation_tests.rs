@@ -8,16 +8,41 @@ const OWNERS: &str = "src/m.py";
 const TESTS: &str = "tests/test_m.py";
 const SOURCE: &str = "def f(x):\n    return x * 3\n\ndef g(x):\n    return f(x)\n\ndef ref(x):\n    return x + x\n\ndef get(x):\n    return f(x)\n\ndef join(x):\n    return f(x)\n";
 
+/// Verdicts with the test file's bindings read by the pass itself, after
+/// checking they equal the verdicts read from the bindings the source-fact
+/// pass persists for the file (#12515), so every case below covers both.
 fn strengths(tests_source: &str) -> Vec<OracleStrength> {
-    let owners = extract_owners(Path::new(OWNERS), SOURCE);
+    let parsed = strengths_with(OWNERS, SOURCE, tests_source, None);
+    let stored = extract_workspace_source_facts(Path::new(TESTS), tests_source).derived_bindings;
+    assert!(stored.is_some(), "a parsing test file records its bindings");
+    assert_eq!(
+        strengths_with(OWNERS, SOURCE, tests_source, stored.as_ref()),
+        parsed,
+        "stored bindings decide as a fresh parse: {tests_source}"
+    );
+    parsed
+}
+
+fn strengths_with(
+    owners_file: &str,
+    owners_source: &str,
+    tests_source: &str,
+    stored: Option<&derived_expectation::FileBindings>,
+) -> Vec<OracleStrength> {
+    let owners = extract_owners(Path::new(owners_file), owners_source);
     let mut tests = extract_tests(Path::new(TESTS), tests_source);
-    derived_expectation::demote_derived_expectations(&mut tests, &owners, |path| {
-        Some(if path == Path::new(TESTS) {
-            tests_source
-        } else {
-            SOURCE
-        })
-    });
+    derived_expectation::demote_derived_expectations(
+        &mut tests,
+        &owners,
+        |path| {
+            Some(if path == Path::new(TESTS) {
+                tests_source
+            } else {
+                owners_source
+            })
+        },
+        |path| stored.filter(|_| path == Path::new(TESTS)),
+    );
     tests
         .iter()
         .flat_map(|test| test.assertions.iter())
@@ -227,20 +252,7 @@ fn a_literal_pair_beside_a_named_pair_leaves_each_with_its_own_verdict() {
 fn forwarders_relate_the_sides_within_the_forward_depth_only() {
     let owners_source = "def h0(x):\n    return x\n\ndef h1(x):\n    return h0(x)\n\ndef h2(x):\n    return h1(x)\n\ndef h3(x):\n    return h2(x)\n\ndef h4(x):\n    return h3(x)\n\ndef h5(x):\n    return h4(x)\n\ndef k(x):\n    return x\n";
     let verdict = |tests_source: &str| {
-        let owners = extract_owners(Path::new(OWNERS), owners_source);
-        let mut tests = extract_tests(Path::new(TESTS), tests_source);
-        derived_expectation::demote_derived_expectations(&mut tests, &owners, |path| {
-            Some(if path == Path::new(TESTS) {
-                tests_source
-            } else {
-                owners_source
-            })
-        });
-        let strengths: Vec<OracleStrength> = tests
-            .iter()
-            .flat_map(|test| test.assertions.iter())
-            .map(|assertion| assertion.oracle_strength.clone())
-            .collect();
+        let strengths = strengths_with(OWNERS, owners_source, tests_source, None);
         assert_eq!(strengths.len(), 1, "one assertion: {tests_source}");
         strengths[0] == OracleStrength::Weak
     };
@@ -258,4 +270,20 @@ fn forwarders_relate_the_sides_within_the_forward_depth_only() {
     // A side with several owners relates through the one that reaches.
     assert!(verdict(&case("h0(2)", "k(h5(2)) + h1(2)")));
     assert!(!verdict(&case("h0(2)", "k(2) + h5(2)")));
+}
+
+/// The pass reads a file's persisted bindings instead of its own parse when
+/// they are present: empty stored bindings leave a setUp-bound expectation
+/// credited, which only a pass that consulted them can produce.
+#[test]
+fn persisted_bindings_are_read_in_place_of_a_parse() {
+    let source = unit(
+        "    def setUp(self):\n        self.expected = f(2)\n    def test_a(self):\n        self.assertEqual(f(2), self.expected)\n",
+    );
+    assert!(demoted(&source));
+    let empty = derived_expectation::FileBindings::default();
+    assert_eq!(
+        strengths_with(OWNERS, SOURCE, &source, Some(&empty)),
+        vec![OracleStrength::Strong]
+    );
 }

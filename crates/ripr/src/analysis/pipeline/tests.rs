@@ -3,17 +3,13 @@ use crate::analysis::language_outcome::{DiffCompleteness, LanguageOutcomeStatus}
 use std::env::VarError;
 use std::fs;
 use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::super::AnalysisMode;
 use super::super::language::{is_diff_scope_oversized, with_forced_diff_limit_env};
 use crate::config::OraclePolicy;
 
 fn temp_root(name: &str) -> Result<PathBuf, String> {
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or(0);
+    let stamp = crate::testing::unique_temp_suffix();
     let root = std::env::temp_dir().join(format!("ripr-pipeline-{name}-{stamp}"));
     fs::create_dir_all(&root).map_err(|err| format!("create temp root failed: {err}"))?;
     Ok(root)
@@ -35,10 +31,7 @@ fn write(path: &std::path::Path, text: &str) -> Result<(), String> {
 /// turning the expected error into an empty `Ok` result. Using a real file
 /// as the root makes the failure mode identical across platforms.
 fn invalid_root_path() -> PathBuf {
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or(0);
+    let stamp = crate::testing::unique_temp_suffix();
     let file_path = std::env::temp_dir().join(format!("ripr-pipeline-not-a-dir-{stamp}.txt"));
     // Create the file (not a directory). A subsequent directory walk of
     // this path fails with ENOTDIR / "not a directory" on both platforms.
