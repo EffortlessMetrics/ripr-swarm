@@ -27,10 +27,14 @@
 //!   relative to the root. Run from the root, pytest cannot import the
 //!   project's own package. A root-level project carries no cwd line.
 //!
-//! - A `src/`-layout project (#15619) imports its package only when it is
-//!   installed or put on the import path. When neither is statically
-//!   established, a pytest route drops from `high` to `medium`: run from the
-//!   project directory, pytest fails with `found no collectors`. Established
+//! - A `src/`-layout project (#15619) imports its package by its bare name
+//!   only when it is installed or put on the import path. When the test (or
+//!   a `conftest.py` beside the project or test) imports a `src` package by
+//!   its bare name and neither is statically established, a pytest route
+//!   drops from `high` to `medium`: run from the project directory, pytest
+//!   fails with `found no collectors`. A test importing through `src.` keeps
+//!   `high`, because `python -m pytest` puts the project directory on
+//!   `sys.path` and `src` resolves as a namespace package. Established
 //!   means a pytest `pythonpath` setting naming `src`, a `conftest.py` beside
 //!   the project or test that edits `sys.path`, or the venv's site-packages
 //!   holding the package or a `.pth` / `__editable__` install hook.
@@ -180,18 +184,18 @@ fn cap_unestablished_src_import(project: &Path, evidence: &mut [String]) {
     if test_under_src {
         return;
     }
-    let test_dir = evidence
+    let test_file = evidence
         .iter()
         .find_map(|line| line.strip_prefix(TEST_FILE))
-        .and_then(|file| Path::new(file).parent().map(Path::to_path_buf));
-    if src_import_unestablished(project, test_dir.as_deref()) {
+        .map(Path::new);
+    if src_import_unestablished(project, test_file) {
         cap_confidence(evidence, "medium");
     }
 }
 
 /// Whether `project` is a `src/`-layout Python project whose package is not
 /// statically established as importable from the project directory.
-fn src_import_unestablished(project: &Path, test_dir: Option<&Path>) -> bool {
+fn src_import_unestablished(project: &Path, test_file: Option<&Path>) -> bool {
     let src = project.join("src");
     // `src/__init__.py` makes `src` itself a package the project directory
     // imports (`from src.module import ...`): not a src layout.
@@ -202,9 +206,70 @@ fn src_import_unestablished(project: &Path, test_dir: Option<&Path>) -> bool {
     if packages.is_empty() || !owns_python_project(project) {
         return false;
     }
+    let test_dir = test_file.and_then(Path::parent);
+    if !test_imports_bare_src_package(project, test_file, test_dir, &packages) {
+        return false;
+    }
     !(pytest_pythonpath_names_src(project)
         || conftest_edits_sys_path(project, test_dir)
         || venv_installs_any(project, &packages))
+}
+
+/// Whether the test module, or a `conftest.py` pytest loads beside the project
+/// or the test, imports one of `packages` by its bare name (`import acme`,
+/// `from acme.price import ...`). Only a bare import needs `src` on the import
+/// path: `python -m pytest` puts the project directory on `sys.path`, so
+/// `from src.pricing import ...` resolves `src` as a namespace package, and a
+/// test importing nothing from `src` needs nothing. An unreadable test module
+/// is not evidence that the import is unneeded, so it counts as bare.
+fn test_imports_bare_src_package(
+    project: &Path,
+    test_file: Option<&Path>,
+    test_dir: Option<&Path>,
+    packages: &[String],
+) -> bool {
+    let Some(test_file) = test_file else {
+        return true;
+    };
+    let Ok(test_text) = std::fs::read_to_string(project.join(test_file)) else {
+        return true;
+    };
+    let mut texts = vec![test_text];
+    let mut conftests = vec![project.join("conftest.py")];
+    if let Some(test_dir) = test_dir {
+        conftests.push(project.join(test_dir).join("conftest.py"));
+    }
+    texts.extend(
+        conftests
+            .iter()
+            .filter_map(|path| std::fs::read_to_string(path).ok()),
+    );
+    texts.iter().any(|text| {
+        imported_module_heads(text).any(|head| packages.iter().any(|package| package == head))
+    })
+}
+
+/// The first dotted segment of each absolute module named by an `import` or
+/// `from ... import` statement at the start of a line. Relative imports
+/// (`from . import x`) name no top-level module and are skipped.
+fn imported_module_heads(text: &str) -> impl Iterator<Item = &str> {
+    text.lines().flat_map(|line| {
+        let line = line.trim();
+        let modules: Vec<&str> = if let Some(rest) = line.strip_prefix("from ") {
+            rest.split_whitespace().next().into_iter().collect()
+        } else if let Some(rest) = line.strip_prefix("import ") {
+            rest.split(',')
+                .filter_map(|item| item.split_whitespace().next())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        modules
+            .into_iter()
+            .filter(|module| !module.starts_with('.'))
+            .filter_map(|module| module.split('.').next())
+            .filter(|head| !head.is_empty())
+    })
 }
 
 /// Names of the importable packages and modules directly under `src`: a

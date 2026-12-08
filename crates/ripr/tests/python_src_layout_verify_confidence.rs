@@ -1,7 +1,8 @@
-//! #15619: a `src/`-layout project imports its package only when it is
-//! installed or put on the import path. Run from the project directory with
-//! neither established, `python -m pytest tests/...` fails with `found no
-//! collectors`, so the printed route must not be labelled `high`.
+//! #15619: a `src/`-layout project imports its package by its bare name only
+//! when it is installed or put on the import path. Run from the project
+//! directory with neither established, a test importing the bare package
+//! fails `python -m pytest tests/...` with `found no collectors`, so the
+//! printed route must not be labelled `high`.
 //!
 //! The flat layout and three ways of establishing the import (a pytest
 //! `pythonpath` setting, a `conftest.py` that edits `sys.path`, an editable
@@ -203,5 +204,44 @@ fn src_layout_with_an_established_import_keeps_high() -> Result<(), String> {
         ".venv/bin/python -m pytest tests/test_price.py::test_discount"
     );
     assert_eq!(confidence, "medium");
+    Ok(())
+}
+
+/// `python -m pytest` puts the project directory on `sys.path`, so a test that
+/// imports through `src.` resolves `src` as a namespace package and needs no
+/// install. Only a bare package import (in the test or a `conftest.py` pytest
+/// loads) needs `src` itself on the import path.
+#[test]
+fn only_a_bare_package_import_caps_the_src_layout_route() -> Result<(), String> {
+    let through_src = "from src.acme.price import discount\n\n\ndef test_discount():\n    assert discount(10, 10) > 0\n";
+    let (_guard, root) = materialize("src", &[("tests/test_price.py", through_src)])?;
+    let (command, confidence) = route(&root)?;
+    assert_eq!(
+        command,
+        "python -m pytest tests/test_price.py::test_discount"
+    );
+    assert_eq!(confidence, "high", "import through src.");
+
+    let bare_cases: [(&str, Vec<(&str, &str)>); 2] = [
+        (
+            "bare import among others",
+            vec![(
+                "tests/test_price.py",
+                "import os, acme.price as price\n\n\ndef test_discount():\n    assert price.discount(10, 10) > 0\n",
+            )],
+        ),
+        (
+            "bare import in conftest",
+            vec![
+                ("tests/test_price.py", through_src),
+                ("conftest.py", "import acme\n"),
+            ],
+        ),
+    ];
+    for (name, extra) in bare_cases {
+        let (_guard, root) = materialize("src", &extra)?;
+        let (_, confidence) = route(&root)?;
+        assert_eq!(confidence, "medium", "{name}");
+    }
     Ok(())
 }
