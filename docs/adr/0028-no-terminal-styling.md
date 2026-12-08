@@ -43,8 +43,9 @@ reader can take the absence of styling for an unfinished feature.
   terminal is the one control character `ripr` writes for presentation.
 - `NO_COLOR`, `CLICOLOR`, `CLICOLOR_FORCE`, `FORCE_COLOR`, `TERM` and
   `COLORTERM` are intentionally inert for styling. (`TERM=dumb`, like a
-  detected CI system, only switches the stderr progress row from in-place
-  redraw to plain lines; see Context.) `NO_COLOR` is satisfied trivially. The
+  detected CI system, only makes a terminal stderr behave like a pipe for
+  progress: plain lines instead of in-place redraw, and a machine format
+  silenced unless `RIPR_PROGRESS` is set; see Context.) `NO_COLOR` is satisfied trivially. The
   force variables do not turn styling on, because there is none to turn on.
 - Emphasis in human output is carried by text: headings, labels, indentation
   and the fixed vocabulary of exposure classes. The `✓` marks in `ripr doctor`
