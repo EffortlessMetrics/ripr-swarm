@@ -5240,11 +5240,15 @@ unchanged.
 When a diff-scoped `sarif` or `sarif-compact` run is incomplete (its
 `runs[0].properties.analysis_outcome.kind` is `partial_with_limitations`,
 `unsupported_input` or `analysis_failed`; #17337), `runs[0].invocations[0]`
-carries one warning-level `toolExecutionNotifications` entry whose descriptor
+carries one error-level `toolExecutionNotifications` entry whose descriptor
 id `analysis_incomplete` is declared in `tool.driver.notifications` and whose
 `properties.analysis_outcome` names the kind. `executionSuccessful` is `false`
-only for `analysis_failed`. The notification is present even when `results` is
-empty. Complete runs emit no `invocations` entry.
+for `unsupported_input` and `analysis_failed` (ripr could not analyze the
+requested input) and `true` for `partial_with_limitations` (the run executed;
+the error-level notification marks its result set as not comprehensive, per
+SARIF 2.1.0 Appendix I). Existing results and the exit code are unchanged. The
+notification is present even when `results` is empty. Complete runs emit no
+`invocations` entry.
 
 Rule IDs are stable public integration strings.
 
