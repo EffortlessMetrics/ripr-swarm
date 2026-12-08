@@ -1,2 +1,2 @@
 <!-- section: Fixed -->
-- Python analysis looks up skipped test bodies and imports by position when reading names in large test modules (#17318).
+- Python analysis avoids repeated span searches and unnecessary namespace-writer tokenization in large test modules (#17318).
