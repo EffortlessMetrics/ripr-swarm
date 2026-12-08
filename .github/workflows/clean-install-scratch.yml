@@ -1,0 +1,353 @@
+name: Clean install scratch (0.11 pre-release, never merged)
+
+# Scratch verification branch for the "Test clean installs on every platform"
+# thread. Runs on push to its own branch only. Read-only: it builds, installs
+# and runs ripr on hosted runners and publishes nothing.
+
+on:
+  push:
+    branches: [claude/clean-install-matrix-hkmkrf]
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  # Rehearse ripr Server Binaries run whose archives, wheels and npm packages are installed.
+  REHEARSAL_RUN: "47555528119"
+  VERSION: "0.11.0"
+  CARGO_TERM_COLOR: never
+
+jobs:
+  package:
+    name: publish-dry-run (packaged crates)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: rustup show active-toolchain || rustup toolchain install
+      - run: cargo xtask publish-dry-run 2>&1 | tail -n 80
+      - name: Collect the packaged crates
+        run: |
+          mkdir -p "$RUNNER_TEMP/crates"
+          find . -path '*/target/package/*.crate' -print -exec cp {} "$RUNNER_TEMP/crates/" \;
+          ls -la "$RUNNER_TEMP/crates"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packaged-crates
+          path: ${{ runner.temp }}/crates/*.crate
+          if-no-files-found: error
+
+  vsix:
+    name: build VSIX
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+      - name: Package
+        working-directory: editors/vscode
+        run: |
+          corepack enable npm
+          npm ci
+          npm run package
+          ls -la dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vsix
+          path: editors/vscode/dist/*.vsix
+          if-no-files-found: error
+
+  git-route:
+    # QUICKSTART "Development build": the verbatim cargo install --git line.
+    name: git install (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/clean-install-scratch
+      - name: Runner toolchain
+        run: |
+          rustc --version; cargo --version; git --version; command -v ripr || echo "no ambient ripr"
+      - name: cargo install --locked --git (verbatim, timed)
+        run: |
+          start=$SECONDS
+          cd "$RUNNER_TEMP"
+          cargo install --locked --git https://github.com/EffortlessMetrics/ripr-swarm ripr 2>&1 | tail -n 40
+          echo "install_seconds=$((SECONDS-start))" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Bash walk
+        env:
+          OUT: ${{ runner.temp }}/walk-git-${{ matrix.os }}
+        run: bash .github/clean-install-scratch/walk.sh git
+      - name: PowerShell 7 walk
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./.github/clean-install-scratch/walk.ps1 -Route git
+      - name: Windows PowerShell 5.1 walk
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: ./.github/clean-install-scratch/walk.ps1 -Route git
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: walk-git-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/walk-git-${{ matrix.os }}
+            ${{ runner.temp }}/ps-walk-*
+
+  crate-route:
+    # The two packaged .crate files from publish-dry-run, installed the way
+    # crates.io would build them (ripr-contract resolved from its package).
+    name: packaged crate install (${{ matrix.os }})
+    needs: package
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/clean-install-scratch
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: packaged-crates
+          path: ${{ runner.temp }}/crates
+      - name: Unpack and install
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/crates"
+          for c in *.crate; do tar xzf "$c"; done
+          ls
+          contract=$(ls -d ripr-contract-*/ | head -n1); contract=${contract%/}
+          ripr=$(ls -d ripr-[0-9]*/ | head -n1); ripr=${ripr%/}
+          contract_path=$(cd "$contract" && pwd -W 2>/dev/null || pwd)
+          contract_path=${contract_path//\\//}
+          start=$SECONDS
+          if cargo install --locked --path "$ripr" --config "patch.crates-io.ripr-contract.path=\"$contract_path\"" 2>&1 | tail -n 40; then
+            echo "locked_install=ok" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "locked_install=failed; retrying unlocked" | tee -a "$GITHUB_STEP_SUMMARY"
+            cargo install --path "$ripr" --config "patch.crates-io.ripr-contract.path=\"$contract_path\"" 2>&1 | tail -n 40
+          fi
+          echo "install_seconds=$((SECONDS-start))" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Bash walk
+        env:
+          OUT: ${{ runner.temp }}/walk-crate-${{ matrix.os }}
+        run: bash .github/clean-install-scratch/walk.sh crate
+      - name: PowerShell 7 walk
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./.github/clean-install-scratch/walk.ps1 -Route crate
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: walk-crate-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/walk-crate-${{ matrix.os }}
+            ${{ runner.temp }}/ps-walk-*
+
+  archive-route:
+    # QUICKSTART prebuilt snippets, verbatim except the version and the base
+    # URL, which point at the rehearsal's archives served on loopback.
+    name: archive snippet (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
+          - { os: macos-latest, target: aarch64-apple-darwin }
+          - { os: macos-15-intel, target: x86_64-apple-darwin }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/clean-install-scratch
+            docs/QUICKSTART.md
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: ripr-server-qualification-${{ matrix.target }}
+          path: ${{ runner.temp }}/serve-raw
+          run-id: ${{ env.REHEARSAL_RUN }}
+          github-token: ${{ github.token }}
+      - name: Serve the archives on loopback
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/serve/v$VERSION"
+          find "$RUNNER_TEMP/serve-raw" -type f \( -name 'ripr-server-*.tar.gz' -o -name 'ripr-server-*.zip' -o -name 'ripr-server-*.sha256' \) -exec cp {} "$RUNNER_TEMP/serve/v$VERSION/" \;
+          ls -la "$RUNNER_TEMP/serve/v$VERSION"
+          cd "$RUNNER_TEMP/serve" && (python3 -m http.server 8765 --bind 127.0.0.1 > "$RUNNER_TEMP/http.log" 2>&1 || python -m http.server 8765 --bind 127.0.0.1 > "$RUNNER_TEMP/http.log" 2>&1) &
+          sleep 3
+      - name: Extract the documented snippets
+        run: |
+          awk '/prebuilt-snippet:/{m=$0;next} m&&/^```/{n++;if(n%2==0){m=""};next} m{print > (m ~ /unix/ ? "snippet.sh" : "snippet.ps1")}' docs/QUICKSTART.md
+          sed -i.bak -E "s/^v=[0-9.]+;/v=$VERSION;/; s#^b=.*#b=http://127.0.0.1:8765/v\$v#" snippet.sh
+          sed -i.bak -E "s/^\\\$v='[0-9.]+'/\$v='$VERSION'/; s#^\\\$b=.*#\$b=\"http://127.0.0.1:8765/v\$v\"#" snippet.ps1
+          cat snippet.sh; cat snippet.ps1
+      - name: Unix snippet and walk
+        if: runner.os != 'Windows'
+        env:
+          OUT: ${{ runner.temp }}/walk-archive-${{ matrix.os }}
+        run: |
+          mkdir bin-test && cd bin-test
+          source ../snippet.sh
+          ripr --version
+          bash ../.github/clean-install-scratch/walk.sh archive
+      - name: PowerShell snippet and walk
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory bin-test | Out-Null; Set-Location bin-test
+          Invoke-Expression (Get-Content ../snippet.ps1 -Raw)
+          ripr --version
+          & ../.github/clean-install-scratch/walk.ps1 -Route archive
+          $ec = $LASTEXITCODE
+          $env:OUT = "$env:RUNNER_TEMP/walk-archive-windows"
+          bash ../.github/clean-install-scratch/walk.sh archive
+          if ($ec -ne 0 -or $LASTEXITCODE -ne 0) { exit 1 }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: walk-archive-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/walk-archive-*
+            ${{ runner.temp }}/ps-walk-*
+
+  pkg-route:
+    # The rehearsal's PyPI wheel and npm packages, installed offline the way a
+    # user would, then the same walk.
+    name: ${{ matrix.channel }} (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        channel: [pypi, npm]
+        include:
+          - { os: ubuntu-latest, npm_package: ripr-linux-x64-gnu }
+          - { os: macos-latest, npm_package: ripr-darwin-arm64 }
+          - { os: windows-latest, npm_package: ripr-win32-x64-msvc }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/clean-install-scratch
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: ripr-platform-packages
+          path: ${{ runner.temp }}/packages
+          run-id: ${{ env.REHEARSAL_RUN }}
+          github-token: ${{ github.token }}
+      - name: Install
+        env:
+          CHANNEL: ${{ matrix.channel }}
+          NPM_PACKAGE: ${{ matrix.npm_package }}
+        run: |
+          set -euo pipefail
+          p="$RUNNER_TEMP/packages"; ls "$p" "$p/wheels" "$p/npm" | head -n 40
+          if [ "$CHANNEL" = pypi ]; then
+            python -m venv "$RUNNER_TEMP/venv"
+            bindir="$RUNNER_TEMP/venv/bin"; [ -d "$bindir" ] || bindir="$RUNNER_TEMP/venv/Scripts"
+            "$bindir/python" -m pip install --no-index --pre --find-links "$p/wheels" ripr-rs
+            echo "$bindir" >> "$GITHUB_PATH"
+          else
+            mkdir "$RUNNER_TEMP/proj" && cd "$RUNNER_TEMP/proj" && npm init -y > /dev/null
+            npm install --offline --no-audit --no-fund --cache "$RUNNER_TEMP/npm-cache" \
+              "$p"/npm/effortlessmetrics-ripr-[0-9]*.tgz "$p"/npm/effortlessmetrics-"$NPM_PACKAGE"-[0-9]*.tgz
+            echo "$RUNNER_TEMP/proj/node_modules/.bin" >> "$GITHUB_PATH"
+          fi
+      - name: Bash walk
+        env:
+          OUT: ${{ runner.temp }}/walk-${{ matrix.channel }}-${{ matrix.os }}
+        run: bash .github/clean-install-scratch/walk.sh ${{ matrix.channel }}
+      - name: PowerShell 7 walk
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./.github/clean-install-scratch/walk.ps1 -Route ${{ matrix.channel }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: walk-${{ matrix.channel }}-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/walk-*
+            ${{ runner.temp }}/ps-walk-*
+
+  vsix-install:
+    name: VSIX install (${{ matrix.os }})
+    needs: vsix
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: vsix
+          path: ${{ runner.temp }}/vsix
+      - name: Install into a fresh VS Code
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP" && mkdir vsc && cd vsc && npm init -y > /dev/null && npm install --no-audit --no-fund @vscode/test-electron > /dev/null
+          vsix=$(ls "$RUNNER_TEMP"/vsix/*.vsix | head -n1)
+          cat > install.js <<'EOF'
+          const cp = require('child_process');
+          const { downloadAndUnzipVSCode, resolveCliArgsFromVSCodeExecutablePath } = require('@vscode/test-electron');
+          (async () => {
+            const exe = await downloadAndUnzipVSCode('stable');
+            const [cli, ...args] = resolveCliArgsFromVSCodeExecutablePath(exe);
+            const run = (extra) => cp.spawnSync(cli, [...args, ...extra], { encoding: 'utf8', shell: process.platform === 'win32' });
+            const inst = run(['--install-extension', process.argv[2], '--force']);
+            console.log(inst.stdout, inst.stderr);
+            const list = run(['--list-extensions', '--show-versions']);
+            console.log(list.stdout, list.stderr);
+            if (inst.status !== 0 || !/effortlessmetrics\.ripr@/i.test(list.stdout)) process.exit(1);
+          })().catch((e) => { console.error(e); process.exit(1); });
+          EOF
+          node install.js "$vsix"
