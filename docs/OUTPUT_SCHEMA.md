@@ -2983,13 +2983,12 @@ The evidence-first fields are additive in schema `0.2`:
   without the field reads every row as `contributing`. `miss` never changes
   which decision paths consume a row, and the role is not runtime execution
   evidence.
-- `oracle_kind` and `oracle_strength` summarize the strongest related oracle
-  currently visible to the finding among the rows best placed to observe the
-  change (`RelatedTest::observation_tier`, RIPR-SPEC-0224, #14483): a
-  `no_call_path` row or an `assertion_not_observing` row speaks for the finding only
-  when no better-placed row is listed, so the summary can read `weak` or
-  `none` while an unreached test holds a strong oracle. TypeScript and
-  JavaScript findings summarize the shared preview row instead.
+- `oracle_kind` and `oracle_strength` describe the related test selected for
+  the finding's headline (RIPR-SPEC-0224). The human headline, agent reference
+  and bounded context packet use the same selection. With no eligible
+  representative, these fields read `unknown` and `none`. Each raw related
+  row keeps its own oracle grade. The preview repair card can still identify
+  a test to edit when the finding has no observed test to name.
 - `suggested_next_action` mirrors `recommended_next_step` for action-oriented
   integrations.
 - Both are always present and may be the empty string, which is the producer's
@@ -4560,6 +4559,7 @@ rows in Evidence-block order (`reach`, `infect`, `propagate`, `observe`,
 - `basis` — present only when the finding's `confidence_basis` names that
   stage, in the shared `{code, summary}` shape. The mapping is owned by
   `ConfidenceCap::capped_stage` (RIPR-SPEC-0429): `no_related_test`→`reach`,
+  `heuristic_related_test_only`→`reach`,
   `infection_not_established`→`infect`,
   `propagation_not_established`→`propagate`,
   `observation_not_confirmed`→`observe`,
@@ -4594,7 +4594,7 @@ carry a per-class constant `confidence` that is not on the same scale as
 Rust's. `confidence_basis` is a non-empty list
 of `{code, summary}` objects naming why the score is capped (codes:
 `preview_stages_not_modeled`, `syntax_first_no_type_resolution`,
-`infection_not_established`, `propagation_not_established`, `no_related_test`, `oracle_below_strong`, `boundary_input_not_matched`,
+`infection_not_established`, `propagation_not_established`, `no_related_test`, `heuristic_related_test_only`, `oracle_below_strong`, `boundary_input_not_matched`,
 `observation_not_confirmed`, `discriminator_not_established`), and
 `confidence_why_capped` is the one-line English form. Both are omitted for Rust
 findings and when empty. The same fields appear on `ripr context` packets and
@@ -5515,10 +5515,16 @@ artifact file is printed as a resolved path, stdin stays `--diff -`, and a
 `--base` or `--worktree` scope is repeated as given.
 
 The context packet selects one finding for coding agents and editor commands.
-It retains that finding's complete observed-value list. Check JSON displays at
-most 32 observed values per finding, with `observed_values_total` when values
-are omitted, so a context packet can be larger than a check report.
-`--max-related-tests` limits related-test rows, not observed values.
+Its `observed_values` is the same bounded projection check JSON and SARIF
+render: at most 32 values per finding, input-shaped values (call arguments,
+table rows, builder calls, constants, returns) ahead of bare assertion
+arguments, in their original order. The values come from every matched
+related test, not only the displayed `related_tests` window, so a same-file
+match over a large test module used to fill most of the packet with unrelated
+literals. When values are omitted, the additive `observed_values_total`
+integer carries the pre-cap count; it is absent otherwise. Classification and
+missing discriminators still use the full list. `--max-related-tests` limits
+related-test rows, not observed values.
 Its additive `related_tests_total`
 integer carries the finding's matched related-test row count before the
 packet's display limit, including when that limit is zero. It uses the same
@@ -11136,10 +11142,13 @@ Success payload (200-level result object, no `protocol_version`,
   (`kind` ∈ `no_scope` | `no_changed_lines` | `no_behavioral_candidates` AND
   zero canonical items), one human sentence carrying the same
   not-all-clear fact and cause wording as MCP's generic `empty_scope_hint`
-  (MCP's deletion-only cause, #16977, has no LSP counterpart yet) plus the
-  editor set-a-base recovery route (the `baseRef` initialization option;
-  in VS Code, the `ripr.baseRef` setting; then `ripr.refresh`; `ripr.toml`
-  has no base key); `null` for a
+  plus the editor set-a-base recovery route (the `baseRef` initialization
+  option; in VS Code, the `ripr.baseRef` setting; then `ripr.refresh`;
+  `ripr.toml` has no base key). When the saved diff only deleted files
+  (`no_scope`, zero changed files, no other file section; the gate of MCP's
+  deletion-only cause, #16977), the sentence instead names the deleted
+  files against the saved diff and drops the base route, which cannot help
+  (#16992); the empty-scope marker diagnostic and hover say the same; `null` for a
   populated or complete-clean scope (`complete_no_findings` and
   `complete_with_findings` are real answers and stay silent). A different
   fact from `suppression_disclosure` (which names withheld live findings);
@@ -11356,7 +11365,17 @@ Field contract:
   resolved, the optional `static_limited_omitted_seams` (present only when
   nonzero; #14082) counts the static-limitation part of `omitted_by_policy`,
   a warning says the same, and the brief-cap
-  warning reads "at least N" because it counts evaluated seams only. This makes the report useful on large repos without representing the
+  warning reads "at least N" because it counts evaluated seams only. When the
+  review budget runs out while related-test and same-file seams are still being
+  evaluated (#12940), that stage stops on its own share of `--timeout-ms` (all
+  but the last 60 seconds, or the last fifth when the budget is short): the
+  report lists only seams on changed lines and in changed owner functions (the
+  first-stage selection; a complete run could rank some second-stage seams
+  ahead of them), the optional `budget_stopped_seams` (present
+  only then) counts the seams that stage did not evaluate, a warning and the
+  Markdown scope line say so, and the run receipt stays `complete` with a
+  `review_guidance_budget_partial` limitation and a non-claim. Baseline diff
+  reads a nonzero `budget_stopped_seams` like `unevaluated_seams`. This makes the report useful on large repos without representing the
   scoped review as full-repo evidence. Gap-ledger rendering emits `scope =
   "gap_ledger_artifact"` and `run_status = "artifact_scope"` with `basis =
   "supplied_gap_decision_ledger"`, ledger anchor files, the supplied GapRecord
@@ -12538,7 +12557,11 @@ Field contract:
   `blocked` (exit `3`) with an extra warning saying so, because the mode exists
   to stop a merge and nothing was judged for that file (#14485); the other
   modes keep the advisory outcome unless a candidate decision already sets a
-  higher status. The same warning-only rule holds
+  higher status. The optional `absent_changed_files` (changed source files
+  missing from the working tree the review read: sparse checkout, local delete,
+  symlink or an unread patch side prefix; present only when non-empty) follows
+  the same rule, warning and `calibrated-gate` block, because nothing was read
+  from those files (#17231). The same warning-only rule holds
   for the optional `static_limited_omitted_seams` (an integer, present only
   when nonzero): the part of `omitted_by_policy` that was withheld because
   static evidence is opaque or unknown at a stage. Those changed seams are not
@@ -12546,7 +12569,14 @@ Field contract:
   are itemized in `suppressed[]` and evaluated as `suppressed`, #13892), so a
   nonzero or malformed value adds a gate warning and the
   status is never `pass`; seams omitted because they are configured off or are
-  not gaps do not count. A gate decision without `analysis_scope` (a build before #9301),
+  not gaps do not count. The same warning-only rule holds for the optional
+  `budget_stopped_seams` from a review-comments document whose second stage
+  stopped on its budget (#12940): related-test and same-file seams were not
+  evaluated, so a nonzero or malformed value adds a gate warning and the status
+  is never `pass` when that document is the candidate source. With
+  `--gap-ledger` the ledger supplies the candidates and the coverage scope, so
+  the review's budget stop does not apply and is not carried over (only
+  `parser_declined_files` and `absent_changed_files` are). A gate decision without `analysis_scope` (a build before #9301),
   or with a malformed one, makes every absent baseline entry `not_evaluated`.
 - `subject` - identity of the evaluation (#5263): `analyzer_version` (the
   writing binary's build identity, the same stamp `check --write-artifact`
@@ -16390,6 +16420,11 @@ Field contract:
   packets include `inputs.gap_ledger_sha256`, a SHA-256 of the exact ledger
   bytes selection consumed. `--check` refuses a missing digest or a replaced
   ledger; this binds the packet to its input, not the input to current source.
+  For an actionable Python ledger repair, the packet also records
+  `inputs.gap_ledger_sha256`. Direct `first-pr --check-output` additionally
+  records `inputs.check_output_text_sha256` over the decoded check text used
+  for ledger projection. CI summary and `first-pr --check` validate the saved
+  selection against its source before offering it as current.
   A currently revalidated unsupported-language preflight no-action never
   consumed a ledger and does not need that digest.
 - When a Rust first-pr run lacks later inputs of the repo-exposure report,
@@ -21500,7 +21535,7 @@ top-level `source_subject`:
 
 - `digest_algorithm`: always `"sha256"`.
 - `corpus` (additive, full Rust inventory only): the analysis-owned
-  `{ "scope": "rust_workspace", "cache_schema_version": "1.241",
+  `{ "scope": "rust_workspace", "cache_schema_version": "1.243",
   "files_content_hash": "<16 lowercase hex digits>" }` from the actual
   classified inventory cache key, including both production and test Rust
   files after the existing generated-file exclusions. Repo-exposure producers
@@ -22266,6 +22301,9 @@ their `flags_scope`, and a typed `exit` object whose codes follow
 [EXIT_CODES.md](EXIT_CODES.md). `catalog_digest` is the lowercase hex SHA-256
 of the command rows, the workflow rows and `catalog_contract_version`, so a
 release that only changes `product_version` keeps the digest.
+A flag's `required` is true only when every usage form of that command names
+it outside `[...]` and outside a `(A|B)` choice; a branch of a choice, or a
+flag only one form uses, reads `false`.
 `crates/ripr/tests/help_json_schema.rs` validates the real command's bytes,
 asserts they reach every exit-contract kind, flag scope and workflow next-route
 kind, and checks that broken variants are rejected at the field and for the
@@ -22304,7 +22342,7 @@ targeted-rerun receipt shape:
     "recomputation_reasons": ["selected_test_scope_recomputed"],
     "invalidation_status": "not_available",
     "input_fingerprint": {
-      "schema_version": "1.241",
+      "schema_version": "1.243",
       "analyzer_version": "0.11.0+0123456789abcdef0123456789abcdef01234567+languages:rust=1,typescript=1,python=1,perl=0",
       "workspace_root_hash": "…",
       "files_content_hash": "…",

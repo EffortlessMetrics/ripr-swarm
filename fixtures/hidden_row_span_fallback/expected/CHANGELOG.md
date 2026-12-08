@@ -1,5 +1,17 @@
 # Golden Output Changes
 
+## Pending
+
+Reason:
+RIPR-SPEC-0429: #16963 heuristic-only related test uses heuristic_related_test_only cap instead of no_related_test
+
+Command:
+`cargo xtask goldens bless hidden_row_span_fallback --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+
 ## Pending — hidden_row_span_fallback (1)
 
 Reason:
@@ -60,6 +72,29 @@ Updated:
 
 Reason:
 RIPR-SPEC-0311: the not-ready repair refusal quotes the TypeScript packet reason in plain words (changed-behavior evidence, not probe evidence) (#16326)
+
+Command:
+`cargo xtask goldens bless hidden_row_span_fallback --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — hidden_row_span_fallback (7)
+
+Reason:
+RIPR-SPEC-0224: project the selected related-test observer or disclose that no eligible row identifies one (#15347).
+
+Command:
+`cargo xtask goldens bless hidden_row_span_fallback --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+
+## Pending — hidden_row_span_fallback (8)
+
+Reason:
+RIPR-SPEC-0122: hosted formatting-only re-bless (renderer prose drift; PR #17185 merge 775a7772cd68208d06e36ba827c2d16b89e3dcd1; run https://github.com/EffortlessMetrics/ripr-swarm/actions/runs/47878954238); note: Evidence legend prints once after the top finding (DX default-output layout); re-bless after main merge 775a7772
 
 Command:
 `cargo xtask goldens bless hidden_row_span_fallback --reason "..."`

@@ -17,7 +17,28 @@ pub(in crate::cli) fn first_action(args: &[String]) -> Result<(), String> {
         return Ok(());
     }
 
-    let options = parse_first_action_options(args)?;
+    let mut options = parse_first_action_options(args)?;
+    let root = std::path::Path::new(&options.root);
+    output::first_run_ledger::check_output_path(&options.out, root, false)?;
+    output::first_run_ledger::check_output_path(&options.out_md, root, false)?;
+    let packet_base = std::env::var(output::first_run_ledger::PACKET_BASE).ok();
+    let path = options.gap_ledger.as_deref().unwrap_or_else(|| {
+        std::path::Path::new(output::gap_decision_ledger::DEFAULT_GAP_DECISION_LEDGER_OUT)
+    });
+    let transaction = if packet_base.is_some() {
+        output::first_run_ledger::Transaction::acquire(path, root)?
+    } else {
+        None
+    };
+    if let (Some(owner), Some(base)) = (&transaction, packet_base) {
+        let selected = owner.select(path, root, &base)?;
+        if options.gap_ledger.is_some() || selected.is_file() {
+            options.gap_ledger = Some(selected);
+            if !base.is_empty() {
+                options.gap_base = Some(base);
+            }
+        }
+    }
     let pr_guidance_path = options
         .pr_guidance
         .as_ref()
@@ -55,8 +76,26 @@ pub(in crate::cli) fn first_action(args: &[String]) -> Result<(), String> {
         .as_ref()
         .map(|path| output::first_useful_action::display_path(path));
     let mut reads = super::SuppliedInputReads::default();
+    let mut pr_guidance_sha256 = None;
+    let pr_guidance_json = options.pr_guidance.as_ref().map(|path| {
+        let read = crate::bounded_input::read_artifact_bytes_and_text(path).map_err(|err| {
+            format!(
+                "read PR guidance {} failed: {}; check that the --pr-guidance path exists and is readable, then rerun `ripr first-action`",
+                output::baseline_delta::display_path(path),
+                crate::bounded_input::read_failure_detail(&err)
+            )
+        });
+        if let Err(error) = &read {
+            reads.failures.push(format!("--pr-guidance: {error}"));
+        }
+        read.map(|(bytes, text)| {
+            pr_guidance_sha256 = Some(output::first_useful_action::sha256_bytes(&bytes));
+            text
+        })
+    });
     let input = output::first_useful_action::FirstUsefulActionInput {
         root: options.root,
+        gap_base: options.gap_base,
         generated_at: first_action_generated_at()?,
         pr_guidance_path,
         assistant_proof_path,
@@ -67,10 +106,8 @@ pub(in crate::cli) fn first_action(args: &[String]) -> Result<(), String> {
         gate_decision_path,
         coverage_frontier_path,
         editor_context_path,
-        pr_guidance_json: options
-            .pr_guidance
-            .as_ref()
-            .map(|path| reads.read("--pr-guidance", "PR guidance", path)),
+        pr_guidance_json,
+        pr_guidance_sha256,
         assistant_proof_json: options
             .assistant_proof
             .as_ref()
@@ -125,6 +162,7 @@ fn parse_first_action_options(args: &[String]) -> Result<FirstActionOptions, Str
     let mut root_explicit = false;
     let mut pr_guidance = None;
     let mut assistant_proof = None;
+    let mut gap_base = None;
     let mut gap_ledger = None;
     let mut ledger = None;
     let mut baseline_delta = None;
@@ -167,6 +205,10 @@ fn parse_first_action_options(args: &[String]) -> Result<FirstActionOptions, Str
                     "--assistant-proof",
                     "first-action",
                 )?);
+            }
+            "--gap-base" => {
+                i += 1;
+                gap_base = Some(non_empty_string_arg(args, i, "--gap-base", "first-action")?);
             }
             "--gap-ledger" => {
                 i += 1;
@@ -258,6 +300,7 @@ fn parse_first_action_options(args: &[String]) -> Result<FirstActionOptions, Str
         ],
     )?;
     Ok(FirstActionOptions {
+        gap_base,
         root,
         pr_guidance,
         assistant_proof,

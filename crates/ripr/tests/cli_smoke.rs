@@ -190,6 +190,9 @@ mod receipt_recovery_root;
 mod receipt_write_containment;
 #[path = "cli_smoke/related_test_count.rs"]
 mod related_test_count;
+#[cfg(feature = "lang-typescript")]
+#[path = "cli_smoke/related_test_headline.rs"]
+mod related_test_headline;
 #[cfg(feature = "lang-rust")]
 #[path = "cli_smoke/related_test_miss.rs"]
 mod related_test_miss;
@@ -262,6 +265,9 @@ mod typescript_partial_star;
 #[cfg(feature = "lang-typescript")]
 #[path = "cli_smoke/typescript_private_methods.rs"]
 mod typescript_private_methods;
+#[cfg(feature = "lang-typescript")]
+#[path = "cli_smoke/typescript_repair_owner_alias.rs"]
+mod typescript_repair_owner_alias;
 #[cfg(feature = "lang-rust")]
 #[path = "cli_smoke/unknown_explain.rs"]
 mod unknown_explain;
@@ -2552,11 +2558,15 @@ fn check_no_unchanged_tests_restates_the_recall_tradeoff_on_stderr() -> sample_o
 /// The tests analyze the live temp tree and may write caches under it, so
 /// they never point the binary at this repository.
 fn config_unchanged_fixture(tag: &str) -> Result<std::path::PathBuf, String> {
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let root = std::env::temp_dir().join(format!("ripr-cli-smoke-{tag}-{stamp}"));
+    // A clock stamp is not unique across concurrent nextest processes
+    // (#17292); `tempfile` creates the root exclusively.
+    let parent = std::env::temp_dir();
+    std::fs::create_dir_all(&parent).map_err(|error| format!("create temp parent: {error}"))?;
+    let root = tempfile::Builder::new()
+        .prefix(&format!("ripr-cli-smoke-{tag}-"))
+        .tempdir_in(&parent)
+        .map_err(|error| format!("create fixture root: {error}"))?
+        .keep();
     std::fs::create_dir_all(root.join("src"))
         .map_err(|error| format!("create src dir: {error}"))?;
     std::fs::write(
@@ -8104,6 +8114,17 @@ fn agent_packet_unknown_seam_id_names_the_seam_id_source() -> Result<(), Box<dyn
     );
     assert!(
         stderr.contains("ripr pilot --root ") && stderr.contains("agent-packet-unknown-seam"),
+        "{stderr}"
+    );
+    // #16355: a stale `gap:` value names the spellings the flag takes, so a
+    // reader who copied the canonical shape learns that pilot's bare repair
+    // ID is accepted too.
+    assert!(
+        stderr.contains("a canonical gap ID maps to no seam when it is stale, was not printed by ripr check --format json for this root, or names a finding without a repair seam (such as static_unknown)")
+            && stderr.contains("the bare repair ID that ripr pilot prints after gap")
+            // The explanation carries no backticked command, so the pilot
+            // listing stays the one instructed step.
+            && !stderr.contains("`ripr check --format json`"),
         "{stderr}"
     );
 
@@ -28832,6 +28853,76 @@ fn check_with_base_scope_does_not_show_no_scope_disclosure_smoke() {
     ignore_remove_dir_all(&root);
 }
 
+/// #17012: an explicit `--base` whose range is empty gets the same `Start
+/// here` block and `Safe next action` as the default-base empty range, and its
+/// canonical next action names missing scope instead of a static limitation.
+/// Control: an empty `--diff FILE` (no Git range was read) keeps its own
+/// `static_limited` case, so the predicate does not widen to every empty run.
+#[test]
+fn check_explicit_base_empty_range_prints_safe_next_action() -> Result<(), String> {
+    let root = unique_temp_workspace("explicit-base-empty-next-action");
+    std::fs::create_dir_all(root.join("src")).map_err(|e| format!("mkdir: {e}"))?;
+    run_git(&root, &["init", "-b", "main"])?;
+    run_git(&root, &["config", "user.email", "test@test.com"])?;
+    run_git(&root, &["config", "user.name", "Test"])?;
+    std::fs::write(root.join("src/lib.rs"), "pub fn one() -> i32 { 1 }\n")
+        .map_err(|e| format!("write lib: {e}"))?;
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"explicit-empty\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .map_err(|e| format!("write Cargo.toml: {e}"))?;
+    std::fs::write(root.join(".gitignore"), "target/\n").map_err(|e| format!("gitignore: {e}"))?;
+    run_git(&root, &["add", "."])?;
+    run_git(&root, &["commit", "-m", "initial"])?;
+    run_git(&root, &["checkout", "-b", "feat"])?;
+    let root_str = root.to_string_lossy().into_owned();
+
+    let human = run_ripr(&["check", "--root", &root_str, "--base", "main"]);
+    let stdout = String::from_utf8_lossy(&human.stdout);
+    if !stdout.contains("Start here:")
+        || !stdout.contains("State: nothing in scope")
+        || !stdout.contains("Safe next action: no changed files were compared against `main`")
+    {
+        return Err(format!(
+            "an explicit-base empty range must print the missing-scope next action:\n{stdout}"
+        ));
+    }
+    // The #9033 range note is kept, since it names the exact range.
+    if !stdout.contains("`main...HEAD` has no analyzable changed files") {
+        return Err(format!("expected the range note:\n{stdout}"));
+    }
+
+    let case_of = |args: &[&str]| -> Result<String, String> {
+        let output = run_ripr(args);
+        let json: serde_json::Value = serde_json::from_slice(&output.stdout)
+            .map_err(|e| format!("json: {e}: {}", String::from_utf8_lossy(&output.stdout)))?;
+        json.pointer("/canonical_next_action/stop/case")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| format!("no canonical case in {json}"))
+    };
+    let explicit = case_of(&[
+        "check", "--root", &root_str, "--base", "main", "--format", "json",
+    ])?;
+    if explicit != "scope_missing" {
+        return Err(format!("explicit-base empty range case: {explicit}"));
+    }
+    let empty_patch = root.join("empty.patch");
+    std::fs::write(&empty_patch, "").map_err(|e| format!("write patch: {e}"))?;
+    let patch_str = empty_patch.to_string_lossy().into_owned();
+    let diff_case = case_of(&[
+        "check", "--root", &root_str, "--diff", &patch_str, "--base", "main", "--format", "json",
+    ])?;
+    if diff_case != "static_limited" {
+        return Err(format!(
+            "an empty --diff file must keep its own case: {diff_case}"
+        ));
+    }
+    ignore_remove_dir_all(&root);
+    Ok(())
+}
+
 /// #13157: the `check --format agent` drill-in keeps the compact format and
 /// the full navigation scope: the printed `next=` command carries exactly
 /// one `--format agent`, preserves the `--root`/`--base` scope, and following
@@ -38524,6 +38615,36 @@ fn check_json_into_closed_stdout_exits_two_quietly() -> Result<(), std::io::Erro
     Ok(())
 }
 
+/// docs/EXIT_CODES.md / #17037: human `check` into a closed stdout pipe exits
+/// `2` quietly without leaving a bare `ripr progress: failed` line on stderr.
+#[test]
+fn check_human_into_closed_stdout_exits_two_without_bare_progress_failed()
+-> Result<(), std::io::Error> {
+    let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/sample");
+    let (reader, writer) = std::io::pipe()?;
+    drop(reader);
+    let output = probe_command(env!("CARGO_BIN_EXE_ripr"))
+        .args(["check", "--root"])
+        .arg(&sample)
+        .arg("--diff")
+        .arg(sample.join("example.diff"))
+        .stdin(Stdio::null())
+        .stdout(writer)
+        .stderr(Stdio::piped())
+        .output()?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
+    assert!(
+        !stderr.contains("ripr progress: failed"),
+        "closed stdout pipe must not leave bare progress failure on stderr: {stderr}"
+    );
+    assert!(
+        !stderr.contains("stdout failed") && !stderr.contains("Broken pipe"),
+        "a closed reader must not produce an error report: {stderr}"
+    );
+    Ok(())
+}
+
 /// docs/EXIT_CODES.md: an unknown `--seam-id` is one typed refusal with one
 /// exit, `3`, on `agent repair --phase before` too. A stale cross-namespace
 /// id (`probe:`, `gap:`, `file:line`) used to exit `2` there while a plain
@@ -38659,6 +38780,11 @@ fn review_guidance_windows_preserve_output_and_bound_retained_payloads()
     let mut expected = None;
     for width in ["1", "7", "32", "33"] {
         let out = root.join("target").join("window/comments.json");
+        if expected.is_some() {
+            // Each width must publish both files at the same paths.
+            std::fs::remove_file(&out)?;
+            std::fs::remove_file(out.with_extension("md"))?;
+        }
         let output = run_command_with_env(
             env!("CARGO_BIN_EXE_ripr"),
             &root,
@@ -38715,6 +38841,45 @@ fn review_guidance_windows_preserve_output_and_bound_retained_payloads()
             assert!(retained <= 10);
         }
         assert!(windows > 1, "fixture must span windows: {trace}");
+        // Live payloads (evidence the pass issued that the consumer has not
+        // yet observed, plus the consumer's retained set) stay within one
+        // window plus the retained cap at every stage. The count is taken at
+        // the producer/consumer boundary, so a design that holds every window
+        // until a terminal check, before or after classification, holds all
+        // 80 seams here, past the bound at every width (#4292).
+        let width = width.parse::<usize>()?;
+        let mut stages = 0;
+        let mut max_peak = 0;
+        for line in trace
+            .lines()
+            .filter(|line| line.contains("phase=review_evidence_live"))
+        {
+            stages += 1;
+            let peak = line
+                .split("peak_live_payloads_")
+                .nth(1)
+                .and_then(|rest| rest.split_once("_width_"))
+                .ok_or("missing live payload trace")?;
+            assert_eq!(
+                peak.1.split_whitespace().next(),
+                Some(width.to_string().as_str())
+            );
+            let peak = peak.0.parse::<usize>()?;
+            assert!(
+                peak <= width + 10,
+                "width {width}: peak live payloads {peak} exceed width + 10"
+            );
+            max_peak = max_peak.max(peak);
+        }
+        assert!(
+            stages >= 1,
+            "every evidence stage reports its live peak: {trace}"
+        );
+        // The count is not vacuous: one complete window was live at once.
+        assert!(
+            max_peak >= width.min(40),
+            "width {width}: peak {max_peak} never held a full window"
+        );
         let receipt: serde_json::Value = serde_json::from_slice(&std::fs::read(
             out.parent()
                 .ok_or("output parent")?

@@ -53,6 +53,10 @@ constructor that is the single source of truth for that family:
   `ripr-diagnostic-analysis-pending` (#7774) names a workspace no analysis
   snapshot exists for yet, served on both pull paths in place of an empty
   report that would claim a clean workspace;
+  `ripr-diagnostic-analysis-failed` (#17006) is the same marker, with the
+  same catalog metadata, once the latest attempt failed (and the withdrawal
+  marker after a failure), so a client filtering by code can tell "has not
+  run yet" from "failed";
   `ripr-diagnostic-language-not-analyzed` (#10715) names a changed file whose
   language adapter is not enabled, so an empty list for it is not a clean
   result (served for every document of that language when the producer's file sample is incomplete);
@@ -199,6 +203,7 @@ Named fixture families earn the following defaults:
 | static-limited | `static_unknown`, `ripr-gap-StaticLimitation` | `static_limitation` | typed `no_bounded_action` |
 | stale | any `current_snapshot` code + stale witness | join → `stale` | catalog kinds unchanged; instance freshness fails |
 | no-snapshot | `ripr-diagnostic-analysis-pending` | `inspect_only` | `refresh_analysis`, `repair_configuration`, `select_workspace_root` |
+| failed attempt | `ripr-diagnostic-analysis-failed` | `inspect_only` | same kinds as the pending code |
 | wrong-root | same pending code | `inspect_only` | `select_workspace_root` is allowed, not invented |
 | unsupported | `ripr-diagnostic-language-not-analyzed` | `inspect_only` | typed `no_bounded_action` |
 | overflowed | `ripr-scope-diff-oversized`, `ripr-diagnostic-budget-omitted` | `inspect_only` | `retrieve_overflow` |

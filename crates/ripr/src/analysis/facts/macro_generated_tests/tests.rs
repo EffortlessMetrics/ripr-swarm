@@ -2,7 +2,6 @@ use super::super::build_index;
 use std::error::Error;
 use std::fs;
 use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 struct TempDir(PathBuf);
 
@@ -13,7 +12,7 @@ impl Drop for TempDir {
 }
 
 fn temp_dir(name: &str) -> Result<TempDir, Box<dyn Error>> {
-    let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+    let stamp = crate::testing::unique_temp_suffix();
     let root = std::env::temp_dir().join(format!("ripr-{name}-{stamp}"));
     fs::create_dir_all(&root)?;
     Ok(TempDir(root))

@@ -365,8 +365,10 @@ reason `gap_evidence_unresolved`:
   or rebinding summaries.
 
 The recommended next step then says a mocha setup hook calls the changed
-owner outside every test body, that no new assertion is needed on that
-evidence, and that no repair packet is emitted.
+owner outside every test body, that this evidence cannot show whether a new
+assertion is needed (so the reader checks it by hand), and that no repair
+packet is emitted. It does not say an assertion is unneeded: static evidence
+that cannot settle reach cannot establish sufficiency either.
 
 Rule 7 removes an actionable gap and credits nothing. It adds no relation,
 oracle kind, relation reason, class or output field: the hook text is an

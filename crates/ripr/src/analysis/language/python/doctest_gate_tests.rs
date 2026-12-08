@@ -13,11 +13,8 @@ fn module(body: &str, doc: &str) -> String {
 }
 
 fn root(label: &str, config: &str) -> Result<PathBuf, String> {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|err| format!("system time: {err}"))?
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!("ripr-doctest-{label}-{nanos}"));
+    let suffix = crate::testing::unique_temp_suffix();
+    let root = std::env::temp_dir().join(format!("ripr-doctest-{label}-{suffix}"));
     std::fs::create_dir_all(&root).map_err(|err| format!("mkdir: {err}"))?;
     std::fs::write(root.join("pyproject.toml"), config).map_err(|err| format!("write: {err}"))?;
     Ok(root)
