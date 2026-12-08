@@ -5252,18 +5252,20 @@ native IDs also include normalized byte offsets, so seam line moves are not
 stable. No universal collision freedom or live viewer migration is established.
 
 `riprFingerprintV1` is ripr's own identity for baselines and other SARIF
-consumers. GitHub code scanning does not read it: code scanning matches
-alerts across runs only by `partialFingerprints.primaryLocationLineHash`,
-which ripr does not emit. Upload with `github/codeql-action/upload-sarif`,
-which computes that hash from the checked-out source and adds it next to
-`riprFingerprintV1`. A direct `POST /repos/{owner}/{repo}/code-scanning/sarifs`
-upload carries no line hash, and GitHub documents that such uploads may show
-duplicate alerts. Give `sarif` and `repo-sarif` uploads for the same commit
-different `category` inputs, as the `ripr init --ci github` workflow does
-(`ripr-findings` and `ripr-seams`): both runs name the driver `ripr`, so
-without a category a later upload can replace the other's alerts. ripr does
-not set `runs[].automationDetails`, because `upload-sarif` keeps a SARIF
-file's own `automationDetails.id` and then ignores its `category` input.
+consumers. GitHub's SARIF documentation says code scanning only uses
+`partialFingerprints.primaryLocationLineHash` to track alerts across runs,
+and ripr does not emit that key. Upload with
+`github/codeql-action/upload-sarif`, which computes the line hash from the
+checked-out source and adds it next to `riprFingerprintV1`. GitHub documents
+that a direct `POST /repos/{owner}/{repo}/code-scanning/sarifs` upload without
+fingerprint data may show duplicate alerts. Give `sarif` and `repo-sarif`
+uploads different `category` inputs, as the `ripr init --ci github` workflow
+does (`ripr-findings` and `ripr-seams`): both runs name the driver `ripr`,
+and `upload-sarif` aborts a second upload in the same job for the same tool
+and category ("only one run ... is allowed per job per tool/category").
+ripr does not set `runs[].automationDetails`, because `upload-sarif` keeps a
+SARIF file's own `automationDetails.id` and then ignores its `category`
+input.
 
 Finding and repo-seam runs declare `columnKind: "unicodeCodePoints"`, matching
 the producers' 1-based Unicode scalar-value columns. A non-BMP character counts

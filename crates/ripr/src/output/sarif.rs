@@ -892,9 +892,9 @@ fn finding_result(
         json!({ "riprFingerprintV1": finding_fingerprint(&rule_id, finding, &file) }),
     );
     // #2627: also emit the identity as a top-level `fingerprints` entry for
-    // SARIF consumers that read it. GitHub code scanning matches alerts only
-    // by `partialFingerprints.primaryLocationLineHash`, which `upload-sarif`
-    // computes from source; it does not use `riprFingerprintV1` (#17458).
+    // SARIF consumers that read it. GitHub's SARIF docs say code scanning
+    // only uses `partialFingerprints.primaryLocationLineHash`, which
+    // `upload-sarif` computes from source (#17458).
     result.insert(
         "fingerprints".to_string(),
         json!({ "riprFingerprintV1": finding_fingerprint(&rule_id, finding, &file) }),
