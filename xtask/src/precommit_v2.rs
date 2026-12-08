@@ -367,7 +367,11 @@ fn run_composition_in(
     let coverage = admission_coverage_override(
         ci_policy,
         std::env::var(CI_POLICY_COVERAGE_ENV).ok().as_deref(),
-        coverage_enumeration(ci_policy, &report.change_set, &report.impact_plan),
+        keep_skip_only_for_utf8_text(
+            coverage_enumeration(ci_policy, &report.change_set, &report.impact_plan),
+            &report.change_set,
+            |path| std::fs::read(root.join(path)).ok(),
+        ),
     );
     if coverage == CoverageEnumeration::SkipUnaffectedChangeSet {
         report
@@ -1108,6 +1112,34 @@ fn removes_a_tracked_path(change_set: &ChangeSet) -> bool {
         .changes
         .iter()
         .any(|change| matches!(change.kind.as_str(), "deleted" | "renamed"))
+}
+
+/// Keeps an unaffected-change-set skip only when every changed path that still
+/// exists is valid UTF-8.
+///
+/// `include_str!` compiles only valid UTF-8, so an edit that leaves a tracked
+/// document's path in place but adds an invalid byte can still break a test
+/// binary that embeds it (#17698 review). `check-text-encoding` rejects only a
+/// BOM, so the decision reads the changed files itself. A file it cannot read
+/// counts as not valid. Any other decision passes through unchanged.
+fn keep_skip_only_for_utf8_text(
+    decided: CoverageEnumeration,
+    change_set: &ChangeSet,
+    read: impl Fn(&str) -> Option<Vec<u8>>,
+) -> CoverageEnumeration {
+    if decided != CoverageEnumeration::SkipUnaffectedChangeSet {
+        return decided;
+    }
+    let all_text = change_set
+        .changes
+        .iter()
+        .filter(|change| change.kind != "deleted")
+        .all(|change| read(&change.path).is_some_and(|bytes| std::str::from_utf8(&bytes).is_ok()));
+    if all_text {
+        decided
+    } else {
+        CoverageEnumeration::EnumerateResolvingLibrarySelectorsInSource
+    }
 }
 
 fn nearest_package<'a>(path: &str, roots: &'a [PackageRoot]) -> Option<&'a PackageRoot> {
@@ -2304,6 +2336,27 @@ mod tests {
                 format!("a {kind} document removes no path and keeps the skip"),
             )?;
         }
+        // An edit that keeps the path but adds an invalid UTF-8 byte can break
+        // `include_str!`, so the skip survives only for valid UTF-8 text.
+        let edited = single_path_change_set("docs/PR_AUTOMATION.md", None, true);
+        let skip = decide(false, &edited);
+        require(
+            keep_skip_only_for_utf8_text(skip, &edited, |_| Some(b"prose\n".to_vec()))
+                == CoverageEnumeration::SkipUnaffectedChangeSet,
+            "a valid UTF-8 edit keeps the skip",
+        )?;
+        for bytes in [Some(b"prose\xff\n".to_vec()), None] {
+            require(
+                keep_skip_only_for_utf8_text(skip, &edited, |_| bytes.clone())
+                    == CoverageEnumeration::EnumerateResolvingLibrarySelectorsInSource,
+                format!("{bytes:?} is not provably UTF-8 text and must enumerate"),
+            )?;
+        }
+        require(
+            keep_skip_only_for_utf8_text(CoverageEnumeration::Enumerate, &edited, |_| None)
+                == CoverageEnumeration::Enumerate,
+            "a decision other than the skip passes through",
+        )?;
         // The decision does not rest on the impact plan alone.
         require(
             coverage_enumeration(
