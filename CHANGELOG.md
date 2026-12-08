@@ -7,6 +7,8 @@ user-visible behavior, compatibility notes, and migration guidance. Internal
 planning, ADR, and spec changes are called out when they affect how future PRs
 are scoped or reviewed.
 
+## Unreleased
+
 ## 0.11.0 - Rust repair routes, Python and TypeScript previews, and honest partial results
 
 Upgrading from 0.10? Start with the 0.11 release notes
@@ -13251,7 +13253,7 @@ entries below are the complete record.
   (`shapes::al::Circle::new(3)`) or a module import (`use shapes::al;
   al::Circle::new(3)`). A test that spells both the alias and the real type
   by the same name loses credit for both (#17315).
-- Python: a literal write to the current module's `pytest_plugins` key now caps verification confidence at `medium` when the project's `src` import path is unconfirmed (#17320).
+- Python: writing the current module's `pytest_plugins` key through `globals()[...]`, `sys.modules[__name__].__dict__[...]` or `setattr(sys.modules[__name__], ...)` with a literal key now caps verification confidence at `medium` when the project's `src` import path is unconfirmed (#17320).
 - Python: the `src/`-layout verify-confidence check now counts a conftest `sys.path` edit only when the directory it adds resolves, through the file system, to the project's own `src`, so `'vendor/src'`, `'../src'`, `'jump/../src'` through a symlink, `extend('src')` and `'src' + '/x'` no longer read `high`. An untokenizable conftest keeps the cap even beside a valid path edit, and `yield from __import__(...)` and an `__import__` inside an f-string count as dynamic imports (#17321).
 
 ### Docs

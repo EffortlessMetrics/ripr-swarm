@@ -64,9 +64,10 @@ and its analysis tooling there. The extension does not install that tooling.
 For offline use, a pinned binary, or a source-built server, set `ripr.server.path`.
 See [Server provisioning](https://github.com/EffortlessMetrics/ripr/blob/main/docs/SERVER_PROVISIONING.md).
 
-This README describes the 0.11.0 extension. It downloads the matching 0.11.0
-server from the [GitHub release](https://github.com/EffortlessMetrics/ripr/releases/tag/v0.11.0)
-unless `ripr.server.path` points at another one.
+This README describes the 0.11.0 extension. When it needs a managed server, it
+downloads 0.11.0 from the [GitHub release](https://github.com/EffortlessMetrics/ripr/releases/tag/v0.11.0)
+by default. A `ripr.server.path` setting or a compatible `ripr` on `PATH` skips
+that download, and `ripr.server.version` pins another version.
 
 ### Behind a proxy
 
