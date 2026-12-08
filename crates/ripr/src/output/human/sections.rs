@@ -230,6 +230,19 @@ fn digest_missing_entry(finding: &Finding) -> Option<(String, String)> {
             .join(" "),
     )
     .to_string();
+    // A Python limit's producer label already names the limit, so
+    // `Analyzer limit: Analysis limit (imports not followed): ...` would say
+    // it twice; keep the plain words once.
+    let value = if label == "Analyzer limit" {
+        value
+            .strip_prefix("Analysis limit (")
+            .and_then(|rest| rest.split_once("): "))
+            .map_or(value.clone(), |(limit, detail)| {
+                format!("{limit}; {detail}")
+            })
+    } else {
+        value
+    };
     Some((label, value))
 }
 

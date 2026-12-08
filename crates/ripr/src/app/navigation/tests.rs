@@ -465,7 +465,7 @@ fn repair_route_refusal_advisory_names_state_and_recovery() {
     // or "no gap ID" (#17046).
     let py_preview = RepairRouteRefusal::PreviewPacketNotComplete {
         language: "Python".to_string(),
-        reason: "static limitation `metaprogramming`".to_string(),
+        reason: "analysis limit: code generated at run time".to_string(),
     }
     .advisory(gate);
     assert!(

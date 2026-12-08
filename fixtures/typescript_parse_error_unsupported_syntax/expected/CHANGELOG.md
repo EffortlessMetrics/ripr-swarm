@@ -919,3 +919,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_parse_error_unsupported_syntax (44)
+
+Reason:
+RIPR-SPEC-0027: formatting-only re-bless; human text names a static limitation in plain words instead of its wire token
+
+Command:
+`cargo xtask goldens bless typescript_parse_error_unsupported_syntax --reason "..."`
+
+Updated:
+- `expected/human.txt`

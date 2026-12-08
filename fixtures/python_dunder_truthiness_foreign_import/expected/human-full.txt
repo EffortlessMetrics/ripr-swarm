@@ -39,16 +39,16 @@ Static exposure
 
 Evidence
   - reach unknown: `__bool__` may be reached through a dunder method Python invokes by syntax; the preview adapter cannot bind a test instance to its class, so test reach is not established
-  - infection unknown: Static limit `dynamic_dispatch` prevents a safe Python infection claim
-  - propagation unknown: Static limit `dynamic_dispatch` prevents a safe Python propagation claim
+  - infection unknown: Analysis limit (call target chosen at run time) prevents a safe Python infection claim
+  - propagation unknown: Analysis limit (call target chosen at run time) prevents a safe Python propagation claim
   - observation no: Strongest extracted Python oracle kind: `unknown` (rank 0)
-  - discriminator no: Static limit `dynamic_dispatch` prevents a safe Python discriminator claim
+  - discriminator no: Analysis limit (call target chosen at run time) prevents a safe Python discriminator claim
   - owner: Money.__bool__
   - owner_kind: method
   - static_limit dynamic_dispatch: dunder method `Money.__bool__` is invoked implicitly by Python syntax
 
 Weakness
-  - Static limit `dynamic_dispatch`: `Money.__bool__` is a dunder method Python invokes through syntax on an instance of `Money`; tests import `Money`, its module or its package, or name `Money`, but the preview adapter cannot bind the instance a test builds to the class, so it does not claim that no test reaches the owner
+  - Analysis limit (call target chosen at run time): `Money.__bool__` is a dunder method Python invokes through syntax on an instance of `Money`; tests import `Money`, its module or its package, or name `Money`, but the preview adapter cannot bind the instance a test builds to the class, so it does not claim that no test reaches the owner
 
 Stop reasons:
   - the path goes through a dynamic call ripr cannot resolve statically (dynamic_dispatch_unresolved)

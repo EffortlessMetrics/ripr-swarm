@@ -12,7 +12,7 @@ Analysis outcome: findings below (analysis complete)
 
 Start here:
   State: preview language, advisory only
-  Safe next action: static limitation `unsupported_syntax` keeps this Python preview finding from a repair card, so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; check by hand whether a test observes this change, then rerun `ripr check`
+  Safe next action: an analysis limit (syntax ripr does not model) keeps this Python preview finding from a repair card, so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; check by hand whether a test observes this change, then rerun `ripr check`
   File: src/lib.py:3
   Language: python
   Language status: preview
@@ -20,22 +20,22 @@ Start here:
   Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; whether a test checks this behavior is not established. Preview score, not on the same scale as Rust confidence.
   Why unknown: the analysis could not determine a static exposure state
   Changed behavior: for i in range(1, n):
-  Analyzer limit: Static limit `unsupported_syntax`: no strong related Python call establishes
-    different old and new returned range sums. Both ranges may be empty or sum to the same value for
-    the pinned input; other loop bodies, unreadable bounds, rebound names and unavailable source
-    remain unresolved. Check an input that changes the iterations with a runtime test
+  Analyzer limit: syntax ripr does not model; no strong related Python call establishes different
+    old and new returned range sums. Both ranges may be empty or sum to the same value for the
+    pinned input; other loop bodies, unreadable bounds, rebound names and unavailable source remain
+    unresolved. Check an input that changes the iterations with a runtime test
   Related test: tests/test_lib.py:4 test_sum
   Evidence: reach yes · infection unknown · propagation unknown · observation yes · assertion unknown
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `sum_to`
-    - infection unknown: Static limit `unsupported_syntax` prevents a safe Python infection claim
+    - infection unknown: Analysis limit (syntax ripr does not model) prevents a safe Python infection claim
     - 4 more detail line(s) in --format human-full
 
 Next: drill into the top finding:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_empty_range_no_exposed_credit/input --diff <cwd>/fixtures/python_empty_range_no_exposed_credit/diff.patch --mode fast probe:src_lib.py:python_preview:31bd0ad3
   ripr context --root <cwd>/fixtures/python_empty_range_no_exposed_credit/input --diff <cwd>/fixtures/python_empty_range_no_exposed_credit/diff.patch --mode fast --at probe:src_lib.py:python_preview:31bd0ad3
-  no repair start offered: ripr has no complete repair packet for this Python finding (static limitation `unsupported_syntax`); follow the Safe next action above, then rerun `ripr check`
+  no repair start offered: ripr has no complete repair packet for this Python finding (analysis limit: syntax ripr does not model); follow the Safe next action above, then rerun `ripr check`
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;

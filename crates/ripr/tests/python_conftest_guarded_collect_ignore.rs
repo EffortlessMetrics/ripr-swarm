@@ -52,7 +52,11 @@ fn check(root: &Path) -> Result<String, String> {
 fn test_outside_the_guarded_ignore_keeps_credit() -> Result<(), String> {
     let root = workspace("other", &[("tests/test_calc.py", TEST_BODY)])?;
     let out = check(&root)?;
-    if out.contains("unevaluated conftest") || out.contains("decorator_indirection") {
+    // Human text spells the `decorator_indirection` limit in plain words.
+    if out.contains("unevaluated conftest")
+        || out.contains("decorator_indirection")
+        || out.contains("a decorator or framework wrapper in between")
+    {
         return Err(format!(
             "directory withheld by a guarded collect_ignore:\n{out}"
         ));
