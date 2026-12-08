@@ -63,3 +63,25 @@ fn attribute_names_are_the_linguist_spellings() {
     assert_eq!(LinguistMark::Generated.attribute(), "linguist-generated");
     assert_eq!(LinguistMark::Vendored.attribute(), "linguist-vendored");
 }
+
+#[test]
+fn the_head_attribute_scope_is_restored_after_the_body_and_on_unwind() -> Result<(), String> {
+    use super::{attributes_from_head, with_attributes_from_head};
+
+    assert!(!attributes_from_head());
+    assert!(with_attributes_from_head(true, attributes_from_head));
+    assert!(!attributes_from_head());
+    let unwound = std::panic::catch_unwind(|| {
+        with_attributes_from_head(true, || -> u8 {
+            std::panic::resume_unwind(Box::new("contained"))
+        })
+    });
+    if unwound.is_ok() {
+        return Err("premise: the body must unwind".to_string());
+    }
+    assert!(
+        !attributes_from_head(),
+        "a contained panic must not leave HEAD scope set"
+    );
+    Ok(())
+}

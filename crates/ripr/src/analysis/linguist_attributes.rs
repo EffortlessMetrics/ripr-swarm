@@ -27,11 +27,17 @@ std::thread_local! {
 /// Run `body` with attributes resolved from `HEAD` when `from_head`: a
 /// committed-history diff names HEAD content, so an uncommitted
 /// `.gitattributes` edit must not move its scope.
+/// The previous setting is restored on unwind too, so a contained panic
+/// cannot leave a reused thread reading `HEAD` attributes for a worktree run.
 pub(crate) fn with_attributes_from_head<T>(from_head: bool, body: impl FnOnce() -> T) -> T {
-    let previous = READ_FROM_HEAD.with(|slot| slot.replace(from_head));
-    let result = body();
-    READ_FROM_HEAD.with(|slot| slot.set(previous));
-    result
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            READ_FROM_HEAD.with(|slot| slot.set(self.0));
+        }
+    }
+    let _restore = Restore(READ_FROM_HEAD.with(|slot| slot.replace(from_head)));
+    body()
 }
 
 fn attributes_from_head() -> bool {

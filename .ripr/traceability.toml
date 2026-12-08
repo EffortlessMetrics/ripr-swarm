@@ -22146,6 +22146,7 @@ tests = [
   "crates/ripr/src/analysis/linguist_attributes_tests.rs::a_path_with_both_marks_reports_generated_once",
   "crates/ripr/src/analysis/linguist_attributes_tests.rs::other_attributes_and_truncated_records_mark_nothing",
   "crates/ripr/src/analysis/linguist_attributes_tests.rs::attribute_names_are_the_linguist_spellings",
+  "crates/ripr/src/analysis/linguist_attributes_tests.rs::the_head_attribute_scope_is_restored_after_the_body_and_on_unwind",
 ]
 fixtures = []
 code = [
