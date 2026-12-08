@@ -336,6 +336,7 @@ mod range_activation;
 mod test_local_literal;
 mod type_checking_block;
 mod type_guard;
+mod uncredited_bool_boundary;
 mod verify_interpreter;
 mod wrapped_call;
 use classify::{PythonNoBehaviorContext, classify_change_with_value_origins};
@@ -2681,6 +2682,8 @@ mod default_equal_keyword_tests;
 mod deleted_lines_tests;
 #[cfg(test)]
 mod positional_only_marker_tests;
+#[cfg(test)]
+mod uncredited_bool_boundary_tests;
 
 #[cfg(test)]
 mod fixtures_tests;
