@@ -145,7 +145,8 @@ Each queue run also starts `cancel-superseded-queue-runs` (#17438), a job that
 checks out nothing and feeds no Result. It lists the other queued and
 in-progress `merge_group` runs of this workflow and cancels each one whose exact
 native queue ref is now absent or names a different commit, the same
-`superseded` fact the guard proves. It never cancels its own run, and an
+`superseded` fact the guard proves. It never cancels its own run or a run
+younger than two minutes, whose ref may still be propagating, and an
 unreadable run list or ref collection, a duplicated exact ref or a refused
 cancel cancels nothing and still succeeds. A queue edit rebuilds every later
 composition under new refs, so this stops the old compositions' three hosted

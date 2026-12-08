@@ -515,7 +515,9 @@ class SupersededSweep(unittest.TestCase):
     def sweep(self, runs, refs, refs_fail=False, runs_fail=False, cancel_fail=()):
         root = Path(tempfile.mkdtemp(prefix="sweep-", dir=SUITE))
         (root / "bin").mkdir()
-        (root / "runs.tsv").write_text("".join("\t".join(map(str, row)) + "\n" for row in runs))
+        old = "2026-12-08T10:00:00Z"
+        (root / "runs.tsv").write_text("".join(
+            "\t".join(map(str, row if len(row) == 4 else (*row, old))) + "\n" for row in runs))
         (root / "refs.tsv").write_text("".join("\t".join(row) + "\n" for row in refs))
         stub = root / "bin" / "gh"
         stub.write_text(
@@ -550,6 +552,15 @@ class SupersededSweep(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual([102, 103], cancelled)
         self.assertIn("superseded_queue_runs_cancelled=2", result.stdout)
+
+    def test_a_run_younger_than_two_minutes_is_not_judged(self):
+        import datetime
+        fresh = (datetime.datetime.now(datetime.timezone.utc)
+                 - datetime.timedelta(seconds=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        runs = [(102, self.branch(2), "2" * 40, fresh), (103, self.branch(3), "3" * 40),
+                (104, self.branch(4), "4" * 40, "not-a-time")]
+        result, cancelled = self.sweep(runs, [])
+        self.assertEqual((0, [103]), (result.returncode, cancelled), result.stderr)
 
     def test_never_cancels_its_own_run_even_when_its_ref_is_gone(self):
         result, cancelled = self.sweep([(self.OWN, self.branch(9), "9" * 40)], [])

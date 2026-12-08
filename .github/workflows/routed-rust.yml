@@ -783,7 +783,8 @@ jobs:
   # in-progress queue runs of this workflow whose exact native ref is now
   # absent or names a different commit; that is the guard's own `superseded`
   # fact, read once from a complete ref collection. Any unreadable, malformed
-  # or ambiguous answer cancels nothing. It never cancels its own run, runs no
+  # or ambiguous answer cancels nothing. It never cancels its own run or one
+  # younger than two minutes, whose ref may still be propagating. It runs no
   # candidate code and feeds no Result; a superseded run's Result is already
   # moot because its composition is no longer queued.
   cancel-superseded-queue-runs:
@@ -805,14 +806,19 @@ jobs:
           set -u
           runs=$(for status in queued in_progress; do
             gh api "repos/$REPO/actions/workflows/routed-rust.yml/runs?event=merge_group&status=$status&per_page=100" \
-              --jq '.workflow_runs[] | [.id, .head_branch, .head_sha] | @tsv' || exit 1
+              --jq '.workflow_runs[] | [.id, .head_branch, .head_sha, .created_at] | @tsv' || exit 1
           done) || { echo "::notice::run list unavailable; cancelling nothing"; exit 0; }
           refs=$(gh api "repos/$REPO/git/matching-refs/heads/gh-readonly-queue/main/" \
             --jq 'if type == "array" then .[] | [.ref, .object.sha] | @tsv else error("not a ref collection") end') ||
             { echo "::notice::queue refs unavailable; cancelling nothing"; exit 0; }
           cancelled=0
-          while IFS=$'\t' read -r id branch sha; do
+          now=$(date -u +%s)
+          while IFS=$'\t' read -r id branch sha created; do
             [ -n "$id" ] && [ "$id" != "$RUN_ID" ] || continue
+            # A just-created sibling's ref may not be readable yet; only a run
+            # at least two minutes old is judged. Later queue runs sweep the rest.
+            started=$(date -u -d "$created" +%s 2>/dev/null) || continue
+            [ $((now - started)) -ge 120 ] || continue
             [[ "$branch" =~ ^gh-readonly-queue/main/pr-[1-9][0-9]*-[0-9a-f]{40}$ ]] || continue
             [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || continue
             matches=$(printf '%s\n' "$refs" | awk -F '\t' -v ref="refs/heads/$branch" '$1 == ref' | wc -l)
