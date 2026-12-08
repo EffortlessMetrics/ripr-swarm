@@ -20,7 +20,7 @@ use crate::analysis::classify::{
     outer_imported_names, owner_record_read_masked_anywhere, owner_returns_record,
     owner_touches_field_only_at, package_prefix, parameter_rebound, predicate_initialized_field,
     propagation_evidence_with_witness, pushed_collection_compared_whole, pushed_literal_path,
-    reach_evidence, returned_array_construction_plain, reveal_outcome,
+    reach_evidence_with_diff, returned_array_construction_plain, reveal_outcome,
     same_test_pairing_missing_summary, setter_plainly_writes, signature_parameters,
     unconditional_owner_insert_field, unexercised_mask_bits, use_may_rebind_owner,
     wrapper_return_boundary_pinned,
@@ -282,11 +282,16 @@ impl ClassifiedProbeEvidence {
         // Without a resolved owner (a line in a `macro_rules!` template, an
         // impl the index did not attribute) there is no name to search for,
         // so nothing rules reach out.
-        let reach = reach_evidence(&context.related_tests, context.owner_fn, || {
-            context
-                .owner_fn
-                .is_none_or(|owner| context.owner_may_be_reached_unseen(owner))
-        });
+        let reach = reach_evidence_with_diff(
+            &context.related_tests,
+            context.owner_fn,
+            context.diff_touched,
+            || {
+                context
+                    .owner_fn
+                    .is_none_or(|owner| context.owner_may_be_reached_unseen(owner))
+            },
+        );
         // A method of a foreign trait (`Display::fmt`, `Add::add`) runs
         // through formatting, operators and generic helpers that never spell
         // its name, so no related test is not a ruled-out path: reach is

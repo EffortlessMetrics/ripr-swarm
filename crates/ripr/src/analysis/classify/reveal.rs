@@ -6367,9 +6367,32 @@ fn finalize_related_tests_with_direct_rows(
     };
     // The near key clones a row identity, so it is computed once per row;
     // `sort_by_cached_key` is stable like `sort_by_key`.
+    // #8387: when no related test has an established relation (every row is
+    // linked only by file, module or name), a test the diff adds or changes
+    // leads the whole list instead of only its own tier. Its own link is no
+    // weaker evidence than a same-file or doctest neighbour, and the author
+    // wrote it for this change. Ranking only: confidences, rows and credit
+    // are unchanged, and a list with any reach-bearing row keeps today's order.
+    let link_only = |test: &RelatedTest| {
+        test.relation_reason
+            .is_some_and(|reason| is_proximity_only(reason) || is_name_only_relation(reason))
+    };
+    let all_link_only = related.iter().all(link_only);
+    let top_link_rank = if all_link_only {
+        related.iter().map(related_test_rank).max().unwrap_or(0)
+    } else {
+        0
+    };
+    let effective_rank = |test: &RelatedTest| {
+        if all_link_only && touched(test) {
+            top_link_rank
+        } else {
+            related_test_rank(test)
+        }
+    };
     related.sort_by_cached_key(|test| {
         (
-            std::cmp::Reverse(related_test_rank(test)),
+            std::cmp::Reverse(effective_rank(test)),
             !touched(test),
             !near(test),
         )

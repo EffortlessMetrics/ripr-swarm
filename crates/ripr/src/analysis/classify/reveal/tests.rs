@@ -1135,6 +1135,96 @@ fn finalized_related_tests_lead_with_diff_touched_tests_within_a_tier() {
     assert_eq!(names[1], "case_09", "the touched test leads its tier");
 }
 
+/// #8387 (serde_json `d8bbd39`): when every related test is linked only by
+/// file, module or name, the test the diff adds leads the whole list, ahead
+/// of same-file doctests in a higher link tier. Its confidence is unchanged.
+#[test]
+fn diff_touched_test_leads_a_list_with_no_established_relation() {
+    let mut input: Vec<_> = (0..3)
+        .map(|index| {
+            related(
+                &format!("doc_{index:02}"),
+                10 + index,
+                Some(RelationReason::SameTestFile),
+            )
+        })
+        .collect();
+    input.push(related(
+        "added_for_this_change",
+        40,
+        Some(RelationReason::WeakTokenSubstring),
+    ));
+    input.push(related(
+        "unrelated_token",
+        50,
+        Some(RelationReason::WeakTokenSubstring),
+    ));
+    let added_file = input[3].file.clone();
+    let files = [crate::analysis::diff::ChangedFile {
+        path: added_file.clone(),
+        added_lines: vec![crate::analysis::diff::ChangedLine {
+            line: 41,
+            text: String::new(),
+            new_side_line: 41,
+        }],
+        removed_lines: Vec::new(),
+    }];
+    let tests = [TestSummary {
+        name: "added_for_this_change".to_string(),
+        file: added_file.clone(),
+        start_line: 40,
+        end_line: 45,
+        body: Default::default(),
+        calls: crate::analysis::facts::SharedFactSlice::empty(),
+        assertions: Vec::new(),
+        literals: crate::analysis::facts::SharedFactSlice::empty(),
+        attrs: crate::analysis::facts::SharedFactSlice::empty(),
+        nested_fn_names: crate::analysis::facts::SharedFactSlice::empty(),
+        let_bindings: crate::analysis::facts::SharedFactSlice::empty(),
+        generated: None,
+    }];
+    let touched = crate::analysis::classify::DiffTouchedTests::from_changed_files(&files, &tests);
+    assert!(
+        touched.touches(&added_file, 40),
+        "setup: added test touched"
+    );
+    assert!(
+        related_test_rank(&input[0]) > related_test_rank(&input[3]),
+        "setup: the doctest rows sit in a higher link tier"
+    );
+
+    let (plain, _) = finalize_related_tests(input.clone(), None);
+    assert_eq!(
+        plain[0].name, "doc_00",
+        "without the diff signal: {plain:?}"
+    );
+
+    let (ranked, total) = finalize_related_tests(input.clone(), Some(&touched));
+    let names: Vec<&str> = ranked.iter().map(|test| test.name.as_str()).collect();
+    assert_eq!(total, 5);
+    assert_eq!(names[0], "added_for_this_change", "{names:?}");
+    assert_eq!(&names[1..4], ["doc_00", "doc_01", "doc_02"], "{names:?}");
+    assert_eq!(
+        ranked[0].relation_confidence, input[3].relation_confidence,
+        "ranking only: confidence unchanged"
+    );
+
+    // Any established relation keeps today's tiered order.
+    let mut with_reach = input;
+    with_reach.push(related(
+        "calls_owner",
+        60,
+        Some(RelationReason::DirectOwnerCall),
+    ));
+    let (tiered, _) = finalize_related_tests(with_reach, Some(&touched));
+    let tiered: Vec<&str> = tiered.iter().map(|test| test.name.as_str()).collect();
+    let added = tiered
+        .iter()
+        .position(|name| *name == "added_for_this_change");
+    let doc = tiered.iter().position(|name| *name == "doc_00");
+    assert!(added > doc, "a reach-bearing list is unchanged: {tiered:?}");
+}
+
 fn nine_file_location_rows_and_one_demoted_row() -> Vec<RelatedTest> {
     let mut input: Vec<_> = (0..9)
         .map(|index| RelatedTest {
