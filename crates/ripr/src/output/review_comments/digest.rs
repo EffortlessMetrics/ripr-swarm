@@ -1,6 +1,26 @@
 //! Distinguish findings on changed lines from repository context in PR summaries.
 use serde_json::Value;
 
+pub(crate) fn outside_changed_lines(row: &Value) -> bool {
+    row["summary_reason"] == super::SUMMARY_REASON_NO_SAFE_PLACEMENT
+        || matches!(
+            row.pointer("/placement/mode").and_then(Value::as_str),
+            Some("owner_function_changed_line" | "same_file_changed_line")
+        )
+}
+
+pub(crate) fn exact_changed_line(row: &Value) -> bool {
+    row.pointer("/placement/mode").and_then(Value::as_str) == Some("exact_seam_line")
+        && row
+            .pointer("/placement/line")
+            .and_then(Value::as_u64)
+            .is_some_and(|n| n > 0)
+        && row
+            .pointer("/placement/path")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty())
+}
+
 pub(crate) fn changed_limitations(report: &Value) -> impl Iterator<Item = &Value> {
     rows(report, "suppressed").iter().filter(|row| {
         row["reason"] == "static_limitation" && limitation_on_changed_line(row) == Some(true)
@@ -17,6 +37,12 @@ pub(crate) fn limitation_label(row: &Value) -> String {
             .unwrap_or("Static evidence is limited")
             .to_owned()
     }
+}
+
+pub(crate) fn has_unplaced_limitation(report: &Value) -> bool {
+    rows(report, "suppressed").iter().any(|row| {
+        row["reason"] == "static_limitation" && limitation_on_changed_line(row).is_none()
+    })
 }
 
 fn limitation_on_changed_line(row: &Value) -> Option<bool> {
@@ -66,24 +92,9 @@ impl<'a> ReviewDigest<'a> {
             let stated = report["summary"][bucket].as_u64().unwrap_or(0);
             unverified = unverified.saturating_add(stated.saturating_sub(listed.len() as u64));
             for row in listed {
-                if row["summary_reason"] == super::SUMMARY_REASON_NO_SAFE_PLACEMENT
-                    || matches!(
-                        row.pointer("/placement/mode").and_then(Value::as_str),
-                        Some("owner_function_changed_line" | "same_file_changed_line")
-                    )
-                {
+                if outside_changed_lines(row) {
                     context += 1;
-                } else if row.pointer("/placement/mode").and_then(Value::as_str)
-                    == Some("exact_seam_line")
-                    && row
-                        .pointer("/placement/line")
-                        .and_then(Value::as_u64)
-                        .is_some_and(|line| line > 0)
-                    && row
-                        .pointer("/placement/path")
-                        .and_then(Value::as_str)
-                        .is_some_and(|path| !path.is_empty())
-                {
+                } else if exact_changed_line(row) {
                     changed.push(row);
                 } else {
                     unverified = unverified.saturating_add(1);

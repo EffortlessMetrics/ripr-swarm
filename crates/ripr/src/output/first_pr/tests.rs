@@ -2925,6 +2925,7 @@ fn review_card(seam: &str, repair_command: Option<&str>) -> Value {
         "oracle_strength": "strong",
         "owner": format!("pricing::{seam}"),
         "dedupe_key": format!("ripr:{seam}:src/pricing.rs:88"),
+        "placement": {"path": "src/pricing.rs", "line": 88, "mode": "exact_seam_line"},
         "missing_discriminator": format!("{seam} == threshold"),
         "reason": format!("Static evidence names missing discriminator `{seam} == threshold`."),
         "receipt_command": format!("ripr agent receipt --root . --seam-id {seam} --json"),
@@ -3164,6 +3165,12 @@ fn review_card_outside_the_diff_is_not_the_pr_top_gap() -> Result<(), String> {
         "{reason}"
     );
 
+    for mode in ["owner_function_changed_line", "same_file_changed_line"] {
+        let mut anchored = summary_only_card(SUMMARY_REASON_INLINE_CAP_REACHED);
+        anchored["placement"]["mode"] = json!(mode);
+        anchored["placement"]["line"] = json!(90);
+        assert_eq!(packet_for(anchored)?["status"], "no_action");
+    }
     let capped = packet_for(summary_only_card(SUMMARY_REASON_INLINE_CAP_REACHED))?;
     assert_eq!(capped["status"], "actionable", "{capped}");
     assert_eq!(capped["selected"]["repair_command"], CARD_REPAIR_COMMAND);
@@ -3455,6 +3462,18 @@ fn first_pr_reads_changed_line_limitations_without_promoting_context() -> Result
         packet["selected"]["next_command"]
             .as_str()
             .is_some_and(|s| s.contains("--base origin/main --format human-full"))
+    );
+    report["suppressed"][0]
+        .as_object_mut()
+        .ok_or("expected suppression")?
+        .remove("on_changed_line");
+    write_json(&repo.join(DEFAULT_REVIEW_COMMENTS), report.clone())?;
+    let legacy = render_start_here_packet(&repo, &FirstPrOptions::default());
+    assert_eq!(legacy["selected"]["state"], "blocked_artifact");
+    assert!(
+        legacy["selected"]["next_command"]
+            .as_str()
+            .is_some_and(|cmd| cmd.contains("review-comments"))
     );
     report["suppressed"][0]["on_changed_line"] = json!(false);
     write_json(&repo.join(DEFAULT_REVIEW_COMMENTS), report)?;

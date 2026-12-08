@@ -8,9 +8,9 @@ use crate::domain::{CommandSpec, LanguageId};
 use crate::output::gap_decision_ledger::projection_eligible_from_value;
 use crate::output::receipt_lifecycle::receipt_lifecycle_state;
 use crate::output::receipt_write::receipt_write_command;
-use crate::output::review_comments::{
-    SUMMARY_REASON_NAVIGATION_ONLY_CROSS_LANGUAGE, SUMMARY_REASON_NO_SAFE_PLACEMENT,
-};
+#[cfg(test)]
+use crate::output::review_comments::SUMMARY_REASON_NO_SAFE_PLACEMENT;
+use crate::output::review_comments::{SUMMARY_REASON_NAVIGATION_ONLY_CROSS_LANGUAGE, digest};
 use crate::output::start_here_state::{
     START_HERE_PREVIEW_LIMITED, normalize_start_here_output_state, start_here_output_state_is_known,
 };
@@ -2162,6 +2162,7 @@ fn review_card_repair_start(
         .into_iter()
         .filter_map(|bucket| report.get(bucket).and_then(Value::as_array))
         .flatten();
+    let mut unplaced_card = false;
     let mut outside_diff_starts = 0usize;
     let mut changed_line_gaps_without_start: Vec<String> = Vec::new();
     let cards_from_gap_ledger = string_path(&report, &["analysis_scope", "scope"]).as_deref()
@@ -2170,12 +2171,14 @@ fn review_card_repair_start(
         // A card with no safe changed-line placement is a seam whose line and
         // owner sit outside every hunk. It is a repository repair, not this
         // PR's changed behavior, so it never becomes the PR's top gap.
-        if string_path(card, &["summary_reason"]).as_deref()
-            == Some(SUMMARY_REASON_NO_SAFE_PLACEMENT)
-        {
+        if digest::outside_changed_lines(card) {
             if top_gap_from_review_card(card, options).is_some() {
                 outside_diff_starts += 1;
             }
+            continue;
+        }
+        if !cards_from_gap_ledger && !digest::exact_changed_line(card) {
+            unplaced_card = true;
             continue;
         }
         if let Some(top_gap) = top_gap_from_review_card(card, options) {
@@ -2208,8 +2211,10 @@ fn review_card_repair_start(
     }
     if let Some(row) = super::review_comments::digest::changed_limitations(&report).next()
         && !cards_from_gap_ledger
-        && selected_head_is_live(root, options)
     {
+        if !selected_head_is_live(root, options) {
+            return Err(CardFallback::Recover(Selection::blocked("blocked_artifact", "The selected revision has a changed-line static limitation. Check out that revision to inspect its changed behavior and tests.".to_string(), None)));
+        }
         return Err(CardFallback::Recover(Selection::blocked_with_reason(
             "blocked_artifact",
             "changed_gaps_without_repair_start",
@@ -2224,6 +2229,13 @@ fn review_card_repair_start(
                 shell_arg(&options.command_root()),
                 shell_arg(&options.base)
             )),
+        )));
+    }
+    if !cards_from_gap_ledger && (unplaced_card || digest::has_unplaced_limitation(&report)) {
+        return Err(CardFallback::Recover(Selection::blocked(
+            "blocked_artifact",
+            "The saved review contains evidence without verified changed-line placement. Regenerate the review cards for the selected diff before deciding whether to stop.".to_string(),
+            Some(seam_route),
         )));
     }
     if !changed_line_gaps_without_start.is_empty() && selected_head_is_live(root, options) {
