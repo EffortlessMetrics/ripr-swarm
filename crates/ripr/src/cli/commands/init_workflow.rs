@@ -187,7 +187,7 @@ fn generated_workflow_template() -> String {
 /// degrades the same loud way: warn and pin the older release, always
 /// resolvable, never an unresolvable pin. See docs/RELEASE.md Post-Publish
 /// for the procedure and the release-commit-to-publication window.
-const LATEST_RELEASED_VERSION: &str = "0.10.0";
+const LATEST_RELEASED_VERSION: &str = "0.11.0";
 
 /// Parse `major.minor.patch`; `None` for anything else. Unknown shapes fail
 /// toward "unreleased": an unrecognized generator version must never become

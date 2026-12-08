@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.11.0
 
 Extension changes since 0.10.0. Server and CLI changes, which the extension
 shows through its diagnostics and commands, are in the

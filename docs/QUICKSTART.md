@@ -15,9 +15,9 @@ write the test for you.
 
 ## Installation
 
-Fastest, with no Rust toolchain: download the checksummed prebuilt 0.10.0
+Fastest, with no Rust toolchain: download the checksummed prebuilt 0.11.0
 archive (about a second on Linux). Pick your platform; the
-[release](https://github.com/EffortlessMetrics/ripr/releases/tag/v0.10.0) has
+[release](https://github.com/EffortlessMetrics/ripr/releases/tag/v0.11.0) has
 archives for Linux and macOS on x86-64 and ARM64 and for Windows on x86-64.
 `.github/workflows/first-run-archive.yml` runs exactly these two snippets on
 hosted runners when explicitly dispatched and records the timings (#5311).
@@ -26,7 +26,7 @@ Linux and macOS (Bash or zsh):
 
 <!-- prebuilt-snippet:unix -->
 ```bash
-v=0.10.0; case "$(uname -s)-$(uname -m)" in
+v=0.11.0; case "$(uname -s)-$(uname -m)" in
   Linux-x86_64) t=x86_64-unknown-linux-gnu;; Linux-aarch64) t=aarch64-unknown-linux-gnu;;
   Darwin-x86_64) t=x86_64-apple-darwin;; Darwin-arm64) t=aarch64-apple-darwin;;
   *) echo "no prebuilt archive for this platform; install with cargo install ripr or build from source" >&2; exit 1;; esac
@@ -42,7 +42,7 @@ Windows (PowerShell):
 
 <!-- prebuilt-snippet:powershell -->
 ```powershell
-$v='0.10.0'; $t='x86_64-pc-windows-msvc'; $f="ripr-server-v$v-$t.zip"
+$v='0.11.0'; $t='x86_64-pc-windows-msvc'; $f="ripr-server-v$v-$t.zip"
 $b="https://github.com/EffortlessMetrics/ripr/releases/download/v$v"
 Invoke-WebRequest "$b/$f" -OutFile $f; Invoke-WebRequest "$b/$f.sha256" -OutFile "$f.sha256"
 if ((Get-FileHash $f -Algorithm SHA256).Hash -ne ((Get-Content "$f.sha256") -split '\s+')[0].ToUpper()) { throw 'checksum mismatch' }
@@ -86,18 +86,14 @@ toolchain can still be analyzed. Your own tests still run with that repository's
 `ripr doctor --profile source-build` checks what building ripr needs and names
 an install route if cargo or rustc is missing. It does not recommend `ripr check`.
 
-The latest GitHub release is [0.10.0](https://github.com/EffortlessMetrics/ripr/releases/tag/v0.10.0).
-This guide describes **0.11 development**, including `--worktree`, bounded
-`Start here:` output, and durable repair attempts. Those instructions are not a
-claim that the published package has these features. For a released install,
-use the [versioned README](https://github.com/EffortlessMetrics/ripr/blob/v0.10.0/README.md)
-and that binary's help. The 0.10 CLI resolves its default base by trying
-`origin/HEAD`, then `origin/main`, `origin/master`, `main`, and `master`; use
-`--base REF` with another existing branch or commit when needed.
+This guide describes the [0.11.0 release](https://github.com/EffortlessMetrics/ripr/releases/tag/v0.11.0).
+For an older install, use the README at that version's tag and that binary's
+help. Upgrading from 0.10? See the
+[upgrade guide](INSTALL_CHANNELS.md#upgrading-from-010-to-011).
 
 ### Development build
 
-To use this guide's development features, install the development build
+To try changes that are not yet released, install the development build
 (Rust 1.95 or newer):
 
 ```bash
@@ -107,9 +103,9 @@ cargo install --locked --git https://github.com/EffortlessMetrics/ripr-swarm rip
 From a `ripr-swarm` checkout, `cargo install --path crates/ripr` does the same.
 Every source route compiles. The git and path installs take about 5 to 6
 minutes cold on a 4-core machine (October 2026 measurement); `cargo install ripr`
-took about 2 minutes for 0.10.0 and is estimated at about 5 for 0.11.0. The prebuilt 0.10.0 archive downloads in
-about a second; there is no prebuilt 0.11 archive until 0.11.0 is published.
-`cargo xtask first-run --install-archive 0.10.0` replays and times the archive
+took about 2 minutes for 0.10.0 and is estimated at about 5 for 0.11.0. The prebuilt 0.11.0 archive downloads in
+about a second.
+`cargo xtask first-run --install-archive 0.11.0` replays and times the archive
 route; the [first-run scoreboard](../benchmarks/dx_scoreboard/README.md) tracks it.
 
 With [cargo-binstall](https://github.com/cargo-bins/cargo-binstall) installed,
@@ -123,9 +119,7 @@ For another installation method or a pinned server, see
 
 ### Tab completion (optional)
 
-Not in the 0.10.0 release: `ripr completions` is in 0.11 development builds
-only, so check that `ripr completions --help` works before relying on this.
-It prints a script for `bash`, `zsh`, `fish` or `powershell` that completes
+`ripr completions` needs 0.11.0 or newer. It prints a script for `bash`, `zsh`, `fish` or `powershell` that completes
 command names, subcommands such as `cache status`, per-command flags, and
 closed flag values (such as `--format` and `--ci`). It prints to your terminal
 and changes nothing until you load it. In Bash:

@@ -11,7 +11,7 @@ inputs:
       or it cannot be downloaded, does the action fall back to
       `cargo install ripr --version <version> --locked`.
     required: false
-    default: '0.10.0'
+    default: '0.11.0'
   mode:
     description: 'Analysis mode: instant, draft, fast, deep, or ready'
     required: false

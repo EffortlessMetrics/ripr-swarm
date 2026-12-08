@@ -63,7 +63,7 @@ cd editors/vscode
 npm ci
 npm run compile
 npm run package
-code --install-extension dist/ripr-0.8.0.vsix --force
+code --install-extension dist/ripr-0.11.0.vsix --force
 ```
 
 On native Windows, run `cargo xtask precommit` from the repository root. It
