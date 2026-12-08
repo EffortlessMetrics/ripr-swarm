@@ -23,3 +23,14 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — python_uncredited_bool_assert_on_boundary (3)
+
+Reason:
+RIPR-SPEC-0122: #17344 Start here asks to run the existing on-boundary test first instead of adding a new one
+
+Command:
+`cargo xtask goldens bless python_uncredited_bool_assert_on_boundary --reason "..."`
+
+Updated:
+- `expected/human.txt`

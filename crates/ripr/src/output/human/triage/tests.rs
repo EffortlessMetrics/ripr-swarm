@@ -2547,6 +2547,53 @@ fn preview_safe_action_names_the_unbindable_boundary_operand() {
     );
 }
 
+#[test]
+fn withheld_on_boundary_route_asks_to_run_the_existing_test_first() {
+    // #17344: an existing test already calls the owner on the changed
+    // boundary, so the producer withholds the card and records the assertion.
+    // Start here must not prescribe a new test ahead of running that one.
+    let mut finding = test_finding("finding:uncredited-boundary");
+    finding.class = ExposureClass::WeaklyExposed;
+    finding.language = Some(LanguageId::Python);
+    finding.language_status = Some(LanguageStatus::Preview);
+    finding.evidence = vec![
+        "owner: is_priority".to_string(),
+        "uncredited_boundary_assertion: assert is_priority(amount) (test_priority_amount)"
+            .to_string(),
+    ];
+    let action = python_preview_safe_action(&finding, false);
+    assert!(
+        action.contains(
+            "`test_priority_amount` already calls the changed code on the changed boundary"
+        ),
+        "{action}"
+    );
+    assert!(
+        action.contains("run that test against the change first, and strengthen it by hand only if it still passes"),
+        "{action}"
+    );
+    assert!(
+        !action.contains("add or strengthen a test by hand"),
+        "{action}"
+    );
+    assert!(
+        !action.contains("names no concrete missing check"),
+        "{action}"
+    );
+    // The parser reads only the producer's line shape.
+    assert_eq!(
+        uncredited_boundary_test(&[
+            "uncredited_boundary_assertion: assert f(a) (test_f)".to_string()
+        ]),
+        Some("test_f".to_string())
+    );
+    assert_eq!(
+        uncredited_boundary_test(&["test_oracle: smoke_only smoke (test_f)".to_string()]),
+        None
+    );
+    assert_eq!(uncredited_boundary_test(&[]), None);
+}
+
 fn unreferenced_owner_finding(id: &str) -> Finding {
     let mut finding = finding_at(id, "src/lib.rs", ExposureClass::NoStaticPath);
     finding.ripr.reach = StageEvidence::new(

@@ -861,3 +861,14 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — python_broad_boolean_assertion (43)
+
+Reason:
+RIPR-SPEC-0122: #17344 Start here asks to run the existing on-boundary test first instead of adding a new one
+
+Command:
+`cargo xtask goldens bless python_broad_boolean_assertion --reason "..."`
+
+Updated:
+- `expected/human.txt`
