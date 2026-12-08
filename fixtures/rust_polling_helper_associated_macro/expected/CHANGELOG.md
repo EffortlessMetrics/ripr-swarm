@@ -165,3 +165,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_polling_helper_associated_macro (14)
+
+Reason:
+RIPR-SPEC-0122: a gap the admission policy withheld (gap_evidence_unresolved) prints no test stub or hand-written test route; its limitation guidance is the only next action (#17360)
+
+Command:
+`cargo xtask goldens bless rust_polling_helper_associated_macro --reason "..."`
+
+Updated:
+- `expected/human.txt`
