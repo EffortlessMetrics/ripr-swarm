@@ -36,7 +36,10 @@ fn missing_file_is_created_with_the_read_only_stdio_server() -> Result<(), Strin
     let target = plan_codex_mcp_target(path)?;
     assert_eq!(target.action, InitAction::Create);
     let entry = ripr_entry(&target.body)?;
-    assert_eq!(entry.get("command").and_then(toml::Value::as_str), Some("ripr"));
+    assert_eq!(
+        entry.get("command").and_then(toml::Value::as_str),
+        Some("ripr")
+    );
     let args: Vec<&str> = entry
         .get("args")
         .and_then(toml::Value::as_array)
@@ -69,7 +72,10 @@ fn existing_config_keeps_every_byte_and_gains_the_ripr_table() -> Result<(), Str
         .body
         .parse::<toml::Table>()
         .map_err(|err| err.to_string())?;
-    assert_eq!(document.get("model").and_then(toml::Value::as_str), Some("o3"));
+    assert_eq!(
+        document.get("model").and_then(toml::Value::as_str),
+        Some("o3")
+    );
     let servers = document
         .get("mcp_servers")
         .and_then(toml::Value::as_table)
@@ -81,7 +87,8 @@ fn existing_config_keeps_every_byte_and_gains_the_ripr_table() -> Result<(), Str
 
 #[test]
 fn existing_ripr_server_is_left_alone_and_rerun_is_a_no_op() -> Result<(), String> {
-    let user = "[mcp_servers.ripr]\ncommand = \"/opt/ripr/bin/ripr\"\nargs = [\"mcp\", \"--stdio\"]\n";
+    let user =
+        "[mcp_servers.ripr]\ncommand = \"/opt/ripr/bin/ripr\"\nargs = [\"mcp\", \"--stdio\"]\n";
     let path = temp_config("keep", Some(user))?;
     let target = plan_codex_mcp_target(path)?;
     assert_eq!(target.action, InitAction::LeaveUnchanged);

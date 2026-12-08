@@ -30,7 +30,9 @@ fn server_table() -> &'static str {
 fn parse(text: &str, shown: &str, what: &str) -> Result<toml::Table, String> {
     text.parse::<toml::Table>().map_err(|err| {
         let reason = err.message().trim().to_string();
-        format!("{what} {shown} is not valid TOML ({reason}); fix it or remove it, nothing was written")
+        format!(
+            "{what} {shown} is not valid TOML ({reason}); fix it or remove it, nothing was written"
+        )
     })
 }
 
