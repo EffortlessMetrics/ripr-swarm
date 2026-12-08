@@ -63,6 +63,8 @@ Updated:
 Reason:
 RIPR-SPEC-0001: history-sync join of public ripr 17006048 with swarm main cbf02183 (#17103)
 
+RIPR-SPEC-0122: a gap the admission policy withheld (gap_evidence_unresolved) prints no test stub or hand-written test route; its limitation guidance is the only next action (#17360)
+
 Command:
 `cargo xtask goldens bless rust_operator_fn_shadows_constructor --reason "..."`
 

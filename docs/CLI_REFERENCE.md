@@ -1417,8 +1417,8 @@ Common options:
                     drill-in commands; json (or --json) for scripts and CI;
                     json-compact keeps the same JSON with less whitespace;
                     agent gives compact triage; github/sarif for annotations.
-  --mode MODE       instant, draft (default), fast, deep, or ready: how much
-                    of the workspace is indexed (never changes a class).
+  --mode MODE       instant, draft (default), fast (same as draft), deep, or
+                    ready: how much is indexed (never changes a class).
   --root PATH       Workspace root. Defaults to the current directory, then
                     walks up to the enclosing workspace or package, or the git
                     top level (never past the repository); `--root .` pins

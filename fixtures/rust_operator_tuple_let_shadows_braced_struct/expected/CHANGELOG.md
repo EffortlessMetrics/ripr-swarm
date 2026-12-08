@@ -63,3 +63,11 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human-full.txt`
+
+RIPR-SPEC-0122: a gap the admission policy withheld (gap_evidence_unresolved) prints no test stub or hand-written test route; its limitation guidance is the only next action (#17360)
+
+Command:
+`cargo xtask goldens bless rust_operator_tuple_let_shadows_braced_struct --reason "..."`
+
+Updated:
+- `expected/human.txt`
