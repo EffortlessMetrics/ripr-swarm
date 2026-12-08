@@ -109,7 +109,7 @@ const MAIN_STATUS_BAR_VISIBILITY: Record<RiprStatusKind, boolean> = {
   ready: true,
   analysisRunning: true,
   analysisReady: true,
-    analysisFiltered: true,
+  analysisFiltered: true,
   analysisLimited: true,
   languageNotEnabled: true,
   gapActionable: true,

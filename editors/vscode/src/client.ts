@@ -3608,6 +3608,7 @@ function serverStartedSummary(kind: RiprStatusKind): string {
     case 'analysisQueued':
     case 'analysisRunning':
     case 'analysisReady':
+    case 'analysisFiltered':
     case 'analysisLimited':
     case 'languageNotEnabled':
     case 'gapActionable':
@@ -3656,6 +3657,8 @@ function evidenceFreshnessSummary(kind: RiprStatusKind): string {
     case 'gapArtifactWarning':
     case 'noActionableSeams':
       return 'current saved-workspace status reported by server refresh';
+    case 'analysisFiltered':
+      return 'current saved-workspace status reported by server refresh; the diagnostic profile hides some findings';
     case 'noEnabledLanguages':
       return 'not projected; languages are disabled';
     case 'languageNotEnabled':
@@ -4581,7 +4584,7 @@ function presentRunStatus(
       kind: 'analysisFiltered',
       summary: `ripr analysis completed; ${input.withheldCount} finding(s) are hidden by the actionable diagnostic profile.`,
       detail: input.detail,
-      nextStep: 'Set ripr.diagnosticProfile to "full" (or [lsp] diagnostic_profile = "full" in ripr.toml) to publish them, or hover a changed line for per-finding detail.'
+      nextStep: 'Set ripr.diagnosticProfile to "full" to publish them. [lsp] diagnostic_profile = "full" in ripr.toml applies only when the ripr.diagnosticProfile editor setting is not set.'
     };
   }
   return {

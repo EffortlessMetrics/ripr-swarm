@@ -2208,6 +2208,36 @@ suite('Extension Smoke', () => {
     }
   });
 
+  test('profile-filtered status reports a started server and current evidence (#17214 review)', async () => {
+    const context = createControllerTestContext({});
+    try {
+      await context.controller.start();
+
+      context.client.emitNotification('ripr/analysisStatus', {
+        schema_version: '0.1',
+        tool: 'ripr',
+        kind: 'analysis_status',
+        state: 'succeeded',
+        attempt_id: '9',
+        snapshot_id: 'snapshot:9',
+        run_status: 'full',
+        withheld_findings: { count: 2, preview_count: 0, gap_count: 2, classes: [], recovery_route: null }
+      });
+      assert.ok(context.status.text.includes('ripr: findings hidden'), context.status.text);
+      const tooltip = String(context.status.tooltip);
+      assert.ok(tooltip.includes('2 finding(s) are hidden'), tooltip);
+      assert.ok(tooltip.includes('Server started: yes'), tooltip);
+      assert.ok(!tooltip.includes('server stopped'), tooltip);
+      assert.ok(tooltip.includes('Evidence freshness: current saved-workspace status'), tooltip);
+      // The editor setting wins over ripr.toml, so the TOML route is
+      // qualified, and no hover route is promised.
+      assert.ok(tooltip.includes('applies only when the ripr.diagnosticProfile editor setting is not set'), tooltip);
+      assert.ok(!tooltip.includes('hover a changed line'), tooltip);
+    } finally {
+      await context.dispose();
+    }
+  });
+
   test('typed analysis status takes precedence over lifecycle log parsing', async () => {
     const context = createControllerTestContext({});
     try {
@@ -4961,7 +4991,7 @@ suite('Extension Smoke', () => {
       ready: true,
       analysisRunning: true,
       analysisReady: true,
-    analysisFiltered: true,
+      analysisFiltered: true,
       analysisLimited: true,
       languageNotEnabled: true,
       gapActionable: true,
