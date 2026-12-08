@@ -3717,8 +3717,9 @@ entries below are the complete record.
 - Credit per-byte slice-input counter boundaries when literal `&[u8]` / byte-string arguments bracket the changed comparison (Advances #5346).
 - Release rehearsal: builds the `ripr-rs` wheels and native npm packages for all five targets (Linux x64/ARM64, macOS Intel/ARM64, Windows x64) from the qualified archive payloads and install-tests each on its own platform with pip and npm (#5378).
 - `ripr completions <bash|zsh|fish|powershell>` prints a tab-completion script
-  for command names and the word after a command (such as `cache status`). It
-  does not complete flags and installs nothing (#7438).
+  for command names, subcommands (such as `cache status`), each command's
+  flags and the fixed values a flag takes (such as `--format` and `--ci`).
+  It installs nothing (#7438, #17173).
 - `ripr init`: ripr init --mcp writes the Claude Code project MCP config (#8338).
 - Add opt-in `independent_pages` for MCP gap-list continuations, allowing clients to walk item and omitted identities separately without replaying the other window (#9360).
 - Analysis: per-language repo file accounting and fired cap (#6466, #9830).
