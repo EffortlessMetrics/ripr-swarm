@@ -371,6 +371,10 @@ and is `null` only when the domain marks a seam ineligible for canonical identit
 - `why_not_actionable` (first static-limitation reason) on every
   `gap_state == "static_limitation"` card.
 - `non_claims` (`language_status`, `authority_boundary`) on every limitation card.
+- A withheld Rust static limitation records `on_changed_line` from the resolved
+  diff. CI and first-pr can surface it for manual inspection without inventing
+  a repair. Summary-only items with no safe placement are repository context.
+  Older records without placement evidence cannot establish a changed line.
 - `analysis_scope` on gap-ledger review guidance via
   `ReviewCommentsAnalysisScope::gap_ledger_artifact`.
 - Five reject-list unit tests (SPEC-0068 prefix).
