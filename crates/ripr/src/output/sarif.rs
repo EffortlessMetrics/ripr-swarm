@@ -186,7 +186,20 @@ fn bound_sarif_results(
     }
 }
 
-fn insert_sarif_bound_properties(properties: &mut Map<String, Value>, bound: &SarifResultsBound) {
+/// Disclose a byte-bounded results array (#17458 row 9). A run whose
+/// analysis finished but whose results were cut no longer reports
+/// `run_status: "complete"`: it reports `bounded_status` instead, while
+/// `analysis_complete` keeps the analysis verdict. A status that already
+/// names a limit (`incomplete`, `seam_limit_applied`, `limited_*`) stays,
+/// since it already says the document is not the complete answer.
+fn insert_sarif_bound_properties(
+    properties: &mut Map<String, Value>,
+    bound: &SarifResultsBound,
+    bounded_status: &str,
+) {
+    if properties.get("run_status").and_then(Value::as_str) == Some("complete") {
+        properties.insert("run_status".to_string(), json!(bounded_status));
+    }
     properties.insert("results_rendered".to_string(), json!(bound.rendered));
     properties.insert("results_total".to_string(), json!(bound.total));
     properties.insert(
@@ -560,7 +573,7 @@ fn sarif_document_repo_seam(
         props.insert("limitations".to_string(), Value::Array(limitations));
     }
     if let Some(bound) = results_bound {
-        insert_sarif_bound_properties(&mut props, bound);
+        insert_sarif_bound_properties(&mut props, bound, "limited_results_bound");
     }
     let mut run = json!({
         "columnKind": SARIF_COLUMN_KIND,
@@ -706,7 +719,7 @@ fn sarif_document(
         );
     }
     if let Some(bound) = disclosures.results_bound {
-        insert_sarif_bound_properties(&mut properties, bound);
+        insert_sarif_bound_properties(&mut properties, bound, "incomplete");
     }
     let document = json!({
         "$schema": SARIF_SCHEMA,
