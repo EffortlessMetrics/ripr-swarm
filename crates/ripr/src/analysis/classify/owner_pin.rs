@@ -494,6 +494,19 @@ fn std_root_proof(path: &str, root: &ra_ap_syntax::SyntaxNode) -> bool {
 
 type LocalAssociatedTypeKey = (PathBuf, String, usize, PathBuf, String, usize, String);
 type IndependentCollectionKey = (PathBuf, String, usize, usize, String);
+/// A test's identity (file, lines, name, body), the assertion (line, text),
+/// the `matches!` context flag and the skipped Module edge child.
+type ContextRefusalKey = (
+    PathBuf,
+    usize,
+    usize,
+    String,
+    String,
+    usize,
+    String,
+    bool,
+    Option<PathBuf>,
+);
 
 /// Run-scoped syntax decisions shared by every probe against one index.
 /// No cache outlives that immutable index; no public/file facts are changed.
@@ -588,6 +601,12 @@ pub(in crate::analysis) struct OwnerPinSyntax {
     macro_visibility: OnceLock<crate::analysis::facts::macro_visibility::MacroVisibility>,
     resolved_modules: OnceLock<BTreeSet<(PathBuf, usize, String)>>,
     execution_contexts: SyncMemo<BTreeMap<PathBuf, Arc<Option<ExecutionContext>>>>,
+    /// Per (test, assertion, context flag, skipped edge), the execution
+    /// context refusal. Several pin routes ask the same question of one
+    /// assertion within a probe, and every probe that relates the same test
+    /// asks it again; each answer reads the same immutable index, so it is
+    /// computed once per run (the classifier read budget, #15049).
+    context_refusals: SyncMemo<BTreeMap<ContextRefusalKey, Arc<Option<AssertionRefusal>>>>,
     /// Workspace-wide inputs to [`TargetRoots::root`], computed once.
     target_roots: OnceLock<TargetRoots>,
     /// Names of the workspace's `macro_rules!` macros, scanned once per run
@@ -2759,6 +2778,36 @@ impl OwnerPinSyntax {
     }
 
     fn context_refusal_inner(
+        &self,
+        test: &TestSummary,
+        assertion: &OracleFact,
+        index: &RustIndex,
+        matches_context: bool,
+        skip_module_child: Option<&Path>,
+    ) -> Option<AssertionRefusal> {
+        let key = (
+            test.file.clone(),
+            test.start_line,
+            test.end_line,
+            test.name.clone(),
+            test.body.as_str().to_owned(),
+            assertion.line,
+            assertion.text.clone(),
+            matches_context,
+            skip_module_child.map(Path::to_path_buf),
+        );
+        Option::clone(&self.context_refusals.get_or_build(&key, || {
+            self.context_refusal_uncached(
+                test,
+                assertion,
+                index,
+                matches_context,
+                skip_module_child,
+            )
+        }))
+    }
+
+    fn context_refusal_uncached(
         &self,
         test: &TestSummary,
         assertion: &OracleFact,
