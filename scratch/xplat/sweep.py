@@ -310,8 +310,18 @@ def find_gap(doc):
     return None
 
 
+# Documented location-bound values (OUTPUT_SCHEMA: workspace_manifests_hash is
+# "bound to the checkout path"; the envelope digest covers repository.root).
+BY_DESIGN = [
+    (re.compile(r'"content_sha256": ?"sha256:[0-9a-f]{64}"'), '"content_sha256":"<DIGEST>"'),
+    (re.compile(r'"workspace_manifests_hash": ?"[0-9a-f]+"'), '"workspace_manifests_hash":"<LOCATION_BOUND>"'),
+]
+
+
 def mask(data, meta):
     text = data.decode("utf-8", errors="surrogateescape")
+    for rx, rep in BY_DESIGN:
+        text = rx.sub(rep, text)
     for token, forms in meta["masks"].items():
         for f in sorted(forms, key=len, reverse=True):
             if len(f) > 3:
