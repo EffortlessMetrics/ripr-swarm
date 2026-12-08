@@ -683,7 +683,7 @@ subcommand's `decorator_indirection` limit is lifted only while such a test
 exists; with none, the owner keeps the limit.
 An owner left `no_static_path` while a test that imports its module (or a
 package above it) calls `.invoke(` on a recognised fresh `CliRunner` keeps its
-class but replaces the generic "No Python test references" line with one
+class but replaces the generic "ripr found no Python test that references" line with one
 naming that test and saying ripr does not follow into command internals, and
 withdraws the add-a-test next step (#11069). No recognised invoke, no change.
 
@@ -2682,3 +2682,18 @@ result-alias form reads the test's own assignment; an earlier test's call
 assigned to a local of the same name does not stand in for it. The finding carries an infection stop
 reason and no repair suggestion. Other source and test shapes retain their
 existing behavior.
+
+## Unconfirmed No-Path Wording Amendment (2026-12-08, #2379)
+
+A `no_static_path` finding with no related Python test says what ripr could
+not find, not that no test exists. The Missing line reads "ripr found no
+Python test that references `owner(`; a test may still run it through a
+caller, class or fixture ripr does not trace. Check the existing tests before
+adding a pytest or unittest test that calls the changed owner." The triage
+safe action names the same state ("ripr found no Python test that reaches this
+code") and asks the user to check whether an existing test already runs the
+code before adding one. Class, routing and the fail-closed repair card are
+unchanged. Rationale: hosted mutation runs on real Python repositories killed
+132 of 143 (cosmic-ray) and 1043 of 1219 (mutmut) mutants that ripr read as
+having no discriminating test, so an instruction to add a test the user
+usually already has was the wrong default.

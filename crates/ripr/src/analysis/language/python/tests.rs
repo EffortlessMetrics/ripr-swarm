@@ -7254,7 +7254,7 @@ fn transitive_reach_witness_silences_with_no_link_guidance() -> Result<(), Strin
         finding
             .missing
             .iter()
-            .all(|line| !line.contains("No Python test references")),
+            .all(|line| !line.contains("ripr found no Python test that references")),
         "witnessed limitation must not claim no tests were found: {:?}",
         finding.missing
     );
@@ -8877,7 +8877,7 @@ fn flat_layout_same_stem_tests_that_only_call_a_sibling_owner_are_not_related() 
     );
     assert!(
         finding.missing.iter().any(|line| line
-            == "No Python test references `loyalty_price(`; add a pytest or unittest test that calls the changed owner."),
+            == "ripr found no Python test that references `loyalty_price(`; a test may still run it through a caller, class or fixture ripr does not trace. Check the existing tests before adding a pytest or unittest test that calls the changed owner."),
         "no_static_path must name the missing owner reference: {:?}",
         finding.missing
     );
