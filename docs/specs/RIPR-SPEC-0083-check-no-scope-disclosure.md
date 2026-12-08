@@ -315,6 +315,16 @@ differ`) is read by its whole path only when the header and the sentinel
 repeat the same token, so a prefixed, mnemonic or renamed section is never
 respelled (#15665). Paths in both lines are written terminal-safe.
 
+A source file stored in Git LFS reaches the diff as its pointer: changed
+`version https://git-lfs.github.com/spec/v1` or `oid sha256:<64 hex>` lines,
+never code. A changed file in a language ripr routes whose changed lines
+include either pointer line is set aside before any adapter reads it, seeds no
+probe, and carries a `language_scope_unsupported` limitation at the
+`diff_parse` stage naming the files, the cause and the recovery, so the
+outcome is never complete over the unread change (#17383). Neither line is
+valid Rust, Python or TypeScript, so a match on real source is a disclosure,
+never a credit. LFS files in no routed language keep their existing handling.
+
 A well-formed diff whose only sections are binary or file-mode changes (no
 `@@` hunk) keeps the `malformed_diff` limitation token in JSON for schema
 stability, with the detail `The diff is well formed but contains only binary

@@ -142,5 +142,52 @@ pub(crate) fn binary_source_detail(paths: &[String]) -> String {
     )
 }
 
+/// True when one diff line is a Git LFS pointer key line: the spec
+/// `version` line or an `oid sha256:<64 lowercase hex>` line (#17383). Git
+/// LFS stores a tracked file as a three-line pointer, so a source edit in an
+/// LFS-tracked file reaches the diff as these lines, never as code. Neither
+/// line is valid Rust, Python or TypeScript.
+pub(crate) fn is_lfs_pointer_line(text: &str) -> bool {
+    let text = text.trim_end_matches('\r');
+    if text == "version https://git-lfs.github.com/spec/v1" {
+        return true;
+    }
+    text.strip_prefix("oid sha256:").is_some_and(|hex| {
+        hex.len() == 64 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
+/// True when `file` routes to a language ripr analyzes and any of its changed
+/// lines is a Git LFS pointer key line, so its diff holds the pointer, not
+/// the source (#17383).
+pub(crate) fn is_lfs_pointer_source(file: &crate::analysis::diff::ChangedFile) -> bool {
+    route(&file.path).is_some()
+        && file
+            .added_lines
+            .iter()
+            .chain(&file.removed_lines)
+            .any(|line| is_lfs_pointer_line(&line.text))
+}
+
+/// The recovery text for the typed limitation on LFS pointer sources.
+pub(crate) const LFS_POINTER_SOURCE_RECOVERY: &str = "Git LFS stores these source files as \
+     pointers, so the diff carries pointer lines, not code. Analyze a patch of the source text \
+     instead (for example `git diff --no-index` between two checkouts), or keep source files \
+     out of Git LFS.";
+
+/// The limitation detail naming the LFS pointer source files (#17383).
+pub(crate) fn lfs_pointer_source_detail(paths: &[String]) -> String {
+    let escaped = paths
+        .iter()
+        .map(|path| terminal_safe(path.clone()))
+        .collect::<Vec<_>>();
+    format!(
+        "{} changed source file(s) are stored in Git LFS, so the diff holds their LFS \
+         pointers and their changes were not analyzed: {}",
+        paths.len(),
+        bounded_path_listing(&escaped)
+    )
+}
+
 #[cfg(test)]
 mod tests;
