@@ -11,6 +11,7 @@ fn negative_literal_operands_keep_their_sign() {
         ("    if -1 < n:", "-1 == n"),
         ("    while ready and -2.5 >= total:", "-2.5 == total"),
         ("    return n > -limit", "n == -limit"),
+        ("    assert n > -1", "n == -1"),
     ] {
         assert_eq!(
             python_boundary_discriminator(line).as_deref(),
@@ -30,6 +31,9 @@ fn computed_operands_name_no_truncated_boundary() {
         "    if n < len(items):",
         "    if n < 2 ** k:",
         "    if items[i] < 3:",
+        "    if n < x & mask:",
+        "    if n < x >> 1:",
+        "    if x | y < n:",
     ] {
         assert_eq!(python_boundary_discriminator(line), None, "{line}");
     }

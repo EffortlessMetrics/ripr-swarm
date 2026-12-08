@@ -942,12 +942,20 @@ fn computed_operands_name_no_truncated_boundary() {
         "  if (2 * n < 10) {",
         "  if (arr[i] < 3) {",
         "  if (n < a.b * 2) {",
+        "  if (n < x & mask) {",
+        "  if (n < x | 0) {",
+        "  if (x << 2 > n) {",
     ] {
         assert_eq!(typescript_boundary_discriminator(line), None, "{line}");
     }
-    // Discriminating control: the plain operands still name the boundary.
+    // Discriminating controls: plain operands, and operands beside a
+    // logical `&&`/`||`, still name the boundary.
     assert_eq!(
         typescript_boundary_discriminator("  if (n < b) {").as_deref(),
+        Some("n == b")
+    );
+    assert_eq!(
+        typescript_boundary_discriminator("  if (n < b && ok) {").as_deref(),
         Some("n == b")
     );
 }

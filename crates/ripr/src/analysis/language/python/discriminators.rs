@@ -948,8 +948,47 @@ fn is_comparison_operand_delimiter(ch: char) -> bool {
     ch.is_whitespace()
         || matches!(
             ch,
-            '(' | ')' | '[' | ']' | '{' | '}' | ',' | ':' | '+' | '-' | '*' | '/' | '%'
+            '(' | ')'
+                | '['
+                | ']'
+                | '{'
+                | '}'
+                | ','
+                | ':'
+                | '+'
+                | '-'
+                | '*'
+                | '/'
+                | '%'
+                | '&'
+                | '|'
+                | '^'
+                | '<'
+                | '>'
         )
+}
+
+/// Whether `rest`, the text right after an operand, continues that operand
+/// into arithmetic, a bitwise operation, a call or an index. A logical
+/// `&&`/`||` or a closing bracket ends the operand.
+fn continues_computed_operand(rest: &str) -> bool {
+    let rest = rest.trim_start();
+    rest.starts_with(['+', '-', '*', '/', '%', '^', '~', '(', '['])
+        || rest.starts_with("<<")
+        || rest.starts_with(">>")
+        || (rest.starts_with('&') && !rest.starts_with("&&"))
+        || (rest.starts_with('|') && !rest.starts_with("||"))
+}
+
+/// Whether `prefix`, the text right before an operand, makes that operand
+/// the right side of arithmetic or a bitwise operation.
+fn ends_computed_operand(prefix: &str) -> bool {
+    let prefix = prefix.trim_end();
+    prefix.ends_with(['+', '-', '*', '/', '%', '^', '~'])
+        || prefix.ends_with("<<")
+        || prefix.ends_with(">>")
+        || (prefix.ends_with('&') && !prefix.ends_with("&&"))
+        || (prefix.ends_with('|') && !prefix.ends_with("||"))
 }
 
 /// The operand directly left of a comparison operator, keeping a unary minus
@@ -971,7 +1010,7 @@ fn comparison_operand_before(expression: &str, operator_start: usize) -> Option<
         Some(_) => return None,
         None => ("", prefix),
     };
-    if prefix.ends_with(['+', '-', '*', '/', '%']) {
+    if ends_computed_operand(prefix) {
         return None;
     }
     Some(format!("{sign}{operand}"))
@@ -993,11 +1032,7 @@ fn comparison_operand_after(expression: &str, operator_end: usize) -> Option<Str
     if operand.is_empty() {
         return None;
     }
-    if unsigned
-        .get(end..)?
-        .trim_start()
-        .starts_with(['+', '-', '*', '/', '%', '(', '['])
-    {
+    if continues_computed_operand(unsigned.get(end..)?) {
         return None;
     }
     Some(format!("{sign}{operand}"))
@@ -1030,6 +1065,8 @@ fn python_minus_is_unary(before: &str) -> bool {
                     | "case"
                     | "yield"
                     | "lambda"
+                    | "assert"
+                    | "await"
             )
         }
         Some(_) => true,
