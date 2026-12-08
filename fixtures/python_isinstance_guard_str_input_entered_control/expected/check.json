@@ -1,0 +1,122 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/python_isinstance_guard_str_input_entered_control/input",
+  "config_path": "<cwd>/fixtures/python_isinstance_guard_str_input_entered_control/input/ripr.toml",
+  "summary": {"changed_rust_files":0,"probes":1,"findings":1,"exposed":1,"weakly_exposed":0,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"python","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":"fnv1a64:22d926b58d6300e8","base_revision":null,"input_identity":"sha256:65a6c09fc66a95a4f30c2f3ad6d2bc8fe46d6b26d3c7fa1a433bd0de2d36c1b7","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:src_convert.py:python_preview:2243d62b",
+      "canonical_gap_id": "gap:python:src/convert.py:to_bool:call_or_output_effect:side_effect:val=val.casefold",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:python:src/convert.py:to_bool:call_or_output_effect:side_effect:val=val.casefold",
+        "language": "python",
+        "file": "src/convert.py",
+        "owner": "to_bool",
+        "behavior_kind": "call_or_output_effect",
+        "probe_kind": "side_effect",
+        "normalized_discriminator": "val=val.casefold"
+
+      },
+      "classification": "exposed",
+      "severity": "info",
+      "confidence": 0.60,
+      "confidence_basis": [
+        {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (Python)"},
+        {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"}
+      ],
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution. Preview score, not on the same scale as Rust confidence.",
+      "probe": {
+        "id": "probe:src_convert.py:python_preview:2243d62b",
+        "family": "side_effect",
+        "delta": "effect",
+        "file": "src/convert.py",
+        "line": 3,
+        "expression": "        val = val.casefold()",
+        "owner": "python:src/convert.py::to_bool"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"low","summary":"2 related Python test(s) found for owner `to_bool`"},
+        "infect": {"state":"yes","confidence":"low","summary":"Changed Python call or output effect can alter observable side effects: `val = val.casefold()`"},
+        "propagate": {"state":"weak","confidence":"low","summary":"Changed Python call/output behavior can propagate through side effects; runtime target resolution is not inferred."},
+        "observe": {"state":"yes","confidence":"low","summary":"Strongest extracted Python oracle kind: `exact_error_variant` (rank 5)"},
+        "discriminate": {"state":"yes","confidence":"low","summary":"Related Python test uses an `exact_error_variant` oracle; static evidence suggests the changed behavior is discriminated."}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"low"},
+        {"stage":"infect","state":"yes","confidence":"low"},
+        {"stage":"propagate","state":"weak","confidence":"low"},
+        {"stage":"observe","state":"yes","confidence":"low"},
+        {"stage":"discriminate","state":"yes","confidence":"low"}
+      ],
+      "evidence_path": ["reach yes: 2 related Python test(s) found for owner `to_bool`", "infection yes: Changed Python call or output effect can alter observable side effects: `val = val.casefold()`", "propagation weak: Changed Python call/output behavior can propagate through side effects; runtime target resolution is not inferred.", "observation yes: Strongest extracted Python oracle kind: `exact_error_variant` (rank 5)", "discriminator yes: Related Python test uses an `exact_error_variant` oracle; static evidence suggests the changed behavior is discriminated.", "local flow reaches call effect: val = val.casefold() (line 3)", "related test tests/test_convert.py:10 test_unknown_word uses strong exact error variant oracle: pytest.raises(ValueError, match=\"Cannot convert value to bool\")", "related test tests/test_convert.py:6 test_truthy uses smoke only oracle: assert to_bool(\"on\")"],
+      "flow_sinks": [
+        {"kind":"call_effect","text":"val = val.casefold()","line":3}
+      ],
+      "evidence": ["owner: to_bool", "owner_kind: function", "related_test_observer: tests/test_convert.py:10", "test_framework: pytest (test_unknown_word)", "test_verify_command: python -m pytest tests/test_convert.py::test_unknown_word (test_unknown_word)", "related_test_relation: syntactic_call (test_unknown_word)", "test_oracle: exact_error_variant strong (test_unknown_word)", "test_oracle_shape: exception_assertion (test_unknown_word)", "test_framework: pytest (test_truthy)", "test_verify_command: python -m pytest tests/test_convert.py::test_truthy (test_truthy)", "related_test_relation: syntactic_call (test_truthy)", "test_oracle: smoke_only smoke (test_truthy)", "test_oracle_shape: broad_smoke_assertion (test_truthy)"],
+      "missing": ["Related Python test reaches `to_bool` with an `exact_error_variant` oracle. Static evidence suggests the changed behavior is observed under an exact-value check."],
+      "assertion_texts": {
+      },
+      "activation": {
+        "observed_values": [
+        ],
+        "missing_discriminators": [
+        ]
+      },
+      "observed_values": [
+      ],
+      "missing_discriminators": [
+      ],
+      "related_tests_total": 2,
+      "related_tests": [
+        {
+          "name": "test_unknown_word",
+          "file": "tests/test_convert.py",
+          "line": 10,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_error_variant",
+          "oracle": "pytest.raises(ValueError, match=\"Cannot convert value to bool\")"
+        },
+        {
+          "name": "test_truthy",
+          "file": "tests/test_convert.py",
+          "line": 6,
+          "oracle_strength": "smoke",
+          "oracle_kind": "smoke_only",
+          "oracle": "assert to_bool(\"on\")"
+        }
+      ],
+      "stop_reasons": [],
+      "oracle_kind": "exact_error_variant",
+      "oracle_strength": "strong",
+      "recommended_next_step": "Python preview: changed behavior is observed under a strong oracle; verify the assertion targets the changed behavior.",
+      "suggested_next_action": "Python preview: changed behavior is observed under a strong oracle; verify the assertion targets the changed behavior.",
+      "language": "python",
+      "language_status": "preview",
+      "owner_kind": "function",
+      "changed_sink": "val, casefold",
+      "observed_sink": "pytest.raises(ValueError, match=\"Cannot convert value to bool\")",
+      "oracle_alignment": "direct",
+      "alignment_reason": "strong_oracle_observes_owner_name",
+      "source_currentness": "candidate_current"
+    }
+  ],
+  "preview_languages": [
+    {
+      "language": "python",
+      "file_count": 1,
+      "sample_paths": ["src/convert.py"],
+      "enabled": true,
+      "analyzed": true,
+      "category": "preview_language_advisory",
+      "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
+    }
+  ],
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"src/convert.py","digest":"sha256:0a1333a676e87cbf068da166a559a457a52577f108b5fcea9be8e7b79a75a3ba"}]}
+}

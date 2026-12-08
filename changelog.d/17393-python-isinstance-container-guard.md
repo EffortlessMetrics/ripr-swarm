@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: an edit inside `if isinstance(val, str):` no longer reads `exposed` from a strong assertion whose only input is a literal list, tuple, set or dict (`pytest.raises(..., match=...)` around `to_bool([])`), since such an input never enters the arm. Text such as `bool:` inside a string literal no longer counts as a rebinding of the builtin, which had switched this guard reading off for attrs' `to_bool` (#17393).
