@@ -842,6 +842,58 @@ fn make_discovery(
 }
 
 #[test]
+fn node_test_verify_command_is_withheld_for_jsx_extensions() {
+    // #17346: `node --test` strips types from `.ts`/`.mts`/`.cts` but never
+    // loads `.tsx` or `.jsx` (`ERR_UNKNOWN_FILE_EXTENSION`).
+    let discovery = make_discovery(Some("."), Some(TsFramework::NodeTest), None);
+    for file in [
+        "test/clamp.test.tsx",
+        "test/clamp.test.jsx",
+        "test/clamp.test.TSX",
+    ] {
+        assert_eq!(
+            verify_command_for_discovery(&discovery, Path::new(file)),
+            None,
+            "{file}"
+        );
+        assert!(node_test_extension_blocks_verify(
+            &discovery,
+            Path::new(file),
+            1,
+            Path::new(".")
+        ));
+    }
+    for file in [
+        "test/clamp.test.ts",
+        "test/clamp.test.mjs",
+        "test/clamp.test.js",
+    ] {
+        assert_eq!(
+            verify_command_for_discovery(&discovery, Path::new(file)),
+            Some(format!("node --test {file}")),
+        );
+        assert!(!node_test_extension_blocks_verify(
+            &discovery,
+            Path::new(file),
+            1,
+            Path::new(".")
+        ));
+    }
+    // Another runner can load JSX through its own transform: unchanged.
+    let vitest = make_discovery(Some("."), Some(TsFramework::Vitest), Some(TsRunner::Pnpm));
+    assert_eq!(
+        verify_command_for_discovery(&vitest, Path::new("test/clamp.test.tsx")),
+        Some("pnpm exec vitest run test/clamp.test.tsx".to_string())
+    );
+    assert!(!node_test_extension_blocks_verify(
+        &vitest,
+        Path::new("test/clamp.test.tsx"),
+        1,
+        Path::new(".")
+    ));
+}
+
+#[test]
 fn verify_command_framework_jest_produces_jest_command() {
     let discovery = make_discovery(Some("."), Some(TsFramework::Jest), Some(TsRunner::Npm));
     let result = verify_command_for_discovery(&discovery, Path::new("tests/math.test.ts"));
