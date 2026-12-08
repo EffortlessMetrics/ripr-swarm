@@ -493,6 +493,108 @@ class QueueGroupCurrent(unittest.TestCase):
         self.assertNotIn("actions: write", text)
 
 
+
+SWEEP_STEP = "Cancel runs whose native queue ref is gone"
+
+
+def sweep_script():
+    step = named_step(".github/workflows/routed-rust.yml", SWEEP_STEP)
+    lines = []
+    for line in step.split("        run: |\n", 1)[1].splitlines(True):
+        if line.strip() and not line.startswith(" " * 10):
+            break
+        lines.append(line[10:])
+    return "".join(lines)
+
+
+class SupersededSweep(unittest.TestCase):
+    """#17438: execute the routed sweep's real Bash against a fixture gh."""
+
+    OWN = 900
+
+    def sweep(self, runs, refs, refs_fail=False, runs_fail=False, cancel_fail=()):
+        root = Path(tempfile.mkdtemp(prefix="sweep-", dir=SUITE))
+        (root / "bin").mkdir()
+        (root / "runs.tsv").write_text("".join("\t".join(map(str, row)) + "\n" for row in runs))
+        (root / "refs.tsv").write_text("".join("\t".join(row) + "\n" for row in refs))
+        stub = root / "bin" / "gh"
+        stub.write_text(
+            "#!/usr/bin/env bash\n"
+            f"root={root}\n"
+            'if [ "$1" = run ] && [ "$2" = cancel ]; then\n'
+            f'  case " {' '.join(map(str, cancel_fail))} " in *" $3 "*) exit 1;; esac\n'
+            '  echo "$3" >> "$root/cancelled"; exit 0\nfi\n'
+            'case "$2" in\n'
+            f'  *"/runs?"*status=queued*) {"exit 1" if runs_fail else "exit 0"};;\n'
+            '  *"/runs?"*status=in_progress*) cat "$root/runs.tsv";;\n'
+            f'  *matching-refs*) {"exit 1" if refs_fail else 'cat "$root/refs.tsv"'};;\n'
+            "  *) exit 9;;\nesac\n")
+        stub.chmod(0o755)
+        env = dict(os.environ, PATH=f"{root / 'bin'}:{os.environ['PATH']}", GH_TOKEN="t",
+                   RUN_ID=str(self.OWN), REPO=REPOSITORY)
+        result = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", sweep_script()], env=env,
+                                capture_output=True, text=True, timeout=30)
+        cancelled = (root / "cancelled").read_text().split() if (root / "cancelled").exists() else []
+        return result, sorted(map(int, cancelled))
+
+    @staticmethod
+    def branch(pr, base="b"):
+        return f"gh-readonly-queue/main/pr-{pr}-" + base * 40
+
+    def test_only_runs_whose_exact_ref_is_gone_or_moved_are_cancelled(self):
+        live, gone, moved = self.branch(1), self.branch(2), self.branch(3)
+        runs = [(101, live, "1" * 40), (102, gone, "2" * 40), (103, moved, "3" * 40),
+                (self.OWN, self.branch(9), "9" * 40)]
+        refs = [("refs/heads/" + live, "1" * 40), ("refs/heads/" + moved, "4" * 40)]
+        result, cancelled = self.sweep(runs, refs)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual([102, 103], cancelled)
+        self.assertIn("superseded_queue_runs_cancelled=2", result.stdout)
+
+    def test_never_cancels_its_own_run_even_when_its_ref_is_gone(self):
+        result, cancelled = self.sweep([(self.OWN, self.branch(9), "9" * 40)], [])
+        self.assertEqual((0, []), (result.returncode, cancelled), result.stderr)
+
+    def test_prefix_neighbour_does_not_keep_or_cancel_a_run(self):
+        short = "gh-readonly-queue/main/pr-1-" + "b" * 40
+        refs = [("refs/heads/" + short + "x", "1" * 40), ("refs/heads/" + short, "1" * 40)]
+        result, cancelled = self.sweep([(101, short, "1" * 40)], refs)
+        self.assertEqual((0, []), (result.returncode, cancelled), result.stderr)
+
+    def test_unreadable_refs_or_runs_cancel_nothing_and_succeed(self):
+        runs = [(102, self.branch(2), "2" * 40)]
+        for kwargs in ({"refs_fail": True}, {"runs_fail": True}):
+            with self.subTest(**kwargs):
+                result, cancelled = self.sweep(runs, [], **kwargs)
+                self.assertEqual((0, []), (result.returncode, cancelled), result.stderr)
+
+    def test_ambiguous_duplicate_ref_cancels_nothing(self):
+        gone = self.branch(2)
+        refs = [("refs/heads/" + gone, "5" * 40), ("refs/heads/" + gone, "6" * 40)]
+        result, cancelled = self.sweep([(102, gone, "2" * 40)], refs)
+        self.assertEqual((0, []), (result.returncode, cancelled), result.stderr)
+
+    def test_non_queue_or_malformed_rows_are_ignored(self):
+        runs = [(104, "main", "4" * 40), (105, "gh-readonly-queue/main/pr-0-" + "b" * 40, "5" * 40),
+                (106, self.branch(6), "not-a-sha")]
+        result, cancelled = self.sweep(runs, [])
+        self.assertEqual((0, []), (result.returncode, cancelled), result.stderr)
+
+    def test_a_refused_cancel_does_not_fail_the_job(self):
+        runs = [(102, self.branch(2), "2" * 40), (103, self.branch(3), "3" * 40)]
+        result, cancelled = self.sweep(runs, [], cancel_fail=(102,))
+        self.assertEqual((0, [103]), (result.returncode, cancelled), result.stderr)
+
+    def test_job_is_queue_only_and_runs_no_candidate_code(self):
+        text = (ROOT / ".github/workflows/routed-rust.yml").read_text()
+        job = text.split("\n  cancel-superseded-queue-runs:\n", 1)[1].split("\n\n  # ", 1)[0]
+        self.assertIn("    if: ${{ github.event_name == 'merge_group' }}\n", job)
+        for forbidden in ("checkout", "cargo", "uses:", "needs:", "always()"):
+            self.assertNotIn(forbidden, job)
+        result_job = text.split("\n  result:\n", 1)[1]
+        self.assertNotIn("cancel-superseded-queue-runs", result_job.split("\n    steps:", 1)[0])
+
+
 if __name__ == "__main__":
     print("queue currentness fixtures:", SUITE, flush=True)
     program = unittest.main(exit=False)

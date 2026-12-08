@@ -776,6 +776,56 @@ jobs:
           REPO: ${{ github.repository }}
         run: gh run cancel "$RUN_ID" --repo "$REPO"
 
+  # #17438: a queue edit (an ejection, removal or reorder ahead) rebuilds every
+  # later composition under new native refs, but the old runs keep their Rust
+  # runners until their next exact-ref guard step (#17183): 3 to 20 minutes of
+  # three hosted jobs per superseded run. Each new queue run cancels the other
+  # in-progress queue runs of this workflow whose exact native ref is now
+  # absent or names a different commit; that is the guard's own `superseded`
+  # fact, read once from a complete ref collection. Any unreadable, malformed
+  # or ambiguous answer cancels nothing. It never cancels its own run, runs no
+  # candidate code and feeds no Result; a superseded run's Result is already
+  # moot because its composition is no longer queued.
+  cancel-superseded-queue-runs:
+    name: Cancel superseded merge-group runs
+    if: ${{ github.event_name == 'merge_group' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    continue-on-error: true
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Cancel runs whose native queue ref is gone
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.run_id }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -u
+          runs=$(for status in queued in_progress; do
+            gh api "repos/$REPO/actions/workflows/routed-rust.yml/runs?event=merge_group&status=$status&per_page=100" \
+              --jq '.workflow_runs[] | [.id, .head_branch, .head_sha] | @tsv' || exit 1
+          done) || { echo "::notice::run list unavailable; cancelling nothing"; exit 0; }
+          refs=$(gh api "repos/$REPO/git/matching-refs/heads/gh-readonly-queue/main/" \
+            --jq 'if type == "array" then .[] | [.ref, .object.sha] | @tsv else error("not a ref collection") end') ||
+            { echo "::notice::queue refs unavailable; cancelling nothing"; exit 0; }
+          cancelled=0
+          while IFS=$'\t' read -r id branch sha; do
+            [ -n "$id" ] && [ "$id" != "$RUN_ID" ] || continue
+            [[ "$branch" =~ ^gh-readonly-queue/main/pr-[1-9][0-9]*-[0-9a-f]{40}$ ]] || continue
+            [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || continue
+            matches=$(printf '%s\n' "$refs" | awk -F '\t' -v ref="refs/heads/$branch" '$1 == ref' | wc -l)
+            current=$(printf '%s\n' "$refs" | awk -F '\t' -v ref="refs/heads/$branch" -v sha="$sha" '$1 == ref && $2 == sha' | wc -l)
+            [ "$matches" -le 1 ] || continue
+            [ "$current" -eq 0 ] || continue
+            if gh run cancel "$id" --repo "$REPO" >/dev/null 2>&1; then
+              cancelled=$((cancelled + 1))
+              echo "cancelled superseded queue run $id ($branch at $sha)"
+            fi
+          done <<< "$runs"
+          echo "superseded_queue_runs_cancelled=$cancelled"
+
   # #12252: the extension e2e is a job of this run, so the Result reads it as a
   # `needs` result bound to this run id and request, with no cross-workflow
   # correlation. PR selection uses the admitted head; queue selection uses the

@@ -141,6 +141,18 @@ proof. The action has no qualification or cancellation authority: a withheld
 phase fails its job, preserving the required Result's refusal of incomplete
 proof. Work already running and diagnostic artifact retention are unchanged.
 
+Each queue run also starts `cancel-superseded-queue-runs` (#17438), a job that
+checks out nothing and feeds no Result. It lists the other queued and
+in-progress `merge_group` runs of this workflow and cancels each one whose exact
+native queue ref is now absent or names a different commit, the same
+`superseded` fact the guard proves. It never cancels its own run, and an
+unreadable run list or ref collection, a duplicated exact ref or a refused
+cancel cancels nothing and still succeeds. A queue edit rebuilds every later
+composition under new refs, so this stops the old compositions' three hosted
+jobs within about a minute instead of at their next guard boundary (3 to 20
+minutes later). The main-health observer accepts the job as optional
+housekeeping, never as proof.
+
 The checks precede gate setup, repository policy, Clippy, verdict corpora and
 PR evidence, each shard's build and tests, and shard 2's post-test Rust-only
 Clippy. Ordinary test failure still reaches that lint; an earlier guard's
