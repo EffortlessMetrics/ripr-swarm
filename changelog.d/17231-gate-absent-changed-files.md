@@ -1,2 +1,0 @@
-<!-- section: Fixed -->
-- `ripr gate` no longer reads `pass` when a review-comments document lists `analysis_scope.absent_changed_files`, the changed files missing from the working tree the review read (sparse checkout, local delete, symlink). Nothing was read from them, so a non-empty or malformed list now adds a gate warning naming the files, and `calibrated-gate` blocks (exit `3`) as it does for a file the parser declined. With `--gap-ledger` the list is carried into the ledger's scope ([#17231](https://github.com/EffortlessMetrics/ripr-swarm/issues/17231)).
