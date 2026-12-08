@@ -48,10 +48,27 @@ fn unmapped_field_inputs_do_not_promise_literal_resolution() -> Result<(), Strin
             );
     let diff = std::fs::read_to_string(corpus.join("cases/grid-flow-field-opaque.diff"))
         .map_err(|e| e.to_string())?;
-    for source in [
-        original.clone(),
-        original.replace("lookup(4)", "4").replace("lookup(5)", "5"),
-    ] {
+    // Plain literal field writes (`manifest.version = 4;` and `= 5;`) are a
+    // mapping swarm's field-assignment input reader resolves, and they
+    // straddle `CURRENT - 2` (5), so that variant keeps its boundary credit.
+    let literal = check(
+        &original.replace("lookup(4)", "4").replace("lookup(5)", "5"),
+        &diff,
+    )?;
+    let literal_findings = literal["findings"].as_array().ok_or("findings missing")?;
+    assert_eq!(literal_findings.len(), 2);
+    for finding in literal_findings {
+        assert_eq!(finding["classification"], "exposed", "{finding}");
+        assert!(
+            !finding["ripr"]["infect"]["summary"]
+                .as_str()
+                .ok_or("infection summary missing")?
+                .contains("required value mapping"),
+            "{finding}"
+        );
+    }
+    {
+        let source = original;
         let report = check(&source, &diff)?;
         let findings = report["findings"].as_array().ok_or("findings missing")?;
         assert_eq!(findings.len(), 2);
