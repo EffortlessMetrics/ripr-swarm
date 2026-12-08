@@ -128,6 +128,7 @@ pub(super) fn every_call_runs_an_override(
 /// all it can mean.
 fn alias_names(types: &[String], test: &TestSummary, index: &RustIndex) -> Vec<String> {
     let mut aliases: Vec<String> = Vec::new();
+    let masked_test = mask_comments_and_strings(&test.body);
     for (path, facts) in index.files().iter() {
         // Only a `use .. as` or a `type` item declares an alias.
         if !types.iter().any(|ty| facts.source.contains(ty.as_str()))
@@ -209,11 +210,21 @@ fn alias_names(types: &[String], test: &TestSummary, index: &RustIndex) -> Vec<S
                 let alias = tree.rename()?.name()?.text().to_string();
                 names_type(tree.path()).then(|| (alias, in_test_scope(tree.syntax())))
             });
+        // A `type` alias names a type, not a value: `Circle(3)` beside
+        // `type Circle = Square;` still builds the glob-imported `Circle`
+        // (or does not compile). It counts only when the test also spells
+        // it in a type position (`Circle::new`, `let c: Circle`).
         let type_aliases = root
             .descendants()
             .filter_map(ast::TypeAlias::cast)
             .filter_map(|item| {
                 let alias = item.name()?.text().to_string();
+                if !crate::analysis::classify::owner_pin::dyn_box::used_outside_constructor(
+                    &masked_test,
+                    &alias,
+                ) {
+                    return None;
+                }
                 let ast::Type::PathType(target) = item.ty()? else {
                     return None;
                 };
@@ -521,9 +532,13 @@ fn returned_may_run_override_at(
     {
         return returned_may_run_override_at(inner, override_types, implementors, index, depth);
     }
-    // #17310: a workspace alias (`type Sq = Square;`) is its target.
+    // #17310: a workspace alias (`type Sq = Square;`) is its target. Its
+    // own type arguments are not substituted into the target, so a generic
+    // alias naming an override (`Ptr<Square>` for `type Ptr<T> = Box<T>`)
+    // is read by that spelling first.
     if let Some(target) = alias_target(head, index) {
         return depth >= ALIAS_HOPS
+            || (ty.contains('<') && dyn_box::text_names_any_type(ty, override_types))
             || returned_may_run_override_at(
                 &target,
                 override_types,
@@ -885,6 +900,41 @@ fn moved_value(initializer: &str) -> &str {
     value.trim_start_matches(['*', ' '])
 }
 
+/// Whether a value declared `declared` answers a method call as `ty`: the
+/// type itself (`Square`, `shapes::Square`), through a reference or a std
+/// smart pointer (`&Square`, `Box<Square>`), or a type hidden behind
+/// `dyn`/`impl` (`&dyn Shape`), which may hold it. A user type that only
+/// wraps `ty` (`Holder<Square>`) answers with its own impl.
+fn holds(declared: &ast::Type, ty: &str) -> bool {
+    match declared {
+        ast::Type::RefType(reference) => reference.ty().is_some_and(|inner| holds(&inner, ty)),
+        ast::Type::ParenType(paren) => paren.ty().is_some_and(|inner| holds(&inner, ty)),
+        ast::Type::DynTraitType(_) | ast::Type::ImplTraitType(_) => true,
+        ast::Type::PathType(path) => {
+            let Some(segment) = path.path().and_then(|path| path.segment()) else {
+                return false;
+            };
+            let Some(name) = segment.name_ref() else {
+                return false;
+            };
+            if name.text() == ty {
+                return true;
+            }
+            ["Box", "Rc", "Arc"]
+                .iter()
+                .any(|pointer| name.text() == *pointer)
+                && ast::HasGenericArgs::generic_arg_list(&segment)
+                    .and_then(|args| args.generic_args().next())
+                    .and_then(|arg| match arg {
+                        ast::GenericArg::TypeArg(arg) => arg.ty(),
+                        _ => None,
+                    })
+                    .is_some_and(|inner| holds(&inner, ty))
+        }
+        _ => false,
+    }
+}
+
 /// The argument of a std smart-pointer constructor (`Box::new(Square(3))`,
 /// `std::rc::Rc::new(..)`, `Arc::new(..)`), which a reborrow `&*t` or a
 /// method call reaches through deref; any other `value` unchanged.
@@ -952,23 +1002,8 @@ fn mentions_let_of(body: &str, name: &str) -> bool {
 /// that may hold `ty` (`const SQ: Square`, `static SQ: shapes::Square`,
 /// `const SQ: &dyn Shape`).
 fn const_or_static_has_type(name: &str, ty: &str, index: &RustIndex) -> bool {
-    // The declared type names `ty` anywhere (`Square`, `&Square`,
-    // `Box<Square>`) or hides the value's type behind `dyn`/`impl`
-    // (`&dyn Shape`), which may hold `ty`.
-    let names_ty = |declared: Option<ast::Type>| {
-        declared.is_some_and(|declared| {
-            declared.syntax().descendants().any(|node| {
-                ast::DynTraitType::can_cast(node.kind())
-                    || ast::ImplTraitType::can_cast(node.kind())
-                    || ast::PathType::cast(node).is_some_and(|path| {
-                        path.path()
-                            .and_then(|path| path.segment())
-                            .and_then(|segment| segment.name_ref())
-                            .is_some_and(|segment| segment.text() == ty)
-                    })
-            })
-        })
-    };
+    let names_ty =
+        |declared: Option<ast::Type>| declared.is_some_and(|declared| holds(&declared, ty));
     // Every workspace const or static spelled `name`, by whether its type
     // may hold `ty`. ripr does not resolve which one a test names, so only
     // a single declaration decides: a namesake in another module proves

@@ -821,6 +821,7 @@ fn candidate_returns(
     name: &str,
     method: bool,
     self_type: Option<&str>,
+    masked_test: &str,
 ) -> Vec<DeclaredReturn> {
     let candidates: Vec<_> = index
         .functions()
@@ -831,7 +832,7 @@ fn candidate_returns(
     // `type Circle = ..`) may not be the type it spells, so it narrows
     // nothing.
     let own: Vec<_> = self_type
-        .filter(|self_type| !name_is_aliased(self_type, index))
+        .filter(|self_type| !name_is_aliased(self_type, masked_test, index))
         .map(|self_type| {
             candidates
                 .iter()
@@ -860,18 +861,36 @@ fn candidate_returns(
 }
 
 /// Whether some workspace file binds `name` as an alias: a rename
-/// (`use path::Square as Circle;`) or a type alias (`type Circle = ..;`).
-fn name_is_aliased(name: &str, index: &RustIndex) -> bool {
+/// (`use path::Square as Circle;`), or a type alias (`type Circle = ..;`)
+/// when the test (`masked_test`) spells `name` outside a tuple constructor.
+/// A type alias names a type only: `Circle(3)` beside it still builds the
+/// glob-imported `Circle`.
+fn name_is_aliased(name: &str, masked_test: &str, index: &RustIndex) -> bool {
+    let type_spelled = used_outside_constructor(masked_test, name);
     index.files().values().any(|facts| {
         facts.source.contains(name)
             && parse_clean_source_file(&facts.source).is_some_and(|parse| {
                 parse.tree().syntax().descendants().any(|node| {
                     ast::Rename::cast(node.clone())
                         .and_then(|rename| rename.name())
-                        .or_else(|| ast::TypeAlias::cast(node).and_then(|item| item.name()))
+                        .or_else(|| {
+                            ast::TypeAlias::cast(node)
+                                .filter(|_| type_spelled)
+                                .and_then(|item| item.name())
+                        })
                         .is_some_and(|alias| alias.text() == name)
                 })
             })
+    })
+}
+
+/// #17310: whether `masked` spells `alias` (not as a path segment after
+/// `::`) anywhere but directly before `(`, the tuple-constructor call a
+/// `type` alias cannot be.
+pub(in crate::analysis::classify) fn used_outside_constructor(masked: &str, alias: &str) -> bool {
+    whole_word_offsets(masked, alias).into_iter().any(|at| {
+        !masked[..at].trim_end().ends_with("::")
+            && !masked[at + alias.len()..].trim_start().starts_with('(')
     })
 }
 
@@ -927,7 +946,11 @@ fn return_generic_kind(
         }
         _ => Vec::new(),
     };
-    let projects = masked_return.contains("Self::") || masked_return.contains(" as ");
+    // A projection by tokens, whatever the spacing (`Self::Out`,
+    // `Self :: Out`, `<T as Tr>::Out`).
+    let compact: String = masked_return.split_whitespace().collect();
+    let projects =
+        compact.contains("Self::") || masked_return.split_whitespace().any(|token| token == "as");
     (
         mentions(&fn_params) || mentions(&impl_params),
         mentions(&trait_params) || projects,
@@ -1199,7 +1222,13 @@ fn initializer_returns_typed(
             .map(|path| path.rsplit("::").next().unwrap_or(path).to_owned())
             .filter(|ty| ty != "Self" && is_plain_identifier(ty))
     };
-    candidate_returns(index, name, method, self_type.as_deref())
+    candidate_returns(
+        index,
+        name,
+        method,
+        self_type.as_deref(),
+        &mask_comments_and_strings(&test.body),
+    )
 }
 
 /// #15752: the declared return types of the workspace methods a method-call
@@ -1244,7 +1273,13 @@ pub(in crate::analysis::classify) fn method_call_receiver_returns(
         || !inner[..inner_start].trim_end().ends_with(['.', ':', ')']))
     .then(|| local_concrete_type(test, &inner[inner_start..], at, index, 0))
     .flatten();
-    candidate_returns(index, name, true, self_type.as_deref())
+    candidate_returns(
+        index,
+        name,
+        true,
+        self_type.as_deref(),
+        &mask_comments_and_strings(&test.body),
+    )
 }
 
 /// #15752: whether `receiver` is a local with no `let` binding in `test`
@@ -1260,7 +1295,7 @@ pub(in crate::analysis::classify) fn receiver_is_untied(
     receiver: &str,
 ) -> bool {
     receiver_let_bindings(test, receiver).is_none_or(|bindings| bindings.is_empty())
-        && !only_read_as_a_value(&mask_comments_and_strings(&test.body), receiver)
+        && !only_read_as_a_value(&mask_comments_and_strings(&test.body), &test.body, receiver)
 }
 
 /// Whether every whole-word spelling of `name` in `masked` is a method or
@@ -1268,7 +1303,9 @@ pub(in crate::analysis::classify) fn receiver_is_untied(
 /// call (`Trait::f(&name)`, `Trait::f(name, ..)`). Patterns cannot hold such
 /// a call, and a tuple-struct or variant pattern (`Some(&name)`) names a
 /// capitalized path, so none of these spellings binds `name`.
-fn only_read_as_a_value(masked: &str, name: &str) -> bool {
+/// `masked` is `original` with comments and strings blanked; masking keeps
+/// byte offsets, so a pattern check parses `original` at the same offset.
+fn only_read_as_a_value(masked: &str, original: &str, name: &str) -> bool {
     let offsets = whole_word_offsets(masked, name);
     !offsets.is_empty()
         && offsets.into_iter().all(|offset| {
@@ -1292,17 +1329,17 @@ fn only_read_as_a_value(masked: &str, name: &str) -> bool {
             let segment = &callee[segment_start..];
             segment.starts_with(|character: char| character.is_ascii_lowercase())
                 && callee[..segment_start].ends_with("::")
-                && !in_pattern(masked, offset)
+                && !in_pattern(original, offset)
         })
 }
 
-/// #17310: whether byte `offset` of the masked test text sits in a pattern
+/// #17310: whether byte `offset` of the test text sits in a pattern
 /// (`if let W::v(S) = w`, a match arm, a `let` pattern) rather than in an
 /// expression, where `W::v(S)` would be a call taking the value `S`. A text
 /// that does not parse counts as a pattern: that spelling then binds.
-fn in_pattern(masked: &str, offset: usize) -> bool {
+fn in_pattern(text: &str, offset: usize) -> bool {
     const WRAPPER: &str = "fn ripr_pattern_scope() {\n";
-    let (parse, base) = match parse_clean_source_file(masked) {
+    let (parse, base) = match parse_clean_source_file(text) {
         Some(parse)
             if parse
                 .tree()
@@ -1313,7 +1350,7 @@ fn in_pattern(masked: &str, offset: usize) -> bool {
             (parse, 0)
         }
         _ => {
-            let Some(parse) = parse_clean_source_file(&format!("{WRAPPER}{masked}\n}}")) else {
+            let Some(parse) = parse_clean_source_file(&format!("{WRAPPER}{text}\n}}")) else {
                 return true;
             };
             (parse, WRAPPER.len())

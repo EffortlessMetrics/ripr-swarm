@@ -943,12 +943,6 @@ fn override_values_through_variants_aliases_and_moves_run_the_override() -> Resu
             "let c = Circle(3);\n    assert_eq!(c.area(), 7);",
         ),
         (
-            "alias type",
-            "",
-            "type Circle = shapes::Square;\n",
-            "let c = Circle(3);\n    assert_eq!(c.area(), 7);",
-        ),
-        (
             "plain square",
             "",
             "",
@@ -1177,12 +1171,6 @@ fn override_values_through_variants_aliases_and_moves_run_the_override() -> Resu
             "let c = Circle(3);\n    let t = c.clone();\n    assert_eq!(t.area(), 7);",
         ),
         (
-            "type alias then clone",
-            "impl Clone for Square { fn clone(&self) -> Self { Square(self.0) } }\nimpl Clone for Circle { fn clone(&self) -> Self { Circle(self.0) } }\n",
-            "type Circle = shapes::Square;\n",
-            "let c = Circle(3);\n    assert_eq!(c.clone().area(), 7);",
-        ),
-        (
             "trait param named Circle default body",
             "impl Default for Square { fn default() -> Self { Square(3) } }\npub trait Mk2<Circle: Default> { fn mk2(&self) -> Circle { Circle::default() } }\nimpl Mk2<Square> for Circle {}\n",
             "",
@@ -1284,6 +1272,30 @@ fn override_values_through_variants_aliases_and_moves_run_the_override() -> Resu
             "",
             "let s = Square(3);\n    let t = (s);\n    assert_eq!(t.area(), 7);",
         ),
+        (
+            "type alias then new",
+            "impl Square { pub fn new(n: u32) -> Self { Square(n) } }\nimpl Circle { pub fn new(n: u32) -> Self { Circle(n) } }\n",
+            "type Circle = shapes::Square;\n",
+            "let c = Circle::new(3);\n    assert_eq!(c.area(), 7);",
+        ),
+        (
+            "type alias annotation",
+            "",
+            "type Circle = shapes::Square;\n",
+            "let c: Circle = shapes::Square(3);\n    assert_eq!(c.area(), 7);",
+        ),
+        (
+            "spaced assoc type return",
+            "pub trait Conv { type Out; fn conv(self) -> Self :: Out; }\nimpl Conv for Circle { type Out = Square; fn conv(self) -> Self :: Out { Square(self.0) } }\n",
+            "",
+            "let s = Circle(3).conv();\n    assert_eq!(s.area(), 7);",
+        ),
+        (
+            "generic alias return of override",
+            "pub type Ptr<T> = Box<T>;\npub fn make() -> Ptr<Square> { Box::new(Square(3)) }\n",
+            "",
+            "let s = make();\n    assert_eq!(s.area(), 7);",
+        ),
     ] {
         assert_no_direct_credit_with_lib(lib, &test_file(items, body))
             .map_err(|error| format!("{label}: {error}"))?;
@@ -1307,6 +1319,12 @@ fn default_values_through_variants_aliases_and_moves_keep_credit() -> Result<(),
             "pub enum D { A }\nimpl Shape for D { fn base(&self) -> u32 { 1 } }\npub enum E { A }\nimpl Shape for E { fn base(&self) -> u32 { 1 } fn area(&self) -> u32 { 7 } }\n",
             "",
             "assert_eq!(D::A.area(), 2);",
+        ),
+        (
+            "type alias constructor keeps",
+            "",
+            "type Circle = shapes::Square;\n",
+            "let c = Circle(3);\n    assert_eq!(c.area(), 7);",
         ),
         (
             "plain circle",
@@ -1346,7 +1364,7 @@ fn default_values_through_variants_aliases_and_moves_keep_credit() -> Result<(),
         ),
         (
             "const shadowed by let default",
-            "pub const SQ: Square = Square(3);\n",
+            "pub mod other { pub const SQ: super::Square = super::Square(3); }\n",
             "",
             "let SQ = Circle(3);\n    assert_eq!(SQ.area(), 7);",
         ),
@@ -1435,6 +1453,12 @@ fn default_values_through_variants_aliases_and_moves_keep_credit() -> Result<(),
             "assert_eq!(CI.area(), 7);",
         ),
         (
+            "type alias constructor then clone keeps",
+            "impl Clone for Square { fn clone(&self) -> Self { Square(self.0) } }\nimpl Clone for Circle { fn clone(&self) -> Self { Circle(self.0) } }\n",
+            "type Circle = shapes::Square;\n",
+            "let c = Circle(3);\n    assert_eq!(c.clone().area(), 7);",
+        ),
+        (
             "clone of circle beside square clone keeps",
             "impl Clone for Square { fn clone(&self) -> Self { Square(self.0) } }\nimpl Clone for Circle { fn clone(&self) -> Self { Circle(self.0) } }\n",
             "",
@@ -1493,6 +1517,30 @@ fn default_values_through_variants_aliases_and_moves_keep_credit() -> Result<(),
             "",
             "",
             "let c = Circle(3);\n    let t = 'b: { c };\n    assert_eq!(t.area(), 7);",
+        ),
+        (
+            "unit value qualified beside string keeps",
+            "pub struct Dot;\nimpl Shape for Dot { fn base(&self) -> u32 { 1 } }\n",
+            "",
+            "let _note = \"x\";\n    assert_eq!(Shape::area(&Dot), 2);\n    assert_eq!(Square(3).area(), 7);",
+        ),
+        (
+            "generic alias return of default keeps",
+            "pub type Ptr<T> = Box<T>;\npub fn make() -> Ptr<Circle> { Box::new(Circle(3)) }\n",
+            "",
+            "let s = make();\n    assert_eq!(s.area(), 7);",
+        ),
+        (
+            "const holder of override keeps",
+            "pub struct Holder<T>(pub T);\nimpl<T> Shape for Holder<T> { fn base(&self) -> u32 { 1 } }\npub const C: Holder<Square> = Holder(Square(3));\n",
+            "",
+            "assert_eq!(C.area(), 2);",
+        ),
+        (
+            "alias in other mod then clone keeps",
+            "impl Clone for Square { fn clone(&self) -> Self { Square(self.0) } }\nimpl Clone for Circle { fn clone(&self) -> Self { Circle(self.0) } }\n",
+            "mod other { pub type Circle = shapes::Square; }\n",
+            "let c = Circle(3);\n    let t = c.clone();\n    assert_eq!(t.area(), 7);",
         ),
     ] {
         assert_direct_credit_with_lib(lib, &test_file(items, body))
