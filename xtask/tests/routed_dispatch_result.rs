@@ -169,6 +169,8 @@ fn run_result(
         ("ADMISSION_STATUS", status),
         ("ADMISSION_REASON", "fixture"),
         ("PROOF_PHASE", "qualification"),
+        // The H-only policy preflight (#17438) is skipped in every qualification.
+        ("ADMISSION_POLICY_RESULT", "skipped"),
         ("TRUSTED_ADMISSION_GENERATION", ""),
         ("REQUEST_BASE_REF", "main"),
         ("ADMISSION_HEAD", PR_HEAD),
@@ -825,6 +827,35 @@ fn terminal_result_rejects_late_eligibility_changes_and_old_attempts() -> Result
 }
 
 #[test]
+fn h_only_policy_preflight_cannot_run_in_a_qualification() -> Result<(), String> {
+    // #17438: the policy preflight job belongs to H admission. A qualification
+    // that reports it as anything but skipped is not the expected layout.
+    let source = workflow()?;
+    for event in ["pull_request", "merge_group"] {
+        let (success, report) = run_result(&source, event, "pr", "success", "admitted", &[])?;
+        assert!(
+            success,
+            "{event}: skipped policy preflight should qualify: {report}"
+        );
+        for outcome in ["success", "failure", "cancelled", ""] {
+            let (success, report) = run_result(
+                &source,
+                event,
+                "pr",
+                "success",
+                "admitted",
+                &[("ADMISSION_POLICY_RESULT", outcome)],
+            )?;
+            assert!(
+                !success,
+                "{event}: qualification accepted policy {outcome:?}: {report}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn native_h_admission_keeps_the_real_terminal_currentness_guard() -> Result<(), String> {
     let source = workflow()?;
     let mut bindings = vec![
@@ -836,6 +867,7 @@ fn native_h_admission_keeps_the_real_terminal_currentness_guard() -> Result<(), 
         ("VSCODE_SELECT_RESULT", "skipped"),
         ("VSCODE_E2E_RESULT", "skipped"),
         ("GITHUB_PR_EVIDENCE", ""),
+        ("ADMISSION_POLICY_RESULT", "success"),
     ];
     let result = |source: &str, bindings: &[(&str, &str)]| {
         run_result(
@@ -877,6 +909,10 @@ fn native_h_admission_keeps_the_real_terminal_currentness_guard() -> Result<(), 
         ("SOURCE_REVIEW_RESULT", "failure"),
         ("SOURCE_REVIEW_RESULT", "skipped"),
         ("SOURCE_REVIEW_RESULT", ""),
+        ("ADMISSION_POLICY_RESULT", "failure"),
+        ("ADMISSION_POLICY_RESULT", "cancelled"),
+        ("ADMISSION_POLICY_RESULT", "skipped"),
+        ("ADMISSION_POLICY_RESULT", ""),
     ] {
         bindings.push((name, value));
         let (success, report) = result(&source, &bindings)?;
