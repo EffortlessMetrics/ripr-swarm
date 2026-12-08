@@ -190,7 +190,7 @@ fn python_static_limit_check_and_agent_repair_agree() -> Result<(), String> {
         &repo,
         "src/models.py:2",
         "probe:src_models.py:python_preview:",
-        "static limitation `metaprogramming`",
+        "analysis limit: code generated at run time",
     )
 }
 

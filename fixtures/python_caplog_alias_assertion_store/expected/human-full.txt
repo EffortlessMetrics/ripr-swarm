@@ -39,14 +39,14 @@ Static exposure
 
 Evidence
   - reach yes: 1 related Python test(s) found for owner `check_balance`
-  - infection unknown: Static limit `unsupported_syntax` prevents a safe Python infection claim
-  - propagation unknown: Static limit `unsupported_syntax` prevents a safe Python propagation claim
+  - infection unknown: Analysis limit (syntax ripr does not model) prevents a safe Python infection claim
+  - propagation unknown: Analysis limit (syntax ripr does not model) prevents a safe Python propagation claim
   - observation yes: Strongest extracted Python oracle kind: `relational_check` (rank 3)
-  - discriminator unknown: Static limit `unsupported_syntax` prevents a safe Python discriminator claim
+  - discriminator unknown: Analysis limit (syntax ripr does not model) prevents a safe Python discriminator claim
   - related test tests/test_audit.py:6 test_low_balance uses weak relational check oracle: assert (msgs := ["low balance: 5"]) and "low balance: 5" in msgs
 
 Weakness
-  - Static limit `unsupported_syntax`: a related Python test checks `<text> in caplog.text` against the changed logging call; the preview adapter does not evaluate `%`-formatted message arguments or the `caplog` level filter, so it cannot tell whether the edit changes the logged text the test reads
+  - Analysis limit (syntax ripr does not model): a related Python test checks `<text> in caplog.text` against the changed logging call; the preview adapter does not evaluate `%`-formatted message arguments or the `caplog` level filter, so it cannot tell whether the edit changes the logged text the test reads
 
 Stop reasons:
   - ripr could not model this change well enough to classify it (static_probe_unknown)

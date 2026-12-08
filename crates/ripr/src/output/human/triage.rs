@@ -2321,7 +2321,10 @@ pub(crate) fn python_no_repair_packet_reason(finding: &Finding) -> Option<String
         return None;
     }
     if let Some(kind) = finding.static_limit_kind.as_ref() {
-        return Some(format!("static limitation `{}`", kind.as_str()));
+        return Some(format!(
+            "analysis limit: {}",
+            super::evidence_lines::plain_static_limit(kind.as_str())
+        ));
     }
     Some(python_no_repair_card_reason_and_step(finding).0)
 }
@@ -2400,8 +2403,8 @@ fn python_preview_safe_action(finding: &Finding, recommend_repair_start: bool) -
     }
     if let Some(kind) = finding.static_limit_kind.as_ref() {
         return format!(
-            "  Safe next action: static limitation `{}` keeps this Python preview finding from a repair card, so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; check by hand whether a test observes this change, then rerun `ripr check`\n",
-            kind.as_str()
+            "  Safe next action: an analysis limit ({}) keeps this Python preview finding from a repair card, so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; check by hand whether a test observes this change, then rerun `ripr check`\n",
+            super::evidence_lines::plain_static_limit(kind.as_str())
         );
     }
     let (reason, manual_step) = python_no_repair_card_reason_and_step(finding);

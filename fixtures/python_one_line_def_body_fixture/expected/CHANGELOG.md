@@ -221,3 +221,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_one_line_def_body_fixture (19)
+
+Reason:
+RIPR-SPEC-0238: formatting-only re-bless; human text names a static limitation in plain words instead of its wire token
+
+Command:
+`cargo xtask goldens bless python_one_line_def_body_fixture --reason "..."`
+
+Updated:
+- `expected/human.txt`
+- `expected/human-full.txt`

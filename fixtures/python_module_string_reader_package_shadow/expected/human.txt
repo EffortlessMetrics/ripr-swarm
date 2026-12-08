@@ -12,7 +12,7 @@ Analysis outcome: findings below (analysis complete)
 
 Start here:
   State: preview language, advisory only
-  Safe next action: static limitation `missing_import_graph` keeps this Python preview finding from a repair card, so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; check by hand whether a test observes this change, then rerun `ripr check`
+  Safe next action: an analysis limit (imports not followed) keeps this Python preview finding from a repair card, so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; check by hand whether a test observes this change, then rerun `ripr check`
   File: fx/core.py:1
   Language: python
   Language status: preview
@@ -20,20 +20,20 @@ Start here:
   Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; whether a test checks this behavior is not established. Preview score, not on the same scale as Rust confidence.
   Why unknown: the analysis could not determine a static exposure state
   Changed behavior: GREETING = 'hi'
-  Analyzer limit: Static limit `missing_import_graph`: the module string changed, but the preview
-    adapter cannot resolve a reached reader and a deciding assertion under its binding, activation
-    and value limits. The consumer path is unknown
+  Analyzer limit: imports not followed; the module string changed, but the preview adapter cannot
+    resolve a reached reader and a deciding assertion under its binding, activation and value
+    limits. The consumer path is unknown
   Evidence: reach unknown · infection unknown · propagation unknown · observation unknown · assertion unknown
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach unknown: The preview adapter could not resolve the module string's consumer path
-    - infection unknown: Static limit `missing_import_graph` prevents a safe Python infection claim
+    - infection unknown: Analysis limit (imports not followed) prevents a safe Python infection claim
     - 6 more detail line(s) in --format human-full
 
 Next: drill into the top finding:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_module_string_reader_package_shadow/input --diff <cwd>/fixtures/python_module_string_reader_package_shadow/diff.patch --mode fast probe:fx_core.py:python_preview:509cf8c1
   ripr context --root <cwd>/fixtures/python_module_string_reader_package_shadow/input --diff <cwd>/fixtures/python_module_string_reader_package_shadow/diff.patch --mode fast --at probe:fx_core.py:python_preview:509cf8c1
-  no repair start offered: ripr has no complete repair packet for this Python finding (static limitation `missing_import_graph`); follow the Safe next action above, then rerun `ripr check`
+  no repair start offered: ripr has no complete repair packet for this Python finding (analysis limit: imports not followed); follow the Safe next action above, then rerun `ripr check`
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;

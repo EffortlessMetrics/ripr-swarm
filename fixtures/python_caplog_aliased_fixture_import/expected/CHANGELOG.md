@@ -195,3 +195,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_caplog_aliased_fixture_import (17)
+
+Reason:
+RIPR-SPEC-0238: formatting-only re-bless; human text names a static limitation in plain words instead of its wire token
+
+Command:
+`cargo xtask goldens bless python_caplog_aliased_fixture_import --reason "..."`
+
+Updated:
+- `expected/human.txt`
+- `expected/human-full.txt`

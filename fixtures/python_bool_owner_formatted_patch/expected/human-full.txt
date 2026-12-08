@@ -39,14 +39,14 @@ Static exposure
 
 Evidence
   - reach yes: 1 related Python test(s) found for owner `is_adult`
-  - infection unknown: Static limit `mocked_module` prevents a safe Python infection claim
-  - propagation unknown: Static limit `mocked_module` prevents a safe Python propagation claim
+  - infection unknown: Analysis limit (a test mocks or replaces the module) prevents a safe Python infection claim
+  - propagation unknown: Analysis limit (a test mocks or replaces the module) prevents a safe Python propagation claim
   - observation yes: Strongest extracted Python oracle kind: `smoke_only` (rank 2)
-  - discriminator unknown: Static limit `mocked_module` prevents a safe Python discriminator claim
+  - discriminator unknown: Analysis limit (a test mocks or replaces the module) prevents a safe Python discriminator claim
   - related test tests/test_rules.py:6 test_adult uses smoke only oracle: assert is_adult(18)
 
 Weakness
-  - Static limit `mocked_module`: a related Python test uses patch/mock/monkeypatch module syntax; the preview adapter does not resolve runtime substitution semantics
+  - Analysis limit (a test mocks or replaces the module): a related Python test uses patch/mock/monkeypatch module syntax; the preview adapter does not resolve runtime substitution semantics
 
 Stop reasons:
   - ripr could not model this change well enough to classify it (static_probe_unknown)

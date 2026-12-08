@@ -339,3 +339,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_unittest_list_equal_derived_result (28)
+
+Reason:
+RIPR-SPEC-0028: formatting-only re-bless; human text names a static limitation in plain words instead of its wire token
+
+Command:
+`cargo xtask goldens bless python_unittest_list_equal_derived_result --reason "..."`
+
+Updated:
+- `expected/human.txt`
+- `expected/human-full.txt`
