@@ -1103,7 +1103,7 @@ fn verify_command_launches_local_framework_binary_through_the_package_runner() {
     ];
     let frameworks = [
         (TsFramework::Vitest, "vitest run"),
-        (TsFramework::Jest, "jest"),
+        (TsFramework::Jest, "jest --coverage=false"),
         (TsFramework::Ava, "ava"),
     ];
     for (runner, launch) in runners {

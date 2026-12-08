@@ -2994,9 +2994,11 @@ fn check_output_typescript_fixture_synthesizes_receipt_write_for_packet() -> Res
     assert_eq!(record.repairability, "repairable");
     assert!(projection_eligible(record, "agent_packet"));
     assert!(!projection_eligible(record, "gate_candidate"));
+    // The recorded first-PR report predates #17346's coverage-off Jest form;
+    // the ledger replays the command that report saved.
     assert_eq!(
         record.verification_commands,
-        vec!["npx --no-install jest --coverage=false tests/discount.test.ts".to_string()]
+        vec!["npx --no-install jest tests/discount.test.ts".to_string()]
     );
     let route = record
         .repair_route
