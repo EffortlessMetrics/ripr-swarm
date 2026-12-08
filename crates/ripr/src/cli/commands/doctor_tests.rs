@@ -3042,7 +3042,7 @@ fn language_runtime_probes_follow_detected_languages() -> Result<(), String> {
         .iter()
         .map(|(_, tool, _)| *tool)
         .collect();
-    assert_eq!(tools, vec!["node", "bun"]);
+    assert_eq!(tools, vec!["node", "node_modules", "bun"]);
     std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
 
     // #2183 review: a bare pyproject.toml is PEP 517 packaging, not
@@ -3084,7 +3084,11 @@ fn language_runtime_probes_follow_detected_languages() -> Result<(), String> {
             .iter()
             .map(|(_, candidate, _)| *candidate)
             .collect();
-        assert_eq!(tools, vec!["node", tool], "lockfile {lockfile}");
+        assert_eq!(
+            tools,
+            vec!["node", "node_modules", tool],
+            "lockfile {lockfile}"
+        );
         std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
     }
     Ok(())
@@ -5584,4 +5588,75 @@ fn refused_output_location_replaces_the_cache_lines_with_a_failure() {
         text.contains("- Cache check skipped: the default output location is refused"),
         "{text}"
     );
+}
+
+/// A TypeScript package root without installed dependencies cannot run the
+/// printed `npx --no-install <runner>` verify command, so doctor names the
+/// missing node_modules with the lockfile's install command, on the compact
+/// screen, without failing the run. Installed dependencies read as found.
+#[test]
+fn node_modules_probe_names_missing_dependencies_with_the_install_command() -> Result<(), String> {
+    for (lockfile, install) in [
+        (None, "npm install"),
+        (Some("pnpm-lock.yaml"), "pnpm install"),
+        (Some("yarn.lock"), "yarn install"),
+        (Some("bun.lock"), "bun install"),
+    ] {
+        let root = unique_command_test_dir("probe-node-modules");
+        std::fs::create_dir_all(&root).map_err(|err| format!("create root: {err}"))?;
+        std::fs::write(root.join("package.json"), "{}")
+            .map_err(|err| format!("write pkg: {err}"))?;
+        if let Some(lockfile) = lockfile {
+            std::fs::write(root.join(lockfile), "").map_err(|err| format!("write lock: {err}"))?;
+        }
+        let mut report = output::doctor::DoctorReport::new(&root.display().to_string());
+        let ok = add_language_runtime_probes(
+            &root,
+            &[LanguageId::TypeScript],
+            &[LanguageId::Rust, LanguageId::TypeScript],
+            &mut report,
+            false,
+            |_| (output::doctor::DoctorStatus::Pass, "v22.0.0".to_string()),
+        );
+        assert!(ok, "missing dependencies stay advisory");
+        let probe = report
+            .runtime_probes
+            .iter()
+            .find(|p| p.tool == "node_modules")
+            .ok_or_else(|| "missing node_modules probe".to_string())?;
+        assert_eq!(probe.status, output::doctor::DoctorStatus::Fail);
+        assert!(!probe.required);
+        assert!(
+            probe
+                .evidence
+                .contains(&format!("install dependencies with `{install}`")),
+            "{lockfile:?}: {}",
+            probe.evidence
+        );
+        let compact = render_screen(&report, &empty_environment(), false, true).join("\n");
+        assert!(
+            compact.contains("node_modules not found at the package root"),
+            "the missing dependencies stay on the compact screen:\n{compact}"
+        );
+
+        std::fs::create_dir_all(root.join("node_modules"))
+            .map_err(|err| format!("create node_modules: {err}"))?;
+        let mut report = output::doctor::DoctorReport::new(&root.display().to_string());
+        add_language_runtime_probes(
+            &root,
+            &[LanguageId::TypeScript],
+            &[LanguageId::TypeScript],
+            &mut report,
+            false,
+            |_| (output::doctor::DoctorStatus::Pass, "v22.0.0".to_string()),
+        );
+        let probe = report
+            .runtime_probes
+            .iter()
+            .find(|p| p.tool == "node_modules")
+            .ok_or_else(|| "missing node_modules probe".to_string())?;
+        assert_eq!(probe.status, output::doctor::DoctorStatus::Pass);
+        std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
+    }
+    Ok(())
 }
