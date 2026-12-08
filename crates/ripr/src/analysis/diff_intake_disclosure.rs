@@ -145,8 +145,7 @@ pub(crate) fn binary_source_detail(paths: &[String]) -> String {
 /// True when one diff line is a Git LFS pointer key line: the spec
 /// `version` line or an `oid sha256:<64 lowercase hex>` line (#17383). Git
 /// LFS stores a tracked file as a three-line pointer, so a source edit in an
-/// LFS-tracked file reaches the diff as these lines, never as code. Neither
-/// line is valid Rust, Python or TypeScript.
+/// LFS-tracked file reaches the diff as these lines, never as code.
 pub(crate) fn is_lfs_pointer_line(text: &str) -> bool {
     let text = text.trim_end_matches('\r');
     if text == "version https://git-lfs.github.com/spec/v1" {
@@ -157,16 +156,42 @@ pub(crate) fn is_lfs_pointer_line(text: &str) -> bool {
     })
 }
 
-/// True when `file` routes to a language ripr analyzes and any of its changed
-/// lines is a Git LFS pointer key line, so its diff holds the pointer, not
-/// the source (#17383).
+/// True when one diff line is any line of a Git LFS pointer: a key line
+/// ([`is_lfs_pointer_line`]), `size <bytes>`, or an
+/// `ext-<n>-<name> sha256:<64 hex>` extension line.
+fn is_any_lfs_pointer_line(text: &str) -> bool {
+    let text = text.trim_end_matches('\r');
+    if is_lfs_pointer_line(text) {
+        return true;
+    }
+    if let Some(size) = text.strip_prefix("size ") {
+        return !size.is_empty() && size.bytes().all(|b| b.is_ascii_digit());
+    }
+    text.strip_prefix("ext-").is_some_and(|rest| {
+        rest.split_once(" sha256:").is_some_and(|(name, hex)| {
+            name.split_once('-').is_some_and(|(priority, label)| {
+                !priority.is_empty()
+                    && priority.bytes().all(|b| b.is_ascii_digit())
+                    && !label.is_empty()
+                    && label
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            }) && hex.len() == 64
+                && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        })
+    })
+}
+
+/// True when `file` routes to a language ripr analyzes and its diff is a Git
+/// LFS pointer change: every changed line is a pointer line and at least one
+/// is a pointer key line (#17383). A source file that merely quotes a pointer
+/// line (an LFS test fixture in a raw string, a docstring) also changes other
+/// lines, so it stays analyzed.
 pub(crate) fn is_lfs_pointer_source(file: &crate::analysis::diff::ChangedFile) -> bool {
+    let mut lines = file.added_lines.iter().chain(&file.removed_lines);
     route(&file.path).is_some()
-        && file
-            .added_lines
-            .iter()
-            .chain(&file.removed_lines)
-            .any(|line| is_lfs_pointer_line(&line.text))
+        && lines.clone().any(|line| is_lfs_pointer_line(&line.text))
+        && lines.all(|line| is_any_lfs_pointer_line(&line.text))
 }
 
 /// The recovery text for the typed limitation on LFS pointer sources.

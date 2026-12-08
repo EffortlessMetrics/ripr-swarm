@@ -412,6 +412,9 @@ const LFS_LIB_EDIT: &str = "diff --git a/src/lib.rs b/src/lib.rs\nindex fdd656f.
 const LFS_NEW_SOURCE: &str = "diff --git a/src/fee.rs b/src/fee.rs\nnew file mode 100644\nindex 0000000..1a1cc38\n--- /dev/null\n+++ b/src/fee.rs\n@@ -0,0 +1,3 @@\n+version https://git-lfs.github.com/spec/v1\n+oid sha256:a06957a345d5e3527ae59e6781ba5f508d5e4191079a7fdea59d8e4b9f597029\n+size 183\n";
 // An LFS-tracked asset ripr never routes; its pointer is not a source change.
 const LFS_ASSET: &str = "diff --git a/model.bin b/model.bin\nindex fdd656f..1a1cc38 100644\n--- a/model.bin\n+++ b/model.bin\n@@ -2 +2 @@\n-oid sha256:8b03bb91bf9f1ae9c0121beb8e9f14d23f562002bd3ba6857f8629e30fd3ff99\n+oid sha256:a06957a345d5e3527ae59e6781ba5f508d5e4191079a7fdea59d8e4b9f597029\n";
+// A source edit that quotes a pointer line inside a raw string: real code, so
+// it must stay analyzed.
+const QUOTED_POINTER_EDIT: &str = "diff --git a/src/price.rs b/src/price.rs\nindex 1111111..2222222 100644\n--- a/src/price.rs\n+++ b/src/price.rs\n@@ -2 +2,4 @@\n-    if qty > 10 { qty * 2 } else { qty }\n+    if qty >= 10 { qty * 2 } else { qty }\n+}\n+pub const POINTER: &str = r#\"\n+oid sha256:a06957a345d5e3527ae59e6781ba5f508d5e4191079a7fdea59d8e4b9f597029\n";
 const PRICE_EDIT: &str = "diff --git a/src/price.rs b/src/price.rs\nindex 1111111..2222222 100644\n--- a/src/price.rs\n+++ b/src/price.rs\n@@ -2 +2 @@\n-    if qty > 10 { qty * 2 } else { qty }\n+    if qty >= 10 { qty * 2 } else { qty }\n";
 
 /// #17383: a source file stored in Git LFS reaches the diff as pointer lines.
@@ -500,6 +503,12 @@ fn a_git_lfs_pointer_source_is_named_unread_not_analyzed() -> TestResult {
         "the real edit must still seed a finding: {json}"
     );
     assert!(!json.to_string().contains("oid sha256"), "{json}");
+
+    // A source edit that quotes a pointer line is real code (control).
+    let (json, stderr, exit) = run("diff-lfs-quoted-pointer-control", &[QUOTED_POINTER_EDIT])?;
+    assert_eq!(exit, 0, "{stderr}");
+    assert!(lfs_limitation(&json).is_none(), "{json}");
+    assert_eq!(json["summary"]["changed_rust_files"], 1, "{json}");
 
     // An LFS asset in no routed language adds no limitation (control).
     let (json, stderr, exit) = run("diff-lfs-asset-control", &[PRICE_EDIT, LFS_ASSET])?;
