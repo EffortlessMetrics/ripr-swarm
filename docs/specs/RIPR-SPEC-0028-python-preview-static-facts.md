@@ -259,12 +259,22 @@ Test discovery:
   `yield from` is not read as an import, and an f-string whose text holds
   `__import__` or `import_module` counts as a dynamic import. A path edit is
   rebuilt only from plain literals, a `__file__` base with `dirname`,
-  `parent` or `parents[n]` steps, known path helpers and module-level names
-  bound to such a path by their only binding anywhere in the module
-  (`ROOT = Path(__file__).resolve().parent.parent`; an augmented, tuple,
-  `for`, `:=`, `with ... as` or other rebinding leaves the name unread);
-  `extend` is read only from a list or tuple literal, each item a separate
-  entry. A `Path` object not wrapped in `str(...)` adds nothing, because the
+  `parent` or exactly `parents[<integer>]` steps, known path helpers in
+  their own role (a function called, an attribute after `.`, a module before
+  `.`), and module-level names bound to such a path by one top-level
+  `NAME = expr` before the edit
+  (`ROOT = Path(__file__).resolve().parent.parent`). The name check fails
+  closed: every other appearance must be a read in an assignment's right
+  side, a `sys.path` edit's arguments, an `if`/`elif`/`while` condition, an
+  `assert` or `return` expression or an expression statement, with no `=`,
+  `:=`, `for`, `lambda` or `yield` in that span. Any other appearance (an
+  import list, a `case` pattern, an augmented, tuple, annotated, `for` or
+  `with ... as` target, a parameter, `global`, `del`, a keyword argument)
+  leaves the name unread, and a module that names `globals`, `vars`,
+  `locals`, `setattr`, `delattr`, `exec`, `eval`, `__dict__` or `modules`,
+  or star-imports, trusts no name. A list, set, dict or tuple value is not
+  a path. `extend` is read only from a list or tuple literal, each item a
+  separate entry. A `Path` object not wrapped in `str(...)` adds nothing, because the
   path-based finder ignores non-string entries. Concatenation, formatting,
   adjacent literals and any other name are not evidence.
   For a nested project

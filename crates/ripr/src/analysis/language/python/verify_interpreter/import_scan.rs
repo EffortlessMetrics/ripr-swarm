@@ -203,7 +203,7 @@ fn read_path_edits(tokens: &[Tok], at: usize, vars: &PathVars) -> Vec<PathEdit> 
     }
     slices
         .into_iter()
-        .filter_map(|slice| read_entry(slice, vars))
+        .filter_map(|slice| read_entry(slice, vars, at))
         // The path-based finder ignores a non-string `sys.path` entry, so a
         // `Path` object not wrapped in `str(...)` adds nothing.
         .filter(|value| !value.path_object)
@@ -220,14 +220,15 @@ struct PathValue {
 }
 
 /// Module-level names bound once to a path expression
-/// (`ROOT = Path(__file__).resolve().parent.parent`). A name bound more than
-/// once, inside a block, or to anything else maps to `None`.
-type PathVars = std::collections::HashMap<String, Option<PathValue>>;
+/// (`ROOT = Path(__file__).resolve().parent.parent`), with the token position
+/// of the binding. A name bound more than once, inside a block, or to
+/// anything else maps to `None`.
+type PathVars = std::collections::HashMap<String, (usize, Option<PathValue>)>;
 
 /// Read the module's simple top-level path assignments, in order, so a later
 /// one may build on an earlier one (`SRC = ROOT / 'src'`).
 fn read_path_vars(tokens: &[Tok]) -> PathVars {
-    let bindings = count_bindings(tokens);
+    let trusted = trusted_path_names(tokens);
     let mut vars = PathVars::new();
     let mut indent = 0_usize;
     let mut depth = 0_usize;
@@ -250,17 +251,14 @@ fn read_path_vars(tokens: &[Tok]) -> PathVars {
                 let end = (at + 2..tokens.len())
                     .find(|&index| matches!(tokens[index], Tok::Newline | Tok::Semi))
                     .unwrap_or(tokens.len());
-                // Trusted only when this is the name's one binding anywhere
-                // in the module (see `count_bindings`).
-                let value = if indent == 0
-                    && !vars.contains_key(name)
-                    && bindings.get(name).copied() == Some(1)
-                {
-                    read_entry(&tokens[at + 2..end], &vars)
+                // Trusted only when this is the name's one binding and every
+                // other appearance is a read (see `trusted_path_names`).
+                let value = if indent == 0 && !vars.contains_key(name) && trusted.contains(name) {
+                    read_entry(&tokens[at + 2..end], &vars, at)
                 } else {
                     None
                 };
-                vars.insert(name.clone(), value);
+                vars.insert(name.clone(), (at, value));
                 at = end;
                 continue;
             }
@@ -271,125 +269,230 @@ fn read_path_vars(tokens: &[Tok]) -> PathVars {
     vars
 }
 
-/// How many times each name is bound anywhere in the module, counted
-/// generously: a name left of a top-level `=` in its statement (tuple and
-/// annotated targets included), before an augmented assignment or `:=`,
-/// between `for` and `in`, after `as`, `def`, `class`, `global`, `nonlocal`,
-/// `del` or `import`, and a `def` or `lambda` parameter. Over-counting only
-/// makes a name untrusted.
-fn count_bindings(tokens: &[Tok]) -> std::collections::HashMap<String, usize> {
-    let mut counts = std::collections::HashMap::<String, usize>::new();
-    let mut bump = |name: &str| *counts.entry(name.to_string()).or_default() += 1;
-    // Statement-level targets: names left of the last top-level `=`.
-    let mut start = 0;
-    let mut depth = 0_usize;
-    for (index, token) in tokens.iter().enumerate() {
-        match token {
-            Tok::Lpar | Tok::Lsqb | Tok::Lbrace => depth += 1,
-            Tok::Rpar | Tok::Rsqb | Tok::Rbrace => depth = depth.saturating_sub(1),
-            Tok::Newline | Tok::Semi | Tok::Indent | Tok::Dedent if depth == 0 => {
-                let statement = &tokens[start..index];
-                let mut level = 0_usize;
-                let mut last_equal = None;
-                for (offset, token) in statement.iter().enumerate() {
-                    match token {
-                        Tok::Lpar | Tok::Lsqb | Tok::Lbrace => level += 1,
-                        Tok::Rpar | Tok::Rsqb | Tok::Rbrace => level = level.saturating_sub(1),
-                        Tok::Equal if level == 0 => last_equal = Some(offset),
-                        _ => {}
-                    }
-                }
-                for token in &statement[..last_equal.unwrap_or(0)] {
-                    if let Tok::Name { name } = token {
-                        bump(name);
-                    }
-                }
-                start = index + 1;
+/// Names that reflection can rebind without naming them as a token:
+/// `globals()['ROOT'] = ...`, `vars().update(ROOT=...)`,
+/// `setattr(sys.modules[__name__], 'ROOT', ...)`, `exec('ROOT = ...')`.
+const REFLECTION: &[&str] = &[
+    "globals", "vars", "locals", "setattr", "delattr", "exec", "eval", "__dict__", "modules",
+];
+
+/// The names whose one binding is a module-level `NAME = expr` and whose
+/// every other appearance is classified as a read. The classification fails
+/// closed: a name appearing anywhere this reading does not recognise as a
+/// read (an import list, a `case` pattern, a `for` or `with` target, a tuple
+/// or annotated target, an augmented assignment, a parameter, `global`,
+/// `del`, a keyword argument, a walrus, a comprehension, a lambda, ...) is
+/// not trusted. A module that reflects on its own namespace or star-imports
+/// trusts no name.
+///
+/// Recognised reads lie in: the right side of a `NAME = expr` statement, a
+/// `sys.path` edit's arguments, an `if`/`elif`/`while` condition, an
+/// `assert` or `return` expression, or an expression statement; and only
+/// when that span holds no `=`, `:=`, `for`, `lambda` or `yield`.
+fn trusted_path_names(tokens: &[Tok]) -> std::collections::HashSet<String> {
+    let mut trusted = std::collections::HashSet::new();
+    let reflects = tokens.iter().enumerate().any(|(index, token)| match token {
+        Tok::Name { name } => REFLECTION.contains(&name.as_str()),
+        Tok::Star => index > 0 && matches!(tokens[index - 1], Tok::Import),
+        _ => false,
+    });
+    if reflects {
+        return trusted;
+    }
+    let mut readable = vec![false; tokens.len()];
+    let mut mark = |range: std::ops::Range<usize>| {
+        let pure = tokens[range.clone()].iter().all(|token| {
+            !matches!(
+                token,
+                Tok::Equal | Tok::ColonEqual | Tok::For | Tok::Lambda | Tok::Yield
+            )
+        });
+        if pure {
+            for flag in &mut readable[range] {
+                *flag = true;
+            }
+        }
+    };
+    // Simple assignment targets, by token index, with their indentation.
+    let mut targets = std::collections::HashMap::<usize, usize>::new();
+    let mut indent = 0_usize;
+    let mut at_start = true;
+    let mut index = 0;
+    while index < tokens.len() {
+        match &tokens[index] {
+            Tok::Indent => {
+                indent += 1;
+                index += 1;
+                continue;
+            }
+            Tok::Dedent => {
+                indent = indent.saturating_sub(1);
+                index += 1;
+                continue;
+            }
+            Tok::Newline | Tok::Semi => {
+                at_start = true;
+                index += 1;
+                continue;
             }
             _ => {}
         }
-    }
-    // Every other binding form, by neighbouring tokens.
-    let mut in_for_target = false;
-    let mut in_params = 0_usize;
-    let mut in_lambda = false;
-    for (index, token) in tokens.iter().enumerate() {
-        let previous = index.checked_sub(1).and_then(|at| tokens.get(at));
-        let next = tokens.get(index + 1);
-        match token {
-            Tok::For => in_for_target = true,
-            Tok::In => in_for_target = false,
-            Tok::Lambda => in_lambda = true,
-            Tok::Colon if in_lambda => in_lambda = false,
-            Tok::Lpar if in_params > 0 => in_params += 1,
-            Tok::Lpar
-                if matches!(previous, Some(Tok::Name { .. }))
-                    && index >= 2
-                    && matches!(tokens[index - 2], Tok::Def) =>
+        if !at_start {
+            index += 1;
+            continue;
+        }
+        at_start = false;
+        let start = index;
+        // The statement's end, and its top-level `=`, `:` and augmented
+        // assignment tokens.
+        let mut depth = 0_usize;
+        let mut end = tokens.len();
+        let mut top_level_assign = false;
+        let mut first_colon = None;
+        for (offset, token) in tokens.iter().enumerate().skip(start) {
+            match token {
+                Tok::Lpar | Tok::Lsqb | Tok::Lbrace => depth += 1,
+                Tok::Rpar | Tok::Rsqb | Tok::Rbrace => depth = depth.saturating_sub(1),
+                Tok::Newline | Tok::Semi if depth == 0 => {
+                    end = offset;
+                    break;
+                }
+                Tok::Colon if depth == 0 => {
+                    first_colon.get_or_insert(offset);
+                }
+                Tok::Equal
+                | Tok::ColonEqual
+                | Tok::PlusEqual
+                | Tok::MinusEqual
+                | Tok::StarEqual
+                | Tok::SlashEqual
+                | Tok::DoubleSlashEqual
+                | Tok::PercentEqual
+                | Tok::DoubleStarEqual
+                | Tok::AmperEqual
+                | Tok::VbarEqual
+                | Tok::CircumflexEqual
+                | Tok::LeftShiftEqual
+                | Tok::RightShiftEqual
+                | Tok::AtEqual
+                    if depth == 0 =>
+                {
+                    top_level_assign = true;
+                }
+                _ => {}
+            }
+        }
+        match &tokens[start] {
+            Tok::Name { .. } if matches!(tokens.get(start + 1), Some(Tok::Equal)) => {
+                targets.insert(start, indent);
+                mark(start + 2..end);
+            }
+            Tok::If | Tok::Elif | Tok::While => {
+                if let Some(colon) = first_colon {
+                    mark(start + 1..colon);
+                }
+            }
+            Tok::Assert | Tok::Return => mark(start + 1..end),
+            Tok::Name { .. } | Tok::Lpar | Tok::String { .. }
+                if !top_level_assign && first_colon.is_none() =>
             {
-                in_params = 1;
-            }
-            Tok::Rpar if in_params > 0 => in_params -= 1,
-            Tok::Name { name } => {
-                let bound = in_for_target
-                    || in_params > 0
-                    || in_lambda
-                    || matches!(
-                        previous,
-                        Some(
-                            Tok::As
-                                | Tok::Def
-                                | Tok::Class
-                                | Tok::Global
-                                | Tok::Nonlocal
-                                | Tok::Del
-                                | Tok::Import
-                        )
-                    )
-                    || matches!(
-                        next,
-                        Some(
-                            Tok::ColonEqual
-                                | Tok::PlusEqual
-                                | Tok::MinusEqual
-                                | Tok::StarEqual
-                                | Tok::SlashEqual
-                                | Tok::DoubleSlashEqual
-                                | Tok::PercentEqual
-                                | Tok::DoubleStarEqual
-                                | Tok::AmperEqual
-                                | Tok::VbarEqual
-                                | Tok::CircumflexEqual
-                                | Tok::LeftShiftEqual
-                                | Tok::RightShiftEqual
-                                | Tok::AtEqual
-                        )
-                    );
-                if bound {
-                    bump(name);
-                }
+                mark(start..end);
             }
             _ => {}
         }
+        index = end;
     }
-    counts
+    // `sys.path` edit arguments.
+    for (index, token) in tokens.iter().enumerate() {
+        let is_name = |at: usize, wanted: &[&str]| matches!(tokens.get(at), Some(Tok::Name { name }) if wanted.contains(&name.as_str()));
+        if !matches!(token, Tok::Name { name } if name == "sys")
+            || !matches!(tokens.get(index + 1), Some(Tok::Dot))
+            || !is_name(index + 2, &["path"])
+            || !matches!(tokens.get(index + 3), Some(Tok::Dot))
+            || !is_name(index + 4, &["insert", "append", "extend"])
+            || !matches!(tokens.get(index + 5), Some(Tok::Lpar))
+        {
+            continue;
+        }
+        let mut depth = 0_usize;
+        for (close, token) in tokens.iter().enumerate().skip(index + 5) {
+            match token {
+                Tok::Lpar | Tok::Lsqb | Tok::Lbrace => depth += 1,
+                Tok::Rpar | Tok::Rsqb | Tok::Rbrace => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        mark(index + 6..close);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    // Classify every appearance; an attribute after `.` is not the name.
+    let mut bindings = std::collections::HashMap::<&str, Vec<usize>>::new();
+    let mut unread = std::collections::HashSet::<&str>::new();
+    for (index, token) in tokens.iter().enumerate() {
+        let Tok::Name { name } = token else {
+            continue;
+        };
+        if index > 0 && matches!(tokens[index - 1], Tok::Dot) {
+            continue;
+        }
+        if let Some(&indent) = targets.get(&index) {
+            bindings.entry(name).or_default().push(indent);
+        } else if !readable[index] {
+            unread.insert(name);
+        }
+    }
+    for (name, indents) in bindings {
+        if indents == [0] && !unread.contains(name) {
+            trusted.insert(name.to_string());
+        }
+    }
+    trusted
 }
 
 /// Rebuild one path expression from its tokens: plain string literals as
 /// components, a `__file__` base with `dirname`/`parent`/`parents[n]` steps,
 /// known path helpers, and names from `vars`. Anything else (another name,
 /// an operator other than `/`, an f-string, adjacent literals, a parent step
-/// after a literal or without `__file__`) yields `None`.
-fn read_entry(tokens: &[Tok], vars: &PathVars) -> Option<PathValue> {
+/// after a literal or without `__file__`, a list, tuple, set or dict, a name
+/// bound at or after `use_at`) yields `None`.
+fn read_entry(tokens: &[Tok], vars: &PathVars, use_at: usize) -> Option<PathValue> {
     let mut parts: Vec<String> = Vec::new();
     let mut from_file = false;
     let mut based = false;
     let mut ups = 0_usize;
     let mut stringified = false;
     let mut path_object = false;
-    let mut parents_pending = false;
+    // `parents[n]` is read only as exactly `parents`, `[`, an integer, `]`:
+    // the number of those tokens still expected.
+    let mut parents_pending = 0_u8;
     let mut last_was_literal = false;
-    for token in tokens {
+    // For each open bracket, whether it groups (a tuple or parenthesized
+    // expression) rather than calls or subscripts.
+    let mut groups: Vec<bool> = Vec::new();
+    for (index, token) in tokens.iter().enumerate() {
+        let previous = index.checked_sub(1).and_then(|at| tokens.get(at));
+        let call = matches!(tokens.get(index + 1), Some(Tok::Lpar));
+        let attribute = matches!(previous, Some(Tok::Dot));
+        let module = matches!(tokens.get(index + 1), Some(Tok::Dot));
+        let applies = matches!(
+            previous,
+            Some(Tok::Name { .. } | Tok::Rpar | Tok::Rsqb | Tok::String { .. })
+        );
+        if parents_pending > 0 {
+            let expected = match parents_pending {
+                3 => matches!(token, Tok::Lsqb),
+                2 => matches!(token, Tok::Int { .. }),
+                _ => matches!(token, Tok::Rsqb),
+            };
+            if !expected {
+                return None;
+            }
+            parents_pending -= 1;
+        }
         let literal = matches!(
             token,
             Tok::String {
@@ -415,30 +518,50 @@ fn read_entry(tokens: &[Tok], vars: &PathVars) -> Option<PathValue> {
             // `"src" + "/x"`, `"%s" % x` and the like build a path this
             // reading does not evaluate.
             Tok::Plus | Tok::Percent | Tok::Star | Tok::Colon | Tok::If => return None,
-            // `parents[n]` is `n + 1` steps up from the file.
-            Tok::Int { value } if parents_pending => {
-                ups += value.to_string().parse::<usize>().ok()? + 1;
-                parents_pending = false;
+            // A list, set or dict is not a path; `[` after a value subscripts.
+            Tok::Lsqb if !applies => return None,
+            Tok::Lbrace => return None,
+            Tok::Lpar | Tok::Lsqb => groups.push(matches!(token, Tok::Lpar) && !applies),
+            Tok::Rpar | Tok::Rsqb => {
+                groups.pop();
             }
+            // A comma outside any call (`SRC = 'src', 'lib'`) or inside a
+            // grouping parenthesis (`('src',)`) builds a tuple.
+            Tok::Comma if groups.last().copied().unwrap_or(true) => return None,
+            // `parents[n]` is `n + 1` steps up from the file.
+            Tok::Int { value } if parents_pending == 1 => {
+                let n = value.to_string().parse::<usize>().ok()?;
+                ups = ups.checked_add(n)?.checked_add(1)?;
+            }
+            // A helper is read only in its own role: a function when called,
+            // an attribute after `.`, a module before `.`. Anything else with
+            // that spelling (`path = 'vendor'`, `os.path.join(path, 'src')`)
+            // is a variable.
             Tok::Name { name } => match name.as_str() {
                 "__file__" if !based => from_file = true,
                 // A parent step applies to what precedes it; after a literal
                 // (`dirname('alias')`, `Path('src').parent`) it is not read.
-                "dirname" | "parent" if parts.is_empty() => ups += 1,
-                "parents" if parts.is_empty() => parents_pending = true,
+                "dirname" if call && parts.is_empty() => ups += 1,
+                "parent" if attribute && parts.is_empty() => ups += 1,
+                "parents" if attribute && parts.is_empty() => parents_pending = 3,
                 // These return a `str` path, so a `Path` inside them is fine.
-                "join" | "abspath" | "realpath" | "normpath" | "fspath" | "str" => {
+                "join" | "abspath" | "realpath" | "normpath" | "fspath" | "str" if call => {
                     stringified = true;
                 }
-                "Path" | "PurePath" | "PosixPath" | "WindowsPath" => {
+                "Path" | "PurePath" | "PosixPath" | "WindowsPath" if call => {
                     path_object |= !stringified;
                 }
-                "os" | "path" | "pathlib" | "posixpath" | "ntpath" | "resolve" | "absolute" => {}
+                "os" | "path" | "pathlib" | "posixpath" | "ntpath" if module => {}
+                "resolve" | "absolute" if attribute && call => {}
                 other => {
                     // A bound name is a base, so it must come first.
-                    let Some(Some(value)) = vars.get(other) else {
+                    // Only a binding that runs before this use counts.
+                    let Some((bound_at, Some(value))) = vars.get(other) else {
                         return None;
                     };
+                    if *bound_at >= use_at {
+                        return None;
+                    }
                     if based || from_file || ups > 0 || !parts.is_empty() {
                         return None;
                     }
@@ -453,12 +576,9 @@ fn read_entry(tokens: &[Tok], vars: &PathVars) -> Option<PathValue> {
             },
             _ => {}
         }
-        if parents_pending && !matches!(token, Tok::Name { .. } | Tok::Lsqb | Tok::Int { .. }) {
-            return None;
-        }
         last_was_literal = literal;
     }
-    if parents_pending {
+    if parents_pending > 0 {
         return None;
     }
     let from_module_dir = if from_file {
