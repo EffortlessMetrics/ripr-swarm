@@ -103,6 +103,14 @@ fn a_shared_name_beside_a_discarded_owner_value_is_not_exposed() -> Result<(), S
         "v.bumped();\n        assert_eq!(v.major, 1);",
         // A path call spelled through the type.
         "let _ = Version::bumped(&v);\n        assert_eq!(v.major, 1);",
+        // A local named like the owner is not a call of it (review on #17386).
+        "let _ = v.bumped();\n        let bumped = 1;\n        assert_eq!(v.major, bumped);",
+        // A same-named function of another type is not the owner.
+        "struct Other;\n        impl Other {\n            fn bumped(x: u64) -> u64 {\n                x\n            }\n        }\n        let _ = v.bumped();\n        assert_eq!(Other::bumped(v.major), 1);",
+        // The value is stored only after the assertion ran.
+        "let mut major = Vec::new();\n        assert_eq!(major.len() as u64 + v.major, 1);\n        major.push(v.bumped());",
+        // A closure parameter of a closure nothing feeds holds no owner value.
+        "let _ = v.bumped();\n        let _check = |major: u64| assert_eq!(major, 2);\n        assert_eq!(v.major, 1);",
     ];
     for body in cases {
         let finding = return_value_finding(body)?;

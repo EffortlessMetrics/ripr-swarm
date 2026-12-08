@@ -9,58 +9,71 @@
 //! local the test happens to call `major` is the same coincidence.
 //!
 //! When the test calls the owner itself, the call's value is in the test's
-//! hands, so an assertion can observe the changed return only through that
-//! call or a local that may hold its value. An assertion whose compared
-//! operands name neither keeps its oracle strength but no longer confirms
-//! observation through the shared name, so the finding reads
-//! `weakly_exposed` instead of `exposed`.
+//! hands, so an assertion can observe the changed return only through a call
+//! of the owner or a local that may hold such a call's value when the
+//! assertion runs. An assertion whose compared operands name neither keeps
+//! its oracle strength but no longer confirms observation through the shared
+//! name, so the finding reads `weakly_exposed` instead of `exposed`.
 //!
-//! The rule only withdraws credit where no data connection is visible, and
-//! reads every connection generously:
-//! - a local counts when any `let` initializer or later assignment that
-//!   feeds it mentions an owner call, directly or through another such local
-//!   (`locals_that_may_hold_owner_value`);
-//! - a local counts when a call stores into it: the root of a method call's
-//!   receiver or of a `&mut` argument, when another argument of that call
-//!   names an owner call or such a local (`seen.push(v.is_stable())`,
+//! A call of the owner is a method call `.owner(..)` on any receiver, a bare
+//! `owner(..)`, or a path call qualified by the owner's own type, `Self`, or
+//! a lowercase module segment. `Other::owner(..)` on another type, or a local
+//! merely named `owner`, is not one.
+//!
+//! A local may hold the value when one of these stores, starting before the
+//! assertion or inside a loop that also holds the assertion, takes from a
+//! source that names an owner call or another such local:
+//! - a `let` pattern, from its initializer;
+//! - an assignment's place root (`r.major = ..`), from its right side;
+//! - a method call's receiver root and every `&mut` argument root, from the
+//!   call's arguments (`seen.push(v.is_stable())`,
 //!   `record(&mut r, v.is_stable())`);
-//! - a name a parameter, `for`, closure, `if let` or `match` pattern binds
-//!   counts, because those bindings are not followed;
-//! - a body the parser cannot read keeps today's reading.
+//! - a `for` pattern, from its iterable; an `if let`, `while let` or `match`
+//!   pattern, from its scrutinee;
+//! - a closure parameter, from the receiver and arguments of the call the
+//!   closure is passed to (`xs.iter().map(|x| ..)`).
 //!
-//! Whether a connected operand actually carries the value (masking,
+//! A body the parser cannot read keeps today's reading, and an assertion
+//! whose text the body does not hold exactly once is read with every store
+//! counted. Whether a connected operand actually carries the value (masking,
 //! discarding inside the assertion) stays with `owner_value_sink`, which the
 //! predicate family uses (#14206). Scope: only `return_value` probes, and only
 //! tests related by a direct owner call whose body spells a call of the
-//! owner. A test that reaches the owner through a helper, an operator or a
-//! trait method it never names keeps today's token reading, since an
-//! assertion on what the helper returns may carry the owner's value.
+//! owner. A test that reaches the owner through a helper keeps today's token
+//! reading.
 //!
 //! Static evidence only: a connection says the syntax may carry the value,
 //! not that the test would fail.
 
 use super::super::rust_index::TestSummary;
-use super::owner_value_sink::locals_that_may_hold_owner_value;
 use crate::analysis::extract::{assertion_oracle_text, mask_comments_and_strings};
 use crate::analysis::syntax::parse_clean_source_file_memoized;
 use crate::domain::{ProbeFamily, RelationReason};
-use ra_ap_syntax::{AstNode, ast, ast::HasArgList};
+use ra_ap_syntax::{AstNode, SyntaxNode, TextSize, ast, ast::HasArgList, ast::HasName};
 use std::collections::BTreeSet;
 
+/// The changed owner as a test can call it.
+#[derive(Clone, Copy)]
+pub(super) struct OwnerName<'a> {
+    /// The bare name (`is_stable`).
+    pub(super) name: &'a str,
+    /// The type of an associated function (`Version`), when known.
+    pub(super) impl_type: Option<&'a str>,
+}
+
 /// Whether a token match from `assertion_text` must be withdrawn because the
-/// assertion has no visible connection to the owner call `test` makes
-/// itself.
+/// assertion has no visible connection to an owner call `test` makes itself.
 pub(super) fn token_match_misses_owner_value(
     family: &ProbeFamily,
     reason: RelationReason,
     test: &TestSummary,
     assertion_text: &str,
-    owner: Option<&str>,
+    owner: Option<OwnerName<'_>>,
 ) -> bool {
     if !matches!(family, ProbeFamily::ReturnValue) || reason != RelationReason::DirectOwnerCall {
         return false;
     }
-    let Some(owner) = owner.filter(|owner| !owner.is_empty()) else {
+    let Some(owner) = owner.filter(|owner| !owner.name.is_empty()) else {
         return false;
     };
     let body = mask_comments_and_strings(&test.body);
@@ -71,71 +84,174 @@ pub(super) fn token_match_misses_owner_value(
         return false;
     };
     let operands = mask_comments_and_strings(&operands);
-    if identifiers(&operands).any(|word| word == owner) {
+    if spells_owner_call(&operands, owner) {
         return false;
     }
-    let Some(mut holders) = locals_that_may_hold_owner_value(test, owner) else {
+    let Some(holders) = holders_at_assertion(&test.body, assertion_text, owner) else {
         return false;
     };
-    add_call_argument_holders(&test.body, owner, &mut holders);
-    !identifiers(&operands).any(|word| holders.contains(word))
+    !names_holder(&operands, &holders)
 }
 
-/// Adds the locals a call may store an owner value into: the root of a
-/// method call's receiver (`seen.push(v.is_stable())`,
-/// `r.set_major(v.is_stable())`) and the root of every `&mut` argument
-/// (`record(&mut r, v.is_stable())`), when an argument of that call names an
-/// owner call or a known holder. Repeats until nothing new is added.
-fn add_call_argument_holders(body: &str, owner: &str, holders: &mut BTreeSet<String>) {
-    let Some(parse) = parse_clean_source_file_memoized(body)
-        .or_else(|| parse_clean_source_file_memoized(&format!("fn ripr_body() {{\n{body}\n}}")))
-    else {
-        return;
+/// The locals that may hold an owner call's value where `assertion_text`
+/// runs. `None` when the body does not parse.
+fn holders_at_assertion(
+    body: &str,
+    assertion_text: &str,
+    owner: OwnerName<'_>,
+) -> Option<BTreeSet<String>> {
+    let prefix = "fn ripr_body() {\n";
+    let (parse, offset) = match parse_clean_source_file_memoized(body) {
+        Some(parse) => (parse, 0),
+        None => (
+            parse_clean_source_file_memoized(&format!("{prefix}{body}\n}}"))?,
+            prefix.len(),
+        ),
     };
-    let root = parse.tree();
-    let calls: Vec<(Option<ast::Expr>, Vec<ast::Expr>)> = root
-        .syntax()
+    let root = parse.tree().syntax().clone();
+    let mut found = body.match_indices(assertion_text).map(|(at, _)| at);
+    let assertion_at = match (found.next(), found.next()) {
+        (Some(at), None) => TextSize::try_from(at + offset).ok(),
+        _ => None,
+    };
+    let assertion_loops: Vec<SyntaxNode> = assertion_at
+        .and_then(|at| root.token_at_offset(at).right_biased())
+        .map(|token| token.parent_ancestors().filter(is_loop).collect())
+        .unwrap_or_default();
+    let reaches = |store: &SyntaxNode| match assertion_at {
+        None => true,
+        Some(at) => {
+            store.text_range().start() < at
+                || store
+                    .ancestors()
+                    .any(|ancestor| is_loop(&ancestor) && assertion_loops.contains(&ancestor))
+        }
+    };
+    let stores: Vec<Store> = root
         .descendants()
-        .filter_map(|node| {
-            if let Some(call) = ast::MethodCallExpr::cast(node.clone()) {
-                let args = call.arg_list()?.args().collect();
-                return Some((call.receiver(), args));
-            }
-            let call = ast::CallExpr::cast(node)?;
-            Some((None, call.arg_list()?.args().collect()))
-        })
+        .filter(|node| reaches(node))
+        .filter_map(Store::of)
         .collect();
+    let mut holders = BTreeSet::new();
     loop {
         let before = holders.len();
-        for (receiver, args) in &calls {
-            let feeds = args.iter().any(|arg| {
-                let text = mask_comments_and_strings(&arg.syntax().text().to_string());
-                spells_owner_call(&text, owner)
-                    || identifiers(&text).any(|word| holders.contains(word))
+        for store in &stores {
+            let feeds = store.sources.iter().any(|source| {
+                let text = mask_comments_and_strings(source);
+                spells_owner_call(&text, owner) || names_holder(&text, &holders)
             });
-            if !feeds {
-                continue;
-            }
-            if let Some(name) = receiver.as_ref().and_then(root_local) {
-                holders.insert(name);
-            }
-            for arg in args {
-                if let ast::Expr::RefExpr(reference) = arg
-                    && reference.mut_token().is_some()
-                    && let Some(name) = reference.expr().as_ref().and_then(root_local)
-                {
-                    holders.insert(name);
-                }
+            if feeds {
+                holders.extend(store.targets.iter().cloned());
             }
         }
         if holders.len() == before {
-            return;
+            return Some(holders);
         }
     }
 }
 
+/// One place a value may flow into locals: the source texts and the local
+/// names they may fill.
+struct Store {
+    sources: Vec<String>,
+    targets: Vec<String>,
+}
+
+impl Store {
+    fn of(node: SyntaxNode) -> Option<Self> {
+        let text = |node: &SyntaxNode| node.text().to_string();
+        if let Some(statement) = ast::LetStmt::cast(node.clone()) {
+            return Some(Self {
+                sources: vec![text(statement.initializer()?.syntax())],
+                targets: pattern_names(statement.pat()?.syntax()),
+            });
+        }
+        if let Some(binary) = ast::BinExpr::cast(node.clone()) {
+            if !matches!(binary.op_kind(), Some(ast::BinaryOp::Assignment { .. })) {
+                return None;
+            }
+            return Some(Self {
+                sources: vec![text(binary.rhs()?.syntax())],
+                targets: vec![root_local(&binary.lhs()?)?],
+            });
+        }
+        if let Some(each) = ast::ForExpr::cast(node.clone()) {
+            return Some(Self {
+                sources: vec![text(each.iterable()?.syntax())],
+                targets: pattern_names(each.pat()?.syntax()),
+            });
+        }
+        if let Some(matched) = ast::MatchExpr::cast(node.clone()) {
+            let targets = matched
+                .match_arm_list()?
+                .arms()
+                .filter_map(|arm| arm.pat())
+                .flat_map(|pattern| pattern_names(pattern.syntax()))
+                .collect();
+            return Some(Self {
+                sources: vec![text(matched.expr()?.syntax())],
+                targets,
+            });
+        }
+        if let Some(condition) = ast::LetExpr::cast(node.clone()) {
+            return Some(Self {
+                sources: vec![text(condition.expr()?.syntax())],
+                targets: pattern_names(condition.pat()?.syntax()),
+            });
+        }
+        let (receiver, args): (Option<ast::Expr>, Vec<ast::Expr>) =
+            if let Some(call) = ast::MethodCallExpr::cast(node.clone()) {
+                (call.receiver(), call.arg_list()?.args().collect())
+            } else {
+                let call = ast::CallExpr::cast(node)?;
+                (None, call.arg_list()?.args().collect())
+            };
+        let mut sources: Vec<String> = args.iter().map(|arg| text(arg.syntax())).collect();
+        let mut targets = Vec::new();
+        if let Some(receiver) = &receiver {
+            targets.extend(root_local(receiver));
+        }
+        let mut takes_closure = false;
+        for arg in &args {
+            match arg {
+                ast::Expr::RefExpr(reference) if reference.mut_token().is_some() => {
+                    targets.extend(reference.expr().as_ref().and_then(root_local));
+                }
+                ast::Expr::ClosureExpr(closure) => {
+                    takes_closure = true;
+                    if let Some(params) = closure.param_list() {
+                        targets.extend(pattern_names(params.syntax()));
+                    }
+                }
+                _ => {}
+            }
+        }
+        // A closure parameter takes what the receiver yields.
+        if takes_closure && let Some(receiver) = &receiver {
+            sources.push(text(receiver.syntax()));
+        }
+        Some(Self { sources, targets })
+    }
+}
+
+fn is_loop(node: &SyntaxNode) -> bool {
+    ast::ForExpr::can_cast(node.kind())
+        || ast::WhileExpr::can_cast(node.kind())
+        || ast::LoopExpr::can_cast(node.kind())
+}
+
+/// The names an `IdentPat` inside `pattern` binds.
+fn pattern_names(pattern: &SyntaxNode) -> Vec<String> {
+    pattern
+        .descendants()
+        .filter_map(ast::IdentPat::cast)
+        .filter_map(|pattern| pattern.name())
+        .map(|name| name.text().trim_start_matches("r#").to_string())
+        .collect()
+}
+
 /// The local a place expression starts from: `r` for `r`, `r.pre`,
-/// `r.items[0]` or `r.inner().log`.
+/// `r.items[0]`, `*r` or `r.inner().log`.
 fn root_local(expr: &ast::Expr) -> Option<String> {
     let mut expr = expr.clone();
     loop {
@@ -149,7 +265,7 @@ fn root_local(expr: &ast::Expr) -> Option<String> {
             ast::Expr::PathExpr(path) => {
                 let path = path.path().filter(|path| path.qualifier().is_none())?;
                 let name = path.segment()?.name_ref()?;
-                return Some(name.text().to_string());
+                return Some(name.text().trim_start_matches("r#").to_string());
             }
             _ => return None,
         };
@@ -160,24 +276,69 @@ fn is_ident(ch: char) -> bool {
     ch.is_alphanumeric() || ch == '_'
 }
 
-/// The identifier words of `text`. A raw identifier's `r#` prefix is split
-/// off by the separator, leaving the bare name.
-fn identifiers(text: &str) -> impl Iterator<Item = &str> {
-    text.split(|ch: char| !is_ident(ch))
-        .filter(|word| !word.is_empty())
+/// Whether masked `text` reads a local in `holders` as a value: a whole word
+/// that is not a field or method after `.`, not a call, and not a path
+/// segment. A raw identifier's `r#` is split off by the separator, so its
+/// bare name is read; the stray `r` can only add a connection.
+fn names_holder(text: &str, holders: &BTreeSet<String>) -> bool {
+    if holders.is_empty() {
+        return false;
+    }
+    let mut start = None;
+    for (at, ch) in text
+        .char_indices()
+        .chain(std::iter::once((text.len(), ' ')))
+    {
+        match (start, is_ident(ch)) {
+            (None, true) => start = Some(at),
+            (Some(from), false) => {
+                start = None;
+                let before = text[..from].trim_end();
+                let after = text[at..].trim_start();
+                let read_as_value = !before.ends_with('.')
+                    && !before.ends_with("::")
+                    && !after.starts_with('(')
+                    && !after.starts_with("::");
+                if read_as_value && holders.contains(&text[from..at]) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
-/// Whether masked `body` holds `owner(`, `.owner(` or `owner::<..>(` as a
-/// whole word.
-fn spells_owner_call(body: &str, owner: &str) -> bool {
-    body.match_indices(owner).any(|(start, _)| {
-        let before_ok = body[..start]
-            .chars()
-            .next_back()
-            .is_none_or(|ch| !is_ident(ch));
-        let after = &body[start + owner.len()..];
-        let after_ok = !after.starts_with(is_ident);
+/// Whether masked `text` holds a call of the owner: `.owner(`, a bare
+/// `owner(`, or `Q::owner(` where `Q` is the owner's type, `Self`, or a
+/// lowercase module segment; each also with a `::<..>` turbofish.
+fn spells_owner_call(text: &str, owner: OwnerName<'_>) -> bool {
+    text.match_indices(owner.name).any(|(start, _)| {
+        let before = &text[..start];
+        if before.chars().next_back().is_some_and(is_ident) {
+            return false;
+        }
+        let after = &text[start + owner.name.len()..];
+        if after.starts_with(is_ident) {
+            return false;
+        }
         let after = after.trim_start();
-        before_ok && after_ok && (after.starts_with('(') || after.starts_with("::<"))
+        if !(after.starts_with('(') || after.starts_with("::<")) {
+            return false;
+        }
+        let Some(qualified) = before.trim_end().strip_suffix("::") else {
+            return true;
+        };
+        let qualifier = qualified
+            .trim_end()
+            .rsplit(|ch: char| !is_ident(ch))
+            .next()
+            .unwrap_or_default();
+        qualifier == "Self"
+            || owner.impl_type == Some(qualifier)
+            || qualifier
+                .chars()
+                .next()
+                .is_some_and(|ch| ch.is_lowercase() || ch == '_')
     })
 }
