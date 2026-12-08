@@ -952,12 +952,15 @@ fn finding_json_with_config_and_counts(
             true,
         );
         canonical_gap_json(out, gap, indent + 1, true);
-    } else if finding.language == Some(LanguageId::TypeScript)
-        && finding.id.starts_with("probe:")
+    } else if matches!(
+        finding.language,
+        Some(LanguageId::TypeScript | LanguageId::JavaScript)
+    ) && finding.id.starts_with("probe:")
         && finding.id.contains(":typescript_preview:")
         && typescript_preview_card(finding).is_some()
     {
-        // TypeScript preview findings carry no `FindingCanonicalGap`, but
+        // TypeScript-family preview findings (TypeScript and JavaScript,
+        // #17343) carry no `FindingCanonicalGap`, but
         // `ripr agent repair --gap-id` and the human output already name the
         // gap; state the same content-addressed id (the shared derivation
         // `ripr agent` consumers re-derive) so machine consumers need not
