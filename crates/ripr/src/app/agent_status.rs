@@ -1256,6 +1256,24 @@ fn unconfirmed_receipt_reason(attempt: &AgentStatusRepairAttempt) -> String {
     }
 }
 
+/// The refusal for a gap whose attempts ended with it still open, naming the
+/// test an ended attempt's issued receipt says it edited (#17339): the
+/// remaining by-hand work is that test, not an existing related test the
+/// edit cage forbids changing.
+fn with_edited_test(
+    mut refusal: RepairStartRefusal,
+    ended: &[&AgentStatusRepairAttempt],
+) -> RepairStartRefusal {
+    refusal.edited_test = ended
+        .iter()
+        .filter(|attempt| attempt.disposition == "gap_open")
+        .find_map(|attempt| match &attempt.receipt {
+            AgentStatusAttemptReceipt::Issued { reading, .. } => reading.test_changed.clone(),
+            _ => None,
+        });
+    refusal
+}
+
 /// The warning that replaces a refused repair-start command (#8766).
 fn repair_start_withheld_warning(
     root_display: &str,
@@ -1518,7 +1536,7 @@ fn select_next_command(
                 warnings.push(repair_start_withheld_warning(
                     root_display,
                     seam_id,
-                    &refusal,
+                    &with_edited_test(refusal, &ended),
                     store.locator,
                 ));
                 return ended.iter().find_map(|attempt| {
@@ -1553,7 +1571,7 @@ fn select_next_command(
                     Some(refusal) => warnings.push(repair_start_withheld_warning(
                         root_display,
                         seam_id,
-                        &refusal,
+                        &with_edited_test(refusal, &ended),
                         store.locator,
                     )),
                     None => seams.push((seam_id, ended)),

@@ -3903,7 +3903,10 @@ fn unchanged_continue_restarts_only_the_selected_seam_and_preserves_the_attempt(
 /// Control for the restart above: a weak edit at the changed boundary leaves
 /// a related weakly asserting test, so the repair gate refuses a new attempt
 /// for the seam and status withholds its restart. The finish must not print a
-/// start the same build refuses.
+/// start the same build refuses. #17339: nor may it point at the receipt's
+/// `rerun agent verify` (which needs `--before`/`--after` paths) or at another
+/// `continue`; it names the edited test file and the by-hand recheck with an
+/// explicit base, and never reads the gap as closed.
 #[test]
 fn unchanged_continue_withholds_the_restart_the_gate_refuses() -> Result<(), String> {
     let fixture = Fixture::two_seam("unchanged continue withheld")?;
@@ -3936,6 +3939,39 @@ fn unchanged_continue_withholds_the_restart_the_gate_refuses() -> Result<(), Str
     assert!(
         !text.contains("Restart: ") && !text.contains("--phase before"),
         "the finish printed a start the repair gate refuses:\n{text}"
+    );
+    assert!(
+        !text.contains("rerun agent verify") && !text.contains("closed"),
+        "an ended attempt must not point at agent verify or read as closed:\n{text}"
+    );
+    assert!(
+        text.contains("this attempt has ended with the gap still open")
+            && text.contains("the test you added in `tests/pricing.rs`")
+            && text.contains("ripr check --root")
+            && text.contains("--base <commit before your source change>"),
+        "the next step names the edited test file and the by-hand recheck:\n{text}"
+    );
+    // The named route is honest: a second continue has nothing to run.
+    let second = run_ripr(root, &["continue", "--root", "."])?;
+    assert_exit(&second, 3, "second continue on the ended attempt");
+    assert_refusal_code(
+        &second,
+        "no_current_attempt",
+        "not_started",
+        "second continue",
+    );
+    // Status names the test the attempt added, not an existing related test
+    // the edit cage forbids changing, and rechecks with an explicit base.
+    let status = run_ripr(root, &["status", "--root", "."])?;
+    assert_exit(&status, 0, "status after the ended attempt");
+    let status_text = stdout_text(&status);
+    assert!(
+        status_text
+            .contains("strengthening the assertion of the test you added (`tests/pricing.rs`)")
+            && status_text.contains("leaving the existing tests unchanged")
+            && status_text.contains("--base <commit before your source change>")
+            && !status_text.contains("the oracle of the related test"),
+        "{status_text}"
     );
     Ok(())
 }
