@@ -211,7 +211,12 @@ impl str::FromStr for Unit {
 
     fn from_str(unit: &str) -> Result<Self, Self::Err> {
         match () {
-            _ if unit.eq_ignore_ascii_case("b") => Ok(Self::Byte),
+            _ if unit.eq_ignore_ascii_case("b")
+                | unit.eq_ignore_ascii_case("byte")
+                | unit.eq_ignore_ascii_case("bytes") =>
+            {
+                Ok(Self::Byte)
+            }
             _ if unit.eq_ignore_ascii_case("k") | unit.eq_ignore_ascii_case("kb") => {
                 Ok(Self::KiloByte)
             }
@@ -294,6 +299,11 @@ mod tests {
     use alloc::string::ToString as _;
 
     use super::*;
+
+    #[test]
+    fn bytes_word_is_a_unit() {
+        assert!("3 bytes".parse::<ByteSize>().is_ok());
+    }
 
     #[test]
     fn truncating_error_strings() {
