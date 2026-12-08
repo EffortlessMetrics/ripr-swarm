@@ -5,18 +5,19 @@ on:
 permissions:
   contents: read
 jobs:
-  focused:
+  paired:
+    strategy:
+      fail-fast: false
+      matrix:
+        ref: [8ab2fc5f9b775856bd5e59b030e2c1fa58343a3a, main]
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-      - name: ledger inventory
-        run: cargo test -p ripr --lib 'gap_decision_ledger'
-      - name: python and typescript analysis
-        if: always()
-        run: cargo test -p ripr --lib 'analysis::'
-      - name: metamorphic relations
-        if: always()
-        run: cargo test -p ripr --test metamorphic_relations
+          ref: ${{ matrix.ref }}
+      - name: prepare fixture dependencies
+        run: cargo xtask goldens prepare
+      - name: five cases from the broad step
+        run: cargo test -p ripr --lib -- 'analysis::classify::owner_pin::tests::json_construction' 'analysis::seam_inventory::tests::fallible_literal_full_and_compact_warm_caches_invalidate_changed_inputs'
