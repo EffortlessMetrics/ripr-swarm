@@ -195,7 +195,16 @@ fn read_path_edits(tokens: &[Tok], at: usize) -> Vec<PathEdit> {
                 value,
                 kind: StringKind::String | StringKind::RawString,
                 ..
-            } => entry.parts.push(value.clone()),
+            } => {
+                // `'.' 'src'` is one implicitly concatenated literal (`.src`),
+                // not two path components.
+                if entry.last_was_literal {
+                    entry.unresolved = true;
+                }
+                entry.parts.push(value.clone());
+                entry.last_was_literal = true;
+                continue;
+            }
             // An f-string or bytes path is not rebuilt.
             Tok::String { .. } => entry.unresolved = true,
             // `"src" + "/x"`, `"%s" % x` and the like build a path this
@@ -203,7 +212,10 @@ fn read_path_edits(tokens: &[Tok], at: usize) -> Vec<PathEdit> {
             Tok::Plus | Tok::Percent | Tok::Star | Tok::Colon | Tok::If => entry.unresolved = true,
             Tok::Name { name } => match name.as_str() {
                 "__file__" => entry.from_file = true,
-                "dirname" | "parent" => entry.ups += 1,
+                // A parent step applies to what precedes it; after a literal
+                // (`dirname('alias')`, `Path('src').parent`) it is not read.
+                "dirname" | "parent" if entry.parts.is_empty() => entry.ups += 1,
+                "dirname" | "parent" => entry.unresolved = true,
                 // Only known path helpers are transparent. Anything else
                 // (`parents[n]`, `getcwd()`, `home()`, `.format`, or a bare
                 // variable such as `BASE` or `VENDOR_ROOT`) supplies a base or
@@ -215,6 +227,7 @@ fn read_path_edits(tokens: &[Tok], at: usize) -> Vec<PathEdit> {
             },
             _ => {}
         }
+        entry.last_was_literal = false;
     }
     entries
 }
@@ -223,6 +236,7 @@ fn read_path_edits(tokens: &[Tok], at: usize) -> Vec<PathEdit> {
 #[derive(Default)]
 struct EntryReading {
     parts: Vec<String>,
+    last_was_literal: bool,
     from_file: bool,
     ups: usize,
     unresolved: bool,
@@ -232,7 +246,9 @@ impl EntryReading {
     /// The entry's directory, or `None` when it has no literal or holds
     /// something the reading does not follow.
     fn finish(self) -> Option<PathEdit> {
-        if self.unresolved || self.parts.is_empty() {
+        // A parent step without a `__file__` base (`dirname('alias')`) is not
+        // read.
+        if self.unresolved || self.parts.is_empty() || (self.ups > 0 && !self.from_file) {
             return None;
         }
         let from_module_dir = if self.from_file {

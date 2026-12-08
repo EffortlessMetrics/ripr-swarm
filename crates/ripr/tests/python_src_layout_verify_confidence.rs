@@ -316,7 +316,29 @@ fn symlinked_path_edit_resolves_through_the_file_system() -> Result<(), String> 
 fn intermediate_conftest_imports_and_path_edits_count() -> Result<(), String> {
     let through_src = "from src.acme.price import discount\n\n\ndef test_discount():\n    assert discount(10, 10) > 0\n";
     let bare = "from acme.price import discount\n\n\ndef test_discount():\n    assert discount(10, 10) > 0\n";
-    let cases: [Case; 22] = [
+    let cases: [Case; 24] = [
+        (
+            "adjacent literals concatenate into .src",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import sys\nsys.path.append('.' 'src')\n",
+                ),
+            ],
+            "medium",
+        ),
+        (
+            "dirname of the literal src adds the project directory",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import os, sys\nsys.path.insert(0, os.path.dirname('src'))\n",
+                ),
+            ],
+            "medium",
+        ),
         (
             "extend list whose entries are vendor and ../src",
             vec![
