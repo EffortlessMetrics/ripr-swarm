@@ -660,9 +660,33 @@ fn review_comments_with_admission(
         )?;
         receipt.phase("configuration", "static_rendering");
         receipt.write_atomic(&receipt_path)?;
-        let gap_ledger_path = output::pr_inline_comment_publish_plan::display_path(gap_ledger);
+        // CLI input paths resolve from the invocation directory. Persist a
+        // checkout-relative locator only after binding both paths there.
+        let bind = std::path::absolute(&input.root)
+            .and_then(|root| std::path::absolute(gap_ledger).map(|ledger| (root, ledger)));
+        let (workspace, ledger) = bind.map_err(|error| {
+            record_review_comments_error(
+                &mut receipt,
+                &receipt_path,
+                "static_rendering",
+                error.to_string(),
+            )
+        })?;
+        let render_root = if input.root == Path::new(".") {
+            input.root.as_path()
+        } else {
+            &workspace
+        };
+        // Keep an existing locator spelling when replay from the checkout
+        // already names the producer input (including absolute locators).
+        let ledger_path = if workspace.join(gap_ledger) == ledger {
+            gap_ledger.as_path()
+        } else {
+            ledger.as_path()
+        };
+        let gap_ledger_path = output::pr_inline_comment_publish_plan::display_path(ledger_path);
         let rendered_json = output::review_comments::render_gap_record_review_comments_json(
-            &input.root,
+            render_root,
             &options.base,
             &options.head,
             &input.mode,
@@ -673,7 +697,7 @@ fn review_comments_with_admission(
             record_review_comments_error(&mut receipt, &receipt_path, "static_rendering", error)
         })?;
         let rendered_md = output::review_comments::render_gap_record_review_comments_markdown(
-            &input.root,
+            render_root,
             &options.base,
             &options.head,
             &input.mode,
@@ -804,23 +828,43 @@ fn review_comments_with_admission(
     // Admit before either owner attribution or canonical inventory builds
     // an index. Changed paths can include generated/excluded files the
     // canonical corpus skips, so count their union without dropping owners.
+    // The annotation working set contains added lines only. A removal or a
+    // pure rename still needs a language disclosure in the human report.
+    let parsed = analysis::parse_unified_diff_with_metadata(&diff_text);
+    let python_changed = parsed
+        .changed_files
+        .iter()
+        .map(|file| &file.path)
+        .chain(&parsed.deleted_paths)
+        .chain(&parsed.pure_rename_paths)
+        .chain(&parsed.copy_destination_paths)
+        .chain(&parsed.binary_paths)
+        .any(|path| analysis::language::route(path) == Some(LanguageId::Python));
+    let artifact_roots = analysis::ripr_artifact_roots(
+        &input.root,
+        &analysis::seam_cache::cache_base_dir(&input.root),
+        config.perl().cache_dir(),
+    );
+    let excluded_languages = analysis::unsupported_diff_outcomes(
+        parsed.changed_files.iter().filter(|file| {
+            !parsed.pure_rename_paths.contains(&file.path)
+                && !analysis::is_ripr_artifact_path_under(&file.path, &artifact_roots)
+        }),
+        "diff_scoped_changed_files",
+    );
     let owner_files = changed_lines
         .iter()
         .map(|line| line.file.clone())
         // Test-edit disclosure also reads removed-only Rust paths. Admit
         // those inputs without adding them to current placement/selection.
-        .chain(
-            analysis::parse_unified_diff(&diff_text)
-                .into_iter()
-                .filter_map(|file| {
-                    (file
-                        .path
-                        .extension()
-                        .is_some_and(|extension| extension == "rs")
-                        && (!file.added_lines.is_empty() || !file.removed_lines.is_empty()))
-                    .then_some(file.path)
-                }),
-        )
+        .chain(parsed.changed_files.into_iter().filter_map(|file| {
+            (file
+                .path
+                .extension()
+                .is_some_and(|extension| extension == "rs")
+                && (!file.added_lines.is_empty() || !file.removed_lines.is_empty()))
+            .then_some(file.path)
+        }))
         .collect::<Vec<_>>();
     receipt.step("corpus_admission");
     receipt.write_atomic(&receipt_path)?;
@@ -1018,6 +1062,20 @@ fn review_comments_with_admission(
             output::review_comments::DEFAULT_REVIEW_MAX_SUMMARY_ITEMS
         ));
     }
+    let budget_stopped_seams = selection_builder.second_stage_stopped();
+    if let Some(pending) = budget_stopped_seams {
+        // #12940: the related-test and same-file stage ran out of its share of
+        // the budget. The selection holds only changed-line and changed-owner
+        // seams (the first-stage selection).
+        receipt.guidance_budget_partial(pending);
+        selection.warnings.push(format!(
+            "review_guidance_budget_partial: the review budget ran out before {pending} \
+             related-test and same-file seams were evaluated; only seams on changed lines and \
+             in changed owner functions are listed, so this is not an all-clear for the rest. \
+             Next step: {}",
+            receipt.timeout_repair_route("canonical_analysis")
+        ));
+    }
     // #6832 disclosure: the base/head review-comments path is seam-scoped.
     // Preview-language findings are not seams, so they are never projected as
     // comments here; without this warning an empty report is indistinguishable
@@ -1057,10 +1115,20 @@ fn review_comments_with_admission(
     )?;
     receipt.phase("route_construction", "static_rendering");
     receipt.write_atomic(&receipt_path)?;
-    let analysis_scope = output::review_comments::ReviewCommentsAnalysisScope::limited_diff_scope(
-        &working_set,
-        &scoped_inventory,
-    );
+    let mut analysis_scope =
+        output::review_comments::ReviewCommentsAnalysisScope::limited_diff_scope(
+            &working_set,
+            &scoped_inventory,
+        );
+    analysis_scope.budget_stopped_seams = budget_stopped_seams.unwrap_or(0);
+    analysis_scope.excluded_languages = excluded_languages
+        .iter()
+        .map(|child| {
+            ripr_contract::analysis::language_outcome::LanguageCompletenessRow::from_outcome(
+                child.mode, child,
+            )
+        })
+        .collect();
     let analysis_outcome = load_review_comments_analysis_outcome(
         options.check_output.as_deref(),
         &input.root,
@@ -1116,12 +1184,10 @@ fn review_comments_with_admission(
     .map_err(|error| {
         record_review_comments_error(&mut receipt, &receipt_path, "static_rendering", error)
     })?;
-    let rendered_md = output::review_comments::render_review_comments_markdown_with_scope(
+    let rendered_md = output::review_comments::render_review_comments_markdown_from_json(
         &render_context,
-        &working_set,
-        &selection,
-        &analysis_scope,
-        analysis_outcome.as_ref(),
+        &rendered_json,
+        python_changed,
     );
     enforce_review_comments_deadline(
         &mut receipt,

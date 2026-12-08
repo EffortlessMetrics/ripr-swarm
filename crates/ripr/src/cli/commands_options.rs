@@ -350,6 +350,7 @@ pub(crate) struct AssistantLoopHealthOptions {
 }
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct FirstActionOptions {
+    pub(crate) gap_base: Option<String>,
     pub(crate) root: String,
     pub(crate) pr_guidance: Option<PathBuf>,
     pub(crate) assistant_proof: Option<PathBuf>,

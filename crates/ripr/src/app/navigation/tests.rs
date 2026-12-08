@@ -456,8 +456,25 @@ fn repair_route_refusal_advisory_names_state_and_recovery() {
     assert!(
         preview.starts_with("no repair start offered: ripr has no complete repair packet")
             && preview.contains("TypeScript finding")
+            && preview.contains("Next step above")
             && !preview.contains("no seam"),
         "preview refusal must name the packet, not a seam: {preview}"
+    );
+    // A Python preview finding with no canonical gap names its packet state
+    // and points at Safe next action (what Python check prints), not Next step
+    // or "no gap ID" (#17046).
+    let py_preview = RepairRouteRefusal::PreviewPacketNotComplete {
+        language: "Python".to_string(),
+        reason: "static limitation `metaprogramming`".to_string(),
+    }
+    .advisory(gate);
+    assert!(
+        py_preview.starts_with("no repair start offered: ripr has no complete repair packet")
+            && py_preview.contains("Python finding")
+            && py_preview.contains("Safe next action above")
+            && !py_preview.contains("Next step")
+            && !py_preview.contains("no gap ID"),
+        "Python preview refusal must name the packet and Safe next action: {py_preview}"
     );
     // #9244: a finding with no canonical gap would get the same refusal
     // from the full gate, so the advisory names its own recovery.
@@ -753,4 +770,44 @@ fn worktree_flag_alone_misattributes_a_dirty_default_run() {
         CheckDiffProvenance::from_effective_source(true, false),
         CheckDiffProvenance::Worktree
     );
+}
+
+#[test]
+fn unreadable_premise_on_unborn_head_names_commit_first_not_a_rerun() -> Result<(), String> {
+    use crate::testing::fixture_git::fixture_git_ok as run_git;
+    // #16959: pilot's "rerun `ripr check`" refuses on an unborn HEAD (circular).
+    // A repair start needs a committed base, so the refusal says to commit once
+    // first; the first-commit `ripr check` it names cannot start one, so
+    // it is not offered as the way to a repair start.
+    let root = std::env::temp_dir().join(format!("ripr-16959-unborn-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+    run_git(&root, &["init", "-q"])?;
+    let fallback = || RepairRouteRefusal::SeamRouteUnavailable {
+        reason: "could not validate the prerequisites for the repair start",
+    };
+    let advisory = RepairRouteRefusal::unreadable_premise(&root, fallback()).advisory("");
+    let check = crate::domain::unborn_first_commit_check_command(&shell_arg(&bound_root(
+        &root.to_string_lossy(),
+    )));
+    assert!(
+        advisory.contains("a repair start needs a committed base; commit once first"),
+        "{advisory}"
+    );
+    assert!(
+        advisory.contains(&format!("`{check}` analyzes your `git add`-ed files")),
+        "{advisory}"
+    );
+    assert!(!advisory.contains("rerun `ripr check`"), "{advisory}");
+    // A repository with a commit keeps the fallback advisory.
+    run_git(&root, &["config", "user.name", "RIPR Test"])?;
+    run_git(&root, &["config", "user.email", "ripr@example.invalid"])?;
+    run_git(
+        &root,
+        &["commit", "--no-gpg-sign", "-q", "--allow-empty", "-m", "x"],
+    )?;
+    let committed = RepairRouteRefusal::unreadable_premise(&root, fallback()).advisory("");
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(committed.contains("rerun `ripr check`"), "{committed}");
+    Ok(())
 }

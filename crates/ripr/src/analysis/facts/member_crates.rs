@@ -53,6 +53,10 @@ pub(crate) struct ForeignDependencies {
     /// Every dependency key of any table, plus the package's own name and
     /// library name: a sysroot crate name among these is not the sysroot's.
     pub(crate) declared: BTreeSet<String>,
+    /// The package's targets read a leading `::` as the extern prelude
+    /// (edition 2018 or later, own or inherited from the workspace, with no
+    /// target overriding it). Edition 2015 reads it from the crate root.
+    pub(crate) extern_prelude_paths: bool,
 }
 
 /// Where a package's library root and its module files sit when that is not
@@ -112,6 +116,7 @@ pub(crate) struct LibraryExportSummary {
 pub(crate) struct MemberCrates {
     root: Option<PathBuf>,
     names: Arc<Mutex<ImportNames>>,
+    doctest_names: Arc<Mutex<ImportNames>>,
     /// Per (caller file directory, owner crate root): the name a library
     /// caller spells the owner's crate with (#11401).
     library_names: Arc<Mutex<ImportNames>>,
@@ -145,6 +150,7 @@ impl MemberCrates {
         Self {
             root: Some(root.to_path_buf()),
             names: Arc::default(),
+            doctest_names: Arc::default(),
             library_names: Arc::default(),
             foreign_exports: Arc::default(),
             library_exports: Arc::default(),
@@ -248,11 +254,28 @@ impl MemberCrates {
     /// owner composes under. Both paths are root-relative, as index paths
     /// are; an absolute path is used as is.
     pub(crate) fn import_names(&self, test_file: &Path, owner_root: &Path) -> Vec<String> {
+        self.test_import_names(test_file, owner_root, false)
+    }
+
+    /// Rustdoc examples bind imports using the same manifest snapshot that
+    /// admitted the example. Keep those answers apart from ordinary test imports.
+    pub(crate) fn test_import_names(
+        &self,
+        test_file: &Path,
+        owner_root: &Path,
+        doctest: bool,
+    ) -> Vec<String> {
         let Some(root) = &self.root else {
             return Vec::new();
         };
         // Fold `.` and `..` on every side alike: the analysis root is often
         // `.`, and a lexical file path no longer starts with it.
+        let selected = doctest && crate::analysis::committed_source::current_overlay().is_some();
+        let cache = if selected {
+            &self.doctest_names
+        } else {
+            &self.names
+        };
         let root = lexical(root);
         let test_file = lexical(&root.join(test_file));
         let owner_root = lexical(&root.join(owner_root));
@@ -260,20 +283,33 @@ impl MemberCrates {
             return Vec::new();
         };
         let key = (test_dir.to_path_buf(), owner_root.clone());
-        if let Some(names) = self
-            .names
-            .lock()
-            .ok()
-            .and_then(|names| names.get(&key).cloned())
-        {
+        if let Some(names) = cache.lock().ok().and_then(|names| names.get(&key).cloned()) {
             return names;
         }
         let names =
-            resolve(&root, test_dir, owner_dir, &owner_root, false, false).unwrap_or_default();
-        if let Ok(mut cache) = self.names.lock() {
+            resolve(&root, test_dir, owner_dir, &owner_root, selected, false).unwrap_or_default();
+        if let Ok(mut cache) = cache.lock() {
             cache.insert(key, names.clone());
         }
         names
+    }
+
+    /// The selected library roots, root-relative as index paths are. `None`
+    /// when the library inventory is unknown; a root outside the analysis
+    /// root is left out.
+    pub(crate) fn library_root_files(&self) -> Option<Vec<PathBuf>> {
+        let read_root = self.root.as_ref()?;
+        let root = lexical(read_root);
+        let roots = self
+            .library_roots
+            .get_or_init(|| selected_library_roots(read_root))
+            .as_ref()?;
+        Some(
+            roots
+                .iter()
+                .filter_map(|file| file.strip_prefix(&root).ok().map(Path::to_path_buf))
+                .collect(),
+        )
     }
 
     /// The one crate identifier through which the library of the package
@@ -1063,15 +1099,22 @@ impl MemberCrates {
     /// a moved or non-default root, or for any manifest value it cannot read.
     fn default_library_package(&self, crate_root: &Path) -> Option<Package> {
         let root = self.root.as_ref()?;
+        // Target discovery and doctest settings must describe the same manifest
+        // as the feature table, even for a fence without a feature gate.
+        let snapshot = crate::analysis::committed_source::current_overlay().is_some();
         if !crate_root.ends_with(Path::new("src").join("lib.rs"))
-            || !self.is_default_target_root(crate_root)
+            || !self.default_target_root_with_flags_snapshot(
+                crate_root,
+                &["autolib", "autobins"],
+                snapshot,
+            )
         {
             return None;
         }
         let root = lexical(root);
         let crate_root = lexical(&root.join(crate_root));
         let directory = crate_root.parent().and_then(Path::parent)?;
-        let (package, _) = nearest_package(&root, directory)?;
+        let (package, _) = nearest_package_snapshot(&root, directory, snapshot)?;
         if package.directory != directory || !is_default_library_root(&package, &crate_root) {
             return None;
         }
@@ -1137,10 +1180,8 @@ impl MemberCrates {
         &self,
         package: &Package,
     ) -> Option<std::collections::BTreeSet<String>> {
-        // Package selection reads the worktree; the feature table is
-        // read where the analyzed sources are read, so a dirty `Cargo.toml`
-        // cannot add a default feature the analyzed commit lacks (review of
-        // #12368). With no committed overlay active this is the worktree file.
+        // Read the feature table where the analyzed sources are read, so a dirty
+        // manifest cannot add a default feature the analyzed commit lacks (#12368).
         let manifest = self.analyzed_manifest(package)?;
         let Some(table) = manifest.get("features") else {
             return Some(std::collections::BTreeSet::new());
@@ -1694,7 +1735,48 @@ fn foreign_dependency_names_in(root: &Path, directory: &Path) -> Option<ForeignD
         })
         .map(|(name, _)| name)
         .collect();
-    Some(ForeignDependencies { foreign, declared })
+    let extern_prelude_paths = extern_prelude_paths(&package.manifest, &manifests);
+    Some(ForeignDependencies {
+        foreign,
+        declared,
+        extern_prelude_paths,
+    })
+}
+
+/// Whether every target of the package with `manifest` is edition 2018 or
+/// later, so a leading `::` starts in the extern prelude (#16078). The
+/// edition is the package's own or, with `edition.workspace = true`, the
+/// workspace's `[workspace.package]` one among `manifests`. A missing
+/// edition is 2015; an unknown one, or any target that sets its own
+/// edition, answers `false`.
+fn extern_prelude_paths(manifest: &toml::Table, manifests: &[(PathBuf, toml::Table)]) -> bool {
+    let edition = manifest
+        .get("package")
+        .and_then(|package| package.get("edition"));
+    let edition = match edition {
+        Some(toml::Value::Table(spec))
+            if spec.get("workspace").and_then(toml::Value::as_bool) == Some(true) =>
+        {
+            manifests.iter().find_map(|(_, manifest)| {
+                manifest
+                    .get("workspace")?
+                    .get("package")?
+                    .get("edition")?
+                    .as_str()
+            })
+        }
+        Some(edition) => edition.as_str(),
+        None => None,
+    };
+    let target_sets_edition = ["lib", "bin", "test", "bench", "example"]
+        .iter()
+        .filter_map(|kind| manifest.get(*kind))
+        .flat_map(|targets| match targets {
+            toml::Value::Array(targets) => targets.iter().collect::<Vec<_>>(),
+            target => vec![target],
+        })
+        .any(|target| target.get("edition").is_some());
+    matches!(edition, Some("2018" | "2021" | "2024")) && !target_sets_edition
 }
 
 /// The import name a dependency entry gives the owner's library, when the

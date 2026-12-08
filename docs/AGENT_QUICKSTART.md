@@ -49,7 +49,7 @@ variant requires a full JSON report for ordinary completion.
 
 ## What `--agents` does to your files
 
-- It writes a short block (about 700 tokens) between `<!-- ripr:agents:begin ... -->`
+- It writes a short block (about 3.4 KB, roughly 900 tokens) between `<!-- ripr:agents:begin ... -->`
   and `<!-- ripr:agents:end -->` markers.
 - A missing file is created. An existing file keeps all of your content; the
   section is appended after it.
@@ -71,13 +71,13 @@ loop, so you can paste it by hand into any agent instruction file.
 ripr reads your diff and says which changed lines no test would notice. It never runs
 tests or mutants; "exposed" is static evidence only. It does not edit files.
 
-Before you start: commit the source change; `/target/` must be in .gitignore.
-Only edit tests. Never change production code to make a gap go away.
-Keep the same --base and source options for every check below.
+Before you start: save the source change in the worktree; do not commit it just for this loop.
+Only edit tests; never change production code to make a gap go away. Resolve the intended base
+to a commit once (`git rev-parse <branch>`) and pass `--worktree` with that fixed `--base <sha>`
+to every check; untracked files are invisible until `git add -N PATH`; `/target/` in .gitignore.
 
 Loop (max 3 rounds per gap):
-1. FIND    `ripr check --quiet --format agent` (no default branch: add `--base <branch>`;
-           committed on it yourself: `--base <sha of HEAD~N>`, N = your commits; a sha stays fixed).
+1. FIND    `ripr check --quiet --format agent --worktree --base <sha>`.
            Read gap, test and next lines. Exit 0 can still mean gaps; 2/3 = stop (read stderr).
 2. DETAIL  Skip when `missing=` is one code value (`missing=total == 100`): not `-`, a sentence, `…` or `(+N more)`.
            Otherwise follow the printed `ripr explain ...` with its selector and scope. Add `--format agent`
@@ -87,21 +87,21 @@ Loop (max 3 rounds per gap):
            assert_eq! on exact values for every changed field, branch and boundary (below,
            equal, above). Not `.is_some()`, `.is_empty()`, `<=`, or only whole-struct equality.
 4. VERIFY  `cargo test <your_test_name>` must pass. Then run `ripr check --quiet --format agent`
-           once more on the same root, base and saved source (new files need `git add -N PATH`).
-           Check its exit status before reading it; do not change inputs before DONE.
+           once more with the same root, `--base` and `--worktree` on the saved source (new files
+           need `git add -N PATH`); check its exit status before reading it, and change no inputs before DONE.
 5. DONE    Use that same report; require exit 0 and its last line `verify=complete|...` or
            `verify=complete_with_limits|...` (only analyzer limits remain; report its `limits=`).
-           `verify=refused`, a missing `verify=` line, or a cut-off report mean STOP; `done=` or an empty gap list alone is never enough.
-           If gaps remain, return to FIND; if inputs change, repeat VERIFY before DONE.
+           `verify=refused` with gap rows: return to FIND; if inputs change, repeat VERIFY before DONE.
+           `verify=refused` with `gaps=0`, a missing `verify=` line, or a cut-off report means STOP; `done=` or an empty gap list alone is never enough.
            Report tests and static result; this does not establish runtime bug detection.
 
 STOP and report instead of looping when:
 - the outcome names empty scope, no changed behavior, partial analysis, unsupported input or failed analysis;
-- verify is refused and the top finding says "Analyzer limit" / "Tests cannot close this static-analysis limitation";
+- verify is refused with `gaps=0`: only `limits=` remain (analyzer limits; human output says "Analyzer limit"); report them as unproven;
 - the same gap remains after 3 exact-assert tests (it may be an equivalent change, e.g. `>` vs
   `>=` where both branches return the same value); or `ripr check` exits 2 or 3.
 
-Optional guided repair (Rust seams ripr can bind to one test file):
+Optional guided repair (Rust seams ripr can bind to one test file; it needs committed production code, so commit that change first — tests stay editable):
   `ripr repair <seam-id-or-probe-id> --root .` -> edit only the named test file -> `ripr continue`
   If it refuses (exit 2 or 3), fall back to steps 3-5. `ripr status --root .` resumes an attempt.
 
@@ -111,9 +111,10 @@ MCP is optional and read-only; the CLI above is cheaper. Setup: ripr init --mcp
 
 ## Optional: register the MCP server
 
-The MCP server exposes a bounded, read-only evidence workflow. Start with
-`ripr_workspace_status`, call `ripr_refresh`, then use `ripr_list_gaps` and
-`ripr_get_gap` to inspect one selected item. `ripr_prepare_repair` prepares an
+The MCP server exposes a bounded, read-only evidence workflow. For a known
+workspace start with `ripr_refresh`, then use `ripr_list_gaps` and
+`ripr_get_gap` to inspect one selected item; `ripr_workspace_status` is for
+diagnosis and polling an in-flight refresh, not a prerequisite. `ripr_prepare_repair` prepares an
 eligible item's in-memory transaction or reports the typed limitation. It does
 not edit source or tests, run verification, or create a durable CLI attempt.
 See the [progressive MCP flow](interop/mcp.md#progressive-flow) for repair
@@ -124,10 +125,10 @@ tracked edits when any exist; pass `source: "committed"` or
 `source: "worktree"` to force one, and repeat any explicit `base` on each
 refresh. The server does not watch the worktree.
 
-The CLI loop above is cheaper. The default MCP tool list alone is about 12 KB
-(12,075 bytes on the wire) at every session start. Register it only if your
-agent prefers tools. `ripr` must be on
-`PATH`.
+The CLI loop avoids the MCP startup cost. Fetching the default MCP tool list
+adds about 12 KB to a session.
+
+Register the server if your agent prefers tools. `ripr` must be on `PATH`.
 
 | Agent | Register |
 | --- | --- |

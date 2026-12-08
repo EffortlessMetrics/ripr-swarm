@@ -229,6 +229,67 @@ Test discovery:
   carry this one decision; renderers never read the filesystem, and the
   native pytest route accepts only `python`, `.venv/bin/python` or
   `venv/bin/python` as its program
+- a `src/`-layout project (packages under `src/`, no `src/__init__.py`)
+  imports its own package only when something puts it on the import path
+  (#15619). When nothing statically does, a pytest route run from that
+  project directory drops from `high` to `medium`, because it fails with
+  `found no collectors` until the project is installed. Established means a
+  pytest `pythonpath` setting naming `src` (`pyproject.toml`, `pytest.ini`,
+  `setup.cfg`, `tox.ini`), a `conftest.py` pytest loads for the test (the
+  project directory and every directory down to the test's) whose code
+  calls `sys.path.insert`, `append` or `extend` with a path that resolves to
+  the project's own `src` (rebuilt from the call's string literals, relative
+  to the project directory, or to the conftest's directory when it starts
+  from `__file__`, then resolved through the file system so a symlink before
+  `..` is followed; `'vendor/src'`, a missing directory or another project's
+  absolute `src` does not count), or the project venv's `site-packages` holding the package, an
+  `__editable__` hook or a `.pth` naming a `src` directory. The cap is
+  skipped only when the test file and those `conftest.py` files are read
+  and none may need `src` on the import path: `python -m pytest` puts the
+  project directory on `sys.path`, so `from src.pkg import ...` resolves
+  `src` as a namespace package and keeps `high`. The files are read with the
+  Python lexer, so strings, comments, continuations and one-line compound
+  statements are handled as Python handles them (#17314). It fails closed: a
+  bare import of a `src` package, an import of a helper module beside the
+  project or test (relative imports included), `importlib.import_module` or
+  `__import__` of such a module or of anything but a complete plain string
+  literal, the name `pytest_plugins` in code, a literal write to the current
+  module's plugin key (#17320), and a test or conftest file
+  that cannot be read or tokenized all keep the cap. An unreadable or
+  untokenizable module keeps the cap even beside path evidence (#17321).
+  The plugin check recognizes a literal `pytest_plugins` key assigned through
+  `globals()` or `sys.modules[__name__].__dict__`, and a literal attribute
+  set by `setattr(sys.modules[__name__], ...)`. A single text literal is
+  compared by its decoded value, including Unicode prefixes and raw-string
+  semantics. The check does not resolve aliases
+  or computed keys. A string mention alone supplies no plugin evidence.
+  `yield from` is not read as an import, and an f-string whose text holds
+  `__import__` or `import_module` counts as a dynamic import. A path edit is
+  rebuilt only from plain literals, a `__file__` base with `dirname`,
+  `parent` or exactly `parents[<integer>]` steps, known path helpers in
+  their own role (a function called, an attribute after `.`, a module before
+  `.`), and module-level names bound to such a path by one top-level
+  `NAME = expr` before the edit
+  (`ROOT = Path(__file__).resolve().parent.parent`). The name check fails
+  closed: every other appearance must be a read in an assignment's right
+  side, a `sys.path` edit's arguments, an `if`/`elif`/`while` condition, an
+  `assert` or `return` expression or an expression statement, with no `=`,
+  `:=`, `for`, `lambda` or `yield` in that span. Any other appearance (an
+  import list, a `case` pattern, an augmented, tuple, annotated, `for` or
+  `with ... as` target, a parameter, `global`, `del`, a keyword argument)
+  leaves the name unread, as does the name's spelling inside any string
+  literal. A module that names `globals`, `vars`, `locals`, `setattr`,
+  `delattr`, `getattr`, `exec`, `eval`, `__dict__`, `modules`, `_getframe`,
+  `f_globals`, `f_locals`, `builtins`, `__builtins__`, `__import__` or
+  `import_module`, or star-imports, trusts no name. A list, set, dict or tuple value is not
+  a path. `extend` is read only from a list or tuple literal, each item a
+  separate entry. A `Path` object not wrapped in `str(...)` adds nothing, because the
+  path-based finder ignores non-string entries. Concatenation, formatting,
+  adjacent literals and any other name are not evidence.
+  For a nested project
+  the test path is taken relative to that project. A test file
+  under `src/` is left alone: pytest's default import mode puts its package
+  root on `sys.path`
 
 The default name prefix is case-sensitive and does not require an underscore:
 `test`, `testCamelCase`, and `test_with_underscore` all qualify. `_test_private`,
@@ -1459,6 +1520,25 @@ witness. An operator flip (`==` -> `!=`), an identity test (`is`) and a `!=`
 edit that also changes the text around the comparison (`n != 11 and on` ->
 `n != 10 or on`) stay outside this gate.
 
+For a direct multi-argument function or method call, a test cannot witness
+a change if a straight-line setup or a supplied argument demonstrably raises
+before entry (#16324). The generic reader checks candidate promotions for
+absent names, division of literal numbers by zero, unhashable literal keys or
+members, calls to names bound to noncallable literals, and arguments a parsed
+fixed function signature rejects. It reclassifies
+with the failing test set aside so a separate runnable assertion can still
+supply the witness. Opaque arguments, loop-bound values, callbacks and fixture
+paths retain the existing readers’ evidence. Existing negative findings retain
+their boundary-specific explanation.
+
+In literal pytest case tables, a demonstrably invalid `pytest.param(..., id=...)`
+or a failed lookup in that expression prevents module collection. This includes
+decorators inside eagerly defined helper classes. A function-local class is
+deferred until the function runs. Defined values of unknown type, including
+computed IDs, do not establish a collection failure. At module and class scope,
+the reader follows the selected suite of a literal Boolean `if`, including its
+`else`. Other modules retain their independent test evidence.
+
 For an adjacent `>`/`>=` or `<`/`<=` while-bound edit with an unchanged
 integer bound, a closed generator walk can resolve a rebound parameter. It
 accepts only an owner consisting of the loop, whose body is `yield name`
@@ -1940,7 +2020,15 @@ commands then follow that card's route instead of the diff-first
 command, unless the card carries one; then the test edit, the card's verify
 command, and the receipt command), and that `ripr first-pr`
 can route an existing Python preview GapRecord into a preview-limited
-start-here packet for a Python project root. The first-PR mapping also covers
+start-here packet for a Python project root. A Python project root is one with
+Python markers or source at the root, or one whose resolved `ripr.toml` (its
+own or one inherited from an ancestor, as `ripr check` resolves it) explicitly
+enables Python while Python source sits below it (a nested `py/pyproject.toml`
+layout `ripr check` already analyzes, #15573); first-pr's root admission,
+project preflight row and check-output ledger route share that one decision.
+No config, a config enabling only another language, or a tooling-only
+`pyproject.toml` with no Python source does not admit the root, and the
+`wrong_root` reason names any Python packages found below it. The first-PR mapping also covers
 the direct `--check-output <check.json>` bridge that materializes the
 check-output-derived gap decision ledger before selecting the same preview
 Python repair card. When that start-here packet ends with a

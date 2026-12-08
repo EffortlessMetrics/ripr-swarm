@@ -35,16 +35,16 @@ const REQUIRED_GATES: &[(&str, &str)] = &[
         "cargo xtask check-evidence-promotion-honesty",
     ),
     (
+        "goldens_fixtures",
+        "cargo xtask goldens check-with-fixtures",
+    ),
+    (
         "all_features_check",
         "cargo clippy -p ripr --all-targets --all-features -- -D warnings",
     ),
     (
         "clippy",
         "cargo clippy --workspace --all-targets -- -D warnings",
-    ),
-    (
-        "goldens_fixtures",
-        "cargo xtask goldens check-with-fixtures",
     ),
     (
         "capability_producers",
@@ -2441,4 +2441,111 @@ fn check_fresh_golden_steps(source: &str) -> Result<(), String> {
         return Err("fresh merge, golden producer and cleanup must bind the admitted PR and one disposable worktree".into());
     }
     Ok(())
+}
+
+// #14500: a merge group stops once a hosted lane has actually failed, so the
+// queue ejects the entry instead of waiting for the rest of a doomed group. The
+// stop may only shorten a failure: it is queue-only, triggered by a concluded
+// `failure`, runs no candidate code, and the always-run summary still fails on
+// the cancelled lane.
+fn failed_group_stop_violations(routed: &str) -> Vec<String> {
+    let mut findings = Vec::new();
+    for (job, lane) in [
+        ("stop-group-after-gate-failure", "rust-github"),
+        ("stop-group-after-test-failure", "rust-github-tests"),
+    ] {
+        let Some(body) = job_body(routed, job) else {
+            findings.push(format!("{job}: missing or duplicated"));
+            continue;
+        };
+        let expected_if = format!(
+            "    if: ${{{{ !cancelled() && github.event_name == 'merge_group' && needs.{lane}.result == 'failure' }}}}\n"
+        );
+        for required in [
+            format!("    needs: [{lane}]\n"),
+            expected_if,
+            "    permissions:\n      actions: write\n    steps:\n".to_owned(),
+            "        run: gh run cancel \"$RUN_ID\" --repo \"$REPO\"\n".to_owned(),
+            "          RUN_ID: ${{ github.run_id }}\n".to_owned(),
+        ] {
+            if !body.contains(&required) {
+                findings.push(format!("{job}: lost `{}`", required.trim()));
+            }
+        }
+        for forbidden in ["uses:", "checkout", "cargo", "contents:", "always()"] {
+            if body.contains(forbidden) {
+                findings.push(format!("{job}: must not contain `{forbidden}`"));
+            }
+        }
+    }
+    let Some(result) = job_body(routed, "result") else {
+        findings.push("result: missing".to_owned());
+        return findings;
+    };
+    for required in [
+        "    if: always()\n",
+        "      - name: Summarize routed result\n        if: always()\n",
+        "elif [ \"$GITHUB_RESULT\" != \"success\" ]; then status=fail",
+        "elif [ \"$GITHUB_TESTS_RESULT\" != \"success\" ]; then status=fail",
+    ] {
+        if !result.contains(required) {
+            findings.push(format!("result: lost `{}`", required.trim()));
+        }
+    }
+    findings
+}
+
+#[test]
+fn failed_merge_group_stop_only_shortens_a_confirmed_failure() {
+    assert_eq!(failed_group_stop_violations(ROUTED), Vec::<String>::new());
+    let gate_if = "    if: ${{ !cancelled() && github.event_name == 'merge_group' && needs.rust-github.result == 'failure' }}\n";
+    for (from, to) in [
+        // No explicit status function means GitHub implicitly checks success().
+        (
+            gate_if,
+            "    if: github.event_name == 'merge_group' && needs.rust-github.result == 'failure'\n",
+        ),
+        (
+            "    if: ${{ !cancelled() && github.event_name == 'merge_group' && needs.rust-github-tests.result == 'failure' }}\n",
+            "    if: github.event_name == 'merge_group' && needs.rust-github-tests.result == 'failure'\n",
+        ),
+        // Admission or manual diagnostics would lose their complete outcome.
+        (
+            gate_if,
+            "    if: ${{ !cancelled() && needs.rust-github.result == 'failure' }}\n",
+        ),
+        // A lane that has not failed must never be stopped.
+        (
+            gate_if,
+            "    if: ${{ !cancelled() && github.event_name == 'merge_group' && needs.rust-github.result != 'success' }}\n",
+        ),
+        // The stop job must not run candidate code with a write token.
+        (
+            "      - name: Cancel the remaining jobs of this merge group\n",
+            "      - uses: actions/checkout@v6\n      - name: Cancel the remaining jobs of this merge group\n",
+        ),
+        // A cancelled lane must still reach the failing summary.
+        (
+            "      - name: Summarize routed result\n        if: always()\n",
+            "      - name: Summarize routed result\n        if: success()\n",
+        ),
+        (
+            "elif [ \"$GITHUB_TESTS_RESULT\" != \"success\" ]; then status=fail",
+            "elif [ \"$GITHUB_TESTS_RESULT\" = \"failure\" ]; then status=fail",
+        ),
+    ] {
+        let changed = ROUTED.replacen(from, to, 1);
+        assert_ne!(changed, ROUTED, "control must engage: {from}");
+        assert!(
+            !failed_group_stop_violations(&changed).is_empty(),
+            "mutation must violate the contract: {to}"
+        );
+    }
+    let removed = ROUTED.replacen(
+        "  stop-group-after-test-failure:\n",
+        "  stop-group-after-test-failure-renamed:\n",
+        1,
+    );
+    assert_ne!(removed, ROUTED);
+    assert!(!failed_group_stop_violations(&removed).is_empty());
 }

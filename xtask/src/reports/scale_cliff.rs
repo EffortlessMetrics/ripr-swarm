@@ -901,10 +901,7 @@ mod tests {
 
     impl TempRepo {
         fn create(label: &str) -> Result<Self, String> {
-            let stamp = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|duration| duration.as_nanos())
-                .unwrap_or_default();
+            let stamp = crate::tests::unique_temp_suffix();
             let root = std::env::temp_dir().join(format!("ripr-scale-cliff-{label}-{stamp}"));
             fs::create_dir_all(&root).map_err(|err| format!("create fixture repo: {err}"))?;
             Ok(Self { root })

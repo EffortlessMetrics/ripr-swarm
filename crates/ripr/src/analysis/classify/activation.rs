@@ -1658,14 +1658,12 @@ fn exact_operand_for_row(
                 let value = if let Some(literal) = super::helper_transfer::strict_literal(argument)
                 {
                     literal
-                } else if let Some(cell) = owner_parameters
-                    .iter()
-                    .position(|parameter| parameter.as_str() == argument.trim())
-                    .and_then(|position| row.get(position))
-                {
-                    cell.value.clone()
                 } else {
-                    return None;
+                    let cell = owner_parameters
+                        .iter()
+                        .position(|parameter| parameter.as_str() == argument.trim())
+                        .and_then(|position| row.get(position))?;
+                    cell.value.clone()
                 };
                 bound.insert(parameter, value);
             }
@@ -4690,6 +4688,7 @@ pub(in crate::analysis) fn repo_seam_arm_selected(
     owner: &FunctionSummary,
     related_tests: &[&TestSummary],
     index: &crate::analysis::rust_index::RustIndex,
+    pin_syntax: &super::OwnerPinSyntax,
 ) -> bool {
     let Some(probe) = repo_seam_arm_probe(file, line, owner) else {
         return false;
@@ -4705,16 +4704,77 @@ pub(in crate::analysis) fn repo_seam_arm_selected(
     let selector = selector
         .in_workspace(index, related_tests.iter().map(|test| test.file.as_path()))
         .with_table_rows(related_tests.iter().copied());
+    // The caller's body cannot establish a receiver inside a borrowed helper.
+    // Admit only free-function loans here. Ordinary inline assertions do not
+    // need the helper syntax lookup.
+    let selector = if matches!(
+        owner.item.container,
+        crate::analysis::facts::FunctionContainer::Free
+    ) {
+        selector.with_helper_loans(
+            related_tests.iter().copied().filter(|test| {
+                test.assertions
+                    .iter()
+                    .any(|assertion| !(test.start_line..=test.end_line).contains(&assertion.line))
+            }),
+            pin_syntax,
+            index,
+        )
+    } else {
+        selector
+    };
     let context =
         super::context::ProbeContext::new(&probe, Some(owner), Vec::new(), false, index, true);
     related_tests.iter().any(|test| {
-        arm_reading_test_names_owner(&context, index, owner, test, unique)
+        // #16942: a default `cargo test` never runs an `#[ignore]`d test, so
+        // its inputs select no arm.
+        !test_may_be_ignored(test)
+            && arm_reading_test_names_owner(&context, index, owner, test, unique)
             && (selector.some_call_selects(test)
                 || test
                     .assertions
                     .iter()
                     .any(|assertion| selector.lent_selects(test, assertion)))
     })
+}
+
+/// The repair-start view of the shared arm reading: for each related test,
+/// whether one of its direct owner calls passes an input the arm reading
+/// ([`super::arm_selection::ArmSelector`]) reads as selecting the
+/// `match_arm` seam on `line` of `owner`. Unlike [`repo_seam_arm_selected`],
+/// an input lent by a helper or a table row is not read: a repair start
+/// names a test whose own call runs the arm. The arm's result must be the
+/// owner's return value (a tail `match` the owner always reaches, not
+/// consumed before it returns), so an exact assertion on the call's result
+/// reads this arm's value. `None` when the arm cannot be read that way, so
+/// the caller withholds; an `#[ignore]`d test or one whose owner name may
+/// resolve elsewhere reads `false`.
+pub(in crate::analysis) fn repo_seam_arm_direct_selections(
+    file: &std::path::Path,
+    line: usize,
+    owner: &FunctionSummary,
+    related_tests: &[&TestSummary],
+    index: &crate::analysis::rust_index::RustIndex,
+) -> Option<(String, Vec<bool>)> {
+    let probe = repo_seam_arm_probe(file, line, owner)?;
+    let selector = super::arm_selection::ArmSelector::establish(&probe, owner)?;
+    if !selector.match_is_tail() || selector.result_remapped() {
+        return None;
+    }
+    let unique = arm_reading_owner_identity(owner, index)?;
+    let selector =
+        selector.in_workspace(index, related_tests.iter().map(|test| test.file.as_path()));
+    let context =
+        super::context::ProbeContext::new(&probe, Some(owner), Vec::new(), false, index, true);
+    let selections = related_tests
+        .iter()
+        .map(|test| {
+            !test_may_be_ignored(test)
+                && arm_reading_test_names_owner(&context, index, owner, test, unique)
+                && selector.some_call_selects(test)
+        })
+        .collect();
+    Some((selector.scrutinee().to_string(), selections))
 }
 
 /// #15401: whether every `match` arm holding `line` of `owner` is read as
@@ -4729,14 +4789,31 @@ pub(in crate::analysis) fn repo_seam_arm_selected(
 pub(in crate::analysis) fn repo_seam_enclosing_arms_selected(
     file: &std::path::Path,
     line: usize,
+    column: Option<usize>,
     owner: &FunctionSummary,
     related_tests: &[&TestSummary],
     index: &crate::analysis::rust_index::RustIndex,
+    pin_syntax: &super::OwnerPinSyntax,
 ) -> bool {
-    super::arm_selection::enclosing_arms(owner, line)
+    super::arm_selection::enclosing_arms(owner, line, column)
         .into_iter()
         .all(|arm| {
-            if repo_seam_arm_selected(file, arm.head_line, owner, related_tests, index) {
+            if arm.stripped {
+                return false;
+            }
+            // The shared reading reads the head line's first pattern, so an
+            // arm after another on its line (`true => 1, false => 2,`) takes
+            // only the emptiness reading below (#16945).
+            if arm.first_on_head_line
+                && repo_seam_arm_selected(
+                    file,
+                    arm.head_line,
+                    owner,
+                    related_tests,
+                    index,
+                    pin_syntax,
+                )
+            {
                 return true;
             }
             let Some(emptiness) = &arm.emptiness else {
@@ -4758,13 +4835,27 @@ pub(in crate::analysis) fn repo_seam_enclosing_arms_selected(
                 true,
             );
             related_tests.iter().any(|test| {
-                arm_reading_test_names_owner(&context, index, owner, test, unique)
+                // #16942: an `#[ignore]`d test never runs by default.
+                !test_may_be_ignored(test)
+                    && arm_reading_test_names_owner(&context, index, owner, test, unique)
                     && !test_file_may_rebind_assertions(index, test)
                     // A `#[should_panic]` test passes when an earlier
                     // statement panics, so a later call may never run.
                     && !test.attrs.iter().any(|attr| attr.contains("should_panic"))
                     && emptiness.some_call_selects(owner, &roots, test)
             })
+        })
+}
+
+/// #16942: whether a default `cargo test` may skip `test`: it is
+/// `#[ignore]`d, or a `cfg_attr` may introduce `ignore` under a predicate ripr
+/// cannot settle (`cfg_attr(not(feature = "slow"), ignore)`); a known-false
+/// predicate (`cfg_attr(any(), ignore)`) does not. Arm credit fails closed, so
+/// a test that may not run selects no arm.
+fn test_may_be_ignored(test: &TestSummary) -> bool {
+    super::gap_admission::is_ignored(test)
+        || test.attrs.iter().any(|attr| {
+            crate::analysis::facts::cfg_predicates::attribute_may_introduce(attr, "ignore")
         })
 }
 

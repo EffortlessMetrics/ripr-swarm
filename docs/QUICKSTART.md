@@ -126,9 +126,9 @@ For another installation method or a pinned server, see
 Not in the 0.10.0 release: `ripr completions` is in 0.11 development builds
 only, so check that `ripr completions --help` works before relying on this.
 It prints a script for `bash`, `zsh`, `fish` or `powershell` that completes
-command names and the word after a command, such as `cache status`. It does
-not complete flags. It prints to your terminal and changes nothing until you
-load it. In Bash:
+command names, subcommands such as `cache status`, per-command flags, and
+closed flag values (such as `--format` and `--ci`). It prints to your terminal
+and changes nothing until you load it. In Bash:
 
 ```bash
 source <(ripr completions bash)
@@ -727,7 +727,7 @@ line `ripr` prints. The common ones:
 | --- | --- |
 | Cargo installation fails. | Check the first Cargo error and `rustc --version` (Rust 1.95 or newer). Fix the reported build or download problem before retrying. |
 | ripr is installed, but repository setup fails. | Run `ripr doctor` and inspect its individual capability results. |
-| `check` sees no change after an edit. | Uncommitted tracked edits are included by default in this development build. Confirm the resolved base (`--base REF`). Untracked files stay out of the diff until `git add` or `git add -N`. Pass `--committed` to analyze committed history only. A published 0.10 install still needs `--worktree`. |
+| `check` sees no change after an edit. | Uncommitted tracked edits are included by default in this development build. Confirm the resolved base (`--base REF`). Untracked files stay out of the diff until `git add` or `git add -N`. Pass `--committed` to analyze committed history only. A published 0.10 install has no `--worktree` and reads committed history only: commit the edit (or pass a patch with `--diff PATH`), then run `ripr check --base REF`. |
 | The wrong base is selected. | Use `--base REF` with an existing reference in this repository. |
 | Configuration is rejected. | Run `ripr config validate` and fix the named setting. Configuration is optional, but an invalid file is not ignored. |
 | Editor diagnostics are missing or stale. | Check `ripr: Show Status`, save the file, and use the extension's refresh action. |

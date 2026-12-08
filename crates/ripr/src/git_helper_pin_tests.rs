@@ -531,3 +531,73 @@ fn submodule_examining_calls_get_pointers_only() {
         assert_eq!(with_submodule_pointers_only(args), expected, "{args:?}");
     }
 }
+
+/// Calls that cannot run a filter driver start no filter listing; calls that
+/// can still list and stay pinned. The plain-git control shows, for each
+/// filter-free shape, that git itself runs no planted clean filter on a
+/// stat-dirty file, so skipping the listing exposes nothing.
+#[test]
+fn filter_free_calls_start_no_listing() -> Result<(), String> {
+    let repo = repo("filter-free")?;
+    plant_clean_filter(&repo, "planted")?;
+    let probes = || TEST_FILTER_PROBE_SPAWNS.with(std::cell::Cell::get);
+    let filter_free: [&[&str]; 9] = [
+        &["rev-parse", "--show-toplevel"],
+        &["rev-parse", "HEAD"],
+        &["merge-base", "HEAD", "HEAD"],
+        &["config", "--get", "core.bare"],
+        &["ls-tree", "-r", "HEAD"],
+        &["check-ignore", "--no-index", "-q", "lib.rs"],
+        &["--literal-pathspecs", "ls-files", "-z", "--", "lib.rs"],
+        &["ls-files", "--stage", "-z"],
+        &["ls-files", "--others", "--exclude-standard", "-z"],
+    ];
+    for args in filter_free {
+        let _ = plain_git(&repo.root, args);
+        assert!(
+            !take_marker(&repo),
+            "control: plain git {args:?} ran a filter"
+        );
+        let before = probes();
+        let _ = git_command(&repo.root, args).output();
+        assert_eq!(probes(), before, "{args:?} started a filter listing");
+        assert!(!take_marker(&repo), "ripr git {args:?} ran a filter");
+    }
+
+    let filter_capable: [&[&str]; 4] = [
+        &["status", "--porcelain"],
+        &["ls-files", "-m", "-z"],
+        &["hash-object", "--", "lib.rs"],
+        &["diff", "HEAD"],
+    ];
+    for args in filter_capable {
+        let before = probes();
+        let _ = git_command(&repo.root, args).output();
+        assert_eq!(probes(), before + 1, "{args:?} skipped its filter listing");
+        assert!(
+            !take_marker(&repo),
+            "ripr git {args:?} ran the planted filter"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn filter_free_classification_reads_the_subcommand_after_global_options() {
+    assert!(runs_no_filter_driver(&[
+        "-c",
+        "core.quotePath=true",
+        "rev-parse",
+        "HEAD"
+    ]));
+    assert!(runs_no_filter_driver(&["ls-files", "-z", "--", "-m"]));
+    assert!(!runs_no_filter_driver(&["ls-files", "--modified"]));
+    assert!(!runs_no_filter_driver(&["ls-files", "--eol"]));
+    assert!(!runs_no_filter_driver(&["-c", "rev-parse", "status"]));
+    assert!(!runs_no_filter_driver(&[
+        "cat-file",
+        "--filters",
+        "HEAD:lib.rs"
+    ]));
+    assert!(!runs_no_filter_driver(&[]));
+}

@@ -151,6 +151,12 @@ fn every_leaf_keeps_its_own_contract_paragraphs() {
         }
     }
     let kani = leaf_help("reports kani").unwrap_or_default();
+    assert!(kani.contains("ripr_kani_binding.v1"), "{kani}");
+    assert!(kani.contains("docs/OUTPUT_SCHEMA.md"), "{kani}");
+    assert!(
+        kani.contains("docs/verification/kani-binding-v1.example.json"),
+        "{kani}"
+    );
     assert!(kani.contains("Exit 0 means"), "{kani}");
     assert!(!kani.contains("The CI packet runs"), "{kani}");
     let ci = leaf_help("reports ci-packet").unwrap_or_default();
