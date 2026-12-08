@@ -1560,6 +1560,36 @@ fn override_values_through_variants_aliases_and_moves_run_the_override() -> Resu
             RAW_TEST_FILE,
             "",
         ),
+        (
+            "leading colons to lib alias",
+            "impl Square { pub fn new(n: u32) -> Self { Square(n) } }\nimpl Circle { pub fn new(n: u32) -> Self { Circle(n) } }\npub mod al { pub type Circle = super::Square; }\n",
+            "",
+            "let c = ::shapes::al::Circle::new(3);\n    assert_eq!(c.area(), 7);",
+        ),
+        (
+            "leading colons constructor receiver naming lib alias",
+            "impl Square { pub fn new(n: u32) -> Self { Square(n) } }\nimpl Circle { pub fn new(n: u32) -> Self { Circle(n) } }\npub mod al { pub type Circle = super::Square; }\n",
+            "",
+            "assert_eq!(::shapes::al::Circle::new(3).area(), 7);",
+        ),
+        (
+            "leading colons annotation naming lib alias",
+            "impl Square { pub fn new(n: u32) -> Self { Square(n) } }\nimpl Circle { pub fn new(n: u32) -> Self { Circle(n) } }\npub mod al { pub type Circle = super::Square; }\n",
+            "",
+            "let c: ::shapes::al::Circle = Square(3);\n    assert_eq!(c.area(), 7);",
+        ),
+        (
+            "leading colons qualified self type naming lib alias",
+            "impl Square { pub fn new(n: u32) -> Self { Square(n) } }\nimpl Circle { pub fn new(n: u32) -> Self { Circle(n) } }\npub mod al { pub type Circle = super::Square; }\n",
+            "",
+            "let c = <::shapes::al::Circle>::new(3);\n    assert_eq!(c.area(), 7);",
+        ),
+        (
+            "leading colons constructor receiver naming the override",
+            "impl Square { pub fn new(n: u32) -> Self { Square(n) } }\nimpl Circle { pub fn new(n: u32) -> Self { Circle(n) } }\npub mod al { pub type Circle = super::Square; }\n",
+            "",
+            "assert_eq!(::shapes::Square::new(3).area(), 7);",
+        ),
     ] {
         assert_no_direct_credit_with_lib(lib, &test_file(items, body))
             .map_err(|error| format!("{label}: {error}"))?;
@@ -1985,6 +2015,24 @@ fn default_values_through_variants_aliases_and_moves_keep_credit() -> Result<(),
             "impl Square { pub fn new(n: u32) -> Self { Square(n) } }\nimpl Circle { pub fn new(n: u32) -> Self { Circle(n) } }\npub mod al { pub type Circle = super::Square; }\n#[cfg(test)]\nmod tests {\n    use super::*;\n    use crate::Square as Circle;\n    #[test]\n    fn shape_area() {\n        let _ = Circle::new(1).base();\n        let c = crate::Circle::new(3);\n        assert_eq!(c.area(), 6);\n    }\n}\n",
             RAW_TEST_FILE,
             "",
+        ),
+        (
+            "leading colons naming real type keeps",
+            "impl Square { pub fn new(n: u32) -> Self { Square(n) } }\nimpl Circle { pub fn new(n: u32) -> Self { Circle(n) } }\npub mod al { pub type Circle = super::Square; }\n",
+            "",
+            "let c = ::shapes::Circle::new(3);\n    assert_eq!(c.area(), 6);",
+        ),
+        (
+            "leading colons annotation naming real type keeps",
+            "impl Square { pub fn new(n: u32) -> Self { Square(n) } }\nimpl Circle { pub fn new(n: u32) -> Self { Circle(n) } }\npub mod al { pub type Circle = super::Square; }\n",
+            "",
+            "let c: ::shapes::Circle = Circle(3);\n    assert_eq!(c.area(), 6);",
+        ),
+        (
+            "leading colons real type beside an in-scope rename keeps",
+            "impl Square { pub fn new(n: u32) -> Self { Square(n) } }\nimpl Circle { pub fn new(n: u32) -> Self { Circle(n) } }\npub mod al { pub type Circle = super::Square; }\n",
+            "use shapes::Square as Circle;\n",
+            "let _ = Circle::new(1).base();\n    let c = ::shapes::Circle::new(3);\n    assert_eq!(c.area(), 6);",
         ),
     ] {
         assert_direct_credit_with_lib(lib, &test_file(items, body))

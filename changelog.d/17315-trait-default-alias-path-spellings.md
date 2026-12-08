@@ -11,4 +11,5 @@
   qualified constructor receiver (`shapes::al::Circle::new(3).area()`) now
   reads the same way, and a module-qualified path that names the real
   default type (`shapes::Circle::new(3)` beside `use shapes::Square as
-  Circle;`) keeps its credit (#17315).
+  Circle;`) keeps its credit. Each of these also reads with a leading
+  `::` (`::shapes::al::Circle::new(3)`) (#17315).

@@ -1239,7 +1239,9 @@ fn compact_path_callee(callee: &str) -> Option<String> {
         .map(str::trim)
         .collect::<Vec<_>>()
         .join("::");
-    (compact != callee && compact.split("::").all(is_plain_identifier) && !compact.is_empty())
+    // A leading `::` roots the path at an extern crate.
+    let named = compact.strip_prefix("::").unwrap_or(&compact);
+    (compact != callee && named.split("::").all(is_plain_identifier) && !named.is_empty())
         .then_some(compact)
 }
 
@@ -1306,8 +1308,8 @@ pub(in crate::analysis::classify) fn method_call_receiver_returns(
 /// #17315: the path segments a type-qualified call spells before the name
 /// starting at byte `name_start` of `text`, outermost first and ending in
 /// the type: `shapes::al::Circle` for `shapes :: al :: Circle::new` or
-/// `<shapes::al::Circle>::new`. `None` when a segment is not a plain
-/// identifier, or for a turbofish (`Vec::<u8>::new`) or a qualified self
+/// `<shapes::al::Circle>::new`, with an empty first segment for a leading
+/// `::`. `None` when a segment is not a plain identifier, or for a turbofish (`Vec::<u8>::new`) or a qualified self
 /// type with a trait (`<T as Tr>::f`).
 fn path_qualifier_before(text: &str, name_start: usize) -> Option<Vec<String>> {
     let mut segments = Vec::new();
@@ -1337,6 +1339,12 @@ fn path_qualifier_before(text: &str, name_start: usize) -> Option<Vec<String>> {
             .find(|&(_, character)| !(character.is_alphanumeric() || character == '_'))
             .map_or(0, |(offset, character)| offset + character.len_utf8());
         let segment = &before[start..];
+        // A leading `::` (`::shapes::Circle::new`) roots the path at an
+        // extern crate; it is kept as an empty first segment.
+        if segment.is_empty() && !segments.is_empty() {
+            segments.push(String::new());
+            break;
+        }
         if !is_plain_identifier(segment) {
             return None;
         }

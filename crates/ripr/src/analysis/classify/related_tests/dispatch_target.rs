@@ -193,7 +193,9 @@ pub(in crate::analysis::classify) fn path_may_be_alias(
         !declaration.glob
             && declaration.alias == name
             && (declared_count(name, index) == 0
-                || scan.names_module(qualifier, scan.test_module.as_deref(), declaration))
+                || scan
+                    .spelled_names_module(qualifier, declaration)
+                    .unwrap_or(true))
     })
 }
 
@@ -289,6 +291,34 @@ impl AliasScan {
             || self.globs.iter().any(|glob| {
                 names_declaring_module(&glob.path, glob.module.as_deref(), &[], declaration)
             })
+    }
+
+    /// Whether `qualifier`, as the test spells it, may name the module
+    /// declaring `declaration`. A leading `::` (an empty first segment)
+    /// roots the path at an extern crate, which another crate (an
+    /// integration test) reaches the library by. `None` when the spelling is
+    /// not read: an empty segment elsewhere, or a leading `::` in the
+    /// library itself, whose own crate it does not name.
+    fn spelled_names_module(
+        &self,
+        qualifier: &[String],
+        declaration: &AliasDeclaration,
+    ) -> Option<bool> {
+        let (extern_root, path) = match qualifier.split_first() {
+            Some((first, rest)) if first.is_empty() => (true, rest),
+            _ => (false, qualifier),
+        };
+        if path.is_empty()
+            || path.iter().any(String::is_empty)
+            || (extern_root && self.test_module.is_some())
+        {
+            return None;
+        }
+        Some(if extern_root {
+            names_declaring_module(path, None, &[], declaration)
+        } else {
+            self.names_module(path, self.test_module.as_deref(), declaration)
+        })
     }
 
     /// Whether `qualifier`, written in `module`, may name the module
@@ -1055,8 +1085,12 @@ fn qualified_annotation_names(
     let Some((last, qualifier)) = segments.split_last() else {
         return false;
     };
+    // A leading `::` (`::shapes::Square`) leaves an empty first segment.
+    let named = qualifier
+        .iter()
+        .skip(usize::from(qualifier.first().is_some_and(String::is_empty)));
     if qualifier.is_empty()
-        || !segments.iter().all(|segment| {
+        || !named.chain(std::iter::once(last)).all(|segment| {
             !segment.is_empty()
                 && segment
                     .chars()
@@ -1079,7 +1113,9 @@ fn qualified_annotation_names(
                 .target
                 .as_ref()
                 .is_some_and(|target| overriding.contains(target))
-            && scan.names_module(qualifier, scan.test_module.as_deref(), declaration)
+            && scan
+                .spelled_names_module(qualifier, declaration)
+                .unwrap_or(true)
     })
 }
 
