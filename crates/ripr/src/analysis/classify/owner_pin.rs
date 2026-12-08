@@ -20120,10 +20120,11 @@ fn edit_inside_one_err_payload(old: &str, new: &str) -> bool {
     let (start, end) = (prefix, new_bytes.len() - suffix);
     masked.match_indices("Err(").any(|(found, _)| {
         let open = found + "Err".len();
-        let bytes = masked.as_bytes();
-        let starts_name = found == 0
-            || !is_ident_byte(bytes[found - 1])
-            || masked[..found].ends_with("::");
+        // `Err` itself, or a path ending in `::Err`, not `MyErr(`.
+        let starts_name = masked[..found]
+            .bytes()
+            .next_back()
+            .is_none_or(|byte| !is_ident_byte(byte));
         starts_name
             && open < start
             && matching_close(&masked, open, b'(', b')').is_some_and(|close| end <= close)
