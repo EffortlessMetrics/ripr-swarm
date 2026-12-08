@@ -3485,6 +3485,23 @@ fn first_pr_reads_changed_line_limitations_without_promoting_context() -> Result
     write_json(&repo.join(DEFAULT_REVIEW_COMMENTS), report)?;
     let context = render_start_here_packet(&repo, &FirstPrOptions::default());
     assert_eq!(context["status"], "no_action");
+    for partial in [
+        json!({"summary": {"summary_only": 2}}),
+        json!({"analysis_outcome": {"analysis_complete": false}}),
+        json!({"analysis_scope": {"cap_omitted_seams": 1}}),
+    ] {
+        let mut report = review_comments_report(vec![]);
+        report.as_object_mut().ok_or("expected report")?.extend(
+            partial
+                .as_object()
+                .ok_or("expected partial fields")?
+                .clone(),
+        );
+        write_json(&repo.join(DEFAULT_REVIEW_COMMENTS), report)?;
+        let packet = render_start_here_packet(&repo, &FirstPrOptions::default());
+        assert_eq!(packet["status"], "blocked");
+        assert!(packet["selected"]["next_command"].is_string());
+    }
     cleanup(&repo)
 }
 

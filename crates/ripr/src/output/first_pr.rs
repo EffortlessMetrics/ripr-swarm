@@ -2230,7 +2230,11 @@ fn review_card_repair_start(
             )),
         )));
     }
-    if !cards_from_gap_ledger && (unplaced_card || digest::has_unplaced_limitation(&report)) {
+    if !cards_from_gap_ledger
+        && (unplaced_card
+            || digest::has_unplaced_limitation(&report)
+            || digest::unlisted_count(&report) > 0)
+    {
         return Err(CardFallback::Recover(Selection::blocked(
             "blocked_artifact",
             "The saved review contains evidence without verified changed-line placement. Regenerate the review cards for the selected diff before deciding whether to stop.".to_string(),
@@ -2257,7 +2261,12 @@ fn review_card_repair_start(
             )),
         )));
     }
-    if !cards_from_gap_ledger && super::review_comments::digest::bounded_report(&report) {
+    if !cards_from_gap_ledger
+        && (digest::bounded_report(&report)
+            || report
+                .pointer("/analysis_outcome/analysis_complete")
+                .is_some_and(|v| v.as_bool() != Some(true)))
+    {
         return Err(CardFallback::Recover(Selection::blocked(
             "blocked_artifact",
             "The review report covers only a subset of the scoped evidence. Inspect the diff before concluding that no repair is needed.".to_string(),

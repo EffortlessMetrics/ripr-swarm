@@ -69,6 +69,16 @@ pub(crate) fn bounded_report(report: &Value) -> bool {
         .any(|key| scope.get(*key).is_some_and(|v| v.as_u64() != Some(0)))
 }
 
+pub(crate) fn unlisted_count(report: &Value) -> u64 {
+    ["comments", "summary_only", "suppressed"]
+        .iter()
+        .fold(0_u64, |count, key| {
+            let listed = rows(report, key).len() as u64;
+            let stated = report["summary"][key].as_u64().unwrap_or(0);
+            count.saturating_add(stated.saturating_sub(listed))
+        })
+}
+
 fn rows<'a>(report: &'a Value, key: &str) -> &'a [Value] {
     report[key].as_array().map_or(&[], Vec::as_slice)
 }
@@ -86,11 +96,9 @@ impl<'a> ReviewDigest<'a> {
     pub(crate) fn read(report: &'a Value) -> Self {
         let mut changed = Vec::new();
         let mut context = 0;
-        let mut unverified = 0_u64;
+        let mut unverified = unlisted_count(report);
         for bucket in ["comments", "summary_only"] {
             let listed = rows(report, bucket);
-            let stated = report["summary"][bucket].as_u64().unwrap_or(0);
-            unverified = unverified.saturating_add(stated.saturating_sub(listed.len() as u64));
             for row in listed {
                 if outside_changed_lines(row) {
                     context += 1;
