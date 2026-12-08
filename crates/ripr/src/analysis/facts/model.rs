@@ -489,7 +489,9 @@ enum PackageIdentity {
 }
 
 fn resolve_package_identity(root: &Path, relative: &Path) -> PackageIdentity {
-    resolve_package_identity_with_reader(root, relative, |path| std::fs::read(path))
+    resolve_package_identity_with_reader(root, relative, |path| {
+        crate::analysis::committed_source::read_worktree_source(path)
+    })
 }
 
 fn resolve_package_identity_with_reader<F>(

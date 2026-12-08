@@ -3146,3 +3146,44 @@ fn committed_run_keeps_a_declared_bin_despite_a_staged_alternate_layout() -> Res
     );
     Ok(())
 }
+
+/// #17514: a workspace member whose `Cargo.toml` is a FIFO (or a link to one)
+/// must not block `ripr check` forever. Every reader that walks member
+/// manifests (module graph ancestors, package identity, facade and owner-pin
+/// manifests) refuses a non-regular file instead of opening it. The run must
+/// complete within the deadline and still report the root crate's change.
+#[cfg(unix)]
+#[test]
+fn fifo_member_manifest_does_not_hang_check() -> Result<(), String> {
+    let scratch = Scratch::new("fifo-member-manifest")?;
+    let root = scratch.path.join("repo");
+    repo(&root, |root| {
+        change_lib(root)?;
+        fs::create_dir_all(root.join("sub/src")).map_err(|e| format!("mkdir failed: {e}"))?;
+        fs::write(root.join("sub/src/lib.rs"), "pub fn z() -> u32 { 1 }\n")
+            .map_err(|e| format!("write sub failed: {e}"))
+    })?;
+    let fifo = root.join("sub/Cargo.toml");
+    let made = Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .map_err(|e| format!("mkfifo failed: {e}"))?;
+    if !made.success() {
+        return Err("mkfifo failed".to_string());
+    }
+    // Fixture premise: the member manifest really is a FIFO.
+    let kind = fs::symlink_metadata(&fifo)
+        .map_err(|e| format!("stat fifo failed: {e}"))?
+        .file_type();
+    assert!(std::os::unix::fs::FileTypeExt::is_fifo(&kind));
+
+    let ran = ripr(&root, &["check", "--base", "main"], &[])?;
+    assert_sane(&ran, "check with a FIFO member manifest")?;
+    assert!(
+        ran.stdout.contains("src/lib.rs"),
+        "the root crate's change must still be reported:\n{}\n{}",
+        ran.stdout,
+        ran.stderr
+    );
+    Ok(())
+}

@@ -5183,7 +5183,7 @@ fn own_scope_manifests_defeat_names(
         return true;
     };
     let read = |directory: &str| {
-        std::fs::read_to_string(workspace.join(directory).join("Cargo.toml")).ok()
+        crate::bounded_input::read_metadata_toml(workspace.join(directory).join("Cargo.toml")).ok()
     };
     let renames = |text: &str| {
         text.match_indices("package").any(|(at, _)| {

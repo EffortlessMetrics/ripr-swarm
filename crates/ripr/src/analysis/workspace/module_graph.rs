@@ -1930,7 +1930,7 @@ fn read_source(workspace_root: &Path, file: &Path) -> SourceRead {
             }
         }
         // A module outside the analyzed workspace still belongs to the tree.
-        Err(_) => match std::fs::read(file) {
+        Err(_) => match crate::analysis::committed_source::read_worktree_source(file) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 return SourceRead::Absent;

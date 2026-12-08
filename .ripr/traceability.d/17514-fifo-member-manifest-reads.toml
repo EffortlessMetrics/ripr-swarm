@@ -1,0 +1,11 @@
+# Member manifest and module source readers refuse non-regular files (#17514).
+[[extend]]
+id = "RIPR-SPEC-0123"
+tests = [
+  "crates/ripr/tests/hostile_repos.rs::fifo_member_manifest_does_not_hang_check",
+]
+code = [
+  "crates/ripr/src/analysis/committed_source.rs",
+  "crates/ripr/src/analysis/workspace/module_graph.rs",
+  "crates/ripr/src/analysis/facts/model.rs",
+]

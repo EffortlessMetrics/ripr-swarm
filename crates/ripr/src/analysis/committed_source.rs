@@ -448,7 +448,28 @@ pub(crate) fn tracked_files_matching(
 /// path, `Ok(None)` for a dirty path with no content at `HEAD`, and the
 /// working-tree bytes otherwise.
 pub(crate) fn read_source_bytes(root: &Path, relative: &Path) -> std::io::Result<Option<Vec<u8>>> {
-    read_selected_bytes(root, relative, |path| std::fs::read(path))
+    read_selected_bytes(root, relative, read_worktree_source)
+}
+
+/// Largest work-tree source file the shared source readers load (#17514).
+const MAX_WORKTREE_SOURCE_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Read one work-tree source file named by the analyzed tree (#17514).
+///
+/// The tree is untrusted: a module, `#[path]` or `include!` target, or a
+/// member manifest can be a FIFO (which blocks a plain read forever) or a
+/// link to `/dev/zero` (which never ends). A symlink is followed, as rustc
+/// follows it, but the target must be a regular file, and the read stops at
+/// [`MAX_WORKTREE_SOURCE_BYTES`]. Anything else is an error the caller
+/// already treats as unreadable; a missing file stays `NotFound`.
+pub(crate) fn read_worktree_source(path: &Path) -> std::io::Result<Vec<u8>> {
+    if !std::fs::metadata(path)?.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "source is not a regular file",
+        ));
+    }
+    crate::bounded_input::read_with_limit(path, MAX_WORKTREE_SOURCE_BYTES)
 }
 
 fn read_selected_bytes(

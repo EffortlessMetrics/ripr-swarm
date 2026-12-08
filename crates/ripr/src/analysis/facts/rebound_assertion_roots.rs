@@ -101,7 +101,7 @@ fn manifest_rebinds_root(root: &Path, file: &Path, krate: &str) -> bool {
     let Some(text) = directory
         .ancestors()
         .take_while(|dir| dir.starts_with(root))
-        .find_map(|dir| std::fs::read_to_string(dir.join("Cargo.toml")).ok())
+        .find_map(|dir| crate::bounded_input::read_metadata_toml(dir.join("Cargo.toml")).ok())
     else {
         return false;
     };
