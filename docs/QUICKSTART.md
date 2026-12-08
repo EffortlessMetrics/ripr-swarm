@@ -55,6 +55,18 @@ extracted directory to your permanent PATH — for example move `ripr` to
 `~/.local/bin/` (adding it to PATH in your shell profile if needed) on Linux or
 macOS, or add the directory under Settings → Environment Variables on Windows.
 
+`ripr` writes UTF-8, and its reports use characters such as `—` and `·`.
+Printed straight to a Windows console they display correctly. When you pipe or
+redirect `ripr` in PowerShell (`ripr check | Select-String gap`,
+`ripr check > report.txt`), PowerShell decodes the output through the console
+code page instead, so those characters appear as `ΓÇö` and `┬╖`. Run this once
+in the session first (Windows PowerShell 5.1, and PowerShell 7 unless Windows
+uses UTF-8 as its system code page):
+
+```powershell
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+```
+
 The macOS archives are not signed or notarized. A `curl` and `tar` download like
 the one above normally carries no quarantine attribute, so `./ripr` runs
 without a prompt. A browser, AirDrop or mail download of the archive is
