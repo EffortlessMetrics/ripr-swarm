@@ -411,3 +411,52 @@ fn oracle_only_row_does_not_shadow_a_less_specific_severity_row() -> Result<(), 
     }
     Ok(())
 }
+
+/// #17602: `exposed` is positive evidence, so it alone accepts `off`, at the
+/// top level and in a path override; every other finding class still refuses
+/// `off` in both places.
+#[test]
+fn only_exposed_findings_accept_off() -> Result<(), String> {
+    let config = tests_only_parse("[severity.findings]\nexposed = \"off\"\n")?;
+    if config.severity().for_exposure(&ExposureClass::Exposed) != ConfigSeverity::Off {
+        return Err("top-level exposed = off did not load as off".to_string());
+    }
+    let overridden = tests_only_parse(
+        "[[overrides]]\npath = \"crates/alpha/**\"\nseverity.findings.exposed = \"off\"\n",
+    )?;
+    let alpha = overridden
+        .severity_for(None, "crates/alpha/src/lib.rs")
+        .for_exposure(&ExposureClass::Exposed);
+    let other = overridden
+        .severity_for(None, "crates/beta/src/lib.rs")
+        .for_exposure(&ExposureClass::Exposed);
+    if alpha != ConfigSeverity::Off || other != ConfigSeverity::Info {
+        return Err(format!(
+            "override expected off/info, got {}/{}",
+            alpha.as_str(),
+            other.as_str()
+        ));
+    }
+    for class in [
+        "weakly_exposed",
+        "reachable_unrevealed",
+        "no_static_path",
+        "infection_unknown",
+        "propagation_unknown",
+        "static_unknown",
+    ] {
+        for text in [
+            format!("[severity.findings]\n{class} = \"off\"\n"),
+            format!(
+                "[[overrides]]\npath = \"crates/alpha/**\"\nseverity.findings.{class} = \"off\"\n"
+            ),
+        ] {
+            match tests_only_parse(&text) {
+                Ok(_) => return Err(format!("{class} = off must be refused: {text}")),
+                Err(error) if error.contains("cannot be `off`") => {}
+                Err(error) => return Err(format!("{class}: unexpected refusal {error}")),
+            }
+        }
+    }
+    Ok(())
+}

@@ -1385,7 +1385,12 @@ Finding severities affect human output, JSON `severity`, GitHub annotations,
 SARIF finding result levels, the `severity` field of `ripr context` packets,
 `missed-txt` output, and LSP Finding diagnostics. Valid values are `info`,
 `warning`, and `note`. Use suppressions for accepted debt; Finding severities
-cannot be `off`.
+cannot be `off`, except `exposed` (#17602): an exposed finding is positive
+evidence, not debt, so `exposed = "off"` keeps exposed findings out of SARIF
+results, GitHub annotations, `missed-txt` and LSP diagnostics (where code
+scanning would otherwise open a `note` alert for each). Human output, JSON
+and `ripr context` still list the finding, with `severity` `off`. The same
+rule applies inside `[[overrides]]`.
 
 `warning` is the only stronger level. `info` and `note` render the same way
 everywhere a level is shown: a GitHub `notice` annotation, a SARIF `note`

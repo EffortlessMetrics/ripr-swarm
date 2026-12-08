@@ -438,8 +438,10 @@ fn published_context_schema_rejects_documents_it_forbids() -> Result<(), String>
         ("an unknown classification", |doc| {
             doc["classification"] = json!("covered")
         }),
-        ("a severity a finding cannot carry", |doc| {
-            doc["severity"] = json!("off")
+        // `off` is a configured severity for `exposed` (#17602); `error` is
+        // outside the vocabulary for every class.
+        ("a severity outside the vocabulary", |doc| {
+            doc["severity"] = json!("error")
         }),
         ("a confidence above one", |doc| {
             doc["confidence"] = json!(1.5)
