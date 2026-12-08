@@ -2857,6 +2857,68 @@ suite('Extension Smoke', () => {
     }
   });
 
+  test('limited status with every component complete names the static limit, not a retry', async () => {
+    const context = createControllerTestContext({});
+    try {
+      await context.controller.start();
+
+      // The payload shape a real server sends when a finding carries a static
+      // limit (an integration-test call path ripr cannot trace, observed on
+      // the semver crate): no component degraded, the seam inventory only
+      // deferred by the interactive refresh.
+      context.client.emitNotification('ripr/analysisStatus', {
+        schema_version: '0.1',
+        tool: 'ripr',
+        kind: 'analysis_status',
+        state: 'succeeded',
+        run_status: 'limited',
+        attempt_id: 'run-static-limit',
+        snapshot_id: 'snapshot:run-static-limit',
+        components: [
+          {
+            component: 'diff',
+            state: 'complete',
+            kind: null,
+            message: null,
+            findings_trustworthy: true,
+            recovery: null,
+            snapshot_identity: 'snapshot:run-static-limit'
+          },
+          {
+            component: 'cache',
+            state: 'complete',
+            kind: null,
+            message: null,
+            findings_trustworthy: true,
+            recovery: null,
+            snapshot_identity: 'snapshot:run-static-limit'
+          },
+          {
+            component: 'seam_inventory',
+            state: 'deferred',
+            kind: 'interactive_refresh_deferral',
+            message: null,
+            findings_trustworthy: true,
+            recovery: 'run ripr.refresh (workspace/executeCommand) for the full spot inventory',
+            snapshot_identity: 'snapshot:run-static-limit'
+          }
+        ]
+      });
+
+      assert.ok(context.status.text.includes('$(warning) ripr: limited'), context.status.text);
+      const tooltip = String(context.status.tooltip);
+      assert.ok(tooltip.includes('beyond what ripr can trace statically'), tooltip);
+      assert.ok(tooltip.includes('Running the analysis again gives the same result.'), tooltip);
+      assert.ok(tooltip.includes('Next safe action: Run ripr: Show Main Analysis Limit'), tooltip);
+      // Retrying re-derives the same finding-level limit; the canned retry
+      // text and its "findings may be missing" claim must not appear.
+      assert.ok(!tooltip.includes('retry the analysis'), tooltip);
+      assert.ok(!tooltip.includes('findings may be missing'), tooltip);
+    } finally {
+      await context.dispose();
+    }
+  });
+
   test('limited partial scope keeps the budget remedy alongside the component recovery (#5004)', async () => {
     const context = createControllerTestContext({});
     try {
