@@ -1,0 +1,14 @@
+# A normalizing wrapper is a coarse projection for a container-type-only edit (#17642), RIPR-SPEC-0238 rule 30.
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/coarse_projection/tests.rs::a_normalizing_wrapper_is_coarse_for_a_container_type_only_edit",
+  "crates/ripr/src/analysis/language/python/coarse_projection/tests.rs::container_type_only_change_reads_conversions_and_display_swaps",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/coarse_projection.rs",
+]
+fixtures = [
+  "fixtures/python_normalizing_wrapper_type_only_absorbs",
+  "fixtures/python_normalizing_wrapper_type_only_rejects",
+]
