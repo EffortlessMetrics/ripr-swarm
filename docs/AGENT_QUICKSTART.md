@@ -1,7 +1,7 @@
 # Agent quickstart
 
 Wire `ripr` into a coding agent in one step. `ripr` is a static test-gap finder:
-it reads your diff and names the changed behavior no current test would notice.
+it reads your diff and names the changed behavior no current test appears to check.
 It never runs tests or mutants, never edits files, and its answers are static
 evidence, not proof that tests catch real bugs.
 
@@ -68,7 +68,7 @@ loop, so you can paste it by hand into any agent instruction file.
 
 ```markdown
 ## ripr: static test-gap finder (Rust). Run it after you change behavior.
-ripr reads your diff and says which changed lines no test would notice. It never runs
+ripr reads your diff and says which changed lines no test appears to check. It never runs
 tests or mutants; "exposed" is static evidence only. It does not edit files.
 
 Before you start: save the source change in the worktree; do not commit it just for this loop.

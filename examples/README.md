@@ -12,7 +12,7 @@ repository. Each one has the same story:
 
 | Example | Language | Status |
 | --- | --- | --- |
-| [rust-discount-threshold](rust-discount-threshold/README.md) | Rust | supported |
+| [rust-discount-threshold](rust-discount-threshold/README.md) | Rust | usable alpha |
 | [python-bulk-discount](python-bulk-discount/README.md) | Python | preview, advisory |
 | [typescript-discount-threshold](typescript-discount-threshold/README.md) | TypeScript | preview, advisory |
 

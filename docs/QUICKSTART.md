@@ -420,9 +420,8 @@ empty, pilot's top recommendation is the Python repair card
 (`language: python (preview)`) and its `Next, in order:` route; run the steps it
 prints.
 
-If the preview is not enabled (no marker, no Python source under `src/` or
-`tests/`, or a `ripr.toml` with `enabled = ["rust"]`), `check` skips Python files
-and prints:
+If the preview is not enabled (no marker and no Python source under `src/` or
+`tests/`), `check` skips Python files and prints:
 
 ```text
 Note: this diff contains 1 Python file. The Python adapter is preview and not enabled, so these files were not analyzed — this is NOT a clean Rust-grade result. Enable it in ripr.toml [languages] to analyze them.
@@ -430,10 +429,11 @@ Note: this diff contains 1 Python file. The Python adapter is preview and not en
 To enable, add to ripr.toml:
 
 [languages]
-enabled = ["python"]
+enabled = ["rust", "python"]
 ```
 
-When `ripr.toml` already has an `enabled` list, the hint names the adapters to append:
+The suggested list keeps Rust enabled. When `ripr.toml` already has an
+`enabled` list (for example `enabled = ["rust"]`), the hint names the adapters to append:
 
 ```text
 To enable, append "python" to the existing `languages.enabled` array in the configuration listed above.
@@ -470,7 +470,7 @@ ripr check
 `check` analyzes the changed TypeScript files. The top finding is labeled
 `State: preview language, advisory only` and, when the repair packet is
 complete, names the test file, the missing case and a verify command such as
-`npx --no-install vitest run tests/pricing.test.ts`. It prints the route under
+`npx --no-install vitest run test/pricing.test.ts`. It prints the route under
 `Next: drill into the top finding:`. A repository with a `ripr.toml` that sets
 `enabled = ["rust"]` keeps TypeScript off. Evidence limits are in
 [Known Limits](#known-limits) and [Language adapters](LANGUAGE_ADAPTER_PREVIEW.md).
@@ -601,7 +601,9 @@ and stop conditions. Make the focused test edit yourself or delegate that packet
 to an external coding agent, and change only test files. Run the test yourself:
 ripr does not run it. The attempt refuses any new file outside the allowed test
 files, whether Git ignores it or not, except build output under a `target/`
-that was already gitignored when the before phase ran; a `.gitignore` change
+that was already gitignored when the before phase ran and, for a Rust repair,
+the untracked workspace `Cargo.lock` that the first `cargo test` writes when
+the project does not commit one; a `.gitignore` change
 made mid-attempt is itself refused. If you redirect stdout or stderr, use files
 outside the repository for both phases. From the repository root, for example, append
 `> ../ripr-continue.out 2> ../ripr-continue.err` to the continuation command,
@@ -768,7 +770,9 @@ that the change is safe.
 Perl needs a `lang-perl` build and the unpublished `perl-ripr-facts` exporter,
 so it is not usable from a released build/exporter combination.
 
-The CLI does not generate tests, apply code edits, run mutants, or turn an empty
+The CLI does not write the test for you (`ripr agent stub` prints, or with
+`--write` inserts, a Rust test skeleton whose expected values you fill in), apply
+production code edits, run mutants, or turn an empty
 result into proof of correctness. Generated CI is advisory by default.
 See [Support tiers](status/SUPPORT_TIERS.md), [Static limits](STATIC_LIMITS.md),
 and [Language adapters](LANGUAGE_ADAPTER_PREVIEW.md) for supported cases.
