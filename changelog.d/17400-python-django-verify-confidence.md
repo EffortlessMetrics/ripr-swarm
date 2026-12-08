@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: a verify command for a test module that imports Django no longer claims `high` confidence when nothing statically configures Django settings for it (pytest-django `DJANGO_SETTINGS_MODULE` or `--ds` in the pytest config, or a conftest, package `__init__.py` or the test module setting `DJANGO_SETTINGS_MODULE` or calling `settings.configure`). Such a route now reads `low` with `suggested_verify_django_settings: unconfigured`, because the printed command stops with `ImproperlyConfigured` before any test runs (#17400).
