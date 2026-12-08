@@ -839,7 +839,7 @@ fn finding_hover_markdown(diagnostic: &Diagnostic, finding: &Finding) -> String 
         lines.push(String::new());
         lines.push(format!(
             "**Fix instruction:** {}",
-            fix_instruction_label(&summary)
+            fix_instruction_label(&summary, finding)
         ));
     }
 
@@ -904,14 +904,29 @@ fn finding_hover_markdown(diagnostic: &Diagnostic, finding: &Finding) -> String 
     lines.join("\n")
 }
 
-fn fix_instruction_label(summary: &crate::domain::FixInstructionSummary) -> String {
+fn fix_instruction_label(
+    summary: &crate::domain::FixInstructionSummary,
+    finding: &Finding,
+) -> String {
     use crate::domain::FixInstructionState;
     match summary.state {
         FixInstructionState::FixSiteReady => {
             "fix site ready — navigate to the test and inspect the oracle"
         }
-        FixInstructionState::StaticLimitation => {
+        // `from_witness` also files an unresolved missing discriminator under
+        // this state, which keeps repair actions fail-closed. Only a finding
+        // that names a static limit is one; calling the rest a "static
+        // limitation" contradicted the fix site and related tests the same
+        // hover lists (#17414, a Python weakly_exposed finding).
+        FixInstructionState::StaticLimitation if finding.static_limit_kind.is_some() => {
             "static limitation — no bounded repair instruction available"
+        }
+        FixInstructionState::StaticLimitation if finding.related_tests.is_empty() => {
+            "no bounded repair instruction — ripr did not resolve the exact missing check"
+        }
+        FixInstructionState::StaticLimitation => {
+            "no bounded repair instruction — ripr did not resolve the exact missing check; \
+             compare the related tests below with the changed behavior"
         }
         FixInstructionState::Stale => "stale — refresh analysis before acting",
         FixInstructionState::InspectOnly => "inspect only — informational, nothing to fix",
