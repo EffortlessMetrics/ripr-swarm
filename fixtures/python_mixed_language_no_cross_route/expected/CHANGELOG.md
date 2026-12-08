@@ -730,3 +730,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_mixed_language_no_cross_route (35)
+
+Reason:
+RIPR-SPEC-0028: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless python_mixed_language_no_cross_route --reason "..."`
+
+Updated:
+- `expected/human.txt`

@@ -55,3 +55,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_boundary_operand_arithmetic (6)
+
+Reason:
+RIPR-SPEC-0027: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless typescript_boundary_operand_arithmetic --reason "..."`
+
+Updated:
+- `expected/human.txt`

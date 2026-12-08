@@ -233,3 +233,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — module_reach_super_import_path_remap (19)
+
+Reason:
+RIPR-SPEC-0159: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless module_reach_super_import_path_remap --reason "..."`
+
+Updated:
+- `expected/human.txt`

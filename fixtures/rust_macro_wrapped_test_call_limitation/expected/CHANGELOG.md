@@ -684,3 +684,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_macro_wrapped_test_call_limitation (40)
+
+Reason:
+RIPR-SPEC-0119: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless rust_macro_wrapped_test_call_limitation --reason "..."`
+
+Updated:
+- `expected/human.txt`

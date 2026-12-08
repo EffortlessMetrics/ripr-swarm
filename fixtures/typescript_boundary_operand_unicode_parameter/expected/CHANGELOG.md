@@ -44,3 +44,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_boundary_operand_unicode_parameter (5)
+
+Reason:
+RIPR-SPEC-0027: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless typescript_boundary_operand_unicode_parameter --reason "..."`
+
+Updated:
+- `expected/human.txt`

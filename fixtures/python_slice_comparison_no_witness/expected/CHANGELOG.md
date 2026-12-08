@@ -35,3 +35,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_slice_comparison_no_witness (4)
+
+Reason:
+RIPR-SPEC-0028: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless python_slice_comparison_no_witness --reason "..."`
+
+Updated:
+- `expected/human.txt`

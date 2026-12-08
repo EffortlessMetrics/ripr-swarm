@@ -16,7 +16,6 @@ Start here:
   Changed behavior: Err(OrderError::TooMany(2))
   Related test: tests/check.rs:4 too_many_is_refused
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion yes
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach check: too_many_is_refused
     - infection yes: Reachable tests can plausibly activate this changed behavior
     - 8 more detail line(s) in --format human-full

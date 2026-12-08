@@ -28,7 +28,6 @@ Start here:
     callback or a value passed between functions, so that evidence cannot show whether a new
     assertion is needed; check that path by hand. No repair packet is emitted
   Evidence: reach yes · infection unknown · propagation unknown · observation unknown · assertion unknown
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related test(s) found for owner `computeTotal`
     - infection unknown: TypeScript preview adapter does not yet model infection
     - 5 more detail line(s) in --format human-full

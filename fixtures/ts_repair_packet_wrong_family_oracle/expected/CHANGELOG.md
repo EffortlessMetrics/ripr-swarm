@@ -681,3 +681,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — ts_repair_packet_wrong_family_oracle (57)
+
+Reason:
+RIPR-SPEC-0087: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless ts_repair_packet_wrong_family_oracle --reason "..."`
+
+Updated:
+- `expected/human.txt`

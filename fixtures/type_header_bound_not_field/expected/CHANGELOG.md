@@ -284,3 +284,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — type_header_bound_not_field (24)
+
+Reason:
+RIPR-SPEC-0001: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless type_header_bound_not_field --reason "..."`
+
+Updated:
+- `expected/human.txt`

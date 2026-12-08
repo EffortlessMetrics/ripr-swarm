@@ -23,3 +23,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — guard_return_literal_crate_qualified_neither_version_control (3)
+
+Reason:
+RIPR-SPEC-0443: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless guard_return_literal_crate_qualified_neither_version_control --reason "..."`
+
+Updated:
+- `expected/human.txt`

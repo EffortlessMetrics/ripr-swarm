@@ -337,3 +337,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_commented_module_orphan (28)
+
+Reason:
+RIPR-SPEC-0153: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless rust_commented_module_orphan --reason "..."`
+
+Updated:
+- `expected/human.txt`

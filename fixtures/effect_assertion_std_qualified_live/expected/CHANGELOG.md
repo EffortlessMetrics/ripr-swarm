@@ -308,3 +308,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — effect_assertion_std_qualified_live (25)
+
+Reason:
+RIPR-SPEC-0197: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless effect_assertion_std_qualified_live --reason "..."`
+
+Updated:
+- `expected/human.txt`

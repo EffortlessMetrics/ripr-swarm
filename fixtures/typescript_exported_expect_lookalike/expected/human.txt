@@ -28,7 +28,6 @@ Start here:
     check `return value == amount - 20`; no actionable repair packet is emitted until verify,
     receipt, and edit-boundary fields are available
   Evidence: reach yes · infection unknown · propagation unknown · observation weak · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 4 related test(s) found for owner `price`
     - infection unknown: TypeScript preview adapter does not yet model infection
     - 8 more detail line(s) in --format human-full

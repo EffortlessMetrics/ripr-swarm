@@ -26,7 +26,6 @@ Start here:
     new code with the project's configured test runner (`cargo test` for ordinary Cargo tests). The
     static class may remain unknown
   Evidence: reach yes · infection unknown · propagation yes · observation yes · assertion not established
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach discounted_total: fixture_builder_case_has_no_discount
     - infection unknown: Related tests pass no literal ripr can compare with the changed boundary [100] (inputs are strings, computed values or fixtures); activation/infection is…
     - 5 more detail line(s) in --format human-full

@@ -29,7 +29,6 @@ Start here:
     cannot tie it to the changed line; exercise the changed branch with an input that flips it. No
     actionable repair packet is emitted until the target shape is explicit
   Evidence: reach yes · infection unknown · propagation unknown · observation weak · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related test(s) found for owner `discount`
     - infection unknown: TypeScript preview adapter does not yet model infection
     - 4 more detail line(s) in --format human-full

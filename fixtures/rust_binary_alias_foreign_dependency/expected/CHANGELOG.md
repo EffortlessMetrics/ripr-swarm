@@ -144,3 +144,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_binary_alias_foreign_dependency (13)
+
+Reason:
+RIPR-SPEC-0153: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless rust_binary_alias_foreign_dependency --reason "..."`
+
+Updated:
+- `expected/human.txt`

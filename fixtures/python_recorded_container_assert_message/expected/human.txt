@@ -32,7 +32,6 @@ Start here:
   Verify command (Bash): (cd -P -- <cwd>/fixtures/python_recorded_container_assert_message/input && python -m pytest tests/test_clock.py::test_tick) (high)
   Next step — Python preview: strengthen the existing related test with an output/log/call-effect assertion for the missing check `the values `tick` records in `self._seen``
   Evidence: reach yes · infection yes · propagation weak · observation yes · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `tick`
     - infection yes: Changed Python call or output effect can alter observable side effects: `self._seen.append(n + 1)`
     - 5 more detail line(s) in --format human-full

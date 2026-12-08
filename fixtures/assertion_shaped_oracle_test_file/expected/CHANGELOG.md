@@ -587,3 +587,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — assertion_shaped_oracle_test_file (41)
+
+Reason:
+RIPR-SPEC-0133: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless assertion_shaped_oracle_test_file --reason "..."`
+
+Updated:
+- `expected/human.txt`

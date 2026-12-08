@@ -259,3 +259,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — inherent_receiver_foreign_helper (22)
+
+Reason:
+RIPR-SPEC-0005: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless inherent_receiver_foreign_helper --reason "..."`
+
+Updated:
+- `expected/human.txt`

@@ -20,7 +20,6 @@ Start here:
     observes that call's returned value; add or strengthen a test only if that inspection identifies
     a missing observation
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach charge: selected
     - infection yes: Reachable tests can plausibly activate this changed behavior
     - 7 more detail line(s) in --format human-full

@@ -33,7 +33,6 @@ Start here:
   Verify command (Bash): (cd -P -- <cwd>/fixtures/python_get_fallback_no_exposed_credit/input && python -m pytest tests/test_lib.py::test_score) (high)
   Next step — Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `call `score` with `d` without the key "k"`
   Evidence: reach yes · infection weak · propagation yes · observation weak · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `score`
     - infection weak: Related tests reach the changed call, but no strong related test call is seen to pass `d` without the key "k", so whether `d.get("k", 0)` and `d.get("k", 5)`…
     - 5 more detail line(s) in --format human-full

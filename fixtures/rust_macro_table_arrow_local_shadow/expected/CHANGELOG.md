@@ -181,3 +181,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_macro_table_arrow_local_shadow (16)
+
+Reason:
+RIPR-SPEC-0117: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless rust_macro_table_arrow_local_shadow --reason "..."`
+
+Updated:
+- `expected/human.txt`

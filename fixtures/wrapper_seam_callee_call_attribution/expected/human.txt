@@ -21,7 +21,6 @@ Start here:
     exact downcast witness is not statically creditable. Verify via real mutation testing or deeper
     conversion modeling
   Evidence: reach weak · infection yes · propagation weak · observation yes · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach weak: Related tests exercise the wrapper seam's converted callee (the changed owner is not invoked by them): calls_callee_before_shadow_binding, observes_callee_outcome
     - infection yes: Reachable tests can plausibly activate this changed behavior
     - 9 more detail line(s) in --format human-full

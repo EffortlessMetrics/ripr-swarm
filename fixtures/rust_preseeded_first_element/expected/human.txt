@@ -22,7 +22,6 @@ Start here:
     changed call. If it does, the assertion may already notice this change, which ripr could not
     confirm from the source. If it does not, assert the effect the call produces
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach record: first_element_is_the_preseeded_one
     - infection yes: Reachable tests can plausibly activate this changed behavior
     - 7 more detail line(s) in --format human-full

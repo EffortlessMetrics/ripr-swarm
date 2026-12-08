@@ -27,7 +27,6 @@ Start here:
     `new ClassName(...)` receiver observer when safe, and keep factories, dependency injection,
     mocked modules, prototype aliases, and dynamic property access advisory
   Evidence: reach no · infection unknown · propagation unknown · observation no · assertion no
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach no: 0 related test(s) found for owner `total`
     - infection unknown: TypeScript preview adapter does not yet model infection
     - 4 more detail line(s) in --format human-full

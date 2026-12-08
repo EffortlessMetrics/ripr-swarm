@@ -79,3 +79,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — collection_push_contents_check_next_step (8)
+
+Reason:
+RIPR-SPEC-0412: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless collection_push_contents_check_next_step --reason "..."`
+
+Updated:
+- `expected/human.txt`

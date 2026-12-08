@@ -33,3 +33,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_match_or_mixed_sequence (4)
+
+Reason:
+RIPR-SPEC-0260: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless python_match_or_mixed_sequence --reason "..."`
+
+Updated:
+- `expected/human.txt`

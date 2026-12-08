@@ -81,3 +81,14 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — javascript_jest_cjs_unexported_class (7)
+
+Reason:
+RIPR-SPEC-0243: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless javascript_jest_cjs_unexported_class --reason "..."`
+
+Updated:
+- `expected/human.txt`

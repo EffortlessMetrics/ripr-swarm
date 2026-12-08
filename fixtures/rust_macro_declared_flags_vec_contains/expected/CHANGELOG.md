@@ -78,3 +78,14 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — rust_macro_declared_flags_vec_contains (8)
+
+Reason:
+RIPR-SPEC-0108: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless rust_macro_declared_flags_vec_contains --reason "..."`
+
+Updated:
+- `expected/human.txt`

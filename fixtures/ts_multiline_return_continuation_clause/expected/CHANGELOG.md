@@ -79,3 +79,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — ts_multiline_return_continuation_clause (8)
+
+Reason:
+RIPR-SPEC-0027: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless ts_multiline_return_continuation_clause --reason "..."`
+
+Updated:
+- `expected/human.txt`

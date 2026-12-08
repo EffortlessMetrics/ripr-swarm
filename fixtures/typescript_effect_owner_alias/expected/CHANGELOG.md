@@ -503,3 +503,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_effect_owner_alias (41)
+
+Reason:
+RIPR-SPEC-0243: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless typescript_effect_owner_alias --reason "..."`
+
+Updated:
+- `expected/human.txt`

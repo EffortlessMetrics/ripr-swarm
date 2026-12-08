@@ -16,7 +16,6 @@ Start here:
   Changed behavior: start: self.start
   Related test: src/lib.rs:28 a_clone_equals_its_original
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion yes
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach clone: a_clone_equals_its_original
     - infection yes: Reachable tests can plausibly activate this changed behavior
     - 5 more detail line(s) in --format human-full

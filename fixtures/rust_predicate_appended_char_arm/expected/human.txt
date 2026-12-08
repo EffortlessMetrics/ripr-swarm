@@ -16,7 +16,6 @@ Start here:
   Changed behavior: c == ',' || c == ';'
   Related test (1 of 2 matched rows): src/lib.rs:9 semicolon_separates
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion yes
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach is_separator: dot_does_not_separate, semicolon_separates
     - infection yes: A related test passes ';', which makes the added `||` arm true while every original char-equality arm is false, so the input reaches the change
     - 9 more detail line(s) in --format human-full

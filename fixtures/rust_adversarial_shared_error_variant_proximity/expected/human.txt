@@ -19,7 +19,6 @@ Start here:
   No discriminating test identified: the retained rows do not identify an observer (2 matched before the display limit).
   Next step: Assert the exact error variant or payload instead of only is_err()
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach deposit_cap: a_small_deposit_is_accepted
     - infection yes: Reachable tests can plausibly activate this changed behavior
     - 10 more detail line(s) in --format human-full

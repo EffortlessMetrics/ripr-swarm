@@ -26,7 +26,6 @@ Start here:
     tighten a test only if this finds a gap; compare old and new code with the project's configured
     test runner (`cargo test` for ordinary Cargo tests). The static class may remain unknown
   Evidence: reach yes · infection unknown · propagation yes · observation yes · assertion not established
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach mean_latency: mean_lies_between_min_and_max
     - propagation yes: Changed behavior appears to influence returned value: 0
     - 18 more detail line(s) in --format human-full

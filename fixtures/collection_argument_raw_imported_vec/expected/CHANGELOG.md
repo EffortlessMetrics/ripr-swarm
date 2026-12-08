@@ -426,3 +426,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — collection_argument_raw_imported_vec (34)
+
+Reason:
+RIPR-SPEC-0094: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless collection_argument_raw_imported_vec --reason "..."`
+
+Updated:
+- `expected/human.txt`

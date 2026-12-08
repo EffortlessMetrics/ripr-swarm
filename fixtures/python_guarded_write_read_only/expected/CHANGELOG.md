@@ -248,3 +248,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_guarded_write_read_only (21)
+
+Reason:
+RIPR-SPEC-0260: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless python_guarded_write_read_only --reason "..."`
+
+Updated:
+- `expected/human.txt`

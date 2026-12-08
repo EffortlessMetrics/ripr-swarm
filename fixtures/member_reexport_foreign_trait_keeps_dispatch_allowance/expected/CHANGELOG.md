@@ -262,3 +262,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — member_reexport_foreign_trait_keeps_dispatch_allowance (22)
+
+Reason:
+RIPR-SPEC-0108: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless member_reexport_foreign_trait_keeps_dispatch_allowance --reason "..."`
+
+Updated:
+- `expected/human.txt`

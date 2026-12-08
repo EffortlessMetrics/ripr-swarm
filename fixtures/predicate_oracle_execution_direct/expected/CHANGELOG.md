@@ -369,3 +369,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — predicate_oracle_execution_direct (30)
+
+Reason:
+RIPR-SPEC-0197: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless predicate_oracle_execution_direct --reason "..."`
+
+Updated:
+- `expected/human.txt`

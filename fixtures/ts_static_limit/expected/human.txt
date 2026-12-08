@@ -27,7 +27,6 @@ Start here:
     the concrete dispatch key or add analyzer support for explicit dispatch-map resolution before
     issuing a repair packet.; no actionable repair packet is emitted
   Evidence: reach yes · infection unknown · propagation unknown · observation yes · assertion yes
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related test(s) found for owner `dispatchAction`
     - infection unknown: TypeScript preview adapter does not yet model infection
     - 4 more detail line(s) in --format human-full

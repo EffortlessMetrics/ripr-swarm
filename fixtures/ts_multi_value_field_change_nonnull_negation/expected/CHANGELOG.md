@@ -46,3 +46,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — ts_multi_value_field_change_nonnull_negation (5)
+
+Reason:
+RIPR-SPEC-0243: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless ts_multi_value_field_change_nonnull_negation --reason "..."`
+
+Updated:
+- `expected/human.txt`

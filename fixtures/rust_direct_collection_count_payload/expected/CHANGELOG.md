@@ -388,3 +388,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_direct_collection_count_payload (31)
+
+Reason:
+RIPR-SPEC-0231: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless rust_direct_collection_count_payload --reason "..."`
+
+Updated:
+- `expected/human.txt`

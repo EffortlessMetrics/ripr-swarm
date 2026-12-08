@@ -29,7 +29,6 @@ Start here:
     from `ZodTransform` and exercises it (for a schema, parse a value), then assert the result. Keep
     the finding advisory until a test reaches it
   Evidence: reach no · infection unknown · propagation unknown · observation no · assertion no
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach no: 0 related test(s) found for owner `ZodTransform`
     - infection unknown: TypeScript preview adapter does not yet model infection
     - 4 more detail line(s) in --format human-full

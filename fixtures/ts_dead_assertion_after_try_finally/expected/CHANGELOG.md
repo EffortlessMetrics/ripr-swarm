@@ -429,3 +429,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — ts_dead_assertion_after_try_finally (35)
+
+Reason:
+RIPR-SPEC-0243: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless ts_dead_assertion_after_try_finally --reason "..."`
+
+Updated:
+- `expected/human.txt`

@@ -233,3 +233,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_changed_boundary_dead_expected (20)
+
+Reason:
+RIPR-SPEC-0027: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless typescript_changed_boundary_dead_expected --reason "..."`
+
+Updated:
+- `expected/human.txt`

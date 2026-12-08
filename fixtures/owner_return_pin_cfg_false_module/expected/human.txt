@@ -23,7 +23,6 @@ Start here:
     not a static limit: make the check run on every default test run, as the standard `assert_eq!`,
     in a test expected to pass
   Evidence: reach yes · infection yes · propagation yes · observation no · assertion no
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach weight: inner, smoke
     - infection yes: Reachable tests can plausibly activate this changed behavior
     - 9 more detail line(s) in --format human-full

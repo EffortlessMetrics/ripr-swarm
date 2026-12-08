@@ -643,3 +643,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — boundary_gap_nested_tests (34)
+
+Reason:
+RIPR-SPEC-0002: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless boundary_gap_nested_tests --reason "..."`
+
+Updated:
+- `expected/human.txt`

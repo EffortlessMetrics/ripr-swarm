@@ -31,7 +31,6 @@ Start here:
   Verify command (Bash): (cd -P -- <cwd>/fixtures/python_adversarial_replaced_block_non_delta_operand/input && python -m pytest tests/test_account.py::test_balance_starts_at_the_opening_amount) (high)
   Next step — Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `return value == <expected value>`
   Evidence: reach yes · infection yes · propagation yes · observation weak · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `balance`
     - infection yes: Changed Python return expression can alter the owner return value: `return max(0, self._balance)`
     - 5 more detail line(s) in --format human-full

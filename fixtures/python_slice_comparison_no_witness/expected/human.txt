@@ -32,7 +32,6 @@ Start here:
   Verify command (Bash): (cd -P -- <cwd>/fixtures/python_slice_comparison_no_witness/input && python -m pytest tests/test_t.py::test_many) (high)
   Next step — Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `(tag[:3] == "mus") != (tag[:4] == "musl")`
   Evidence: reach yes · infection weak · propagation weak · observation yes · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 2 related Python test(s) found for owner `is_musl`
     - infection weak: Related tests reach the changed predicate, but no strong related test call places an input at the changed boundary
     - 8 more detail line(s) in --format human-full

@@ -263,3 +263,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — shared_target_assertion_return (21)
+
+Reason:
+RIPR-SPEC-0169: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless shared_target_assertion_return --reason "..."`
+
+Updated:
+- `expected/human.txt`

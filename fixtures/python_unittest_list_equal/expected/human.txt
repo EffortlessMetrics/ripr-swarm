@@ -25,7 +25,6 @@ Start here:
   Related test: tests/test_labels.py:6 test_labels
   Next step — Python preview: changed behavior is observed under a strong oracle; verify the assertion targets the changed behavior
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion yes
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `labels`
     - infection yes: Changed Python return expression can alter the owner return value: `return [1, 2]`
     - 5 more detail line(s) in --format human-full

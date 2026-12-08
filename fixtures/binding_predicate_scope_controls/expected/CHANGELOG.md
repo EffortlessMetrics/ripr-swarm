@@ -578,3 +578,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — binding_predicate_scope_controls (43)
+
+Reason:
+RIPR-SPEC-0157: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless binding_predicate_scope_controls --reason "..."`
+
+Updated:
+- `expected/human.txt`

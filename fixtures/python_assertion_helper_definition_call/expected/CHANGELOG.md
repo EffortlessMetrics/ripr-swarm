@@ -209,3 +209,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_assertion_helper_definition_call (18)
+
+Reason:
+RIPR-SPEC-0238: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless python_assertion_helper_definition_call --reason "..."`
+
+Updated:
+- `expected/human.txt`

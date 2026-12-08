@@ -31,7 +31,6 @@ Start here:
   Verify command (Bash): (cd -P -- <cwd>/fixtures/python_return_comparison_boundary/input && python -m pytest tests/test_pricing.py::test_large_order) (high)
   Next step — Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `total == 100`
   Evidence: reach yes · infection weak · propagation weak · observation yes · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `is_large`
     - infection weak: Related tests reach the changed predicate, but no strong related test call places an input at the changed boundary
     - 6 more detail line(s) in --format human-full

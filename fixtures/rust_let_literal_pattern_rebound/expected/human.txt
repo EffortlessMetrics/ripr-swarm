@@ -19,7 +19,6 @@ Start here:
   Related test: tests/api.rs:4 rebound_binding_is_not_the_boundary_input
   Next step: Add boundary tests for below, equal, and above the changed threshold with exact assertions
   Evidence: reach yes · infection weak · propagation yes · observation yes · assertion not established
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach gate: rebound_binding_is_not_the_boundary_input
     - infection weak: Related tests contain the changed boundary literal [10] only outside the changed owner's inputs (for example as an expected value); no test input at the changed…
     - 6 more detail line(s) in --format human-full

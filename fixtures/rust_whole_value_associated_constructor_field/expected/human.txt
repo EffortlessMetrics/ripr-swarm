@@ -16,7 +16,6 @@ Start here:
   Changed behavior: retries: 4
   Related test: tests/defaults.rs:4 defaults
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion yes
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach new: defaults
     - infection yes: Reachable tests can plausibly activate this changed behavior
     - 7 more detail line(s) in --format human-full

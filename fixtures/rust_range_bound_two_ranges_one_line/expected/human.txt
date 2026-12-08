@@ -28,7 +28,6 @@ Start here:
     new code with the project's configured test runner (`cargo test` for ordinary Cargo tests). The
     static class may remain unknown
   Evidence: reach yes · infection unknown · propagation yes · observation yes · assertion not established
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach both: empty_sums_are_zero
     - propagation yes: Complete propagation witness reaches returned value: (0..=a).sum::<u32>() + (0..=b).sum::<u32>()
     - 7 more detail line(s) in --format human-full

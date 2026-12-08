@@ -743,3 +743,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — unrelated_test_mentions_token (38)
+
+Reason:
+RIPR-SPEC-0002: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless unrelated_test_mentions_token --reason "..."`
+
+Updated:
+- `expected/human.txt`

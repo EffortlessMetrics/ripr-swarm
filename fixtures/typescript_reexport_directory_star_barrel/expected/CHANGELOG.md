@@ -430,3 +430,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_reexport_directory_star_barrel (37)
+
+Reason:
+RIPR-SPEC-0095: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless typescript_reexport_directory_star_barrel --reason "..."`
+
+Updated:
+- `expected/human.txt`

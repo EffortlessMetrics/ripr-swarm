@@ -16,7 +16,6 @@ Start here:
   Changed behavior: 'S' | 'C' => "black"
   Related test: tests/suits.rs:4 spades_are_black
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion yes
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach suit_color: spades_are_black
     - infection yes: Reachable tests can plausibly activate this changed behavior
     - 7 more detail line(s) in --format human-full

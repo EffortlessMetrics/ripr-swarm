@@ -30,7 +30,6 @@ Start here:
   Test node: tests/test_stats.py::test_writes
   Verify command (Bash): (cd -P -- <cwd>/fixtures/python_assertion_helper_globals_replacement/input && python -m pytest tests/test_stats.py::test_writes) (high)
   Evidence: reach yes · infection yes · propagation weak · observation weak · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `record_write`
     - infection yes: Changed Python expression can alter preview-classified predicate behavior: `self.writes += 1`
     - 5 more detail line(s) in --format human-full

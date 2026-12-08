@@ -341,3 +341,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — macro_site_scoped_rest_limit (27)
+
+Reason:
+RIPR-SPEC-0240: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless macro_site_scoped_rest_limit --reason "..."`
+
+Updated:
+- `expected/human.txt`

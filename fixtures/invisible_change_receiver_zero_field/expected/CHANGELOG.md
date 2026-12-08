@@ -55,3 +55,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — invisible_change_receiver_zero_field (6)
+
+Reason:
+RIPR-SPEC-0197: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless invisible_change_receiver_zero_field --reason "..."`
+
+Updated:
+- `expected/human.txt`

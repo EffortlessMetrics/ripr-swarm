@@ -16,7 +16,6 @@ Start here:
   Changed behavior: None => 0
   Related test: tests/reason.rs:4 none_arm_returns_zero
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion yes
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach reason: none_arm_returns_zero
     - infection yes: Reachable tests can plausibly activate this changed behavior
     - 6 more detail line(s) in --format human-full

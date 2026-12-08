@@ -475,3 +475,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — ts_domock_relation_gate (40)
+
+Reason:
+RIPR-SPEC-0026: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless ts_domock_relation_gate --reason "..."`
+
+Updated:
+- `expected/human.txt`

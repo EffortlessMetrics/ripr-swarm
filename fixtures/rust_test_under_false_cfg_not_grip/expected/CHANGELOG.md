@@ -310,3 +310,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_test_under_false_cfg_not_grip (27)
+
+Reason:
+RIPR-SPEC-0153: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless rust_test_under_false_cfg_not_grip --reason "..."`
+
+Updated:
+- `expected/human.txt`

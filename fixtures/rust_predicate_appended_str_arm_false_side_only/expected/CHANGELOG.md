@@ -91,3 +91,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_predicate_appended_str_arm_false_side_only (9)
+
+Reason:
+RIPR-SPEC-0197: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless rust_predicate_appended_str_arm_false_side_only --reason "..."`
+
+Updated:
+- `expected/human.txt`

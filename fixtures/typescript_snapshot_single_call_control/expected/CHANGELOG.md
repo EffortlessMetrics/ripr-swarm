@@ -303,3 +303,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_snapshot_single_call_control (25)
+
+Reason:
+RIPR-SPEC-0258: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless typescript_snapshot_single_call_control --reason "..."`
+
+Updated:
+- `expected/human.txt`

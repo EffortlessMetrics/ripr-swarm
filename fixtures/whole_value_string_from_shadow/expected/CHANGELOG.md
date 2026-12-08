@@ -475,3 +475,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — whole_value_string_from_shadow (37)
+
+Reason:
+RIPR-SPEC-0225: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless whole_value_string_from_shadow --reason "..."`
+
+Updated:
+- `expected/human.txt`

@@ -32,7 +32,6 @@ Start here:
   Verify command (Bash): (cd -P -- <cwd>/fixtures/python_unreached_match_arm/input && python -m pytest tests/test_kind.py::test_kind_of_known_values) (high)
   Next step — Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `value matching `case _``
   Evidence: reach yes · infection weak · propagation yes · observation yes · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `kind`
     - infection weak: Related tests reach the changed owner, but every strong related test call provably fails the guarding arm, so the changed line never executes under an observed…
     - 7 more detail line(s) in --format human-full

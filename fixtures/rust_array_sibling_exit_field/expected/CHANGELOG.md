@@ -371,3 +371,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_array_sibling_exit_field (29)
+
+Reason:
+RIPR-SPEC-0225: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless rust_array_sibling_exit_field --reason "..."`
+
+Updated:
+- `expected/human.txt`

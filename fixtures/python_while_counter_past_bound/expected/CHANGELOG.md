@@ -192,3 +192,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_while_counter_past_bound (17)
+
+Reason:
+RIPR-SPEC-0028: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless python_while_counter_past_bound --reason "..."`
+
+Updated:
+- `expected/human.txt`

@@ -21,7 +21,6 @@ Start here:
     returned value. If it can, add a separating input and assert the exact returned value. If it
     cannot, test the changed effect separately; another input cannot distinguish unchanged returns
   Evidence: reach yes · infection weak · propagation yes · observation yes · assertion not established
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach backoff_ms: first_attempt_waits_the_base
     - infection weak: Every related test calls the owner with literal inputs at which the changed expression and its baseline evaluate to the same value, so no test input reaches a…
     - 8 more detail line(s) in --format human-full

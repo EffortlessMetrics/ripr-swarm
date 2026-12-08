@@ -32,7 +32,6 @@ Start here:
   Verify command (Bash): (cd -P -- <cwd>/fixtures/python_adversarial_default_value_overridden/input && python -m pytest tests/test_render.py::test_render_explicit_verbose_false) (high)
   Next step — Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `call `render` without `verbose``
   Evidence: reach yes · infection yes · propagation weak · observation weak · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `render`
     - infection yes: Changed Python expression can alter preview-classified predicate behavior: `def render(name, verbose=True):`
     - 5 more detail line(s) in --format human-full

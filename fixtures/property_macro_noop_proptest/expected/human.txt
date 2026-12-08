@@ -17,7 +17,6 @@ Start here:
   Analyzer limit: property-macro reach abstains: ripr does not expand the macro or collect its tests
   Next step: Inspect the property macro's definition and collected tests, then run its existing test suite; this limitation does not establish a missing test
   Evidence: reach unknown · infection unknown · propagation unknown · observation unknown · assertion unknown
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach unknown: Property macro expansion and owner execution are unresolved
     - infection unknown: Property macro expansion and owner execution are unresolved
     - 4 more detail line(s) in --format human-full

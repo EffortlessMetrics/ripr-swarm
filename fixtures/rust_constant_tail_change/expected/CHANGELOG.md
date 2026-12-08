@@ -136,3 +136,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_constant_tail_change (13)
+
+Reason:
+RIPR-SPEC-0197: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless rust_constant_tail_change --reason "..."`
+
+Updated:
+- `expected/human.txt`

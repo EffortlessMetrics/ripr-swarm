@@ -723,3 +723,14 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — unwrap_err_sibling_variant (61)
+
+Reason:
+RIPR-SPEC-0106: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless unwrap_err_sibling_variant --reason "..."`
+
+Updated:
+- `expected/human.txt`

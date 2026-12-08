@@ -169,3 +169,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_reassigned_setup_hook (15)
+
+Reason:
+RIPR-SPEC-0243: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless typescript_reassigned_setup_hook --reason "..."`
+
+Updated:
+- `expected/human.txt`

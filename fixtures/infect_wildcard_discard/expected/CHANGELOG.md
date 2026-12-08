@@ -658,3 +658,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — infect_wildcard_discard (41)
+
+Reason:
+RIPR-SPEC-0096: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless infect_wildcard_discard --reason "..."`
+
+Updated:
+- `expected/human.txt`

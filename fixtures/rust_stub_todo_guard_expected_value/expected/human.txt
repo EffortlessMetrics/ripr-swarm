@@ -22,7 +22,6 @@ Start here:
   No discriminating test identified: the retained rows do not identify an observer (2 matched before the display limit).
   Next step: Replace broad assertions with exact equality or a property that constrains the changed returned value
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach price: equality_discriminator, guard_discriminator
     - infection yes: Reachable tests can plausibly activate this changed behavior
     - 9 more detail line(s) in --format human-full

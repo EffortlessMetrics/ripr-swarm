@@ -768,3 +768,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — error_path_sibling_oracle_fake_clean (60)
+
+Reason:
+RIPR-SPEC-0107: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless error_path_sibling_oracle_fake_clean --reason "..."`
+
+Updated:
+- `expected/human.txt`

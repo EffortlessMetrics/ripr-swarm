@@ -394,3 +394,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — scanner_positive (34)
+
+Reason:
+RIPR-SPEC-0163: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless scanner_positive --reason "..."`
+
+Updated:
+- `expected/human.txt`

@@ -196,3 +196,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_effect_order_guarded_before_call (17)
+
+Reason:
+RIPR-SPEC-0260: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless python_effect_order_guarded_before_call --reason "..."`
+
+Updated:
+- `expected/human.txt`

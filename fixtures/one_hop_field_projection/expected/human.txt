@@ -16,7 +16,6 @@ Start here:
   Changed behavior: missing_duration_count: total - known
   Related test: src/lib.rs:12 pin
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion yes
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach stats: pin
     - infection yes: Reachable tests can plausibly activate this changed behavior
     - 8 more detail line(s) in --format human-full

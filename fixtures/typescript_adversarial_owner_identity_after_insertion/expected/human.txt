@@ -28,7 +28,6 @@ Start here:
     direct `expect(IMPORTED_CONST).toBe(...)` or `expect(namespace.EXPORT).toEqual(...)` observer
     when safe, and keep helper-derived or dynamic initialization evidence advisory
   Evidence: reach no · infection unknown · propagation unknown · observation no · assertion no
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach no: 0 related test(s) found for owner `DEFAULT_FEE_RULE`
     - infection unknown: TypeScript preview adapter does not yet model infection
     - 8 more detail line(s) in --format human-full

@@ -103,3 +103,14 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — javascript_tap_skipped_assertion (10)
+
+Reason:
+RIPR-SPEC-0085: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless javascript_tap_skipped_assertion --reason "..."`
+
+Updated:
+- `expected/human.txt`

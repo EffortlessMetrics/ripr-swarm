@@ -56,3 +56,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_untaken_arm_reachable_unrevealed (6)
+
+Reason:
+RIPR-SPEC-0027: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless typescript_untaken_arm_reachable_unrevealed --reason "..."`
+
+Updated:
+- `expected/human.txt`

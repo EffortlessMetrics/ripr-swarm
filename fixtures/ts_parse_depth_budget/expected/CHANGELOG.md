@@ -608,3 +608,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — ts_parse_depth_budget (51)
+
+Reason:
+RIPR-SPEC-0177: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless ts_parse_depth_budget --reason "..."`
+
+Updated:
+- `expected/human.txt`

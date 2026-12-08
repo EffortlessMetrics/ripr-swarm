@@ -706,3 +706,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — ts_pkg_discovery_monorepo (39)
+
+Reason:
+RIPR-SPEC-0085: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless ts_pkg_discovery_monorepo --reason "..."`
+
+Updated:
+- `expected/human.txt`

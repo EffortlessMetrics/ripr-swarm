@@ -30,7 +30,6 @@ Start here:
     packet is emitted until mock-shape support can name verify, receipt, evidence refs, and edit
     boundaries
   Evidence: reach yes · infection unknown · propagation unknown · observation weak · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related test(s) found for owner `notify`
     - infection unknown: TypeScript preview adapter does not yet model infection
     - 5 more detail line(s) in --format human-full

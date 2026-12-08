@@ -28,7 +28,6 @@ Start here:
     check `amount == threshold`; no actionable repair packet is emitted until verify, receipt, and
     edit-boundary fields are available
   Evidence: reach weak · infection unknown · propagation unknown · observation weak · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach weak: 2 related test(s) found for owner `applyDiscount`
     - infection unknown: TypeScript preview adapter does not yet model infection
     - 5 more detail line(s) in --format human-full

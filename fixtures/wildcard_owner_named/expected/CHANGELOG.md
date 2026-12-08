@@ -79,3 +79,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — wildcard_owner_named (8)
+
+Reason:
+RIPR-SPEC-0094: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless wildcard_owner_named --reason "..."`
+
+Updated:
+- `expected/human.txt`

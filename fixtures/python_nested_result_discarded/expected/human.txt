@@ -34,7 +34,6 @@ Start here:
     assertion for the missing check `an assertion on a value computed from the result of
     `tally.inner``
   Evidence: reach yes · infection weak · propagation yes · observation yes · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `inner`
     - infection weak: Related tests reach the changed operand, but the enclosing function calls `inner` only as a statement of its own, so its result reaches nothing the test asserts
     - 5 more detail line(s) in --format human-full

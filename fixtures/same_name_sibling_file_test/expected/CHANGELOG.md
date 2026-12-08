@@ -393,3 +393,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — same_name_sibling_file_test (32)
+
+Reason:
+RIPR-SPEC-0172: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless same_name_sibling_file_test --reason "..."`
+
+Updated:
+- `expected/human.txt`

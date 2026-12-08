@@ -31,7 +31,6 @@ Start here:
   Verify command (Bash): (cd -P -- <cwd>/fixtures/python_while_counter_past_bound/input && python -m pytest tests/test_steps.py::test_steps) (high)
   Next step — Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `start == 0`
   Evidence: reach yes · infection weak · propagation weak · observation yes · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `countdown`
     - infection weak: Related tests reach the changed predicate, but no strong related test call places an input at the changed boundary
     - 6 more detail line(s) in --format human-full

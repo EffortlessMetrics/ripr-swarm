@@ -700,3 +700,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_adversarial_same_method_other_class (43)
+
+Reason:
+RIPR-SPEC-0108: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless typescript_adversarial_same_method_other_class --reason "..."`
+
+Updated:
+- `expected/human.txt`

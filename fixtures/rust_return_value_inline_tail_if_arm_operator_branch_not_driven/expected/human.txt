@@ -25,7 +25,6 @@ Start here:
     call to `add`, so it does not report a gap. Check that an assertion in that test would fail if
     `add` returned the wrong value; add a test only if none does
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach add: small_sums_are_zero
     - infection yes: Reachable tests can plausibly activate this changed behavior
     - 8 more detail line(s) in --format human-full

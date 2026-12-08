@@ -16,7 +16,6 @@ Start here:
   Changed behavior: value + 2
   Related test: src/lib.rs:8 observes_score
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion yes
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach score: observes_score
     - infection yes: Reachable tests can plausibly activate this changed behavior
     - 7 more detail line(s) in --format human-full

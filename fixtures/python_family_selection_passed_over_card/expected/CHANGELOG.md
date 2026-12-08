@@ -22,3 +22,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_family_selection_passed_over_card (3)
+
+Reason:
+RIPR-SPEC-0224: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless python_family_selection_passed_over_card --reason "..."`
+
+Updated:
+- `expected/human.txt`

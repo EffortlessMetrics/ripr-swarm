@@ -32,7 +32,6 @@ Start here:
   Verify command (Bash): (cd -P -- <cwd>/fixtures/python_guarded_field_value_untaken/input && python -m pytest tests/test_views.py::test_view_ok) (high)
   Next step — Python preview: strengthen the existing related test with a field/object assertion for the missing check `total < 0`
   Evidence: reach yes · infection weak · propagation weak · observation yes · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `order_view`
     - infection weak: Related tests reach the changed owner, but every strong related test call provably fails the guarding arm, so the changed line never executes under an observed…
     - 7 more detail line(s) in --format human-full

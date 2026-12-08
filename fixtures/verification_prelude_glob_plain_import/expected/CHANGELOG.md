@@ -56,3 +56,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — verification_prelude_glob_plain_import (6)
+
+Reason:
+RIPR-SPEC-0369: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless verification_prelude_glob_plain_import --reason "..."`
+
+Updated:
+- `expected/human.txt`

@@ -977,3 +977,14 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — typescript_static_limit_taxonomy (46)
+
+Reason:
+RIPR-SPEC-0027: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless typescript_static_limit_taxonomy --reason "..."`
+
+Updated:
+- `expected/human.txt`

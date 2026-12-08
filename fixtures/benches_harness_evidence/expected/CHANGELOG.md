@@ -509,3 +509,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — benches_harness_evidence (41)
+
+Reason:
+RIPR-SPEC-0153: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless benches_harness_evidence --reason "..."`
+
+Updated:
+- `expected/human.txt`

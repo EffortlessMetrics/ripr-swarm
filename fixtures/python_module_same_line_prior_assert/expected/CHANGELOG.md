@@ -271,3 +271,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_module_same_line_prior_assert (23)
+
+Reason:
+RIPR-SPEC-0028: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless python_module_same_line_prior_assert --reason "..."`
+
+Updated:
+- `expected/human.txt`

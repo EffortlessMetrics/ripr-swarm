@@ -16,7 +16,6 @@ Start here:
   Changed behavior: input * 3
   Related test: tests/weight_tests.rs:4 checks_weight
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion yes
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach weight: checks_weight
     - infection yes: Reachable tests can plausibly activate this changed behavior
     - 7 more detail line(s) in --format human-full

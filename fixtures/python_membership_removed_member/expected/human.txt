@@ -32,7 +32,6 @@ Start here:
   Verify command (Bash): (cd -P -- <cwd>/fixtures/python_membership_removed_member/input && python -m pytest tests/test_convert.py::test_falsy) (high)
   Next step — Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `val == "y"`
   Evidence: reach yes · infection weak · propagation weak · observation yes · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 2 related Python test(s) found for owner `to_bool`
     - infection weak: Related tests reach the changed predicate, but no strong related test call places an input at the changed boundary
     - 15 more detail line(s) in --format human-full

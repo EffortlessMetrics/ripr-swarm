@@ -131,3 +131,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_f64_trait_impl_import (12)
+
+Reason:
+RIPR-SPEC-0108: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless rust_f64_trait_impl_import --reason "..."`
+
+Updated:
+- `expected/human.txt`

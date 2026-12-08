@@ -186,3 +186,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_param_rebind_unrelated_pattern_control (16)
+
+Reason:
+RIPR-SPEC-0158: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless rust_param_rebind_unrelated_pattern_control --reason "..."`
+
+Updated:
+- `expected/human.txt`

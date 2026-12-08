@@ -16,7 +16,6 @@ Start here:
   Changed behavior: (5 + v) / 10 * 10
   Related test: src/lib.rs:18 snap_seventeen_to_twenty
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion yes
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach snap: snap_seventeen_to_twenty
     - infection yes: Reachable tests can plausibly activate this changed behavior
     - 7 more detail line(s) in --format human-full

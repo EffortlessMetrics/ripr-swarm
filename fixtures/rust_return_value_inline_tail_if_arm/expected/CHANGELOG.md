@@ -35,3 +35,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_return_value_inline_tail_if_arm (4)
+
+Reason:
+RIPR-SPEC-0001: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless rust_return_value_inline_tail_if_arm --reason "..."`
+
+Updated:
+- `expected/human.txt`

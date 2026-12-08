@@ -24,7 +24,6 @@ Start here:
     report a gap. Check that the assertion's expected value differs between the old and the new
     behavior; add a test only if it does not
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach inc: outer_owner_value_still_observes_the_change
     - infection yes: Reachable tests can plausibly activate this changed behavior
     - 12 more detail line(s) in --format human-full

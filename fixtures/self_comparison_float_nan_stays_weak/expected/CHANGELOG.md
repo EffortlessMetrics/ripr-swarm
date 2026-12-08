@@ -59,3 +59,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — self_comparison_float_nan_stays_weak (6)
+
+Reason:
+RIPR-SPEC-0094: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless self_comparison_float_nan_stays_weak --reason "..."`
+
+Updated:
+- `expected/human.txt`

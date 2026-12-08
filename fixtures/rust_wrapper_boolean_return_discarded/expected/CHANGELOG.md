@@ -308,3 +308,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_wrapper_boolean_return_discarded (24)
+
+Reason:
+RIPR-SPEC-0186: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless rust_wrapper_boolean_return_discarded --reason "..."`
+
+Updated:
+- `expected/human.txt`

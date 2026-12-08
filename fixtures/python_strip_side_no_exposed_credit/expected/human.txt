@@ -35,7 +35,6 @@ Start here:
     assertion for the missing check `call `clean` with `s` with text followed by trailing
     whitespace`
   Evidence: reach yes · infection weak · propagation yes · observation weak · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `clean`
     - infection weak: Related tests reach the changed call, but no strong related test call is seen to pass `s` with text followed by trailing whitespace, so whether `s.strip()` and…
     - 5 more detail line(s) in --format human-full
