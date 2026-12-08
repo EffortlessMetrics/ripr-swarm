@@ -716,15 +716,24 @@ pub(crate) fn untracked_and_ignored_routed_paths(
 /// rather than naming paths the suggested `git add -f` repair should not apply
 /// to. Cargo marks the directory it generates with `CACHEDIR.TAG`, but only
 /// when cargo itself creates `target/`: when ripr's own `target/ripr` cache
-/// came first, cargo writes no tag (#17333). Cargo's `.rustc_info.json`, which
-/// every build writes at the target root, marks the directory too. A
-/// `target/` without either marker is authored content and stays disclosed,
-/// as do genuine ignored sources elsewhere, including a nested `target/`
-/// inside a crate.
+/// came first, cargo writes no tag (#17333). Cargo's `.rustc_info.json` at the
+/// target root (absent under `CARGO_CACHE_RUSTC_INFO=0`) and the
+/// `<profile>/.cargo-lock` every build takes mark the directory too. A
+/// `target/` without any of these markers is authored content and stays
+/// disclosed, as do genuine ignored sources elsewhere, including a nested
+/// `target/` inside a crate.
 fn is_cargo_build_output(root: &Path, path: &str) -> bool {
+    if path != "target" && !path.starts_with("target/") {
+        return false;
+    }
     let target = root.join("target");
-    (path == "target" || path.starts_with("target/"))
-        && (target.join("CACHEDIR.TAG").is_file() || target.join(".rustc_info.json").is_file())
+    target.join("CACHEDIR.TAG").is_file()
+        || target.join(".rustc_info.json").is_file()
+        || std::fs::read_dir(&target).is_ok_and(|entries| {
+            entries
+                .flatten()
+                .any(|entry| entry.path().join(".cargo-lock").is_file())
+        })
 }
 
 /// Vendored dependency and generated-output directories (#13597). Files under
