@@ -69,6 +69,7 @@
     "related_tests_total": {"type": "integer", "minimum": 0},
     "related_tests": {"type": "array", "items": {"$ref": "#/$defs/related_test"}},
     "observed_values": {"type": "array", "items": {"$ref": "#/$defs/value_fact"}},
+    "observed_values_total": {"type": "integer", "minimum": 0, "description": "Present only when observed_values was capped: the pre-cap count of values the finding retains from every matched related test."},
     "missing_discriminators": {"type": "array", "items": {"$ref": "#/$defs/missing_discriminator"}},
     "witness": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/witness"}]},
     "missing": {"type": "array", "items": {"type": "string", "minLength": 1}},
