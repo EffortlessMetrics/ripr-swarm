@@ -70,3 +70,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — javascript_jest_cjs_unexported_class (6)
+
+Reason:
+RIPR-SPEC-0088: JavaScript preview check JSON states the same top-level canonical_gap_id its repair route uses, so continue can match the gap (#17343)
+
+Command:
+`cargo xtask goldens bless javascript_jest_cjs_unexported_class --reason "..."`
+
+Updated:
+- `expected/check.json`

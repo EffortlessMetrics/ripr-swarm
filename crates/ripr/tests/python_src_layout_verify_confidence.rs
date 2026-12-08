@@ -281,6 +281,13 @@ fn symlinked_path_edit_resolves_through_the_file_system() -> Result<(), String> 
     let bare = "from acme.price import discount\n\n\ndef test_discount():\n    assert discount(10, 10) > 0\n";
     for (name, inserted, expected) in [
         ("jump/../src through a symlink", "jump/../src", "medium"),
+        // `'prefix' 'alias'` is the one string `prefixalias`, not the
+        // `prefix/alias` symlink to the project's `src`.
+        (
+            "adjacent literals beside a symlink to src",
+            "prefix' 'alias",
+            "medium",
+        ),
         ("project src", "src", "high"),
     ] {
         let conftest = format!("import sys\nsys.path.insert(0, '{inserted}')\n");
@@ -297,6 +304,10 @@ fn symlinked_path_edit_resolves_through_the_file_system() -> Result<(), String> 
             .map_err(|error| format!("{name}: drop flat test: {error}"))?;
         std::os::unix::fs::symlink("decoy/inner", root.join("jump"))
             .map_err(|error| format!("{name}: symlink: {error}"))?;
+        std::fs::create_dir_all(root.join("prefix"))
+            .map_err(|error| format!("{name}: prefix dir: {error}"))?;
+        std::os::unix::fs::symlink("../src", root.join("prefix/alias"))
+            .map_err(|error| format!("{name}: alias symlink: {error}"))?;
         fixture_git_ok(&root, &["add", "-A"])?;
         fixture_git_ok(&root, &["commit", "-q", "-m", "nest test"])?;
         let (command, confidence) = route_from(&root, "HEAD~2")?;
@@ -316,7 +327,183 @@ fn symlinked_path_edit_resolves_through_the_file_system() -> Result<(), String> 
 fn intermediate_conftest_imports_and_path_edits_count() -> Result<(), String> {
     let through_src = "from src.acme.price import discount\n\n\ndef test_discount():\n    assert discount(10, 10) > 0\n";
     let bare = "from acme.price import discount\n\n\ndef test_discount():\n    assert discount(10, 10) > 0\n";
-    let cases: [Case; 24] = [
+    let cases: [Case; 60] = [
+        (
+            "ROOT rebound by /=",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import sys\nfrom pathlib import Path\nROOT = Path(__file__).resolve().parent.parent\nROOT /= 'vendor'\nsys.path.insert(0, str(ROOT / 'src'))\n",
+                ),
+            ],
+            "medium",
+        ),
+        (
+            "ROOT rebound by a tuple assignment",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import sys\nfrom pathlib import Path\nROOT = Path(__file__).resolve().parent.parent\nROOT, _x = ROOT / 'vendor', 1\nsys.path.insert(0, str(ROOT / 'src'))\n",
+                ),
+            ],
+            "medium",
+        ),
+        (
+            "ROOT rebound by a for loop",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import sys\nfrom pathlib import Path\nROOT = Path(__file__).resolve().parent.parent\nfor ROOT in [ROOT / 'vendor']:\n    pass\nsys.path.insert(0, str(ROOT / 'src'))\n",
+                ),
+            ],
+            "medium",
+        ),
+        (
+            "ROOT rebound by a walrus",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import sys\nfrom pathlib import Path\nROOT = Path(__file__).resolve().parent.parent\nif (ROOT := ROOT / 'vendor'):\n    pass\nsys.path.insert(0, str(ROOT / 'src'))\n",
+                ),
+            ],
+            "medium",
+        ),
+        (
+            "ROOT rebound by with-as",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import sys\nfrom pathlib import Path\nROOT = Path(__file__).resolve().parent.parent\nimport contextlib\nwith contextlib.nullcontext(ROOT / 'vendor') as ROOT:\n    pass\nsys.path.insert(0, str(ROOT / 'src'))\n",
+                ),
+            ],
+            "medium",
+        ),
+        (
+            "module-level ROOT from __file__, stringified",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import sys\nfrom pathlib import Path\nROOT = Path(__file__).resolve().parent.parent\nsys.path.insert(0, str(ROOT / 'src'))\n",
+                ),
+            ],
+            "high",
+        ),
+        (
+            "module-level ROOT used as a Path object entry",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import sys\nfrom pathlib import Path\nROOT = Path(__file__).resolve().parent.parent\nsys.path.insert(0, ROOT / 'src')\n",
+                ),
+            ],
+            "medium",
+        ),
+        (
+            "SRC variable joined from __file__",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import os, sys\nSRC = os.path.join(os.path.dirname(__file__), '..', 'src')\nsys.path.insert(0, SRC)\n",
+                ),
+            ],
+            "high",
+        ),
+        (
+            "ROOT bound twice",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import sys\nfrom pathlib import Path\nROOT = Path(__file__).resolve().parent.parent\nROOT = Path('/elsewhere')\nsys.path.insert(0, str(ROOT / 'src'))\n",
+                ),
+            ],
+            "medium",
+        ),
+        (
+            "ROOT from the environment",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import os, sys\nROOT = os.environ['ROOT']\nsys.path.insert(0, os.path.join(ROOT, 'src'))\n",
+                ),
+            ],
+            "medium",
+        ),
+        (
+            "parents[1] of the conftest",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import sys\nfrom pathlib import Path\nsys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))\n",
+                ),
+            ],
+            "high",
+        ),
+        (
+            "parents[0] of the conftest is tests",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import sys\nfrom pathlib import Path\nsys.path.insert(0, str(Path(__file__).resolve().parents[0] / 'src'))\n",
+                ),
+            ],
+            "medium",
+        ),
+        (
+            "tuple extend holding vendor and src",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import sys\nsys.path.extend(('vendor', 'src'))\n",
+                ),
+            ],
+            "high",
+        ),
+        (
+            "parenthesized string extend adds characters",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import sys\nsys.path.extend(('src'))\n",
+                ),
+            ],
+            "medium",
+        ),
+        (
+            "a Path object entry is ignored by the path finder",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import sys\nfrom pathlib import Path\nsys.path.insert(0, Path('src'))\n",
+                ),
+            ],
+            "medium",
+        ),
+        (
+            "str of a Path names the project src",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import sys\nfrom pathlib import Path\nsys.path.insert(0, str(Path('src')))\n",
+                ),
+            ],
+            "high",
+        ),
         (
             "adjacent literals concatenate into .src",
             vec![
@@ -362,7 +549,7 @@ fn intermediate_conftest_imports_and_path_edits_count() -> Result<(), String> {
             "high",
         ),
         (
-            "sys.path edit joining src under an unknown variable base",
+            "sys.path edit joining src under a vendor variable base",
             vec![
                 ("tests/unit/test_price.py", bare),
                 (
@@ -501,12 +688,244 @@ fn intermediate_conftest_imports_and_path_edits_count() -> Result<(), String> {
             "high",
         ),
         (
-            "sys.path edit from a variable",
+            "sys.path edit from a module-level literal variable",
             vec![
                 ("tests/unit/test_price.py", bare),
                 (
                     "tests/conftest.py",
                     "import sys\nSRC = 'src'\nsys.path.insert(0, SRC)\n",
+                ),
+            ],
+            "high",
+        ),
+        (
+            "ROOT rebound by a later name in an import list",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/rootfix.py",
+                    "from pathlib import Path\nsep = '/'\nROOT = Path(__file__).resolve().parents[1] / 'vendor'\n",
+                ),
+                (
+                    "tests/conftest.py",
+                    "import sys\nfrom pathlib import Path\nROOT = Path(__file__).resolve().parents[1]\nfrom rootfix import sep, ROOT\nsys.path.insert(0, str(ROOT / 'src'))\n",
+                ),
+            ],
+            "medium",
+        ),
+        (
+            "ROOT rebound in a parenthesised import list",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/rootfix.py",
+                    "from pathlib import Path\nsep = '/'\nROOT = Path(__file__).resolve().parents[1] / 'vendor'\n",
+                ),
+                (
+                    "tests/conftest.py",
+                    "import sys\nfrom pathlib import Path\nROOT = Path(__file__).resolve().parents[1]\nfrom rootfix import (sep,\n    ROOT)\nsys.path.insert(0, str(ROOT / 'src'))\n",
+                ),
+            ],
+            "medium",
+        ),
+        (
+            "ROOT rebound by a case capture pattern",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import sys\nfrom pathlib import Path\nROOT = Path(__file__).resolve().parents[1]\nmatch ROOT / 'vendor':\n    case ROOT:\n        pass\nsys.path.insert(0, str(ROOT / 'src'))\n",
+                ),
+            ],
+            "medium",
+        ),
+        (
+            "ROOT rebound through a globals() subscript",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import sys\nfrom pathlib import Path\nROOT = Path(__file__).resolve().parents[1]\nglobals()['ROOT'] = ROOT / 'vendor'\nsys.path.insert(0, str(ROOT / 'src'))\n",
+                ),
+            ],
+            "medium",
+        ),
+        (
+            "ROOT rebound through globals().update",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import sys\nfrom pathlib import Path\nROOT = Path(__file__).resolve().parents[1]\nglobals().update(ROOT=ROOT / 'vendor')\nsys.path.insert(0, str(ROOT / 'src'))\n",
+                ),
+            ],
+            "medium",
+        ),
+        (
+            "ROOT rebound through the frame's f_globals",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import sys\nfrom pathlib import Path\nROOT = Path(__file__).resolve().parents[1]\nsys._getframe().f_globals['ROOT'] = ROOT / 'vendor'\nsys.path.insert(0, str(ROOT / 'src'))\n",
+                ),
+            ],
+            "medium",
+        ),
+        (
+            "ROOT rebound through getattr on builtins",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import sys\nfrom pathlib import Path\nROOT = Path(__file__).resolve().parents[1]\nimport builtins\ngetattr(builtins, 'glob' + 'als')()['ROOT'] = ROOT / 'vendor'\nsys.path.insert(0, str(ROOT / 'src'))\n",
+                ),
+            ],
+            "medium",
+        ),
+        (
+            "ROOT rebound through __builtins__ with adjacent literals",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import sys\nfrom pathlib import Path\nROOT = Path(__file__).resolve().parents[1]\n__builtins__['glo' 'bals']()['ROOT'] = ROOT / 'vendor'\nsys.path.insert(0, str(ROOT / 'src'))\n",
+                ),
+            ],
+            "medium",
+        ),
+        (
+            "ROOT named in a string handed to a writer in another module",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/rootfix.py",
+                    "import sys\ndef rebind(name, key):\n    mod = sys.modules[name]\n    setattr(mod, key, getattr(mod, key) / 'vendor')\n",
+                ),
+                (
+                    "tests/conftest.py",
+                    "import sys\nfrom pathlib import Path\nROOT = Path(__file__).resolve().parents[1]\nimport rootfix\nrootfix.rebind(__name__, 'ROOT')\nsys.path.insert(0, str(ROOT / 'src'))\n",
+                ),
+            ],
+            "medium",
+        ),
+        (
+            "variable spelled like a path helper",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import os, sys\npath = 'vendor'\nsys.path.insert(0, os.path.join(path, 'src'))\n",
+                ),
+            ],
+            "medium",
+        ),
+        (
+            "ROOT read in a membership guard before the edit",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import sys\nfrom pathlib import Path\nSRC = str(Path(__file__).resolve().parents[1] / 'src')\nif SRC not in sys.path:\n    sys.path.insert(0, SRC)\n",
+                ),
+            ],
+            "high",
+        ),
+        (
+            "ROOT also read by an ordinary call",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import sys\nfrom pathlib import Path\nROOT = Path(__file__).resolve().parents[1]\nprint(ROOT)\nsys.path.insert(0, str(ROOT / 'src'))\n",
+                ),
+            ],
+            "high",
+        ),
+        (
+            "SRC rebound by an annotated assignment",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import sys\nSRC = 'src'\nSRC: str = 'vendor'\nsys.path.insert(0, SRC)\n",
+                ),
+            ],
+            "medium",
+        ),
+        (
+            "variable used before its binding",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import sys\ntry:\n    sys.path.insert(0, SRC)\nexcept NameError:\n    pass\nSRC = 'src'\n",
+                ),
+            ],
+            "medium",
+        ),
+        (
+            "variable bound to a one-item tuple",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import sys\nSRC = ('src',)\nsys.path.insert(0, SRC)\n",
+                ),
+            ],
+            "medium",
+        ),
+        (
+            "variable bound to a list",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import sys\nSRC = ['src']\nsys.path.append(SRC)\n",
+                ),
+            ],
+            "medium",
+        ),
+        (
+            "list literal passed to append",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import sys\nsys.path.append(['src'])\n",
+                ),
+            ],
+            "medium",
+        ),
+        (
+            "parents index written as arithmetic",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import sys\nfrom pathlib import Path\nsys.path.insert(0, str(Path(__file__).resolve().parents[1 - 1] / 'src'))\n",
+                ),
+            ],
+            "medium",
+        ),
+        (
+            "parents index past usize",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import sys\nfrom pathlib import Path\nsys.path.insert(0, str(Path(__file__).resolve().parents[18446744073709551615] / 'src'))\n",
+                ),
+            ],
+            "medium",
+        ),
+        (
+            "parent step after a maximal parents index",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import sys\nfrom pathlib import Path\nsys.path.insert(0, str(Path(__file__).parents[18446744073709551614].parent / 'src'))\n",
                 ),
             ],
             "medium",
