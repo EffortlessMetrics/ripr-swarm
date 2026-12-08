@@ -188,7 +188,10 @@ Test discovery:
   module identity unresolved: omit that test's verify command while retaining
   related-test evidence. Repair placement uses the first oracle-eligible test
   in candidate order with a known verify command, or stays absent when none
-  exists; repair-card and context/diagnostic-witness evidence describe that
+  exists. For an error-path change, the first such test that already asserts
+  an exception is preferred over earlier ones, because a test that never
+  expects the error does not reach the changed raise (#17436); without one
+  the first test stays the target. Repair-card and context/diagnostic-witness evidence describe that
   same selected file and test through one shared row resolver.
   When related rows share a file and bare method name, placement carries the
   selected source line as evidence so the card can distinguish them. Older
