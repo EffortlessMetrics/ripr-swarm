@@ -1713,6 +1713,49 @@ pub(super) fn parse_expression(text: &str) -> Option<ast::Expr> {
 
 /// The test body as a source file: the whole `fn` item, or its statements
 /// wrapped in one.
+/// #17327: the locals of `test` that may hold the value of a call of
+/// `owner`: every `let`-bound name whose initializer or a later assignment
+/// mentions an owner call or another such local (the same over-approximation
+/// the repo-scope reading uses), plus every name a pattern other than a
+/// `let` binds (a parameter, `for`, closure, `if let` or `match` binding),
+/// which this reading does not follow. `None` when the body does not parse:
+/// then nothing is known about its locals.
+pub(in crate::analysis) fn locals_that_may_hold_owner_value(
+    test: &TestSummary,
+    owner: &str,
+) -> Option<BTreeSet<String>> {
+    let parse = parse_body(&test.body)?;
+    let reader = Reader {
+        test,
+        owner,
+        kept_field: None,
+        credit: false,
+        strict: false,
+        test_index: None,
+        helper_ignores_argument: &|_| false,
+        owner_aliases: OnceCell::new(),
+    };
+    let mut names = reader.owner_connected_locals().clone();
+    let root = parse.tree();
+    let let_patterns: Vec<_> = root
+        .syntax()
+        .descendants()
+        .filter_map(ast::LetStmt::cast)
+        .filter_map(|statement| statement.pat())
+        .map(|pattern| pattern.syntax().text_range())
+        .collect();
+    for pattern in root.syntax().descendants().filter_map(ast::IdentPat::cast) {
+        let range = pattern.syntax().text_range();
+        if let_patterns.iter().any(|outer| outer.contains_range(range)) {
+            continue;
+        }
+        if let Some(bound) = pattern.name() {
+            names.insert(bound.text().trim_start_matches("r#").to_string());
+        }
+    }
+    Some(names)
+}
+
 fn parse_body(body: &str) -> Option<ra_ap_syntax::Parse<ra_ap_syntax::SourceFile>> {
     parse_clean_source_file_memoized(body)
         .or_else(|| parse_clean_source_file_memoized(&format!("fn ripr_body() {{\n{body}\n}}")))

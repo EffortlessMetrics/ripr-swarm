@@ -3354,8 +3354,9 @@ fn analyze_related_assertions(
                     .1;
             }
             // #17327: in a test that calls the owner itself, a shared name
-            // confirms a value probe only in an assertion carrying the call's
-            // value (`let _ = v.is_stable(); assert_eq!(v.major, 1)` does not).
+            // confirms a value probe only in an assertion that names the
+            // call or a local that may hold its value
+            // (`let _ = v.is_stable(); assert_eq!(v.major, 1)` does not).
             if has_token_match
                 && super::discarded_owner_value::token_match_misses_owner_value(
                     &probe.family,
@@ -3363,7 +3364,6 @@ fn analyze_related_assertions(
                     test,
                     &assertion.text,
                     match_context.owner_callee,
-                    &|name| (return_admission.owner_value_helper_ignores_argument)(test, name),
                 )
             {
                 has_token_match = false;

@@ -127,6 +127,10 @@ fn a_shared_name_that_carries_the_owner_value_stays_exposed() -> Result<(), Stri
     let cases = [
         // The owner's value is bound to a local that shares the token.
         "let major = v.bumped();\n        assert_eq!(major, 2);",
+        // A macro operand reads the bound value (#5397 wildcard fixtures).
+        "let major = v.bumped();\n        assert!(matches!(major, 2));",
+        // A loop binding is not followed, so it keeps the token reading.
+        "for major in [v.bumped()] {\n            assert_eq!(major, 2);\n        }",
         // A dropped call beside an assertion that carries a later call.
         "let _ = v.bumped();\n        assert_eq!(v.major, 1);\n        let major = v.bumped();\n        assert_eq!(major, 2);",
     ];
