@@ -1,0 +1,9 @@
+# A quoted literal inside a concatenation names no TypeScript boundary (#17365).
+[[extend]]
+id = "RIPR-SPEC-0027"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/boundary_label_tests.rs::quoted_literal_in_concatenation_names_no_boundary",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/probe_shape.rs",
+]
