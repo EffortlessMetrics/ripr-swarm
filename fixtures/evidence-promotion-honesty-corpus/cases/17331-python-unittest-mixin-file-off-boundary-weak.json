@@ -1,0 +1,24 @@
+{
+  "id": "python_unittest_mixin_file_off_boundary_weak_stays_weak",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_unittest_mixin_file_off_boundary_weak",
+  "vector": "mixin_file_assert_true_at_agreeing_input",
+  "control": "must_stay_weakly_exposed",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}
