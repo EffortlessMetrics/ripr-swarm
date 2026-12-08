@@ -188,23 +188,32 @@ pub(crate) fn detect_languages_with_budget(
     }
 
     let mut found = Vec::new();
-    let rust = crate::domain::rust_markers_at(root);
+    // The root manifest is a fixed marker; `.rs` files are found by the same
+    // budgeted, skip-aware shallow walk as the other extensions, so the Rust
+    // arm can no longer enumerate an oversized `target-*` or hidden directory
+    // outside the entry budget (#17168 review). This is the shallow scope of
+    // `rust_markers_at` (root, `src/`, one child level) minus the skipped
+    // build/dependency directories.
+    let mut rust = root.join("Cargo.toml").exists();
     let mut typescript = has_typescript_config(root);
     let mut javascript = false;
     let mut python = ["pyproject.toml", "setup.py", "setup.cfg", "pytest.ini"]
         .iter()
         .any(|name| shallow_has_file(root, name));
 
-    // With both languages known, no extension can change the result. A JS
+    // With every language known, no extension can change the result. A JS
     // hit alone cannot end the scan because a later TS hit takes precedence.
-    if !(typescript && python) {
+    if !(rust && typescript && python) {
         any_shallow_extension(root, &mut budget, |extension| {
             match analysis::ts_js_source_kind(extension) {
                 Some(analysis::TsJsSourceKind::TypeScript) => typescript = true,
                 Some(analysis::TsJsSourceKind::JavaScript) => javascript = true,
-                None => python |= extension == "py",
+                None => {
+                    python |= extension == "py";
+                    rust |= extension == "rs";
+                }
             }
-            typescript && python
+            rust && typescript && python
         });
     }
 

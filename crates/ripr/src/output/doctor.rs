@@ -1949,14 +1949,57 @@ pub(crate) fn evaluate_doctor_core_with_config(
     evaluate_doctor_core_with_config_for_profile(root, detected, DoctorProfile::Analysis)
 }
 
+#[cfg(test)]
 pub(crate) fn evaluate_doctor_core_with_config_for_profile(
     root: &Path,
     detected: &[LanguageId],
     profile: DoctorProfile,
 ) -> DoctorCoreEvaluation {
-    evaluate_doctor_core_with_probe_for_profile(root, detected, profile, |tool, root| {
-        doctor_tool_check_for_root(tool, root, profile)
-    })
+    evaluate_doctor_core_for_detection(root, detected, false, profile)
+}
+
+/// [`evaluate_doctor_core_with_config_for_profile`] for a marker scan that may
+/// have stopped at its entry budget: `detection_partial` keeps a missing
+/// `Cargo.toml` from being reported as a Rust requirement the scan could not
+/// establish (#17168 review).
+pub(crate) fn evaluate_doctor_core_for_detection(
+    root: &Path,
+    detected: &[LanguageId],
+    detection_partial: bool,
+    profile: DoctorProfile,
+) -> DoctorCoreEvaluation {
+    evaluate_doctor_core_with_probe_for_detection(
+        root,
+        detected,
+        detection_partial,
+        profile,
+        |tool, root| doctor_tool_check_for_root(tool, root, profile),
+    )
+}
+
+/// The Rust scope after accounting for a marker scan that stopped at its
+/// entry budget. A `Required` verdict that rests only on the absence of
+/// other-language markers is not established when the scan was partial: no
+/// Cargo manifest was found anywhere and no Rust marker was seen, so "run
+/// `cargo init`" would be advice the evidence does not support (for example
+/// a large Perl checkout whose `.pm` files exhausted the budget). Positive
+/// Rust evidence keeps `Required` (#17168 review).
+pub(crate) fn rust_scope_after_partial_detection(
+    scope: RustToolchainScope,
+    detection_partial: bool,
+    detected: &[LanguageId],
+    cargo_manifest_found: bool,
+) -> RustToolchainScope {
+    if detection_partial
+        && scope == RustToolchainScope::Required
+        && !cargo_manifest_found
+        && !detected.contains(&LanguageId::Rust)
+    {
+        return RustToolchainScope::NotInScope(
+            "Rust is not established at this root: no Cargo.toml was found and language detection stopped at its entry budget before finding Rust markers; pass `--root <dir>` for a crate or configure `[languages] enabled` in ripr.toml".to_string(),
+        );
+    }
+    scope
 }
 
 #[cfg(test)]
@@ -2254,9 +2297,20 @@ fn cargo_toml_evidence(root: &Path, found: &CargoTomlFound) -> String {
     }
 }
 
+#[cfg(test)]
 fn evaluate_doctor_core_with_probe_for_profile(
     root: &Path,
     detected: &[LanguageId],
+    profile: DoctorProfile,
+    probe_tool: impl FnMut(&str, &Path) -> (DoctorStatus, String),
+) -> DoctorCoreEvaluation {
+    evaluate_doctor_core_with_probe_for_detection(root, detected, false, profile, probe_tool)
+}
+
+fn evaluate_doctor_core_with_probe_for_detection(
+    root: &Path,
+    detected: &[LanguageId],
+    detection_partial: bool,
     profile: DoctorProfile,
     mut probe_tool: impl FnMut(&str, &Path) -> (DoctorStatus, String),
 ) -> DoctorCoreEvaluation {
@@ -2274,7 +2328,12 @@ fn evaluate_doctor_core_with_probe_for_profile(
         Ok(loaded) => Ok(loaded.clone()),
         Err(failure) => Err(failure.human_display(root, cfg!(windows))),
     };
-    let rust_scope = rust_toolchain_scope(&config_human, detected, located.is_some());
+    let rust_scope = rust_scope_after_partial_detection(
+        rust_toolchain_scope(&config_human, detected, located.is_some()),
+        detection_partial,
+        detected,
+        located.is_some(),
+    );
     let rust_scope =
         only_unanalyzed_source_scope(root, &config_human, detected, located.is_some(), rust_scope);
     let root_started = std::time::Instant::now();

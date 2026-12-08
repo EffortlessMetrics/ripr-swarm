@@ -3464,7 +3464,10 @@ fn unanalyzed_scan_stops_at_entry_budget_and_marks_partial() -> Result<(), Strin
     let (complete, complete_partial) =
         crate::analysis::workspace_unanalyzed_source_languages_bounded(&root, 100);
     assert!(!complete_partial, "{complete:?}");
-    assert!(complete.iter().map(|(_, n)| n).sum::<usize>() == 6, "{complete:?}");
+    assert!(
+        complete.iter().map(|(_, n)| n).sum::<usize>() == 6,
+        "{complete:?}"
+    );
     let (_, capped_partial) =
         crate::analysis::workspace_unanalyzed_source_languages_bounded(&root, 3);
     assert!(capped_partial);
@@ -5721,6 +5724,39 @@ fn doctor_partial_language_detection_discloses_in_human_and_json() -> Result<(),
         json.contains("language detection partial"),
         "JSON report must carry partial disclosure advisory: {json}"
     );
+    Ok(())
+}
+
+/// #17168 review: a capped unanalyzed-source walk makes its counts lower
+/// bounds. Both human screens must say so, distinctly from the
+/// language-marker advisory, and a complete walk adds no such line.
+#[test]
+fn human_screens_disclose_a_partial_unanalyzed_source_scan() -> Result<(), String> {
+    let mut environment = empty_environment();
+    environment.unanalyzed_partial = true;
+    let advisories = bounded_scan_advisories(&environment);
+    let (name, advisory) = advisories
+        .iter()
+        .find(|(name, _)| *name == UNANALYZED_SCAN_PARTIAL_CHECK)
+        .ok_or("a partial unanalyzed scan must emit its advisory")?;
+    let mut report = passing_report();
+    report.add_advisory_check(name, advisory.clone());
+    for verbose in [false, true] {
+        let human = render_screen(&report, &environment, verbose, true).join("\n");
+        assert!(
+            human.contains("~ unanalyzed-source scan partial:"),
+            "verbose={verbose}: the counts must be marked as lower bounds: {human}"
+        );
+        assert!(
+            !human.contains("language detection partial"),
+            "verbose={verbose}: the two partial scans stay distinct: {human}"
+        );
+    }
+
+    let complete = empty_environment();
+    assert!(bounded_scan_advisories(&complete).is_empty());
+    let human = render_screen(&passing_report(), &complete, false, true).join("\n");
+    assert!(!human.contains("unanalyzed-source scan partial"), "{human}");
     Ok(())
 }
 

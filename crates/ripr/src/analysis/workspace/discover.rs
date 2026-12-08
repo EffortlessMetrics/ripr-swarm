@@ -641,7 +641,14 @@ pub(crate) fn discover_unanalyzed_source_files_bounded(
     let mut out: Vec<(&'static str, PathBuf)> = Vec::new();
     let mut visited = 0usize;
     let mut partial = false;
-    visit_bounded(root, root, &mut out, &mut visited, max_entries, &mut partial);
+    visit_bounded(
+        root,
+        root,
+        &mut out,
+        &mut visited,
+        max_entries,
+        &mut partial,
+    );
     out.sort_by(|a, b| a.1.cmp(&b.1));
     (out, partial)
 }

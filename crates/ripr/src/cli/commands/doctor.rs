@@ -239,8 +239,12 @@ pub(in crate::cli) fn doctor(args: &[String]) -> Result<(), CommandError> {
     // Human-readable path. Gather every typed fact first, then project a
     // compact screen (or the verbose full screen). Printing while probing
     // used to bury failures under later passing checks (#8168).
-    let core_evaluation =
-        output::doctor::evaluate_doctor_core_with_config_for_profile(&root, detected, profile);
+    let core_evaluation = output::doctor::evaluate_doctor_core_for_detection(
+        &root,
+        detected,
+        language_detection.partial,
+        profile,
+    );
     check_doctor_cancelled()?;
     let mut report = core_evaluation.report;
     if let Some(advisory) = language_detection_partial_advisory(&language_detection) {
@@ -287,7 +291,7 @@ pub(in crate::cli) fn doctor(args: &[String]) -> Result<(), CommandError> {
     let passed = ok && report.status == output::doctor::DoctorStatus::Pass;
     report.elapsed_ms = Some(run_started.elapsed().as_millis() as u64);
     progress.emit(AnalysisProgressStage::BuildingOutput);
-    for line in render_doctor_human_screen(DoctorHumanScreen {
+    let lines = render_doctor_human_screen(DoctorHumanScreen {
         root: &root,
         profile,
         report: &report,
@@ -296,7 +300,14 @@ pub(in crate::cli) fn doctor(args: &[String]) -> Result<(), CommandError> {
         binary: &binary,
         verbose: crate::is_verbose(),
         passed,
-    }) {
+    });
+    // Rendering can still run a Git status probe to choose the next command,
+    // and a cancelled probe degrades to "unknown" there instead of failing.
+    // Check again at the publication boundary so an interrupted run prints
+    // nothing rather than a passing screen followed by exit 130 (#17168
+    // review).
+    check_doctor_cancelled()?;
+    for line in lines {
         println!("{line}");
     }
     progress.complete();
@@ -330,8 +341,12 @@ fn doctor_json(
     progress: &mut ProgressRun<'_>,
 ) -> Result<(), CommandError> {
     let detected = &language_detection.languages;
-    let evaluation =
-        output::doctor::evaluate_doctor_core_with_config_for_profile(root, detected, profile);
+    let evaluation = output::doctor::evaluate_doctor_core_for_detection(
+        root,
+        detected,
+        language_detection.partial,
+        profile,
+    );
     check_doctor_cancelled()?;
     let mut report = evaluation.report;
     if let Some(advisory) = language_detection_partial_advisory(language_detection) {
@@ -1027,6 +1042,13 @@ fn render_doctor_human_screen(screen: DoctorHumanScreen<'_>) -> Vec<String> {
         &environment.facts.unanalyzed_source_languages,
         &configured,
     ));
+    // #17168 review: the unanalyzed-source counts above are lower bounds when
+    // their walk hit the entry budget. Say so beside them on both the compact
+    // and the verbose screen, separately from the language-marker advisory.
+    if let Some(check) = check_named(report, UNANALYZED_SCAN_PARTIAL_CHECK) {
+        let evidence = check.evidence.as_deref().unwrap_or(check.name.as_str());
+        lines.push(compact_tilde_line(evidence));
+    }
     lines.extend(perl_not_enabled_line(
         &environment.facts.detected_languages,
         environment.facts.perl_preview.as_ref(),

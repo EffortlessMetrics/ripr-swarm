@@ -141,6 +141,54 @@ fn bounded_walk_discloses_partial_language_detection() -> Result<(), String> {
     Ok(())
 }
 
+/// #17168 review: the Rust `.rs` probe shares the budgeted, skip-aware walk.
+/// An oversized skipped directory is never enumerated, an exhausted budget
+/// discloses a partial walk instead of reading past it, and `.rs` files at the
+/// root, under `src/`, or one child level down still detect Rust.
+#[test]
+fn rust_extension_probe_honours_the_entry_budget_and_skip_rules() -> Result<(), String> {
+    let root = tempfile::tempdir().map_err(|err| format!("tempdir: {err}"))?;
+    let skipped = root.path().join("target-local");
+    std::fs::create_dir_all(&skipped).map_err(|err| format!("mkdir: {err}"))?;
+    for i in 0..40 {
+        std::fs::write(skipped.join(format!("file_{i}.txt")), "x\n")
+            .map_err(|err| format!("write: {err}"))?;
+    }
+    std::fs::write(skipped.join("stray.rs"), "fn main() {}\n")
+        .map_err(|err| format!("write: {err}"))?;
+    let outcome = detect_languages_with_budget(root.path(), 10);
+    assert!(
+        !outcome.partial,
+        "a skipped directory spends no budget: {outcome:?}"
+    );
+    assert!(outcome.entries_visited < 10, "{outcome:?}");
+    assert!(
+        !outcome.languages.contains(&LanguageId::Rust),
+        "{outcome:?}"
+    );
+
+    let wide = root.path().join("many");
+    std::fs::create_dir_all(&wide).map_err(|err| format!("mkdir: {err}"))?;
+    for i in 0..30 {
+        std::fs::write(wide.join(format!("file_{i}.txt")), "x\n")
+            .map_err(|err| format!("write: {err}"))?;
+    }
+    let capped = detect_languages_with_budget(root.path(), 5);
+    assert!(capped.partial, "{capped:?}");
+    assert!(capped.entries_visited <= 5, "{capped:?}");
+
+    for layout in ["lib.rs", "src/lib.rs", "crate_a/main.rs"] {
+        let rust = scratch("rust-shallow", &[layout])?;
+        let detected = detect_languages(&rust);
+        std::fs::remove_dir_all(&rust).map_err(|err| format!("remove: {err}"))?;
+        assert!(
+            detected.contains(&LanguageId::Rust),
+            "{layout}: {detected:?}"
+        );
+    }
+    Ok(())
+}
+
 /// #16387: a cancelled analysis token stops the language-detection walk
 /// immediately instead of scanning the rest of the tree.
 #[test]
