@@ -817,6 +817,8 @@ jobs:
           # partial read must never make every other composition look gone.
           own=$(printf '%s\n' "$refs" | awk -F '\t' -v ref="$OWN_REF" -v sha="$OWN_SHA" '$1 == ref && $2 == sha' | wc -l)
           [ "$own" -eq 1 ] || { echo "::notice::own queue ref not observed; cancelling nothing"; exit 0; }
+          # A page-sized answer may be truncated; never infer absence from it.
+          [ "$(printf '%s\n' "$refs" | wc -l)" -lt 100 ] || { echo "::notice::ref collection may be paged; cancelling nothing"; exit 0; }
           cancelled=0
           now=$(date -u +%s)
           while IFS=$'\t' read -r id branch sha created; do

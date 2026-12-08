@@ -591,6 +591,13 @@ class SupersededSweep(unittest.TestCase):
         result, cancelled = self.sweep(runs, moved, own=False)
         self.assertEqual((0, []), (result.returncode, cancelled), result.stderr)
 
+    def test_a_page_sized_ref_collection_cancels_nothing(self):
+        refs = [(f"refs/heads/gh-readonly-queue/main/pr-{n}-" + "c" * 40, "1" * 40) for n in range(10, 109)]
+        result, cancelled = self.sweep([(102, self.branch(2), "2" * 40)], refs)
+        self.assertEqual((0, []), (result.returncode, cancelled), result.stderr)
+        result, cancelled = self.sweep([(102, self.branch(2), "2" * 40)], refs[:50])
+        self.assertEqual((0, [102]), (result.returncode, cancelled), result.stderr)
+
     def test_ambiguous_duplicate_ref_cancels_nothing(self):
         gone = self.branch(2)
         refs = [("refs/heads/" + gone, "5" * 40), ("refs/heads/" + gone, "6" * 40)]
