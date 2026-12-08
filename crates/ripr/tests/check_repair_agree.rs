@@ -2287,6 +2287,86 @@ fn weak_assertion_gap_start_offered_by_check_starts() -> Result<(), String> {
     Ok(())
 }
 
+/// #16327: the canonical Rust gap id check labels as script-facing is the
+/// same canonical gap identity the seam repair resolver already accepts.
+/// `agent repair --gap-id` must route it instead of rejecting the id check
+/// printed. The audit command carries no `--base`.
+#[test]
+fn rust_gap_id_printed_by_check_is_accepted_by_agent_repair_gap_id() -> Result<(), String> {
+    let repo = Repo::create(
+        SHIPPING_OLD,
+        SHIPPING_NEW,
+        "use ar::shipping;\n\n#[test]\nfn shipping_is_positive() {\n    assert!(shipping(30) > 0);\n}\n",
+    )?;
+    let check = repo.ripr(&["check", "--base", "HEAD~1"])?;
+    let gap_id = check
+        .lines()
+        .map(str::trim)
+        .find_map(|line| line.strip_prefix("Gap ID (for scripts): "))
+        .ok_or_else(|| format!("check must print the Rust gap id:\n{check}"))?;
+    assert!(
+        gap_id.starts_with("gap:rust:"),
+        "the printed script id must be the Rust canonical gap id:\n{check}"
+    );
+    let (code, started) = repo.ripr_status(&[
+        "agent", "repair", "--gap-id", gap_id, "--root", ".", "--phase", "before",
+    ])?;
+    assert_eq!(
+        code,
+        Some(0),
+        "the exact gap id check printed must start the repair:\n{started}"
+    );
+    assert!(
+        started.contains("Repair prepared for seam"),
+        "the Rust id must route into the existing seam repair before phase:\n{started}"
+    );
+    Ok(())
+}
+
+/// A Rust gap start that carries `--base` must not silently discard a base
+/// Git cannot resolve: the comparison either feeds the seam admission check
+/// or the start refuses before writing an attempt.
+#[test]
+fn rust_gap_id_repair_with_an_unresolvable_base_refuses_before_starting() -> Result<(), String> {
+    let repo = Repo::create(
+        SHIPPING_OLD,
+        SHIPPING_NEW,
+        "use ar::shipping;\n\n#[test]\nfn shipping_is_positive() {\n    assert!(shipping(30) > 0);\n}\n",
+    )?;
+    let check = repo.ripr(&["check", "--base", "HEAD~1"])?;
+    let gap_id = check
+        .lines()
+        .map(str::trim)
+        .find_map(|line| line.strip_prefix("Gap ID (for scripts): "))
+        .ok_or_else(|| format!("check must print the Rust gap id:\n{check}"))?;
+    let (code, refused) = repo.ripr_status(&[
+        "agent",
+        "repair",
+        "--gap-id",
+        gap_id,
+        "--base",
+        "missing-ref-16327",
+        "--root",
+        ".",
+        "--phase",
+        "before",
+    ])?;
+    assert_ne!(
+        code,
+        Some(0),
+        "an unresolvable base must not start the repair:\n{refused}"
+    );
+    assert!(
+        refused.contains("missing-ref-16327"),
+        "the refusal must name the base that did not resolve:\n{refused}"
+    );
+    assert!(
+        !refused.contains("Repair prepared for seam"),
+        "the invalid base must refuse before the before phase starts:\n{refused}"
+    );
+    Ok(())
+}
+
 /// #14084: when check already reads the finding as unclear, its limitation
 /// guidance is the whole story; the withheld seam adds no second advisory.
 /// The comparison sits in parentheses, an operand shape the boundary reader

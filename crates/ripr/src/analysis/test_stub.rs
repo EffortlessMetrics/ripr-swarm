@@ -570,50 +570,25 @@ fn rust_test_stub_for_target(
 /// `[workspace]` table), or Cargo's default 2015 when none is written. An
 /// unreadable or unresolved edition is not 2015.
 fn placed_file_is_edition_2015(root: &Path, file: &Path) -> bool {
-    let read = |dir: &Path| {
-        std::fs::read_to_string(dir.join("Cargo.toml"))
-            .ok()
-            .and_then(|text| text.parse::<toml::Table>().ok())
+    // The owning package is the nearest manifest with a `[package]` table at
+    // or above the placed file, inside the analysis root; its effective
+    // edition comes from the same resolver test-target registration uses
+    // (#17235), so an explicit `package.workspace` pointer is honored.
+    let Some(file_dir) = file.parent() else {
+        return false;
     };
-    let start = root.join(file);
-    let mut dirs = start
-        .ancestors()
-        .skip(1)
-        .take_while(|dir| dir.starts_with(root));
-    let Some((package_dir, package)) = dirs.find_map(|dir| {
-        let manifest = read(dir)?;
-        manifest.get("package")?.as_table()?;
-        Some((dir.to_path_buf(), manifest))
+    let Some((manifest, package)) = file_dir.ancestors().find_map(|dir| {
+        let manifest = dir.join("Cargo.toml");
+        let parsed = std::fs::read_to_string(root.join(&manifest))
+            .ok()?
+            .parse::<toml::Table>()
+            .ok()?;
+        let package = parsed.get("package")?.as_table()?.clone();
+        Some((manifest, package))
     }) else {
         return false;
     };
-    let Some(package_table) = package.get("package").and_then(toml::Value::as_table) else {
-        return false;
-    };
-    let edition = match package_table.get("edition") {
-        None => return true,
-        Some(toml::Value::String(edition)) => Some(edition.clone()),
-        Some(toml::Value::Table(inherit))
-            if inherit.get("workspace").and_then(toml::Value::as_bool) == Some(true) =>
-        {
-            package_dir
-                .ancestors()
-                .find_map(|dir| {
-                    let manifest = read(dir)?;
-                    manifest.get("workspace")?.as_table().cloned()
-                })
-                .and_then(|workspace| {
-                    workspace
-                        .get("package")?
-                        .as_table()?
-                        .get("edition")?
-                        .as_str()
-                        .map(ToString::to_string)
-                })
-        }
-        Some(_) => None,
-    };
-    edition.as_deref() == Some("2015")
+    package_edition(root, &manifest, &package) == Some(2015)
 }
 
 /// Whether the uniqueness scope already holds an actual `#[test]` function
@@ -2717,3 +2692,26 @@ mod reused_inputs;
 
 #[cfg(test)]
 mod tests;
+
+/// The package's effective edition year: its own `edition`, or the workspace
+/// root's `[workspace.package] edition` for `edition.workspace = true`, or 2015
+/// when absent. `None` when it cannot be resolved.
+pub(crate) fn package_edition(root: &Path, manifest: &Path, package: &toml::Table) -> Option<u32> {
+    let parse = |value: &toml::Value| value.as_str()?.trim().parse::<u32>().ok();
+    match package.get("edition") {
+        None => Some(2015),
+        Some(value @ toml::Value::String(_)) => parse(value),
+        Some(toml::Value::Table(table)) if table.get("workspace")?.as_bool()? => {
+            let start = manifest.parent().unwrap_or(Path::new(""));
+            super::workspace::inherited_workspace_edition(start, package, |dir| {
+                crate::bounded_input::read_metadata_toml(root.join(dir).join("Cargo.toml"))
+                    .ok()?
+                    .parse::<toml::Table>()
+                    .ok()
+            })
+        }
+        Some(_) => None,
+    }
+}
+
+pub(crate) use super::workspace::normalize_components;

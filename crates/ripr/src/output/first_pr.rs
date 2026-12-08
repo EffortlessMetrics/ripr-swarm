@@ -8,9 +8,9 @@ use crate::domain::{CommandSpec, LanguageId};
 use crate::output::gap_decision_ledger::projection_eligible_from_value;
 use crate::output::receipt_lifecycle::receipt_lifecycle_state;
 use crate::output::receipt_write::receipt_write_command;
-use crate::output::review_comments::{
-    SUMMARY_REASON_NAVIGATION_ONLY_CROSS_LANGUAGE, SUMMARY_REASON_NO_SAFE_PLACEMENT,
-};
+#[cfg(test)]
+use crate::output::review_comments::SUMMARY_REASON_NO_SAFE_PLACEMENT;
+use crate::output::review_comments::{SUMMARY_REASON_NAVIGATION_ONLY_CROSS_LANGUAGE, digest};
 use crate::output::start_here_state::{
     START_HERE_PREVIEW_LIMITED, normalize_start_here_output_state, start_here_output_state_is_known,
 };
@@ -337,12 +337,44 @@ fn write_first_pr(repo: &Path, options: &FirstPrOptions) -> Result<(), String> {
         .clone()
         .or_else(|| git_preflight_recovery(&root, options));
     let output_root = if root_recovery.is_some() { repo } else { &root };
-    if preflight_recovery.is_none() {
-        materialize_check_output_gap_ledger(&root, options)?;
-    }
+    let packet_base = std::env::var(super::first_run_ledger::PACKET_BASE).ok();
+    let path = resolve_path(&root, &options.gap_ledger);
+    let transaction = if preflight_recovery.is_none()
+        && (packet_base.is_some() || options.check_output.is_some())
+    {
+        super::first_run_ledger::check_output_path(&path, &root, true)?;
+        super::first_run_ledger::Transaction::acquire(&path, &root)?
+    } else {
+        None
+    };
+    let mut selected;
+    let options = if let (Some(owner), Some(base), None) =
+        (&transaction, packet_base, &options.check_output)
+    {
+        selected = options.clone();
+        selected.gap_ledger = owner
+            .select(Path::new(&options.gap_ledger), &root, &base)?
+            .to_str()
+            .ok_or("invalid first-run ledger path; pass a UTF-8 path to --gap-ledger")?
+            .to_owned();
+        &selected
+    } else {
+        options
+    };
     let packet = match preflight_recovery {
         Some(selection) => render_start_here_recovery_packet(&root, options, selection),
-        None => render_start_here_packet(&root, options),
+        None => {
+            let check_digest =
+                materialize_check_output_gap_ledger(&root, options, transaction.as_ref())?;
+            let mut packet = render_start_here_packet(&root, options);
+            if packet["status"] == "actionable"
+                && packet["inputs"]["gap_ledger_sha256"].is_string()
+                && let Some(digest) = check_digest
+            {
+                packet["inputs"]["check_output_text_sha256"] = Value::String(digest);
+            }
+            packet
+        }
     };
     let out_dir = resolve_path(output_root, &options.out_dir);
     crate::output::file_write::create_output_dir(&out_dir, "--output-dir")?;
@@ -431,6 +463,33 @@ fn check_first_pr(repo: &Path, options: &FirstPrOptions) -> Result<(), String> {
             first_pr_write_command(options, out_dir, false)
         )
     })?;
+    let requested_base = if options.base_explicit {
+        options.base.as_str()
+    } else {
+        packet["inputs"]["base"].as_str().unwrap_or(&options.base)
+    };
+    let requested_range = Some((requested_base, options.head.as_str()));
+    let resolve_input =
+        |locator: &str| {
+            let explicit = [
+                options
+                    .gap_ledger_explicit
+                    .then_some(options.gap_ledger.as_str()),
+                options.check_output.as_deref(),
+            ];
+            if let Some(path) = explicit.into_iter().flatten().find(|arg| {
+                crate::output::first_useful_action::same_artifact_path(&root, locator, arg)
+            }) {
+                let path = resolve_path(&root, path);
+                return path.is_file().then_some(path);
+            }
+            crate::output::first_useful_action::checkout_ledger_path(&root, locator)
+        };
+    if saved_python_repair_is_stale(&packet, &root, requested_range, resolve_input) {
+        return Err(format!(
+            "{command} --check: stale_evidence; the saved Python repair could not be confirmed for this checkout and revision range. Refresh the original check output, rebuild the gap ledger and rerun `{command}` before relying on it"
+        ));
+    }
     // Historical packets can already contain the old no-action projection.
     // `--check` must not validate that conclusion merely because its schema
     // and producer version are intact. This is validation only: do not run
@@ -620,13 +679,101 @@ fn render_start_here_packet(root: &Path, options: &FirstPrOptions) -> Value {
         warnings.extend(preflight.warnings());
     }
 
-    let no_action = matches!(&selection, Selection::NoAction { .. });
+    let bind_ledger = matches!(&selection, Selection::NoAction { .. })
+        || matches!(&selection, Selection::TopGap(gap)
+            if gap.language.as_deref() == Some("python") && gap.source_artifact == options.gap_ledger);
     let mut packet =
         render_start_here_packet_with_selection(root, options, selection, warnings, preflight);
-    if no_action && let Some(digest) = ledger_digest {
+    if bind_ledger && let Some(digest) = ledger_digest {
         packet["inputs"]["gap_ledger_sha256"] = Value::String(digest);
     }
     packet
+}
+
+/// A saved Python ledger repair can outlive both its input ledger and the
+/// checkout it described. Validate the same bytes that supplied the selection.
+pub(super) fn saved_python_repair_is_stale(
+    packet: &Value,
+    root: &Path,
+    requested_range: Option<(&str, &str)>,
+    resolve_input: impl Fn(&str) -> Option<PathBuf>,
+) -> bool {
+    let selected = &packet["selected"];
+    let inputs = &packet["inputs"];
+    if packet["status"] != "actionable" || selected["language"] != "python" {
+        return false;
+    }
+    let Some(path) = inputs["gap_ledger"].as_str() else {
+        return true;
+    };
+    let Some(source) = selected["source_artifact"].as_str() else {
+        return true;
+    };
+    if !crate::output::first_useful_action::same_artifact_path(root, source, path) {
+        // A real review-card selection has its own source and currentness contract.
+        return !inputs["review_comments"].as_str().is_some_and(|comments| {
+            crate::output::first_useful_action::same_artifact_path(root, source, comments)
+        });
+    }
+    let Some(path) = resolve_input(path) else {
+        return true;
+    };
+    let Ok((ledger, digest)) = read_json_with_digest(&path) else {
+        return true;
+    };
+    // Older non-check-output ledgers retain their existing display contract.
+    if inputs["gap_ledger_sha256"].is_null() && !is_check_output_derived(&ledger) {
+        return false;
+    }
+    if inputs["gap_ledger_sha256"].as_str() != Some(digest.as_str()) {
+        return true;
+    }
+    if !is_check_output_derived(&ledger) {
+        return false;
+    }
+    let (Some(base), Some(head)) = (inputs["base"].as_str(), inputs["head"].as_str()) else {
+        return true;
+    };
+    if let Some((requested_base, requested_head)) = requested_range
+        && (crate::agent::artifact::resolve_commit_rev(root, requested_base)
+            .ok()
+            .as_deref()
+            != ledger["check_output_provenance"]["base_commit"].as_str()
+            || crate::agent::artifact::resolve_commit_rev(root, requested_head)
+                .ok()
+                .as_deref()
+                != ledger["check_output_provenance"]["head"]["commit"].as_str())
+    {
+        return true;
+    }
+    let range = Some((base, head));
+    if let Some(check) = inputs["check_output"].as_str() {
+        let Some(check) = resolve_input(check) else {
+            return true;
+        };
+        let Ok(text) = crate::bounded_input::read_artifact_text(check) else {
+            return true;
+        };
+        // Direct materialization records the CLI root spelling (often ".").
+        // The original check still has to bind this checkout by absolute root.
+        if ledger["root"] != packet["root"]
+            || inputs["check_output_text_sha256"] != text_digest(&text)
+        {
+            return true;
+        }
+        let row = gap_records(&ledger)
+            .into_iter()
+            .find(is_first_run_repairable_gap);
+        return row.is_none_or(|row| {
+            row["gap_id"] != selected["gap_id"]
+                || crate::output::first_useful_action::current_record_subject(
+                    &ledger, root, row, range,
+                )
+                .is_none()
+        });
+    }
+    crate::output::first_useful_action::current_python_gap(&ledger, root, range)
+        .is_none_or(|row| row["gap_id"] != selected["gap_id"])
 }
 
 fn render_start_here_recovery_packet(
@@ -838,12 +985,17 @@ fn create_gap_ledger_parent(parent: &Path) -> Result<(), String> {
     })
 }
 
+fn text_digest(text: &str) -> String {
+    format!("sha256:{:x}", Sha256::digest(text.as_bytes()))
+}
+
 fn materialize_check_output_gap_ledger(
     root: &Path,
     options: &FirstPrOptions,
-) -> Result<(), String> {
+    transaction: Option<&super::first_run_ledger::Transaction>,
+) -> Result<Option<String>, String> {
     let Some(check_output) = options.check_output.as_deref() else {
-        return Ok(());
+        return Ok(None);
     };
     let check_output_path = resolve_path(root, check_output);
     let contents = crate::bounded_input::read_artifact_text(&check_output_path).map_err(|err| {
@@ -857,6 +1009,7 @@ fn materialize_check_output_gap_ledger(
             )
         )
     })?;
+    let digest = text_digest(&contents);
     let mut report = crate::output::gap_decision_ledger::build_gap_decision_ledger_report(
         crate::output::gap_decision_ledger::GapDecisionLedgerInput {
             root: options.root.clone(),
@@ -877,6 +1030,9 @@ fn materialize_check_output_gap_ledger(
     if let Some(parent) = gap_ledger_path.parent() {
         create_gap_ledger_parent(parent)?;
     }
+    if let Some(owner) = transaction {
+        owner.begin(&gap_ledger_path, json.as_bytes(), None)?;
+    }
     crate::output::file_write::write(&gap_ledger_path, json.as_bytes())
         .map_err(|err| crate::output::file_write::write_failure_message(&gap_ledger_path, &err))?;
     let gap_ledger_markdown = resolve_path(root, &with_extension(&options.gap_ledger, "md"));
@@ -886,7 +1042,10 @@ fn materialize_check_output_gap_ledger(
     crate::output::file_write::write(&gap_ledger_markdown, markdown.as_bytes()).map_err(|err| {
         crate::output::file_write::write_failure_message(&gap_ledger_markdown, &err)
     })?;
-    Ok(())
+    if let Some(owner) = transaction {
+        owner.finish(json.as_bytes(), None)?;
+    }
+    Ok(Some(digest))
 }
 
 fn missing_base_command(options: &FirstPrOptions) -> String {
@@ -1646,8 +1805,34 @@ fn select_from_gap_ledger(gap_ledger: &Value, root: &Path, options: &FirstPrOpti
         );
     }
     if let Some(record) = records.iter().copied().find(is_first_run_repairable_gap) {
-        let top_gap = top_gap_from_record(record, gap_ledger, root, options);
-        if let Some(edited) = check_output_evidence_predates_edit(root, options, &top_gap) {
+        let confirmed_record =
+            if record["language"] == "python" && is_check_output_derived(gap_ledger) {
+                let range = Some((options.base.as_str(), options.head.as_str()));
+                // A direct check binds the selected row. A persisted ledger must
+                // also satisfy the Python first-action ledger contract.
+                if options.check_output.is_some() {
+                    crate::output::first_useful_action::current_record_subject(
+                        gap_ledger, root, record, range,
+                    )
+                } else {
+                    crate::output::first_useful_action::current_python_gap(gap_ledger, root, range)
+                }
+            } else {
+                Some(record)
+            };
+        // Keep the original row only for the stale-input recovery diagnostic.
+        let top_gap = top_gap_from_record(
+            confirmed_record.unwrap_or(record),
+            gap_ledger,
+            root,
+            options,
+        );
+        // Keep the existing mtime recovery, except for an unconfirmed
+        // caller-supplied ledger: never suggest rewriting that input.
+        let supplied_ledger = options.gap_ledger_explicit && options.check_output.is_none();
+        if (confirmed_record.is_some() || !supplied_ledger)
+            && let Some(edited) = check_output_evidence_predates_edit(root, options, &top_gap)
+        {
             return Selection::blocked(
                 "stale_artifact",
                 format!(
@@ -1657,6 +1842,11 @@ fn select_from_gap_ledger(gap_ledger: &Value, root: &Path, options: &FirstPrOpti
                 // the recovery must rewrite it, not only the ledger.
                 Some(rerun_check_output_gap_ledger_command(options)),
             );
+        }
+        if confirmed_record.is_none() {
+            return Selection::blocked("blocked_artifact",
+                "The Python ledger could not confirm a repair for this checkout and revision range. Refresh the original check output and rebuild the gap ledger.".to_string(),
+                None);
         }
         return Selection::TopGap(Box::new(top_gap));
     }
@@ -1972,6 +2162,7 @@ fn review_card_repair_start(
         .into_iter()
         .filter_map(|bucket| report.get(bucket).and_then(Value::as_array))
         .flatten();
+    let mut unplaced_card = false;
     let mut outside_diff_starts = 0usize;
     let mut changed_line_gaps_without_start: Vec<String> = Vec::new();
     let cards_from_gap_ledger = string_path(&report, &["analysis_scope", "scope"]).as_deref()
@@ -1980,12 +2171,17 @@ fn review_card_repair_start(
         // A card with no safe changed-line placement is a seam whose line and
         // owner sit outside every hunk. It is a repository repair, not this
         // PR's changed behavior, so it never becomes the PR's top gap.
-        if string_path(card, &["summary_reason"]).as_deref()
-            == Some(SUMMARY_REASON_NO_SAFE_PLACEMENT)
-        {
+        if digest::outside_changed_lines(card) {
             if top_gap_from_review_card(card, options).is_some() {
                 outside_diff_starts += 1;
             }
+            continue;
+        }
+        if card["summary_reason"] == SUMMARY_REASON_NAVIGATION_ONLY_CROSS_LANGUAGE {
+            continue;
+        }
+        if !cards_from_gap_ledger && !digest::exact_changed_line(card) {
+            unplaced_card = true;
             continue;
         }
         if let Some(top_gap) = top_gap_from_review_card(card, options) {
@@ -1994,11 +2190,7 @@ fn review_card_repair_start(
         // Only a card with a real changed-line placement counts. A
         // navigation-only cross-language card names a test target, not a
         // changed line; a placed card past the inline cap still counts.
-        if !cards_from_gap_ledger
-            && string_path(card, &["summary_reason"]).as_deref()
-                != Some(SUMMARY_REASON_NAVIGATION_ONLY_CROSS_LANGUAGE)
-            && card_is_unrepaired_changed_line_gap(card)
-        {
+        if !cards_from_gap_ledger && card_is_unrepaired_changed_line_gap(card) {
             let placement = card.get("placement");
             if let (Some(file), Some(line)) = (
                 placement
@@ -2015,6 +2207,39 @@ fn review_card_repair_start(
                 }
             }
         }
+    }
+    if let Some(row) = super::review_comments::digest::changed_limitations(&report).next()
+        && !cards_from_gap_ledger
+    {
+        if !selected_head_is_live(root, options) {
+            return Err(CardFallback::Recover(Selection::blocked("blocked_artifact", "The selected revision has a changed-line static limitation. Check out that revision to inspect its changed behavior and tests.".to_string(), None)));
+        }
+        return Err(CardFallback::Recover(Selection::blocked_with_reason(
+            "blocked_artifact",
+            "changed_gaps_without_repair_start",
+            format!(
+                "{}:{}: {} Inspect the changed behavior and its tests before selecting a repair.",
+                row["file"].as_str().unwrap_or_default(),
+                row["line"],
+                super::review_comments::digest::limitation_label(row)
+            ),
+            Some(format!(
+                "ripr check --root {} --base {} --format human-full",
+                shell_arg(&options.command_root()),
+                shell_arg(&options.base)
+            )),
+        )));
+    }
+    if !cards_from_gap_ledger
+        && (unplaced_card
+            || digest::has_unplaced_limitation(&report)
+            || digest::unlisted_count(&report) > 0)
+    {
+        return Err(CardFallback::Recover(Selection::blocked(
+            "blocked_artifact",
+            "The saved review contains evidence without verified changed-line placement. Regenerate the review cards for the selected diff before deciding whether to stop.".to_string(),
+            Some(seam_route),
+        )));
     }
     if !changed_line_gaps_without_start.is_empty() && selected_head_is_live(root, options) {
         // A weak or unrevealed changed-line finding with no machine repair
@@ -2034,6 +2259,19 @@ fn review_card_repair_start(
                 shell_arg(&options.command_root()),
                 shell_arg(&options.base)
             )),
+        )));
+    }
+    if !cards_from_gap_ledger
+        && (digest::bounded_report(&report)
+            || report
+                .pointer("/analysis_outcome/analysis_complete")
+                .is_some_and(|v| v.as_bool() != Some(true)))
+    {
+        return Err(CardFallback::Recover(Selection::blocked(
+            "blocked_artifact",
+            "The review report covers only a subset of the scoped evidence. Inspect the diff before concluding that no repair is needed.".to_string(),
+            selected_head_is_live(root, options).then(|| format!("ripr check --root {} --base {} --format human-full",
+                shell_arg(&options.command_root()), shell_arg(&options.base))),
         )));
     }
     if outside_diff_starts > 0 {

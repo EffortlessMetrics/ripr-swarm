@@ -858,9 +858,12 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
     super::test_activation::withhold_shadowed_skips(&module.body, &mut snapshot.tests);
     let implicit_reach = super::admission::module_implicit_reach(source, &module.body, &imports);
     let header_reach = super::admission::module_header_effects(source, &module.body, &imports);
+    let outside_test_names = super::constant_arithmetic::names_outside_tests(source, &module.body)
+        .map(std::sync::Arc::new);
     for test in &mut snapshot.tests {
         test.constant_rebinding.implicit_reach |= implicit_reach;
         test.constant_rebinding.header_reach |= header_reach;
+        test.constant_rebinding.outside_test_names = outside_test_names.clone();
     }
     super::oracles::unittest_list::withhold_modified_oracles(&mut snapshot.tests);
     super::value_helpers::attach_value_helpers(

@@ -978,11 +978,16 @@ pub(in crate::cli) fn translate_seam_id_for(
             let root_arg = crate::agent::loop_commands::shell_arg(
                 &crate::agent::loop_commands::bound_root(&root.to_string_lossy()),
             );
-            if matches!(surface, SeamIdSurface::Repair)
-                && let Some(hint) = crate::app::task_first::static_unknown_repair_hint(seam_id)
-            {
+            // A static_unknown finding or gap ID is current but never gains a
+            // seam, so every surface names that terminal state and the
+            // inspection route instead of calling the ID stale (#17156).
+            if let Some(hint) = crate::app::task_first::static_unknown_repair_hint(seam_id) {
+                let state = match surface {
+                    SeamIdSurface::Repair => "cannot start a repair",
+                    SeamIdSurface::Card | SeamIdSurface::Packet => "names no seam",
+                };
                 return Err(SeamIdTranslateError::Refused(format!(
-                    "{label} --seam-id `{seam_id}` cannot start a repair: {hint}"
+                    "{label} --seam-id `{seam_id}` {state}: {hint}"
                 )));
             }
             let list = format!("`ripr pilot --root {root_arg}` to list current repair IDs");
@@ -2803,6 +2808,18 @@ fn run_agent_repair_phase(
                 &before_config,
                 "agent before phase",
             )?;
+            // The task-first facade carries an automatic-selection base here;
+            // when that base is unreadable the facade has already fallen back
+            // to an honestly unscoped repository selection. Strict validation
+            // is only for the explicit `agent repair --gap-id` comparison.
+            if !facade_start && let Some(base) = base.as_deref() {
+                crate::analysis::resolve_effective_base(&before_input.root, Some(base), None)
+                    .map_err(|error| {
+                        format!(
+                            "agent repair --base `{base}` cannot be used for the seam admission comparison: {error}. No repair attempt was started. Pass a Git ref that exists in this repository to `--base` (or omit `--base` for a Rust gap id) and rerun `ripr agent repair`."
+                        )
+                    })?;
+            }
             if let Some(reason) = app::task_first::changed_seam_no_path_start_refusal(
                 &before_input.root,
                 base.as_deref(),

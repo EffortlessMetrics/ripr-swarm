@@ -152,11 +152,28 @@ pub(in crate::analysis) fn current_path_witness(
 /// resolves, in the owner's file, to a declared workspace enum that declares
 /// that variant. Only such a construction completes the #7063 on-line error
 /// witness ([`constructs_its_error_on_its_line`]); an alias, a `type` alias,
-/// `Self::` or a module path keeps the candidate witness.
+/// `Self::` or a module path keeps the candidate witness. Production reads
+/// [`current_path_witness_with_operators`]; this form keeps every payload
+/// offset a candidate.
+#[cfg(test)]
 pub(in crate::analysis) fn current_path_witness_with(
     probe: &Probe,
     flow_sinks: &[FlowSinkFact],
     declared_error_variant: &dyn Fn(&str) -> bool,
+) -> Option<PropagationWitnessV1> {
+    current_path_witness_with_operators(probe, flow_sinks, declared_error_variant, &|_| false)
+}
+
+/// [`current_path_witness_with`] with `offset_core_is_integer`: for the
+/// unchanged core of a payload offset ([`offset_payload_change`]), whether
+/// the owner gives positive evidence that it is a primitive integer, so the
+/// `+`/`-` around it is built-in arithmetic no overload can absorb. Unknown
+/// reads as `false`, which keeps such an offset a candidate (#15274 review).
+pub(in crate::analysis) fn current_path_witness_with_operators(
+    probe: &Probe,
+    flow_sinks: &[FlowSinkFact],
+    declared_error_variant: &dyn Fn(&str) -> bool,
+    offset_core_is_integer: &dyn Fn(&str) -> bool,
 ) -> Option<PropagationWitnessV1> {
     let owner = probe.owner.clone()?;
     // #6695: a statement-level `.ok_or(Type::Variant)?` returns exactly
@@ -201,7 +218,7 @@ pub(in crate::analysis) fn current_path_witness_with(
                         && !opaque_path_text(&probe.expression))
                     // #7063: the payload-carrying source and its
                     // variant-named sink share no path identity.
-                    || constructs_its_error_on_its_line(probe, sink, declared_error_variant)))
+                    || constructs_its_error_on_its_line(probe, sink, declared_error_variant, offset_core_is_integer)))
     })?;
 
     let edge_kind = edge_kind_for_sink(&sink.kind)?;
@@ -210,8 +227,12 @@ pub(in crate::analysis) fn current_path_witness_with(
     let edge_status = if is_question_mark_sink(sink)
         || returns_itself_on_its_line(probe, sink)
         || accumulates_into_returned_local(probe, sink)
-        || constructs_its_error_on_its_line(probe, sink, declared_error_variant)
-    {
+        || constructs_its_error_on_its_line(
+            probe,
+            sink,
+            declared_error_variant,
+            offset_core_is_integer,
+        ) {
         EdgeStatus::Established
     } else {
         edge_status_for_kind(&edge_kind, &source_identity, &sink_identity)
@@ -427,15 +448,38 @@ pub(in crate::analysis) fn early_return_literal_witness(
         return None;
     }
     let changed_line = probe.location.line.checked_sub(owner.start_line)?;
-    let literal =
-        super::owner_pin::scalar_early_return_exit(&owner.body, &probe.expression, changed_line)?;
     let identity = normalize_semantic_text(&probe.expression);
     // `direct_return_identity` strips the syntactic `return ` wrapper: the
     // flow producer names this sink by the payload (`100` for `return 100;`).
     let payload = direct_return_identity(&probe.expression)?;
-    if !super::boundary_pairing::same_scalar_literal(&payload, &literal) {
-        return None;
-    }
+    let limitation = match super::owner_pin::scalar_early_return_exit(
+        &owner.body,
+        &probe.expression,
+        changed_line,
+    ) {
+        Some(literal) if super::boundary_pairing::same_scalar_literal(&payload, &literal) => {
+            "early_return_scalar_literal_owner_exit"
+        }
+        Some(_) => return None,
+        // #15274: beside a parameter or computed exit the literal is not the
+        // owner's only source of its value, but the changed guard `return
+        // <lit>;` still leaves the owner directly when the closed subset
+        // reads the owner as only `if COND { return RET; }` guards and a
+        // tail in both versions (no closure, loop or nested exit). Which
+        // exit a test's call takes is the closed pin's per-call question.
+        None if super::boundary_pairing::is_whole_decimal_literal(&payload)
+            && super::owner_pin::closed_guard_return_reads(
+                &owner.body,
+                &owner.name,
+                changed_line,
+                &probe.expression,
+                probe.before.as_deref(),
+            ) =>
+        {
+            "closed_guard_return_owner_exit"
+        }
+        None => return None,
+    };
     let sink = sinks.iter().find(|sink| {
         sink.owner.as_ref() == Some(&owner.id)
             && sink.kind == FlowSinkKind::ReturnValue
@@ -470,10 +514,7 @@ pub(in crate::analysis) fn early_return_literal_witness(
             line: sink.line,
         },
         completeness: PathCompleteness::Complete,
-        limitations: vec![
-            "early_return_scalar_literal_owner_exit".into(),
-            "static_local_flow_only".into(),
-        ],
+        limitations: vec![limitation.into(), "static_local_flow_only".into()],
         semantic_digest: String::new(),
     };
     witness.semantic_digest = witness.compute_semantic_digest();
@@ -1105,6 +1146,7 @@ fn constructs_its_error_on_its_line(
     probe: &Probe,
     sink: &FlowSinkFact,
     declared_error_variant: &dyn Fn(&str) -> bool,
+    offset_core_is_integer: &dyn Fn(&str) -> bool,
 ) -> bool {
     if sink.kind != FlowSinkKind::ErrorVariant || sink.line != probe.location.line {
         return false;
@@ -1125,12 +1167,157 @@ fn constructs_its_error_on_its_line(
         && (!inner.contains(['(', ')', '!', '|', '?', ';', '"', '\''])
             && inner.matches('{').count() <= 1
             && inner.matches('{').count() == inner.matches('}').count()
-            || call_free_tuple_variant(inner));
+            || call_free_tuple_variant(inner))
+        && operator_operands_are_integer(inner, offset_core_is_integer)
+        || offset_payload_change(inner, probe.before.as_deref())
+            .is_some_and(|core| offset_core_is_integer(&core));
     call_free
         && super::text::exact_error_variant(payload).is_some_and(|variant| {
             normalize_semantic_text(&sink.text) == format!("Result::Err({variant})")
                 && declared_error_variant(&variant)
         })
+}
+
+/// #17227: a call-free payload value that applies an operator (`Full(n + 1)`,
+/// `V { line: idx * 2 }`) is built-in arithmetic only when its operands are
+/// primitive integers: `n: Count` with `type Count = Score`, or a
+/// `let n = Score(n);` rebinding, may route `+` through a user `Add` that maps
+/// both versions to one value. Each such value must pass the shared
+/// integer-core evidence (`offset_core_is_integer`); a value with no operator
+/// (`Full(n)`, `Full(2)`, `V { line }`) needs none.
+fn operator_operands_are_integer(inner: &str, is_integer: &dyn Fn(&str) -> bool) -> bool {
+    let inner = inner.trim();
+    let values = match (inner.find('('), inner.find('{')) {
+        (Some(open), _) => inner[open + 1..].strip_suffix(')'),
+        (None, Some(open)) => inner[open + 1..].strip_suffix('}'),
+        (None, None) => Some(inner),
+    };
+    let Some(values) = values else {
+        return false;
+    };
+    bracket_level_items(values).into_iter().all(|value| {
+        // Only a `field: value` label is dropped: the text before the `:`
+        // must be one identifier and the `:` not half of a `::` path
+        // (`Full(n & Mask::M)` stays whole, #17258 review 4821473391).
+        let value = match value.split_once(':') {
+            Some((field, value)) if !value.starts_with(':') && field_label(field.trim()) => value,
+            _ => value,
+        }
+        .trim();
+        // An array value (`[-2, 3]`) is asked about element by element.
+        if let Some(elements) = value
+            .strip_prefix('[')
+            .and_then(|rest| rest.strip_suffix(']'))
+        {
+            return operator_operands_are_integer(elements, is_integer);
+        }
+        // A leading `-` on a numeric literal (`-2`, `-0x2_i32`, `-2.5`)
+        // negates a primitive, which no overload can define.
+        let operand = value.strip_prefix('-').map_or(value, str::trim_start);
+        numeric_literal(operand)
+            || operand.len() == value.len()
+                && !without_turbofish(operand)
+                    .contains(['+', '-', '*', '/', '%', '&', '^', '<', '>', '='])
+            || is_integer(value)
+    })
+}
+
+/// Whether `text` is one field label: a Rust identifier, raw (`r#type`) or
+/// Unicode with combining marks (#17258 reviews 4822743587, 4823046030), or
+/// a tuple index (`0`).
+fn field_label(text: &str) -> bool {
+    let name = text.strip_prefix("r#").unwrap_or(text);
+    let mut chars = name.chars();
+    let identifier = chars
+        .next()
+        .is_some_and(|first| first == '_' || unicode_ident::is_xid_start(first))
+        && chars.all(unicode_ident::is_xid_continue);
+    identifier || !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+/// `text` with every `::<..>` generic argument list removed, so a path such
+/// as `Limits::<u8>::MAX` is not read as a comparison (#17258 review
+/// 4821491061). An unbalanced list keeps the rest, angle brackets included.
+fn without_turbofish(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("::<") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 3..];
+        let mut depth = 1usize;
+        let close = after.char_indices().find_map(|(offset, ch)| {
+            match ch {
+                '<' => depth += 1,
+                '>' => depth -= 1,
+                _ => {}
+            }
+            (depth == 0).then_some(offset)
+        });
+        let Some(close) = close else {
+            out.push_str(&rest[start..]);
+            return out;
+        };
+        rest = &after[close + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// `text` split at the commas outside any `[..]`.
+fn bracket_level_items(text: &str) -> Vec<&str> {
+    let mut items = Vec::new();
+    let mut depth = 0usize;
+    // Generic arguments after `::<` hold commas too (`Limits::<u8, u16>::MAX`,
+    // #17258 review 4822844995); a bare `<` is a comparison and opens none.
+    let mut generics = 0usize;
+    let mut start = 0;
+    for (offset, ch) in text.char_indices() {
+        match ch {
+            '[' => depth += 1,
+            ']' => depth = depth.saturating_sub(1),
+            '<' if generics > 0 || text[..offset].ends_with("::") => generics += 1,
+            '>' if generics > 0 => generics -= 1,
+            ',' if depth == 0 && generics == 0 => {
+                items.push(&text[start..offset]);
+                start = offset + 1;
+            }
+            _ => {}
+        }
+    }
+    items.push(&text[start..]);
+    items
+}
+
+/// Whether `text` is one numeric literal: digits with any alphanumeric, `_`
+/// or `.` bytes (`2`, `0x2_i32`, `2.5`), or a decimal float whose exponent
+/// carries a sign (`2e-5`, `1.5E+3_f64`). The sign is read only between a
+/// digit-only mantissa and a digit-led exponent, so `0x2e-5` (hex minus five)
+/// and `2usize-x` stay arithmetic.
+fn numeric_literal(text: &str) -> bool {
+    let plain = |part: &str| {
+        part.starts_with(|ch: char| ch.is_ascii_digit())
+            && part
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'.')
+    };
+    match text.find(['+', '-']) {
+        None => plain(text),
+        Some(sign) => {
+            let mantissa = &text[..sign];
+            let exponent = &text[sign + 1..];
+            mantissa.strip_suffix(['e', 'E']).is_some_and(|digits| {
+                digits.starts_with(|ch: char| ch.is_ascii_digit())
+                    && digits
+                        .bytes()
+                        .all(|byte| byte.is_ascii_digit() || byte == b'_' || byte == b'.')
+            }) && exponent.starts_with(|ch: char| ch.is_ascii_digit())
+                && exponent
+                    .trim_end_matches("f32")
+                    .trim_end_matches("f64")
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || byte == b'_')
+        }
+    }
 }
 
 /// A tuple-variant construction `Type::Variant(a, b)` whose arguments are
@@ -1155,6 +1342,107 @@ fn call_free_tuple_variant(inner: &str) -> bool {
             .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == ':')
         && !arguments.trim().is_empty()
         && !arguments.contains(['(', ')', '{', '}', '[', ']', '!', '|', '?', ';', '"', '\''])
+}
+
+/// #15274: a one-field tuple-variant payload the diff changed only by a
+/// trailing `+ <lit>` / `- <lit>` around the same core expression
+/// (`Full(self.items.len() + 1)` to `Full(self.items.len())`). The offset is
+/// the payload's outermost operation, so every evaluation of the unchanged
+/// core moves the payload by a nonzero constant: no call can drop the change,
+/// unlike a change inside a call's argument (`Full(code(n + 1))`). `before`
+/// is the diff's old line; anything else, including an offset whose core has
+/// an operator that binds looser than `+`/`-`, is refused.
+fn offset_payload_change(inner: &str, before: Option<&str>) -> Option<String> {
+    let before = normalize_semantic_text(before?);
+    let before = before.trim().trim_end_matches(';').trim_end();
+    let before = before.strip_prefix("return ").unwrap_or(before).trim();
+    let before = before.strip_prefix("Err(")?.strip_suffix(')')?;
+    let before = super::text::unboxed_error_expression(before);
+    let (path, after_core, after_offset) = offset_tuple_payload(inner)?;
+    let (before_path, before_core, before_offset) = offset_tuple_payload(before)?;
+    (path == before_path && after_core == before_core && after_offset != before_offset)
+        .then_some(after_core)
+}
+
+/// `Path(core ± lit)` read as `(path, core, signed offset)`; a payload with no
+/// trailing literal offset reads with offset `0`.
+fn offset_tuple_payload(text: &str) -> Option<(String, String, i128)> {
+    let text = text.trim();
+    let open = text.find('(')?;
+    let path = text[..open].trim_end();
+    let argument = text[open + 1..].strip_suffix(')')?;
+    if path.is_empty()
+        || !path
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == ':')
+    {
+        return None;
+    }
+    // Only the argument's own top level is read: nested calls and indexing
+    // belong to the unchanged core.
+    let mut depth = 0usize;
+    let mut operator = None;
+    let bytes = argument.as_bytes();
+    for (offset, byte) in bytes.iter().enumerate() {
+        match byte {
+            b'(' | b'[' => depth += 1,
+            b')' | b']' => depth = depth.checked_sub(1)?,
+            // A quote may hide a bracket from this byte reading.
+            b'"' | b'\'' => return None,
+            b',' | b'{' | b'}' | b';' | b'!' | b'?' | b'|' | b'&' | b'^' | b'<' | b'>' | b'='
+                if depth == 0 =>
+            {
+                return None;
+            }
+            b'.' if depth == 0 && bytes.get(offset + 1) == Some(&b'.') => return None,
+            b'+' | b'-' if depth == 0 => {
+                // A binary operator has an operand before it. The sign of a
+                // float exponent (`1e-20`) belongs to its literal, so the
+                // whole offset reading refuses it (#15274 review).
+                let left = argument[..offset].trim_end();
+                if left.len() == argument[..offset].len() && float_exponent_ends(left) {
+                    return None;
+                }
+                if !left.is_empty() && !left.ends_with(['+', '-', '*', '/', '%']) {
+                    operator = Some(offset);
+                }
+            }
+            _ => {}
+        }
+    }
+    if depth != 0 {
+        return None;
+    }
+    let whole = |core: &str| core.split_whitespace().collect::<Vec<_>>().join(" ");
+    if let Some(at) = operator {
+        let literal = argument[at + 1..].trim();
+        if super::boundary_pairing::is_whole_decimal_literal(literal) {
+            let value: i128 = super::boundary_pairing::decimal_integer_value(literal)?
+                .parse()
+                .ok()?;
+            let value = if bytes[at] == b'-' {
+                value.checked_neg()?
+            } else {
+                value
+            };
+            let core = whole(&argument[..at]);
+            return (!core.is_empty()).then(|| (path.to_string(), core, value));
+        }
+    }
+    let core = whole(argument);
+    (!core.is_empty()).then(|| (path.to_string(), core, 0))
+}
+
+/// Whether `left` ends in a numeric literal's exponent marker (`1e`, `2.5E`,
+/// `0x` excluded), so a sign right after it is part of that literal.
+fn float_exponent_ends(left: &str) -> bool {
+    let token_start = left
+        .rfind(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_' || ch == '.'))
+        .map_or(0, |at| at + 1);
+    let token = &left[token_start..];
+    token.starts_with(|ch: char| ch.is_ascii_digit())
+        && !token.starts_with("0x")
+        && token.ends_with(['e', 'E'])
 }
 
 fn canonical_error_identity(text: &str) -> String {

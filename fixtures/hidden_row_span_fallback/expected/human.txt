@@ -22,12 +22,23 @@ Start here:
   Changed behavior: throw new RangeError("read limit exceeded");
   Missing check (1 of 2): Only heuristic TypeScript test links were found for `check`; verify the
     suggested test location or add a direct Jest/Vitest owner call with an exact-value assertion
-  Related test: tests/limits.test.ts:1 check smoke
+  No discriminating test identified: only name or file matches were retained, with no established test path (1 matched before the display limit).
   Next step — TypeScript preview advisory: replace or augment the smoke-only assertion with an
     exact-value assertion for the missing check `throws RangeError matching "read limit exceeded"`;
     no actionable repair packet is emitted until verify, receipt, and edit-boundary fields are
     available
   Evidence: reach weak · infection unknown · propagation unknown · observation weak · assertion weak
+    Terms: rerun with `--legend` for the stage, state and summary definitions
+    - reach weak: 1 related test(s) found for owner `check`
+    - infection unknown: TypeScript preview adapter does not yet model infection
+    - 5 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/hidden_row_span_fallback/input --diff <cwd>/fixtures/hidden_row_span_fallback/diff.patch --mode fast probe:src_limits.ts:typescript_preview:c71c6b41
+  ripr context --root <cwd>/fixtures/hidden_row_span_fallback/input --diff <cwd>/fixtures/hidden_row_span_fallback/diff.patch --mode fast --at probe:src_limits.ts:typescript_preview:c71c6b41
+  no repair start offered: ripr has no complete repair packet for this TypeScript finding (TypeScript preview has owner, related-test, oracle, and changed-behavior evidence but lacks a complete repair packet contract); add or strengthen the test by hand as the Next step above says, then rerun `ripr check`
+  Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
       assertion = a test assertion tells intended from wrong behavior
@@ -39,15 +50,6 @@ Start here:
       no test path = no test path found; unclear = analysis limited, not a verdict;
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
-    - reach weak: 1 related test(s) found for owner `check`
-    - infection unknown: TypeScript preview adapter does not yet model infection
-    - 5 more detail line(s) in --format human-full
-
-Next: drill into the top finding:
-  (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/hidden_row_span_fallback/input --diff <cwd>/fixtures/hidden_row_span_fallback/diff.patch --mode fast probe:src_limits.ts:typescript_preview:c71c6b41
-  ripr context --root <cwd>/fixtures/hidden_row_span_fallback/input --diff <cwd>/fixtures/hidden_row_span_fallback/diff.patch --mode fast --at probe:src_limits.ts:typescript_preview:c71c6b41
-  no repair start offered: ripr has no complete repair packet for this TypeScript finding (TypeScript preview has owner, related-test, oracle, and changed-behavior evidence but lacks a complete repair packet contract); add or strengthen the test by hand as the Next step above says, then rerun `ripr check`
 
 Hidden:
   11 lower-priority finding(s) omitted from default human output (TypeScript preview: 11).

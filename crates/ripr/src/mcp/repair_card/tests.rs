@@ -245,11 +245,8 @@ fn binding_for(entry: &ClassifiedSeam, item_canonical_id: &str) -> SeamCardBindi
 }
 
 fn temp_root() -> Result<PathBuf, String> {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|error| format!("clock: {error}"))?
-        .as_nanos();
-    Ok(std::env::temp_dir().join(format!("ripr-mcp-repair-card-{nanos}")))
+    let suffix = crate::testing::unique_temp_suffix();
+    Ok(std::env::temp_dir().join(format!("ripr-mcp-repair-card-{suffix}")))
 }
 
 /// A committed repository whose one production file holds a boundary seam.

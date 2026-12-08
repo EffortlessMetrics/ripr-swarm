@@ -111,7 +111,9 @@ from a scripted client):
 A first-open diagnostic of `ripr-diagnostic-analysis-pending` means no
 analysis has finished yet. While one is running it says so, and the run's
 results replace it when the run ends. If it asks you to save or run `ripr.refresh`,
-no run was under way when it was published.
+no run was under way when it was published. A `ripr-diagnostic-analysis-failed`
+diagnostic means the last run failed; its message names the cause to fix
+before refreshing.
 
 Neovim needs `vim.lsp.config` and `vim.lsp.enable` (Neovim 0.11 or newer)
 for the snippet below. Older versions can use `vim.lsp.start` with the same

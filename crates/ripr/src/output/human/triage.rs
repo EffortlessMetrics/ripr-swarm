@@ -266,7 +266,7 @@ pub(crate) fn select_human_triage<'a>(
     }
     let state = selected.map_or_else(
         || {
-            if output.no_scope_provided {
+            if output.no_scope_provided || explicit_range_is_empty(output) {
                 HumanTriageState::MissingScope
             } else if !output.findings.is_empty() && visible_findings == 0 {
                 HumanTriageState::NoActionableGap
@@ -296,6 +296,30 @@ pub(crate) fn select_human_triage<'a>(
             .filter(|finding| selected.is_none_or(|chosen| chosen.id != finding.id))
             .collect(),
     }
+}
+
+/// #17012: an explicit `--base` whose Git range holds no analyzable changed
+/// file is the same empty range the default base reports as missing scope
+/// (`no_scope_provided` is set only for a default-scope run, RIPR-SPEC-0083).
+/// Without this, the explicit range fell through to `StaticLimited`, so the
+/// human render printed no `Safe next action` and the canonical next action
+/// named a static limitation for a run that analyzed nothing. The predicate
+/// needs a loaded Git range (`analyzed_revisions`), so an empty `--diff FILE`
+/// keeps its own disclosure, and no preview-language or per-language run, so
+/// a diff that changed only non-Rust source is not reported as empty.
+pub(crate) fn explicit_range_is_empty(output: &CheckOutput) -> bool {
+    !output.no_scope_provided
+        && output.findings.is_empty()
+        && output.base.is_some()
+        && output.analyzed_revisions.is_some()
+        && output.preview_language_advisories.is_empty()
+        && output.language_runs.is_empty()
+        && output.analysis_outcome.as_ref().is_some_and(|outcome| {
+            matches!(
+                outcome.kind,
+                crate::analysis_outcome::AnalysisOutcomeKind::NoScope
+            ) && outcome.counts.changed_file_count == 0
+        })
 }
 
 /// #15313: the one all-clear decision behind `State: no test gap found`. The
@@ -874,6 +898,16 @@ pub(crate) fn render_human_triage(
             }
         }
     }
+    // First run only: the full Evidence legend once, after the top finding
+    // and its routes, never between the finding and its next step (#10481).
+    // Only a run that printed a finding digest gets it; empty, base-side and
+    // suppressed runs have no evidence line for it to explain.
+    if triage.selected.is_some()
+        && let Some(legend) = super::sections::evidence_legend_block(config)
+    {
+        out.push_str("  Evidence terms:\n");
+        out.push_str(legend);
+    }
     // #2567: the default human render is the release-facing surface, so it must
     // not claim a hidden remainder that does not exist. `Hidden:` plus a literal
     // `0 lower-priority finding(s) omitted` reads as suppressed evidence and was
@@ -1257,6 +1291,12 @@ fn offers_test_stub(finding: &Finding) -> bool {
     finding.is_candidate_actionable()
         && finding.class != ExposureClass::Exposed
         && finding.static_limit_kind != Some(StaticLimitKind::RustAssertionContextUnresolved)
+        // A gap the admission policy withheld states "no missing test" as its
+        // non-claim, so neither a stub nor the hand-written test step may
+        // follow it: its limitation guidance is the only next action.
+        && !finding
+            .stop_reasons
+            .contains(&crate::domain::StopReason::GapEvidenceUnresolved)
         && crate::output::next_step::unresolved_edge_guidance(finding).is_none()
         && !super::sections::untraced_reach_weak_finding(finding)
         && finding.probe.offers_stub_route()
@@ -1470,6 +1510,7 @@ fn names_no_route(navigation: &crate::app::FindingNavigation) -> bool {
                 | RepairRouteRefusal::ConfigUnreadable
                 | RepairRouteRefusal::UnbornHead { .. }
                 | RepairRouteRefusal::SubdirectoryRoot { .. }
+                | RepairRouteRefusal::PatchHasNoRevisions
         )
     ) && !matches!(
         navigation.repair_route_refusal(),

@@ -189,7 +189,9 @@ impl Fixture {
             &json!({
                 "status": "ready",
                 "summary": {"headline": "one gap", "top_issue_state": "open"},
-                "top_issue": {"path": "src/a.rs", "line": 4, "classification": "weakly_exposed", "repair_command": REPAIR, "agent_command": REPAIR},
+                "artifacts": [{"group": "start_here", "label": "PR review front panel", "path": super::FRONT_PANEL_MD}],
+                "inputs": {"pr_guidance": super::COMMENTS_JSON},
+                "top_issue": {"source": "pr_guidance", "source_artifact": super::COMMENTS_JSON, "path": "src/a.rs", "line": 4, "classification": "weakly_exposed", "repair_command": REPAIR, "agent_command": REPAIR},
                 "policy": {"mode": "visible-only", "decision": "pass"},
             }),
         )?;
@@ -881,7 +883,8 @@ fn checkout_paths_become_the_repository_root_in_copied_commands() -> TestResult 
     let sibling = format!("{checkout}-other/notes.md");
     fixture.json(
         "target/ripr/reports/pr-review-front-panel.json",
-        &json!({"top_issue": {"verify_command": verify}}),
+        &json!({"artifacts": [{"group": "start_here", "label": "PR review front panel", "path": super::FRONT_PANEL_MD}],
+                "inputs": {"pr_guidance": super::COMMENTS_JSON}, "top_issue": {"source": "pr_guidance", "source_artifact": super::COMMENTS_JSON, "verify_command": verify}}),
     )?;
     fixture.write(
         "target/ripr/reports/pr-review-front-panel.md",
@@ -1209,6 +1212,7 @@ const HEADLINE: &str = "### What RIPR found in this pull request";
 fn card() -> Value {
     json!({
         "seam": {"file": "src/pricing.rs", "line": 88},
+        "placement": {"path": "src/pricing.rs", "line": 88, "mode": "exact_seam_line"},
         "owner": "pricing::discounted_total",
         "missing_discriminator": "amount == discount_threshold",
         "llm_guidance": {"repair_command": REPAIR},
@@ -1234,9 +1238,7 @@ fn the_pull_requests_own_verdict_comes_before_ripr_orientation() -> TestResult {
     assert!(headline < start_here, "{summary}");
     let head = block(&summary, HEADLINE);
     assert!(
-        head.contains(
-            "**3 changed-behavior spots where the tests may not notice a wrong result.**"
-        ),
+        head.contains("**1 changed-behavior spot where the tests may not notice a wrong result.**"),
         "{head}"
     );
     assert!(
@@ -1374,11 +1376,11 @@ fn an_unproven_clean_report_is_never_clean() -> TestResult {
         &json!({"summary": {"comments": 2}, "analysis_outcome": {"analysis_complete": true}, "comments": []}),
     )?;
     let head = block(&stated.render(&[])?, HEADLINE).to_string();
-    assert!(head.contains("**2 changed-behavior spots"), "{head}");
     assert!(
-        head.contains("The report lists a count without individual spot details."),
+        head.contains("2 item(s) lack verified changed-line placement"),
         "{head}"
     );
+    assert!(!head.contains("changed-behavior spots where"), "{head}");
     Ok(())
 }
 
@@ -1411,11 +1413,11 @@ fn a_summary_only_report_names_its_first_spot_from_the_root_array() -> TestResul
         &json!({"summary": {"comments": 0, "summary_only": 2}, "comments": []}),
     )?;
     let head = block(&counted.render(&[])?, HEADLINE).to_string();
-    assert!(head.contains("**2 changed-behavior spots"), "{head}");
     assert!(
-        head.contains("count without individual spot details"),
+        head.contains("2 item(s) lack verified changed-line placement"),
         "{head}"
     );
+    assert!(!head.contains("changed-behavior spots where"), "{head}");
     Ok(())
 }
 

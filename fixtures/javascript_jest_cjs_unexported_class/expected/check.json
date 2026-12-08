@@ -12,6 +12,7 @@
   "findings": [
     {
       "id": "probe:shop_src_cart.js:typescript_preview:f1c538a8",
+      "canonical_gap_id": "gap:typescript:typescript_preview:f1c538a8",
       "classification": "no_static_path",
       "severity": "warning",
       "confidence": 0.40,

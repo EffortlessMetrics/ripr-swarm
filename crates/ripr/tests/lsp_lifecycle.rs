@@ -3122,7 +3122,11 @@ fn python_file_finding_diagnostics<'a>(
             let code = diagnostic.get("code").and_then(serde_json::Value::as_str);
             if matches!(
                 code,
-                Some("ripr-scope-diff-oversized" | "ripr-diagnostic-analysis-pending")
+                Some(
+                    "ripr-scope-diff-oversized"
+                        | "ripr-diagnostic-analysis-pending"
+                        | "ripr-diagnostic-analysis-failed"
+                )
             ) {
                 return false;
             }
@@ -4566,7 +4570,14 @@ fn no_test_path_start_uses_the_saved_workspace_finding_over_stdio() -> Result<()
             )
             .map_err(|e| e.to_string())?;
             assert_eq!(card["subject"]["seam_id"], seam);
-            assert_eq!(card["subject"]["canonical_gap_id"], CANONICAL_GAP);
+            // #5316: instant mode does not search the unchanged test file, so
+            // its finding abstains to a static-limited `static_unknown`, which
+            // mints no canonical gap; the card binds the seam alone.
+            if mode == "instant" {
+                assert!(card["subject"]["canonical_gap_id"].is_null(), "{card}");
+            } else {
+                assert_eq!(card["subject"]["canonical_gap_id"], CANONICAL_GAP);
+            }
             assert_eq!(card["snapshot"]["currentness"], "current");
             assert_eq!(card["selected_target"]["file"], "tests/loyalty_price.rs");
             if startable {
@@ -4575,6 +4586,12 @@ fn no_test_path_start_uses_the_saved_workspace_finding_over_stdio() -> Result<()
                     card["canonical_next_action"]["command"]["role"],
                     "inspection"
                 );
+            } else if mode == "instant" {
+                // #5316: with no canonical gap the card binds no finding
+                // witness, so it fails closed to `unavailable` rather than
+                // binding a witness by location; nothing is offered to run.
+                assert_eq!(card["instruction"]["state"], "unavailable");
+                assert!(card["next_action"].is_null(), "{card}");
             } else {
                 assert_eq!(card["instruction"]["state"], "static_limitation");
                 assert!(card["next_action"].is_null(), "{card}");

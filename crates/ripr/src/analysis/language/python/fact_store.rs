@@ -92,7 +92,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// branch in module and class bodies (#16324).
 /// `33`: a test file records the bindings the derived-expectation pass reads
 /// (#12515); older entries lack them, so that pass parsed every such file again.
-pub(crate) const PYTHON_FILE_FACT_SCHEMA_VERSION: &str = "33";
+/// `34`: each test records the names its file spells outside test functions
+/// (`outside_test_names`, #16973); `33` entries lack them.
+pub(crate) const PYTHON_FILE_FACT_SCHEMA_VERSION: &str = "34";
 
 /// Approximate per-run ceiling on newly persisted fact bytes. The parse
 /// already happened by store time, so exhausting the budget only skips the

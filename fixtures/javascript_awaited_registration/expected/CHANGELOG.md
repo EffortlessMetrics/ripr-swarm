@@ -323,3 +323,36 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — javascript_awaited_registration (28)
+
+Reason:
+RIPR-SPEC-0088 (#16710). The assertion reads nanoid().length. The assertion expects 21. The changed implementation returns 20, so the assertion detects the change. Record unresolved repair ownership because that property observation does not establish a directly callable repair target.
+
+Command:
+`cargo xtask goldens bless javascript_awaited_registration --reason "..."`
+
+Updated:
+- `expected/check.json`
+
+## Pending — javascript_awaited_registration (29)
+
+Reason:
+RIPR-SPEC-0243: hosted formatting-only re-bless (renderer prose drift; PR #17185 merge 775a7772cd68208d06e36ba827c2d16b89e3dcd1; run https://github.com/EffortlessMetrics/ripr-swarm/actions/runs/47878954238); note: Evidence legend prints once after the top finding (DX default-output layout); re-bless after main merge 775a7772
+
+Command:
+`cargo xtask goldens bless javascript_awaited_registration --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — javascript_awaited_registration (30)
+
+Reason:
+RIPR-SPEC-0088: JavaScript preview check JSON states the same top-level canonical_gap_id its repair route uses, so continue can match the gap (#17343)
+
+Command:
+`cargo xtask goldens bless javascript_awaited_registration --reason "..."`
+
+Updated:
+- `expected/check.json`

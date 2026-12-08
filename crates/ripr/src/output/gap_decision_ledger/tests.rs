@@ -1816,6 +1816,7 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
     let mut no_strong = 0usize;
     let mut orthogonal = 0usize;
     let mut family_selection = 0usize;
+    let mut direct_through_module = 0usize;
     for entry in fs::read_dir(&fixture_root).map_err(|error| error.to_string())? {
         let entry = entry.map_err(|error| error.to_string())?;
         let name = entry.file_name().to_string_lossy().to_string();
@@ -1876,6 +1877,16 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
                     no_strong += 1;
                     if !eligible {
                         return Err(format!("no-strong fixture denied: {name}"));
+                    }
+                }
+                // #16973: a strong oracle on `src.lib.months(...)` through
+                // `import src.lib` aligns directly, but the ledger has no
+                // delegatable route for that pair, so the card stays out of
+                // agent packets (fail-closed).
+                (Some("direct"), Some("strong_oracle_observes_owner_call_through_module")) => {
+                    direct_through_module += 1;
+                    if eligible {
+                        return Err(format!("through-module fixture eligible: {name}"));
                     }
                 }
                 (_, Some("no_family_relevant_assertion"))
@@ -2126,7 +2137,22 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
     // raise; its card reads `no_family_relevant_assertion` and stays
     // packet-ineligible, one more family-selection card. With #12539's
     // `python_family_selection_passed_over_card` the inventory reads four.
-    if (direct, no_strong, orthogonal, family_selection) != (44, 37, 51, 4) {
+    // #15356: `python_imported_builtin_alias_raise_match` keeps an exact
+    // context on an imported class its module binds as a builtin alias
+    // weakly exposed; its card reads `no_family_relevant_assertion` and
+    // stays packet-ineligible, a fifth family-selection card.
+    // #16973: `python_constant_arithmetic_no_exposed_credit` keeps a changed
+    // divisor no related call separates weakly exposed; its card names a
+    // separating input and stays direct-aligned, one more direct card.
+    // `python_constant_arithmetic_qualified_import_no_exposed_credit` is the
+    // same gap through `import src.lib`; its card aligns through the module
+    // and is counted on its own below.
+    if direct_through_module != 1 {
+        return Err(format!(
+            "corpus inventory drift: direct_through_module={direct_through_module}"
+        ));
+    }
+    if (direct, no_strong, orthogonal, family_selection) != (45, 37, 51, 5) {
         return Err(format!(
             "corpus inventory drift: direct={direct}, unknown={no_strong}, orthogonal={orthogonal}, family_selection={family_selection}"
         ));
