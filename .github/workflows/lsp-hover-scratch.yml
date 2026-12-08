@@ -1,0 +1,18 @@
+name: lsp hover scratch 17358
+on:
+  push:
+    branches: [claude/lsp-hover-scratch-17358]
+permissions:
+  contents: read
+jobs:
+  lsp-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show
+      - name: framed saved-workspace session
+        run: cargo test -p ripr --lib framed_lsp_saved_workspace_session -- --nocapture
+      - name: all lsp tests
+        if: always()
+        run: cargo test -p ripr --lib lsp::
