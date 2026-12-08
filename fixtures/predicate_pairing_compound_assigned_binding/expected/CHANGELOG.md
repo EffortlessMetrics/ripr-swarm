@@ -359,6 +359,17 @@ Updated:
 ## Pending — predicate_pairing_compound_assigned_binding (29)
 
 Reason:
+RIPR-SPEC-0186: hosted formatting-only re-bless (renderer prose drift; PR #17185 merge 775a7772cd68208d06e36ba827c2d16b89e3dcd1; run https://github.com/EffortlessMetrics/ripr-swarm/actions/runs/47878954238); note: Evidence legend prints once after the top finding (DX default-output layout); re-bless after main merge 775a7772
+
+Command:
+`cargo xtask goldens bless predicate_pairing_compound_assigned_binding --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — predicate_pairing_compound_assigned_binding (30)
+
+Reason:
 RIPR-SPEC-0122: the imported bounded match-arm owner receipt withholds a repair start when the producer does not establish owner identity (#11515); the classification rows are unchanged
 
 Command:
@@ -368,11 +379,3 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
-
-RIPR-SPEC-0186: hosted formatting-only re-bless (renderer prose drift; PR #17185 merge 775a7772cd68208d06e36ba827c2d16b89e3dcd1; run https://github.com/EffortlessMetrics/ripr-swarm/actions/runs/47878954238); note: Evidence legend prints once after the top finding (DX default-output layout); re-bless after main merge 775a7772
-
-Command:
-`cargo xtask goldens bless predicate_pairing_compound_assigned_binding --reason "..."`
-
-Updated:
-- `expected/human.txt`

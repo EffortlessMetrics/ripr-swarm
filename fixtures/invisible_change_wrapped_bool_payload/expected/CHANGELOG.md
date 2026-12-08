@@ -61,29 +61,6 @@ Updated:
 ## Pending — invisible_change_wrapped_bool_payload (6)
 
 Reason:
-RIPR-SPEC-0108: the #12010 strongest-oracle identity rule uncredits a discriminator whose strongest oracle reaches only through a direct owner call without sink-level evidence, so the wrapped bool payload case reads a weak discriminator instead of a credited one
-
-Command:
-`cargo xtask goldens bless invisible_change_wrapped_bool_payload --reason "..."`
-
-Updated:
-- `expected/check.json`
-- `expected/human.txt`
-- `expected/human-full.txt`
-
-## Pending — invisible_change_wrapped_bool_payload (7)
-
-Reason:
-RIPR-SPEC-0411: history-sync join with main (#16016); the joined tree reproduces main's expected output or keeps the import's classification with main's refusal wording
-
-Command:
-`cargo xtask goldens bless invisible_change_wrapped_bool_payload --reason "..."`
-
-Updated:
-- `expected/check.json`
-- `expected/human.txt`
-- `expected/human-full.txt`
-
 RIPR-SPEC-0318: the fixture input root sits below the checkout's Git top-level, where the repair attempt refuses, so check names the top-level instead of printing a start (#16428, #16498)
 
 Command:
@@ -102,3 +79,29 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — invisible_change_wrapped_bool_payload (8)
+
+Reason:
+RIPR-SPEC-0108: the #12010 strongest-oracle identity rule uncredits a discriminator whose strongest oracle reaches only through a direct owner call without sink-level evidence, so the wrapped bool payload case reads a weak discriminator instead of a credited one
+
+Command:
+`cargo xtask goldens bless invisible_change_wrapped_bool_payload --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
+
+## Pending — invisible_change_wrapped_bool_payload (9)
+
+Reason:
+RIPR-SPEC-0411: history-sync join with main (#16016); the joined tree reproduces main's expected output or keeps the import's classification with main's refusal wording
+
+Command:
+`cargo xtask goldens bless invisible_change_wrapped_bool_payload --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

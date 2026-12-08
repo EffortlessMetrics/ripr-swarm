@@ -45,3 +45,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_tuple_guard_other_branch (5)
+
+Reason:
+RIPR-SPEC-0001: history-sync join of public ripr 17006048 with swarm main cbf02183 (#17103)
+
+Command:
+`cargo xtask goldens bless rust_tuple_guard_other_branch --reason "..."`
+
+Updated:
+- `expected/human.txt`

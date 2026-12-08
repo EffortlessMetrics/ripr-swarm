@@ -121,3 +121,14 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — rust_catalog_description_structural_oracle (11)
+
+Reason:
+RIPR-SPEC-0001: history-sync join of public ripr 17006048 with swarm main cbf02183 (#17103)
+
+Command:
+`cargo xtask goldens bless rust_catalog_description_structural_oracle --reason "..."`
+
+Updated:
+- `expected/human.txt`

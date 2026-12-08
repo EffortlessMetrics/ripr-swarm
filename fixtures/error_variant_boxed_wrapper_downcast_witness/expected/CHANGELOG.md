@@ -891,3 +891,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — error_variant_boxed_wrapper_downcast_witness (66)
+
+Reason:
+RIPR-SPEC-0001: history-sync join of public ripr 17006048 with swarm main cbf02183 (#17103)
+
+Command:
+`cargo xtask goldens bless error_variant_boxed_wrapper_downcast_witness --reason "..."`
+
+Updated:
+- `expected/human.txt`

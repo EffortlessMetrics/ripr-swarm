@@ -85,9 +85,9 @@ Evidence
   - infection yes: Reachable tests can plausibly activate this changed behavior
   - propagation yes: Complete propagation witness reaches returned value: Celsius { d: self.d + other.d }
   - observation yes: A related test observes a value or effect near the changed behavior
-  - discriminator not established (static_unknown); related oracle: Strong oracle found: exact value or pattern assertion
+  - discriminator weak: Discriminator unconfirmed: no assertion text references the changed expression
   - local flow reaches returned value: Celsius { d: self.d + other.d } (line 13)
-  - related test src/lib.rs:30 adds uses strong exact value oracle: assert_eq!(Celsius(1) + Celsius(2), Kelvin(3));
+  - related test src/lib.rs:30 adds uses strong exact value oracle: assert_eq!(Celsius(1) + Celsius(2), Kelvin(3)); unconfirmed: ripr could not confirm that this assertion observes the changed behavior
   - source assertion argument value 1 at line 32
   - source assertion argument value 2 at line 32
   - source assertion argument value 3 at line 32

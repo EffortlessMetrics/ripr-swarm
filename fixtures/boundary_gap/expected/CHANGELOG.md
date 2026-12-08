@@ -1,9 +1,18 @@
 # Golden Output Changes
 
+## Pending — corpus cache generation 1.244 for the history-sync join (#17103)
+
+The joined public-import tree takes analyzer cache schema 1.244 over main's
+1.243. The portable unchanged-attempt snapshots now carry generation 1.244.
+Their content commitments, verify bindings and receipt hashes were recomputed.
+The test evidence and unchanged movement are identical to the prior fixture.
+
 ## Pending — corpus cache generation 1.242 for the history-sync join (#16016)
 
 The joined public-import tree takes analyzer cache schema 1.242. The portable
 unchanged-attempt snapshots now carry generation 1.242. Their content
+commitments, verify bindings and receipt hashes were recomputed. The test
+evidence and unchanged movement are identical to the prior fixture.
 
 ## Pending — corpus cache generation 1.243 for the variant-arm repair start (#11111)
 
@@ -667,6 +676,7 @@ record, changing its gap state or replacing its commitment each exited 2 at
 the mutated after artifact's content-commitment check. These are results from
 the named frozen producer; the current-head CLI-smoke test was not executed
 during this bounded regeneration.
+
 ## Pending — suffixed integer activation cache generation (#10839)
 
 The portable unchanged-attempt snapshots follow corpus cache generation 1.116
@@ -1481,6 +1491,7 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
 ## Pending — boundary_gap (9)
 
 Reason:
@@ -1506,6 +1517,7 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
 ## Pending — boundary_gap (12)
 
 Reason:
@@ -1518,6 +1530,7 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
 ## Pending — boundary_gap (13)
 
 Reason:
@@ -2180,7 +2193,7 @@ Updated:
 ## Pending — boundary_gap (42)
 
 Reason:
-RIPR-SPEC-0108: cache generation 1.222/0.224 joins history-sync import with receiver-kind reading after generics (#16016)
+RIPR-SPEC-0318: the fixture input root sits below the checkout's Git top-level, where the repair attempt refuses, so check names the top-level instead of printing a start (#16428, #16498)
 
 Command:
 `cargo xtask goldens bless boundary_gap --reason "..."`
@@ -2191,7 +2204,7 @@ Updated:
 ## Pending — boundary_gap (43)
 
 Reason:
-RIPR-SPEC-0108: cache generation 1.222/0.224 joins history-sync import with receiver-kind reading after generics (#16016)
+RIPR-SPEC-0001: hosted formatting-only re-bless (renderer prose drift; PR #17185 merge 775a7772cd68208d06e36ba827c2d16b89e3dcd1; run https://github.com/EffortlessMetrics/ripr-swarm/actions/runs/47878954238); note: Evidence legend prints once after the top finding (DX default-output layout); re-bless after main merge 775a7772
 
 Command:
 `cargo xtask goldens bless boundary_gap --reason "..."`
@@ -2200,6 +2213,28 @@ Updated:
 - `expected/human.txt`
 
 ## Pending — boundary_gap (44)
+
+Reason:
+RIPR-SPEC-0108: cache generation 1.222/0.224 joins history-sync import with receiver-kind reading after generics (#16016)
+
+Command:
+`cargo xtask goldens bless boundary_gap --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — boundary_gap (45)
+
+Reason:
+RIPR-SPEC-0108: cache generation 1.222/0.224 joins history-sync import with receiver-kind reading after generics (#16016)
+
+Command:
+`cargo xtask goldens bless boundary_gap --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — boundary_gap (46)
 
 Reason:
 RIPR-SPEC-0186 #16016: the history-preserving public import amended this
@@ -2215,7 +2250,7 @@ Command:
 Updated:
 - `expected/lsp-diagnostics.json`
 
-## Pending — boundary_gap (45)
+## Pending — boundary_gap (47)
 
 Reason:
 RIPR-SPEC-0068 #16016: the public import carried this fixture's PR-guidance
@@ -2237,7 +2272,7 @@ Updated:
 - `expected/pr-guidance/same-file-line/comments.json`
 - `expected/pr-guidance/summary-only/comments.json`
 
-## Pending — boundary_gap (46)
+## Pending — boundary_gap (48)
 
 Reason:
 RIPR-SPEC-0068 #16016: the PR-guidance expectation's re-pinned evidence
@@ -2255,7 +2290,7 @@ Updated:
 - `expected/calibrated-gate/calibration-disagreement/gate-decision.json`
 - `expected/calibrated-gate/visible-only-advisory/gate-decision.json`
 
-## Pending — boundary_gap (47)
+## Pending — boundary_gap (49)
 
 Reason:
 RIPR-SPEC-0068 #16016: the gate adoption expectations record a content hash
@@ -2273,22 +2308,3 @@ Updated:
 - `expected/gate-adoption/calibrated-gate/gate-decision.json`
 - `expected/gate-adoption/missing-baseline-config/gate-decision.json`
 - `expected/gate-adoption/visible-only/gate-decision.json`
-
-RIPR-SPEC-0318: the fixture input root sits below the checkout's Git top-level, where the repair attempt refuses, so check names the top-level instead of printing a start (#16428, #16498)
-
-Command:
-`cargo xtask goldens bless boundary_gap --reason "..."`
-
-Updated:
-- `expected/human.txt`
-
-## Pending — boundary_gap (43)
-
-Reason:
-RIPR-SPEC-0001: hosted formatting-only re-bless (renderer prose drift; PR #17185 merge 775a7772cd68208d06e36ba827c2d16b89e3dcd1; run https://github.com/EffortlessMetrics/ripr-swarm/actions/runs/47878954238); note: Evidence legend prints once after the top finding (DX default-output layout); re-bless after main merge 775a7772
-
-Command:
-`cargo xtask goldens bless boundary_gap --reason "..."`
-
-Updated:
-- `expected/human.txt`

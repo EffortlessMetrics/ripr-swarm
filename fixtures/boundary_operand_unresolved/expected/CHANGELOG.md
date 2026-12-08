@@ -161,3 +161,15 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — boundary_operand_unresolved (14)
+
+Reason:
+RIPR-SPEC-0001: history-sync join of public ripr 17006048 with swarm main cbf02183 (#17103)
+
+Command:
+`cargo xtask goldens bless boundary_operand_unresolved --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

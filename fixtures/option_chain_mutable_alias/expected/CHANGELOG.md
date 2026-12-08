@@ -81,3 +81,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — option_chain_mutable_alias (8)
+
+Reason:
+RIPR-SPEC-0001: history-sync join of public ripr 17006048 with swarm main cbf02183 (#17103)
+
+Command:
+`cargo xtask goldens bless option_chain_mutable_alias --reason "..."`
+
+Updated:
+- `expected/human.txt`

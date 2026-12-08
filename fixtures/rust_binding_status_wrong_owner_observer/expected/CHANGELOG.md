@@ -179,3 +179,15 @@ Command:
 Updated:
 - `expected/human.txt`
 - `expected/check.json`
+
+## Pending — rust_binding_status_wrong_owner_observer (16)
+
+Reason:
+RIPR-SPEC-0001: history-sync join of public ripr 17006048 with swarm main cbf02183 (#17103)
+
+Command:
+`cargo xtask goldens bless rust_binding_status_wrong_owner_observer --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

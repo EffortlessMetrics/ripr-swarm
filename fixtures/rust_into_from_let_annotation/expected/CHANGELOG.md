@@ -49,6 +49,17 @@ Updated:
 ## Pending — rust_into_from_let_annotation (5)
 
 Reason:
+RIPR-SPEC-0001: hosted formatting-only re-bless (renderer prose drift; PR #17185 merge 775a7772cd68208d06e36ba827c2d16b89e3dcd1; run https://github.com/EffortlessMetrics/ripr-swarm/actions/runs/47878954238); note: Evidence legend prints once after the top finding (DX default-output layout); re-bless after main merge 775a7772
+
+Command:
+`cargo xtask goldens bless rust_into_from_let_annotation --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — rust_into_from_let_annotation (6)
+
+Reason:
 RIPR-SPEC-0108: merge swarm main 4badffabd0 (#16460 Terms wording and 1.217 composed tree) on Linux 1.95.0
 
 Command:
@@ -57,7 +68,10 @@ Command:
 Updated:
 - `expected/human-full.txt`
 
-RIPR-SPEC-0001: hosted formatting-only re-bless (renderer prose drift; PR #17185 merge 775a7772cd68208d06e36ba827c2d16b89e3dcd1; run https://github.com/EffortlessMetrics/ripr-swarm/actions/runs/47878954238); note: Evidence legend prints once after the top finding (DX default-output layout); re-bless after main merge 775a7772
+## Pending — rust_into_from_let_annotation (7)
+
+Reason:
+RIPR-SPEC-0001: history-sync join of public ripr 17006048 with swarm main cbf02183 (#17103)
 
 Command:
 `cargo xtask goldens bless rust_into_from_let_annotation --reason "..."`

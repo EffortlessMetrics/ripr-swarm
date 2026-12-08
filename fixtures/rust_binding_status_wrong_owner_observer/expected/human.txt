@@ -16,7 +16,7 @@ Start here:
   Gap ID (for scripts): gap:rust:src/lib.rs:receipt_binding_matches:predicate_boundary:predicate:current.status==recorded.status_current.violations==recorded.violations
   Changed behavior: current.status == recorded.status && current.violations == recorded.violations
   Missing check (1 of 4): No detected boundary input for the changed predicate
-  Related test (1 of 4 matched rows): tests/driver.rs:6 binding_inputs_reach_the_changed_comparison (has no assertion)
+  No discriminating test identified: the retained rows do not identify an observer (4 matched before the display limit).
   Next step: Open the related test, check whether it reaches the changed code, and inspect other
     existing tests. Trace their inputs through the local or computed operand (including default and
     empty cases) to see which side of the changed condition they exercise, then name an input that
@@ -24,17 +24,7 @@ Start here:
     tighten a test only if this finds a gap; compare old and new code with the project's configured
     test runner (`cargo test` for ordinary Cargo tests). The static class may remain unknown
   Evidence: reach yes · infection unknown · propagation unknown · observation no · assertion no
-    Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
-      propagation = changed effect reaches output; observation = related test/assertion evidence;
-      assertion = a test assertion tells intended from wrong behavior
-    States: yes = evidence found; weak = partial evidence; no = evidence not found; unknown/opaque = analysis limited;
-      missing = a needed test input or assertion is absent; not established = assertion unconfirmed; not applicable = stage unused
-    Summary terms: changed behavior = one change point ripr checked; appear noticed by tests = a test appears to notice the change;
-      partly noticed = tests appear to notice it only partly; reached but not noticed = linked to a test, but nothing appears to notice;
-      both can rest on a test link ripr could not confirm; the reach stage says which;
-      no test path = no test path found; unclear = analysis limited, not a verdict;
-      found = listed for review; suppressed by your settings = hidden by your suppression policy;
-      base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
+    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach receipt_binding_matches: binding_inputs_reach_the_changed_comparison
     - infection unknown: Predicate changed, but no literal boundary was visible in the changed expression
     - 13 more detail line(s) in --format human-full
@@ -49,6 +39,18 @@ Choose a test-stub spot for probe:src_lib.rs:predicate:1ce6138c: src/lib.rs:18 h
   They do not establish a repair binding or close a static limitation.
   ripr agent stub --root <cwd>/fixtures/rust_binding_status_wrong_owner_observer/input --seam-id e4df2237f070660c
   ripr agent stub --root <cwd>/fixtures/rust_binding_status_wrong_owner_observer/input --seam-id 20904e3811fb86d5
+  Evidence terms:
+    Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
+      propagation = changed effect reaches output; observation = related test/assertion evidence;
+      assertion = a test assertion tells intended from wrong behavior
+    States: yes = evidence found; weak = partial evidence; no = evidence not found; unknown/opaque = analysis limited;
+      missing = a needed test input or assertion is absent; not established = assertion unconfirmed; not applicable = stage unused
+    Summary terms: changed behavior = one change point ripr checked; appear noticed by tests = a test appears to notice the change;
+      partly noticed = tests appear to notice it only partly; reached but not noticed = linked to a test, but nothing appears to notice;
+      both can rest on a test link ripr could not confirm; the reach stage says which;
+      no test path = no test path found; unclear = analysis limited, not a verdict;
+      found = listed for review; suppressed by your settings = hidden by your suppression policy;
+      base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
 
 Hidden:
   All 1 omitted finding(s) are base-side evidence, not candidate edit targets.

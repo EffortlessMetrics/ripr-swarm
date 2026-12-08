@@ -48,28 +48,6 @@ Updated:
 ## Pending — rust_macro_declared_flags_vec_contains (5)
 
 Reason:
-RIPR-SPEC-0108: merge swarm main 14e4b0caf9 (#16429 legend wording and #15526 composed fixtures) on Linux 1.95.0
-
-Command:
-`cargo xtask goldens bless rust_macro_declared_flags_vec_contains --reason "..."`
-
-Updated:
-- `expected/human.txt`
-
-## Pending — rust_macro_declared_flags_vec_contains (6)
-
-Reason:
-the merged tree renders the current note for a related test with no established
-call path; the imported expectation carried the older note that called such a
-test statically linked. Every classified behaviour, gap id and stage value is
-unchanged.
-
-Command:
-`cargo xtask goldens bless rust_macro_declared_flags_vec_contains --reason "..."`
-
-Updated:
-- `expected/human.txt`
-
 RIPR-SPEC-0224: project the selected related-test observer or disclose that no eligible row identifies one (#15347).
 
 Command:
@@ -100,3 +78,40 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — rust_macro_declared_flags_vec_contains (8)
+
+Reason:
+RIPR-SPEC-0108: merge swarm main 14e4b0caf9 (#16429 legend wording and #15526 composed fixtures) on Linux 1.95.0
+
+Command:
+`cargo xtask goldens bless rust_macro_declared_flags_vec_contains --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — rust_macro_declared_flags_vec_contains (9)
+
+Reason:
+the merged tree renders the current note for a related test with no established
+call path; the imported expectation carried the older note that called such a
+test statically linked. Every classified behaviour, gap id and stage value is
+unchanged.
+
+Command:
+`cargo xtask goldens bless rust_macro_declared_flags_vec_contains --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — rust_macro_declared_flags_vec_contains (10)
+
+Reason:
+RIPR-SPEC-0001: history-sync join of public ripr 17006048 with swarm main cbf02183 (#17103)
+
+Command:
+`cargo xtask goldens bless rust_macro_declared_flags_vec_contains --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

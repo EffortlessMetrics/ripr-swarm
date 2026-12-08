@@ -545,3 +545,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_field_construction_token_coincidence (46)
+
+Reason:
+RIPR-SPEC-0001: history-sync join of public ripr 17006048 with swarm main cbf02183 (#17103)
+
+Command:
+`cargo xtask goldens bless rust_field_construction_token_coincidence --reason "..."`
+
+Updated:
+- `expected/human.txt`
