@@ -226,8 +226,9 @@ fn src_import_unestablished(project: &Path, test_file: Option<&Path>) -> bool {
 /// standard-library or installed module needs nothing. Any of these counts as
 /// a need: a bare import of one of `packages`; an import of a module that
 /// lives beside the project or test (a helper whose own imports are not read);
-/// `importlib.import_module`, `__import__` or `pytest_plugins`, whose targets
-/// the scan cannot name; and an unreadable test module.
+/// `importlib.import_module` or `__import__` of such a module or of a name the
+/// scan cannot read; a `pytest_plugins` assignment; and an unreadable test
+/// module.
 fn test_imports_bare_src_package(
     project: &Path,
     test_file: Option<&Path>,
@@ -252,16 +253,39 @@ fn test_imports_bare_src_package(
                 .iter()
                 .any(|dir| dir.join(format!("{head}.py")).is_file() || dir.join(head).is_dir())
     };
+    let needs = |head: &str| packages.iter().any(|package| package == head) || local(head);
     texts.iter().any(|text| {
         let code = python_logical_statements(text);
         code.iter().any(|statement| {
-            statement.contains("import_module(")
-                || statement.contains("__import__(")
-                || statement.contains("pytest_plugins")
+            dynamic_import_may_need(statement, "import_module(", &needs)
+                || dynamic_import_may_need(statement, "__import__(", &needs)
+                || statement.starts_with("pytest_plugins")
         }) || code
             .iter()
             .flat_map(|statement| imported_module_heads(statement))
-            .any(|head| packages.iter().any(|package| package == head) || local(head))
+            .any(&needs)
+    })
+}
+
+/// Whether a dynamic import call (`call` is `import_module(` or `__import__(`)
+/// in `statement` may need `src` on the path. A literal module name is judged
+/// like a static import (`import_module("json")` needs nothing); any other
+/// argument cannot be named and counts as a need.
+fn dynamic_import_may_need(statement: &str, call: &str, needs: &dyn Fn(&str) -> bool) -> bool {
+    statement.match_indices(call).any(|(at, _)| {
+        let argument = statement[at + call.len()..].trim_start();
+        let Some(quote) = argument
+            .chars()
+            .next()
+            .filter(|ch| *ch == '"' || *ch == '\'')
+        else {
+            return true;
+        };
+        let Some(module) = argument[1..].split(quote).next() else {
+            return true;
+        };
+        let head = module.split('.').next().unwrap_or_default();
+        head.is_empty() || needs(head)
     })
 }
 
@@ -302,22 +326,35 @@ fn python_logical_statements(text: &str) -> Vec<String> {
     statements
 }
 
+/// `;`-separated statements of `line`, plus the text after each `:` so the
+/// body of a one-line compound statement (`try: import acme`) is read too.
 fn split_statements(line: &str, statements: &mut Vec<String>) {
-    statements.extend(
-        line.split(';')
-            .map(str::trim)
-            .filter(|statement| !statement.is_empty())
-            .map(str::to_string),
-    );
+    for statement in line.split(';') {
+        let mut rest = statement;
+        loop {
+            let trimmed = rest.trim();
+            if !trimmed.is_empty() {
+                statements.push(trimmed.to_string());
+            }
+            match rest.split_once(':') {
+                Some((_, after)) => rest = after,
+                None => break,
+            }
+        }
+    }
 }
 
 /// The first dotted segment of each absolute module named by one `import` or
 /// `from ... import` statement. Relative imports (`from . import x`) name no
 /// top-level module and are skipped.
 fn imported_module_heads(statement: &str) -> Vec<&str> {
-    let modules: Vec<&str> = if let Some(rest) = statement.strip_prefix("from ") {
+    // The keyword may be followed by any whitespace (`import<TAB>acme`).
+    let (keyword, rest) = statement
+        .split_once(char::is_whitespace)
+        .unwrap_or((statement, ""));
+    let modules: Vec<&str> = if keyword == "from" {
         rest.split_whitespace().next().into_iter().collect()
-    } else if let Some(rest) = statement.strip_prefix("import ") {
+    } else if keyword == "import" {
         rest.split(',')
             .filter_map(|item| item.split_whitespace().next())
             .collect()

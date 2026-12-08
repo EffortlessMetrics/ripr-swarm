@@ -244,10 +244,12 @@ Test discovery:
   the project directory on `sys.path`, so `from src.pkg import ...` resolves
   `src` as a namespace package and keeps `high`. The scan fails closed
   (#17314): a bare import of a `src` package, an import of a helper module
-  beside the project or test, `importlib.import_module`, `__import__`,
-  `pytest_plugins` or an unreadable test file all keep the cap. Statements
-  are read after joining backslash and bracket continuations and splitting
-  on `;`. A test file
+  beside the project or test, `importlib.import_module` or `__import__` of
+  such a module or of a non-literal name, a `pytest_plugins` assignment or
+  an unreadable test file all keep the cap. Statements are read both per
+  physical line and after joining backslash and bracket continuations,
+  split on `;` and after each `:` (one-line compound statements), so a
+  string holding a bracket or `#` cannot hide a later import. A test file
   under `src/` is left alone: pytest's default import mode puts its package
   root on `sys.path`
 

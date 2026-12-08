@@ -324,7 +324,41 @@ fn import_spellings_the_scan_cannot_clear_are_not_high() -> Result<(), String> {
         format!("\"\"\"Pricing tests (see #12).\"\"\"\nfrom acme.price import discount{body}");
     let open_string = format!("OPEN = '('\nfrom acme.price import discount{body}");
     let hash_string = format!("MARK = str('#')\nfrom acme.price import discount{body}");
-    let cases: [Case; 12] = [
+    let tab = test("import\tacme.price as price\ndiscount = price.discount");
+    let one_line_try = test(
+        "try: import acme.price as price\nexcept ImportError: raise\ndiscount = price.discount",
+    );
+    let one_line_if = test("if True: import acme.price as price\ndiscount = price.discount");
+    let unrelated_importlib = test(
+        "import importlib\njson = importlib.import_module(\"json\")\nfrom src.acme.price import discount",
+    );
+    let plugins_text = test("NOTE = \"pytest_plugins\"\nfrom src.acme.price import discount");
+    let cases: [Case; 17] = [
+        (
+            "tab after import",
+            vec![("tests/test_price.py", tab.as_str())],
+            "medium",
+        ),
+        (
+            "one-line try",
+            vec![("tests/test_price.py", one_line_try.as_str())],
+            "medium",
+        ),
+        (
+            "one-line if",
+            vec![("tests/test_price.py", one_line_if.as_str())],
+            "medium",
+        ),
+        (
+            "importlib of a standard-library module",
+            vec![("tests/test_price.py", unrelated_importlib.as_str())],
+            "high",
+        ),
+        (
+            "pytest_plugins only inside a string",
+            vec![("tests/test_price.py", plugins_text.as_str())],
+            "high",
+        ),
         (
             "unbalanced bracket in a docstring before the import",
             vec![("tests/test_price.py", unbalanced.as_str())],
