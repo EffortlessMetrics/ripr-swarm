@@ -1455,41 +1455,50 @@ impl MemberCrates {
     }
 }
 
-/// The nearest package manifest at or above `directory`, read through the
-/// committed-source overlay. `None` for a virtual workspace, an unreadable
-/// or unparsable manifest, or no manifest below `root`.
-/// Most distinct manifest texts [`parse_manifest`] keeps. A workspace has
-/// one manifest per package plus its root; past this many the memo is
-/// cleared rather than grown, so a long-lived process stays bounded.
-const PARSED_MANIFEST_MEMO_LIMIT: usize = 256;
+/// Most manifest text, in bytes, [`parse_manifest`] keeps. A manifest may be
+/// up to 2 MiB, so a count alone would not bound memory; past this budget the
+/// memo is cleared rather than grown, so a long-lived process stays bounded.
+const PARSED_MANIFEST_MEMO_BYTES: usize = 8 * 1024 * 1024;
 
 /// `text` parsed as a TOML table, or `None` when it does not parse.
 ///
 /// Target placement asks the nearest manifest about every indexed file, once
 /// per owner crate root, and a workspace root manifest can declare hundreds
 /// of `[[example]]` targets (bevy's is 168 KB), so parsing it per question
-/// dominated `ripr check` there. The memo is keyed by the exact text, so
-/// a worktree read and a committed read of different bytes never share an
-/// answer, and a parse failure is answered the same way every time.
+/// dominated `ripr check` there (#17444). The memo is keyed by the exact
+/// text, so a worktree read and a committed read of different bytes never
+/// share an answer, and a parse failure is answered the same way every time.
 fn parse_manifest(text: &str) -> Option<Arc<toml::Table>> {
-    type Memo = Mutex<std::collections::HashMap<Box<str>, Option<Arc<toml::Table>>>>;
-    static MEMO: OnceLock<Memo> = OnceLock::new();
-    let memo = MEMO.get_or_init(Memo::default);
+    #[derive(Default)]
+    struct Memo {
+        bytes: usize,
+        parsed: std::collections::HashMap<Box<str>, Option<Arc<toml::Table>>>,
+    }
+    static MEMO: OnceLock<Mutex<Memo>> = OnceLock::new();
+    let memo = MEMO.get_or_init(Mutex::default);
     if let Ok(known) = memo.lock()
-        && let Some(answer) = known.get(text)
+        && let Some(answer) = known.parsed.get(text)
     {
         return answer.clone();
     }
     let answer = text.parse::<toml::Table>().ok().map(Arc::new);
-    if let Ok(mut known) = memo.lock() {
-        if known.len() >= PARSED_MANIFEST_MEMO_LIMIT {
-            known.clear();
+    if text.len() <= PARSED_MANIFEST_MEMO_BYTES
+        && let Ok(mut known) = memo.lock()
+    {
+        if known.bytes + text.len() > PARSED_MANIFEST_MEMO_BYTES {
+            known.parsed.clear();
+            known.bytes = 0;
         }
-        known.insert(text.into(), answer.clone());
+        if known.parsed.insert(text.into(), answer.clone()).is_none() {
+            known.bytes += text.len();
+        }
     }
     answer
 }
 
+/// The nearest package manifest at or above `directory`, read through the
+/// committed-source overlay. `None` for a virtual workspace, an unreadable
+/// or unparsable manifest, or no manifest below `root`.
 fn committed_package(
     read_root: &Path,
     root: &Path,
