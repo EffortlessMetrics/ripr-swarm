@@ -104,11 +104,22 @@ To use this guide's development features, install the development build
 cargo install --locked --git https://github.com/EffortlessMetrics/ripr-swarm ripr
 ```
 
+If the Windows Git install reports `error: path too long` during checkout, run
+`git config --global core.longpaths true` and retry. This enables long paths
+for Git repositories used by your Windows account. Some files under `metrics/`
+can exceed the 260-character Windows path limit inside
+`%USERPROFILE%\.cargo\git\checkouts`; the packaged crate
+(`cargo install ripr`) does not include them.
+
 From a `ripr-swarm` checkout, `cargo install --path crates/ripr` does the same.
-Every source route compiles. The git and path installs take about 5 to 6
-minutes cold on a 4-core machine (October 2026 measurement); `cargo install ripr`
-took about 2 minutes for 0.10.0 and is estimated at about 5 for 0.11.0. The prebuilt 0.10.0 archive downloads in
-about a second; there is no prebuilt 0.11 archive until 0.11.0 is published.
+Every source route compiles, and a cold build takes a while: on GitHub-hosted
+runners in December 2026 the git install took about 9 minutes on Linux
+(4 cores) and 27 minutes on macOS (Apple silicon, 3 cores), and a locally
+packaged 0.11.0 candidate crate (not the crates.io release) took about
+8 minutes on Linux, 14 on Windows and 24 on macOS.
+`cargo install ripr` took about 2 minutes for 0.10.0. The prebuilt 0.10.0
+archive downloads in about a second; there is no prebuilt 0.11 archive until
+0.11.0 is published.
 `cargo xtask first-run --install-archive 0.10.0` replays and times the archive
 route; the [first-run scoreboard](../benchmarks/dx_scoreboard/README.md) tracks it.
 
