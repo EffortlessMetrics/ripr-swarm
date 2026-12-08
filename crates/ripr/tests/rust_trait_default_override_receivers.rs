@@ -32,6 +32,11 @@
 //!   one, chained clones, a tuple field, a method-call receiver, and a
 //!   local bound by a workspace function or method (`clone` included)
 //!   declared to return `Square`.
+//! - #17310: an enum variant of an overriding enum, a `const` or `static` of
+//!   the override type, a `use .. as` or `type` alias of it, a lowercase
+//!   variant pattern, a factory declared to return an alias, a `Deref`
+//!   holder, a trait-level generic or projected return, and an unboxed move
+//!   or block tail.
 //!
 //! The controls call a type that keeps the default, so their credit stays.
 
@@ -902,6 +907,382 @@ fn receivers_typed_through_shadows_clones_and_returns_keep_default_credit() -> R
         ),
     ] {
         let (lib, items) = split_items(items);
+        assert_direct_credit_with_lib(lib, &shape_file(items, body))
+            .map_err(|error| format!("{label}: {error}"))?;
+    }
+    Ok(())
+}
+
+/// #17310: a receiver whose value is the overriding type through an enum
+/// variant, a `const` or `static`, a `use .. as` or `type` alias, a
+/// lowercase variant pattern, a factory declared to return an alias, a
+/// `Deref` holder, a generic or projected return, or an unboxed move or
+/// block tail reaches the override, so none is a direct owner call.
+/// Rows are `(label, library items, test items, test body)`.
+#[test]
+fn override_values_through_variants_aliases_and_moves_run_the_override() -> Result<(), String> {
+    for (label, lib, items, body) in [
+        (
+            "enum unit variant override",
+            "pub enum E { A }\nimpl Shape for E { fn base(&self) -> u32 { 1 } fn area(&self) -> u32 { 7 } }\n",
+            "",
+            "assert_eq!(E::A.area(), 7);",
+        ),
+        (
+            "enum unit variant qualified",
+            "pub enum E { A }\nimpl Shape for E { fn base(&self) -> u32 { 1 } fn area(&self) -> u32 { 7 } }\n",
+            "",
+            "assert_eq!(Shape::area(&E::A), 7);",
+        ),
+        (
+            "alias use as",
+            "",
+            "use shapes::Square as Circle;\n",
+            "let c = Circle(3);\n    assert_eq!(c.area(), 7);",
+        ),
+        (
+            "alias type",
+            "",
+            "type Circle = shapes::Square;\n",
+            "let c = Circle(3);\n    assert_eq!(c.area(), 7);",
+        ),
+        (
+            "plain square",
+            "",
+            "",
+            "let c = Square(3);\n    assert_eq!(c.area(), 7);",
+        ),
+        (
+            "const override",
+            "pub const SQ: Square = Square(3);\n",
+            "",
+            "assert_eq!(SQ.area(), 7);",
+        ),
+        (
+            "static override",
+            "pub static SQ: Square = Square(3);\n",
+            "",
+            "assert_eq!(SQ.area(), 7);",
+        ),
+        (
+            "enum tuple variant override",
+            "pub enum E { A, B(u32), C { x: u32 } }\nimpl Shape for E { fn base(&self) -> u32 { 1 } fn area(&self) -> u32 { 7 } }\n",
+            "",
+            "assert_eq!(E::B(1).area(), 7);",
+        ),
+        (
+            "enum struct variant override",
+            "pub enum E { A, B(u32), C { x: u32 } }\nimpl Shape for E { fn base(&self) -> u32 { 1 } fn area(&self) -> u32 { 7 } }\n",
+            "",
+            "assert_eq!(E::C { x: 1 }.area(), 7);",
+        ),
+        (
+            "enum variant via let",
+            "pub enum E { A, B(u32), C { x: u32 } }\nimpl Shape for E { fn base(&self) -> u32 { 1 } fn area(&self) -> u32 { 7 } }\n",
+            "",
+            "let e = E::A;\n    assert_eq!(e.area(), 7);",
+        ),
+        (
+            "enum variant E::area(&E::A)",
+            "pub enum E { A, B(u32), C { x: u32 } }\nimpl Shape for E { fn base(&self) -> u32 { 1 } fn area(&self) -> u32 { 7 } }\n",
+            "",
+            "assert_eq!(E::area(&E::A), 7);",
+        ),
+        (
+            "enum variant crate path",
+            "pub enum E { A, B(u32), C { x: u32 } }\nimpl Shape for E { fn base(&self) -> u32 { 1 } fn area(&self) -> u32 { 7 } }\n",
+            "",
+            "assert_eq!(shapes::E::A.area(), 7);",
+        ),
+        (
+            "alias use group",
+            "",
+            "use shapes::{Square as Circle};\n",
+            "let c = Circle(3);\n    assert_eq!(c.area(), 7);",
+        ),
+        (
+            "alias annotated lib type",
+            "pub type Sq = Square;\n",
+            "",
+            "let s: Sq = Square(3);\n    assert_eq!(s.area(), 7);",
+        ),
+        (
+            "alias inside test fn",
+            "",
+            "",
+            "use shapes::Square as Circle;\n    let c = Circle(3);\n    assert_eq!(c.area(), 7);",
+        ),
+        (
+            "const override qualified",
+            "pub const SQ: Square = Square(3);\n",
+            "",
+            "assert_eq!(Shape::area(&SQ), 7);",
+        ),
+        (
+            "if let lowercase variant pattern",
+            "pub enum W { v(Square), u(Circle) }\n",
+            "",
+            "let w = W::v(Square(3));\n    if let W::v(S) = w { assert_eq!(S.area(), 7); }",
+        ),
+        (
+            "match lowercase variant pattern",
+            "pub enum W { v(Square), u(Circle) }\n",
+            "",
+            "let w = W::v(Square(3));\n    match w { W::v(S) => assert_eq!(S.area(), 7), _ => {} }",
+        ),
+        (
+            "let lowercase tuple struct pattern",
+            "pub mod m { pub struct sq(pub crate::Square); }\n",
+            "",
+            "let m::sq(S) = m::sq(Square(3));\n    assert_eq!(Shape::area(&S), 7);",
+        ),
+        (
+            "nested inner let block tail",
+            "",
+            "",
+            "let s = Box::new(Square(3));\n    let t = { { let s = Box::new(Circle(3)); let _ = &s; } s };\n    assert_eq!(t.area(), 7);",
+        ),
+        (
+            "type alias return",
+            "pub type Sq = Square;\npub fn make() -> Sq { Square(3) }\n",
+            "",
+            "let s = make();\n    assert_eq!(s.area(), 7);",
+        ),
+        (
+            "deref holder factory",
+            "pub struct Holder<T>(pub T);\nimpl<T> std::ops::Deref for Holder<T> { type Target = T; fn deref(&self) -> &T { &self.0 } }\nimpl Shape for Holder<Circle> { fn base(&self) -> u32 { 1 } }\npub fn make() -> Holder<Square> { Holder(Square(3)) }\n",
+            "",
+            "let s = make();\n    assert_eq!(s.area(), 7);",
+        ),
+        (
+            "alias then dup",
+            "pub trait Dup { fn dup(&self) -> Self; }\nimpl Dup for Square { fn dup(&self) -> Self { Square(self.0) } }\nimpl Dup for Circle { fn dup(&self) -> Self { Circle(self.0) } }\n",
+            "use shapes::Square as Circle;\n",
+            "let c = Circle(3);\n    assert_eq!(c.dup().area(), 7);",
+        ),
+        (
+            "alias then new",
+            "impl Square { pub fn new(n: u32) -> Self { Square(n) } }\nimpl Circle { pub fn new(n: u32) -> Self { Circle(n) } }\n",
+            "use shapes::Square as Circle;\n",
+            "let c = Circle::new(3);\n    assert_eq!(c.area(), 7);",
+        ),
+        (
+            "unboxed derived clone",
+            "impl Clone for Square { fn clone(&self) -> Self { Square(self.0) } }\n",
+            "",
+            "let s = Square(3);\n    let t = s.clone();\n    assert_eq!(t.area(), 7);",
+        ),
+        (
+            "deref wrapper clone",
+            "impl Clone for Square { fn clone(&self) -> Self { Square(self.0) } }\npub struct W(pub Square);\nimpl std::ops::Deref for W { type Target = Square; fn deref(&self) -> &Square { &self.0 } }\n",
+            "",
+            "let t = W(Square(3)).clone();\n    assert_eq!(t.area(), 7);",
+        ),
+        (
+            "trait-level generic default",
+            "pub struct T;\nimpl Default for Square { fn default() -> Self { Square(3) } }\npub trait Mk<T: Default> { fn mk(&self) -> T { T::default() } }\nimpl Mk<Square> for Circle {}\n",
+            "",
+            "let s = Circle(1).mk();\n    assert_eq!(s.area(), 7);",
+        ),
+        (
+            "assoc type return",
+            "pub trait Conv { type Out; fn conv(self) -> Self::Out; }\nimpl Conv for Circle { type Out = Square; fn conv(self) -> Self::Out { Square(self.0) } }\n",
+            "",
+            "let s = Circle(3).conv();\n    assert_eq!(s.area(), 7);",
+        ),
+        (
+            "generic impl get2 beside struct T",
+            "pub struct T;\npub struct V<T>(pub T);\nimpl<T> V<T> { pub fn get2(self) -> T { self.0 } }\n",
+            "",
+            "let s = V(Square(3)).get2();\n    assert_eq!(s.area(), 7);",
+        ),
+        (
+            "generic param named Circle",
+            "pub struct W2<C>(pub C);\nimpl<Circle> W2<Circle> { pub fn take(self) -> Circle { self.0 } }\n",
+            "",
+            "let s = W2(Square(3)).take();\n    assert_eq!(s.area(), 7);",
+        ),
+        (
+            "move unboxed",
+            "",
+            "",
+            "let s = Square(3);\n    let t = s;\n    assert_eq!(t.area(), 7);",
+        ),
+        (
+            "move block tail",
+            "",
+            "",
+            "let s = Square(3);\n    let t = { s };\n    assert_eq!(t.area(), 7);",
+        ),
+        (
+            "move block with stmts",
+            "",
+            "",
+            "let s = Square(3);\n    let t = { let k = 1; let _ = k; s };\n    assert_eq!(t.area(), 7);",
+        ),
+        (
+            "move nested inner shadow closed",
+            "",
+            "",
+            "let s = Square(3);\n    let t = { { let s = Circle(3); let _ = &s; } s };\n    assert_eq!(t.area(), 7);",
+        ),
+        (
+            "move two hops",
+            "",
+            "",
+            "let s = Square(3);\n    let u = s;\n    let t = u;\n    assert_eq!(t.area(), 7);",
+        ),
+        (
+            "move inner square tail",
+            "",
+            "",
+            "let c = Circle(3);\n    let t = { let c = Square(3); c };\n    assert_eq!(t.area(), 7);",
+        ),
+    ] {
+        assert_no_direct_credit_with_lib(lib, &shape_file(items, body))
+            .map_err(|error| format!("{label}: {error}"))?;
+    }
+    Ok(())
+}
+
+/// #17310 controls: the same spellings over a type that keeps the default
+/// (or an alias, `const`, variant, return or move of one) keep direct credit.
+#[test]
+fn default_values_through_variants_aliases_and_moves_keep_credit() -> Result<(), String> {
+    for (label, lib, items, body) in [
+        (
+            "enum unit variant default",
+            "pub enum D { A }\nimpl Shape for D { fn base(&self) -> u32 { 1 } }\n",
+            "",
+            "assert_eq!(D::A.area(), 2);",
+        ),
+        (
+            "enum default beside override enum",
+            "pub enum D { A }\nimpl Shape for D { fn base(&self) -> u32 { 1 } }\npub enum E { A }\nimpl Shape for E { fn base(&self) -> u32 { 1 } fn area(&self) -> u32 { 7 } }\n",
+            "",
+            "assert_eq!(D::A.area(), 2);",
+        ),
+        (
+            "plain circle",
+            "",
+            "",
+            "let c = Circle(3);\n    assert_eq!(c.area(), 7);",
+        ),
+        (
+            "const default",
+            "pub const CI: Circle = Circle(3);\n",
+            "",
+            "assert_eq!(CI.area(), 7);",
+        ),
+        (
+            "struct assoc const of default type",
+            "pub struct S2;\nimpl Shape for S2 { fn base(&self) -> u32 { 1 } fn area(&self) -> u32 { 7 } }\nimpl S2 { pub const A: Circle = Circle(3); }\n",
+            "",
+            "assert_eq!(S2::A.area(), 6);",
+        ),
+        (
+            "alias of default keeps",
+            "",
+            "use shapes::Circle as Round;\n",
+            "let c = Round(3);\n    assert_eq!(c.area(), 7);",
+        ),
+        (
+            "lib alias of default keeps",
+            "pub type Rd = Circle;\n",
+            "",
+            "let c: Rd = Circle(3);\n    assert_eq!(c.area(), 7);",
+        ),
+        (
+            "alias type in other test file only",
+            "",
+            "mod other { pub type Circle = shapes::Square; }\n",
+            "let c = Circle(3);\n    assert_eq!(c.area(), 7);",
+        ),
+        (
+            "const shadowed by let default",
+            "pub const SQ: Square = Square(3);\n",
+            "",
+            "let SQ = Circle(3);\n    assert_eq!(SQ.area(), 7);",
+        ),
+        (
+            "static default",
+            "pub static CI: Circle = Circle(3);\n",
+            "",
+            "assert_eq!(CI.area(), 7);",
+        ),
+        (
+            "const default beside const override",
+            "pub const CI: Circle = Circle(3);\npub const SQ: Square = Square(3);\n",
+            "",
+            "assert_eq!(CI.area(), 7);\n    assert_eq!(SQ.base(), 3);",
+        ),
+        (
+            "unit value via lowercase callee keeps",
+            "pub struct Dot;\nimpl Shape for Dot { fn base(&self) -> u32 { 1 } }\n",
+            "",
+            "assert_eq!(Shape::area(&Dot), 2);\n    assert_eq!(Square(3).base(), 3);",
+        ),
+        (
+            "unit method receiver keeps",
+            "pub struct Dot;\nimpl Shape for Dot { fn base(&self) -> u32 { 1 } }\n",
+            "",
+            "assert_eq!(Dot.area(), 2);\n    assert_eq!(Square(3).base(), 3);",
+        ),
+        (
+            "unboxed clone of default keeps",
+            "impl Clone for Circle { fn clone(&self) -> Self { Circle(self.0) } }\n",
+            "",
+            "let s = Circle(3);\n    let t = s.clone();\n    assert_eq!(t.area(), 7);",
+        ),
+        (
+            "generic identity on default keeps",
+            "pub fn id<T>(t: T) -> T { t }\n",
+            "",
+            "let c = id(Circle(3));\n    assert_eq!(c.area(), 6);",
+        ),
+        (
+            "generic impl get on default keeps",
+            "pub struct V<T>(pub T);\nimpl<T> V<T> { pub fn get2(self) -> T { self.0 } }\n",
+            "",
+            "let c = V(Circle(3)).get2();\n    assert_eq!(c.area(), 6);",
+        ),
+        (
+            "lib alias of default return keeps",
+            "pub type Rd = Circle;\npub fn make() -> Rd { Circle(3) }\n",
+            "",
+            "let c = make();\n    assert_eq!(c.area(), 6);",
+        ),
+        (
+            "holder own impl of its instantiation keeps",
+            "pub struct Holder<T>(pub T);\nimpl Shape for Holder<Circle> { fn base(&self) -> u32 { 1 } }\npub fn make() -> Holder<Circle> { Holder(Circle(3)) }\n",
+            "",
+            "let s = make();\n    assert_eq!(s.area(), 2);",
+        ),
+        (
+            "holder blanket impl keeps",
+            "pub struct Holder<T>(pub T);\nimpl<T> Shape for Holder<T> { fn base(&self) -> u32 { 1 } }\npub fn make() -> Holder<Square> { Holder(Square(3)) }\n",
+            "",
+            "let s = make();\n    assert_eq!(s.area(), 2);",
+        ),
+        (
+            "move circle",
+            "",
+            "",
+            "let c = Circle(3);\n    let t = c;\n    assert_eq!(t.area(), 7);",
+        ),
+        (
+            "move circle nested",
+            "",
+            "",
+            "let c = Circle(3);\n    let t = { { let c = Square(3); let _ = &c; } c };\n    assert_eq!(t.area(), 7);",
+        ),
+        (
+            "move inner circle tail",
+            "",
+            "",
+            "let s = Square(3);\n    let t = { let s = Circle(3); s };\n    assert_eq!(t.area(), 7);",
+        ),
+    ] {
         assert_direct_credit_with_lib(lib, &shape_file(items, body))
             .map_err(|error| format!("{label}: {error}"))?;
     }

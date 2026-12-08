@@ -39,7 +39,7 @@ use super::{
 };
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::syntax::parse_clean_source_file;
-use ra_ap_syntax::{AstNode, ast};
+use ra_ap_syntax::{AstNode, ast, ast::HasName};
 
 /// Method names a `Box<dyn Trait>` receiver may resolve on the `Box` (its
 /// inherent methods and its `Deref`, `AsRef` and `Borrow` family) or on a
@@ -342,7 +342,9 @@ fn masked_moved_from(binding: &str, workspace_clone: bool) -> Option<(&str, usiz
         .strip_prefix('{')
         .and_then(|rest| rest.strip_suffix('}'))
     {
-        value = inner.rsplit(';').next()?.trim();
+        // The block's value is its tail, after its last statement: a `;`
+        // or a block-like statement (`{ .. }`, `if .. { .. }`) at its top.
+        value = inner[last_statement_end(inner, 0, inner.len()).unwrap_or(0)..].trim();
     }
     if !workspace_clone {
         for pointer in ["Rc", "Arc", "std::rc::Rc", "std::sync::Arc"] {
@@ -610,12 +612,34 @@ fn plain_box_value(binding: &str) -> Option<&str> {
 
 /// The byte after the last `;` of `masked[from..to]` that is not nested in
 /// a bracket, if any.
-fn last_statement_end(masked: &str, from: usize, to: usize) -> Option<usize> {
+/// #17310: a `}` that closes a top-level block also ends a statement when
+/// another expression follows it (`{ { let s = ..; } s }`), but not when
+/// the expression continues (`} else {`, `}.f()`, `} + 1`).
+pub(in crate::analysis::classify) fn last_statement_end(
+    masked: &str,
+    from: usize,
+    to: usize,
+) -> Option<usize> {
     let mut depth = 0usize;
     let mut last = None;
-    for (offset, byte) in masked.as_bytes().get(from..to)?.iter().enumerate() {
+    let window = masked.get(from..to)?;
+    for (offset, byte) in window.as_bytes().iter().enumerate() {
         match byte {
             b'(' | b'[' | b'{' => depth += 1,
+            b'}' if depth == 1 => {
+                depth = 0;
+                let rest = window[offset + 1..].trim_start();
+                let next_word: String = rest
+                    .chars()
+                    .take_while(|c| c.is_alphanumeric() || *c == '_')
+                    .collect();
+                if rest.starts_with(|c: char| c.is_alphabetic() || c == '_' || c == '{')
+                    && next_word != "else"
+                    && next_word != "as"
+                {
+                    last = Some(from + offset + 1);
+                }
+            }
             b')' | b']' | b'}' => depth = depth.saturating_sub(1),
             b';' if depth == 0 => last = Some(from + offset + 1),
             _ => {}
@@ -710,7 +734,7 @@ pub(in crate::analysis::classify) fn local_initializer_returns(
     receiver: &str,
     at: usize,
     index: &RustIndex,
-) -> Vec<String> {
+) -> Vec<DeclaredReturn> {
     let Some(bindings) = receiver_let_bindings(test, receiver) else {
         return Vec::new();
     };
@@ -728,7 +752,7 @@ pub(in crate::analysis::classify) fn local_initializer_returns(
                     .iter()
                     .all(|returned| !returned.generic && returns_declared_type(&returned.ty, index))
             {
-                return returns.into_iter().map(|returned| returned.ty).collect();
+                return returns;
             }
             bindings
         }
@@ -736,7 +760,7 @@ pub(in crate::analysis::classify) fn local_initializer_returns(
     };
     bindings
         .iter()
-        .flat_map(|binding| initializer_returns(test, binding, index, 0))
+        .flat_map(|binding| initializer_returns_typed(test, binding, index, 0))
         .collect()
 }
 
@@ -795,7 +819,11 @@ fn candidate_returns(
         .iter()
         .filter(|function| function.name == name && function.item.has_self_param == method)
         .collect();
+    // #17310: a name some file aliases (`use shapes::Square as Circle;`,
+    // `type Circle = ..`) may not be the type it spells, so it narrows
+    // nothing.
     let own: Vec<_> = self_type
+        .filter(|self_type| !name_is_aliased(self_type, index))
         .map(|self_type| {
             candidates
                 .iter()
@@ -811,20 +839,182 @@ fn candidate_returns(
     chosen
         .into_iter()
         .filter_map(|function| {
+            let declared = super::declared_return_type(&function.body)?;
+            let (caller_generic, opaque) = return_generic_kind(function, &declared, index);
             self_resolved_return(function).map(|ty| DeclaredReturn {
                 ty,
                 generic: declares_generics(function),
+                caller_generic,
+                opaque,
             })
         })
         .collect()
 }
 
+/// Whether some workspace file binds `name` as an alias: a rename
+/// (`use path::Square as Circle;`) or a type alias (`type Circle = ..;`).
+fn name_is_aliased(name: &str, index: &RustIndex) -> bool {
+    index.files().values().any(|facts| {
+        facts.source.contains(name)
+            && parse_clean_source_file(&facts.source).is_some_and(|parse| {
+                parse.tree().syntax().descendants().any(|node| {
+                    ast::Rename::cast(node.clone())
+                        .and_then(|rename| rename.name())
+                        .or_else(|| ast::TypeAlias::cast(node).and_then(|item| item.name()))
+                        .is_some_and(|alias| alias.text() == name)
+                })
+            })
+    })
+}
+
 /// One declared return type, and whether its function or enclosing impl
 /// declares generic parameters (so a return named `T` may be one of them,
 /// whatever workspace type shares the name).
-struct DeclaredReturn {
-    ty: String,
+pub(in crate::analysis::classify) struct DeclaredReturn {
+    pub(in crate::analysis::classify) ty: String,
     generic: bool,
+    /// #17310: the return names a generic parameter of the function or its
+    /// impl (`fn id<T>(t: T) -> T`, `impl<T> V<T> { fn get(self) -> T }`),
+    /// which the call's arguments or receiver choose.
+    pub(in crate::analysis::classify) caller_generic: bool,
+    /// #17310: the return names a parameter of the enclosing trait
+    /// (`trait Mk<T> { fn mk(&self) -> T }`) or projects an associated type
+    /// (`-> Self::Out`), which an impl elsewhere chooses.
+    pub(in crate::analysis::classify) opaque: bool,
+}
+
+/// `(caller_generic, opaque)` for the declared return `declared` of
+/// `function`, as [`DeclaredReturn`] describes them.
+fn return_generic_kind(
+    function: &super::FunctionSummary,
+    declared: &str,
+    index: &RustIndex,
+) -> (bool, bool) {
+    let masked_return = mask_comments_and_strings(declared);
+    let mentions = |names: &[String]| {
+        names
+            .iter()
+            .any(|name| !whole_word_offsets(&masked_return, name).is_empty())
+    };
+    let masked = mask_comments_and_strings(&function.body);
+    let fn_params = whole_word_offsets(&masked, "fn")
+        .into_iter()
+        .find_map(|at| {
+            let rest = masked[at + "fn".len()..].trim_start();
+            rest.strip_prefix(function.name.as_str())
+                .map(str::trim_start)
+        })
+        .map(generic_parameter_names)
+        .unwrap_or_default();
+    let id = &function.id.0;
+    let impl_params: Vec<String> = id
+        .find("::impl ")
+        .zip(id.rfind("::"))
+        .filter(|(start, end)| end > start)
+        .map(|(start, end)| angle_bracket_identifiers(&id[start..end]))
+        .unwrap_or_default();
+    let trait_params = match &function.item.container {
+        super::FunctionContainer::Trait { trait_name } => {
+            trait_parameter_names(function, trait_name, index)
+        }
+        _ => Vec::new(),
+    };
+    let projects = masked_return.contains("Self::") || masked_return.contains(" as ");
+    (
+        mentions(&fn_params) || mentions(&impl_params),
+        mentions(&trait_params) || projects,
+    )
+}
+
+/// The parameter names of a generic list at the start of `text`
+/// (`<T: Default, 'a, const N: usize>` gives `T` and `N`), or none.
+fn generic_parameter_names(text: &str) -> Vec<String> {
+    let Some(rest) = text.strip_prefix('<') else {
+        return Vec::new();
+    };
+    let mut names = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    let bytes = rest.as_bytes();
+    let mut take = |piece: &str| {
+        let piece = piece.trim();
+        let piece = piece.strip_prefix("const ").map_or(piece, str::trim_start);
+        if piece.starts_with('\'') {
+            return;
+        }
+        let name: String = piece
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .collect();
+        if !name.is_empty() {
+            names.push(name);
+        }
+    };
+    for (offset, &byte) in bytes.iter().enumerate() {
+        match byte {
+            b'<' | b'(' | b'[' => depth += 1,
+            b'>' if offset > 0 && bytes[offset - 1] == b'-' => {}
+            b')' | b']' => depth = depth.saturating_sub(1),
+            b'>' if depth == 0 => {
+                take(&rest[start..offset]);
+                return names;
+            }
+            b'>' => depth -= 1,
+            b',' if depth == 0 => {
+                take(&rest[start..offset]);
+                start = offset + 1;
+            }
+            _ => {}
+        }
+    }
+    names
+}
+
+/// Every identifier inside angle brackets in an impl id segment
+/// (`impl Mk<T> for V<T, Circle>` gives `T`, `T`, `Circle`): an impl's
+/// parameters appear there, and the id does not keep the `impl<..>` list.
+fn angle_bracket_identifiers(segment: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut depth = 0usize;
+    let mut current = String::new();
+    for character in segment.chars() {
+        match character {
+            '<' => depth += 1,
+            '>' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        if depth > 0 && (character.is_alphanumeric() || character == '_') {
+            current.push(character);
+        } else if !current.is_empty() {
+            names.push(std::mem::take(&mut current));
+        }
+    }
+    names
+}
+
+/// The generic parameter names of the trait `trait_name` as its file
+/// declares it (`trait Mk<T: Default>` gives `T`). A trait this cannot find
+/// gives none.
+fn trait_parameter_names(
+    function: &super::FunctionSummary,
+    trait_name: &str,
+    index: &RustIndex,
+) -> Vec<String> {
+    let last = trait_name.rsplit("::").next().unwrap_or(trait_name);
+    let last = last.split('<').next().unwrap_or(last).trim();
+    let Some(facts) = index.files().get(&function.file) else {
+        return Vec::new();
+    };
+    let masked = mask_comments_and_strings(&facts.source);
+    whole_word_offsets(&masked, "trait")
+        .into_iter()
+        .find_map(|at| {
+            let rest = masked[at + "trait".len()..].trim_start();
+            rest.strip_prefix(last)
+                .filter(|tail| !tail.starts_with(|c: char| c.is_alphanumeric() || c == '_'))
+                .map(|tail| generic_parameter_names(tail.trim_start()))
+        })
+        .unwrap_or_default()
 }
 
 /// Whether `function` declares generic parameters: `fn id<T>(..)`, or an
@@ -934,25 +1124,12 @@ fn reads_receiver(binding: &str, receiver: &str) -> bool {
     !whole_word_offsets(&mask_comments_and_strings(binding), receiver).is_empty()
 }
 
-/// The declared return types of the workspace functions named by the final
-/// call of one `let` binding's initializer (a slice of `test.body`):
+/// The declared returns (with how generic each is) of the workspace
+/// functions named by the final call of one `let` binding's initializer (a
+/// slice of `test.body`):
 /// methods for `x.m(..)`, free functions for a plain path `m(..)`. A
 /// type-qualified path (`Circle::new`) or a typed local receiver (`c` in
 /// `c.clone()`) narrows the candidates to that type's own functions.
-fn initializer_returns(
-    test: &TestSummary,
-    binding: &str,
-    index: &RustIndex,
-    depth: usize,
-) -> Vec<String> {
-    initializer_returns_typed(test, binding, index, depth)
-        .into_iter()
-        .map(|returned| returned.ty)
-        .collect()
-}
-
-/// As [`initializer_returns`], keeping whether each return comes from a
-/// generic function.
 fn initializer_returns_typed(
     test: &TestSummary,
     binding: &str,
@@ -1025,7 +1202,7 @@ pub(in crate::analysis::classify) fn method_call_receiver_returns(
     masked_body: &str,
     at: usize,
     index: &RustIndex,
-) -> Vec<String> {
+) -> Vec<DeclaredReturn> {
     let Some(dot) = at.checked_sub(1) else {
         return Vec::new();
     };
@@ -1060,9 +1237,6 @@ pub(in crate::analysis::classify) fn method_call_receiver_returns(
     .then(|| local_concrete_type(test, &inner[inner_start..], at, index, 0))
     .flatten();
     candidate_returns(index, name, true, self_type.as_deref())
-        .into_iter()
-        .map(|returned| returned.ty)
-        .collect()
 }
 
 /// #15752: whether `receiver` is a local with no `let` binding in `test`
@@ -1110,7 +1284,48 @@ fn only_read_as_a_value(masked: &str, name: &str) -> bool {
             let segment = &callee[segment_start..];
             segment.starts_with(|character: char| character.is_ascii_lowercase())
                 && callee[..segment_start].ends_with("::")
+                && !in_pattern(masked, offset)
         })
+}
+
+/// #17310: whether byte `offset` of the masked test text sits in a pattern
+/// (`if let W::v(S) = w`, a match arm, a `let` pattern) rather than in an
+/// expression, where `W::v(S)` would be a call taking the value `S`. A text
+/// that does not parse counts as a pattern: that spelling then binds.
+fn in_pattern(masked: &str, offset: usize) -> bool {
+    const WRAPPER: &str = "fn ripr_pattern_scope() {\n";
+    let (parse, base) = match parse_clean_source_file(masked) {
+        Some(parse)
+            if parse
+                .tree()
+                .syntax()
+                .descendants()
+                .any(|node| ast::Fn::can_cast(node.kind())) =>
+        {
+            (parse, 0)
+        }
+        _ => {
+            let Some(parse) = parse_clean_source_file(&format!("{WRAPPER}{masked}\n}}")) else {
+                return true;
+            };
+            (parse, WRAPPER.len())
+        }
+    };
+    let Ok(at) = u32::try_from(offset + base) else {
+        return true;
+    };
+    let Some(token) = parse
+        .tree()
+        .syntax()
+        .token_at_offset(at.into())
+        .right_biased()
+    else {
+        return true;
+    };
+    token
+        .parent_ancestors()
+        .take_while(|node| !ast::Expr::can_cast(node.kind()) || ast::Pat::can_cast(node.kind()))
+        .any(|node| ast::Pat::can_cast(node.kind()))
 }
 
 /// Whether the masked body of `test` names any of `types` as a whole word.
