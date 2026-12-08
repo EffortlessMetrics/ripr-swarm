@@ -253,6 +253,47 @@ fn zero_findings_hedge_stays_silent_for_a_well_formed_non_text_only_diff() -> Re
     Ok(())
 }
 
+/// #17359: a well-formed diff that parses to an empty scope (a deletion, a
+/// mode-only change, an empty input) already got its own stderr note from the
+/// pipeline; "may not be a valid unified diff" would contradict it. Garbage
+/// still carries `malformed_diff` and keeps the hint.
+#[test]
+fn zero_findings_hedge_stays_silent_for_a_well_formed_empty_scope_diff() -> Result<(), String> {
+    for (name, text, expect_hedge) in [
+        (
+            "hedge-deletion-only",
+            "diff --git a/src/pricing.rs b/src/pricing.rs\ndeleted file mode 100644\nindex 3333333..0000000\n--- a/src/pricing.rs\n+++ /dev/null\n@@ -1,3 +0,0 @@\n-pub fn price(qty: u32) -> u32 {\n-    qty * 9\n-}\n",
+            false,
+        ),
+        (
+            "hedge-mode-only",
+            "diff --git a/src/lib.rs b/src/lib.rs\nold mode 100644\nnew mode 100755\n",
+            false,
+        ),
+        ("hedge-empty-input", "", false),
+        ("hedge-garbage-control", "not a diff at all\n", true),
+    ] {
+        let root = copy_sample_workspace_to_temp(name)?;
+        std::fs::write(root.join("example.diff"), text).map_err(|err| err.to_string())?;
+        let input = CheckInput {
+            root: root.clone(),
+            diff_file: Some(root.join("example.diff")),
+            ..CheckInput::default()
+        };
+        let result = app::check_workspace_with_config(input, &RiprConfig::default());
+        if let Ok(()) = std::fs::remove_dir_all(&root) {}
+        let outcome = result?
+            .analysis_outcome
+            .ok_or_else(|| format!("{name}: diff pipeline must project an analysis outcome"))?;
+        assert_eq!(
+            zero_findings_diff_hedge(Some(&outcome), false).is_some(),
+            expect_hedge,
+            "{name}: {outcome:?}"
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn zero_findings_hedge_is_silent_when_a_located_parse_limitation_explains() -> Result<(), String> {
     // #15268: a series that edits one file in two sections parses as a

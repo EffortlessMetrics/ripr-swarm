@@ -1259,10 +1259,11 @@ fn genuinely_empty_diff_stays_complete_no_scope() -> Result<(), String> {
 }
 
 #[test]
-fn binary_or_mode_only_diff_is_named_not_called_malformed_advice() -> Result<(), String> {
+fn binary_only_diff_is_named_not_called_malformed_advice() -> Result<(), String> {
     for diff in [
         "diff --git a/x.bin b/x.bin\nBinary files a/x.bin and b/x.bin differ\n",
-        "diff --git a/src/lib.rs b/src/lib.rs\nold mode 100644\nnew mode 100755\n",
+        // A binary section beside a mode-only one still carries unread bytes.
+        "diff --git a/x.bin b/x.bin\nBinary files a/x.bin and b/x.bin differ\ndiff --git a/src/lib.rs b/src/lib.rs\nold mode 100644\nnew mode 100755\n",
     ] {
         let root = temp_root("analysis-outcome-non-text-diff")?;
         let result = run_pipeline_for_diff_text(
@@ -1287,6 +1288,70 @@ fn binary_or_mode_only_diff_is_named_not_called_malformed_advice() -> Result<(),
         let _ = fs::remove_dir_all(root);
     }
     Ok(())
+}
+
+/// #17359: a diff of only file-mode changes changes no byte, so it is a
+/// complete empty scope, not unsupported input: the pre-commit hook must not
+/// refuse a `chmod +x src/lib.rs` commit.
+#[test]
+fn mode_only_diff_is_a_complete_empty_scope() -> Result<(), String> {
+    for diff in [
+        "diff --git a/src/lib.rs b/src/lib.rs\nold mode 100644\nnew mode 100755\n",
+        "diff --git a/src/lib.rs b/src/lib.rs\r\nold mode 100755\r\nnew mode 100644\r\n",
+        "diff --git a/src/lib.rs b/src/lib.rs\nold mode 100644\nnew mode 100755\ndiff --git a/run.sh b/run.sh\nold mode 100644\nnew mode 100755\n",
+    ] {
+        let root = temp_root("analysis-outcome-mode-only-diff")?;
+        let result = run_pipeline_for_diff_text(
+            &draft_diff_options(root.clone()),
+            &OraclePolicy::default(),
+            &[LanguageId::Rust],
+            &crate::config::RustLanguageConfig::default(),
+            diff,
+        )?;
+        let _ = fs::remove_dir_all(root);
+        let outcome = result
+            .analysis_outcome
+            .ok_or_else(|| "mode-only diff must carry an analysis outcome".to_string())?;
+        assert!(outcome.kind.is_complete(), "{diff}: {outcome:?}");
+        assert!(outcome.kind.is_empty_scope(), "{diff}: {outcome:?}");
+        assert!(outcome.limitations.is_empty(), "{diff}: {outcome:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn non_text_shape_separates_binary_bytes_from_mode_only() {
+    assert_eq!(
+        non_text_only_shape("diff --git a/x b/x\nold mode 100644\nnew mode 100755\n"),
+        Some(NonTextShape::ModeOnly)
+    );
+    assert_eq!(
+        non_text_only_shape(
+            "diff --git a/x.bin b/x.bin\nBinary files a/x.bin and b/x.bin differ\n"
+        ),
+        Some(NonTextShape::CarriesBinary)
+    );
+    // A mode change carried with a complete binary patch changes bytes too.
+    assert_eq!(
+        non_text_only_shape(
+            "diff --git a/x b/x\nold mode 100644\nnew mode 100755\nindex 8352675..1592e5c\nGIT binary patch\nliteral 3\nKcmZQzWCj2L2ml2D\n\nliteral 3\nKcmZQzWC8#H2LJ>B\n\n"
+        ),
+        Some(NonTextShape::CarriesBinary)
+    );
+    // Order does not matter: a later binary section marks the whole diff.
+    assert_eq!(
+        non_text_only_shape(
+            "diff --git a/y b/y\nold mode 100644\nnew mode 100755\ndiff --git a/x.bin b/x.bin\nBinary files a/x.bin and b/x.bin differ\n"
+        ),
+        Some(NonTextShape::CarriesBinary)
+    );
+    assert_eq!(non_text_only_shape("this is not a unified diff\n"), None);
+    assert_eq!(
+        non_text_only_shape(
+            "diff --git a/x b/x\nold mode 100644\nnew mode 100755\n@@ -1 +1 @@\n-a\n+b\n"
+        ),
+        None
+    );
 }
 
 #[test]

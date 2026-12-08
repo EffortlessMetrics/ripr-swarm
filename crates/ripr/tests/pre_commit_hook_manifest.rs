@@ -291,6 +291,35 @@ fn push_hook_entry_runs_quietly_and_sees_the_committed_change() -> Result<(), St
     Ok(())
 }
 
+/// #17359: committing only a `chmod +x` on a Rust file changes no byte, so
+/// the commit hook must not refuse the commit with exit 2 ("analysis could
+/// not complete"). It reports an empty scope, says nothing was analyzed, and
+/// exits 0.
+#[cfg(unix)]
+#[test]
+fn commit_hook_entry_does_not_refuse_a_mode_only_commit() -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let hooks = hooks(&manifest()?)?;
+    let scratch = project()?;
+    // Drop the staged text edit so the staged change is the mode flip alone.
+    git(&scratch.0, &["checkout", "-q", "HEAD", "--", "src/lib.rs"])?;
+    let lib = scratch.0.join("src/lib.rs");
+    std::fs::set_permissions(&lib, std::fs::Permissions::from_mode(0o755))
+        .map_err(|error| error.to_string())?;
+    git(&scratch.0, &["add", "src/lib.rs"])?;
+    let out = run_entry(&scratch.0, &hook(&hooks, "ripr")?.entry)?;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("only binary files or file modes"),
+        "the staged mode flip must reach the analysis: {stdout}\n{stderr}"
+    );
+    assert_eq!(out.status.code(), Some(0), "{stdout}\n{stderr}");
+    assert!(!stdout.contains("not supported"), "{stdout}");
+    assert!(!stderr.contains("could not complete"), "{stderr}");
+    Ok(())
+}
+
 #[test]
 fn without_quiet_the_same_entry_writes_progress_lines() -> Result<(), String> {
     let hooks = hooks(&manifest()?)?;

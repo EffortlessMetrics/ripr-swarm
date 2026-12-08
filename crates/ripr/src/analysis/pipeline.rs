@@ -2373,6 +2373,19 @@ fn run_pipeline_for_diff_text_with_language_config(
         );
     }
 
+    // An empty `--diff` input parses to nothing and needs no limitation, but
+    // a zero-item result must still say nothing was read: the input may come
+    // from a producer that wrote nothing (#17359).
+    if findings.is_empty()
+        && diff_text.trim().is_empty()
+        && let Some(diff_file) = options.diff_file.as_deref()
+    {
+        disclose!(
+            "{}",
+            empty_diff_input_disclosure(diff_file == std::path::Path::new("-"))
+        );
+    }
+
     // Disclose a truncated diff stream (#4375): at least one file section
     // parsed a textual header but no hunk body, so the producer stream ended
     // mid-diff (a CI `git diff` producer that died after the header block).
@@ -2389,10 +2402,22 @@ fn run_pipeline_for_diff_text_with_language_config(
     }
 
     // Rename metadata can register a binary file without any text hunks.
-    // That path must retain the same non-text refusal as an unrenamed blob.
-    let non_text_only = !copied_lines_read && has_only_non_text_changes(diff_text);
+    // That path must retain the same non-text refusal as an unrenamed blob
+    // (#8831): a binary section carries changed bytes ripr did not read.
+    // A diff whose only sections are file-mode changes carries no changed
+    // byte at all, so it is an empty analysis scope, not unsupported input:
+    // refusing it made the pre-commit hook block a `chmod +x src/lib.rs`
+    // commit with exit 2 (#17359). The stderr disclosure above still says
+    // nothing was analyzed.
+    let non_text_shape = if copied_lines_read {
+        None
+    } else {
+        non_text_only_shape(diff_text)
+    };
+    let binary_only = non_text_shape == Some(NonTextShape::CarriesBinary);
+    let mode_only = non_text_shape == Some(NonTextShape::ModeOnly);
     if !diff_text.trim().is_empty()
-        && ((changed_files.is_empty() && renamed_file_count == 0) || non_text_only)
+        && ((changed_files.is_empty() && renamed_file_count == 0 && !mode_only) || binary_only)
         && own_artifact_files.is_empty()
         && deleted_file_count == 0
         && submodule_file_count == 0
@@ -2400,10 +2425,9 @@ fn run_pipeline_for_diff_text_with_language_config(
         && !parser_refused_named_files
     {
         // The schema token stays `malformed_diff` (a new limitation kind is a
-        // schema change); a well-formed diff with only binary or mode changes
-        // gets its own wording so the recovery does not tell the reader to
-        // fix a valid diff.
-        let (recovery, detail) = if non_text_only {
+        // schema change); a well-formed binary diff gets its own wording so
+        // the recovery does not tell the reader to fix a valid diff.
+        let (recovery, detail) = if binary_only {
             (
                 "Run the analysis on a diff that includes the source changes; binary and file-mode changes are not analyzed.",
                 NON_TEXT_ONLY_DETAIL,
@@ -3891,16 +3915,35 @@ use crate::analysis_outcome::NON_TEXT_ONLY_DETAIL;
 /// analyzes. Any other section (a bare or truncated header, a lone mode line,
 /// a malformed binary sentinel) keeps the generic malformed-diff wording.
 fn has_only_non_text_changes(diff_text: &str) -> bool {
+    non_text_only_shape(diff_text).is_some()
+}
+
+/// What a diff of only complete binary or mode-change sections carries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NonTextShape {
+    /// At least one section changes binary bytes.
+    CarriesBinary,
+    /// Every section only changes a file mode; no byte changed (#17359).
+    ModeOnly,
+}
+
+/// The shape of a diff whose every git file section is a complete binary or
+/// mode-change section with no `@@` hunk, or `None` for any other diff.
+fn non_text_only_shape(diff_text: &str) -> Option<NonTextShape> {
     let mut sections = 0usize;
     let mut section: Option<NonTextSection> = None;
     let mut all_ok = true;
+    let mut binary = false;
     for line in diff_text.lines() {
         let line = line.trim_end_matches('\r');
         if line.starts_with("@@") {
-            return false;
+            return None;
         }
         if line.starts_with("diff --git ") {
-            all_ok &= section.is_none_or(|section| section.is_complete());
+            if let Some(done) = section {
+                all_ok &= done.is_complete();
+                binary |= done.carries_binary();
+            }
             section = Some(NonTextSection::default());
             sections += 1;
             continue;
@@ -3909,8 +3952,15 @@ fn has_only_non_text_changes(diff_text: &str) -> bool {
             section.read(line);
         }
     }
-    all_ok &= section.is_none_or(|section| section.is_complete());
-    sections > 0 && all_ok
+    if let Some(done) = section {
+        all_ok &= done.is_complete();
+        binary |= done.carries_binary();
+    }
+    (sections > 0 && all_ok).then_some(if binary {
+        NonTextShape::CarriesBinary
+    } else {
+        NonTextShape::ModeOnly
+    })
 }
 
 /// What one `diff --git` section has shown of a non-text change (#15862).
@@ -3935,6 +3985,11 @@ impl NonTextSection {
             return;
         }
         self.patch = self.patch.after(line);
+    }
+
+    /// A binary sentinel or a started binary patch: the section changes bytes.
+    fn carries_binary(self) -> bool {
+        self.sentinel || self.patch != BinaryPatchState::Absent
     }
 
     /// A started binary patch must be complete, whatever mode lines precede
@@ -4024,6 +4079,19 @@ fn is_binary_sentinel(line: &str) -> bool {
 /// a diff and refused named content, so the input is not garbage.
 pub(crate) fn names_parsed_file_limitation(limitation: &AnalysisLimitation) -> bool {
     limitation.producer_stage == AnalysisStage::DiffParse && limitation.path.is_some()
+}
+
+/// Stderr note for an empty `--diff` input (#17359).
+fn empty_diff_input_disclosure(from_stdin: bool) -> &'static str {
+    if from_stdin {
+        "ripr: the diff piped on stdin is empty, so nothing was analyzed. \
+         This empty result says nothing about whether changed behavior is tested; \
+         check that the command producing the diff wrote one."
+    } else {
+        "ripr: the --diff file is empty, so nothing was analyzed. \
+         This empty result says nothing about whether changed behavior is tested; \
+         check that the --diff path points to the diff you meant."
+    }
 }
 
 /// Stderr note for a non-empty diff that parsed to zero changed files.

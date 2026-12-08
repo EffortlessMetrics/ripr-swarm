@@ -2602,12 +2602,20 @@ fn zero_findings_diff_hedge(
     };
     // A well-formed binary- or mode-only diff already got its own stderr note
     // from the pipeline; the generic "may not be a valid diff" hedge would
-    // contradict it.
+    // contradict it. Reports from before #17359 carry it as a limitation.
     if outcome
         .limitations
         .iter()
         .any(crate::analysis_outcome::AnalysisLimitation::is_non_text_only)
     {
+        return None;
+    }
+    // #17359: a complete empty-scope outcome means the diff parsed. Garbage
+    // input carries a `malformed_diff` limitation, so it never lands here.
+    // The pipeline already named why nothing was analyzed (deleted files,
+    // binary or mode-only sections, submodule pointers, an empty input), and
+    // "may not be a valid diff" would contradict a well-formed patch.
+    if outcome.limitations.is_empty() && outcome.kind.is_empty_scope() {
         return None;
     }
     let causes = outcome
