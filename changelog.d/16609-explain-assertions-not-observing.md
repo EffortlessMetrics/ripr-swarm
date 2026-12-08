@@ -1,2 +1,0 @@
-<!-- section: Fixed -->
-- `ripr explain` and the JSON `discriminate` summary no longer say `No assertion found on related tests` beside related-test rows that carry assertion text, such as a name-only test with strong exact-value assertions. They now say the related tests contain assertions but none is established as observing the changed behavior; the state, confidence and rows are unchanged (#16609).

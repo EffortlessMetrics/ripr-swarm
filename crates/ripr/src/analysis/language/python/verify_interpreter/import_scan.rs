@@ -7,7 +7,7 @@
 //! inside a string never hides or invents an import. A module the lexer
 //! rejects yields no facts, and the caller treats that as a need.
 
-use rustpython_parser::{Mode, StringKind, Tok, lexer::lex};
+use rustpython_parser::{Mode, Parse, StringKind, Tok, ast, lexer::lex};
 
 /// What one module's code says about imports and `sys.path`.
 #[derive(Debug, Default)]
@@ -20,7 +20,7 @@ pub(super) struct ImportFacts {
     /// One entry per `import_module(` / `__import__(` call: the head of a
     /// complete plain string-literal argument, or `None` for anything else.
     pub(super) dynamic: Vec<Option<String>>,
-    /// The name `pytest_plugins` appears in code (not only in a string).
+    /// The plugin name appears in code or is a literal key written on this module.
     pub(super) pytest_plugins: bool,
     /// Every `sys.path.insert`/`append`/`extend` entry whose path the scan
     /// can rebuild from its literals, `__file__` and module-level path names
@@ -42,11 +42,37 @@ pub(super) struct PathEdit {
 /// Scan `source`, or `None` when the lexer rejects it.
 pub(super) fn scan(source: &str) -> Option<ImportFacts> {
     let mut tokens = Vec::new();
+    let mut possible_keys = Vec::new();
     for token in lex(source, Mode::Module) {
-        let (token, _) = token.ok()?;
+        let (token, span) = token.ok()?;
+        if matches!(tokens.last(), Some(Tok::Lsqb | Tok::Comma))
+            && matches!(
+                &token,
+                Tok::String {
+                    kind: StringKind::String | StringKind::RawString | StringKind::Unicode,
+                    ..
+                }
+            )
+        {
+            possible_keys.push((tokens.len(), span));
+        }
         tokens.push(token);
     }
+    // Parse only a single text literal at a recognized write position. Its
+    // source span retains the prefix and quotes, so Python string decoding
+    // distinguishes an escaped underscore from a raw backslash.
     let mut facts = ImportFacts::default();
+    for (at, span) in possible_keys {
+        if writes_plugin_key(&tokens[..at], &tokens[at + 1..]) {
+            let ast::Expr::Constant(literal) =
+                ast::Expr::parse(&source[span], "<plugin key>").ok()?
+            else {
+                return None;
+            };
+            facts.pytest_plugins |=
+                matches!(literal.value, ast::Constant::Str(key) if key == "pytest_plugins");
+        }
+    }
     let vars = read_path_vars(&tokens);
     let mut at = 0;
     while at < tokens.len() {
@@ -86,6 +112,52 @@ pub(super) fn scan(source: &str) -> Option<ImportFacts> {
         };
     }
     Some(facts)
+}
+
+/// Recognize literal writes to the current module's plugin attribute. Aliased
+/// receivers and computed keys would require name or value resolution.
+fn writes_plugin_key(before: &[Tok], after: &[Tok]) -> bool {
+    match after {
+        [Tok::Rsqb, Tok::Equal, ..] => match before {
+            [
+                prefix @ ..,
+                Tok::Name { name },
+                Tok::Lpar,
+                Tok::Rpar,
+                Tok::Lsqb,
+            ] if name == "globals" => !matches!(prefix.last(), Some(Tok::Dot)),
+            [module @ .., Tok::Dot, Tok::Name { name }, Tok::Lsqb] if name == "__dict__" => {
+                before_current_module(module)
+                    .is_some_and(|prefix| !matches!(prefix.last(), Some(Tok::Dot)))
+            }
+            _ => false,
+        },
+        [Tok::Comma, ..] => {
+            let Some((Tok::Comma, module)) = before.split_last() else {
+                return false;
+            };
+            matches!(before_current_module(module),
+                Some([prefix @ .., Tok::Name { name }, Tok::Lpar])
+                    if name == "setattr" && !matches!(prefix.last(), Some(Tok::Dot)))
+        }
+        _ => false,
+    }
+}
+
+/// Return the tokens before an exact `sys.modules[__name__]` receiver.
+fn before_current_module(tokens: &[Tok]) -> Option<&[Tok]> {
+    match tokens {
+        [
+            prefix @ ..,
+            Tok::Name { name: sys },
+            Tok::Dot,
+            Tok::Name { name: modules },
+            Tok::Lsqb,
+            Tok::Name { name: key },
+            Tok::Rsqb,
+        ] if sys == "sys" && modules == "modules" && key == "__name__" => Some(prefix),
+        _ => None,
+    }
 }
 
 /// `from <module> import ...`: record the module head (or a relative import)

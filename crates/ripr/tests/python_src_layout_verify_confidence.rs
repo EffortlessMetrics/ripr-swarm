@@ -1280,3 +1280,52 @@ fn nested_project_conftest_path_edit_counts() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn dynamic_plugin_registration_targets_the_current_module() -> Result<(), String> {
+    let namespace = TEST.replace("from acme.price", "from src.acme.price");
+    for (expected, registration) in [
+        ("medium", "globals()['pytest_plugins'] = ['acme.price']"),
+        (
+            "medium",
+            "setattr(sys.modules[__name__], 'pytest_plugins', ['acme.price'])",
+        ),
+        (
+            "medium",
+            "sys.modules[__name__].__dict__['pytest_plugins'] = ['acme.price']",
+        ),
+        ("medium", "globals()[u'pytest_plugins'] = ['acme.price']"),
+        (
+            "medium",
+            "setattr(sys.modules[__name__], U'pytest_plugins', ['acme.price'])",
+        ),
+        ("medium", r"globals()['pytest\x5fplugins'] = ['acme.price']"),
+        ("high", r"globals()[r'pytest\x5fplugins'] = ['acme.price']"),
+        ("high", "note = 'pytest_plugins'"),
+        (
+            "high",
+            "value = globals()['pytest_plugins'] if 'pytest_plugins' in globals() else None",
+        ),
+        ("high", "setattr(sys.modules['sys'], 'pytest_plugins', [])"),
+        (
+            "high",
+            "other = {}; other['pytest_plugins'] = ['acme.price']",
+        ),
+    ] {
+        let conftest = format!("import sys\ndef register():\n    {registration}\nregister()\n");
+        let (_guard, root) = materialize(
+            "src",
+            &[
+                ("tests/test_price.py", &namespace),
+                ("conftest.py", &conftest),
+            ],
+        )?;
+        let (command, confidence) = route(&root)?;
+        assert_eq!(
+            command,
+            "python -m pytest tests/test_price.py::test_discount"
+        );
+        assert_eq!(confidence, expected, "{registration}");
+    }
+    Ok(())
+}
