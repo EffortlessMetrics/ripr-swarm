@@ -486,18 +486,26 @@ fn names_outside(
             skipped.push(span(ast::Ranged::range(statement)));
         }
     }
+    // Selected functions are siblings (top level or one class deep), so their
+    // ranges are disjoint and in source order. Imports were appended after
+    // the bodies; put that mixed list in source order before looking it up.
+    skipped.sort_unstable_by_key(|span| span.start);
+    let contains = |spans: &[std::ops::Range<usize>], at: usize| {
+        let next = spans.partition_point(|span| span.end <= at);
+        spans.get(next).is_some_and(|span| span.contains(&at))
+    };
     let mut names = std::collections::BTreeSet::new();
     let mut after_def = false;
     for result in lex(source, Mode::Module) {
         let (tok, range) = result.ok()?;
         let at = usize::from(range.start());
         let follows_def = std::mem::replace(&mut after_def, matches!(tok, Tok::Def));
-        if skipped.iter().any(|span| span.contains(&at)) {
+        if contains(&skipped, at) {
             continue;
         }
         match tok {
             // A selected function's own name binds it; it calls nothing.
-            Tok::Name { .. } if follows_def && defs.iter().any(|def| def.contains(&at)) => {}
+            Tok::Name { .. } if follows_def && contains(&defs, at) => {}
             Tok::Name { name } => {
                 names.insert(name);
             }

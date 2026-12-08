@@ -5,6 +5,36 @@
 use super::owners_tests::{extract_owners, extract_tests};
 use super::*;
 
+#[test]
+fn outside_names_keep_headers_and_interleaved_module_code() -> Result<(), String> {
+    let source = r#"from before import ignored
+@decorator
+def test_first(arg: Hint = default):
+    hidden()
+outside()
+import between
+class Suite:
+    async def test_method(self):
+        hidden_method()
+    def helper(self):
+        kept()
+from after import ignored_again
+tail = f"{visible}"
+"#;
+    let rustpython_parser::ast::Mod::Module(module) =
+        source_facts::parse_module_result(std::path::Path::new("test_spans.py"), source)?
+    else {
+        return Err("expected a Python module".to_string());
+    };
+    let names = constant_arithmetic::names_outside_tests(source, &module.body)
+        .ok_or("expected readable names")?;
+    assert_eq!(
+        names.join(" "),
+        "Hint Suite arg decorator default helper kept outside self tail visible"
+    );
+    Ok(())
+}
+
 /// Classifies `line` of `old_source` changed to `new_line`, with the
 /// new-side source the diff path passes, against one test file.
 fn classify_edit(
