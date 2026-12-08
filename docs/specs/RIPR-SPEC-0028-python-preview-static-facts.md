@@ -229,6 +229,16 @@ Test discovery:
   carry this one decision; renderers never read the filesystem, and the
   native pytest route accepts only `python`, `.venv/bin/python` or
   `venv/bin/python` as its program
+- a unittest route (`python -m unittest <id>`) for a test module that
+  imports `django` stops with `ImproperlyConfigured` until
+  `DJANGO_SETTINGS_MODULE` is set, which the project's own runner
+  (`python manage.py test`, a `runtests.py`) does and a bare unittest run
+  does not (#17400). Such a route reads `low`, and
+  `suggested_verify_django_settings: required (...)` names the runner.
+  Pytest routes are left alone: pytest-django configures settings from the
+  project's pytest configuration. Django's `SimpleTestCase`,
+  `TransactionTestCase`, `LiveServerTestCase` and `StaticLiveServerTestCase`
+  are collected as unittest case bases like `TestCase` (#17441)
 - a `src/`-layout project (packages under `src/`, no `src/__init__.py`)
   imports its own package only when something puts it on the import path
   (#15619). When nothing statically does, a pytest route run from that
