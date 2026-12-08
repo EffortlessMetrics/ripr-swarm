@@ -684,8 +684,9 @@ fn default_config_for_root(root: &Path) -> Result<RiprConfig, String> {
 enum UnavailablePython {
     /// No `ripr.toml`: refuse and name the missing feature.
     Refuse,
-    /// A `ripr.toml` without a language list: keep the configured Rust run;
-    /// changed Python files stay named in the unavailable-adapter limitation.
+    /// A `ripr.toml` without a language list: keep the configured Rust run
+    /// and leave Python out. Changed Python files are not yet named in a
+    /// `language_adapter_unavailable` limitation on this path (#17502).
     Skip,
 }
 
