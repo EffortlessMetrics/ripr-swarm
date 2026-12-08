@@ -714,6 +714,49 @@ fn sarif_discloses_incomplete_zero_finding_outcome_at_run_level() -> Result<(), 
         props["analysis_outcome"]["limitations"][0]["kind"],
         "unresolved_conflict_markers"
     );
+    // #17337: code scanning reads `invocations`, not ripr's properties, so
+    // the incomplete run also carries a warning notification there.
+    let invocation = &sarif["runs"][0]["invocations"][0];
+    assert_eq!(invocation["executionSuccessful"], true);
+    let notification = &invocation["toolExecutionNotifications"][0];
+    assert_eq!(notification["level"], "warning");
+    assert_eq!(notification["descriptor"]["id"], "analysis_incomplete");
+    assert_eq!(
+        notification["properties"]["analysis_outcome"],
+        "unsupported_input"
+    );
+    assert_eq!(
+        sarif["runs"][0]["tool"]["driver"]["notifications"][0]["id"],
+        "analysis_incomplete"
+    );
+
+    // A producer failure is an unsuccessful execution.
+    let mut failed = sample_output();
+    failed.findings.clear();
+    failed.analysis_outcome = Some(AnalysisOutcome::new(
+        AnalysisOutcomeKind::AnalysisFailed,
+        Default::default(),
+        AnalysisOutcomeCounts::default(),
+        incomplete_outcome()?.limitations,
+    )?);
+    let failed = parse_json(&render_findings_sarif(&failed, &RiprConfig::default(), &[]))?;
+    assert_eq!(
+        failed["runs"][0]["invocations"][0]["executionSuccessful"],
+        false
+    );
+
+    // Negative control: a complete run states no invocation notification.
+    let mut complete = sample_output();
+    complete.analysis_outcome = Some(complete_with_findings_outcome(1)?);
+    let complete = parse_json(&render_findings_sarif(
+        &complete,
+        &RiprConfig::default(),
+        &[],
+    ))?;
+    assert!(
+        complete["runs"][0].get("invocations").is_none(),
+        "{complete}"
+    );
     Ok(())
 }
 
