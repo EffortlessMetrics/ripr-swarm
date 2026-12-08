@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: the `src/`-layout verify-confidence check now counts a conftest `sys.path` edit only when the directory it adds resolves to the project's own `src`, so `'vendor/src'`, `'../src'`, `extend('src')` and `'src' + '/x'` no longer read `high`. An untokenizable conftest keeps the cap even beside a valid path edit, and `yield from __import__(...)` and an `__import__` inside an f-string count as dynamic imports (#17321).

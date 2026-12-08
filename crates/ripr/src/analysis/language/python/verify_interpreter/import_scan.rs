@@ -22,9 +22,20 @@ pub(super) struct ImportFacts {
     pub(super) dynamic: Vec<Option<String>>,
     /// The name `pytest_plugins` appears in code (not only in a string).
     pub(super) pytest_plugins: bool,
-    /// A `sys.path.insert`/`append`/`extend` call with a plain string
-    /// argument naming a `src` directory.
-    pub(super) adds_src_to_path: bool,
+    /// Every `sys.path.insert`/`append`/`extend` call whose path the scan
+    /// can rebuild from its literals and `__file__` (see [`PathEdit`]).
+    pub(super) path_edits: Vec<PathEdit>,
+}
+
+/// The directory a `sys.path` edit adds, rebuilt lexically from the call.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct PathEdit {
+    /// `Some(n)` when the path starts at the module's own directory, `n`
+    /// levels up (`dirname(__file__)` or `Path(__file__).parent` is 0); `None`
+    /// when it is relative to the working directory pytest runs in.
+    pub(super) from_module_dir: Option<usize>,
+    /// The plain string literals of the call, in order (`"..", "src"`).
+    pub(super) parts: Vec<String>,
 }
 
 /// Scan `source`, or `None` when the lexer rejects it.
@@ -38,7 +49,21 @@ pub(super) fn scan(source: &str) -> Option<ImportFacts> {
     let mut at = 0;
     while at < tokens.len() {
         at = match &tokens[at] {
+            // `yield from <expr>` is not an import; scan its expression.
+            Tok::From if at > 0 && matches!(tokens[at - 1], Tok::Yield) => at + 1,
             Tok::From => read_from(&tokens, at + 1, &mut facts),
+            // The lexer keeps an f-string whole, so a dynamic import inside
+            // a replacement field is not tokenized: count it as unresolved.
+            Tok::String {
+                value,
+                kind: StringKind::FString | StringKind::RawFString,
+                ..
+            } => {
+                if value.contains("__import__") || value.contains("import_module") {
+                    facts.dynamic.push(None);
+                }
+                at + 1
+            }
             Tok::Import => read_import(&tokens, at + 1, &mut facts),
             Tok::Name { name } => {
                 match name.as_str() {
@@ -48,8 +73,10 @@ pub(super) fn scan(source: &str) -> Option<ImportFacts> {
                             facts.dynamic.push(literal_argument_head(&tokens, at + 2));
                         }
                     }
-                    "sys" if path_edit_names_src(&tokens, at + 1) => {
-                        facts.adds_src_to_path = true;
+                    "sys" => {
+                        if let Some(edit) = read_path_edit(&tokens, at + 1) {
+                            facts.path_edits.push(edit);
+                        }
                     }
                     _ => {}
                 }
@@ -124,11 +151,11 @@ fn literal_argument_head(tokens: &[Tok], at: usize) -> Option<String> {
         .map(str::to_string)
 }
 
-/// After a `sys` name at `at - 1`: whether `.path.insert(`, `.path.append(`
-/// or `.path.extend(` follows and a plain string argument names a `src`
-/// directory. `print(sys.path)` or an edit naming another directory is not
-/// evidence.
-fn path_edit_names_src(tokens: &[Tok], at: usize) -> bool {
+/// After a `sys` name at `at - 1`: when `.path.insert(`, `.path.append(` or
+/// `.path.extend(` follows, the directory the call adds, rebuilt from its
+/// plain string literals and any `__file__` base. `print(sys.path)`, a call
+/// with no literal, and a base the reading does not follow yield `None`.
+fn read_path_edit(tokens: &[Tok], at: usize) -> Option<PathEdit> {
     let is_name = |index: usize, wanted: &[&str]| matches!(tokens.get(index), Some(Tok::Name { name }) if wanted.contains(&name.as_str()));
     let edits = matches!(tokens.get(at), Some(Tok::Dot))
         && is_name(at + 1, &["path"])
@@ -136,32 +163,64 @@ fn path_edit_names_src(tokens: &[Tok], at: usize) -> bool {
         && is_name(at + 3, &["insert", "append", "extend"])
         && matches!(tokens.get(at + 4), Some(Tok::Lpar));
     if !edits {
-        return false;
+        return None;
+    }
+    // `extend` adds each item of its argument: `extend("src")` adds `s`, `r`
+    // and `c`. Only a list or tuple literal argument is rebuilt.
+    let extend = is_name(at + 3, &["extend"]);
+    if extend && !matches!(tokens.get(at + 5), Some(Tok::Lsqb | Tok::Lpar)) {
+        return None;
     }
     let mut depth = 0_usize;
+    let mut parts = Vec::new();
+    let mut from_file = false;
+    let mut ups = 0_usize;
     for token in &tokens[at + 4..] {
         match token {
             Tok::Lpar | Tok::Lsqb | Tok::Lbrace => depth += 1,
             Tok::Rpar | Tok::Rsqb | Tok::Rbrace => {
                 depth = depth.saturating_sub(1);
                 if depth == 0 {
-                    return false;
+                    break;
                 }
             }
             Tok::String {
                 value,
                 kind: StringKind::String | StringKind::RawString,
                 ..
-            } if names_src_dir(value) => return true,
+            } => parts.push(value.clone()),
+            // An f-string or bytes path is not rebuilt.
+            Tok::String { .. } => return None,
+            // `"src" + "/x"`, `"%s" % x` and the like build a path this
+            // reading does not evaluate.
+            Tok::Plus | Tok::Percent | Tok::Star | Tok::Colon | Tok::If => return None,
+            Tok::Name { name } => match name.as_str() {
+                "__file__" => from_file = true,
+                "dirname" | "parent" => ups += 1,
+                // `parents[n]`, `getcwd()`, `home()` and the like move the
+                // base in ways this reading does not follow.
+                "parents" | "getcwd" | "cwd" | "home" | "expanduser" | "environ" | "getenv"
+                | "format" | "replace" | "strip" | "rstrip" | "lstrip" | "upper" | "lower" => {
+                    return None;
+                }
+                _ => {}
+            },
             _ => {}
         }
     }
-    false
-}
-
-/// Whether a path string ends in a `src` directory (`src`, `./src`,
-/// `/abs/project/src/`).
-fn names_src_dir(value: &str) -> bool {
-    let value = value.trim_end_matches(['/', '\\']);
-    value == "src" || value.ends_with("/src") || value.ends_with("\\src")
+    if parts.is_empty() {
+        return None;
+    }
+    let from_module_dir = if from_file {
+        // `dirname(__file__)` / `Path(__file__).parent` is the module's own
+        // directory; each further step goes one level up. A bare `__file__`
+        // with no step names the file, not a directory.
+        Some(ups.checked_sub(1)?)
+    } else {
+        None
+    };
+    Some(PathEdit {
+        from_module_dir,
+        parts,
+    })
 }
