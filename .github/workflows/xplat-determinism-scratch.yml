@@ -1,0 +1,68 @@
+# Scratch: cross-platform output determinism sweep (#14230). Runs only on a
+# push to its own scratch branch; never merged, no PR.
+name: xplat determinism scratch
+on:
+  push:
+    branches: [claude/xplat-determinism-scratch-endalm]
+permissions:
+  contents: read
+concurrency:
+  group: xplat-determinism-scratch
+  cancel-in-progress: true
+jobs:
+  sweep:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: xplat-scratch
+      - name: Build ripr (release)
+        env:
+          CARGO_PROFILE_RELEASE_DEBUG: "0"
+        run: cargo build --release -p ripr --locked
+      - name: Prefetch the two locked fixture manifests
+        run: |
+          for m in fixtures/owner_return_pin_fallible_literal/input/Cargo.toml fixtures/owner_return_pin_json_real_literal/input/Cargo.toml; do
+            cargo fetch --locked --manifest-path "$m" || echo "fetch failed: $m"
+          done
+      - name: Run sweep
+        continue-on-error: true
+        run: |
+          bin=target/release/ripr; [ -f "$bin.exe" ] && bin="$bin.exe"
+          python scratch/xplat/sweep.py run --repo . --bin "$bin" --work "$RUNNER_TEMP/xs" --out "$RUNNER_TEMP/out-${{ runner.os }}" --toolchain "$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)"
+      - name: Pack
+        run: tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/out-${{ runner.os }}.tgz" "out-${{ runner.os }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: out-${{ runner.os }}
+          path: ${{ runner.temp }}/out-${{ runner.os }}.tgz
+          retention-days: 7
+  compare:
+    needs: sweep
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dl
+      - name: Compare
+        run: |
+          for f in dl/*/*.tgz; do tar -xzf "$f" -C dl; done
+          python3 scratch/xplat/sweep.py compare --report report dl/out-Linux dl/out-macOS dl/out-Windows
+          cat report/report.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: report
+          path: report
+          retention-days: 7
