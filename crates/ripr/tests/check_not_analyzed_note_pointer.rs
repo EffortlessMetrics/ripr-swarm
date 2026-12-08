@@ -151,7 +151,10 @@ fn rust_switched_off_prints_its_recovery_instead_of_a_pointer() -> Result<(), St
 #[test]
 fn a_config_without_a_language_list_keeps_detected_python() -> Result<(), String> {
     let repo = Repo::create()?;
-    repo.write("ripr.toml", "[severity.findings]\nweakly_exposed = \"note\"\n")?;
+    repo.write(
+        "ripr.toml",
+        "[severity.findings]\nweakly_exposed = \"note\"\n",
+    )?;
     repo.write("over.py", NEW_PYTHON)?;
     let screen = repo.check_change()?;
     require(&screen, "Changed file(s) by language: python = 1\n", true)?;

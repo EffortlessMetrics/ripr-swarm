@@ -174,7 +174,8 @@ a promise that every surface is available from the published package.
 | Perl | `preview` / advisory development only. It needs a `lang-perl` build and the unpublished `perl-ripr-facts` exporter (build it from `crates/perl-ripr-facts` in `EffortlessMetrics/perl-lsp` with `cargo build --release -p perl-ripr-facts`, put it on `PATH`, and set `[languages] enabled = ["perl"]` plus `[perl] producer = "perl-ripr-facts"`); no released build/exporter combination is usable yet. |
 | Julia | Spec-only preview contract ([RIPR-SPEC-0405](docs/specs/RIPR-SPEC-0405-julia-preview-package-dispatch-test-numerical-array-native-boundaries.md)); no adapter yet. Next implementation checkpoint: `adr/julia-parser-substrate`. |
 
-Unless `ripr.toml` sets an `[languages] enabled` list, ripr analyzes Rust and also enables Python preview when
+With no `ripr.toml`, or one without a `[languages] enabled` list, ripr analyzes
+Rust and also enables Python preview when
 it detects Python project markers or Python source under `src/` or `tests/`;
 TypeScript preview is likewise enabled when it detects a root `tsconfig.json`,
 `jsconfig.json`, `deno.json` or `deno.jsonc`, or TypeScript source under `src/` or `tests/`; otherwise

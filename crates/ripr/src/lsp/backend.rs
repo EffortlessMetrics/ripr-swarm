@@ -9694,7 +9694,8 @@ fn unavailable_language_availability_input(
     };
     let repo = config.map(|value| value.repo_config());
     // Detection also runs for a ripr.toml without a `languages.enabled` list.
-    let auto_defaulted = repo.is_none_or(|value| !crate::config::languages_enabled_is_explicit(value));
+    let auto_defaulted =
+        repo.is_none_or(|value| !crate::config::languages_enabled_is_explicit(value));
     let enabled = repo.map(|value| {
         value
             .languages()
