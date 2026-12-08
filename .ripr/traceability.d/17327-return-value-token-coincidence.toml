@@ -1,0 +1,12 @@
+# A return-value probe is not confirmed by an assertion that provably reads
+# none of the owner call's value (#17327).
+[[extend]]
+id = "RIPR-SPEC-0108"
+tests = [
+  "crates/ripr/src/analysis/classify/owner_value_sink/tests.rs::an_assertion_on_the_owner_receiver_or_an_unrelated_local_reads_nothing_of_the_owner",
+  "crates/ripr/src/analysis/classify/owner_value_sink/tests.rs::an_assertion_that_may_read_the_owner_value_is_never_called_unread",
+]
+code = [
+  "crates/ripr/src/analysis/classify/owner_value_sink.rs",
+  "crates/ripr/src/analysis/classify/reveal.rs",
+]

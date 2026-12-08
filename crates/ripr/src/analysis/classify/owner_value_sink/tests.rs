@@ -525,3 +525,61 @@ fn helper_ignores_its_argument_only_when_the_body_never_reads_it() {
         );
     }
 }
+
+fn provably_unread(body: &str, assertion: &str) -> bool {
+    let (_, let_bindings) = shadow_facts_for_body_text(body);
+    let test = TestSummary {
+        name: "t".to_string(),
+        body: body.to_string().into(),
+        assertions: Vec::new(),
+        file: "src/lib.rs".into(),
+        start_line: 1,
+        end_line: 1,
+        calls: crate::analysis::facts::SharedFactSlice::empty(),
+        literals: crate::analysis::facts::SharedFactSlice::empty(),
+        attrs: crate::analysis::facts::SharedFactSlice::empty(),
+        nested_fn_names: crate::analysis::facts::SharedFactSlice::empty(),
+        let_bindings: crate::analysis::facts::SharedFactSlice::from_vec(let_bindings),
+        generated: None,
+    };
+    owner_value_provably_unread(&test, assertion, "over")
+}
+
+/// #17327: an assertion that reads only the receiver of the owner call, or
+/// a local bound to an unrelated value, provably reads none of the owner's
+/// returned value, whatever identifiers it shares with the changed code.
+#[test]
+fn an_assertion_on_the_owner_receiver_or_an_unrelated_local_reads_nothing_of_the_owner() {
+    let discarded = "let v = version(\"1.2.3\");\nlet _ = v.over();\n";
+    for (body, assertion) in [
+        (discarded, "assert_eq!(v.major, 1);"),
+        (discarded, "assert!(v.major >= 1);"),
+        (
+            "let v = version(\"1.2.3\");\nlet _ = v.over();\nlet major = 1;\n",
+            "assert_eq!(major, 1);",
+        ),
+    ] {
+        assert!(provably_unread(body, assertion), "{assertion}");
+    }
+}
+
+/// #17327 controls: an assertion that reads the owner's value, directly or
+/// through a once-bound local, and one whose local this reader cannot
+/// follow, are never called unread.
+#[test]
+fn an_assertion_that_may_read_the_owner_value_is_never_called_unread() {
+    for (body, assertion) in [
+        ("", "assert_eq!(over(10), true);"),
+        ("let v = version(\"1.2.3\");\n", "assert!(v.over());"),
+        ("let s = over(10);\n", "assert_eq!(s, true);"),
+        ("let (s, t) = (over(10), 1);\n", "assert_eq!(s, true);"),
+        (
+            "let mut s = over(9);\ns = over(10);\n",
+            "assert_eq!(s, true);",
+        ),
+        ("", "assert_eq!(over(10).then_some(1), Some(1));"),
+        ("", "not an assertion"),
+    ] {
+        assert!(!provably_unread(body, assertion), "{body}{assertion}");
+    }
+}

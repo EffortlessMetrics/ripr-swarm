@@ -284,6 +284,59 @@ pub(in crate::analysis) fn owner_record_read_masked_anywhere(
         })
 }
 
+/// #17327: whether `assertion_text`'s compared operands provably read no
+/// part of the owner call's value. Every expression in every operand must
+/// read as absent under the strict reading, which counts a `let` local it
+/// cannot follow as possibly holding the owner's value. A return-value probe
+/// is observed only through that value, so an identifier the assertion
+/// happens to share with the changed expression
+/// (`let _ = v.is_stable(); assert_eq!(v.major, 1)` for a changed
+/// `self.major >= 1`) is coincidence there, not observation. Text the reader
+/// cannot parse is never called unread, so an unreadable assertion keeps
+/// today's reading.
+pub(in crate::analysis) fn owner_value_provably_unread(
+    test: &TestSummary,
+    assertion_text: &str,
+    owner: &str,
+) -> bool {
+    if owner.is_empty() {
+        return false;
+    }
+    let Some(operands) = assertion_oracle_text(assertion_text) else {
+        return false;
+    };
+    let Some(ast::Expr::MacroExpr(invocation)) = parse_expression(&operands) else {
+        return false;
+    };
+    let Some(operands) = invocation
+        .macro_call()
+        .and_then(|call| macro_arguments(&call))
+    else {
+        return false;
+    };
+    let reader = Reader {
+        test,
+        owner,
+        kept_field: None,
+        credit: false,
+        strict: true,
+        test_index: None,
+        helper_ignores_argument: &|_| false,
+        owner_aliases: OnceCell::new(),
+    };
+    !operands.is_empty()
+        && operands.iter().all(|operand| {
+            parse_expression(operand).is_some_and(|parsed| {
+                !reader.mentions(operand)
+                    && parsed
+                        .syntax()
+                        .descendants()
+                        .filter_map(ast::Expr::cast)
+                        .all(|expr| reader.sink(&expr, 0) == Sink::Absent)
+            })
+        })
+}
+
 /// #14701: whether `assertion_text` is a plain `assert!(owner(..).field)` or
 /// `assert!(!owner(..).field)`, where `owner(..)` is the owner's whole
 /// returned record read as [`owner_field_value_flow`] reads it with `field`

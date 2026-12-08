@@ -20,7 +20,9 @@ use super::builder_override::{
     literals_equal, overridden_fields_read, setter_names, struct_literal_field_texts,
     struct_literal_fields,
 };
-use super::owner_value_sink::{OwnerValueFlow, bool_field_assertion, owner_field_value_flow};
+use super::owner_value_sink::{
+    OwnerValueFlow, bool_field_assertion, owner_field_value_flow, owner_value_provably_unread,
+};
 use super::propagation_witness::{
     assertion_field_collection_reads, assertion_keyed_getter_reads,
     assertion_observes_direct_collection_in_test_for_probe, direct_collection_mutation_receiver,
@@ -3499,6 +3501,16 @@ fn analyze_related_assertions(
                             },
                         ) == OwnerValueFlow::Masked
                     });
+                // #17327: a return-value probe is observed only through the
+                // owner call's value. When the test calls the owner directly
+                // but this assertion provably reads none of that value
+                // (`let _ = v.is_stable(); assert_eq!(v.major, 1)`), a token
+                // it shares with the changed expression is coincidence.
+                let owner_value_unread = matches!(probe.family, ProbeFamily::ReturnValue)
+                    && *reason == RelationReason::DirectOwnerCall
+                    && match_context.owner_callee.is_some_and(|owner| {
+                        owner_value_provably_unread(test, &assertion.text, owner)
+                    });
                 let observation_confirmed = !self_computed
                     // Refusal withholds kind-only credit, not an independently
                     // confirmed token. Retain the token path's existing identity gates.
@@ -3555,7 +3567,8 @@ fn analyze_related_assertions(
                             import_defeats_owner,
                             cross_package_defeats_owner,
                         ))
-                    && !owner_value_masked;
+                    && !owner_value_masked
+                    && !owner_value_unread;
                 proximity_confirmation_withheld |= !confirms_observation;
                 if confirm_required {
                     // Observation is confirmed when the assertion specifically
@@ -3632,6 +3645,7 @@ fn analyze_related_assertions(
                     relation_reason,
                     relation_confidence,
                     miss: (owner_value_masked
+                        || owner_value_unread
                         || ((!effect_kind_confirms || return_admission.owner_return_pin_required)
                             && !observation_confirmed
                             && (return_admission.owner_return_pin_required
