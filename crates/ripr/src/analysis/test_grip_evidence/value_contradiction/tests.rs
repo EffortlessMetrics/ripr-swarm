@@ -1370,7 +1370,12 @@ fn a_shared_call_wrapper_input_past_the_clamp_keeps_the_credit() -> Result<(), S
     // differ, so the peel claims nothing (the wrapper might still map both to
     // one value, which is why it never grants credit either).
     let test = "#[test]\nfn t() {\n    assert_eq!(Some(1), owner(1));\n    assert_eq!(Some(4), owner(5));\n}";
-    assert!(!invisible(CALL_WRAPPER, "level(n)", "level(n.min(4))", test)?);
+    assert!(!invisible(
+        CALL_WRAPPER,
+        "level(n)",
+        "level(n.min(4))",
+        test
+    )?);
     Ok(())
 }
 
@@ -1389,7 +1394,12 @@ fn a_call_wrapper_peel_refuses_casts_mixed_parameters_and_different_callees() ->
     // Parameters of two types name no single payload type.
     let mixed = "pub fn level(n: usize) -> Option<usize> {\n    Some(n)\n}\n\npub fn owner(n: usize, _k: u8) -> Option<usize> {\n    level(n.min(4))\n}";
     let mixed_test = "#[test]\nfn t() {\n    assert_eq!(Some(1), owner(1, 0));\n}";
-    assert!(!invisible(mixed, "level(n)", "level(n.min(4))", mixed_test)?);
+    assert!(!invisible(
+        mixed,
+        "level(n)",
+        "level(n.min(4))",
+        mixed_test
+    )?);
     // A different callee on each side is not one shared wrapper.
     let swapped = "pub fn level(n: usize) -> Option<usize> {\n    Some(n)\n}\n\npub fn other(n: usize) -> Option<usize> {\n    Some(n + 1)\n}\n\npub fn owner(n: usize) -> Option<usize> {\n    other(n)\n}";
     assert!(!invisible(swapped, "level(n)", "other(n)", test)?);
