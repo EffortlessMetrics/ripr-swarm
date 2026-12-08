@@ -50,7 +50,9 @@ impl UncreditedBoolBoundaryCall {
     pub(super) fn evidence(&self) -> String {
         format!(
             "uncredited_bool_boundary_call: {}:{} {} `{}`",
-            crate::output::path::display_path(&self.file),
+            // Stable slash separators, as `output::path::display_path`
+            // writes them; `analysis` does not depend on `output`.
+            self.file.to_string_lossy().replace('\\', "/"),
             self.line,
             self.test_name,
             self.assertion
