@@ -327,7 +327,7 @@ fn symlinked_path_edit_resolves_through_the_file_system() -> Result<(), String> 
 fn intermediate_conftest_imports_and_path_edits_count() -> Result<(), String> {
     let through_src = "from src.acme.price import discount\n\n\ndef test_discount():\n    assert discount(10, 10) > 0\n";
     let bare = "from acme.price import discount\n\n\ndef test_discount():\n    assert discount(10, 10) > 0\n";
-    let cases: [Case; 70] = [
+    let cases: [Case; 75] = [
         (
             "ROOT rebound by /=",
             vec![
@@ -959,6 +959,66 @@ fn intermediate_conftest_imports_and_path_edits_count() -> Result<(), String> {
                 (
                     "tests/conftest.py",
                     "import sys\nfrom pathlib import Path\nROOT = Path(__file__).resolve().parents[1]\nsetup = lambda: sys.path.insert(0, str(ROOT / 'src'))\nROOT = ROOT / 'vendor'\nsetup()\n",
+                ),
+            ],
+            "medium",
+        ),
+        (
+            "edit in a list comprehension rebinding ROOT",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                ("vendor/src/decoy.py", ""),
+                (
+                    "tests/conftest.py",
+                    "import sys\nfrom pathlib import Path\nROOT = Path(__file__).resolve().parents[1]\n[sys.path.insert(0, str(ROOT / 'src')) for ROOT in [Path(__file__).resolve().parents[1] / 'vendor']]\n",
+                ),
+            ],
+            "medium",
+        ),
+        (
+            "edit in a conditional expression whose test rebinds ROOT",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                ("vendor/src/decoy.py", ""),
+                (
+                    "tests/conftest.py",
+                    "import sys\nfrom pathlib import Path\nROOT = Path(__file__).resolve().parents[1]\nsys.path.insert(0, str(ROOT / 'src')) if (ROOT := Path(__file__).resolve().parents[1] / 'vendor') else None\n",
+                ),
+            ],
+            "medium",
+        ),
+        (
+            "ROOT rebound by a walrus inside the edit's arguments",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                ("vendor/src/decoy.py", ""),
+                (
+                    "tests/conftest.py",
+                    "import sys\nfrom pathlib import Path\nROOT = Path(__file__).resolve().parents[1]\nsys.path.insert((ROOT := Path(__file__).resolve().parents[1] / 'vendor') and 0, str(ROOT / 'src'))\n",
+                ),
+            ],
+            "medium",
+        ),
+        (
+            "f-string statement rebinding ROOT before the edit",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                ("vendor/src/decoy.py", ""),
+                (
+                    "tests/conftest.py",
+                    "import sys\nfrom pathlib import Path\nROOT = Path(__file__).resolve().parents[1]\nf\"{(ROOT := Path(__file__).resolve().parents[1] / 'vendor')}\"\nsys.path.insert(0, str(ROOT / 'src'))\n",
+                ),
+            ],
+            "medium",
+        ),
+        (
+            "edit in a generator rebinding ROOT",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                ("vendor/src/decoy.py", ""),
+                (
+                    "tests/conftest.py",
+                    "import sys\nfrom pathlib import Path\nROOT = Path(__file__).resolve().parents[1]\nany(sys.path.insert(0, str(ROOT / 'src')) for ROOT in [Path(__file__).resolve().parents[1] / 'vendor'])\n",
                 ),
             ],
             "medium",

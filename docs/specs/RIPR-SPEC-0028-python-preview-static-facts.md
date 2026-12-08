@@ -278,10 +278,11 @@ Test discovery:
   import list, a `case` pattern, an augmented, tuple, annotated, `for` or
   `with ... as` target, a parameter, `global`, `del`, a keyword argument)
   leaves the name unread, as does the name's spelling inside any string
-  literal other than a docstring statement or an f-string's bare-name field.
+  literal other than a docstring statement of plain literals or an f-string's
+  bare-name field.
   An f-string path is read only as `f'{NAME}/rest'` for such a name. For an
   edit that runs once at the top level (no `def`, `lambda`, `class`, `for`,
-  `while` or `async` earlier on its logical line), only the module text
+  `while`, `if`, `async` or `:=` anywhere on its logical line), only the module text
   before the edit is read, so a later assignment or reflection does not
   untrust the name; any other edit reads the whole module. A module that names `globals`, `vars`, `locals`, `setattr`,
   `delattr`, `getattr`, `exec`, `eval`, `__dict__`, `modules`, `_getframe`,

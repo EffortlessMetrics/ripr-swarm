@@ -235,10 +235,12 @@ fn literal_argument_head(tokens: &[Tok], at: usize) -> Option<String> {
 }
 
 /// Whether the statement holding the token at `at` runs exactly once, when
-/// module execution reaches it: it is at the top level, and nothing earlier on
-/// its logical line defers or repeats it (`def f(): ...`, `lambda: ...`,
-/// `while x: ...`, `for ...`, `class C: ...`, `async ...`). A later
-/// assignment then cannot change what it read.
+/// module execution reaches it, with nothing on its line rebinding names
+/// around it: it is at the top level, and its whole logical line holds no
+/// token that defers, repeats, conditions or binds (`def`, `lambda`,
+/// `while`, `for` including a comprehension's, `if` including a conditional
+/// expression's, `class`, `async`, `:=`). A later assignment then cannot
+/// change what it read.
 fn runs_in_order(tokens: &[Tok], at: usize) -> bool {
     let mut indent = 0_usize;
     for token in &tokens[..at] {
@@ -252,11 +254,22 @@ fn runs_in_order(tokens: &[Tok], at: usize) -> bool {
         .iter()
         .rposition(|token| matches!(token, Tok::Newline | Tok::Indent | Tok::Dedent))
         .map_or(0, |index| index + 1);
+    let line_end = tokens[at..]
+        .iter()
+        .position(|token| matches!(token, Tok::Newline))
+        .map_or(tokens.len(), |offset| at + offset);
     indent == 0
-        && !tokens[line_start..at].iter().any(|token| {
+        && !tokens[line_start..line_end].iter().any(|token| {
             matches!(
                 token,
-                Tok::Def | Tok::Lambda | Tok::While | Tok::For | Tok::Class | Tok::Async
+                Tok::Def
+                    | Tok::Lambda
+                    | Tok::While
+                    | Tok::For
+                    | Tok::If
+                    | Tok::Class
+                    | Tok::Async
+                    | Tok::ColonEqual
             )
         })
 }
@@ -441,8 +454,9 @@ fn trusted_path_names(tokens: &[Tok]) -> std::collections::HashSet<String> {
             }
         }
     };
-    // Statements that are nothing but string literals: docstrings, which
-    // write nothing.
+    // Statements that are nothing but plain string literals: docstrings,
+    // which write nothing. An f-string statement can bind through `:=` in a
+    // field, so it is not one.
     let mut docstrings = vec![false; tokens.len()];
     // Simple assignment targets, by token index, with their indentation.
     let mut targets = std::collections::HashMap::<usize, usize>::new();
@@ -513,10 +527,15 @@ fn trusted_path_names(tokens: &[Tok]) -> std::collections::HashSet<String> {
                 _ => {}
             }
         }
-        if tokens[start..end]
-            .iter()
-            .all(|token| matches!(token, Tok::String { .. }))
-        {
+        if tokens[start..end].iter().all(|token| {
+            matches!(
+                token,
+                Tok::String {
+                    kind: StringKind::String | StringKind::RawString,
+                    ..
+                }
+            )
+        }) {
             for flag in &mut docstrings[start..end] {
                 *flag = true;
             }
