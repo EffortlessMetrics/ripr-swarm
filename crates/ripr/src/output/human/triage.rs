@@ -1291,6 +1291,12 @@ fn offers_test_stub(finding: &Finding) -> bool {
     finding.is_candidate_actionable()
         && finding.class != ExposureClass::Exposed
         && finding.static_limit_kind != Some(StaticLimitKind::RustAssertionContextUnresolved)
+        // A gap the admission policy withheld states "no missing test" as its
+        // non-claim, so neither a stub nor the hand-written test step may
+        // follow it: its limitation guidance is the only next action.
+        && !finding
+            .stop_reasons
+            .contains(&crate::domain::StopReason::GapEvidenceUnresolved)
         && crate::output::next_step::unresolved_edge_guidance(finding).is_none()
         && !super::sections::untraced_reach_weak_finding(finding)
         && finding.probe.offers_stub_route()
