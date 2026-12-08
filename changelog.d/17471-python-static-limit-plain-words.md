@@ -4,4 +4,4 @@
   instead of its wire token such as `missing_import_graph`. The Safe next
   action, the Analyzer limit line, evidence details and the no-repair-start
   reason all use the same words. JSON `static_limit_kind`, `missing` and
-  `evidence` keep the tokens unchanged.
+  `evidence` keep the tokens unchanged (#17471).
