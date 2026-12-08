@@ -1542,6 +1542,18 @@ fn default_values_through_variants_aliases_and_moves_keep_credit() -> Result<(),
             "mod other { pub type Circle = shapes::Square; }\n",
             "let c = Circle(3);\n    let t = c.clone();\n    assert_eq!(t.area(), 7);",
         ),
+        (
+            "non-ascii local before default call keeps",
+            "",
+            "",
+            "let \u{df} = 1;\n    let _ = \u{df};\n    let c = Circle(3);\n    assert_eq!(c.area(), 7);",
+        ),
+        (
+            "non-ascii local before qualified default keeps",
+            "",
+            "",
+            "let \u{df} = 1;\n    let _ = \u{df};\n    assert_eq!(Shape::area(&Circle(3)), 7);",
+        ),
     ] {
         assert_direct_credit_with_lib(lib, &test_file(items, body))
             .map_err(|error| format!("{label}: {error}"))?;

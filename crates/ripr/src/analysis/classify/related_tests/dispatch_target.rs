@@ -794,10 +794,16 @@ fn call_on_override_value(
     } else {
         return false;
     };
-    if receiver
-        .chars()
-        .any(|character| !character.is_ascii() && character.is_alphanumeric())
-    {
+    // `receiver` ends in the receiver expression but holds the text before
+    // it too, so only its trailing identifier (read by Unicode class, as
+    // the ASCII readers cannot) decides.
+    let tail_start = receiver
+        .char_indices()
+        .rev()
+        .take_while(|&(_, character)| character.is_alphanumeric() || character == '_')
+        .last()
+        .map_or(receiver.len(), |(start, _)| start);
+    if !receiver[tail_start..].is_ascii() {
         return true;
     }
     // Follow plain moves (`let t = s;`, `let t = { s };`, `let r = &s;`)
