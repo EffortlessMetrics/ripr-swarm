@@ -1073,6 +1073,18 @@ line with a bare carriage return, or reorder displayed text. The escape changes
 no classification, count or selection. Machine formats keep the raw value and
 escape it with their own encoders.
 
+Repository text can also carry a real newline, such as a multi-line string
+literal in a changed expression or an observed value. A line of such text that
+starts with `::` after its leading whitespace would read as a GitHub Actions
+workflow command in a CI log (a forged annotation, `::add-mask::`, or
+`::stop-commands::` that silences later annotations), and the runner trims
+leading whitespace before it matches, so indentation is no defense. The same
+final escape therefore spells the first `:` of every such line as `\u{3a}`
+(#17467). No line ripr writes itself starts with `::`, so only repository text
+changes, and it stays visible. The GitHub workflow annotation encoders apply the
+character escape alone to their data, so their own `::warning`/`::notice` lines
+are unchanged.
+
 The same escape covers the other terminal-bound text: the GitHub workflow
 annotation encoders (`--format github`), the command-failure line on stderr
 (`CommandError` display), and every library `eprintln!`, which a
