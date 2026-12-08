@@ -16060,18 +16060,22 @@ fn a_tail_if_err_arm_is_pinned_when_the_other_arm_cannot_build_its_variant() {
         return_path_gate(else_arm, changed, 4),
         Some(ReturnPathGate::ErrVariant { .. })
     ));
+    // #15274: an `else if` arm reads through the chain when every other arm
+    // (`Err(E::Empty)`, `Ok(x)`) cannot build the changed variant.
+    let chain_arm = "fn f(x: u32) -> Result<u32, E> {\n    if x == 0 {\n        Err(E::Empty)\n    } else if x > 3 {\n        Err(E::TooMany(2))\n    } else {\n        Ok(x)\n    }\n}";
+    assert!(matches!(
+        return_path_gate(chain_arm, changed, 4),
+        Some(ReturnPathGate::ErrVariant { qualifier, variant, .. })
+            if qualifier == "E" && variant == "TooMany"
+    ));
     for refused in [
         // The changed text sits on another line than the probe.
         (
             "fn f(x: u32) -> Result<u32, E> {\n    if x > 3 {\n        Err(E::TooMany(2))\n    } else {\n        Ok(x)\n    }\n}",
             4,
         ),
-        // An `else if` chain, a `return` building the variant, a `?`, and a
-        // tail `if` that is a `let` initializer all refuse.
-        (
-            "fn f(x: u32) -> Result<u32, E> {\n    if x == 0 {\n        Err(E::Empty)\n    } else if x > 3 {\n        Err(E::TooMany(2))\n    } else {\n        Ok(x)\n    }\n}",
-            4,
-        ),
+        // A `return` building the variant, a `?`, and a tail `if` that is a
+        // `let` initializer all refuse.
         (
             "fn f(x: u32) -> Result<u32, E> {\n    if x == 9 {\n        return Err(E::TooMany(9));\n    }\n    if x > 3 {\n        Err(E::TooMany(2))\n    } else {\n        Ok(x)\n    }\n}",
             5,

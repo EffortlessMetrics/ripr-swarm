@@ -1,6 +1,5 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::*;
 use crate::rust_judged_panel::host_run::ValidatedInputDigest;
@@ -10,11 +9,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use super::{remove_replacement_backup, replacement_backup_path};
 
 fn scratch(name: &str) -> Result<PathBuf, String> {
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|error| format!("clock before epoch: {error}"))?
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!("ripr-packet-{name}-{nonce}"));
+    let suffix = crate::tests::unique_temp_suffix();
+    let root = std::env::temp_dir().join(format!("ripr-packet-{name}-{suffix}"));
     fs::create_dir_all(&root).map_err(|error| format!("create scratch root: {error}"))?;
     Ok(root)
 }
