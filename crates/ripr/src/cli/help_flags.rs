@@ -316,6 +316,12 @@ pub(crate) fn flags_for(path: &str, body: &str) -> Vec<FlagJson> {
     let mut seen = std::collections::BTreeSet::new();
     let mut flags = Vec::new();
     for option in parse_options(body) {
+        // #17342: `--all` only widens `--help` (`ripr check --help --all`)
+        // and the parser refuses it alone, so a catalog row listing it told
+        // agents to pass a flag that fails.
+        if crate::cli::suggest::HELP_ONLY_FLAGS.contains(&option.name.as_str()) {
+            continue;
+        }
         if !seen.insert(option.name.clone()) {
             continue;
         }
