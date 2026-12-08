@@ -259,7 +259,9 @@ Test discovery:
   untokenizable module keeps the cap even beside path evidence (#17321).
   The plugin check recognizes a literal `pytest_plugins` key assigned through
   `globals()` or `sys.modules[__name__].__dict__`, and a literal attribute
-  set by `setattr(sys.modules[__name__], ...)`. It does not resolve aliases
+  set by `setattr(sys.modules[__name__], ...)`. A single text literal is
+  compared by its decoded value, including Unicode prefixes and raw-string
+  semantics. The check does not resolve aliases
   or computed keys. A string mention alone supplies no plugin evidence.
   `yield from` is not read as an import, and an f-string whose text holds
   `__import__` or `import_module` counts as a dynamic import. A path edit is

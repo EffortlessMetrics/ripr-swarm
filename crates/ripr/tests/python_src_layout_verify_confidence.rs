@@ -875,6 +875,13 @@ fn dynamic_plugin_registration_targets_the_current_module() -> Result<(), String
             "medium",
             "sys.modules[__name__].__dict__['pytest_plugins'] = ['acme.price']",
         ),
+        ("medium", "globals()[u'pytest_plugins'] = ['acme.price']"),
+        (
+            "medium",
+            "setattr(sys.modules[__name__], U'pytest_plugins', ['acme.price'])",
+        ),
+        ("medium", r"globals()['pytest\x5fplugins'] = ['acme.price']"),
+        ("high", r"globals()[r'pytest\x5fplugins'] = ['acme.price']"),
         ("high", "note = 'pytest_plugins'"),
         (
             "high",

@@ -7,7 +7,7 @@
 //! inside a string never hides or invents an import. A module the lexer
 //! rejects yields no facts, and the caller treats that as a need.
 
-use rustpython_parser::{Mode, StringKind, Tok, lexer::lex};
+use rustpython_parser::{Mode, Parse, StringKind, Tok, ast, lexer::lex};
 
 /// What one module's code says about imports and `sys.path`.
 #[derive(Debug, Default)]
@@ -41,11 +41,37 @@ pub(super) struct PathEdit {
 /// Scan `source`, or `None` when the lexer rejects it.
 pub(super) fn scan(source: &str) -> Option<ImportFacts> {
     let mut tokens = Vec::new();
+    let mut possible_keys = Vec::new();
     for token in lex(source, Mode::Module) {
-        let (token, _) = token.ok()?;
+        let (token, span) = token.ok()?;
+        if matches!(tokens.last(), Some(Tok::Lsqb | Tok::Comma))
+            && matches!(
+                &token,
+                Tok::String {
+                    kind: StringKind::String | StringKind::RawString | StringKind::Unicode,
+                    ..
+                }
+            )
+        {
+            possible_keys.push((tokens.len(), span));
+        }
         tokens.push(token);
     }
+    // Parse only a single text literal at a recognized write position. Its
+    // source span retains the prefix and quotes, so Python string decoding
+    // distinguishes an escaped underscore from a raw backslash.
     let mut facts = ImportFacts::default();
+    for (at, span) in possible_keys {
+        if writes_plugin_key(&tokens[..at], &tokens[at + 1..]) {
+            let ast::Expr::Constant(literal) =
+                ast::Expr::parse(&source[span], "<plugin key>").ok()?
+            else {
+                return None;
+            };
+            facts.pytest_plugins |=
+                matches!(literal.value, ast::Constant::Str(key) if key == "pytest_plugins");
+        }
+    }
     let mut at = 0;
     while at < tokens.len() {
         at = match &tokens[at] {
@@ -62,14 +88,6 @@ pub(super) fn scan(source: &str) -> Option<ImportFacts> {
                 if value.contains("__import__") || value.contains("import_module") {
                     facts.dynamic.push(None);
                 }
-                at + 1
-            }
-            Tok::String {
-                value,
-                kind: StringKind::String | StringKind::RawString,
-                ..
-            } if value == "pytest_plugins" => {
-                facts.pytest_plugins |= writes_plugin_key(&tokens[..at], &tokens[at + 1..]);
                 at + 1
             }
             Tok::Import => read_import(&tokens, at + 1, &mut facts),
