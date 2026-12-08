@@ -1,6 +1,7 @@
 use super::{FIRST, LEDGER, ci, fs, generate, git, read, ripr};
 use crate::fixture_command;
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -36,7 +37,6 @@ impl Drop for ChildGuard {
 /// CLI preflight cannot open the barrier early.
 #[test]
 fn reserved_ledger_competing_writers_and_readers() -> Result<(), Box<dyn std::error::Error>> {
-    use std::os::unix::fs::PermissionsExt;
     use std::process::Stdio;
 
     const SAVED: &str = "target/ripr/reports/first-run-gap-decision-ledger.json";
@@ -68,38 +68,7 @@ fn reserved_ledger_competing_writers_and_readers() -> Result<(), Box<dyn std::er
     step(CONSUME)?;
     assert_eq!(read(&root, FIRST)?["inputs"]["gap_ledger"], SAVED);
 
-    let shim = root.join("shim");
-    fs::create_dir(&shim)?;
-    let git_path = fixture_command(&root, "sh")
-        .args(["-c", "command -v git"])
-        .output()?;
-    let real_git = std::str::from_utf8(&git_path.stdout)?.trim();
-    fs::write(
-        shim.join("git"),
-        r#"#!/bin/sh
-for fd in /proc/$PPID/fd/*; do
-    case "$(readlink "$fd")" in
-        */.first-run-ledger.lock)
-            echo "$PPID" > "$BARRIER/owner.tmp"
-            mv "$BARRIER/owner.tmp" "$BARRIER/owner"
-            i=0
-            while [ ! -f "$BARRIER/release" ] && [ "$i" -lt 500 ]; do
-                [ ! -f "$BARRIER/abort" ] || exit 1
-                sleep .02
-                i=$((i+1))
-            done
-            [ -f "$BARRIER/release" ] || { touch "$BARRIER/timeout"; exit 1; }
-            break
-            ;;
-    esac
-done
-exec "$REAL_GIT" "$@"
-"#,
-    )?;
-    fs::set_permissions(shim.join("git"), fs::Permissions::from_mode(0o755))?;
-    let path = std::env::join_paths(std::iter::once(shim.clone()).chain(std::env::split_paths(
-        &std::env::var_os("PATH").ok_or("missing PATH")?,
-    )))?;
+    let (shim, path, real_git) = locked_git_barrier(&root)?;
     let snapshot = || {
         [LEDGER, SAVED, CHOICE, FIRST]
             .into_iter()
@@ -119,7 +88,7 @@ exec "$REAL_GIT" "$@"
                 "--quiet",
             ])
             .env("PATH", &path)
-            .env("REAL_GIT", real_git)
+            .env("REAL_GIT", &real_git)
             .env("BARRIER", &shim)
             .env("GITHUB_EVENT_PATH", &event)
             .env_remove("GITHUB_BASE_REF")
@@ -210,7 +179,7 @@ exec "$REAL_GIT" "$@"
     ] {
         let mut cmd = fixture_command(&root, env!("CARGO_BIN_EXE_ripr"));
         cmd.env("PATH", &path)
-            .env("REAL_GIT", real_git)
+            .env("REAL_GIT", &real_git)
             .env("BARRIER", &shim);
         post_read_contention(&root, cmd, &shim, command, output, SAVED)?;
         fs::remove_file(shim.join("release"))?;
@@ -428,5 +397,203 @@ fn post_read_contention(
     reader.read_to_end(&mut drained)?;
     assert!(owner.child.wait()?.success());
     assert!(!shim.join("timeout").exists());
+    Ok(())
+}
+
+fn locked_git_barrier(
+    root: &Path,
+) -> Result<(PathBuf, std::ffi::OsString, String), Box<dyn std::error::Error>> {
+    let shim = root.join("shim");
+    fs::create_dir(&shim)?;
+    let git_path = fixture_command(root, "sh")
+        .args(["-c", "command -v git"])
+        .output()?;
+    let real_git = std::str::from_utf8(&git_path.stdout)?.trim().to_owned();
+    fs::write(
+        shim.join("git"),
+        r#"#!/bin/sh
+if [ -n "${RIPR_TEST_BARRIER_LEDGER:-}" ] && ! cmp -s "$RIPR_TEST_BARRIER_LEDGER" "$BARRIER/expected-ledger"; then
+    exec "$REAL_GIT" "$@"
+fi
+for fd in /proc/$PPID/fd/*; do
+    case "$(readlink "$fd")" in
+        */.first-run-ledger.lock)
+            echo "$PPID" > "$BARRIER/owner.tmp"
+            mv "$BARRIER/owner.tmp" "$BARRIER/owner"
+            i=0
+            while [ ! -f "$BARRIER/release" ] && [ "$i" -lt 500 ]; do
+                [ ! -f "$BARRIER/abort" ] || exit 1
+                sleep .02
+                i=$((i+1))
+            done
+            [ -f "$BARRIER/release" ] || { touch "$BARRIER/timeout"; exit 1; }
+            break
+            ;;
+    esac
+done
+exec "$REAL_GIT" "$@"
+"#,
+    )?;
+    fs::set_permissions(shim.join("git"), fs::Permissions::from_mode(0o755))?;
+    let path = std::env::join_paths(std::iter::once(shim.clone()).chain(std::env::split_paths(
+        &std::env::var_os("PATH").ok_or("missing PATH")?,
+    )))?;
+    Ok((shim, path, real_git))
+}
+
+// Two path-scoped producers share a commit range and the implicit ledger.
+// Keep the packet directories distinct so both outcomes remain observable.
+#[test]
+fn first_pr_same_destination_binds_each_check_to_its_own_ledger()
+-> Result<(), Box<dyn std::error::Error>> {
+    use sha2::{Digest, Sha256};
+    use std::collections::BTreeMap;
+    use std::process::Stdio;
+
+    fn contents(dir: &Path) -> std::io::Result<BTreeMap<PathBuf, Option<Vec<u8>>>> {
+        let mut entries = BTreeMap::new();
+        for entry in fs::read_dir(dir)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                entries.extend(contents(&path)?);
+                entries.insert(path, None);
+            } else {
+                let bytes = fs::read(&path)?;
+                entries.insert(path, Some(bytes));
+            }
+        }
+        Ok(entries)
+    }
+
+    let fixture = crate::owned_fixture()?;
+    let root = fixture.path();
+    let module = fs::read_to_string(root.join("calculator.py"))?;
+    for name in ["alpha", "bravo"] {
+        fs::write(root.join(format!("{name}.py")), &module)?;
+        fs::write(
+            root.join(format!("tests/test_{name}.py")),
+            crate::WEAK.replace("calculator", name),
+        )?;
+    }
+    git(root, &["add", "."])?;
+    git(root, &["commit", "-qm", "two modules"])?;
+    for name in ["alpha", "bravo"] {
+        fs::write(
+            root.join(format!("{name}.py")),
+            module.replace("> 100", ">= 100"),
+        )?;
+    }
+    git(root, &["commit", "-qam", "change both boundaries"])?;
+    let target = root.join("target");
+    fs::create_dir(&target)?;
+    let writer = |name: &str, phase: &str| {
+        let mut cmd = fixture_command(root, env!("CARGO_BIN_EXE_ripr"));
+        cmd.args([
+            "first-pr",
+            "--root",
+            ".",
+            "--base",
+            "HEAD~1",
+            "--head",
+            "HEAD",
+            "--check-output",
+            &format!("target/{name}.json"),
+            "--out-dir",
+            &format!("target/{phase}/{name}"),
+        ]);
+        cmd
+    };
+    let hash = |bytes: &[u8]| format!("sha256:{:x}", Sha256::digest(bytes));
+    let control = |name: &str| -> Result<_, Box<dyn std::error::Error>> {
+        let check = ripr(
+            root,
+            &[
+                "check",
+                "--root",
+                crate::text(root)?,
+                "--base",
+                "HEAD~1",
+                "--committed",
+                "--path",
+                &format!("{name}.py"),
+                "--json",
+            ],
+        )?;
+        fs::write(target.join(format!("{name}.json")), &check)?;
+        let result = writer(name, "control").output()?;
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let ledger = fs::read(root.join(LEDGER))?;
+        let packet = read(root, &format!("target/control/{name}/start-here.json"))?;
+        assert_eq!(packet["status"], "actionable", "{}", packet["selected"]);
+        assert_eq!(packet["inputs"]["check_output_text_sha256"], hash(&check));
+        assert_eq!(packet["inputs"]["gap_ledger_sha256"], hash(&ledger));
+        assert!(
+            writer(name, "control")
+                .arg("--check")
+                .output()?
+                .status
+                .success()
+        );
+        Ok((hash(&check), ledger))
+    };
+    let (alpha_check, alpha_ledger) = control("alpha")?;
+    let (bravo_check, bravo_ledger) = control("bravo")?;
+    assert_ne!(alpha_check, bravo_check);
+    assert_ne!(alpha_ledger, bravo_ledger);
+    let before = contents(&target)?;
+    let stale = writer("alpha", "control").arg("--check").output()?;
+    assert_eq!(stale.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&stale.stderr).contains("stale_evidence"));
+    assert_eq!(contents(&target)?, before);
+
+    let (shim, path, real_git) = locked_git_barrier(root)?;
+    fs::write(shim.join("expected-ledger"), &alpha_ledger)?;
+    let mut owner = ChildGuard {
+        child: writer("alpha", "pair")
+            .env("PATH", path)
+            .env("REAL_GIT", real_git)
+            .env("BARRIER", &shim)
+            .env("RIPR_TEST_BARRIER_LEDGER", root.join(LEDGER))
+            .stdout(Stdio::null())
+            .spawn()?,
+        abort: Some(shim.join("abort")),
+    };
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while !shim.join("owner").exists() {
+        assert!(
+            owner.child.try_wait()?.is_none() && Instant::now() < deadline,
+            "alpha failed to reach the locked git query after materializing its ledger"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(fs::read(root.join(LEDGER))?, alpha_ledger);
+    let before = contents(&target)?;
+    let refused = writer("bravo", "pair").output()?;
+    assert_eq!(refused.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("cannot acquire first-run ledger lock")
+    );
+    assert_eq!(contents(&target)?, before);
+    assert!(!target.join("pair/bravo").exists());
+    fs::write(shim.join("release"), "")?;
+    assert!(owner.child.wait()?.success());
+    assert!(!shim.join("timeout").exists());
+    let packet = read(root, "target/pair/alpha/start-here.json")?;
+    assert_eq!(packet["inputs"]["check_output_text_sha256"], alpha_check);
+    assert_eq!(packet["inputs"]["gap_ledger_sha256"], hash(&alpha_ledger));
+    assert_eq!(fs::read(root.join(LEDGER))?, alpha_ledger);
+    let before = contents(&target)?;
+    assert!(
+        writer("alpha", "pair")
+            .arg("--check")
+            .output()?
+            .status
+            .success()
+    );
+    assert_eq!(contents(&target)?, before);
     Ok(())
 }
