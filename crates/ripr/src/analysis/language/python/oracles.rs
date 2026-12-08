@@ -7,6 +7,7 @@ use crate::domain::{OracleKind, OracleStrength};
 use rustpython_parser::ast::{self, Expr, Ranged, Stmt};
 use rustpython_parser::text_size::TextRange;
 mod handler_types;
+pub(super) mod stock_receivers;
 pub(super) mod unittest_list;
 
 pub(super) fn collect_assertions_from_statements(
@@ -745,11 +746,6 @@ fn unittest_bool_call(
     source: &SourceText<'_>,
 ) -> Option<super::PythonBareBoolCall> {
     let name = expr_full_name(call.func.as_ref())?;
-    // The receiver spelling alone proves nothing: a `TestCase` subclass may
-    // define its own `assertTrue`, so the file must visibly use stock ones.
-    if !source.standard_unittest_receivers(stock_unittest_receivers) {
-        return None;
-    }
     let (inner, expected) = if is_unittest_receiver(&name, "assertTrue") {
         (call.args.first()?, true)
     } else if is_unittest_receiver(&name, "assertFalse") {
@@ -778,69 +774,15 @@ fn unittest_bool_call(
     } else {
         return None;
     };
-    literal_bool_call(inner, !expected, source)
-}
-
-/// Whether every `self.assertTrue/assertFalse/assertIs` in this file can only
-/// reach `unittest.TestCase`'s own methods, judged on the text alone and
-/// conservatively (#13620): the file defines or assigns none of the guarded
-/// method names, and every class base is `unittest.TestCase`, or `TestCase`
-/// imported from `unittest`. Any other base may define them out of sight.
-fn stock_unittest_receivers(text: &str) -> bool {
-    const GUARDED: [&str; 4] = ["assertTrue", "assertFalse", "assertIs", "assertEqual"];
-    let imports_test_case = text.lines().any(|line| {
-        let line = line.trim();
-        line.starts_with("from unittest import")
-            && line
-                .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
-                .any(|word| word == "TestCase")
-    });
-    text.lines().all(|line| {
-        let line = line.trim_start();
-        let line = line.strip_prefix("async ").unwrap_or(line);
-        let defines = |rest: &str| {
-            GUARDED.iter().any(|name| {
-                rest.strip_prefix(name).is_some_and(|after| {
-                    !after.starts_with(|ch: char| ch.is_alphanumeric() || ch == '_')
-                })
-            })
-        };
-        if let Some(rest) = line.strip_prefix("def ") {
-            return !defines(rest.trim_start());
-        }
-        // Any assignment to a guarded name, bare (`assertTrue = ...`) or as
-        // an attribute (`self.assertTrue = ...` in `setUp`), may replace it.
-        let assigns = GUARDED.iter().any(|name| {
-            line.match_indices(name).any(|(at, _)| {
-                let before_ok = line[..at]
-                    .chars()
-                    .next_back()
-                    .is_none_or(|ch| !(ch.is_alphanumeric() || ch == '_'));
-                let after = line[at + name.len()..].trim_start();
-                before_ok
-                    && (after.starts_with(':')
-                        || (after.starts_with('=') && !after.starts_with("==")))
-            })
-        });
-        if assigns {
-            return false;
-        }
-        let Some(header) = line.strip_prefix("class ") else {
-            return true;
-        };
-        let Some((_, bases)) = header.split_once('(') else {
-            return true;
-        };
-        // Bases continued on later lines are unseen here: fail closed.
-        let Some((bases, _)) = bases.split_once(')') else {
-            return false;
-        };
-        bases.split(',').map(str::trim).all(|base| {
-            base.is_empty()
-                || base == "unittest.TestCase"
-                || (base == "TestCase" && imports_test_case)
-        })
-    })
+    let bool_call = literal_bool_call(inner, !expected, source)?;
+    // The receiver spelling alone proves nothing: a class in the call's MRO
+    // may define its own `assertTrue`, so the call's own class must visibly
+    // use stock ones (#17331: judged per class, not file-wide). Asked last:
+    // the first ask parses the file.
+    source
+        .standard_unittest_receivers(stock_receivers::stock_unittest_receivers)
+        .at(usize::from(call.range.start()))
+        .then_some(bool_call)
 }
 
 fn literal_bool_call(

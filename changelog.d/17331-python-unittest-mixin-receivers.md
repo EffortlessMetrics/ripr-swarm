@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: a `self.assertTrue`/`assertFalse`/`assertIs` pin on a `bool` owner is now judged by its own test class's bases, so a local mixin base, or a class with an unresolved base elsewhere in the same file, no longer downgrades every other class's pins to smoke; a class whose own bases cannot be resolved, or that uses a metaclass, a decorated or rebound mixin, `__getattribute__` or `__init_subclass__`, still gets no credit (#17331).
