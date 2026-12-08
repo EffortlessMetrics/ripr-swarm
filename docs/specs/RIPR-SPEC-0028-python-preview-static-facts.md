@@ -237,8 +237,12 @@ Test discovery:
   pytest `pythonpath` setting naming `src` (`pyproject.toml`, `pytest.ini`,
   `setup.cfg`, `tox.ini`), a `conftest.py` pytest loads for the test (the
   project directory and every directory down to the test's) whose code
-  calls `sys.path.insert`, `append` or `extend` with a string naming a `src`
-  directory, or the project venv's `site-packages` holding the package, an
+  calls `sys.path.insert`, `append` or `extend` with a path that resolves to
+  the project's own `src` (rebuilt from the call's string literals, relative
+  to the project directory, or to the conftest's directory when it starts
+  from `__file__`, then resolved through the file system so a symlink before
+  `..` is followed; `'vendor/src'`, a missing directory or another project's
+  absolute `src` does not count), or the project venv's `site-packages` holding the package, an
   `__editable__` hook or a `.pth` naming a `src` directory. The cap is
   skipped only when the test file and those `conftest.py` files are read
   and none may need `src` on the import path: `python -m pytest` puts the
@@ -250,7 +254,14 @@ Test discovery:
   project or test (relative imports included), `importlib.import_module` or
   `__import__` of such a module or of anything but a complete plain string
   literal, the name `pytest_plugins` in code, and a test or conftest file
-  that cannot be read or tokenized all keep the cap. For a nested project
+  that cannot be read or tokenized all keep the cap. An unreadable or
+  untokenizable module keeps the cap even beside path evidence (#17321).
+  `yield from` is not read as an import, and an f-string whose text holds
+  `__import__` or `import_module` counts as a dynamic import. A path edit is
+  rebuilt only from a plain literal argument (`extend` only from a list
+  literal, each item a separate entry); concatenation, formatting or a
+  variable is not evidence.
+  For a nested project
   the test path is taken relative to that project. A test file
   under `src/` is left alone: pytest's default import mode puts its package
   root on `sys.path`

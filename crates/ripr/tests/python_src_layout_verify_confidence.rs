@@ -272,6 +272,43 @@ fn unreadable_conftest_keeps_the_cap() -> Result<(), String> {
     Ok(())
 }
 
+/// The kernel resolves a `sys.path` entry, so `jump/../src` with `jump` a
+/// symlink to `decoy/inner` names `decoy/src`, not the project's `src`. Only
+/// the project's `src` holds `acme`: pytest fails collection.
+#[cfg(unix)]
+#[test]
+fn symlinked_path_edit_resolves_through_the_file_system() -> Result<(), String> {
+    let bare = "from acme.price import discount\n\n\ndef test_discount():\n    assert discount(10, 10) > 0\n";
+    for (name, inserted, expected) in [
+        ("jump/../src through a symlink", "jump/../src", "medium"),
+        ("project src", "src", "high"),
+    ] {
+        let conftest = format!("import sys\nsys.path.insert(0, '{inserted}')\n");
+        let (_guard, root) = materialize(
+            "src",
+            &[
+                ("tests/unit/test_price.py", bare),
+                ("tests/conftest.py", &conftest),
+                ("decoy/inner/keep.py", ""),
+                ("decoy/src/decoy.py", ""),
+            ],
+        )?;
+        std::fs::remove_file(root.join("tests/test_price.py"))
+            .map_err(|error| format!("{name}: drop flat test: {error}"))?;
+        std::os::unix::fs::symlink("decoy/inner", root.join("jump"))
+            .map_err(|error| format!("{name}: symlink: {error}"))?;
+        fixture_git_ok(&root, &["add", "-A"])?;
+        fixture_git_ok(&root, &["commit", "-q", "-m", "nest test"])?;
+        let (command, confidence) = route_from(&root, "HEAD~2")?;
+        assert_eq!(
+            command, "python -m pytest tests/unit/test_price.py::test_discount",
+            "{name}"
+        );
+        assert_eq!(confidence, expected, "{name}");
+    }
+    Ok(())
+}
+
 /// pytest also loads every intermediate `conftest.py` between the project and
 /// the test's directory. A bare import in `tests/conftest.py` fails collection
 /// of `tests/unit/test_price.py`, and a `sys.path` edit there establishes it.
@@ -279,7 +316,201 @@ fn unreadable_conftest_keeps_the_cap() -> Result<(), String> {
 fn intermediate_conftest_imports_and_path_edits_count() -> Result<(), String> {
     let through_src = "from src.acme.price import discount\n\n\ndef test_discount():\n    assert discount(10, 10) > 0\n";
     let bare = "from acme.price import discount\n\n\ndef test_discount():\n    assert discount(10, 10) > 0\n";
-    let cases: [Case; 6] = [
+    let cases: [Case; 24] = [
+        (
+            "adjacent literals concatenate into .src",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import sys\nsys.path.append('.' 'src')\n",
+                ),
+            ],
+            "medium",
+        ),
+        (
+            "dirname of the literal src adds the project directory",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import os, sys\nsys.path.insert(0, os.path.dirname('src'))\n",
+                ),
+            ],
+            "medium",
+        ),
+        (
+            "extend list whose entries are vendor and ../src",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import sys\nsys.path.extend(['vendor', '../src'])\n",
+                ),
+            ],
+            "medium",
+        ),
+        (
+            "extend list holding vendor and the project src",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import sys\nsys.path.extend(['vendor', 'src'])\n",
+                ),
+            ],
+            "high",
+        ),
+        (
+            "sys.path edit joining src under an unknown variable base",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import os, sys\nVENDOR_ROOT = 'vendor'\nsys.path.insert(0, os.path.join(VENDOR_ROOT, 'src'))\n",
+                ),
+            ],
+            "medium",
+        ),
+        (
+            "extend with a bare string adds single characters",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                ("tests/conftest.py", "import sys\nsys.path.extend('src')\n"),
+            ],
+            "medium",
+        ),
+        (
+            "extend with a list naming src",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import sys\nsys.path.extend(['src'])\n",
+                ),
+            ],
+            "high",
+        ),
+        (
+            "concatenated path starting with src",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import sys\nsys.path.append('src' + '/else')\n",
+                ),
+            ],
+            "medium",
+        ),
+        (
+            "untokenizable root conftest beside a valid path edit",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                ("conftest.py", "VALUE = 'unterminated\n"),
+                (
+                    "tests/conftest.py",
+                    "import sys\nsys.path.insert(0, 'src')\n",
+                ),
+            ],
+            "medium",
+        ),
+        (
+            "yield from a dynamic import of the package",
+            vec![
+                ("tests/unit/test_price.py", through_src),
+                (
+                    "tests/conftest.py",
+                    "def load():\n    yield from __import__('acme.price').__dict__\n\n\nlist(load())\n",
+                ),
+            ],
+            "medium",
+        ),
+        (
+            "dynamic import inside an f-string field",
+            vec![
+                ("tests/unit/test_price.py", through_src),
+                (
+                    "tests/conftest.py",
+                    "VALUE = f'{__import__(\"acme.price\")}'\n",
+                ),
+            ],
+            "medium",
+        ),
+        (
+            "ordinary f-string",
+            vec![
+                ("tests/unit/test_price.py", through_src),
+                ("tests/conftest.py", "VALUE = f'{1 + 1}'\n"),
+            ],
+            "high",
+        ),
+        (
+            "sys.path edit naming an existing unrelated src directory",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                ("vendor/src/vendored.py", ""),
+                (
+                    "tests/conftest.py",
+                    "import sys\nsys.path.insert(0, 'vendor/src')\n",
+                ),
+            ],
+            "medium",
+        ),
+        (
+            "sys.path edit joining src under the conftest's own directory",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import os, sys\nsys.path.insert(0, os.path.join(os.path.dirname(__file__), 'src'))\n",
+                ),
+            ],
+            "medium",
+        ),
+        (
+            "sys.path edit joining .. and src from the conftest's directory",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import os, sys\nsys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'src'))\n",
+                ),
+            ],
+            "high",
+        ),
+        (
+            "pathlib parent.parent / src",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import sys\nfrom pathlib import Path\nsys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'src'))\n",
+                ),
+            ],
+            "high",
+        ),
+        (
+            "quoted hash before the path edit on one line",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import sys\nprint('#'); sys.path.insert(0, 'src')\n",
+                ),
+            ],
+            "high",
+        ),
+        (
+            "sys.path edit from a variable",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import sys\nSRC = 'src'\nsys.path.insert(0, SRC)\n",
+                ),
+            ],
+            "medium",
+        ),
         (
             "sys.path edit naming another directory",
             vec![
@@ -576,9 +807,24 @@ fn nested_project_conftest_path_edit_counts() -> Result<(), String> {
     for (name, conftest, expected) in [
         ("no path setup", None, "medium"),
         (
+            "project conftest adds vendor",
+            Some("import sys\nsys.path.insert(0, 'vendor')\n".to_owned()),
+            "medium",
+        ),
+        (
             "project conftest adds src",
-            Some("import sys\nsys.path.insert(0, 'src')\n"),
+            Some("import sys\nsys.path.insert(0, 'src')\n".to_owned()),
             "high",
+        ),
+        (
+            "project conftest adds the absolute project src",
+            Some(String::new()),
+            "high",
+        ),
+        (
+            "project conftest adds the absolute analysis-root src",
+            Some(String::from("root")),
+            "medium",
         ),
     ] {
         let (_guard, root) = materialize("services/app/src", &[])?;
@@ -588,8 +834,21 @@ fn nested_project_conftest_path_edit_counts() -> Result<(), String> {
         std::fs::rename(root.join("pyproject.toml"), app.join("pyproject.toml"))
             .map_err(|error| format!("{name}: move pyproject: {error}"))?;
         write(&app, "tests/test_price.py", bare)?;
+        // An empty conftest stands for "the absolute project src", and
+        // "root" for the analysis root's `src`, which is not the project's.
+        let conftest = conftest.map(|text| match text.as_str() {
+            "" => format!(
+                "import sys\nsys.path.insert(0, r'{}')\n",
+                app.join("src").display()
+            ),
+            "root" => format!(
+                "import sys\nsys.path.insert(0, r'{}')\n",
+                root.join("src").display()
+            ),
+            _ => text,
+        });
         if let Some(conftest) = conftest {
-            write(&app, "tests/conftest.py", conftest)?;
+            write(&app, "tests/conftest.py", &conftest)?;
         }
         fixture_git_ok(&root, &["add", "-A"])?;
         fixture_git_ok(&root, &["commit", "-q", "-m", "nest project"])?;
