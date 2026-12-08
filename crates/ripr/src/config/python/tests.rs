@@ -304,3 +304,42 @@ fn nested_python_package_roots_name_monorepo_packages_only() -> Result<(), Strin
     std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
     Ok(())
 }
+
+#[test]
+fn non_product_rule_names_docs_config_type_check_examples_and_build_scripts() {
+    // #17404: attrs' `typing_tests/` and `docs/conf.py` were reported as
+    // untested production code with "add a test that calls it".
+    for path in [
+        "docs/conf.py",
+        "docs/source/conf.py",
+        "doc/conf.py",
+        "packages/site/docs/conf.py",
+        "typing_tests/strict_test.py",
+        "tests/typing_tests/check.py",
+        "setup.py",
+        "pkg/setup.py",
+        "noxfile.py",
+    ] {
+        assert!(
+            is_python_non_product_path(Path::new(path)),
+            "{path} is not product code"
+        );
+    }
+    for path in [
+        // Near-misses stay ordinary source.
+        "src/conf.py",
+        "conf.py",
+        "docs/api.py",
+        "docs_conf.py",
+        "typing_tests_helpers/x.py",
+        "src/typing_tests.py",
+        "my_setup.py",
+        "setup_tools.py",
+        "src/pkg/noxfile_helpers.py",
+    ] {
+        assert!(
+            !is_python_non_product_path(Path::new(path)),
+            "{path} is ordinary source"
+        );
+    }
+}
