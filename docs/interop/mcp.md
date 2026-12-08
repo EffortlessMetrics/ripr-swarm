@@ -52,7 +52,10 @@ starts servers elsewhere.
 claude mcp add --scope project ripr -- ripr mcp --stdio
 # or let ripr write it (keeps your other servers): ripr init --mcp
 
-# Codex: adds an entry to its user config
+# Codex: writes a shareable .codex/config.toml (keeps your other settings);
+# Codex loads it once you trust the project
+ripr init --agents codex --mcp
+# or add it to your user config for every project
 codex mcp add ripr -- ripr mcp --stdio
 
 # Cursor: writes .cursor/mcp.json (same mcpServers shape), keeping your other servers
@@ -62,12 +65,14 @@ ripr init --agents cursor --mcp
 Cursor reads the same `mcpServers` entry from `.cursor/mcp.json`; see the
 [agent quickstart](../AGENT_QUICKSTART.md) for the matching Cursor rule file.
 
-Equivalent Codex `config.toml` entry:
+Equivalent Codex `config.toml` entry (project `.codex/config.toml` or user
+`~/.codex/config.toml`):
 
 ```toml
 [mcp_servers.ripr]
 command = "ripr"
 args = ["mcp", "--stdio"]
+env = { RIPR_MCP_TOOLS_LIST = "slim" }
 ```
 
 A registered server still needs the client's own approval step before its
