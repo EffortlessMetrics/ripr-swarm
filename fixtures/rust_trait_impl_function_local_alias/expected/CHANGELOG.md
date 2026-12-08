@@ -59,3 +59,14 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human-full.txt`
+
+## Pending — rust_trait_impl_function_local_alias (6)
+
+Reason:
+RIPR-SPEC-0108: formatting-only re-bless; the no-related-test headline says it in plain words (#12907)
+
+Command:
+`cargo xtask goldens bless rust_trait_impl_function_local_alias --reason "..."`
+
+Updated:
+- `expected/human.txt`

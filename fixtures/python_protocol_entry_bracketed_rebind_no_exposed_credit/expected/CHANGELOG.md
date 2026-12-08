@@ -307,3 +307,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_protocol_entry_bracketed_rebind_no_exposed_credit (25)
+
+Reason:
+RIPR-SPEC-0028: formatting-only re-bless; the no-related-test headline says it in plain words (#12907)
+
+Command:
+`cargo xtask goldens bless python_protocol_entry_bracketed_rebind_no_exposed_credit --reason "..."`
+
+Updated:
+- `expected/human.txt`

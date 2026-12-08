@@ -193,3 +193,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_table_reflection_dynamic_import (17)
+
+Reason:
+RIPR-SPEC-0028: formatting-only re-bless; the no-related-test headline says it in plain words (#12907)
+
+Command:
+`cargo xtask goldens bless python_table_reflection_dynamic_import --reason "..."`
+
+Updated:
+- `expected/human.txt`

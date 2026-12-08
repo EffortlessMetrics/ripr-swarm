@@ -16,7 +16,7 @@ Start here:
   Gap ID (for scripts): gap:rust:src/work_queue.rs:terminalize_proof:match_arm:match_arm:true_false
   Changed behavior: (true, false) => "request_identity_v2"
   Missing check: No assertion was tied to the changed value
-  No discriminating test identified: the retained rows do not identify an observer (4 matched before the display limit).
+  ripr found no test that checks this change: no related test is seen observing the changed behavior (4 matched).
   Next step: The related test `terminal_projection_0` already asserts an exact value; the gap is not
     the assertion shape. Check whether the value that test asserts comes from the changed arm. If it
     does, the assertion may already notice this change, which ripr could not confirm from the

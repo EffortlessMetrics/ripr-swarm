@@ -977,3 +977,14 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — typescript_static_limit_taxonomy (46)
+
+Reason:
+RIPR-SPEC-0027: formatting-only re-bless; the no-related-test headline says it in plain words (#12907)
+
+Command:
+`cargo xtask goldens bless typescript_static_limit_taxonomy --reason "..."`
+
+Updated:
+- `expected/human.txt`

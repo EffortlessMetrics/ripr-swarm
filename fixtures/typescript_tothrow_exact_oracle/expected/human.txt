@@ -23,7 +23,7 @@ Start here:
   Missing check: Related test reaches `parseUser` but the strongest extracted oracle is `unknown`;
     upgrade by adding an exact-value (`toBe` / `toEqual` / `toStrictEqual`) assertion or a `toThrow`
     form with an exact payload (string, object, or class reference)
-  No discriminating test identified: the retained rows do not identify an observer (3 matched before the display limit).
+  ripr found no test that checks this change: no related test is seen observing the changed behavior (3 matched).
   Next step — TypeScript preview advisory: add a test that exercises the changed behavior with an
     exact-value assertion (`toBe` / `toEqual` / `toStrictEqual`); no actionable repair packet is
     emitted until the target shape is explicit

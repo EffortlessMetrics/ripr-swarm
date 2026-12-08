@@ -181,3 +181,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_dunder_truthiness_assert_message (16)
+
+Reason:
+RIPR-SPEC-0238: formatting-only re-bless; the no-related-test headline says it in plain words (#12907)
+
+Command:
+`cargo xtask goldens bless python_dunder_truthiness_assert_message --reason "..."`
+
+Updated:
+- `expected/human.txt`

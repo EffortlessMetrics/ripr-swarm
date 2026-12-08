@@ -17,7 +17,7 @@ Start here:
   Gap ID (for scripts): gap:rust:src/lib.rs:weight:return_value:return_value:input*3
   Changed behavior: input * 3
   Missing check (1 of 2): No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)
-  No discriminating test identified: the retained rows do not identify an observer (2 matched before the display limit).
+  ripr found no test that checks this change: no related test is seen observing the changed behavior (2 matched).
   Next step: ripr did not credit the `assert_eq!` in dormant at tests/support/dormant.rs:2; the "not
     credited" note says why. That shape can keep the assertion from checking the change, so this is
     not a static limit: make the check run on every default test run, as the standard `assert_eq!`,

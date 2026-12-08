@@ -16,7 +16,7 @@ Start here:
   Gap ID (for scripts): gap:rust:src/lib.rs:impl Formatter::format:call_deletion:call_deletion:out.push_lit2b
   Changed behavior: out.push('+')
   Missing check: No assertion was tied to the changed value
-  No discriminating test identified: the retained rows do not identify an observer (5 matched before the display limit).
+  ripr found no test that checks this change: no related test is seen observing the changed behavior (5 matched).
   Next step: The related test `expects_with_capacity` already asserts an exact value; the gap is not
     the assertion shape. Check whether the value that test asserts depends on the changed call. If
     it does, the assertion may already notice this change, which ripr could not confirm from the
