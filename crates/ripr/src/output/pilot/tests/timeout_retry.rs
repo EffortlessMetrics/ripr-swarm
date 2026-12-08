@@ -60,3 +60,46 @@ fn timeout_json_retry_preserves_format_and_unknown_analysis() -> Result<(), Stri
     assert!(!terminal.contains("--format json"), "{terminal}");
     Ok(())
 }
+
+#[test]
+fn timeout_retry_keeps_the_requested_base() -> Result<(), String> {
+    // #17423: a retry without the user's --base would read pilot's own
+    // default range instead of the one asked for.
+    let root = std::path::absolute("/pilot").map_err(|error| error.to_string())?;
+    let root = root.to_string_lossy().replace('\\', "/");
+    let packet = PathBuf::from(format!("{root}/packet"));
+    let artifacts = PilotArtifacts {
+        repo_exposure_json: packet.join("repo-exposure.json"),
+        repo_exposure_md: packet.join("repo-exposure.md"),
+        agent_seam_packets_json: packet.join("agent-seam-packets.json"),
+        pilot_summary_json: packet.join("pilot-summary.json"),
+        pilot_summary_md: packet.join("pilot-summary.md"),
+    };
+    let context = PilotSummaryContext {
+        root: Path::new(&root),
+        timeout_ms: 100,
+        requested_base: Some("origin/release-1"),
+        ..pilot_context(&artifacts)
+    };
+    let human_retry = format!(
+        "ripr pilot --root {root} --out {root}/packet --mode draft --max-seams 5 --timeout-ms 120000 --base origin/release-1"
+    );
+    let document: serde_json::Value =
+        serde_json::from_str(&render_pilot_timeout_summary_json(context))
+            .map_err(|error| error.to_string())?;
+    assert_eq!(
+        document["next"]["retry_command"],
+        format!("{human_retry} --format json")
+    );
+    let markdown = render_pilot_timeout_summary_md(context);
+    assert!(
+        markdown.contains(&format!("```bash\n{human_retry}\n```")),
+        "{markdown}"
+    );
+    let terminal = render_pilot_timeout_terminal(context);
+    assert!(
+        terminal.lines().any(|line| line.trim() == human_retry),
+        "{terminal}"
+    );
+    Ok(())
+}
