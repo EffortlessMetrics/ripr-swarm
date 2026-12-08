@@ -2283,11 +2283,18 @@ pub(crate) fn refresh_document(session: &WorkspaceSession) -> Value {
     // else the caller's latest request (#13196).
     // Select the snapshot first and keep its `None`: a retained default-base
     // snapshot must not inherit a later failed request's base.
-    document["verify"] =
-        super::repair::verify_after_editing_tests(match session.last_good.as_ref() {
-            Some(snapshot) => snapshot.base.as_deref(),
-            None => session.desired_base.as_deref(),
-        });
+    // #17486: a failed attempt with no snapshot analyzed nothing, so there is
+    // nothing to re-check after editing tests, and the only base it could
+    // name is the request that just failed. The failure's own `recovery` is
+    // the next step; `verify` is omitted (it is optional in the schema).
+    let nothing_to_verify = session.last_good.is_none() && session.last_failure.is_some();
+    if !nothing_to_verify {
+        document["verify"] =
+            super::repair::verify_after_editing_tests(match session.last_good.as_ref() {
+                Some(snapshot) => snapshot.base.as_deref(),
+                None => session.desired_base.as_deref(),
+            });
+    }
     if let Some(base) = &session.desired_base {
         document["requested_base"] = json!(base);
     }
