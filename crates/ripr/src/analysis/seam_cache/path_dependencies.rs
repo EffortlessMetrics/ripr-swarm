@@ -201,6 +201,23 @@ pub(crate) struct WorkspaceGraphProvenance {
     pub(crate) path_dependency_limitations: Vec<PathDependencyLimitation>,
 }
 
+/// A TOML parse failure as its message and line, without the quoted source
+/// line and caret that the error's `Display` adds (#17494). The detail reaches
+/// `ripr rerun` JSON, and a manifest's bytes are repository content, not
+/// ripr's to repeat.
+fn toml_error_detail(text: &str, err: &toml::de::Error) -> String {
+    let message = err.message().trim_end();
+    match err.span() {
+        Some(span) => {
+            let line = text
+                .get(..span.start)
+                .map_or(1, |before| before.matches('\n').count() + 1);
+            format!("TOML parse error at line {line}: {message}")
+        }
+        None => format!("TOML parse error: {message}"),
+    }
+}
+
 /// Read local Cargo manifests and derive deterministic package/feature graph
 /// facts without invoking Cargo, rustc, a registry, or a network client.
 pub(crate) fn workspace_graph_provenance(root: &Path) -> WorkspaceGraphProvenance {
@@ -230,8 +247,9 @@ pub(crate) fn workspace_graph_provenance(root: &Path) -> WorkspaceGraphProvenanc
         let path_text = path.to_string_lossy().replace('\\', "/");
         match std::str::from_utf8(bytes)
             .map_err(|err| err.to_string())
-            .and_then(|text| toml::from_str::<toml::Value>(text).map_err(|err| err.to_string()))
-        {
+            .and_then(|text| {
+                toml::from_str::<toml::Value>(text).map_err(|err| toml_error_detail(text, &err))
+            }) {
             Ok(value) => parsed_manifests.push((path, path_text, value)),
             Err(err) => {
                 parse_errors.push(format!("{path_text}: {err}"));

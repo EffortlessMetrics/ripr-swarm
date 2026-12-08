@@ -1,0 +1,10 @@
+# Workspace manifest scans do not follow links or quote TOML source lines (#17494).
+[[extend]]
+id = "RIPR-SPEC-0123"
+tests = [
+  "crates/ripr/tests/hostile_repos.rs::symlinked_member_manifest_outside_the_root_is_not_read",
+]
+code = [
+  "crates/ripr/src/analysis/seam_cache.rs",
+  "crates/ripr/src/analysis/seam_cache/path_dependencies.rs",
+]
