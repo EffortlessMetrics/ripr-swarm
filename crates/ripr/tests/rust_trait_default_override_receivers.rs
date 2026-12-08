@@ -916,8 +916,10 @@ fn receivers_typed_through_shadows_clones_and_returns_keep_default_credit() -> R
 /// #17310: a receiver whose value is the overriding type through an enum
 /// variant, a `const` or `static`, a `use .. as` or `type` alias, a
 /// lowercase variant pattern, a factory declared to return an alias, a
-/// `Deref` holder, a generic or projected return, or an unboxed move or
-/// block tail reaches the override, so none is a direct owner call.
+/// `Deref` holder, a generic or projected return, an unboxed move or
+/// block tail, a `const` declared `&dyn Shape`, or a non-ASCII closure
+/// parameter ripr cannot type reaches (or may reach) the override, so none
+/// is a direct owner call.
 /// Rows are `(label, library items, test items, test body)`.
 #[test]
 fn override_values_through_variants_aliases_and_moves_run_the_override() -> Result<(), String> {
@@ -1138,6 +1140,36 @@ fn override_values_through_variants_aliases_and_moves_run_the_override() -> Resu
             "",
             "let c = Circle(3);\n    let t = { let c = Square(3); c };\n    assert_eq!(t.area(), 7);",
         ),
+        (
+            "const dyn ref",
+            "pub const SQ: &dyn Shape = &Square(3);\n",
+            "",
+            "assert_eq!(SQ.area(), 7);",
+        ),
+        (
+            "static boxed-free dyn ref",
+            "pub static SQ: &(dyn Shape + Sync) = &Square(3);\n",
+            "",
+            "assert_eq!(SQ.area(), 7);",
+        ),
+        (
+            "nonascii closure boxed",
+            "",
+            "",
+            "let f = |\u{df}: Box<Square>| \u{df}.area();\n    assert_eq!(f(Box::new(Square(3))), 7);",
+        ),
+        (
+            "nonascii closure upper",
+            "",
+            "",
+            "let f = |\u{c4}: Box<Square>| \u{c4}.area();\n    assert_eq!(f(Box::new(Square(3))), 7);",
+        ),
+        (
+            "nonascii closure unboxed",
+            "",
+            "",
+            "let f = |\u{df}: Square| \u{df}.area();\n    assert_eq!(f(Square(3)), 7);",
+        ),
     ] {
         assert_no_direct_credit_with_lib(lib, &shape_file(items, body))
             .map_err(|error| format!("{label}: {error}"))?;
@@ -1281,6 +1313,12 @@ fn default_values_through_variants_aliases_and_moves_keep_credit() -> Result<(),
             "",
             "",
             "let s = Square(3);\n    let t = { let s = Circle(3); s };\n    assert_eq!(t.area(), 7);",
+        ),
+        (
+            "const ref default keeps",
+            "pub const CI: &Circle = &Circle(3);\n",
+            "",
+            "assert_eq!(CI.area(), 7);",
         ),
     ] {
         assert_direct_credit_with_lib(lib, &shape_file(items, body))

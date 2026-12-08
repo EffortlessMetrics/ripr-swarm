@@ -701,7 +701,11 @@ fn trait_call_on_unit_value(text: &str, at: usize, name: &str, trait_name: &str,
 ///   `ty`'s declaration lists, so an associated const spelled `E::A` is not
 ///   taken for one;
 /// - a bare `const` or `static` whose declared type is `ty` (`SQ` for
-///   `const SQ: Square`), when no `let` binds that name.
+///   `const SQ: Square`) or may hold it (`const SQ: &dyn Shape`), when no
+///   `let` binds that name;
+/// - a name ending in a non-ASCII character (`|ß: Box<Square>| ß.area()`):
+///   ripr's receiver readers take ASCII identifiers only, so such a
+///   receiver is never typed and the call fails closed.
 fn call_on_override_value(
     text: &str,
     scope_body: &str,
@@ -728,6 +732,13 @@ fn call_on_override_value(
     } else {
         return false;
     };
+    if receiver
+        .chars()
+        .next_back()
+        .is_some_and(|last| !last.is_ascii() && last.is_alphanumeric())
+    {
+        return true;
+    }
     // Follow plain moves (`let t = s;`, `let t = { s };`, `let r = &s;`)
     // back to the value they hold, each read at its own `let`.
     let mut value = receiver;
@@ -809,17 +820,29 @@ fn mentions_let_of(body: &str, name: &str) -> bool {
     })
 }
 
-/// Whether some workspace `const` or `static` named `name` declares the
-/// type `ty` (`const SQ: Square`, `static SQ: shapes::Square`).
+/// Whether some workspace `const` or `static` named `name` declares a type
+/// that may hold `ty` (`const SQ: Square`, `static SQ: shapes::Square`,
+/// `const SQ: &dyn Shape`).
 fn const_or_static_has_type(name: &str, ty: &str, index: &RustIndex) -> bool {
+    // The declared type names `ty` anywhere (`Square`, `&Square`,
+    // `Box<Square>`) or hides the value's type behind `dyn`/`impl`
+    // (`&dyn Shape`), which may hold `ty`.
     let names_ty = |declared: Option<ast::Type>| {
-        matches!(declared, Some(ast::Type::PathType(path))
-            if path.path().and_then(|path| path.segment()).and_then(|segment| segment.name_ref())
-                .is_some_and(|segment| segment.text() == ty))
+        declared.is_some_and(|declared| {
+            declared.syntax().descendants().any(|node| {
+                ast::DynTraitType::can_cast(node.kind())
+                    || ast::ImplTraitType::can_cast(node.kind())
+                    || ast::PathType::cast(node).is_some_and(|path| {
+                        path.path()
+                            .and_then(|path| path.segment())
+                            .and_then(|segment| segment.name_ref())
+                            .is_some_and(|segment| segment.text() == ty)
+                    })
+            })
+        })
     };
     index.files().values().any(|facts| {
         facts.source.contains(name)
-            && facts.source.contains(ty)
             && parse_clean_source_file(&facts.source).is_some_and(|parse| {
                 let root = parse.tree().syntax().clone();
                 root.descendants().filter_map(ast::Const::cast).any(|item| {
