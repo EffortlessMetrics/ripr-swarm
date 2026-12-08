@@ -2488,10 +2488,13 @@ fn custom_macro_lines(source: &str) -> std::collections::BTreeSet<usize> {
                 bytes.get(skip_rust_whitespace(&masked, bang + 1)),
                 Some(b'(' | b'[' | b'{')
             )
+            && !KEYWORDS_BEFORE_NOT.contains(&name)
             && (!TOKEN_MACROS.contains(&name)
                 && !POSITION_MACROS.contains(&name)
                 && !SPACING_NEUTRAL_MACROS.contains(&name)
-                || defined.iter().any(|local| local == name))
+                || defined.iter().any(|local| local == name)
+                || (SPACING_NEUTRAL_MACROS.contains(&name)
+                    && may_rebind_standard_macro(&masked, name)))
             && !names.iter().any(|seen| seen == name)
         {
             names.push(name.to_string());
@@ -2530,8 +2533,80 @@ fn macro_invocation_lines(source: &str, names: &[&str]) -> std::collections::BTr
     let line_of = |at: usize| newlines.partition_point(|&newline| newline < at) + 1;
     macro_invocation_extents(&masked, names)
         .into_iter()
-        .flat_map(|(at, end)| line_of(at)..=line_of(end))
+        .flat_map(|(at, end)| line_of(macro_path_start(&masked, at))..=line_of(end))
         .collect()
+}
+
+/// Byte offset where the path of the macro invocation whose final name starts
+/// at `at` begins: `std::` / `crate::log::` qualifiers, possibly on earlier
+/// lines, belong to the invocation. Rust reports `column!()`'s position from
+/// the start of the full path, so a respaced qualifier line moves its value,
+/// and a qualifier also names which macro the bang invokes (#16960 review).
+fn macro_path_start(masked: &str, at: usize) -> usize {
+    let mut start = at;
+    loop {
+        let before = masked[..start].trim_end_matches(is_rust_whitespace);
+        let Some(qualified) = before.strip_suffix("::") else {
+            return start;
+        };
+        let qualified = qualified.trim_end_matches(is_rust_whitespace);
+        let segment = qualified.trim_end_matches(|ch: char| continues_identifier(ch) || ch == '$');
+        if segment.len() == qualified.len() {
+            // A leading `::` (global path) with no identifier before it.
+            return before.len() - 2;
+        }
+        start = segment.len();
+    }
+}
+
+/// Rust keywords that can sit directly before a unary `!` (`if !(x)`,
+/// `return !(x)`); a keyword is never a macro name, so `if !(` is not an
+/// invocation (#16960 review).
+const KEYWORDS_BEFORE_NOT: [&str; 13] = [
+    "if", "while", "return", "match", "in", "else", "break", "yield", "move", "let", "mut", "as",
+    "await",
+];
+
+/// Whether `name` (a spacing-neutral standard macro name) may be bound to a
+/// different macro in this file, which fails closed to a custom macro:
+/// a qualified invocation whose root is not `std`/`core`/`alloc`
+/// (`logging::format!`), or any non-invocation mention of the name such as an
+/// import or alias (`use logging::format;`, `use std::stringify as format;`).
+/// A name read as a variable or function also fails closed, which only keeps
+/// probes (#16960 review).
+fn may_rebind_standard_macro(masked: &str, name: &str) -> bool {
+    let bytes = masked.as_bytes();
+    for (at, _) in masked.match_indices(name) {
+        let before_ok = masked[..at]
+            .chars()
+            .next_back()
+            .is_none_or(|ch| !continues_identifier(ch));
+        let after = at + name.len();
+        let after_ok = masked[after..]
+            .chars()
+            .next()
+            .is_none_or(|ch| !continues_identifier(ch));
+        if !before_ok || !after_ok {
+            continue;
+        }
+        let cursor = skip_rust_whitespace(masked, after);
+        let invoked = bytes.get(cursor) == Some(&b'!') && bytes.get(cursor + 1) != Some(&b'=');
+        if !invoked {
+            return true;
+        }
+        let path_start = macro_path_start(masked, at);
+        if path_start < at {
+            let root: String = masked[path_start..at]
+                .trim_start_matches(':')
+                .chars()
+                .take_while(|ch| continues_identifier(*ch) || *ch == '$')
+                .collect();
+            if !matches!(root.as_str(), "std" | "core" | "alloc") {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Byte extents `(name offset, closing delimiter offset)` of each invocation

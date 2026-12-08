@@ -1893,6 +1893,90 @@ fn locally_defined_macro_shadowing_a_neutral_name_keeps_its_probes() {
     );
 }
 
+/// #16960 review: `if !(` is a unary negation, not a macro named `if`, so a
+/// formatting-only respacing inside the condition stays formatting-only; a
+/// real custom macro beside it keeps its probe.
+#[test]
+fn negated_condition_is_not_a_custom_macro_invocation() {
+    let source =
+        "fn f(x: i32) -> bool {\n    if !(x > 0) {\n        return true;\n    }\n    false\n}\n";
+    let probes = block_probes(
+        source,
+        &[(2, "    if !(x > 0) {")],
+        &[(2, 2, "    if !(x  > 0) {")],
+    );
+    assert!(
+        probes.is_empty(),
+        "formatting-only negated condition seeds no probe: {probes:?}"
+    );
+    assert!(custom_macro_lines(source).is_empty());
+    let returned = "fn f(x: i32) -> bool {\n    return !(x > 0);\n}\n";
+    assert!(custom_macro_lines(returned).is_empty());
+    let control = "macro_rules! custom_macro { () => {}; }\nfn f() {\n    if !(true) {}\n    custom_macro!(\n        a + +b\n    );\n}\n";
+    assert_eq!(
+        custom_macro_lines(control).into_iter().collect::<Vec<_>>(),
+        vec![4, 5, 6]
+    );
+}
+
+/// #16960 review: Rust reports `column!()` from the start of its full path,
+/// so respacing a `std::` qualifier on the line above moves the value and
+/// keeps its probe.
+#[test]
+fn respaced_qualifier_line_of_a_split_column_invocation_keeps_its_probe() {
+    let source = "fn f() -> u32 {\n    let c = std::\n    column!();\n    c\n}\n";
+    assert_eq!(
+        position_macro_lines(source).into_iter().collect::<Vec<_>>(),
+        vec![2, 3]
+    );
+    let probes = block_probes(
+        source,
+        &[(2, "    let c = std::")],
+        &[(2, 2, "    let c=std::")],
+    );
+    assert!(
+        !probes.is_empty(),
+        "respaced qualifier of a split column! keeps its probe: {probes:?}"
+    );
+}
+
+/// #16960 review: a familiar spacing-neutral name bound to another macro
+/// (`logging::format!`, or an import/alias of that name) may observe token
+/// spelling, so its input fails closed; `std::format!` and bare `format!`
+/// stay spacing-neutral.
+#[test]
+fn rebound_spacing_neutral_macro_name_fails_closed() {
+    let qualified =
+        "fn f(x: &mut u8) -> String {\n    logging::format!(\n        &mut *x\n    )\n}\n";
+    let probes = block_probes(
+        qualified,
+        &[(3, "        &mut *x")],
+        &[(3, 3, "        &mut*x")],
+    );
+    assert!(
+        !probes.is_empty(),
+        "qualified non-std format! keeps its probe: {probes:?}"
+    );
+    let imported = "use logging::stringify_alias as format;\nfn f(x: &mut u8) -> String {\n    format!(\n        \"{}\", &mut *x\n    )\n}\n";
+    assert!(
+        !custom_macro_lines(imported).is_empty(),
+        "an alias bound to `format` makes format! custom"
+    );
+    let std_qualified = "fn f() -> Vec<u32> {\n    std::vec![\n        1 + 2,\n    ]\n}\n";
+    assert!(custom_macro_lines(std_qualified).is_empty());
+    let bare = "fn f() -> Vec<u32> {\n    vec![\n        1 + 2,\n    ]\n}\n";
+    assert!(custom_macro_lines(bare).is_empty());
+    let std_probes = block_probes(
+        std_qualified,
+        &[(3, "        1+2,")],
+        &[(3, 3, "        1 + 2,")],
+    );
+    assert!(
+        std_probes.is_empty(),
+        "std::vec! formatting stays formatting-only: {std_probes:?}"
+    );
+}
+
 /// #14175: a trailing line comment added, removed or reworded beside
 /// unchanged code seeds no probe; a changed token beside it, and a `//`
 /// that is string or block-comment content, keep theirs.
