@@ -191,6 +191,7 @@ pub(crate) fn check_file_policy_with(enumeration: CoverageEnumeration) -> Result
             recommended_fixes: &[
                 "Move implementation or automation logic into Rust/xtask.",
                 "If the file belongs to an approved surface, add an allowlist entry with owner and reason.",
+                "Shorten a repository path that exceeds the Windows checkout length bound; it has no allowlist.",
             ],
             rerun_command: "cargo xtask check-file-policy",
             exception_template: Some(
@@ -252,6 +253,7 @@ fn file_policy_path_violations(allowlist: &[crate::GlobAllow]) -> Result<Vec<Str
             ));
         }
     }
+    violations.extend(super::path_length::repo_path_length_violations()?);
     Ok(violations)
 }
 

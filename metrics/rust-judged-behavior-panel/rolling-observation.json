@@ -11,7 +11,7 @@
   "release_judgments_path": "metrics/rust-judged-behavior-panel/release-judgments.json",
   "release_judgments_sha256": "sha256:04ad4167e930af01d48041e518796f1167d9c3347b5e51445976c80586f6c869",
   "portable_current_path": "metrics/rust-judged-behavior-panel/portable/current.json",
-  "portable_generation_id": "4445540688268e4cde561d095a7af38a20d5fd4af549986e92d48c2be6c92b4a",
+  "portable_generation_id": "4445540688268e4c",
   "limits": [
     "Rolling observation over the retained panel only; this is not a second corpus or a new judging engine.",
     "Frozen #3806 release judgments are bound by digest and are not rewritten.",
