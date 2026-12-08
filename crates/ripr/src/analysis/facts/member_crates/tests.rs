@@ -437,6 +437,48 @@ fn binary_macro_boundaries_refuse_sibling_library_targets() -> Result<(), String
 }
 
 #[test]
+fn test_target_macro_boundaries_refuse_sibling_library_targets() -> Result<(), String> {
+    // #17106 review: Cargo lets `bridge` mount `demo`'s integration test as
+    // its library, which can export macros, so the test root is not confined.
+    let demo = (
+        "demo/Cargo.toml",
+        "[package]\nname='demo'\nversion='0.0.0'\n",
+    );
+    let quick = ("demo/tests/quick.rs", "#[test]\nfn q() {}\n");
+    for (bridged, expected) in [(false, true), (true, false)] {
+        let mut files = vec![
+            ("Cargo.toml", "[workspace]\nmembers=['demo','bridge']\n"),
+            demo,
+            quick,
+            ("demo/src/lib.rs", "pub fn f() {}\n"),
+            ("bridge/src/lib.rs", "pub fn g() {}\n"),
+        ];
+        files.push(if bridged {
+            (
+                "bridge/Cargo.toml",
+                "[package]\nname='bridge'\nversion='0.0.0'\n[lib]\npath='../demo/tests/quick.rs'\n",
+            )
+        } else {
+            (
+                "bridge/Cargo.toml",
+                "[package]\nname='bridge'\nversion='0.0.0'\n",
+            )
+        });
+        let root = temp_workspace("sibling-test-library", &files)?;
+        let members = MemberCrates::new(&root);
+        let discovered = members.auto_discovers_target_root(Path::new("demo/tests/quick.rs"));
+        let confined = members.is_non_importable_target_root(Path::new("demo/tests/quick.rs"));
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(
+            discovered,
+            "bridged={bridged}: fixture must autodiscover the test"
+        );
+        assert_eq!(confined, expected, "bridged={bridged}");
+    }
+    Ok(())
+}
+
+#[test]
 fn binary_macro_boundaries_refuse_library_targets_in_build_output() -> Result<(), String> {
     let root = temp_workspace(
         "binary-library-under-target",

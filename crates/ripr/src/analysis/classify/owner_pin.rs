@@ -750,7 +750,7 @@ impl WithheldMacroBindings {
             &assertion_context_macros(),
             &drop_in_verified,
         ) {
-            let binary = *binary_root.get_or_init(|| members.is_binary_target_root(path));
+            let binary = *binary_root.get_or_init(|| members.is_non_importable_target_root(path));
             let local_root = if binary {
                 Some(path)
             } else {
@@ -3758,6 +3758,9 @@ impl TargetRoots {
         self.binary_roots(file, index)
     }
 
+    /// The roots of a file whose every crate is one nothing can depend on: a
+    /// binary, or an integration test, bench or example (#17106). Even an
+    /// exported macro there stays in those crates.
     fn binary_roots(&self, file: &Path, index: &RustIndex) -> Option<BTreeSet<PathBuf>> {
         if self.disabled || self.is_mounted(file) {
             return None;
@@ -3771,7 +3774,7 @@ impl TargetRoots {
                 && context
                     .roots
                     .iter()
-                    .all(|root| index.member_crates.is_binary_target_root(root)))
+                    .all(|root| index.member_crates.is_non_importable_target_root(root)))
             .then_some(context.roots)
         });
         self.binary_macro_roots
