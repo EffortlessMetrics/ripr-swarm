@@ -70,6 +70,17 @@ export function settings() {
 }
 
 #[test]
+fn a_global_outside_the_effect_list_keeps_the_old_reading() {
+    for source in [
+        "export function money(n: number) {\n  return new Intl.NumberFormat(\"en\", {\n    style: \"currency\",\n  }).format(n);\n}\n",
+        "export function bytes() {\n  return Buffer.from(JSON.stringify({\n    mode: \"slow\",\n  }));\n}\n",
+        "export function custom() {\n  return someGlobalBuilder({\n    mode: \"slow\",\n  });\n}\n",
+    ] {
+        assert!(!reads(source, 3), "{source}");
+    }
+}
+
+#[test]
 fn a_value_building_global_keeps_the_old_reading() {
     let source = "export function encode() {
   return JSON.stringify({

@@ -17,12 +17,12 @@
 //! The reading is syntax-only and narrow: the property on the changed line
 //! belongs to an object literal that is, directly or through enclosing
 //! object or array literals only, an argument of a call or `new` whose
-//! callee's root name is an unbound global such as `fetch`. A callee the
-//! file binds (declaration, parameter, any import) may return a value built
-//! from the field, so it keeps the old reading, and so do the value-building
-//! globals in [`VALUE_GLOBALS`] (`JSON.stringify({ .. })`). A literal bound
-//! to a name first, returned, or built inside a callback is not read as a
-//! call argument.
+//! callee's root name is an unbound effect global in [`EFFECT_GLOBALS`]
+//! such as `fetch`. A callee the file binds (declaration, parameter, any
+//! import) may return a value built from the field, so it keeps the old
+//! reading, and so does every other global (`JSON.stringify({ .. })`,
+//! `new Intl.NumberFormat(locale, { .. })`). A literal bound to a name first,
+//! returned, or built inside a callback is not read as a call argument.
 
 use super::parse::parse_on_worker;
 use super::source_type_for;
@@ -101,16 +101,16 @@ struct Finder {
 }
 
 impl Finder {
-    /// Whether a callee's root name is an unbound global outside
-    /// [`VALUE_GLOBALS`]. `this`, `super` and any callee without a plain root
-    /// name do not count.
+    /// Whether a callee's root name is an unbound global in
+    /// [`EFFECT_GLOBALS`]. `this`, `super` and any callee without a plain
+    /// root name do not count.
     fn external_callee(&self, callee: &Expression<'_>) -> bool {
         let mut current = callee;
         loop {
             match current {
                 Expression::Identifier(identifier) => {
                     let name = identifier.name.as_str();
-                    return !self.local_names.contains(name) && !VALUE_GLOBALS.contains(&name);
+                    return !self.local_names.contains(name) && EFFECT_GLOBALS.contains(&name);
                 }
                 Expression::StaticMemberExpression(member) => current = &member.object,
                 Expression::ComputedMemberExpression(member) => current = &member.object,
@@ -189,33 +189,25 @@ impl<'a> Visit<'a> for Finder {
     }
 }
 
-/// Globals whose result carries the argument's value, so a field passed to
-/// them can still reach the owner's return.
-const VALUE_GLOBALS: &[&str] = &[
-    "Array",
-    "BigInt",
-    "Boolean",
-    "Date",
-    "Error",
-    "Headers",
-    "JSON",
-    "Map",
-    "Math",
-    "Number",
-    "Object",
-    "Promise",
-    "Proxy",
-    "Reflect",
-    "Request",
-    "Response",
-    "Set",
-    "String",
-    "Symbol",
-    "URL",
-    "URLSearchParams",
-    "WeakMap",
-    "WeakSet",
-    "structuredClone",
+/// Unbound globals whose call sends its arguments out of the program (I/O,
+/// scheduling, logging) rather than building a value from them. Only these
+/// count: a global that builds a value (`JSON.stringify`, `Intl.*`,
+/// `Buffer.from`, constructors) can return the field, so it keeps the old
+/// reading (graphite review on #17659).
+const EFFECT_GLOBALS: &[&str] = &[
+    "EventSource",
+    "WebSocket",
+    "XMLHttpRequest",
+    "console",
+    "fetch",
+    "localStorage",
+    "navigator",
+    "postMessage",
+    "queueMicrotask",
+    "requestAnimationFrame",
+    "sessionStorage",
+    "setInterval",
+    "setTimeout",
 ];
 
 /// Every name the file binds: declarations, parameters, catch bindings and
