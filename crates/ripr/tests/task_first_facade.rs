@@ -1067,6 +1067,28 @@ fn repair_explicit_eligible_seam_starts_one_attempt() -> Result<(), String> {
     Ok(())
 }
 
+/// #17670: on a branch named `trunk` with no `origin/HEAD`, no default
+/// base resolves. The facade's handoff card must still render (without a
+/// changed-line witness) instead of exiting 3 after the attempt started.
+#[test]
+fn repair_explicit_seam_without_a_default_base_still_prints_its_card() -> Result<(), String> {
+    let fixture = Fixture::boundary("facade-no-default-base")?;
+    let root = &fixture.root;
+    run_git(root, &["branch", "-M", "trunk"])?;
+    let root_arg = root.to_string_lossy().into_owned();
+    let repair = run_ripr(root, &["repair", FIXTURE_SEAM, "--root", &root_arg])?;
+    assert_exit(&repair, 0, "repair with no resolvable default base");
+    let ids = attempt_ids(root);
+    assert_eq!(ids.len(), 1, "exactly one attempt must be created");
+    assert_eq!(read_manifest(root, &ids[0])?["seam_id"], FIXTURE_SEAM);
+    let stdout = stdout_text(&repair);
+    assert!(
+        stdout.contains(FIXTURE_SEAM),
+        "the handoff card must still name the seam:\n{stdout}"
+    );
+    Ok(())
+}
+
 /// #8166 Slice A: an explicit seam that is no longer repair-eligible
 /// (its boundary is already gripped, so it is not a headline repair
 /// target) must refuse as a Decision (exit 3) naming the ineligibility

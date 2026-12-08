@@ -646,6 +646,7 @@ fn run_facade_repair(mut options: RepairFacadeOptions) -> Result<(), CommandErro
             root: options.root.clone(),
             root_explicit: true,
             seam_id: seam_id.clone(),
+            base: options.base.clone(),
             json: false,
         },
         &before_stdout,
@@ -737,6 +738,7 @@ fn resume_awaiting_attempt(
         root: root.to_path_buf(),
         root_explicit: true,
         seam_id: seam_id.to_string(),
+        base: None,
         json: false,
     })
     .map_err(|error| {
