@@ -384,28 +384,35 @@ fn zero_findings_hedge_is_silent_for_a_parsed_diff_and_generic_when_nothing_pars
         zero_findings_diff_hedge(Some(&outcome), false).is_none(),
         "a parsed diff must not be blamed for diff validity"
     );
-    // Nothing parsed (or no outcome): the generic hint remains.
+    // #17359: a complete empty scope with no limitation means the diff
+    // parsed (garbage input carries `malformed_diff`; see
+    // `zero_findings_hedge_stays_silent_for_a_well_formed_empty_scope_diff`
+    // for the real-producer control), so no diff-validity guess is printed.
     let empty = crate::analysis_outcome::AnalysisOutcome::new(
         crate::analysis_outcome::AnalysisOutcomeKind::NoScope,
         crate::analysis_outcome::AnalysisIdentity::default(),
         crate::analysis_outcome::AnalysisOutcomeCounts::default(),
         Vec::new(),
     )?;
-    for outcome in [Some(&empty), None] {
-        let hedge = zero_findings_diff_hedge(outcome, false)
-            .ok_or_else(|| "an unparsed diff must keep the generic hint".to_string())?;
-        assert!(
-            hedge.contains("the diff file is not a valid unified diff"),
-            "{hedge}"
-        );
-        let stdin_hedge = zero_findings_diff_hedge(outcome, true)
-            .ok_or_else(|| "an unparsed stdin diff must keep the generic hint".to_string())?;
-        assert!(
-            stdin_hedge.contains("the diff piped on stdin is not a valid unified diff"),
-            "{stdin_hedge}"
-        );
-        assert!(!stdin_hedge.contains("diff file"), "{stdin_hedge}");
-    }
+    assert!(
+        zero_findings_diff_hedge(Some(&empty), false).is_none(),
+        "a complete empty scope must not be blamed for diff validity"
+    );
+    // No outcome at all: the generic hint remains.
+    let outcome = None;
+    let hedge = zero_findings_diff_hedge(outcome, false)
+        .ok_or_else(|| "an unparsed diff must keep the generic hint".to_string())?;
+    assert!(
+        hedge.contains("the diff file is not a valid unified diff"),
+        "{hedge}"
+    );
+    let stdin_hedge = zero_findings_diff_hedge(outcome, true)
+        .ok_or_else(|| "an unparsed stdin diff must keep the generic hint".to_string())?;
+    assert!(
+        stdin_hedge.contains("the diff piped on stdin is not a valid unified diff"),
+        "{stdin_hedge}"
+    );
+    assert!(!stdin_hedge.contains("diff file"), "{stdin_hedge}");
     Ok(())
 }
 
