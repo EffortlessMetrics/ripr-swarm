@@ -148,8 +148,23 @@ fn rehearsal_identity_does_not_execute_configured_helpers() -> Result<(), String
                 assert!(git_worktree_clean()?);
                 return Ok(());
             }
+            // A filter no tracked path selects (a system-wide git-lfs
+            // install) never runs, so it does not block inspection.
             "ambient" => {
                 fixture.git(&["config", "--global", "filter.unused.clean", missing])?;
+                fixture.git(&["config", "--global", "filter.unused.process", missing])?;
+                assert!(git_worktree_clean()?);
+                return Ok(());
+            }
+            // Attributes outside the worktree also select a driver.
+            "ambient-applied" => {
+                fixture.git(&["config", "--global", "filter.rehearsal.clean", missing])?;
+                fs::create_dir_all(fixture.root.join(".git/info")).map_err(|e| e.to_string())?;
+                fs::write(
+                    fixture.root.join(".git/info/attributes"),
+                    "Cargo.lock filter=rehearsal\n",
+                )
+                .map_err(|e| e.to_string())?;
             }
             "clean" | "process" => {
                 fs::write(
@@ -165,13 +180,19 @@ fn rehearsal_identity_does_not_execute_configured_helpers() -> Result<(), String
         }
         assert_eq!(
             git_worktree_clean().unwrap_err(),
-            "source inspection refuses configured clean/process filter helpers"
+            "source inspection refuses clean/process filter helpers applied to tracked files"
         );
         return Ok(());
     }
 
     let executable = std::env::current_exe().map_err(|e| e.to_string())?;
-    for case in ["fsmonitor", "ambient", "clean", "process"] {
+    for case in [
+        "fsmonitor",
+        "ambient",
+        "ambient-applied",
+        "clean",
+        "process",
+    ] {
         let output = std::process::Command::new(&executable)
             .args(["--exact", NAME, "--nocapture"])
             .current_dir("/")
