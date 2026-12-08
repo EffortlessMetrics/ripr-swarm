@@ -150,6 +150,7 @@ pub(in crate::analysis) use witness::{
 
 mod guard_entry;
 mod literal_payload;
+mod tuple_scrutinee;
 pub(in crate::analysis) use guard_entry::{GuardEntry, GuardEntryEvidence, named_integer_bound};
 
 /// RIPR-SPEC-0229 decision 6: an integer scrutinee computed from its
@@ -179,6 +180,9 @@ enum ScrutineeBinding {
     /// `match <param> { .. }`: the call's argument at this index (the
     /// `self` receiver, if any, is not counted).
     Parameter(usize),
+    /// `match (a, b) { .. }` on plain parameters: the call's arguments at
+    /// these indexes, in the scrutinee's order (#17419).
+    Tuple(Vec<usize>),
 }
 
 /// The changed arm, the scrutinee binding, and the owner call shape that
@@ -347,6 +351,8 @@ enum PatternHead {
         irrefutable: bool,
         literals: Option<literal_payload::LiteralPayload>,
     },
+    /// A tuple pattern or input of two or more components (#17419).
+    Tuple(Vec<PatternHead>),
     /// `_`: matches every input.
     CatchAll,
     /// A bare lowercase name (`other`, `ref v`): a binding that matches
@@ -566,6 +572,26 @@ impl ArmSelector {
                     .filter(|name| is_identifier(name))
                     .map(str::to_string);
                 (ScrutineeBinding::Receiver, self_type, bare)
+            } else if let Some(names) = tuple_scrutinee::scrutinee_parameters(&scrutinee) {
+                let parameters = function_parameters(owner);
+                let mut positions = Vec::with_capacity(names.len());
+                let mut declared = Vec::with_capacity(names.len());
+                for name in &names {
+                    positions.push(
+                        parameters
+                            .iter()
+                            .position(|candidate| parameter_name(candidate) == *name)?,
+                    );
+                    declared.push((*name, parameter_declaration(owner, name)?.mutable));
+                }
+                if tuple_scrutinee::parameters_may_change(
+                    &owner_body_after_signature(owner),
+                    &scrutinee,
+                    &declared,
+                ) {
+                    return None;
+                }
+                (ScrutineeBinding::Tuple(positions), None, None)
             } else {
                 let parameter = field
                     .as_ref()
@@ -744,11 +770,13 @@ impl ArmSelector {
         };
         let demote = |heads: &mut Vec<PatternHead>| {
             for head in heads.iter_mut() {
-                if let PatternHead::Binding(name) = head
-                    && resolves(name)
-                {
-                    *head = PatternHead::Opaque;
-                }
+                tuple_scrutinee::for_each_head(head, &mut |head| {
+                    if let PatternHead::Binding(name) = head
+                        && resolves(name)
+                    {
+                        *head = PatternHead::Opaque;
+                    }
+                });
             }
         };
         demote(&mut self.alternatives);
@@ -769,7 +797,9 @@ impl ArmSelector {
         self.declared_variants = declared;
         let resolve = |heads: &mut Vec<PatternHead>, selector: &Self| {
             for head in heads.iter_mut() {
-                *head = selector.resolve_head(std::mem::replace(head, PatternHead::Opaque));
+                tuple_scrutinee::for_each_head(head, &mut |head| {
+                    *head = selector.resolve_head(std::mem::replace(head, PatternHead::Opaque));
+                });
             }
         };
         let mut alternatives = std::mem::take(&mut self.alternatives);
@@ -839,6 +869,20 @@ impl ArmSelector {
     /// variants, or of the scrutinee type's name from outside the
     /// workspace. A file whose imports were not read is ambiguous.
     fn input_import_ambiguous(&self, test: &TestSummary, input: &str) -> bool {
+        if self.test_imports.is_none() {
+            return false;
+        }
+        if matches!(self.binding, ScrutineeBinding::Tuple(_)) {
+            return tuple_scrutinee::components_of(input).is_none_or(|components| {
+                components
+                    .iter()
+                    .any(|component| self.input_import_ambiguous_one(test, component))
+            });
+        }
+        self.input_import_ambiguous_one(test, input)
+    }
+
+    fn input_import_ambiguous_one(&self, test: &TestSummary, input: &str) -> bool {
         let Some(test_imports) = &self.test_imports else {
             return false;
         };
@@ -957,8 +1001,8 @@ impl ArmSelector {
             .any(|call| {
                 call.span == (0, operand.len())
                     && self
-                        .call_input(&call)
-                        .is_some_and(|input| self.judge(input) == ArmSelection::Selects)
+                        .call_input_text(&call)
+                        .is_some_and(|input| self.judge(&input) == ArmSelection::Selects)
             })
     }
 
@@ -1234,12 +1278,12 @@ impl ArmSelector {
                 return None;
             }
             for call in calls {
-                let input = self.call_input(&call)?;
-                if self.input_import_ambiguous(test, input) {
+                let input = self.call_input_text(&call)?;
+                if self.input_import_ambiguous(test, &input) {
                     return None;
                 }
                 inputs.push(input.to_string());
-                selection = combine(selection, self.judge(input));
+                selection = combine(selection, self.judge(&input));
             }
         }
         Some(ObservedArmInputs { inputs, selection })
@@ -1275,18 +1319,32 @@ impl ArmSelector {
                     .count();
                 calls.len() == line_mentions
                     && calls.iter().any(|call| {
-                        self.call_input(call).is_some_and(|input| {
-                            !self.input_import_ambiguous(test, input)
-                                && self.judge(input) == ArmSelection::Selects
+                        self.call_input_text(call).is_some_and(|input| {
+                            !self.input_import_ambiguous(test, &input)
+                                && self.judge(&input) == ArmSelection::Selects
                         })
                     })
             })
     }
 
+    /// The scrutinee input a call passes, as one text: the argument (or
+    /// receiver, or projected field) itself, or for a tuple scrutinee the
+    /// arguments at its positions written as one tuple.
+    fn call_input_text<'a>(&self, call: &OwnerCall<'a>) -> Option<std::borrow::Cow<'a, str>> {
+        if let ScrutineeBinding::Tuple(positions) = &self.binding {
+            return tuple_scrutinee::call_tuple_input(&call.arguments, positions)
+                .map(std::borrow::Cow::Owned);
+        }
+        self.call_input(call).map(std::borrow::Cow::Borrowed)
+    }
+
+    /// The one argument text a single scrutinee reads; `None` for a tuple
+    /// scrutinee, whose input spans several arguments.
     fn call_input<'a>(&self, call: &OwnerCall<'a>) -> Option<&'a str> {
-        let input = match self.binding {
+        let input = match &self.binding {
             ScrutineeBinding::Receiver => call.receiver,
-            ScrutineeBinding::Parameter(index) => call.arguments.get(index).copied(),
+            ScrutineeBinding::Parameter(index) => call.arguments.get(*index).copied(),
+            ScrutineeBinding::Tuple(_) => None,
         }?;
         match &self.field_selector {
             Some(field) => field.project(input),
@@ -1300,6 +1358,9 @@ impl ArmSelector {
     /// with a provably unequal result is `Selects` (it discriminates the
     /// change), and everything else is `Unknown`.
     fn judge(&self, input: &str) -> ArmSelection {
+        if matches!(self.binding, ScrutineeBinding::Tuple(_)) {
+            return self.judge_head(tuple_scrutinee::tuple_input(input));
+        }
         // `Priority::Low` is not `Level::Low`: a qualifier other than the
         // scrutinee's type (or `Self`) names another enum's variant.
         if let Some(qualifier) = input_qualifier(input)
@@ -1336,6 +1397,10 @@ impl ArmSelector {
                 }),
             (Some(_), _) => PatternHead::Opaque,
         };
+        self.judge_head(input)
+    }
+
+    fn judge_head(&self, input: PatternHead) -> ArmSelection {
         if input == PatternHead::Opaque {
             return ArmSelection::Unknown;
         }
@@ -1505,9 +1570,12 @@ fn judge_alternative(alternative: &PatternHead, input: &PatternHead) -> ArmSelec
                 ArmSelection::SelectsOther
             }
         }
+        (PatternHead::Tuple(patterns), PatternHead::Tuple(inputs)) => {
+            tuple_scrutinee::judge_tuple(patterns, inputs)
+        }
         (
             PatternHead::CatchAll | PatternHead::Binding(_),
-            PatternHead::Literal(_) | PatternHead::Variant { .. },
+            PatternHead::Literal(_) | PatternHead::Variant { .. } | PatternHead::Tuple(_),
         ) => ArmSelection::Selects,
         _ => ArmSelection::Unknown,
     }
@@ -1642,6 +1710,9 @@ fn top_level_alternatives(pattern: &str) -> Option<Vec<&str>> {
 }
 
 fn pattern_head(alternative: &str) -> PatternHead {
+    if let Some(tuple) = tuple_scrutinee::tuple_pattern(alternative, pattern_head) {
+        return tuple;
+    }
     if let Some(literal) = literal_value(alternative) {
         return PatternHead::Literal(literal);
     }
@@ -2843,6 +2914,7 @@ fn enclosing_match(
     if !(scrutinee == "*self"
         || is_identifier(scrutinee) && !is_variant_name(scrutinee)
         || integer_scrutinee(scrutinee).is_some()
+        || tuple_scrutinee::scrutinee_parameters(scrutinee).is_some()
         || scrutinee.split_once('.').is_some_and(|(base, field)| {
             is_identifier(base) && !is_variant_name(base) && is_identifier(field)
         }))
@@ -3293,8 +3365,12 @@ fn owner_body_after_signature(owner: &FunctionSummary) -> String {
 /// inside call arguments (`f(x)`) also refuses: telling it from a pattern
 /// position needs a parser.
 fn parameter_may_change(owner: &FunctionSummary, name: &str, mutable: bool) -> bool {
-    let body = owner_body_after_signature(owner);
-    whole_word_offsets(&body, name).into_iter().any(|offset| {
+    parameter_may_change_in(&owner_body_after_signature(owner), name, mutable)
+}
+
+/// `parameter_may_change` over an owner body after its signature, masked.
+fn parameter_may_change_in(body: &str, name: &str, mutable: bool) -> bool {
+    whole_word_offsets(body, name).into_iter().any(|offset| {
         let prefix = body[..offset].trim_end();
         let suffix = body[offset + name.len()..].trim_start();
         if prefix.ends_with("match") && suffix.starts_with('{') {
