@@ -82,7 +82,7 @@ Updated:
 ## Pending — rust_macro_declared_flags_vec_contains (8)
 
 Reason:
-RIPR-SPEC-0240: without confirmed reach the hand-written test step checks existing tests first (#2379)
+RIPR-SPEC-0122: without confirmed reach the hand-written test step checks existing tests first (#2379)
 
 Command:
 `cargo xtask goldens bless rust_macro_declared_flags_vec_contains --reason "..."`

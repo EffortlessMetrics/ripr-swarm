@@ -279,7 +279,7 @@ Updated:
 ## Pending — glob_import_qualified_other_module (24)
 
 Reason:
-RIPR-SPEC-0240: without confirmed reach the hand-written test step checks existing tests first (#2379)
+RIPR-SPEC-0122: without confirmed reach the hand-written test step checks existing tests first (#2379)
 
 Command:
 `cargo xtask goldens bless glob_import_qualified_other_module --reason "..."`

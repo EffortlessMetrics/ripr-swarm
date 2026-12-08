@@ -459,7 +459,7 @@ Updated:
 ## Pending — owner_return_pin_out_of_line_test_module_shadow (37)
 
 Reason:
-RIPR-SPEC-0240: without confirmed reach the hand-written test step checks existing tests first (#2379)
+RIPR-SPEC-0122: without confirmed reach the hand-written test step checks existing tests first (#2379)
 
 Command:
 `cargo xtask goldens bless owner_return_pin_out_of_line_test_module_shadow --reason "..."`
