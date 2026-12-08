@@ -40,7 +40,7 @@ jobs:
           bin=target/release/ripr; [ -f "$bin.exe" ] && bin="$bin.exe"
           python scratch/xplat/sweep.py run --repo . --bin "$bin" --work "$RUNNER_TEMP/xs" --out "$RUNNER_TEMP/out-${{ runner.os }}" --toolchain "$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)"
       - name: Pack
-        run: tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/out-${{ runner.os }}.tgz" "out-${{ runner.os }}"
+        run: cd "$RUNNER_TEMP" && tar -czf "out-${{ runner.os }}.tgz" "out-${{ runner.os }}"
       - uses: actions/upload-artifact@v4
         with:
           name: out-${{ runner.os }}
