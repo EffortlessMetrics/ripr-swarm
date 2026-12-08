@@ -1009,6 +1009,34 @@ fn a_custom_lib_path_root_names_the_library() -> Result<(), String> {
 }
 
 #[test]
+fn parsed_manifest_memo_is_keyed_by_text_not_by_path() -> Result<(), String> {
+    // Identical text shares one parse; any byte difference parses afresh.
+    let first = parse_manifest(PRICING).ok_or("PRICING parses")?;
+    let again = parse_manifest(PRICING).ok_or("PRICING parses again")?;
+    assert!(Arc::ptr_eq(&first, &again));
+    let edited = format!("{PRICING}[lib]\npath = \"lib/core.rs\"\n");
+    let other = parse_manifest(&edited).ok_or("edited manifest parses")?;
+    assert!(!Arc::ptr_eq(&first, &other));
+    assert!(other.get("lib").is_some() && first.get("lib").is_none());
+    // A parse failure is answered as a failure every time.
+    assert!(parse_manifest("[package\nname = 1").is_none());
+    assert!(parse_manifest("[package\nname = 1").is_none());
+
+    // The same manifest path rewritten between analyses is read anew: the
+    // memo never answers for a path, only for the exact bytes read there.
+    let custom = format!("{PRICING}[lib]\npath = \"lib/core.rs\"\n");
+    let root = temp_workspace("manifest-memo", &[("pricing/Cargo.toml", custom.as_str())])?;
+    let file = Path::new("pricing/lib/core.rs");
+    let before = MemberCrates::new(&root).is_custom_lib_path_root(file);
+    std::fs::write(root.join("pricing/Cargo.toml"), PRICING).map_err(|error| error.to_string())?;
+    let after = MemberCrates::new(&root).is_custom_lib_path_root(file);
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(before, "the custom [lib] path root is recognized");
+    assert!(!after, "the rewritten manifest no longer moves the root");
+    Ok(())
+}
+
+#[test]
 fn only_a_manifest_moved_lib_path_is_a_custom_root() -> Result<(), String> {
     let custom = format!("{PRICING}[lib]\npath = \"lib/core.rs\"\n");
     let escaping = format!("{PRICING}[lib]\npath = \"../pricing2/lib.rs\"\n");
