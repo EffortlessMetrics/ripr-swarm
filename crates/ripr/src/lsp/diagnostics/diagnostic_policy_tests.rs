@@ -1403,7 +1403,8 @@ fn withheld_static_gap_findings_publish_one_passive_hint_per_file() -> Result<()
 
 /// #11798 negative controls: the full profile publishes the real
 /// diagnostics (no duplicate marker), a finding that is already published
-/// gets no marker, and neither does an `*_unknown` or non-current one.
+/// gets no marker, and neither does a non-current one; an `*_unknown` one
+/// gets the unknown-share marker (#17414).
 #[test]
 fn withheld_static_gap_marker_stays_silent_for_every_other_case() {
     let withheld = static_policy_finding("src/lib.rs", 3, "probe:w", ExposureClass::NoStaticPath);
@@ -1443,11 +1444,25 @@ fn withheld_static_gap_marker_stays_silent_for_every_other_case() {
         "a finding already published gets no marker"
     );
 
+    // #17414: a withheld `*_unknown` finding now gets the passive marker too
+    // (a file whose only change ripr could not classify must not read clean),
+    // with its own typed kind and wording, never the static-gap claim.
     let mut unknown = withheld.clone();
     unknown.class = ExposureClass::StaticUnknown;
+    let unknown_markers = withheld_markers(LspDiagnosticProfile::Actionable, &[unknown]);
+    let unknown_markers = unknown_markers.values().flatten().collect::<Vec<_>>();
+    assert_eq!(unknown_markers.len(), 1, "one marker for the unknown share");
     assert!(
-        withheld_markers(LspDiagnosticProfile::Actionable, &[unknown]).is_empty(),
-        "*_unknown findings keep their own disclosure"
+        unknown_markers.iter().all(|marker| {
+            marker.data.as_ref().is_some_and(|data| {
+                data["kind"] == "unknown_findings_withheld"
+                    && data["classes"] == serde_json::json!(["static_unknown"])
+            }) && marker
+                .message
+                .contains("could not tell from reading the code")
+                && !marker.message.contains("no static test path")
+        }),
+        "unknown marker shape: {unknown_markers:?}"
     );
 
     let mut stale = withheld.clone();

@@ -462,6 +462,15 @@ fn handshake_with_capabilities(
     root_uri: &str,
     capabilities: serde_json::Value,
 ) -> Result<(), String> {
+    handshake_with_profile(session, root_uri, capabilities, "full")
+}
+
+fn handshake_with_profile(
+    session: &mut SpawnSession,
+    root_uri: &str,
+    capabilities: serde_json::Value,
+    diagnostic_profile: &str,
+) -> Result<(), String> {
     let initialize = session.request(
         "initialize",
         serde_json::json!({
@@ -470,7 +479,7 @@ fn handshake_with_capabilities(
             "initializationOptions": {
                 "baseRef": "HEAD",
                 "checkMode": "instant",
-                "diagnosticProfile": "full"
+                "diagnosticProfile": diagnostic_profile
             },
             "capabilities": capabilities,
         }),
@@ -1267,5 +1276,155 @@ fn spawned_server_negotiates_related_information_on_ordinary_pushes() -> Result<
         shutdown_exit_and_wait(&mut session)?;
     }
     assert_eq!(projections[0], projections[1]);
+    Ok(())
+}
+
+/// A committed crate whose only change is a boundary on a computed local
+/// (`scaled > 30` to `>=`) that a test reaches with a literal on one side
+/// only: `ripr check` leads with an `infection_unknown` finding (the strsim
+/// shape from #17414).
+fn unknown_boundary_fixture_root(name: &str) -> Result<FixtureRoot, String> {
+    let fixture = unique_fixture_root(name)?;
+    fs::create_dir_all(fixture.path.join("src")).map_err(|err| format!("create src: {err}"))?;
+    fs::create_dir_all(fixture.path.join("tests")).map_err(|err| format!("create tests: {err}"))?;
+    fs::write(
+        fixture.path.join("Cargo.toml"),
+        "[package]\nname = \"scaled\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .map_err(|err| format!("write Cargo.toml: {err}"))?;
+    let lib = "pub fn bonus(points: u32) -> u32 {\n    let scaled = points * 3;\n    if scaled > 30 {\n        return scaled + 5;\n    }\n    scaled\n}\n";
+    fs::write(fixture.path.join("src/lib.rs"), lib).map_err(|err| format!("write lib: {err}"))?;
+    fs::write(
+        fixture.path.join("tests/bonus.rs"),
+        "#[test]\nfn bonus_is_positive() {\n    assert!(scaled::bonus(4) > 0);\n}\n",
+    )
+    .map_err(|err| format!("write test: {err}"))?;
+    fixture_git_ok(&fixture.path, &["init", "-q"])?;
+    fixture_git_ok(&fixture.path, &["add", "-A"])?;
+    fixture_git_ok(
+        &fixture.path,
+        &[
+            "-c",
+            "user.email=ripr-test@example.com",
+            "-c",
+            "user.name=ripr-test",
+            "-c",
+            "commit.gpgSign=false",
+            "commit",
+            "-qm",
+            "fixture baseline",
+        ],
+    )?;
+    let changed = lib.replace("scaled > 30", "scaled >= 30");
+    fs::write(fixture.path.join("src/lib.rs"), changed)
+        .map_err(|err| format!("write changed lib: {err}"))?;
+    Ok(fixture)
+}
+
+/// Refresh the unknown-boundary fixture under `profile` and return the last
+/// status plus the last `src/lib.rs` diagnostics array.
+fn refresh_unknown_boundary(
+    fixture: &FixtureRoot,
+    profile: &str,
+) -> Result<(serde_json::Value, Vec<serde_json::Value>), String> {
+    let root_uri = file_uri_for_fixture(&fixture.path)?;
+    let lib_uri = file_uri_for_fixture(&fixture.path.join("src").join("lib.rs"))?;
+    let mut session = SpawnSession::spawn(None)?;
+    handshake_with_profile(&mut session, &root_uri, serde_json::json!({}), profile)?;
+    let (notifications, refresh) = collect_refresh(&mut session)?;
+    expect_result(&refresh, "ripr.refresh")?;
+    let status = analysis_status_params(&notifications)
+        .last()
+        .cloned()
+        .ok_or_else(|| format!("{profile} refresh published no analysis status"))?;
+    let diagnostics = last_lib_publish(&lib_uri, &notifications)
+        .and_then(|message| message["params"]["diagnostics"].as_array().cloned())
+        .unwrap_or_default();
+    shutdown_exit_and_wait(&mut session)?;
+    Ok((status, diagnostics))
+}
+
+/// #17414: a file whose only changed behavior is a withheld `*_unknown`
+/// finding must not read clean under the default actionable profile. The
+/// production refresh publishes one passive withheld marker naming the
+/// unknown share (no finding code, no finding identity), the status still
+/// counts it, and the full profile publishes the finding itself with no
+/// marker.
+#[test]
+fn withheld_unknown_finding_gets_a_passive_file_marker_under_the_actionable_profile()
+-> Result<(), String> {
+    const MARKER: &str = "ripr-diagnostic-preview-withheld";
+    let fixture = unknown_boundary_fixture_root("withheld-unknown-marker")?;
+
+    let (status, diagnostics) = refresh_unknown_boundary(&fixture, "actionable")?;
+    let withheld = &status["withheld_findings"];
+    let unknown_classes = withheld["classes"]
+        .as_array()
+        .map(|classes| {
+            classes
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .filter(|class| class.ends_with("_unknown"))
+                .count()
+        })
+        .unwrap_or(0);
+    if withheld["count"].as_u64() != Some(1) || unknown_classes != 1 {
+        return Err(format!(
+            "the fixture must withhold exactly one *_unknown finding: {withheld}"
+        ));
+    }
+    if diagnostics
+        .iter()
+        .any(|diagnostic| FINDING_CODES.contains(&diagnostic["code"].as_str().unwrap_or_default()))
+    {
+        return Err(format!(
+            "the actionable profile must not publish the unknown finding itself: {diagnostics:?}"
+        ));
+    }
+    let markers: Vec<_> = diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic["code"].as_str() == Some(MARKER))
+        .collect();
+    let [marker] = markers.as_slice() else {
+        return Err(format!(
+            "expected exactly one withheld marker on src/lib.rs: {diagnostics:?}"
+        ));
+    };
+    if marker["severity"].as_u64() != Some(4)
+        || marker["data"]["kind"].as_str() != Some("unknown_findings_withheld")
+        || marker["data"].get("finding_id").is_some()
+    {
+        return Err(format!(
+            "the marker must be a passive unknown Hint: {marker}"
+        ));
+    }
+    let message = marker["message"].as_str().unwrap_or_default();
+    if !message.contains("could not tell from reading the code")
+        || message.contains("no static test path")
+    {
+        return Err(format!(
+            "the marker must describe the unknown share: {message}"
+        ));
+    }
+
+    // Control: the full profile publishes the finding and no marker.
+    let (_, full) = refresh_unknown_boundary(&fixture, "full")?;
+    if full
+        .iter()
+        .any(|diagnostic| diagnostic["code"].as_str() == Some(MARKER))
+    {
+        return Err(format!(
+            "the full profile must not carry the marker: {full:?}"
+        ));
+    }
+    if !full.iter().any(|diagnostic| {
+        diagnostic["code"]
+            .as_str()
+            .is_some_and(|code| code.ends_with("_unknown"))
+    }) {
+        return Err(format!(
+            "the full profile must publish the unknown finding: {full:?}"
+        ));
+    }
     Ok(())
 }
