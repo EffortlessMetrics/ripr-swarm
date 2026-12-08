@@ -171,20 +171,17 @@ pub(super) fn doctor(args: &[String]) -> Result<(), CommandError> {
                 signal_hook::flag::register_conditional_default(signal, Arc::clone(&native));
             let cancellation = signal_hook::flag::register(signal, Arc::clone(&interrupted));
             let force = signal_hook::flag::register(signal, Arc::clone(&native));
-            if let (Ok(conditional), Ok(cancellation), Ok(force)) =
-                (conditional, cancellation, force)
-            {
-                registrations.push((conditional, cancellation, force));
-            } else {
-                native.store(true, Ordering::SeqCst);
-                if let Ok(id) = conditional {
-                    signal_hook::low_level::unregister(id);
+            match (conditional, cancellation, force) {
+                (Ok(conditional), Ok(cancellation), Ok(force)) => {
+                    registrations.push((conditional, cancellation, force));
                 }
-                if let Ok(id) = cancellation {
-                    signal_hook::low_level::unregister(id);
-                }
-                if let Ok(id) = force {
-                    signal_hook::low_level::unregister(id);
+                (conditional, cancellation, force) => {
+                    // A partial registration falls back to native signal
+                    // handling and releases whatever did register.
+                    native.store(true, Ordering::SeqCst);
+                    for id in [conditional, cancellation, force].into_iter().flatten() {
+                        signal_hook::low_level::unregister(id);
+                    }
                 }
             }
         }
