@@ -558,6 +558,16 @@ fn limited_journey_hidden_stub_candidates_preserve_currentness_and_window() {
         .stop_reasons
         .push(crate::domain::StopReason::TransitiveReachUnresolved);
     assert!(candidates(&rows).is_empty());
+    // A gap the admission policy withheld claims no missing test, so it
+    // offers no stub or hand-written test step either; the same row without
+    // that stop reason stays a candidate (the control).
+    let mut withheld = rows[2].clone();
+    withheld.source_currentness = SourceCurrentness::CandidateCurrent;
+    assert_eq!(candidates(&[withheld.clone()]), vec!["hidden:2"]);
+    withheld
+        .stop_reasons
+        .push(crate::domain::StopReason::GapEvidenceUnresolved);
+    assert!(candidates(&[withheld]).is_empty());
 }
 
 #[test]
