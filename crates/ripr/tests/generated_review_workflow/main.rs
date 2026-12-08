@@ -5094,6 +5094,7 @@ fn summary_step_updates_the_bot_comment_it_posted_before() -> Result<(), Box<dyn
             serde_json::json!({
                 "comments": [{
                     "seam": {"file": "src/lib.rs", "line": 2},
+                    "placement": {"mode": "exact_seam_line", "path": "src/lib.rs", "line": 2},
                     "owner": "src/lib.rs::discount",
                     "kind": "predicate_boundary",
                     "missing_discriminator": "5 (equality boundary)"
