@@ -405,7 +405,7 @@ that needs the tuning.
 | `RIPR_TS_MAX_WORKSPACE_READ_BYTES` | `67108864` (64 MiB) | Aggregate TypeScript/JavaScript source-read budget per analysis run. Exhaustion produces the named `workspace_read_budget_exhausted` limitation, folded into the same bounded sampled disclosure as `file_read_capped`. Invalid or zero values use the default bound. |
 | `RIPR_NO_IMPACT_FAST_PATH` | eligible when unset | Set exactly `0` to disable the warm no-impact fast path and force the conservative scoped path. Other values leave the fast path eligible; eligibility still depends on current input and cache identity. |
 | `RIPR_REPO_EXPOSURE_LATENCY_TRACE` | off when unset | When present, emits diagnostic phase/cache trace lines for repo-exposure analysis, plus one end-of-run `ripr_resource_cost_receipt` line carrying the process's own CPU time and peak resident memory, and one `ripr_cache_family_store_receipt` line naming classified-seam and corpus-fingerprint store failures (an empty row list when healthy), and one `ripr_work_counts` line with this process's real parse counts per language (#17484). Presence enables tracing even if the value is empty or `0`; it does not change the analysis verdict. Everything goes to stderr, so stdout JSON is unchanged. Linux and Windows observe both figures; any other host, or a failed source read, names an explicit unavailable state and reports no number. |
-| `RIPR_REPO_EXPOSURE_LATENCY_RECEIPT_TOKEN` | unset | Only read with `RIPR_REPO_EXPOSURE_LATENCY_TRACE`. A harness that scrapes the stderr receipts sets a fresh per-xtask-process (not per-run) 1-64 character ASCII alphanumeric value; the `ripr_file_fact_cache_receipt`, `ripr_cache_family_store_receipt` and `ripr_resource_cost_receipt` lines then read `<prefix> token=<value> <json>` and the phase lines read `ripr_repo_exposure_latency token=<value> phase=...`, so a line that only starts with the prefix is not trusted. It is an anti-forgery marker for text echoed from the analyzed repository, not a secret from the analyzer process itself. Unset or invalid, the lines keep the plain `<prefix> <json>` shape. It authenticates a line's origin for the harness; it changes no analysis verdict. |
+| `RIPR_REPO_EXPOSURE_LATENCY_RECEIPT_TOKEN` | unset | Only read with `RIPR_REPO_EXPOSURE_LATENCY_TRACE`. A harness that scrapes the stderr receipts sets a fresh per-xtask-process (not per-run) 1-64 character ASCII alphanumeric value; the `ripr_file_fact_cache_receipt`, `ripr_cache_family_store_receipt`, `ripr_resource_cost_receipt` and `ripr_work_counts` lines then read `<prefix> token=<value> <json>` and the phase lines read `ripr_repo_exposure_latency token=<value> phase=...`, so a line that only starts with the prefix is not trusted. It is an anti-forgery marker for text echoed from the analyzed repository, not a secret from the analyzer process itself. Unset or invalid, the lines keep the plain `<prefix> <json>` shape. It authenticates a line's origin for the harness; it changes no analysis verdict. |
 | `RIPR_PERSIST_LATENCY_TRACE` | off when unset | When present, emits diagnostic `ripr_persist_latency` wall-clock lines for repair-attempt persist spans: baseline capture (git inventory, worktree identity, index records, stability recheck, serialize, write), per-artifact staging (read, write, digest), the persist total, and after-phase state recapture (`reevaluate_*`). Presence enables tracing even if the value is empty or `0`; it does not change any verdict. Everything goes to stderr, so stdout JSON is unchanged. |
 | `RIPR_GENERATED_AT` | unset (current time) | Pins `artifact.generated_at` in `check-findings-json`, `repo-exposure-json`, `repo-seams-json` and the `ripr pilot` `repo-exposure.json` to the given stamp, so two runs over the same inputs by the same build write the same bytes, `artifact.content_sha256` included (#14230). The value must be exactly `unix_ms:<milliseconds since the Unix epoch>` (for example `unix_ms:1778179200000`); any other non-empty value refuses the run instead of stamping the current time. Unset or empty stamps the current time. Set it only for the command that needs reproducible bytes: readers that age an artifact from its stamp see the pinned time, not the time of the run. The same pin also sets `written_at` in a `ripr receipt write` receipt (truncated to whole seconds; a stamp past year 9999 is refused) and `generated_at` in the legacy `ripr agent receipt`, `ripr first-action` and `ripr assistant-loop` documents, a baseline's `created_at`, and the PR review front panel, comment publish plan, policy readiness, report packet index, gap decision ledger and TypeScript limitation reports, so each of those repeats byte for byte too. The pin sets the stamp only; it never moves a deadline judgment. `ripr zero status` judges review deadlines against its own stamp, so it stays on the current time, and `ripr policy suppression-health` still compares expiry dates with today's date, so its findings can change across a deadline under one pin. It does not affect the badge `generated_at` or a `ripr feedback` record. |
 | `GITHUB_PR_LABELS`, `PR_LABELS` | empty | Labels for `ripr impacted-evidence` and its xtask counterpart. `GITHUB_PR_LABELS` takes precedence when readable (even if empty); `PR_LABELS` is the fallback. Comma, newline, and semicolon separators are accepted. CLI `--label`/`--labels` add to these labels; the combined set is trimmed, lowercased, deduplicated, and sorted. |
@@ -1251,8 +1251,9 @@ The `badge-plus-*` and `repo-badge-plus-*` formats read
 neutral "needs test-efficiency" badge and warns on stderr. See
 [Badge adoption](BADGE_ADOPTION.md).
 
-The `context` command does not accept `--format`; its output is always
-JSON-shaped, and `--json` is accepted for parity with `check`.
+The `context` command's output is always JSON: `--json` and `--format json`
+are accepted for parity with `check`, and `--format json-compact` removes JSON
+whitespace. Any other `--format` value is a usage error (exit 2).
 
 ## `ripr.toml`
 
@@ -1387,6 +1388,13 @@ SARIF finding result levels, the `severity` field of `ripr context` packets,
 `warning`, and `note`. Use suppressions for accepted debt; Finding severities
 cannot be `off`.
 
+`warning` is the only stronger level. `info` and `note` render the same way
+everywhere a level is shown: a GitHub `notice` annotation, a SARIF `note`
+result and an LSP Information diagnostic. The configured word itself is still
+printed in human output and JSON `severity`; human output shows a configured
+`warning` as `note` for base-side evidence or an unconfirmed test link. In
+`ripr agent brief` seam ordering, `info` sorts ahead of `note`.
+
 | Key | Default |
 | --- | --- |
 | `exposed` | `info` |
@@ -1402,7 +1410,8 @@ cannot be `off`.
 Seam severities apply to LSP seam diagnostics, SARIF seam results, the seam
 `severity` field in `review-comments` output, and agent results: agent-brief
 seam selection and its `severity` field, `ripr agent start` and `ripr agent
-card`. Valid values are `off`, `info`, `warning`, and `note`. A class set to `off` publishes no LSP diagnostic or SARIF result and is
+card`. Valid values are `off`, `info`, `warning`, and `note`; as for findings,
+`info` and `note` give the same LSP and SARIF level. A class set to `off` publishes no LSP diagnostic or SARIF result and is
 left out of agent results with the omission reason named (agent start and agent
 card refuse it); `review-comments` output still lists it, labelled `off`.
 `ripr check` findings use `[severity.findings]`.

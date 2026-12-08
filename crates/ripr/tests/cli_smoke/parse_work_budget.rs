@@ -12,7 +12,8 @@
 //! per test or per oracle multiplies a count and fails here; a counter that
 //! stopped counting falls under the floor.
 //!
-//! Measured 2026-12-08 on Linux x86_64 (dev profile), identical in every run:
+//! Measured 2026-12-08 on Linux x86_64 (dev profile, cold cache), identical in
+//! every run and with 1, 2 or 4 CPUs except the TypeScript worker count:
 //! Rust five-gap diff 149 file parses and 153 syntax parses, TypeScript five-gap
 //! diff 66 parse jobs on 3 workers, Python five-gap diff 123 module parses.
 //! Ceilings have about 25% headroom (more on the tiny worker count): a few
@@ -31,6 +32,7 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 pub(super) const TRACE_ENV: &str = "RIPR_REPO_EXPOSURE_LATENCY_TRACE";
 const LINE_PREFIX: &str = "ripr_work_counts ";
+const CACHE_ENV: &str = "RIPR_CACHE_DIR";
 
 /// One bounded count: `(field, floor, ceiling)`. Every other parse field must
 /// be zero, so a subject cannot quietly start parsing another language.
@@ -53,8 +55,11 @@ const RUST_BOUNDS: [Bound; 2] = [
     ("rust_syntax_parses", 75, 191),
 ];
 
-/// Measured 66 jobs on 3 workers. One worker per calling thread is the design
-/// (#17053); a worker per parse would start about one per job.
+/// Measured 66 jobs on every CPU count. Workers: 1 on one CPU, 3 on two or
+/// more, because TypeScript fact prefetch adds calling threads
+/// (`fact_prefetch::workers`, at most one per file in the window). One worker
+/// per calling thread is the design (#17053); a worker per parse would start
+/// about one per job.
 #[cfg(feature = "lang-typescript")]
 const TYPESCRIPT_BOUNDS: [Bound; 2] = [
     ("typescript_parse_jobs", 30, 82),
@@ -119,11 +124,21 @@ pub(super) fn judge(subject: &str, counts: [u64; 5], bounds: &[Bound]) -> Result
 }
 
 fn check_counts(project: &Path, diff: &str, expected_findings: usize) -> TestResult<[u64; 5]> {
+    let cache_dir = project
+        .join("parse-work-budget-cache")
+        .display()
+        .to_string();
     let output = run_command_with_env(
         env!("CARGO_BIN_EXE_ripr"),
         project,
         &["check", "--diff", diff, "--format", "json"],
-        &[(TRACE_ENV, "1"), ("RAYON_NUM_THREADS", "1")],
+        &[
+            (TRACE_ENV, "1"),
+            ("RAYON_NUM_THREADS", "1"),
+            // A cold cache inside the fresh workspace: an inherited, warm
+            // RIPR_CACHE_DIR skips parses (62 instead of 66 TypeScript jobs).
+            (CACHE_ENV, &cache_dir),
+        ],
     )?;
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "ripr check: {stderr}");
