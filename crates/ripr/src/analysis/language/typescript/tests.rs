@@ -416,8 +416,12 @@ fn assert_static_limit(finding: &Finding, kind: StaticLimitKind, expected_text: 
         finding.missing
     );
     let recommended = finding.recommended_next_step.as_deref().unwrap_or_default();
+    // #17401: the next step is the limit's user-facing guidance, never the
+    // analyzer's own repair route ("add ... support").
     assert!(
-        recommended.contains(expected_text) && recommended.contains("Repair route:"),
+        recommended.contains(expected_text)
+            && recommended.contains(kind.next_step().trim_end_matches('.'))
+            && !recommended.contains("Repair route:"),
         "expected limitation-oriented next step for {expected_text:?}, got {recommended:?}"
     );
     assert!(finding.activation.missing_discriminators.is_empty());

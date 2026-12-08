@@ -977,3 +977,15 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — typescript_static_limit_taxonomy (46)
+
+Reason:
+RIPR-SPEC-0027: a TypeScript static-limited finding's next step is the limit's user-facing guidance instead of the analyzer's repair route; recommendation text only, class and evidence unchanged (#17401)
+
+Command:
+`cargo xtask goldens bless typescript_static_limit_taxonomy --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

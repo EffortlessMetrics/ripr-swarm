@@ -883,8 +883,9 @@ completeness, with the shared repair-packet validator as the only authority:
   verified independently before acting.
 - When the packet is blocked but no actionability fields are missing and the
   finding carries a structured static-limit kind, the action names the real
-  blocker: the named static limitation holds the packet, and the operator
-  must resolve the limitation and rerun preview evidence before acting.
+  blocker: a named analysis limit, not a missing field, holds the packet, and
+  the operator follows the Next step (the limit's own user-facing guidance,
+  #17401) by hand, then reruns `ripr check`.
   Without a structured static-limit kind the finding falls through to the
   exposed and closed-packet rules below.
 - An `exposed` preview finding says there is no repair to make and must be

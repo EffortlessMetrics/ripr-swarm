@@ -670,3 +670,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — ts_cross_language_bridge_limit (38)
+
+Reason:
+RIPR-SPEC-0087: a TypeScript static-limited finding's next step is the limit's user-facing guidance instead of the analyzer's repair route; recommendation text only, class and evidence unchanged (#17401)
+
+Command:
+`cargo xtask goldens bless ts_cross_language_bridge_limit --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

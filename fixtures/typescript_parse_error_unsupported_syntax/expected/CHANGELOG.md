@@ -919,3 +919,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_parse_error_unsupported_syntax (44)
+
+Reason:
+RIPR-SPEC-0027: a TypeScript static-limited finding's next step is the limit's user-facing guidance instead of the analyzer's repair route; recommendation text only, class and evidence unchanged (#17401)
+
+Command:
+`cargo xtask goldens bless typescript_parse_error_unsupported_syntax --reason "..."`
+
+Updated:
+- `expected/human.txt`

@@ -919,3 +919,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_mocked_module_limit (42)
+
+Reason:
+RIPR-SPEC-0027: a TypeScript static-limited finding's next step is the limit's user-facing guidance instead of the analyzer's repair route; recommendation text only, class and evidence unchanged (#17401)
+
+Command:
+`cargo xtask goldens bless typescript_mocked_module_limit --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

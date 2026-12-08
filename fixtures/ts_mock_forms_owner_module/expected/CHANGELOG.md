@@ -476,3 +476,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — ts_mock_forms_owner_module (40)
+
+Reason:
+RIPR-SPEC-0026: a TypeScript static-limited finding's next step is the limit's user-facing guidance instead of the analyzer's repair route; recommendation text only, class and evidence unchanged (#17401)
+
+Command:
+`cargo xtask goldens bless ts_mock_forms_owner_module --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

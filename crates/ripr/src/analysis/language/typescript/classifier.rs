@@ -11722,10 +11722,14 @@ pub(crate) fn classify_resolved_owner(
         StageEvidence::new(discriminate_state, Confidence::Low, &discriminate_summary);
 
     let recommended = if let Some(limit) = &static_limit {
+        // #17401: the limit's `repair_route` names analyzer work ("add
+        // import graph support"), which a user cannot do; the next step is
+        // the limit's own user-facing guidance. The route stays in the
+        // `missing` evidence for analyzer triage.
         format!(
             "TypeScript preview advisory: static limit `{}`; {}; no actionable repair packet is emitted.",
             limit.kind.as_str(),
-            limit.repair_route
+            limit.kind.next_step().trim_end_matches('.')
         )
     } else {
         match &class {
