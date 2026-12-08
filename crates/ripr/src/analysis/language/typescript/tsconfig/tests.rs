@@ -1,12 +1,8 @@
 use super::*;
 use std::fs;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 fn temp_dir(label: &str) -> PathBuf {
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
+    let stamp = crate::testing::unique_temp_suffix();
     let dir = std::env::temp_dir().join(format!("ripr-tsconfig-{label}-{stamp}"));
     let _ = fs::create_dir_all(&dir);
     dir
@@ -539,6 +535,370 @@ fn returns_none_when_references_present() {
         r#"{"references":[{"path":"./pkg"}],"compilerOptions":{"baseUrl":".","paths":{}}}"#,
     );
     assert!(load_alias_map(&root).is_none());
+}
+
+/// The Vite template layout: a solution-style root that references
+/// `tsconfig.app.json` and `tsconfig.node.json` beside it.
+fn solution_root(label: &str, app: &str) -> PathBuf {
+    let root = temp_dir(label);
+    write(
+        &root,
+        "tsconfig.json",
+        r#"{"files":[],"references":[{"path":"./tsconfig.app.json"},{"path":"./tsconfig.node.json"}]}"#,
+    );
+    write(&root, "tsconfig.app.json", app);
+    write(
+        &root,
+        "tsconfig.node.json",
+        r#"{"compilerOptions":{"strict":true},"include":["vite.config.ts"]}"#,
+    );
+    write(&root, "src/owner.ts", "export const owner = 1;\n");
+    root
+}
+
+#[test]
+fn solution_style_root_resolves_through_its_referenced_sibling() -> Result<(), String> {
+    for (label, app) in [
+        (
+            "references-no-base-url",
+            r#"{"compilerOptions":{"paths":{"@/*":["./src/*"]}},"include":["src"]}"#,
+        ),
+        (
+            "references-base-url",
+            r#"{"compilerOptions":{"baseUrl":".","paths":{"@/*":["src/*"]}}}"#,
+        ),
+    ] {
+        let root = solution_root(label, app);
+        let map = load_alias_map(&root).ok_or("the solution config must load")?;
+        assert_eq!(
+            resolved(&map, "@/owner").as_deref(),
+            Some("src/owner.ts"),
+            "{label}"
+        );
+        assert_eq!(resolved(&map, "@/missing"), None, "{label}");
+        assert!(map.paths_key_matches("@/owner") && !map.is_empty());
+        for config in ["tsconfig.json", "tsconfig.app.json", "tsconfig.node.json"] {
+            assert!(map.models_config(&root.join(config)), "{label}: {config}");
+        }
+        assert!(!map.models_config(&root.join("tsconfig.spec.json")));
+        assert!(config_file_owns_paths(&root, &root.join("tsconfig.json")));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+    Ok(())
+}
+
+#[test]
+fn solution_style_root_own_paths_are_not_a_project() -> Result<(), String> {
+    // `"files": []` compiles nothing, so the root's own `paths` govern no
+    // importer: only the referenced project answers.
+    let root = solution_root(
+        "references-solution-own-paths",
+        r#"{"compilerOptions":{"paths":{"@/*":["./src/*"]}}}"#,
+    );
+    write(&root, "other/owner.ts", "export const decoy = 1;\n");
+    write(
+        &root,
+        "tsconfig.json",
+        r#"{"files":[],"compilerOptions":{"paths":{"@/*":["./other/*"],"root-only":["./other/owner.ts"]}},"references":[{"path":"./tsconfig.app.json"}]}"#,
+    );
+    let map = load_alias_map(&root).ok_or("the solution config must load")?;
+    assert_eq!(resolved(&map, "@/owner").as_deref(), Some("src/owner.ts"));
+    assert_eq!(resolved(&map, "root-only"), None);
+    assert!(!map.paths_key_matches("root-only"));
+
+    // Without `"files": []` the root compiles files too, so it is a
+    // project whose different answer must be respected.
+    write(
+        &root,
+        "tsconfig.json",
+        r#"{"compilerOptions":{"paths":{"@/*":["./other/*"]}},"references":[{"path":"./tsconfig.app.json"}]}"#,
+    );
+    let map = load_alias_map(&root).ok_or("the referencing config must load")?;
+    assert_eq!(resolved(&map, "@/owner"), None);
+    assert!(map.paths_key_matches("@/owner"));
+    // An `extends` could inherit `include`, so `"files": []` alone does
+    // not make the config solution-style.
+    write(&root, "base.json", r#"{"include":["other"]}"#);
+    write(
+        &root,
+        "tsconfig.json",
+        r#"{"extends":"./base.json","files":[],"compilerOptions":{"paths":{"@/*":["./other/*"]}},"references":[{"path":"./tsconfig.app.json"}]}"#,
+    );
+    let map = load_alias_map(&root).ok_or("the extending config must load")?;
+    assert_eq!(resolved(&map, "@/owner"), None);
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn referenced_siblings_must_agree_on_a_specifier() -> Result<(), String> {
+    let root = solution_root(
+        "references-disagree",
+        r#"{"compilerOptions":{"paths":{"@/*":["./src/*"],"app-only/*":["./src/*"]}}}"#,
+    );
+    write(&root, "spec/owner.ts", "export const decoy = 1;\n");
+    write(
+        &root,
+        "tsconfig.json",
+        r#"{"files":[],"references":[{"path":"./tsconfig.app.json"},{"path":"./tsconfig.spec.json"}]}"#,
+    );
+    // Same key, different file: which one applies depends on project
+    // membership, which is not modeled.
+    write(
+        &root,
+        "tsconfig.spec.json",
+        r#"{"compilerOptions":{"paths":{"@/*":["./spec/*"]}}}"#,
+    );
+    let map = load_alias_map(&root).ok_or("the solution config must load")?;
+    assert_eq!(resolved(&map, "@/owner"), None);
+    assert_eq!(
+        map.unresolve_cause_for("@/owner"),
+        TsAliasUnresolveCause::CandidateUnresolved
+    );
+    // A key only one project declares is still answered by that project.
+    assert_eq!(
+        resolved(&map, "app-only/owner").as_deref(),
+        Some("src/owner.ts")
+    );
+    // One claiming project that cannot resolve leaves it unresolved.
+    write(
+        &root,
+        "tsconfig.spec.json",
+        r#"{"compilerOptions":{"paths":{"@/*":["./nowhere/*"]}}}"#,
+    );
+    let map = load_alias_map(&root).ok_or("the solution config must load")?;
+    assert_eq!(resolved(&map, "@/owner"), None);
+    // Agreement, here through a shared base both siblings extend.
+    write(
+        &root,
+        "tsconfig.base.json",
+        r#"{"compilerOptions":{"paths":{"@/*":["./src/*"]}}}"#,
+    );
+    for sibling in ["tsconfig.app.json", "tsconfig.spec.json"] {
+        write(&root, sibling, r#"{"extends":"./tsconfig.base.json"}"#);
+    }
+    let map = load_alias_map(&root).ok_or("the solution config must load")?;
+    assert_eq!(resolved(&map, "@/owner").as_deref(), Some("src/owner.ts"));
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn siblings_extending_the_referencing_root_inherit_its_paths() -> Result<(), String> {
+    // The Angular layout: the root declares `paths` and references
+    // projects that extend it. A base's `references` are not inherited.
+    let root = temp_dir("references-angular");
+    write(
+        &root,
+        "tsconfig.json",
+        r#"{"files":[],"compilerOptions":{"baseUrl":"./","paths":{"@app/*":["src/app/*"]}},"references":[{"path":"./tsconfig.app.json"},{"path":"./tsconfig.spec.json"}]}"#,
+    );
+    for sibling in ["tsconfig.app.json", "tsconfig.spec.json"] {
+        write(&root, sibling, r#"{"extends":"./tsconfig.json"}"#);
+    }
+    write(&root, "src/app/owner.ts", "export const owner = 1;\n");
+    let map = load_alias_map(&root).ok_or("the Angular layout must load")?;
+    assert_eq!(
+        resolved(&map, "@app/owner").as_deref(),
+        Some("src/app/owner.ts")
+    );
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn an_unclaiming_project_with_a_base_url_can_still_answer() -> Result<(), String> {
+    // The tools project has no key for `lib/*`, but its `baseUrl` makes
+    // `tsc` look for `tools/lib/owner` first. Membership is not modeled,
+    // so the app's alias is credited only when nothing sits there.
+    let app = r#"{"compilerOptions":{"paths":{"lib/*":["./src/*"]}}}"#;
+    let root = solution_root("references-base-url-competes", app);
+    write(
+        &root,
+        "tsconfig.node.json",
+        r#"{"compilerOptions":{"baseUrl":"./tools"},"include":["tools"]}"#,
+    );
+    let map = load_alias_map(&root).ok_or("the solution-style root must load")?;
+    assert_eq!(resolved(&map, "lib/owner").as_deref(), Some("src/owner.ts"));
+    write(&root, "tools/lib/owner.ts", "export const owner = 2;\n");
+    assert_eq!(resolved(&map, "lib/owner"), None);
+    assert!(map.paths_key_matches("lib/owner"));
+    // A declaration file there is just as much an answer.
+    let _ = fs::remove_file(root.join("tools/lib/owner.ts"));
+    assert_eq!(resolved(&map, "lib/owner").as_deref(), Some("src/owner.ts"));
+    write(&root, "tools/lib/owner.d.ts", "export {};\n");
+    assert_eq!(resolved(&map, "lib/owner"), None);
+    assert!(map.base_url_in_effect());
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn unreadable_or_nested_references_fail_closed() {
+    let app = r#"{"compilerOptions":{"paths":{"@/*":["./src/*"]}}}"#;
+    for (label, root_config, extra) in [
+        (
+            "missing-target",
+            r#"{"files":[],"references":[{"path":"./tsconfig.app.json"},{"path":"./tsconfig.gone.json"}]}"#,
+            None,
+        ),
+        (
+            "outside-root",
+            r#"{"files":[],"references":[{"path":"./tsconfig.app.json"},{"path":"../outside/tsconfig.json"}]}"#,
+            None,
+        ),
+        (
+            "not-an-array",
+            r#"{"files":[],"references":{"path":"./tsconfig.app.json"}}"#,
+            None,
+        ),
+        (
+            "entry-without-path",
+            r#"{"files":[],"references":[{"path":"./tsconfig.app.json"},{}]}"#,
+            None,
+        ),
+        (
+            "self-reference",
+            r#"{"files":[],"references":[{"path":"./tsconfig.app.json"},{"path":"./tsconfig.json"}]}"#,
+            None,
+        ),
+        (
+            "sibling-with-references",
+            r#"{"files":[],"references":[{"path":"./tsconfig.app.json"},{"path":"./tsconfig.lib.json"}]}"#,
+            Some((
+                "tsconfig.lib.json",
+                r#"{"references":[{"path":"./tsconfig.app.json"}]}"#,
+            )),
+        ),
+        (
+            "sibling-unparseable",
+            r#"{"files":[],"references":[{"path":"./tsconfig.app.json"},{"path":"./tsconfig.lib.json"}]}"#,
+            Some(("tsconfig.lib.json", "{ not json")),
+        ),
+        (
+            "sibling-package-extends",
+            r#"{"files":[],"references":[{"path":"./tsconfig.app.json"},{"path":"./tsconfig.lib.json"}]}"#,
+            Some(("tsconfig.lib.json", r#"{"extends":"@scope/tsconfig"}"#)),
+        ),
+    ] {
+        let root = solution_root(&format!("references-closed-{label}"), app);
+        // Control: the same root loads before the reference is broken,
+        // so a refusal below is about the reference and not the setup.
+        assert!(load_alias_map(&root).is_some(), "{label}: control");
+        write(&root, "tsconfig.json", root_config);
+        assert_eq!(
+            fs::read_to_string(root.join("tsconfig.json"))
+                .ok()
+                .as_deref(),
+            Some(root_config),
+            "{label}: fixture"
+        );
+        if let Some((name, body)) = extra {
+            write(&root, name, body);
+            assert_eq!(
+                fs::read_to_string(root.join(name)).ok().as_deref(),
+                Some(body),
+                "{label}: fixture"
+            );
+        }
+        assert!(load_alias_map(&root).is_none(), "{label}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[test]
+fn references_to_other_directories_leave_the_config_its_own_paths() -> Result<(), String> {
+    let root = temp_dir("references-other-dirs");
+    write(
+        &root,
+        "tsconfig.json",
+        r#"{"compilerOptions":{"paths":{"@/*":["./src/*"]}},"references":[{"path":"./packages/lib"},{"path":"packages/tool/tsconfig.build.json"}]}"#,
+    );
+    write(
+        &root,
+        "packages/lib/tsconfig.json",
+        r#"{"compilerOptions":{"paths":{"@/*":["./lib-src/*"]}}}"#,
+    );
+    write(&root, "packages/tool/tsconfig.build.json", "{}");
+    write(&root, "src/owner.ts", "export const owner = 1;\n");
+    let map = load_alias_map(&root).ok_or("in-root references must not refuse the config")?;
+    assert_eq!(resolved(&map, "@/owner").as_deref(), Some("src/owner.ts"));
+    assert!(!map.models_config(&root.join("packages/lib/tsconfig.json")));
+    // A solution-style root with no same-directory project declares
+    // nothing an importer here could use.
+    write(
+        &root,
+        "tsconfig.json",
+        r#"{"files":[],"references":[{"path":"./packages/lib"}]}"#,
+    );
+    assert!(load_alias_map(&root).is_none());
+    // `references` on an `extends` base are never inherited.
+    write(
+        &root,
+        "tsconfig.json",
+        r#"{"extends":"./tsconfig.base.json"}"#,
+    );
+    write(
+        &root,
+        "tsconfig.base.json",
+        r#"{"compilerOptions":{"paths":{"@/*":["./src/*"]}},"references":[{"path":"./tsconfig.gone.json"}]}"#,
+    );
+    let map = load_alias_map(&root).ok_or("a base's references must be ignored")?;
+    assert_eq!(resolved(&map, "@/owner").as_deref(), Some("src/owner.ts"));
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn nested_fingerprint_and_digest_follow_a_referenced_sibling() -> Result<(), String> {
+    let root = temp_dir("references-fingerprint");
+    let files = vec![PathBuf::from("packages/a/src/owner.ts")];
+    write(
+        &root,
+        "packages/a/tsconfig.json",
+        r#"{"files":[],"references":[{"path":"./tsconfig.app.json"}]}"#,
+    );
+    write(
+        &root,
+        "packages/a/tsconfig.app.json",
+        r#"{"compilerOptions":{"paths":{"@/*":["./src/*"]}}}"#,
+    );
+    write(
+        &root,
+        "packages/a/src/owner.ts",
+        "export const owner = 1;\n",
+    );
+    write(
+        &root,
+        "packages/a/lib/owner.ts",
+        "export const other = 1;\n",
+    );
+    let empty = TsAliasMap::workspace_packages_only(&root, Default::default());
+    let nested = empty
+        .nested_for(&root.join("packages/a"))
+        .map_err(|()| "the package solution config must compile")?;
+    assert_eq!(
+        resolved(&nested, "@/owner").as_deref(),
+        Some("packages/a/src/owner.ts")
+    );
+    let first = nested_configs_fingerprint(&root, &files).ok_or("the sibling owns paths")?;
+    write(
+        &root,
+        "packages/a/tsconfig.app.json",
+        r#"{"compilerOptions":{"paths":{"@/*":["./lib/*"]}}}"#,
+    );
+    let second = nested_configs_fingerprint(&root, &files).ok_or("the sibling owns paths")?;
+    assert_ne!(first, second, "a sibling edit must move the fingerprint");
+    let edited = empty
+        .nested_for(&root.join("packages/a"))
+        .map_err(|()| "the edited package config must compile")?;
+    assert_eq!(
+        resolved(&edited, "@/owner").as_deref(),
+        Some("packages/a/lib/owner.ts")
+    );
+    assert_ne!(nested.cache_digest(), edited.cache_digest());
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
 }
 
 #[test]

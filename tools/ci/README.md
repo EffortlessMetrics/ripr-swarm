@@ -229,8 +229,12 @@ front doors delegate to the same owners. The queue command creates no
 transferable receipt and cannot consume a two-check policy receipt as proof
 of the additional checks.
 
-For merge-group events, an inline predecessor runs that command and strict
+For merge-group events, an inline predecessor runs that command, then the
+complete `cargo test --locked -p repo-policy --test workflow_contracts` target
+without a case filter, then strict
 `cargo clippy --locked -p repo-policy --all-targets --all-features -- -D warnings`.
+The early target catches runtime workflow assertions before product allocation;
+its complete later shard selection and JUnit coverage remain required.
 The hosted Rust gates, test shards, selected docs gate and selected extension
 e2e require its success. Result refuses missing, skipped, cancelled or failed
 preflight before any successful G shortcut. Ordinary H admission allocates no

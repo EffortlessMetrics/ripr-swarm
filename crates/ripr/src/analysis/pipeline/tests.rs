@@ -3,17 +3,13 @@ use crate::analysis::language_outcome::{DiffCompleteness, LanguageOutcomeStatus}
 use std::env::VarError;
 use std::fs;
 use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::super::AnalysisMode;
 use super::super::language::{is_diff_scope_oversized, with_forced_diff_limit_env};
 use crate::config::OraclePolicy;
 
 fn temp_root(name: &str) -> Result<PathBuf, String> {
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or(0);
+    let stamp = crate::testing::unique_temp_suffix();
     let root = std::env::temp_dir().join(format!("ripr-pipeline-{name}-{stamp}"));
     fs::create_dir_all(&root).map_err(|err| format!("create temp root failed: {err}"))?;
     Ok(root)
@@ -35,10 +31,7 @@ fn write(path: &std::path::Path, text: &str) -> Result<(), String> {
 /// turning the expected error into an empty `Ok` result. Using a real file
 /// as the root makes the failure mode identical across platforms.
 fn invalid_root_path() -> PathBuf {
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or(0);
+    let stamp = crate::testing::unique_temp_suffix();
     let file_path = std::env::temp_dir().join(format!("ripr-pipeline-not-a-dir-{stamp}.txt"));
     // Create the file (not a directory). A subsequent directory walk of
     // this path fails with ENOTDIR / "not a directory" on both platforms.
@@ -2363,6 +2356,7 @@ fn cargo_vendor_and_generator_header_changes_are_skipped_before_the_line_limit()
 #[test]
 fn repo_pipeline_threads_typescript_handwritten_files_to_repo_mode() -> Result<(), String> {
     let root = temp_root("repo-ts-handwritten")?;
+    eprintln!("TypeScript repo fixture: {}", root.display());
     write(
         &root.join("dist/handwritten.ts"),
         "export function f(a: number): number {\n  if (a > 0) {\n    return 1;\n  }\n  return 0;\n}\n",
@@ -2394,11 +2388,38 @@ fn repo_pipeline_threads_typescript_handwritten_files_to_repo_mode() -> Result<(
             config,
         )
     };
-    let with_decl = run(&declared);
-    let without_decl = run(&crate::config::LanguagesConfig::default());
+    let with_decl = run(&declared)?;
+    let without_decl = run(&crate::config::LanguagesConfig::default())?;
+    assert!(!with_decl.findings.is_empty());
+    assert!(without_decl.findings.is_empty());
+
+    write(&root.join("src/lib.ts"), "export const limit = 1;\n")?;
+    write(&root.join("jest.config.ts"), "export const config = {};\n")?;
+    declared.typescript.handwritten_files = vec!["jest.config.ts".to_string()];
+    for (config, expected) in [
+        (
+            crate::config::LanguagesConfig::default(),
+            vec!["src/lib.ts"],
+        ),
+        (declared, vec!["jest.config.ts", "src/lib.ts"]),
+    ] {
+        let result = run(&config)?;
+        let advisory = result
+            .preview_language_advisories
+            .iter()
+            .find(|row| row.language == "typescript")
+            .ok_or("missing TypeScript repo advisory")?;
+        let production = result
+            .summary
+            .changed_files_by_language
+            .iter()
+            .find(|row| row.language == "typescript")
+            .ok_or("missing TypeScript production count")?;
+        assert_eq!(production.files, expected.len());
+        assert_eq!(advisory.file_count, expected.len());
+        assert_eq!(advisory.sample_paths, expected);
+    }
     let _ = std::fs::remove_dir_all(&root);
-    assert!(!with_decl?.findings.is_empty());
-    assert!(without_decl?.findings.is_empty());
     Ok(())
 }
 
@@ -2649,6 +2670,148 @@ fn diff_pipeline_discloses_submodule_only_scope() -> Result<(), String> {
     assert!(result.findings.is_empty());
     assert_eq!(result.summary.changed_rust_files, 0);
     let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
+/// #16977: runs one diff file through the diff pipeline in a fresh Cargo
+/// root and returns the run-local changed-line index, the outcome's changed
+/// file count and kind, and the stderr disclosures.
+fn deletion_index_run(
+    label: &str,
+    diff_text: &str,
+) -> Result<
+    (
+        crate::analysis_outcome::ChangedLineIndex,
+        AnalysisOutcomeKind,
+        u64,
+        Vec<String>,
+    ),
+    String,
+> {
+    let root = temp_root(label)?;
+    write(
+        &root.join("Cargo.toml"),
+        "[package]\nname = \"deletion-fixture\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
+    )?;
+    let diff_file = root.join("deletion.diff");
+    write(&diff_file, diff_text)?;
+
+    let (result, disclosures) = crate::analysis::capture_disclosures(|| {
+        run_diff_pipeline_with_oracle_policy(
+            &AnalysisOptions {
+                root: root.clone(),
+                base: None,
+                diff_file: Some(diff_file),
+                mode: AnalysisMode::Draft,
+                resolved_subject_identity: None,
+                open_rust_index_paths: Default::default(),
+                include_unchanged_tests: false,
+                resolve_tsconfig_paths: false,
+                perl_facts_path: None,
+                perl_producer_failure: None,
+                git_timeout: None,
+                git_candidate: None,
+                production_like_targets: Default::default(),
+                test_harnesses: Vec::new(),
+            },
+            &OraclePolicy::default(),
+            &[LanguageId::Rust],
+        )
+    });
+    let result = result?;
+    let _ = std::fs::remove_dir_all(&root);
+
+    let outcome = result
+        .analysis_outcome
+        .as_ref()
+        .ok_or("a diff run must carry an outcome")?;
+    let index = result
+        .changed_lines
+        .clone()
+        .ok_or("a diff run must carry the changed-line index")?;
+    Ok((
+        index,
+        outcome.kind,
+        outcome.counts.changed_file_count,
+        disclosures,
+    ))
+}
+
+/// #16977: a deletion-only diff records the deleted files on the run-local
+/// changed-line index, beside the stderr disclosure, so a structured consumer
+/// (the MCP empty-scope hint) can name the cause instead of guessing a base.
+#[test]
+fn deletion_only_diff_records_deleted_files_on_the_changed_line_index() -> Result<(), String> {
+    let (index, kind, changed_file_count, disclosures) = deletion_index_run(
+        "deletion-only-index",
+        "diff --git a/src/gone.rs b/src/gone.rs\n\
+             deleted file mode 100644\n\
+             index 1111111..0000000\n\
+             --- a/src/gone.rs\n\
+             +++ /dev/null\n\
+             @@ -1 +0,0 @@\n\
+             -pub fn gone() -> u32 { 1 }\n",
+    )?;
+    assert_eq!(kind, AnalysisOutcomeKind::NoScope);
+    assert_eq!(changed_file_count, 0);
+    assert_eq!(
+        index.deleted_files().collect::<Vec<_>>(),
+        vec!["src/gone.rs"]
+    );
+    assert!(index.is_deletion_only());
+    // A deleted file is not a changed file.
+    assert_eq!(index.lines_of("src/gone.rs"), None);
+    assert!(
+        disclosures
+            .iter()
+            .any(|line| line.contains("diff deleted 1 file(s) (src/gone.rs)")),
+        "{disclosures:?}"
+    );
+    Ok(())
+}
+
+/// #16977 review: git renders an added empty file as a header-only section
+/// (`new file mode`, `index`, no `---`/`+++`), so it registers no changed
+/// file and the run is still `no_scope` with zero changed files. The diff is
+/// not deletion-only, and the index must say so. The diff text is the exact
+/// `git diff` output for a commit that deletes `gone.py` and adds an empty
+/// `empty.py`.
+#[test]
+fn deletion_beside_an_empty_added_file_is_not_deletion_only() -> Result<(), String> {
+    let (index, kind, changed_file_count, _) = deletion_index_run(
+        "deletion-beside-empty-add",
+        "diff --git a/empty.py b/empty.py\n\
+             new file mode 100644\n\
+             index 0000000..e69de29\n\
+             diff --git a/gone.py b/gone.py\n\
+             deleted file mode 100644\n\
+             index bafc5d9..0000000\n\
+             --- a/gone.py\n\
+             +++ /dev/null\n\
+             @@ -1 +0,0 @@\n\
+             -x=1\n",
+    )?;
+    assert_eq!(kind, AnalysisOutcomeKind::NoScope);
+    assert_eq!(changed_file_count, 0);
+    assert_eq!(index.deleted_files().collect::<Vec<_>>(), vec!["gone.py"]);
+    assert!(!index.is_deletion_only());
+
+    // The same deletion with the empty addition after it: section order
+    // must not matter.
+    let (index, _, _, _) = deletion_index_run(
+        "deletion-before-empty-add",
+        "diff --git a/gone.py b/gone.py\n\
+             deleted file mode 100644\n\
+             index bafc5d9..0000000\n\
+             --- a/gone.py\n\
+             +++ /dev/null\n\
+             @@ -1 +0,0 @@\n\
+             -x=1\n\
+             diff --git a/empty.py b/empty.py\n\
+             new file mode 100644\n\
+             index 0000000..e69de29\n",
+    )?;
+    assert!(!index.is_deletion_only());
     Ok(())
 }
 

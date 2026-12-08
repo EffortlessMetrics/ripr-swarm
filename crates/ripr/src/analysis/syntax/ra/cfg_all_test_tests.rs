@@ -7,10 +7,7 @@ use std::fs;
 use std::path::PathBuf;
 
 fn temp_dir(name: &str) -> Result<PathBuf, String> {
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
+    let stamp = crate::testing::unique_temp_suffix();
     let dir = std::env::temp_dir().join(format!("ripr-{name}-{stamp}"));
     std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
     Ok(dir)

@@ -47,7 +47,7 @@ use super::refresh_scheduler::{
 use super::state::{
     AnalysisAttemptState, AnalysisFailure, AnalysisFailureKind, AnalysisHealth, AnalysisSnapshot,
     CommittedDiagnostics, ConfigPullCoordinator, ConfigPullState, DocumentStalenessReason,
-    DocumentState, QuarantineLedger, QuarantineTransition, WorkspaceFolderEntry,
+    DocumentState, PullQuarantine, QuarantineLedger, QuarantineTransition, WorkspaceFolderEntry,
     WorkspaceFolderEventRejection, WorkspaceFolderSelection, WorkspaceFolderSet,
     WorkspaceRootAuthority, WorkspaceRootState, content_digest, format_duration,
 };
@@ -246,6 +246,11 @@ pub(super) struct Backend {
     /// snapshot: a byte-identical repeated degradation warns once, a new
     /// signature warns again, and a cleared signature logs one recovery line.
     last_component_degradation: Mutex<Option<String>>,
+    /// The filtered-findings disclosure covered by the last completed
+    /// refresh: how many canonical findings the actionable profile withheld.
+    /// A repeated identical count discloses once; a changed count discloses
+    /// again, and a run with nothing filtered clears the state.
+    last_profile_filtered_notice: Mutex<Option<String>>,
     /// #12416: the scope sentence covered by the last deduplicated
     /// empty-scope INFO disclosure. Compared per committed snapshot: a
     /// byte-identical repeated empty scope discloses once, a changed
@@ -297,6 +302,10 @@ pub(super) struct Backend {
     refresh_idle: Notify,
     #[cfg(test)]
     last_requested_workspace_revision: AtomicU64,
+    #[cfg(test)]
+    last_requested_config: Mutex<Option<LspAnalysisConfig>>,
+    #[cfg(test)]
+    last_requested_root: Mutex<Option<(PathBuf, u64)>>,
     /// Liveness bound for one server→client request round-trip (#5278,
     /// `transport_bounds::CLIENT_REQUEST_TIMEOUT`): after the transport read
     /// loop fuses, a client response can never arrive, so an unbounded await
@@ -310,8 +319,13 @@ pub(super) struct Backend {
     consumed_source_barrier: Mutex<Option<ConsumedSourceBarrier>>,
     #[cfg(test)]
     refresh_publication_barrier: Mutex<Option<RefreshPublicationBarrier>>,
+    #[cfg(test)]
+    pub(super) pull_capture_barriers: Mutex<Option<PullCaptureBarriers>>,
     pub(super) progress: Arc<AnalysisProgressTracker>,
 }
+
+#[cfg(test)]
+type PullCaptureBarriers = (Arc<tokio::sync::Barrier>, Arc<tokio::sync::Barrier>);
 
 #[cfg(test)]
 type ConsumedSourceBarrierChannels = (
@@ -344,6 +358,7 @@ struct RefreshPublicationBarrier {
 
 /// Registration id of the root-anchored diagnostics-input watchers (#4896).
 const DIAGNOSTICS_INPUT_WATCH_ID: &str = "ripr-diagnostics-input-watch";
+const REFTABLE_WATCH_ID: &str = "ripr-reftable-watch";
 
 #[derive(Default)]
 struct DiagnosticsInputWatch {
@@ -352,8 +367,16 @@ struct DiagnosticsInputWatch {
     armed: bool,
     /// The effective root the registration was last synchronized with.
     synced_root: Option<PathBuf>,
-    /// Whether the client currently holds the registration.
-    registered: bool,
+    /// Only acknowledged registrations have an ID to release on a root change.
+    ordinary_registered: bool,
+    /// The ordinary registration is attempted once per root, as before the
+    /// stack watch: a rejecting or silent client must not cost every analysis
+    /// attempt another bounded registration round trip.
+    ordinary_attempted: bool,
+    stack_registered: bool,
+    /// An inconclusive probe is retried on the next ordinary analysis attempt.
+    primary_reftable: Option<bool>,
+    checkout: Option<super::reftable_watch::Checkout>,
 }
 
 pub(super) struct RefreshTransaction {
@@ -423,6 +446,7 @@ impl Backend {
             watched_files_relative_pattern_support: AtomicBool::new(false),
             diagnostics_input_watch: AsyncMutex::new(DiagnosticsInputWatch::default()),
             last_component_degradation: Mutex::new(None),
+            last_profile_filtered_notice: Mutex::new(None),
             last_scope_outcome: Mutex::new(None),
             pull_delivery_disclosure_logged_for: Mutex::new(None),
             last_analysis_failure_shown: Mutex::new(None),
@@ -436,12 +460,18 @@ impl Backend {
             refresh_idle: Notify::new(),
             #[cfg(test)]
             last_requested_workspace_revision: AtomicU64::new(0),
+            #[cfg(test)]
+            last_requested_config: Mutex::new(None),
+            #[cfg(test)]
+            last_requested_root: Mutex::new(None),
             client_request_timeout: crate::lsp::transport_bounds::CLIENT_REQUEST_TIMEOUT,
             session_ended: super::session_end::SessionEnded::default(),
             #[cfg(test)]
             consumed_source_barrier: Mutex::new(None),
             #[cfg(test)]
             refresh_publication_barrier: Mutex::new(None),
+            #[cfg(test)]
+            pull_capture_barriers: Mutex::new(None),
             progress: Arc::new(AnalysisProgressTracker::new(client.clone())),
             client,
         }
@@ -525,7 +555,7 @@ impl Backend {
             return;
         }
         let authority = self.workspace_root_authority();
-        let Some(root) = authority.effective_root.clone() else {
+        let Some(mut root) = authority.effective_root.clone() else {
             return;
         };
         if !authority.allows_analysis() {
@@ -539,9 +569,6 @@ impl Backend {
                 return;
             }
         }
-        let Some(config) = self.analysis_config() else {
-            return;
-        };
         // Debounce interactive triggers (did_open/did_save/did_close) so
         // rapid saves collapse into one analysis run. Explicit refresh,
         // config reload, and watched-input bypass the debounce (#1908).
@@ -584,13 +611,45 @@ impl Backend {
                 if !post_authority.allows_analysis() {
                     return;
                 }
+                // #17025: the root sampled before the sleep can be stale. An
+                // A -> unavailable -> B change inside the window lands on a
+                // selected, analysable B, so the check above passes; the
+                // request must then name B, the root its late-sampled
+                // authority epoch belongs to, not A. A request pairing A with
+                // B's epoch never analyses (the execution guard drops it), but
+                // it is the newer submission and can displace B's own refresh.
+                let Some(post_root) = post_authority.effective_root else {
+                    return;
+                };
+                root = post_root;
             }
         }
+        // Read the session configuration only now, after every await above
+        // (the pending-marker publication, the root-authority transition and
+        // the interactive debounce). A `workspace/configuration` answer that
+        // commits during the debounce schedules its own `config_reload`
+        // refresh; a config sampled before the sleep would then reach the
+        // scheduler as a newer request carrying the superseded settings and
+        // replace that refresh, publishing e.g. the `actionable` profile while
+        // status reports the pulled `full` one (#16982). No await separates
+        // this read from `refresh_scheduler.request`, so the submitted request
+        // carries the configuration current at submission.
+        let Some(config) = self.analysis_config() else {
+            return;
+        };
         let workspace_revision = self.workspace_revision();
         #[cfg(test)]
         self.last_requested_workspace_revision
             .store(workspace_revision, Ordering::Release);
+        #[cfg(test)]
+        if let Ok(mut last) = self.last_requested_config.lock() {
+            *last = Some(config.clone());
+        }
         let authority_epoch = self.workspace_root_epoch.load(Ordering::SeqCst);
+        #[cfg(test)]
+        if let Ok(mut last) = self.last_requested_root.lock() {
+            *last = Some((root.clone(), authority_epoch));
+        }
         let decision = self.refresh_scheduler.request(
             root,
             config,
@@ -696,6 +755,9 @@ impl Backend {
         if !self.refresh_request_is_current(request) {
             return RefreshAttemptOutcome::NotStarted;
         }
+        // An ordinary analysis attempt can recover an inconclusive startup probe.
+        // Synchronize before analysis so a subsequent checkout is observable.
+        self.sync_diagnostics_input_watch().await;
         let enabled_languages = request.config.repo_config().languages().enabled().to_vec();
         let started = Instant::now();
         self.log_refresh_started(request).await;
@@ -1009,8 +1071,7 @@ impl Backend {
                         .await;
                     return cancellation_outcome(request);
                 }
-                self.client
-                    .publish_diagnostics(uri.clone(), Vec::new(), Self::clear_version())
+                self.publish_diagnostics(uri.clone(), Vec::new(), Self::clear_version())
                     .await;
             }
             // Documents that enter quarantine under this transaction's
@@ -1067,9 +1128,7 @@ impl Backend {
                     .as_ref()
                     .map(|(_, reason)| withdrawn_quarantine_diagnostics(*reason))
                     .unwrap_or_default();
-                self.client
-                    .publish_diagnostics(uri.clone(), items, version)
-                    .await;
+                self.publish_diagnostics(uri.clone(), items, version).await;
             }
         }
         if !self.refresh_request_is_current(request) {
@@ -1088,6 +1147,17 @@ impl Backend {
         // Retain the typed component outcomes for the deduplicated
         // degradation warning emitted after a successful commit (#1997).
         let component_outcomes = snapshot.component_outcomes.clone();
+        // Retain the profile-filtered disclosure inputs for after the commit:
+        // how many canonical findings the diagnostic profile withholds, on a
+        // run whose status is otherwise complete.
+        let profile_filtered = (
+            snapshot.diagnostic_profile,
+            super::diagnostics::profile_filtered_finding_count(
+                &snapshot.findings,
+                snapshot.diagnostic_profile,
+            ),
+            workspace_status_run_status(&snapshot),
+        );
         // #13441: the empty-scope marker payload of the snapshot being
         // replaced, compared with the new one after commit. A payload change
         // (different base or empty-scope cause) is a marker-state change too.
@@ -1156,9 +1226,12 @@ impl Backend {
                     .unwrap_or((None, None));
                 if let Some((_, reason)) = self.disclosed_quarantine(quarantine) {
                     let version = self.negotiated_version(raw_version);
-                    self.client
-                        .publish_diagnostics(uri, withdrawn_quarantine_diagnostics(reason), version)
-                        .await;
+                    self.publish_diagnostics(
+                        uri,
+                        withdrawn_quarantine_diagnostics(reason),
+                        version,
+                    )
+                    .await;
                     continue;
                 }
                 let diagnostics = self.committed_served_diagnostics_for_uri(&uri);
@@ -1167,9 +1240,7 @@ impl Backend {
                 } else {
                     self.negotiated_version(raw_version)
                 };
-                self.client
-                    .publish_diagnostics(uri, diagnostics, version)
-                    .await;
+                self.publish_diagnostics(uri, diagnostics, version).await;
             }
         }
         // #13441: the empty-scope marker is served, not stored, so the plan
@@ -1228,9 +1299,7 @@ impl Backend {
                         } else {
                             self.negotiated_version(raw_version)
                         };
-                        self.client
-                            .publish_diagnostics(uri.clone(), items, version)
-                            .await;
+                        self.publish_diagnostics(uri.clone(), items, version).await;
                     }
                     continue;
                 }
@@ -1240,8 +1309,7 @@ impl Backend {
                 } else {
                     self.negotiated_version(raw_version)
                 };
-                self.client
-                    .publish_diagnostics(uri.clone(), items.clone(), version)
+                self.publish_diagnostics(uri.clone(), items.clone(), version)
                     .await;
                 self.set_last_diagnostics_for_uri(&uri, items);
             }
@@ -1280,6 +1348,7 @@ impl Backend {
         self.request_code_lens_refresh_if_view_changed(lens_view)
             .await;
         self.log_component_degradations(&component_outcomes).await;
+        self.log_profile_filtered_findings(profile_filtered).await;
         self.disclose_unavailable_languages_to_generic_client()
             .await;
         self.log_refresh_completed(
@@ -1619,9 +1688,7 @@ impl Backend {
             // transaction. Bind no version (fail-closed unknown) rather
             // than sampling a live version the restored content was never
             // analyzed against.
-            self.client
-                .publish_diagnostics(uri, diagnostics, None)
-                .await;
+            self.publish_diagnostics(uri, diagnostics, None).await;
         }
     }
 
@@ -1748,9 +1815,7 @@ impl Backend {
                 }
                 pending.insert(uri.clone(), signature.clone());
             }
-            self.client
-                .publish_diagnostics(uri, items.clone(), version)
-                .await;
+            self.publish_diagnostics(uri, items.clone(), version).await;
         }
     }
 
@@ -1891,6 +1956,27 @@ impl Backend {
     }
 
     #[cfg(test)]
+    pub(super) fn last_requested_config_for_test(&self) -> Option<LspAnalysisConfig> {
+        self.last_requested_config
+            .lock()
+            .ok()
+            .and_then(|last| last.clone())
+    }
+
+    #[cfg(test)]
+    pub(super) fn last_requested_root_for_test(&self) -> Option<(PathBuf, u64)> {
+        self.last_requested_root
+            .lock()
+            .ok()
+            .and_then(|last| last.clone())
+    }
+
+    #[cfg(test)]
+    pub(super) fn workspace_root_epoch_for_test(&self) -> u64 {
+        self.workspace_root_epoch.load(Ordering::SeqCst)
+    }
+
+    #[cfg(test)]
     pub(super) fn last_requested_workspace_revision_for_test(&self) -> u64 {
         self.last_requested_workspace_revision
             .load(Ordering::Acquire)
@@ -1931,58 +2017,95 @@ impl Backend {
         }
         let mut watch = self.diagnostics_input_watch.lock().await;
         let root = self.effective_root();
-        if !watch.armed || watch.synced_root == root {
+        if !watch.armed {
             return;
         }
-        if watch.registered {
-            watch.registered = false;
-            let unregistration = Unregistration {
-                id: DIAGNOSTICS_INPUT_WATCH_ID.to_string(),
-                method: "workspace/didChangeWatchedFiles".to_string(),
-            };
-            if let Err(error) = self
-                .bounded_client_request(self.client.unregister_capability(vec![unregistration]))
-                .await
+        if watch.synced_root != root {
+            let removals = [
+                (watch.ordinary_registered, DIAGNOSTICS_INPUT_WATCH_ID),
+                (watch.stack_registered, REFTABLE_WATCH_ID),
+            ]
+            .into_iter()
+            .filter(|(registered, _)| *registered)
+            .map(|(_, id)| Unregistration {
+                id: id.to_owned(),
+                method: "workspace/didChangeWatchedFiles".to_owned(),
+            })
+            .collect::<Vec<_>>();
+            if !removals.is_empty()
+                && let Err(error) = self
+                    .bounded_client_request(self.client.unregister_capability(removals))
+                    .await
             {
                 self.client
                     .log_message(
                         MessageType::WARNING,
-                        format!(
-                            "ripr could not release previous-root diagnostics watchers: {error}"
-                        ),
-                    )
-                    .await;
-            }
-        }
-        watch.synced_root = root.clone();
-        let Some(root) = root else {
-            return;
-        };
-        let relative_pattern_support = self
-            .watched_files_relative_pattern_support
-            .load(Ordering::SeqCst);
-        let mut watchers = match diagnostics_input_watchers(&root, relative_pattern_support) {
-            Ok(watchers) => watchers,
-            Err(reason) => {
-                self.client
-                    .log_message(
-                        MessageType::INFO,
-                        format!(
-                            "ripr does not watch root diagnostics or Python presence: {reason}; refresh manually after those change"
-                        ),
+                        format!("ripr could not release the previous diagnostics watcher registration: {error}"),
                     )
                     .await;
                 return;
             }
-        };
+            watch.ordinary_registered = false;
+            watch.ordinary_attempted = false;
+            watch.stack_registered = false;
+            watch.primary_reftable = None;
+            watch.checkout = None;
+            watch.synced_root = root.clone();
+        }
+        let Some(root) = root else { return };
+        let relative = self
+            .watched_files_relative_pattern_support
+            .load(Ordering::SeqCst);
+        if !watch.ordinary_attempted {
+            watch.ordinary_attempted = true;
+            let watchers = match Self::root_input_watchers(&root, relative) {
+                Ok(watchers) => watchers,
+                Err(reason) => {
+                    self.client
+                        .log_message(
+                            MessageType::INFO,
+                            format!("ripr does not watch root diagnostics or Python presence: {reason}; refresh manually after those change"),
+                        )
+                        .await;
+                    return;
+                }
+            };
+            watch.ordinary_registered = self
+                .register_input_watch(DIAGNOSTICS_INPUT_WATCH_ID, watchers)
+                .await;
+        }
+        if watch.stack_registered || watch.primary_reftable == Some(false) {
+            return;
+        }
+        let config = self.analysis_config().unwrap_or_default();
+        if watch.primary_reftable.is_none() {
+            watch.primary_reftable = super::reftable_watch::primary_stack(&root, &config).await;
+        }
+        if watch.primary_reftable == Some(true)
+            && let Ok(watchers) =
+                anchored_input_watchers(&root, relative, [super::reftable_watch::STACK].into_iter())
+        {
+            let checkout = super::reftable_watch::checkout(root, config).await;
+            if self.register_input_watch(REFTABLE_WATCH_ID, watchers).await {
+                watch.stack_registered = true;
+                watch.checkout = checkout;
+            }
+        }
+    }
+
+    fn root_input_watchers(
+        root: &Path,
+        relative_pattern_support: bool,
+    ) -> Result<Vec<LSPAny>, String> {
+        let mut watchers = diagnostics_input_watchers(root, relative_pattern_support)?;
         // #14099: sources the committed snapshot analyzed change outside the
         // editor too. `diagnostics_input_watchers` succeeding means the root
         // is anchorable (a URI, or a glob-safe absolute path).
         let root_uri = relative_pattern_support
-            .then(|| file_uri_for_path(&root).ok())
+            .then(|| file_uri_for_path(root).ok())
             .flatten();
         if root_uri.is_some() || !relative_pattern_support {
-            let absolute = crate::output::path::path_display_lossy(&root);
+            let absolute = crate::output::path::path_display_lossy(root);
             watchers.extend(super::watched_source_drift::committed_source_watchers(
                 root_uri.as_ref(),
                 absolute.trim_end_matches('/'),
@@ -1993,8 +2116,12 @@ impl Backend {
                 absolute.trim_end_matches('/'),
             ));
         }
+        Ok(watchers)
+    }
+
+    async fn register_input_watch(&self, id: &str, watchers: Vec<LSPAny>) -> bool {
         let registration = Registration {
-            id: DIAGNOSTICS_INPUT_WATCH_ID.to_string(),
+            id: id.to_owned(),
             method: "workspace/didChangeWatchedFiles".to_string(),
             register_options: Some(serde_json::json!({ "watchers": watchers })),
         };
@@ -2002,16 +2129,40 @@ impl Backend {
             .bounded_client_request(self.client.register_capability(vec![registration]))
             .await
         {
-            Ok(()) => watch.registered = true,
+            Ok(()) => true,
             Err(error) => {
                 self.client
                     .log_message(
                         MessageType::WARNING,
-                        format!("ripr root input watching unavailable: {error}"),
+                        format!("ripr root input watching unavailable: {id}: {error}"),
                     )
                     .await;
+                false
             }
         }
+    }
+
+    async fn reftable_input_changed(&self, events: &[FileEvent]) -> bool {
+        let Some(root) = self.effective_root() else {
+            return false;
+        };
+        if !events.iter().any(|event| {
+            path_from_file_uri(&event.uri).is_some_and(|path| {
+                path_matches_root_file(&root, &path, super::reftable_watch::STACK)
+            })
+        }) {
+            return false;
+        }
+        let mut watch = self.diagnostics_input_watch.lock().await;
+        if !watch.stack_registered || watch.synced_root.as_ref() != Some(&root) {
+            return false;
+        }
+        let next =
+            super::reftable_watch::checkout(root, self.analysis_config().unwrap_or_default()).await;
+        // An unreadable identity cannot establish that the checkout stayed put.
+        let changed = next.is_none() || next != watch.checkout;
+        watch.checkout = next;
+        changed
     }
 
     fn refresh_request_is_current(&self, request: &RefreshRequest) -> bool {
@@ -2073,6 +2224,29 @@ impl Backend {
             .lock()
             .map(|features| features.clone())
             .unwrap_or_else(|_| ClientFeatureProfile::unsupported())
+    }
+
+    /// Strip unsupported related locations only from the outgoing notification.
+    /// Retained evidence and budget selection use the producer's diagnostics.
+    async fn publish_diagnostics(
+        &self,
+        uri: Uri,
+        mut diagnostics: Vec<Diagnostic>,
+        version: Option<i32>,
+    ) {
+        let related_supported = self
+            .client_features
+            .lock()
+            .map(|features| features.publish_related_information)
+            .unwrap_or(false);
+        if !related_supported {
+            for diagnostic in &mut diagnostics {
+                diagnostic.related_information = None;
+            }
+        }
+        self.client
+            .publish_diagnostics(uri, diagnostics, version)
+            .await;
     }
 
     /// Whether the client negotiated `publishDiagnostics` version support
@@ -2205,20 +2379,47 @@ impl Backend {
             .and_then(|last| last.clone())
     }
 
+    #[cfg(test)]
+    async fn pause_after_pull_capture(&self) {
+        let barriers = self
+            .pull_capture_barriers
+            .lock()
+            .ok()
+            .and_then(|b| b.clone());
+        if let Some((captured, resume)) = barriers {
+            captured.wait().await;
+            resume.wait().await;
+        }
+    }
+
     fn latest_pull_snapshot(
         &self,
     ) -> Option<(Arc<AnalysisSnapshot>, Arc<DiagnosticResultIdCache>)> {
+        self.with_pull_snapshot(|_| Some(()))
+            .map(|(snapshot, ids, ())| (snapshot, ids))
+    }
+
+    /// Capture document authority in commit lock order while the chosen snapshot
+    /// is still current. Render and send only after the capture releases its locks.
+    fn with_pull_snapshot<R>(
+        &self,
+        capture: impl FnOnce(&AnalysisSnapshot) -> Option<R>,
+    ) -> Option<(Arc<AnalysisSnapshot>, Arc<DiagnosticResultIdCache>, R)> {
         let latest_analysis = self.latest_analysis.lock().ok()?;
         let snapshot = latest_analysis.as_ref()?.clone();
-        let stored_result_ids = self.diagnostic_result_ids.lock().ok()?;
-        let result_ids = stored_result_ids
+        let result_ids = self
+            .diagnostic_result_ids
+            .lock()
+            .ok()?
             .as_ref()
             .filter(|result_ids| result_ids.matches_snapshot(&snapshot))
-            .cloned()
-            .unwrap_or_else(|| {
-                Arc::new(DiagnosticResultIdCache::for_snapshot(Arc::clone(&snapshot)))
-            });
-        Some((snapshot, result_ids))
+            .cloned();
+        let captured = capture(&snapshot)?;
+        drop(latest_analysis);
+        let result_ids = result_ids.unwrap_or_else(|| {
+            Arc::new(DiagnosticResultIdCache::for_snapshot(Arc::clone(&snapshot)))
+        });
+        Some((snapshot, result_ids, captured))
     }
 
     #[cfg(test)]
@@ -3378,8 +3579,7 @@ impl Backend {
             let uris = self.clear_all_diagnostic_uris();
             if !self.pull_diagnostics_enabled() {
                 for uri in uris {
-                    self.client
-                        .publish_diagnostics(uri, Vec::new(), Self::clear_version())
+                    self.publish_diagnostics(uri, Vec::new(), Self::clear_version())
                         .await;
                 }
             }
@@ -4412,11 +4612,16 @@ impl Backend {
                 | crate::analysis_outcome::AnalysisOutcomeKind::NoBehavioralCandidates),
             ) = kind
             {
+                let requested_base = self
+                    .analysis_config()
+                    .and_then(|config| config.base_ref.clone());
+                let deletion_only = snapshot.analysis_outcome.as_ref().and_then(|outcome| {
+                    deletion_only_scope_disclosure(outcome, requested_base.as_deref())
+                });
                 return NoEvidenceState::AnalyzedNoScope {
                     kind,
-                    requested_base: self
-                        .analysis_config()
-                        .and_then(|config| config.base_ref.clone()),
+                    requested_base,
+                    deletion_only,
                 };
             }
             if kind == Some(crate::analysis_outcome::AnalysisOutcomeKind::NoChangedLines) {
@@ -4534,6 +4739,24 @@ impl Backend {
         }
     }
 
+    async fn disclose_pull_withdrawal(
+        &self,
+        snapshot: &AnalysisSnapshot,
+        uri: &Uri,
+        marker: &PullQuarantine,
+    ) {
+        if !snapshot.served_diagnostics_for_uri(uri).is_empty()
+            && self.quarantine.claim_pull_disclosure(marker)
+        {
+            self.client
+                .log_message(
+                    MessageType::WARNING,
+                    quarantine_withdrawal_log_message(&marker.path, marker.reason),
+                )
+                .await;
+        }
+    }
+
     /// The diagnostics the committed snapshot serves for one URI under the
     /// stored delivery selection (#1973).
     fn committed_served_diagnostics_for_uri(&self, uri: &Uri) -> Vec<Diagnostic> {
@@ -4589,13 +4812,12 @@ impl Backend {
                 state.version
             }
         });
-        self.client
-            .publish_diagnostics(
-                uri.clone(),
-                items,
-                self.negotiated_version(version.flatten()),
-            )
-            .await;
+        self.publish_diagnostics(
+            uri.clone(),
+            items,
+            self.negotiated_version(version.flatten()),
+        )
+        .await;
     }
 
     fn last_diagnostics_has_any(&self, uri: &Uri) -> bool {
@@ -4768,8 +4990,7 @@ impl Backend {
             .unwrap_or_default();
         if !self.pull_diagnostics_enabled() {
             let version = self.negotiated_version(decision_version);
-            self.client
-                .publish_diagnostics(uri.clone(), items.clone(), version)
+            self.publish_diagnostics(uri.clone(), items.clone(), version)
                 .await;
         }
         self.set_last_diagnostics_for_uri(uri, items);
@@ -4806,9 +5027,7 @@ impl Backend {
                 if let Ok(mut pending) = self.pending_push_marker_uris.lock() {
                     pending.insert(uri.clone(), signature);
                 }
-                self.client
-                    .publish_diagnostics(uri.clone(), items, version)
-                    .await;
+                self.publish_diagnostics(uri.clone(), items, version).await;
                 drop(transition);
                 return;
             }
@@ -4817,8 +5036,7 @@ impl Backend {
         let diagnostics = self.committed_served_diagnostics_for_uri(uri);
         if !self.pull_diagnostics_enabled() {
             let version = self.negotiated_version(decision_version);
-            self.client
-                .publish_diagnostics(uri.clone(), diagnostics.clone(), version)
+            self.publish_diagnostics(uri.clone(), diagnostics.clone(), version)
                 .await;
         }
         self.set_last_diagnostics_for_uri(uri, diagnostics);
@@ -4910,13 +5128,10 @@ impl Backend {
             let items = pending_quarantine
                 .map(|(_, reason)| withdrawn_quarantine_diagnostics(reason))
                 .unwrap_or_default();
-            self.client
-                .publish_diagnostics(uri.clone(), items, version)
-                .await;
+            self.publish_diagnostics(uri.clone(), items, version).await;
             return;
         }
-        self.client
-            .publish_diagnostics(uri.clone(), diagnostics, version)
+        self.publish_diagnostics(uri.clone(), diagnostics, version)
             .await;
     }
 
@@ -5542,10 +5757,18 @@ fn diagnostics_input_watchers(
     root: &Path,
     relative_pattern_support: bool,
 ) -> Result<Vec<LSPAny>, String> {
-    // Python presence shares the existing root-transition registration, not
-    // the unanchored source-directory patterns. Its events still classify as
-    // PythonSourcePresence and reload config through the canonical detector.
-    let patterns = DIAGNOSTICS_INPUT_PATHS.iter().copied().chain(["*.py"]);
+    anchored_input_watchers(
+        root,
+        relative_pattern_support,
+        DIAGNOSTICS_INPUT_PATHS.iter().copied().chain(["*.py"]),
+    )
+}
+
+fn anchored_input_watchers<'a>(
+    root: &Path,
+    relative_pattern_support: bool,
+    patterns: impl Iterator<Item = &'a str>,
+) -> Result<Vec<LSPAny>, String> {
     if relative_pattern_support {
         let base = file_uri_for_path(root)?;
         return Ok(patterns
@@ -5574,6 +5797,8 @@ fn diagnostics_input_watchers(
 
 #[cfg(test)]
 mod flat_python_watch_tests;
+#[cfg(test)]
+mod reftable_watch_tests;
 
 #[cfg(test)]
 mod workspace_input_tests;
@@ -5882,6 +6107,47 @@ impl Backend {
         }
     }
 
+    /// Emit the deduplicated filtered-findings disclosure for one committed
+    /// snapshot: analysis completed, but the actionable diagnostic profile
+    /// withheld findings, so a quiet editor must not read as zero findings.
+    /// Fires only on a complete (`full`) run status, distinct from zero
+    /// findings, incomplete, failed, unsupported and stale states; offers the
+    /// full-profile route the hover guidance names.
+    async fn log_profile_filtered_findings(
+        &self,
+        (profile, filtered_count, run_status): (LspDiagnosticProfile, usize, &'static str),
+    ) {
+        let signature = (profile == LspDiagnosticProfile::Actionable
+            && filtered_count > 0
+            && run_status == "full")
+            .then(|| format!("{}:{filtered_count}", profile.as_str()));
+        // Only a qualifying run moves the dedup state: a non-qualifying run
+        // (incomplete, failed, stale) must not clear it, or a flaky sequence
+        // would disclose the same count again. A complete run with nothing
+        // filtered is the one genuine clear.
+        let clears = filtered_count == 0 && run_status == "full";
+        if signature.is_none() && !clears {
+            return;
+        }
+        let previous = {
+            let Ok(mut last) = self.last_profile_filtered_notice.lock() else {
+                return;
+            };
+            std::mem::replace(&mut *last, signature.clone())
+        };
+        if signature.is_none() || previous == signature {
+            return;
+        }
+        self.client
+            .log_message(
+                MessageType::INFO,
+                format!(
+                    "ripr: analysis complete; {filtered_count} finding(s) are hidden by the actionable diagnostic profile (it publishes only repair-ready findings). Set diagnosticProfile to full (VS Code setting `ripr.diagnosticProfile`, or `[lsp] diagnostic_profile = \"full\"` in ripr.toml) to publish them, or hover a changed line for per-finding detail"
+                ),
+            )
+            .await;
+    }
+
     /// Decide whether this refresh must emit the deduplicated empty-scope
     /// disclosure (#12416). `Some(sentence)` under the MCP `empty_scope_hint`
     /// gate; the sentence doubles as the dedup signature, exactly like the
@@ -6009,9 +6275,13 @@ pub(super) fn empty_scope_disclosure(
     requested_base: Option<&str>,
     has_items: bool,
 ) -> Option<String> {
-    let kind = outcome?.kind;
+    let outcome = outcome?;
+    let kind = outcome.kind;
     if !kind.is_empty_scope() || has_items {
         return None;
+    }
+    if let Some(deletion) = deletion_only_scope_disclosure(outcome, requested_base) {
+        return Some(deletion);
     }
     let mut sentence = kind.empty_scope_cause_sentence(
         requested_base,
@@ -6021,6 +6291,43 @@ pub(super) fn empty_scope_disclosure(
     sentence.push_str(EMPTY_SCOPE_LSP_RETRY_ROUTE);
     Some(sentence)
 }
+
+/// #16992: the saved diff only deleted files, so a base retry cannot help:
+/// deleted code has no new side to analyze. The deleted paths and the
+/// no-other-section fact are the producer's own record on the run-local
+/// changed-line index, under the same gate as MCP's `empty_scope_hint`
+/// deletion arm (`no_scope`, zero changed files, deletion-only index).
+pub(super) fn deletion_only_scope_disclosure(
+    outcome: &crate::analysis_outcome::AnalysisOutcome,
+    requested_base: Option<&str>,
+) -> Option<String> {
+    if outcome.kind != crate::analysis_outcome::AnalysisOutcomeKind::NoScope
+        || outcome.counts.changed_file_count != 0
+    {
+        return None;
+    }
+    let index = outcome.changed_lines.as_ref()?;
+    if !index.is_deletion_only() {
+        return None;
+    }
+    let deleted = index
+        .deleted_files()
+        .map(str::to_string)
+        .collect::<Vec<_>>();
+    let mut sentence = crate::analysis::deletion_only_scope_sentence_for(
+        crate::analysis_outcome::EmptyScopeDiffAuthority::SavedWorktree,
+        requested_base,
+        &deleted,
+    )?;
+    sentence.push_str(". ");
+    sentence.push_str(EMPTY_SCOPE_LSP_DELETION_ROUTE);
+    Some(sentence)
+}
+
+/// The recovery for a deletion-only saved diff (#16992): nothing to retry,
+/// the next saved edit to a file ripr reads is analyzed on refresh.
+pub(super) const EMPTY_SCOPE_LSP_DELETION_ROUTE: &str =
+    "Save a change to a file ripr reads and run ripr.refresh to analyze it.";
 
 pub(super) fn deadline_exceeded_log_message(deadline_ms: u64) -> String {
     format!(
@@ -6871,7 +7178,8 @@ impl LanguageServer for Backend {
         )
         .await;
         self.invalidate_rust_index_keys_for_events(&params.changes);
-        let changes = self.watched_file_change_kinds(&params.changes);
+        let mut changes = self.watched_file_change_kinds(&params.changes);
+        changes.diagnostics_input_changed |= self.reftable_input_changed(&params.changes).await;
         if changes.config_changed {
             self.reload_repository_config().await;
         }
@@ -7084,8 +7392,7 @@ impl LanguageServer for Backend {
         }
         if !self.pull_diagnostics_enabled() {
             for uri in uris {
-                self.client
-                    .publish_diagnostics(uri, Vec::new(), Self::clear_version())
+                self.publish_diagnostics(uri, Vec::new(), Self::clear_version())
                     .await;
             }
         }
@@ -7256,13 +7563,12 @@ impl LanguageServer for Backend {
                 .iter()
                 .any(is_empty_scope_marker);
         if (pending_marker_was_tracked || marker_was_served) && !self.pull_diagnostics_enabled() {
-            self.client
-                .publish_diagnostics(
-                    params.text_document.uri.clone(),
-                    Vec::new(),
-                    Self::clear_version(),
-                )
-                .await;
+            self.publish_diagnostics(
+                params.text_document.uri.clone(),
+                Vec::new(),
+                Self::clear_version(),
+            )
+            .await;
         }
         self.close_document(params);
         drop(close_guard);
@@ -7560,11 +7866,18 @@ fn context_target_not_found(command: &str, key: &str, id: &str) -> LspError {
     if echoed.len() < id.len() {
         echoed.push_str("...");
     }
-    let source = if key == "gap_id" {
-        "the gap ledger (`gap_ledger`, default target/ripr/reports/gap-decision-ledger.json)"
-    } else {
-        "the current analysis snapshot"
-    };
+    if key == "gap_id" {
+        // #16984: a refresh cannot add an id to a ledger the server never
+        // writes, so the recovery names the id route that does resolve.
+        return LspError::invalid_params(format!(
+            "`{command}`: `gap_id` `{echoed}` is not in the gap ledger (`gap_ledger`, default \
+target/ripr/reports/gap-decision-ledger.json) and is not the canonical gap id of exactly one \
+finding in the current analysis snapshot (searched only when no `gap_ledger` is named); retry with the diagnostic data's `finding_id` as \
+{{\"finding_id\": \"probe:...\"}}, or run `ripr.refresh` first if no analysis snapshot is \
+available yet"
+        ));
+    }
+    let source = "the current analysis snapshot";
     LspError::invalid_params(format!(
         "`{command}`: `{key}` `{echoed}` is not in {source}, or no analysis snapshot is \
 available yet; run `ripr.refresh` and retry with an id from a current ripr diagnostic's data"
@@ -7579,7 +7892,14 @@ impl Backend {
         &self,
         params: DocumentDiagnosticParams,
     ) -> LspResult<DocumentDiagnosticReportResult> {
-        let Some((snapshot, result_ids)) = self.latest_pull_snapshot() else {
+        let uri = params.text_document.uri;
+        let Some((snapshot, result_ids, quarantine)) = self.with_pull_snapshot(|_| {
+            let documents = self.quarantine.documents.lock().ok()?;
+            let quarantine = documents
+                .state_or_untracked(&uri)
+                .and_then(|state| PullQuarantine::capture(&state));
+            Some(quarantine)
+        }) else {
             // Pre-analysis state (#7774): an empty report here would be
             // indistinguishable from "analysis ran and found nothing",
             // which is a completeness claim the server cannot support
@@ -7609,17 +7929,18 @@ impl Backend {
             )
             .into());
         }
+        #[cfg(test)]
+        self.pause_after_pull_capture().await;
         self.forget_pending_pull_marker_served();
-        let uri = params.text_document.uri;
         // A quarantined (dirty-buffer) document is served one Information
         // marker under a distinct result id (#1970/#7771): saved-state
         // line-local diagnostics no longer match the client's buffer, and
         // the reason-folded id keeps the client from treating the withdrawn
         // state as the previously served one.
-        let quarantine = self.document_quarantine(&uri);
+        let quarantine = project_pull_quarantine(&snapshot, quarantine);
         let mut result_id = result_ids.document_id(&snapshot, &uri);
-        if let Some((_, reason)) = quarantine {
-            result_id = quarantined_document_result_id(&result_id, reason);
+        if let Some(marker) = &quarantine {
+            result_id = quarantined_document_result_id(&result_id, marker.reason);
         }
         if params.previous_result_id.as_deref() == Some(result_id.as_str()) {
             return Ok(DocumentDiagnosticReport::Unchanged(
@@ -7632,17 +7953,16 @@ impl Backend {
             )
             .into());
         }
-        if let Some((_, reason)) = quarantine {
-            if !snapshot.served_diagnostics_for_uri(&uri).is_empty() {
-                self.disclose_withdrawal_once(&uri).await;
-            }
+        if let Some(marker) = quarantine {
+            self.disclose_pull_withdrawal(&snapshot, &uri, &marker)
+                .await;
             return Ok(
                 DocumentDiagnosticReport::Full(RelatedFullDocumentDiagnosticReport {
                     related_documents: None,
                     full_document_diagnostic_report:
                         tower_lsp_server::ls_types::FullDocumentDiagnosticReport {
                             result_id: Some(result_id),
-                            items: withdrawn_quarantine_diagnostics(reason),
+                            items: withdrawn_quarantine_diagnostics(marker.reason),
                         },
                 })
                 .into(),
@@ -7698,7 +8018,33 @@ impl Backend {
         // set before the URI set clone and per-document scan, and before the
         // snapshot fast path so a missing snapshot cannot skip the bound.
         check_previous_result_ids(&params.previous_result_ids)?;
-        let Some((snapshot, result_ids)) = self.latest_pull_snapshot() else {
+        let Some((snapshot, result_ids, documents)) = self.with_pull_snapshot(|snapshot| {
+            let uris: BTreeSet<_> = snapshot
+                .diagnostics_by_uri
+                .keys()
+                .chain(params.previous_result_ids.iter().map(|entry| &entry.uri))
+                .collect();
+            let store = self.quarantine.documents.lock().ok()?;
+            let mut lookup = store.batch_state_lookup();
+            let documents = uris
+                .into_iter()
+                .map(|uri| {
+                    let (quarantine, version) = lookup(uri)
+                        .map(|state| {
+                            // Workspace reports bind the observed version independently of push negotiation.
+                            let version = if state.buffer_authority_unknown {
+                                None
+                            } else {
+                                state.version
+                            };
+                            (PullQuarantine::capture(&state), version)
+                        })
+                        .unwrap_or_default();
+                    (uri.clone(), quarantine, version)
+                })
+                .collect::<Vec<_>>();
+            Some(documents)
+        }) else {
             // Pre-analysis state (#7774): serve the typed pending marker
             // for every document the client already tracks, under the same
             // stable state identity the document pull path uses, promising
@@ -7718,18 +8064,9 @@ impl Backend {
             self.note_pending_pull_marker_served(&recovery);
             return Ok(analysis_pending_workspace_report_withdrawn(&params, recovery).into());
         }
+        #[cfg(test)]
+        self.pause_after_pull_capture().await;
         self.forget_pending_pull_marker_served();
-        let mut uris = snapshot
-            .diagnostics_by_uri
-            .keys()
-            .cloned()
-            .collect::<BTreeSet<_>>();
-        uris.extend(
-            params
-                .previous_result_ids
-                .iter()
-                .map(|entry| entry.uri.clone()),
-        );
         // #5276 (PR #5452 review): a workspace whose served set is empty
         // because the profile withheld every finding has no documents to
         // report and may have no previous result ids, so the withholding
@@ -7740,41 +8077,21 @@ impl Backend {
                 .log_message(MessageType::WARNING, disclosure)
                 .await;
         }
-        let mut items = Vec::with_capacity(uris.len());
+        let mut items = Vec::with_capacity(documents.len());
         // Serve the stored delivery selection (#1973). Disclose a partial
         // delivery state once per workspace report rather than once per
         // document; the per-document membership still comes from the stored
         // selection so push and pull agree.
         let mut disclosed = false;
-        for uri in uris {
-            // One projection couples the quarantine decision to the
-            // bound version (#1747): a concurrent edit between them could
-            // otherwise serve analyzed content under a newer version.
-            // Unknown buffer authority binds no version. Pull versions
-            // are unconditional: `versionSupport` governs push
-            // publications only, while the workspace report carries its
-            // version directly (LSP 3.17).
-            let (quarantine_reason, raw_version) = self
-                .with_document_state(&uri, |state| {
-                    let quarantine = quarantine_from_state(state);
-                    let version = if state.buffer_authority_unknown {
-                        None
-                    } else {
-                        state.version
-                    };
-                    (quarantine, version)
-                })
-                .unwrap_or((None, None));
-            let quarantine_reason = self
-                .disclosed_quarantine(quarantine_reason)
-                .map(|(_, reason)| reason);
+        for (uri, quarantine, raw_version) in documents {
+            let quarantine = project_pull_quarantine(&snapshot, quarantine);
             // Quarantined (dirty-buffer) documents serve one Information
             // marker under a distinct result id, same as the document pull
             // handler (#1970/#7771); other documents are unaffected.
             let version = raw_version.map(i64::from);
             let mut result_id = result_ids.document_id(&snapshot, &uri);
-            if let Some(reason) = quarantine_reason {
-                result_id = quarantined_document_result_id(&result_id, reason);
+            if let Some(marker) = &quarantine {
+                result_id = quarantined_document_result_id(&result_id, marker.reason);
             }
             let previous = params
                 .previous_result_ids
@@ -7801,11 +8118,10 @@ impl Backend {
                 }
                 disclosed = true;
             }
-            let diagnostics = if let Some(reason) = quarantine_reason {
-                if !snapshot.served_diagnostics_for_uri(&uri).is_empty() {
-                    self.disclose_withdrawal_once(&uri).await;
-                }
-                withdrawn_quarantine_diagnostics(reason)
+            let diagnostics = if let Some(marker) = quarantine {
+                self.disclose_pull_withdrawal(&snapshot, &uri, &marker)
+                    .await;
+                withdrawn_quarantine_diagnostics(marker.reason)
             } else {
                 result_ids.delivered_diagnostics_for_uri(&snapshot, &uri)
             };
@@ -8005,12 +8321,29 @@ impl Backend {
         if let Some(gap_id) = args.get("gap_id").and_then(|v| v.as_str()) {
             let snapshot = snapshot.as_ref()?;
             let config = self.analysis_config()?;
-            return collect_gap_record_context_packet(
+            if let Some(packet) = collect_gap_record_context_packet(
                 &snapshot.root,
                 config.repo_config(),
                 args,
                 gap_id,
-            );
+            ) {
+                return Some(packet);
+            }
+            // #16984: a finding diagnostic publishes its canonical gap id as
+            // `data.diagnostic_id`, and the LSP never writes a gap ledger, so
+            // a client copying that id had no route but `finding_id`. Without
+            // an explicitly named ledger, resolve the id through the current
+            // snapshot's unique finding that carries it; an explicit
+            // `gap_ledger` keeps the ledger as the only source.
+            let explicit_ledger = args
+                .get("gap_ledger")
+                .and_then(|value| value.as_str())
+                .is_some_and(|value| !value.trim().is_empty());
+            if explicit_ledger {
+                return None;
+            }
+            let finding = snapshot.finding_by_canonical_gap_id(gap_id.trim())?;
+            return self.finding_context_packet(snapshot, finding);
         }
         if let Some(seam_id) = args.get("seam_id").and_then(|v| v.as_str()) {
             let Some(snapshot) = snapshot.as_ref() else {
@@ -8046,6 +8379,17 @@ impl Backend {
         let snapshot = snapshot?;
         let finding_id = args.get("finding_id").and_then(|v| v.as_str())?;
         let finding = snapshot.finding_by_id(finding_id)?;
+        self.finding_context_packet(&snapshot, finding)
+    }
+
+    /// The context packet for one snapshot finding, shared by the
+    /// `finding_id` route and the canonical-gap-id route of
+    /// `ripr.collectContext`.
+    fn finding_context_packet(
+        &self,
+        snapshot: &AnalysisSnapshot,
+        finding: &crate::domain::Finding,
+    ) -> Option<LSPAny> {
         let max_related_tests = self
             .analysis_config()
             .map(|config| config.repo_config().reports().max_related_tests())
@@ -9162,6 +9506,18 @@ fn quarantine_withdrawal_log_message(path: &Path, reason: DocumentStalenessReaso
         reason.description(),
         reason.as_str(),
     )
+}
+
+/// The response and its result ID must describe the root that produced the
+/// captured snapshot, even if a folder change has since withdrawn that root.
+/// Resolve path containment only after releasing the snapshot and document locks.
+fn project_pull_quarantine(
+    snapshot: &AnalysisSnapshot,
+    quarantine: Option<PullQuarantine>,
+) -> Option<PullQuarantine> {
+    let mut marker = quarantine?;
+    marker.reason = disclosed_staleness_reason(Some(&snapshot.root), &marker.path, marker.reason);
+    Some(marker)
 }
 
 /// The quarantine reading for one pre-read document state (#1747): the

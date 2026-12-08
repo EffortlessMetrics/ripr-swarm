@@ -140,6 +140,9 @@ pub(in crate::analysis) fn unresolved_parameter_field_selector(
 mod field_selector;
 use field_selector::FieldSelector;
 
+mod enclosing_arm;
+pub(in crate::analysis) use enclosing_arm::{enclosing_arms, owner_local_roots};
+
 mod witness;
 pub(in crate::analysis) use witness::{
     match_arm_selection_witness_linkage, match_arm_selection_witness_schema_version,
@@ -873,6 +876,12 @@ impl ArmSelector {
         self.result_remapped
     }
 
+    /// Whether the enclosing `match` is the owner body's tail expression, so
+    /// the arm's result is the owner's return value.
+    pub(in crate::analysis) fn match_is_tail(&self) -> bool {
+        self.match_is_tail
+    }
+
     /// Whether the test binds an owner call's result (`let expected =
     /// reason(None);`): that value may stand on the expected side of an
     /// assertion and move with the arm, so no assertion in the test
@@ -1001,11 +1010,17 @@ impl ArmSelector {
     pub(in crate::analysis) fn with_helper_loans<'a>(
         mut self,
         tests: impl IntoIterator<Item = &'a TestSummary>,
-        loan: impl Fn(&TestSummary, &crate::analysis::facts::OracleFact) -> Option<HelperLoan>,
+        syntax: &super::OwnerPinSyntax,
+        index: &super::super::rust_index::RustIndex,
     ) -> Self {
         for test in tests {
             for assertion in &test.assertions {
-                if let Some(loan) = loan(test, assertion)
+                if let Some(loan) = syntax.helper_loan(test, assertion, index)
+                    && super::helper_pins_owner_call(
+                        &loan.helper,
+                        &mask_comments_and_strings(&test.body),
+                        &self.owner,
+                    )
                     && self.loan_selects(test, &assertion.text, &loan)
                 {
                     self.lent_selections.insert((

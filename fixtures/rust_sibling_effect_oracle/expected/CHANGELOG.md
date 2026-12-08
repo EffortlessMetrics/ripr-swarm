@@ -419,3 +419,36 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — rust_sibling_effect_oracle (33)
+
+Reason:
+RIPR-SPEC-0229 #15401: the changed or_default seam sits inside the Ok(mut bytes) match arm of a file read no test input is read as selecting, so activation reads unknown and the missing-value list names a test input that reaches the changed code (human.txt only)
+
+Command:
+`cargo xtask goldens bless rust_sibling_effect_oracle --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — rust_sibling_effect_oracle (34)
+
+Reason:
+RIPR-SPEC-0224: project the selected related-test observer or disclose that no eligible row identifies one (#15347).
+
+Command:
+`cargo xtask goldens bless rust_sibling_effect_oracle --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — rust_sibling_effect_oracle (35)
+
+Reason:
+RIPR-SPEC-0094: hosted formatting-only re-bless (renderer prose drift; PR #17185 merge 775a7772cd68208d06e36ba827c2d16b89e3dcd1; run https://github.com/EffortlessMetrics/ripr-swarm/actions/runs/47878954238); note: Evidence legend prints once after the top finding (DX default-output layout); re-bless after main merge 775a7772
+
+Command:
+`cargo xtask goldens bless rust_sibling_effect_oracle --reason "..."`
+
+Updated:
+- `expected/human.txt`

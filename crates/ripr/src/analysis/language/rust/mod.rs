@@ -712,7 +712,14 @@ fn may_be_unreached(
                 ("autoexamples", "example"),
             ]
             .iter()
-            .any(|(key, section)| !workspace::discovers_targets(&manifest, key, section))
+            .any(|(key, section)| {
+                !workspace::discovers_targets(
+                    &manifest,
+                    || committed_inherited_edition(root, &manifest, package_dir),
+                    key,
+                    section,
+                )
+            })
         });
     }
     // A binary root: `src/main.rs`, `src/bin/x.rs` or `src/bin/x/main.rs`.
@@ -740,9 +747,14 @@ fn may_be_unreached(
         // With bin discovery off only declared binaries build; the walk
         // roots every declared one, so a suspect costs a parse and never
         // drops a built binary (#15877).
-        return manifest_at(package_dir)
-            .flatten()
-            .is_some_and(|manifest| !workspace::discovers_targets(&manifest, "autobins", "bin"));
+        return manifest_at(package_dir).flatten().is_some_and(|manifest| {
+            !workspace::discovers_targets(
+                &manifest,
+                || committed_inherited_edition(root, &manifest, package_dir),
+                "autobins",
+                "bin",
+            )
+        });
     }
     let module_name = match file_name {
         "lib.rs" | "main.rs" | "build.rs" => return false,
@@ -750,6 +762,20 @@ fn may_be_unreached(
         _ => file_name.trim_end_matches(".rs"),
     };
     !mentioned.mentions(&owning_manifest_dir(root, path, manifests), module_name)
+}
+
+/// The `[workspace.package] edition` a target manifest inherits, read
+/// through the committed-source overlay the suspect check uses (#17260).
+fn committed_inherited_edition(
+    root: &Path,
+    manifest: &toml::Value,
+    package_dir: &Path,
+) -> Option<u32> {
+    let package = manifest.get("package")?.as_table()?;
+    workspace::inherited_workspace_edition(package_dir, package, |dir| {
+        let bytes = committed_source::read_source_bytes(root, &dir.join("Cargo.toml")).ok()??;
+        String::from_utf8(bytes).ok()?.parse::<toml::Table>().ok()
+    })
 }
 
 pub(crate) fn diff_changed_rust_line_limit() -> Result<usize, String> {
@@ -2426,6 +2452,20 @@ fn unsearched_reach_next_step(finding: &mut Finding) {
     );
 }
 
+/// Plain-language index-scope disclosure for #5316 reach abstention.
+fn partial_index_reach_scope_note(
+    mode: AnalysisMode,
+    include_unchanged_tests: bool,
+) -> &'static str {
+    if matches!(mode, AnalysisMode::Instant) {
+        "instant mode indexes the changed diff's Rust files (plus module context), not unchanged test files"
+    } else if !include_unchanged_tests {
+        "unchanged test files are excluded from the index (--no-unchanged-tests or [analysis] include_unchanged_tests = false)"
+    } else {
+        "the diff-scoped index did not include every analyzable Rust file"
+    }
+}
+
 fn replace_unresolved_reach_advice(finding: &mut Finding, next_step: String) {
     finding.recommended_next_step = Some(next_step);
     if let Some(limit) = finding.static_limit_kind {
@@ -2775,6 +2815,7 @@ impl RustAdapter {
             options,
             oracle_policy,
             changed_files,
+            false,
             enabled_languages,
             &crate::config::RustLanguageConfig::default(),
             &crate::config::LanguagesConfig::default(),
@@ -2784,11 +2825,16 @@ impl RustAdapter {
     /// `language_config` carries the preview adapters' generated-name and
     /// excluded-directory authorities, so the partition never budgets, selects
     /// or names over-limit a preview file no adapter would count (#13641).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "policy:11550: the complete patch is known before language filtering"
+    )]
     pub(crate) fn analyze_diff_for_languages_with_rust_config(
         &self,
         options: &AnalysisOptions,
         oracle_policy: &OraclePolicy,
         changed_files: &[ChangedFile],
+        single_file_patch: bool,
         enabled_languages: &[LanguageId],
         rust_config: &crate::config::RustLanguageConfig,
         language_config: &crate::config::LanguagesConfig,
@@ -2844,6 +2890,17 @@ impl RustAdapter {
             })
             .map(|file| file.path.clone())
             .collect::<Vec<_>>();
+        // #17008: a changed Rust file whose name is not valid UTF-8 (git
+        // spells it C-quoted, `"src/bad\377.rs"`) can never be compiled:
+        // `mod`, `#[path]` and Cargo target paths are all UTF-8. The source
+        // role and module-graph keys are lossy text, so such a file matched
+        // no orphan verdict and silently seeded nothing. It is refused here,
+        // by its raw identity, and named by a typed limitation instead.
+        let non_utf8_changed_rust_paths = changed_rust_paths
+            .iter()
+            .filter(|path| path.to_str().is_none())
+            .cloned()
+            .collect::<BTreeSet<_>>();
         // Instant/Draft/Fast index nothing without a changed Rust file or an
         // open index document. Walking the workspace is then a fixed cost
         // with no findings (#8547 remaining discovery floor). Deep/Ready
@@ -3243,6 +3300,12 @@ impl RustAdapter {
                     .as_ref()
                     .is_none_or(|scope| scope.selects(&file.path))
             })
+            // #17008: the shared absent set is keyed by lossy text, so a raw
+            // non-UTF-8 name there would collide with a UTF-8 sibling spelled
+            // with a literal U+FFFD and withhold that sibling's probes. Raw
+            // names are refused before seeding anyway; their absence is
+            // decided by raw identity below.
+            .filter(|file| file.path.to_str().is_some())
             .map(|file| file.path.as_path());
         let absent_changed_files = workspace::changed_source_files_absent_from_worktree(
             &options.root,
@@ -3284,6 +3347,23 @@ impl RustAdapter {
             analyzable_rust_files.len(),
             !unreadable_unchanged_paths.is_empty(),
         );
+        let index_file_set: std::collections::BTreeSet<&PathBuf> = index_files.iter().collect();
+        // #5316: instant (and any run with unchanged tests excluded) must not
+        // emit definite `no_static_path` without searching omitted test files.
+        // #5320 name-admitted dependent scope also leaves files unindexed on
+        // purpose; withholding there would break narrowed/full parity.
+        let partial_index_from_selection =
+            matches!(options.mode, AnalysisMode::Instant) || !options.include_unchanged_tests;
+        let unindexed_test_reach_possible =
+            dependent_scope.is_none() && partial_index_from_selection && !workspace_index_complete;
+        // An unchanged source file with an inline `#[cfg(test)]` module is the
+        // common Rust layout, so names alone cannot decide. Unindexed files
+        // are read for test attributes only when a finding would otherwise
+        // read a definite no-path. A default example or bench root whose
+        // tests `cargo test` never runs is no such file (#14972, #15262).
+        let mut unindexed_tests_present: Option<bool> = None;
+        let partial_index_reach_scope_note =
+            partial_index_reach_scope_note(options.mode, options.include_unchanged_tests);
 
         // #2972: one path-dependency edge context per classification pass,
         // consumed by the cross-crate owner-call admit in
@@ -3324,6 +3404,7 @@ impl RustAdapter {
                 .as_ref()
                 .map(|adjacency| classify::DependencyEdgeContext {
                     test_host_manifests: Default::default(),
+                    functions_by_name: Default::default(),
                     adjacency,
                     manifest_dir_prefixes: &manifest_dir_prefixes,
                     index: &index,
@@ -3386,7 +3467,9 @@ impl RustAdapter {
             // and seed too. `seeds_diff_probes` is shared with
             // the LSP scope partition so the editor keeps what this loop
             // reports.
-            if !workspace::seeds_diff_probes(&changed.path, &source_role_context) {
+            if non_utf8_changed_rust_paths.contains(&changed.path)
+                || !workspace::seeds_diff_probes(&changed.path, &source_role_context)
+            {
                 continue;
             }
             // #4586: a changed file the working tree does not contain has no
@@ -3415,6 +3498,11 @@ impl RustAdapter {
                     changed.path.to_string_lossy().replace('\\', "/"),
                     verification_lines,
                 ));
+            }
+            if single_file_patch
+                && classify::reversed_integer_guard(&options.root, changed, &index).is_some()
+            {
+                continue;
             }
             let probes = analysis_probes::probes_for_file_with_relations(
                 &options.root,
@@ -3802,6 +3890,29 @@ impl RustAdapter {
                 // #8999: after the witness searches, so a concrete pointer
                 // they found stays; proc-macro `no_static_path` is unknown.
                 classifier::withhold_proc_macro_no_path_as_unknown(&mut finding, &index);
+                if unindexed_test_reach_possible
+                    && finding.class == ExposureClass::NoStaticPath
+                    && finding.static_limit_kind.is_none()
+                    && *unindexed_tests_present.get_or_insert_with(|| {
+                        let holders: Vec<&PathBuf> = analyzable_rust_files
+                            .iter()
+                            .filter(|path| !index_file_set.contains(path))
+                            .filter(|path| {
+                                rust_index::unindexed_file_may_hold_rust_tests(&options.root, path)
+                            })
+                            .collect();
+                        let skipped = crate::analysis::facts::unindexed_files_in_skipped_targets(
+                            &options.root,
+                            holders.iter().copied(),
+                        );
+                        holders.iter().any(|path| !skipped.contains(*path))
+                    })
+                {
+                    classifier::withhold_unindexed_test_reach_as_unknown(
+                        &mut finding,
+                        partial_index_reach_scope_note,
+                    );
+                }
                 // Name unresolved custom assertion macros only after reach has
                 // already been established and no recognized oracle observes
                 // the seam. This is an oracle limitation, not macro expansion
@@ -3930,8 +4041,24 @@ impl RustAdapter {
                 )?)
                 .chain(unreached_module_limitations(
                     changed_rust_paths.iter().filter(|path| {
-                        layout_seeded_rust_paths.contains(*path)
+                        // An absent file keeps only its absent-file record; a
+                        // lossy orphan key from a raw sibling must not also
+                        // name it (#17008).
+                        !non_utf8_changed_rust_paths.contains(*path)
+                            && !absent_changed_set.contains(&workspace::normalize_path(path))
+                            && layout_seeded_rust_paths.contains(*path)
                             && source_role_context.module_graph_orphans.contains(*path)
+                    }),
+                )?)
+                .chain(non_utf8_name_limitations(
+                    // Presence by raw identity: the shared absent set is keyed
+                    // by lossy text, so distinct raw names (and a UTF-8 name
+                    // spelled with a literal U+FFFD) collapse there.
+                    non_utf8_changed_rust_paths.iter().map(|path| {
+                        (
+                            path,
+                            workspace::worktree_contains_regular_source_file(&options.root, path),
+                        )
                     }),
                 )?)
                 .chain(unresolved_route_limitations(
@@ -3965,8 +4092,13 @@ fn workspace_index_spans_workspace(
 /// Bounds a path to `max_chars` for a recovery sentence, whose length is
 /// capped: a long path shortens the sentence, never fails the analysis.
 fn bounded_path_display(path: &Path, max_chars: usize) -> String {
+    bounded_display_text(&path.to_string_lossy().replace('\\', "/"), max_chars)
+}
+
+/// [`bounded_path_display`] over already-rendered path text.
+fn bounded_display_text(text: &str, max_chars: usize) -> String {
     // Recovery prose stays on one line for a name with a line break (#16455).
-    let display = crate::terminal_text::prose_path_text(&path.to_string_lossy().replace('\\', "/"));
+    let display = crate::terminal_text::prose_path_text(text);
     if display.chars().count() > max_chars {
         let kept = max_chars.saturating_sub(1);
         let shown = display.chars().take(kept).collect::<String>();
@@ -4067,6 +4199,98 @@ fn unreached_module_limitations<'a>(
                 )
         })
         .collect()
+}
+
+/// One typed limitation per changed Rust file whose name is not valid UTF-8
+/// (#17008). No `mod`, `#[path]` or Cargo target can name such a file, so
+/// rustc never compiles it and ripr analyzes nothing in it; the run names it
+/// instead of reading as complete. The path is spelled in the injective
+/// stable form (each invalid byte as `%XX`), never lossy text that could
+/// merge two distinct names.
+fn non_utf8_name_limitations<'a>(
+    paths: impl Iterator<Item = (&'a std::path::PathBuf, bool)>,
+) -> Result<Vec<crate::analysis_outcome::AnalysisLimitation>, String> {
+    use crate::analysis_outcome::{
+        AnalysisLimitation, AnalysisLimitationKind, AnalysisRecovery, AnalysisRecoveryKind,
+        AnalysisStage, MAX_ANALYSIS_LIMITATION_DETAIL_CHARS,
+    };
+    const ESCAPES: &str =
+        "each invalid byte shown as %XX, a literal % as %25 and a literal backslash as %5C";
+    paths
+        .map(|(path, present)| {
+            // No `path` field: every other limitation producer spells a UTF-8
+            // name as plain text, so `src/bad%FF.rs` there is an ordinary file
+            // literally named that, and the shared absent-file producer's
+            // lossy spelling `src/bad\u{FFFD}.rs` is a UTF-8 name too. Either
+            // spelling in the same field would make two files
+            // indistinguishable; the escaped name stays in the recovery prose.
+            let (kind, recovery_kind, template, detail) = if present {
+                (
+                    AnalysisLimitationKind::LanguageScopeUnsupported,
+                    AnalysisRecoveryKind::InspectFailure,
+                    "The changed Rust file {name} has a name that is not valid UTF-8 \
+                     ({escapes}), so no `mod`, `#[path]` or Cargo target can compile it \
+                     and its change was not analyzed. Rename the file to a UTF-8 name and \
+                     re-run (`git mv` and commit for a tracked file).",
+                    "This changed Rust file's name is not valid UTF-8, so no Cargo target \
+                     can compile it and its change seeds no finding; it was not analyzed.",
+                )
+            } else {
+                (
+                    AnalysisLimitationKind::ChangedFileAbsentFromWorktree,
+                    AnalysisRecoveryKind::Retry,
+                    "The changed Rust file {name} (its name is not valid UTF-8; \
+                     {escapes}) is not a regular file in the working tree. Check it out \
+                     or restore it, then re-run the analysis.",
+                    "changed file is absent from the working tree or is not a discoverable \
+                     regular source file (sparse checkout, local delete, or symlink); probes \
+                     for this file were withheld",
+                )
+            };
+            let frame = template.replace("{escapes}", ESCAPES);
+            // Bound the whole message, not just the name: the name gets what
+            // the fixed frame leaves under the contract cap.
+            let room = MAX_ANALYSIS_LIMITATION_DETAIL_CHARS
+                .saturating_sub(frame.chars().count() - "{name}".len());
+            let name = non_utf8_disclosure_name(path, room);
+            AnalysisLimitation::new(
+                kind,
+                AnalysisStage::LanguageAdapter,
+                AnalysisRecovery::new(recovery_kind, frame.replace("{name}", &name))?,
+            )
+            .with_affected_items(1)?
+            .with_detail(detail)
+        })
+        .collect()
+}
+
+/// The injective escaped name of a non-UTF-8 path, at most `max_chars`
+/// characters. A name that does not fit is cut and tagged with a digest of
+/// its raw bytes, so two long names that differ only past the cut still read
+/// as two files (#17008).
+fn non_utf8_disclosure_name(path: &std::path::Path, max_chars: usize) -> String {
+    use sha2::{Digest, Sha256};
+    let full = crate::terminal_text::prose_path_text(&crate::analysis::stable_path_text(path));
+    if full.chars().count() <= max_chars {
+        return full;
+    }
+    let digest = Sha256::digest(path.as_os_str().as_encoded_bytes());
+    let tag = format!(
+        "… [name sha256 {}]",
+        digest
+            .iter()
+            .take(8)
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    );
+    let kept = max_chars.saturating_sub(tag.chars().count());
+    let shown = full.chars().take(kept).collect::<String>();
+    // A cut must not leave half of an escape behind.
+    let shown = match shown.rfind(['%', '\\']) {
+        Some(at) if shown.len() - at < 3 => shown[..at].to_string(),
+        _ => shown,
+    };
+    format!("{shown}{tag}")
 }
 
 /// Outcome of classifying one seeded probe on the classify pool (#11116).
@@ -4357,5 +4581,7 @@ mod diff_workspace_skip_tests;
 mod facade_reach_tests;
 #[cfg(test)]
 mod handwritten_files_tests;
+#[cfg(all(test, unix))]
+mod non_utf8_name_tests;
 #[cfg(test)]
 mod proximity_reach_tests;

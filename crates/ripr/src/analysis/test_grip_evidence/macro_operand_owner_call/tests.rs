@@ -519,7 +519,8 @@ fn a_method_owner_field_access_is_not_a_call() {
 #[test]
 fn macro_rules_declarations_come_from_syntax() {
     let names = |source: &str| {
-        local_macro_rules_names(source)
+        read_file_shadow_names(source)
+            .macro_rules
             .into_iter()
             .collect::<Vec<_>>()
     };
@@ -537,4 +538,118 @@ fn macro_rules_declarations_come_from_syntax() {
     assert!(names("// macro_rules! vec is not needed\nfn f() {}").is_empty());
     assert!(names("const S: &str = \"macro_rules! vec {}\";").is_empty());
     assert!(names("let vec = 1;").is_empty());
+}
+
+/// #13577: the shadow names of one file text are read once per thread, also
+/// for a file over the parse memo's 16 KiB cap, and an edited text (same
+/// length, an LSP session) is read again rather than served the old names.
+#[test]
+fn file_shadow_names_are_read_once_per_file_text() {
+    let reads = || FILE_SHADOW_NAME_READS.with(std::cell::Cell::get);
+    let filler = "fn filler() { let _ = 1; }\n".repeat(1_000);
+    let source = format!("type Alias = u8;\nmacro_rules! check_ok {{ () => {{}} }}\n{filler}");
+    assert!(
+        source.len() > 16 * 1024,
+        "the file must exceed the parse memo cap"
+    );
+    let before = reads();
+    let first = file_shadow_names(Some(&source));
+    let second = file_shadow_names(Some(&source.clone()));
+    assert_eq!(
+        reads() - before,
+        1,
+        "one read for two asks of the same text"
+    );
+    assert!(Rc::ptr_eq(&first, &second));
+    assert_eq!(first.type_aliases.iter().collect::<Vec<_>>(), ["Alias"]);
+    assert_eq!(first.macro_rules.iter().collect::<Vec<_>>(), ["check_ok"]);
+
+    let edited = source.replacen("type Alias", "type Other", 1);
+    assert_eq!(edited.len(), source.len());
+    let reread = file_shadow_names(Some(&edited));
+    assert_eq!(reads() - before, 2, "an edited text is read again");
+    assert_eq!(reread.type_aliases.iter().collect::<Vec<_>>(), ["Other"]);
+    assert!(file_shadow_names(None).type_aliases.is_empty());
+}
+
+/// The one-walk read matches the two separate walks it replaced: `type`
+/// aliases plus renames, and `macro_rules!` items plus renames.
+#[test]
+fn file_shadow_names_match_the_separate_alias_and_macro_walks() {
+    fn separate(source: &str) -> FileShadowNames {
+        let Some(parse) = crate::analysis::syntax::parse_clean_source_file(source) else {
+            return FileShadowNames::default();
+        };
+        let tree = parse.tree();
+        let renames = || {
+            tree.syntax()
+                .descendants()
+                .filter_map(ast::Rename::cast)
+                .filter_map(|rename| rename.name())
+                .map(|name| name.text().to_string())
+        };
+        FileShadowNames {
+            type_aliases: tree
+                .syntax()
+                .descendants()
+                .filter_map(ast::TypeAlias::cast)
+                .filter_map(|alias| alias.name())
+                .map(|name| name.text().to_string())
+                .chain(renames())
+                .collect(),
+            macro_rules: tree
+                .syntax()
+                .descendants()
+                .filter_map(ast::MacroRules::cast)
+                .filter_map(|rules| rules.name())
+                .map(|name| name.text().to_string())
+                .chain(renames())
+                .collect(),
+        }
+    }
+    for source in [
+        "",
+        "type A = u8; macro_rules! m { () => {} } use std::stringify as assert_eq;",
+        "use a::B as C; use d::{E as F, G}; type H<T> = Vec<T>;",
+        "impl X { type Out = u8; } mod t { fn f() { macro_rules! vec { () => {} } } }",
+        "use x as _; type = ;",
+        "fn broken( {",
+    ] {
+        assert_eq!(read_file_shadow_names(source), separate(source), "{source}");
+    }
+    let names = read_file_shadow_names(
+        "type A = u8; macro_rules! m { () => {} } use std::stringify as assert_eq;",
+    );
+    assert_eq!(
+        names.type_aliases.iter().collect::<Vec<_>>(),
+        ["A", "assert_eq"]
+    );
+    assert_eq!(
+        names.macro_rules.iter().collect::<Vec<_>>(),
+        ["assert_eq", "m"]
+    );
+}
+
+/// A source at the key budget is cached; one byte over is answered without
+/// being retained, so one file cannot hold more than the budget resident.
+#[test]
+fn file_shadow_names_retain_no_source_over_the_key_budget() {
+    let retained = || FILE_SHADOW_NAMES.with(|memo| memo.borrow().key_bytes);
+    let reads = || FILE_SHADOW_NAME_READS.with(std::cell::Cell::get);
+    let sized = |len: usize| {
+        let head = "type Alias = u8;\n";
+        format!("{head}{}", " ".repeat(len - head.len()))
+    };
+    for (len, cached) in [(MAX_KEY_BYTES, true), (MAX_KEY_BYTES + 1, false)] {
+        FILE_SHADOW_NAMES.with(|memo| *memo.borrow_mut() = FileShadowNameMemo::default());
+        let source = sized(len);
+        assert_eq!(source.len(), len);
+        let before = reads();
+        for _ in 0..2 {
+            let names = file_shadow_names(Some(&source));
+            assert_eq!(names.type_aliases.iter().collect::<Vec<_>>(), ["Alias"]);
+        }
+        assert_eq!(retained(), if cached { len } else { 0 }, "{len}");
+        assert_eq!(reads() - before, if cached { 1 } else { 2 }, "{len}");
+    }
 }

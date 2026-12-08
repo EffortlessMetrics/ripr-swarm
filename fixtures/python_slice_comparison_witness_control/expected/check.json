@@ -59,7 +59,7 @@
       "flow_sinks": [
         {"kind":"unknown","text":"if tag[:3] != \"mus\":","line":2}
       ],
-      "evidence": ["owner: is_musl", "owner_kind: function", "test_framework: pytest (test_musl)", "test_verify_command: python -m pytest tests/test_t.py::test_musl (test_musl)", "related_test_relation: syntactic_call (test_musl)", "test_oracle: exact_value strong (test_musl)", "test_framework: pytest (test_short_prefix)", "test_verify_command: python -m pytest tests/test_t.py::test_short_prefix (test_short_prefix)", "related_test_relation: syntactic_call (test_short_prefix)", "test_oracle: exact_value strong (test_short_prefix)"],
+      "evidence": ["owner: is_musl", "owner_kind: function", "related_test_observer: tests/test_t.py:8", "test_framework: pytest (test_musl)", "test_verify_command: python -m pytest tests/test_t.py::test_musl (test_musl)", "related_test_relation: syntactic_call (test_musl)", "test_oracle: exact_value strong (test_musl)", "test_framework: pytest (test_short_prefix)", "test_verify_command: python -m pytest tests/test_t.py::test_short_prefix (test_short_prefix)", "related_test_relation: syntactic_call (test_short_prefix)", "test_oracle: exact_value strong (test_short_prefix)"],
       "missing": ["Related Python test reaches `is_musl` with an `exact_value` oracle. Static evidence suggests the changed behavior is observed under an exact-value check."],
       "assertion_texts": {
         "5": "assert is_musl(\"musllinux_1_1_x86_64\") is True",

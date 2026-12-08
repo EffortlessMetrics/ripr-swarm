@@ -1,13 +1,9 @@
 use super::*;
 use std::fs;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 fn unique_dir(label: &str) -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or(0);
-    std::env::temp_dir().join(format!("ripr-project-facts-{label}-{nanos}"))
+    let suffix = crate::testing::unique_temp_suffix();
+    std::env::temp_dir().join(format!("ripr-project-facts-{label}-{suffix}"))
 }
 
 fn write(path: &Path, contents: &str) -> Result<(), String> {

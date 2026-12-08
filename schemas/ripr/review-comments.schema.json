@@ -563,7 +563,10 @@
             "enable_language",
             "increase_configured_limit",
             "retry",
-            "inspect_failure"
+            "inspect_failure",
+            "declare_handwritten_files",
+            "declare_preview_excluded_patterns",
+            "rename_generated_marked_source"
           ]
         },
         "detail": { "type": "string", "minLength": 1 }
@@ -668,6 +671,11 @@
           "type": "integer",
           "minimum": 1
         },
+        "budget_stopped_seams": {
+          "description": "Present only when the review budget stopped the related-test and same-file stage: the count of seams that stage still had to evaluate. The guidance then lists only seams on changed lines and in changed owner functions (#12940).",
+          "type": "integer",
+          "minimum": 1
+        },
         "cap_omitted_seams": {
           "description": "Visible seams dropped by the brief cap; 0 when none. A nonzero count means absence of a seam from this document is not evidence that it was resolved. Documents from builds before #9301 omit it, which baseline diff reads as undisclosed.",
           "type": "integer",
@@ -677,6 +685,23 @@
           "description": "Working-set seams dropped by policy (configured off, static limitation, not agent-visible); 0 when none. Same absence semantics as cap_omitted_seams.",
           "type": "integer",
           "minimum": 0
+        },
+        "excluded_languages": {
+          "description": "Changed source outside adapter scope on the base/head route. Each row uses the check language-completeness projection. These rows are disclosure only and contribute no recommendations. Absent when there are no such rows, including on older documents.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["language", "status", "findings", "limitations", "disclosure"],
+            "properties": {
+              "language": { "type": "string", "minLength": 1 },
+              "status": { "const": "unsupported" },
+              "findings": { "const": 0 },
+              "limitations": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+              "disclosure": { "const": "typed_limitation" }
+            }
+          }
         },
         "static_limited_omitted_seams": {
           "description": "The part of omitted_by_policy withheld because static evidence is opaque or unknown at a stage: seams whose class is itself a static limitation (the *_unknown classes and opaque, unless configured off), gap-class seams with a limited stage, and seams naming an unresolved panic outcome or framework oracle. ripr could not judge these changed seams, so their absence from this document is not a clean result; the gate adds a warning and never reports pass. Present only when at least one such seam was withheld.",
@@ -1573,6 +1598,10 @@
             "gap_id"
           ],
           "properties": {
+            "canonical_gap_id": {
+              "type": "string",
+              "minLength": 1
+            },
             "gap_id": {
               "type": "string",
               "minLength": 1

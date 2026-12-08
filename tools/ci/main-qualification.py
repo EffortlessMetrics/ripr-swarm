@@ -32,6 +32,10 @@ VERIFY = f"{TESTS} / Rust test shards verify"
 DOCS = "Ripr Docs Gate"
 CORE = {"Detect Docs-Only Surface", "Admit PR Candidate", "vscode surface"}
 PREFLIGHT = "Repo Policy Preflight"
+STOP_JOBS = {
+    "stop-group-after-gate-failure": "Stop the merge group after a hosted gate failure",
+    "stop-group-after-test-failure": "Stop the merge group after a hosted test failure",
+}
 LEGACY_ROUTE = "Route Ripr Rust Small"
 UNSELECTED = {f"Ripr Rust Small on {runner}" for runner in ("CX43", "CPX42", "CX53")}
 RESULT_STEPS = {
@@ -52,6 +56,8 @@ class ProducerLayout(Enum):
     HOSTED = "hosted"
     LEGACY = "legacy"
     PREFLIGHT = "preflight"
+    HOSTED_STOPS = "hosted_stops"
+    PREFLIGHT_STOPS = "preflight_stops"
 
 
 def require(condition, reason):
@@ -222,14 +228,19 @@ def classify_layout(source):
             jobs[current].append(line)
     hosted = {"detect-docs-only", "admission", "rust-github", "rust-github-tests",
               "docs-gate", "vscode-select", "vscode-e2e", "result"}
-    if set(jobs) == hosted:
-        return ProducerLayout.HOSTED
+    stops = set(jobs) & STOP_JOBS.keys()
+    if stops:
+        require(stops == STOP_JOBS.keys() and all(
+            [line for line in jobs[key] if line.startswith("    name:")] == [f"    name: {display}"]
+            for key, display in STOP_JOBS.items()), "unsupported_stop_layout")
+    if set(jobs) == hosted | stops:
+        return ProducerLayout.HOSTED_STOPS if stops else ProducerLayout.HOSTED
     if set(jobs) == hosted | {"route", "rust-cx43", "rust-cpx42", "rust-cx53"}:
         return ProducerLayout.LEGACY
-    require(set(jobs) == hosted | {"policy-preflight"}
+    require(set(jobs) == hosted | stops | {"policy-preflight"}
             and [line for line in jobs["policy-preflight"] if line.startswith("    name:")]
             == [f"    name: {PREFLIGHT}"], "unsupported_workflow_layout")
-    return ProducerLayout.PREFLIGHT
+    return ProducerLayout.PREFLIGHT_STOPS if stops else ProducerLayout.PREFLIGHT
 
 
 def producer_layout(api, sha):
@@ -295,10 +306,12 @@ def judge(run, jobs, result, *, layout):
     extension_name = next(iter(extension))
     require(jobs[extension_name]["conclusion"] == ("skipped" if extension_name == "vscode extension e2e" else "success"),
             "incomplete_extension_producer")
-    preflight = {PREFLIGHT} if layout is ProducerLayout.PREFLIGHT else set()
+    preflight = {PREFLIGHT} if layout in (ProducerLayout.PREFLIGHT, ProducerLayout.PREFLIGHT_STOPS) else set()
     require(not preflight or jobs.get(PREFLIGHT, {}).get("conclusion") == "success",
             "missing_or_failed_policy_preflight")
-    require(set(jobs) == CORE | legacy | preflight | required | skipped | extension | {RESULT}, "unsupported_or_extra_job_layout")
+    stops = set(STOP_JOBS.values()) if layout in (ProducerLayout.HOSTED_STOPS, ProducerLayout.PREFLIGHT_STOPS) else set()
+    require(all(jobs.get(name, {}).get("conclusion") == "skipped" for name in stops), "missing_or_active_stop_job")
+    require(set(jobs) == CORE | stops | legacy | preflight | required | skipped | extension | {RESULT}, "unsupported_or_extra_job_layout")
     return "green", "exact_landed_native_qualification_observed"
 
 

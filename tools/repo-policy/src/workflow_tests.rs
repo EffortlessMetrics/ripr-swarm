@@ -25,6 +25,7 @@ fn coverage_strip_is_generate_only_and_requires_native_controls() -> Result<(), 
         "        id: generate-coverage\n",
         "        env:\n",
         "          CARGO_PROFILE_TEST_STRIP: debuginfo\n",
+        "          RIPR_TEST_BINARY: ${{ github.workspace }}/target/llvm-cov-target/debug/ripr\n",
         "        run: target/debug/repo-policy run-coverage"
     );
     let controls = concat!(
@@ -46,6 +47,10 @@ fn coverage_strip_is_generate_only_and_requires_native_controls() -> Result<(), 
             && workflow.find(controls) < workflow.find(generate)
     };
     assert!(retained(&text));
+    assert!(!retained(&text.replace(
+        "target/llvm-cov-target/debug/ripr",
+        "target/debug/ripr"
+    )));
     for replacement in ["symbols", "true", "none"] {
         assert!(!retained(&text.replace(
             "CARGO_PROFILE_TEST_STRIP: debuginfo",
@@ -116,7 +121,7 @@ fn linux_llvm_proof_routes_prepare_the_pinned_component_before_tests() -> Result
         };
         let prepared = |text: &str, command: &str| {
             let setup = format!(
-                "      - uses: dtolnay/rust-toolchain@{action}\n        with:\n          toolchain: 1.95.0\n          components: llvm-tools-preview"
+                "      - uses: dtolnay/rust-toolchain@{action}\n        with:\n          toolchain: 1.100.0\n          components: llvm-tools-preview"
             );
             match (text.find(setup.as_str()), text.find(command)) {
                 (Some(setup), Some(test)) => {
@@ -146,7 +151,7 @@ fn linux_llvm_proof_routes_prepare_the_pinned_component_before_tests() -> Result
             command
         ));
         assert!(!prepared(
-            &text.replace("toolchain: 1.95.0", "toolchain: stable"),
+            &text.replace("toolchain: 1.100.0", "toolchain: stable"),
             command
         ));
         let test_first = format!("{command}\n{text}");
@@ -2436,14 +2441,59 @@ printf '%s' "$FAKE_DESCRIPTOR"
 }
 
 #[test]
+fn mcp_pair_receipt_uses_the_subject_build_compiler() -> Result<(), String> {
+    let root = crate::test_support::workspace_root()?;
+    let text = fs::read_to_string(root.join(".github/workflows/python-wheel-qualification.yml"))
+        .map_err(|error| error.to_string())?;
+    assert!(text.contains("(cd pair-source/baseline && rustc -vV) > pair/rustc-version.txt"));
+    assert!(text.contains("(cd pair-source/baseline && cargo -vV) > pair/cargo-version.txt"));
+    assert!(!text.contains("          rustc -vV > pair/rustc-version.txt"));
+    Ok(())
+}
+
+#[test]
 fn queue_preflight_cannot_be_softened_or_detached_from_product_allocation() {
     let workflow = include_str!("../../../.github/workflows/routed-rust.yml");
     assert!(queue_preflight_contract_violations(workflow).is_empty());
     for (old, new) in [
         ("cargo fmt --check", "true"),
+        ("              cargo fmt --check", "              true"),
+        (r#"[[ "$FORMATTING_RECEIPT" == "$expected" ]]"#, ":"),
+        (r#"[[ -z "$FORMATTING_RECEIPT" ]]"#, ":"),
+        ("          case \"$DOCS_ONLY\" in", "          case true in"),
+        (
+            "FORMATTING_RECEIPT: ${{ needs.admission.outputs.formatting_receipt }}",
+            "FORMATTING_RECEIPT: invented",
+        ),
+        ("git write-tree", "git rev-parse HEAD^{tree}"),
+        ("git diff-files --quiet --", "true"),
+        (
+            "indirect-owners --check --repo .",
+            "indirect-owners --repo .",
+        ),
+        (
+            "python3 .github/actions/pr-candidate-admission/mechanical_relocation.py indirect-owners --check --repo .",
+            "python3 .github/actions/pr-candidate-admission/mechanical_relocation.py indirect-owners --check --repo . || true",
+        ),
+        (
+            "      - name: Check indirect source owners\n        if: ${{ needs.admission.outputs.docs_only == 'false' }}",
+            "      - name: Check indirect source owners\n        if: ${{ needs.admission.outputs.docs_only == 'true' }}",
+        ),
         (
             "cargo run --locked -p repo-policy -- queue-preflight",
             "true",
+        ),
+        (
+            "cargo test --locked -p repo-policy --test workflow_contracts",
+            "true",
+        ),
+        (
+            "cargo test --locked -p repo-policy --test workflow_contracts",
+            "cargo test --locked -p repo-policy --test workflow_contracts pin_contract",
+        ),
+        (
+            "cargo test --locked -p repo-policy --test workflow_contracts",
+            "cargo test --locked -p repo-policy --test workflow_contracts || true",
         ),
         (
             "cargo clippy --locked -p repo-policy --all-targets --all-features -- -D warnings",

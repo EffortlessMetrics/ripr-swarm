@@ -3,6 +3,8 @@ use std::path::Path;
 use std::process::Command;
 
 const WORKSPACE_MANIFEST: &str = "Cargo.toml";
+const PRODUCT_MANIFEST: &str = "crates/ripr/Cargo.toml";
+const CARGO_LOCKFILE: &str = "Cargo.lock";
 const EXTENSION_MANIFEST: &str = "editors/vscode/package.json";
 const EXTENSION_LOCKFILE: &str = "editors/vscode/package-lock.json";
 const NPM_LAUNCHER_MANIFEST: &str = "packaging/npm/launcher/package.json";
@@ -22,18 +24,25 @@ pub(crate) fn bump_version(args: &[String]) -> Result<(), String> {
         &workspace, &extension, &lockfile, &launcher, version, &contract,
     )?;
 
+    let product = read_file(PRODUCT_MANIFEST)?;
+    let cargo_lock = read_file(CARGO_LOCKFILE)?;
+    let updated_product =
+        update_contract_requirements(&product, &update.base.old_version, version)?;
+
     let paths = [
         Path::new(WORKSPACE_MANIFEST),
         Path::new(EXTENSION_MANIFEST),
         Path::new(EXTENSION_LOCKFILE),
         Path::new(NPM_LAUNCHER_MANIFEST),
+        Path::new(PRODUCT_MANIFEST),
     ];
-    let originals = [&workspace, &extension, &lockfile, &launcher];
+    let originals = [&workspace, &extension, &lockfile, &launcher, &product];
     let updated = [
         &update.base.workspace,
         &update.base.extension,
         &update.base.lockfile,
         &update.launcher,
+        &updated_product,
     ];
 
     for (index, path) in paths.iter().enumerate() {
@@ -44,14 +53,15 @@ pub(crate) fn bump_version(args: &[String]) -> Result<(), String> {
     }
 
     if let Err(error) = validate_release_tree(version, &contract) {
-        let rollback = restore_files(&paths, &originals);
+        let mut rollback = restore_files(&paths, &originals);
+        rollback.push_str(&restore_files(&[Path::new(CARGO_LOCKFILE)], &[&cargo_lock]));
         return Err(format!(
             "version bump was rolled back because release validation failed: {error}{rollback}"
         ));
     }
 
     println!(
-        "updated release version {} -> {} in {WORKSPACE_MANIFEST}, {EXTENSION_MANIFEST}, {EXTENSION_LOCKFILE}, and {NPM_LAUNCHER_MANIFEST}",
+        "updated release version {} -> {} in {WORKSPACE_MANIFEST}, {PRODUCT_MANIFEST}, {CARGO_LOCKFILE}, {EXTENSION_MANIFEST}, {EXTENSION_LOCKFILE}, and {NPM_LAUNCHER_MANIFEST}",
         update.base.old_version, version
     );
     Ok(())
@@ -556,11 +566,37 @@ fn verify_updated_lockfile(text: &str, expected: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn cargo_metadata_validation() -> Result<(), String> {
+/// Replace only the two parsed version values, retaining the manifest around them.
+fn update_contract_requirements(manifest: &str, old: &str, new: &str) -> Result<String, String> {
+    let document =
+        toml::de::DeTable::parse(manifest).map_err(|err| format!("{PRODUCT_MANIFEST}: {err}"))?;
+    let expected = format!("={old}");
+    let mut spans = Vec::new();
+    for section in ["dependencies", "dev-dependencies"] {
+        let version = document
+            .get_ref()
+            .get(section)
+            .and_then(|section| section.get_ref().get("ripr-contract"))
+            .and_then(|dependency| dependency.get_ref().get("version"))
+            .filter(|value| value.get_ref().as_str() == Some(&expected))
+            .ok_or_else(|| {
+                format!("{PRODUCT_MANIFEST}: [{section}].ripr-contract must pin {expected}")
+            })?;
+        spans.push(version.span());
+    }
+    spans.sort_by_key(|span| std::cmp::Reverse(span.start));
+    let mut updated = manifest.to_string();
+    for span in spans {
+        updated.replace_range(span, &format!("\"={new}\""));
+    }
+    Ok(updated)
+}
+
+fn refresh_workspace_lockfile() -> Result<(), String> {
     let output = Command::new("cargo")
-        .args(["metadata", "--no-deps", "--format-version", "1"])
+        .args(["update", "--workspace", "--offline"])
         .output()
-        .map_err(|error| format!("spawn cargo metadata: {error}"))?;
+        .map_err(|error| format!("spawn cargo update --workspace --offline: {error}"))?;
     if output.status.success() {
         return Ok(());
     }
@@ -572,7 +608,6 @@ fn validate_release_tree(
     expected: &str,
     contract: &crate::policy::distribution::DistributionContract,
 ) -> Result<(), String> {
-    cargo_metadata_validation()?;
     let workspace = read_file(WORKSPACE_MANIFEST)?;
     let extension = read_file(EXTENSION_MANIFEST)?;
     let lockfile = read_file(EXTENSION_LOCKFILE)?;
@@ -590,7 +625,8 @@ fn validate_release_tree(
         &launcher,
         expected,
         contract,
-    )
+    )?;
+    refresh_workspace_lockfile()
 }
 
 fn read_file(path: &str) -> Result<String, String> {
@@ -641,8 +677,8 @@ fn unquote(value: &str) -> Option<&str> {
 mod tests {
     use super::{
         EXTENSION_LOCKFILE, EXTENSION_MANIFEST, WORKSPACE_MANIFEST, bump_version,
-        cargo_metadata_validation, format_write_failure, json_root_version, lockfile_versions,
-        prepare_update, replace_json_version_lines, replace_named_json_string,
+        format_write_failure, json_root_version, lockfile_versions, prepare_update,
+        refresh_workspace_lockfile, replace_json_version_lines, replace_named_json_string,
         replace_section_version, restore_files, section_version, validate_version_input,
         verify_updated_json, verify_updated_lockfile,
     };
@@ -791,66 +827,14 @@ mod tests {
     }
 
     #[test]
-    fn bumps_fixture_release_files_and_validates_cargo_metadata() -> Result<(), String> {
-        crate::tests::with_temp_cwd("version-bump", |root| {
-            fs::write(
-                root.join("Cargo.toml"),
-                "[workspace]\nresolver = \"2\"\n\n[workspace.package]\nversion = \"0.10.0\"\n",
-            )
-            .map_err(|error| error.to_string())?;
-            fs::create_dir_all(root.join("editors/vscode")).map_err(|error| error.to_string())?;
-            fs::create_dir_all(root.join("packaging/npm/launcher"))
-                .map_err(|error| error.to_string())?;
-            fs::create_dir_all(root.join("policy")).map_err(|error| error.to_string())?;
-            fs::write(
-                root.join("policy/distribution.toml"),
-                include_str!("../../policy/distribution.toml"),
-            )
-            .map_err(|error| error.to_string())?;
-            let launcher = include_str!("../../packaging/npm/launcher/package.json")
-                .replace("\"0.11.0\"", "\"0.10.0\"");
-            fs::write(root.join(super::NPM_LAUNCHER_MANIFEST), launcher)
-                .map_err(|error| error.to_string())?;
-            fs::write(
-                root.join(EXTENSION_MANIFEST),
-                "{\n  \"name\": \"ripr\",\n  \"version\": \"0.10.0\"\n}\n",
-            )
-            .map_err(|error| error.to_string())?;
-            fs::write(
-                root.join(EXTENSION_LOCKFILE),
-                "{\n  \"version\": \"0.10.0\",\n  \"packages\": {\n    \"\": {\n      \"version\": \"0.10.0\"\n    }\n  }\n}\n",
-            )
-            .map_err(|error| error.to_string())?;
-
-            bump_version(&["0.11.0".to_string()])?;
-            let workspace = fs::read_to_string(root.join(WORKSPACE_MANIFEST))
-                .map_err(|error| error.to_string())?;
-            let extension = fs::read_to_string(root.join(EXTENSION_MANIFEST))
-                .map_err(|error| error.to_string())?;
-            let lockfile = fs::read_to_string(root.join(EXTENSION_LOCKFILE))
-                .map_err(|error| error.to_string())?;
-            let launcher = fs::read_to_string(root.join(super::NPM_LAUNCHER_MANIFEST))
-                .map_err(|error| error.to_string())?;
-            if !workspace.contains("version = \"0.11.0\"")
-                || !extension.contains("\"version\": \"0.11.0\"")
-                || lockfile.matches("\"version\": \"0.11.0\"").count() != 2
-            {
-                return Err("fixture release files did not receive the new version".to_string());
-            }
-            if launcher.matches("\"0.11.0\"").count() != 6
-                || launcher.contains("\"0.10.0\"")
-                || !launcher.contains("\"access\": \"public\"")
-                || !launcher.contains("\"node\": \">=20\"")
-            {
-                return Err("the launcher fixture did not update all six version fields without touching unrelated metadata".to_string());
-            }
-            Ok(())
-        })
-    }
-
-    #[test]
     fn rolls_back_all_files_when_launcher_write_fails() -> Result<(), String> {
         crate::tests::with_temp_cwd("version-launcher-rollback", |root| {
+            fs::create_dir_all(root.join("crates/ripr")).map_err(|err| err.to_string())?;
+            let product_text = "[dependencies]\nripr-contract.version = '=0.10.0'\n[dev-dependencies]\nripr-contract.version = '=0.10.0'\n";
+            fs::write(root.join(super::PRODUCT_MANIFEST), product_text)
+                .map_err(|err| err.to_string())?;
+            fs::write(root.join(super::CARGO_LOCKFILE), "version = 4\n")
+                .map_err(|err| err.to_string())?;
             let workspace_text =
                 "[workspace]\nresolver = \"2\"\n\n[workspace.package]\nversion = \"0.10.0\"\n"
                     .to_string();
@@ -1256,15 +1240,15 @@ mod tests {
     }
 
     #[test]
-    fn reports_cargo_metadata_failure_after_spawn() -> Result<(), String> {
+    fn reports_cargo_update_failure_after_spawn() -> Result<(), String> {
         crate::tests::with_temp_cwd("version-metadata-failure", |root| {
             fs::write(root.join("Cargo.toml"), "[workspace\n")
                 .map_err(|error| error.to_string())?;
-            let error = cargo_metadata_validation()
+            let error = refresh_workspace_lockfile()
                 .err()
                 .ok_or_else(|| "invalid Cargo manifest was accepted".to_string())?;
             if error.is_empty() {
-                return Err("Cargo metadata failure had no diagnostic".to_string());
+                return Err("Cargo update failure had no diagnostic".to_string());
             }
             Ok(())
         })

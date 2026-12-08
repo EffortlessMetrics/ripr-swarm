@@ -104,6 +104,11 @@ fn a_missing_findings_field_is_rejected_not_counted_as_zero() {
 }
 
 #[test]
+fn nightly_subject_builds_use_one_explicit_compiler() {
+    assert_eq!(super::nightly::BUILD_TOOLCHAIN, "+1.100.0");
+}
+
+#[test]
 fn pins_parse_into_ids_and_commits_and_reject_unsafe_text() {
     use super::nightly::parse_pins;
     assert_eq!(
@@ -317,6 +322,45 @@ mod stub {
     }
 
     #[test]
+    fn final_pair_parity_cannot_hide_an_earlier_warm_output_change() -> TestResult {
+        // Two timed pairs after the cold prime. Only the first candidate
+        // warm run returns another finding with the same count.
+        let change_once = r#"
+if test -e "$RIPR_CACHE_DIR/cold" && ! test -e "$RIPR_CACHE_DIR/warm"; then
+    touch "$RIPR_CACHE_DIR/warm"
+    printf '%s' '{"findings":[{"id":2}]}'
+else
+    touch "$RIPR_CACHE_DIR/cold"
+    printf '%s' '{"findings":[{"id":1}]}'
+fi"#;
+        let same = packet_for("all-warm-match", HEALTHY, HEALTHY)?;
+        assert!(same.all_warm_reports_identical && same.findings_identical);
+        let changed = packet_for("one-warm-mismatch", HEALTHY, change_once)?;
+        assert!(changed.passed && changed.findings_identical);
+        assert!(!changed.all_warm_reports_identical);
+        let value = serde_json::to_value(&changed).map_err(|error| error.to_string())?;
+        let baseline = &value["baseline"]["warm_reports"];
+        let candidate = &value["candidate"]["warm_reports"];
+        let count = |reports: &serde_json::Value| reports.as_array().map(Vec::len);
+        assert_eq!((count(baseline), count(candidate)), (Some(2), Some(2)));
+        assert_eq!(baseline[0]["findings"], 1);
+        assert_eq!(candidate[0]["findings"], 1);
+        let original = "d4fc3f9b6037dcae1f870d2edcf9a4b50dc60d357943e4291e42ae14158ea6c0";
+        let different = "20bb36634c7d56c478bb3445364e5d90d21be16a3f9146aa5eb4e73e4485c5d0";
+        assert_eq!(baseline[0]["stdout_sha256"], original);
+        assert_eq!(candidate[0]["stdout_sha256"], different);
+        assert_eq!(baseline[1]["stdout_sha256"], original);
+        assert_eq!(candidate[1], baseline[1]);
+        assert_eq!(value["findings_identical"], true);
+        assert_eq!(value["all_warm_reports_identical"], false);
+        assert!(
+            super::super::render_markdown(&changed)
+                .contains("within every warm pair: **false**. Final pair: **true**")
+        );
+        Ok(())
+    }
+
+    #[test]
     fn a_candidate_report_missing_findings_is_rejected() {
         let error = packet_for("cand-missing", HEALTHY, MISSING)
             .err()
@@ -356,6 +400,19 @@ fi
             control.ratio, control.detail
         );
         assert_eq!(control.control_slowdown, Some(1.6));
+
+        let markdown = super::super::render_markdown(&control);
+        let mut rows = markdown
+            .lines()
+            .skip_while(|line| !line.starts_with("|---"))
+            .skip(1);
+        for prefix in ["| baseline |", "| candidate |"] {
+            assert!(
+                rows.next().is_some_and(|row| row.starts_with(prefix)),
+                "{markdown}"
+            );
+        }
+
         assert!(
             control.ratio.is_some_and(|ratio| ratio >= 1.55),
             "the injected ratio did not reach the judge: {:?}",

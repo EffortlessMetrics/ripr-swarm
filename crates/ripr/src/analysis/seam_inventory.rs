@@ -46,11 +46,14 @@ use super::seams::{
 };
 use super::test_grip_evidence;
 use super::workspace;
+use super::workspace::ProviderPass;
 use crate::analysis::cancellation;
 use crate::analysis_outcome::AnalysisLimitation;
 use crate::config::RiprConfig;
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
@@ -60,6 +63,18 @@ pub(crate) const REPO_EXPOSURE_SEAM_LIMIT_ENV: &str = "RIPR_REPO_EXPOSURE_SEAM_L
 /// `repo-exposure-json` run. This prevents pathological 41-minute runs
 /// on giant workspaces. Operators can opt out via `RIPR_REPO_EXPOSURE_SEAM_LIMIT=0`.
 pub(crate) const DEFAULT_REPO_EXPOSURE_SEAM_LIMIT: usize = 10_000;
+
+/// Largest repository a repair start widens the built-in seam cap to cover.
+/// Past it the refusal stands, so the cap still bounds pathological monorepos.
+pub(crate) const REPAIR_SEAM_CEILING: usize = 2 * DEFAULT_REPO_EXPOSURE_SEAM_LIMIT;
+
+/// The one rule for lifting a seam cut when repair judges an inventory: only a
+/// built-in default cut of a repository within [`REPAIR_SEAM_CEILING`] widens
+/// (to its exact total, when every Rust file was admitted). An explicit
+/// `RIPR_REPO_EXPOSURE_SEAM_LIMIT` is the operator's choice and never widens.
+pub(crate) fn repair_widens_cut(source: &SeamLimitSource, total: usize) -> bool {
+    *source == SeamLimitSource::Default && total <= REPAIR_SEAM_CEILING
+}
 
 /// Environment variable that overrides the pilot artifact seam budget.
 /// Set to `0` to remove the cap (unbounded); any positive integer sets
@@ -174,10 +189,7 @@ pub(crate) fn inventory_seams_at_with_config(
 ) -> Result<Vec<RepoSeam>, String> {
     let rust_files = discover_analyzable_rust_corpus(root, config)?.analyzable;
     // Producer-owned source role (#3283).
-    let mut context =
-        workspace::context_for_files(root, rust_files.iter().map(|path| path.as_path()));
-    context.production_like_targets = config.analysis().production_like_targets().clone();
-    context.harness_targets = harness_targets_from_config(root, config);
+    let context = production_role_context(root, config, rust_files.iter().map(PathBuf::as_path));
     let production_files: Vec<PathBuf> = rust_files
         .iter()
         .filter(|p| workspace::seeds_repo_seams(p, &context))
@@ -417,6 +429,92 @@ pub(crate) fn inventory_repair_seams_report(
     inventory_classified_seams_report_inner(root, config, None, Some(ceiling))
 }
 
+/// A repair start scoped to the seams a change can touch (#17045).
+#[derive(Debug)]
+pub(crate) struct ScopedRepairInventory {
+    /// The classified seams `keep` selected, in inventory order.
+    pub(crate) classified: Vec<ClassifiedSeam>,
+    /// Every seam the repository holds, examined or not.
+    pub(crate) total_seams: usize,
+    pub(crate) limit_info: Option<SeamLimitInfo>,
+    pub(crate) evidence_limitations: Vec<AnalysisLimitation>,
+}
+
+impl ScopedRepairInventory {
+    /// Same fail-closed refusal as [`ClassifiedSeamsReport`].
+    pub(crate) fn require_complete_evidence(&self, consumer: &str) -> Result<(), String> {
+        refuse_failed_evidence(&self.evidence_limitations, consumer)
+    }
+}
+
+/// The repair inventory with evidence and classification only for the seams
+/// `keep` selects. Discovery still counts every seam, so the seam-limit fact,
+/// the widening rule and the total are those of the whole-repository walk; a
+/// cut inventory classifies nothing, because its caller refuses it anyway.
+/// Each seam's evidence is independent of the others, so a kept seam reads
+/// exactly as it does in the whole-repository pass.
+pub(crate) fn inventory_repair_scoped_seams_report(
+    root: &Path,
+    config: &RiprConfig,
+    ceiling: usize,
+    keep: &dyn Fn(&RepoSeam) -> bool,
+) -> Result<ScopedRepairInventory, String> {
+    let limit_and_source = repo_exposure_seam_limit()?;
+    let prepared = prepare_diff_scoped_classified_workspace(root, config, None)?;
+    let index = &prepared.cached.index;
+    let ceiling = Some(ceiling)
+        .filter(|ceiling| {
+            matches!(&limit_and_source, Some((limit, SeamLimitSource::Default)) if limit < ceiling)
+        })
+        .filter(|_| rust_index::declined_rust_files(index).is_empty());
+    let limit = limit_and_source.as_ref().map(|(limit, _)| *limit);
+    let (bounded, shared_context) = inventory_seams_from_index_bounded_with_context(
+        &prepared.production_files,
+        index,
+        ceiling.or(limit),
+    )?;
+    cancellation::checkpoint()?;
+    let total_seams = bounded.total_unique;
+    let cap = ceiling.or(limit);
+    let limit_info = limit_and_source.and_then(|(limit, source)| {
+        cap.filter(|cap| total_seams > *cap).map(|_| SeamLimitInfo {
+            analyzed: bounded.seams.len().min(limit),
+            total: total_seams,
+            source,
+        })
+    });
+    if limit_info.is_some() {
+        return Ok(ScopedRepairInventory {
+            classified: Vec::new(),
+            total_seams,
+            limit_info,
+            evidence_limitations: Vec::new(),
+        });
+    }
+    let kept = bounded
+        .seams
+        .into_iter()
+        .filter(|seam| keep(seam))
+        .collect::<Vec<_>>();
+    let (evidence, evidence_limitations) =
+        test_grip_evidence::evidence_for_seams_reporting_failure_with_shared_context(
+            &kept,
+            index,
+            shared_context,
+        )?;
+    cancellation::checkpoint()?;
+    // A subset of the workspace, so the witness input is a partial index.
+    let classified =
+        classify_seams_owned_retaining(kept, evidence, super::witness::repo_adapter_input(true));
+    cancellation::checkpoint()?;
+    Ok(ScopedRepairInventory {
+        classified,
+        total_seams,
+        limit_info: None,
+        evidence_limitations,
+    })
+}
+
 /// Diff-aware pilot selection, using ordinary selected-path/byte cache identity.
 pub(crate) fn inventory_pilot_seams_report_at_with_config(
     root: &Path,
@@ -474,9 +572,9 @@ fn inventory_classified_seams_report_collect(
         key.seam_limit_key.push_str(&format!("_repair_{ceiling}"));
         key
     };
-    let load = |key: &RepoSeamCacheKey| {
+    let load = |key: &RepoSeamCacheKey| -> Result<_, String> {
         let started = Instant::now();
-        let ordinary = reject_stand_in_entry(cache.load_classified_seams_with_fallback(key));
+        let ordinary = reject_stand_in_entry(cache.load_classified_seams_with_fallback(key)?);
         if let Some(ceiling) = repair_ceiling {
             match &ordinary {
                 CacheLoad::Miss => {}
@@ -491,13 +589,14 @@ fn inventory_classified_seams_report_collect(
                     trace_latency_phase("cache_load", "corrupt_ignored", started.elapsed());
                     eprintln!("ripr: repo seam cache entry ignored ({reason})");
                 }
-                _ => return (None, ordinary),
+                _ => return Ok((None, ordinary)),
             }
             let widened = repair_key(key, ceiling);
-            let loaded = reject_stand_in_entry(cache.load_classified_seams_with_fallback(&widened));
-            return (Some(widened), loaded);
+            let loaded =
+                reject_stand_in_entry(cache.load_classified_seams_with_fallback(&widened)?);
+            return Ok((Some(widened), loaded));
         }
-        (None, ordinary)
+        Ok((None, ordinary))
     };
     let collect_started = Instant::now();
     let selection = match changed_paths {
@@ -541,10 +640,7 @@ fn inventory_classified_seams_report_collect(
             collect_started.elapsed(),
         );
         let cache_started = Instant::now();
-        // Cooperative cancellation (#1972): a superseded or
-        // deadline-expired refresh stops before the cache load path.
-        cancellation::checkpoint()?;
-        let (widened_key, loaded) = load(&key);
+        let (widened_key, loaded) = load(&key)?;
         match loaded {
             CacheLoad::Hit((cached, cached_limit_info, lexical_fallback_files)) => {
                 trace_latency_phase("cache_load", "hit", cache_started.elapsed());
@@ -612,7 +708,7 @@ fn inventory_classified_seams_report_collect(
     // there: hash collect -> cache load below -> build only on miss.
     let fingerprint_miss_gated = fingerprint_miss_key.is_some();
     let (state, prebuilt_index) = if fingerprint_miss_gated {
-        let mut state = workspace_state_from_paths(root, config, rust_files);
+        let mut state = workspace_state_from_paths(root, inputs, rust_files);
         let build_started = Instant::now();
         let cached_index = match state.build_index_single_pass(config) {
             Ok(cached) => {
@@ -631,7 +727,7 @@ fn inventory_classified_seams_report_collect(
         };
         (state, Some(cached_index))
     } else {
-        let state = match collect_workspace_state_from_files(root, config, rust_files) {
+        let state = match collect_workspace_state_from_files(root, inputs, rust_files) {
             Ok(state) => {
                 trace_latency_phase("collect_workspace_state", "ok", collect_started.elapsed());
                 state
@@ -649,7 +745,7 @@ fn inventory_classified_seams_report_collect(
         (state, None)
     };
     let key = state.cache_key();
-    store_corpus_fingerprint_mapping(&state, fingerprint, &key, family_store_failures);
+    store_corpus_fingerprint_mapping(&state, fingerprint, &key, family_store_failures)?;
     // NOTE: the seam-limit key is baked into `key.filename()`, so a capped run
     // and an unbounded run never share a cache file — no fast-path bypass needed.
     let cache_started = Instant::now();
@@ -658,9 +754,6 @@ fn inventory_classified_seams_report_collect(
         &format!("start_files_{}", state.files.len()),
         Duration::ZERO,
     );
-    // Cooperative cancellation (#1972): a superseded or deadline-expired
-    // refresh stops before the post-build cache load.
-    cancellation::checkpoint()?;
     // The fingerprint fast path already missed under this exact key, so
     // reloading cannot hit; disclose that known miss once (#12505). Any
     // other key (no mapping, or the corpus moved during the build) still
@@ -671,7 +764,7 @@ fn inventory_classified_seams_report_collect(
     } else {
         // The content-hash path (always used on Windows) must apply the
         // same ordinary-versus-widened selection and trust checks.
-        let (widened_key, loaded) = load(&key);
+        let (widened_key, loaded) = load(&key)?;
         match loaded {
             CacheLoad::Hit((cached, cached_limit_info, lexical_fallback_files)) => {
                 trace_latency_phase("cache_load", "hit", cache_started.elapsed());
@@ -908,10 +1001,11 @@ fn workspace_cache_key_for_corpus(
     if let Some(key) =
         fingerprint_cached_workspace_key(root, &inputs, corpus.fingerprint.as_deref())
     {
+        cancellation::checkpoint()?;
         key.require_reusable()?;
         return Ok(key);
     }
-    let state = collect_workspace_state_from_files(root, config, corpus.analyzable)?;
+    let state = collect_workspace_state_from_files(root, inputs, corpus.analyzable)?;
     let key = state.cache_key();
     key.require_reusable()?;
     // This key-only entry point has no receipt channel; the failure still
@@ -921,7 +1015,7 @@ fn workspace_cache_key_for_corpus(
         corpus.fingerprint,
         &key,
         &mut FileFactCacheStats::zero_work(),
-    );
+    )?;
     Ok(key)
 }
 
@@ -1166,10 +1260,8 @@ pub(crate) fn inventory_classified_seams_uncached_with_config(
     };
     let filter_started = Instant::now();
     // Same shared role authority as the production paths (#3285).
-    let mut uncached_context =
-        workspace::context_for_files(root, rust_files.iter().map(|path| path.as_path()));
-    uncached_context.production_like_targets = config.analysis().production_like_targets().clone();
-    uncached_context.harness_targets = harness_targets_from_config(root, config);
+    let uncached_context =
+        production_role_context(root, config, rust_files.iter().map(PathBuf::as_path));
     let production_files: Vec<PathBuf> = rust_files
         .iter()
         .filter(|p| workspace::seeds_repo_seams(p, &uncached_context))
@@ -1269,7 +1361,7 @@ pub(crate) fn inventory_compact_classified_seams_at_with_config(
     let mut fingerprint_miss_key: Option<RepoSeamCacheKey> = None;
     if let Some(key) = fingerprint_cached_workspace_key(root, &inputs, fingerprint.as_deref()) {
         let cache_started = Instant::now();
-        match reject_stand_in_entry(cache.load_classified_seams_with_fallback(&key)) {
+        match reject_stand_in_entry(cache.load_classified_seams_with_fallback(&key)?) {
             CacheLoad::Hit((cached, _limit_info, lexical_fallback_files)) => {
                 trace_latency_phase("compact_cache_load", "hit", cache_started.elapsed());
                 trace_latency_phase("total", "compact_cache_hit", total_started.elapsed());
@@ -1305,12 +1397,12 @@ pub(crate) fn inventory_compact_classified_seams_at_with_config(
     // the legacy order: hash collect -> cache load -> build on miss,
     // so a warm compact hit pays only the hashing read.
     let (state, prebuilt_index) = if fingerprint_miss_key.is_some() {
-        let mut state = workspace_state_from_paths(root, config, rust_files);
+        let mut state = workspace_state_from_paths(root, inputs, rust_files);
         let build_started = Instant::now();
         let cached_index = state.build_index_single_pass(config)?;
         (state, Some((cached_index, build_started.elapsed())))
     } else {
-        let state = collect_workspace_state_from_files(root, config, rust_files)?;
+        let state = collect_workspace_state_from_files(root, inputs, rust_files)?;
         (state, None)
     };
     let key = state.cache_key();
@@ -1321,14 +1413,14 @@ pub(crate) fn inventory_compact_classified_seams_at_with_config(
         fingerprint,
         &key,
         &mut FileFactCacheStats::zero_work(),
-    );
+    )?;
     let cache_started = Instant::now();
     if fingerprint_miss_key.as_ref() == Some(&key) {
         // The fingerprint load already missed under this exact key.
         trace_latency_phase("compact_cache_load", "miss", cache_started.elapsed());
         disclose_seam_facts_cache_miss(true);
     } else {
-        match reject_stand_in_entry(cache.load_classified_seams_with_fallback(&key)) {
+        match reject_stand_in_entry(cache.load_classified_seams_with_fallback(&key)?) {
             CacheLoad::Hit((cached, _limit_info, lexical_fallback_files)) => {
                 trace_latency_phase("compact_cache_load", "hit", cache_started.elapsed());
                 trace_latency_phase("total", "compact_cache_hit", total_started.elapsed());
@@ -1410,10 +1502,7 @@ fn inventory_seam_grip_class_counts_uncached_with_config(
 ) -> Result<SeamGripClassCounts, String> {
     let rust_files = discover_analyzable_rust_corpus(root, config)?.analyzable;
     // Producer-owned source role (#3283).
-    let mut context =
-        workspace::context_for_files(root, rust_files.iter().map(|path| path.as_path()));
-    context.production_like_targets = config.analysis().production_like_targets().clone();
-    context.harness_targets = harness_targets_from_config(root, config);
+    let context = production_role_context(root, config, rust_files.iter().map(PathBuf::as_path));
     let production_files: Vec<PathBuf> = rust_files
         .iter()
         .filter(|p| workspace::seeds_repo_seams(p, &context))
@@ -1566,6 +1655,8 @@ fn inventory_classified_seams_from_state_with_config(
     // retains at most K seam objects instead of materializing the full
     // vector and truncating after. An invalid limit errors here, before
     // inventory work, rather than after; every other behavior is unchanged.
+    // A repair start never reads the compact family, so it skips deriving it.
+    let repair_start = repair_ceiling.is_some();
     let repair_ceiling =
         repair_ceiling.filter(|_| rust_index::declined_rust_files(&cached.index).is_empty());
     let limit = limit_and_source.as_ref().map(|(limit, _)| *limit);
@@ -1637,6 +1728,11 @@ fn inventory_classified_seams_from_state_with_config(
     let compact_classified = match limit_info {
         Some(_) => None,
         None if !evidence_limitations.is_empty() => None,
+        // The compact derivation re-walks every seam's evidence (~a third of
+        // a cold repair start on a large repository). Only the
+        // `repo-exposure-summary-json` renderer reads that family, and it
+        // derives it on its own miss, so a repair start leaves it unpublished.
+        None if repair_start => None,
         None => {
             let compact_started = Instant::now();
             trace_latency_phase(
@@ -1864,7 +1960,8 @@ pub(crate) fn inventory_changed_test_classified_seams_at_with_config_node(
     let rust_files = discover_analyzable_rust_corpus(root, config)
         .map_err(TargetedTestInventoryError::from)?
         .analyzable;
-    let mut state = workspace_state_from_paths(root, config, rust_files);
+    let mut state =
+        workspace_state_from_paths(root, workspace_key_inputs(root, config), rust_files);
     let mut cached = state
         .build_index_single_pass(config)
         .map_err(TargetedTestInventoryError::from)?;
@@ -2190,7 +2287,13 @@ fn try_no_impact_fast_path(
             NoImpactFallbackReason::UnsupportedOrUnprovenChangeIdentity,
         ));
     };
-    let context = production_role_context(root, config, rust_files.iter().map(PathBuf::as_path));
+    let context = layout_role_context(root, config, rust_files.iter().map(PathBuf::as_path));
+    // A manifest-side library needs source reads to count its production files.
+    if !context.manifest_side_files.is_empty() {
+        return Ok(NoImpactOutcome::Declined(
+            NoImpactFallbackReason::UnsupportedOrUnprovenChangeIdentity,
+        ));
+    }
     if let Some(reason) =
         no_impact_changed_path_fallback(changed_files, &rust_files, config, &context)
     {
@@ -2215,8 +2318,7 @@ fn try_no_impact_fast_path(
                 ));
             }
         };
-    let workspace_cache_key =
-        workspace_key_inputs(root, config).cache_key(root, files_content_hash);
+    let workspace_cache_key = workspace_key_inputs(root, config).cache_key(files_content_hash);
     let total_rust_files = rust_files.len();
     let total_production_files = rust_files
         .iter()
@@ -2908,7 +3010,7 @@ pub(crate) fn diff_only_rust_files(
         return Vec::new();
     }
     let mut context =
-        production_role_context(root, config, candidates.iter().map(|path| path.as_path()));
+        layout_role_context(root, config, candidates.iter().map(|path| path.as_path()));
     let candidates = candidates
         .into_iter()
         .filter(|path| workspace::may_be_diff_only_source(path, &context))
@@ -2964,6 +3066,21 @@ pub(crate) trait ScopedEvidenceConsumer {
     fn second_stage_scope(&self) -> Option<SecondStageScope<'_>> {
         None
     }
+    /// Time the caller keeps back when the second stage may stop early
+    /// (#12940). `None` (the default) runs the second stage under the
+    /// caller's own deadline, so an expiry there stops the whole attempt.
+    /// `Some(reserve)` runs it on a sub-budget that ends `reserve` (at most a
+    /// fifth of the time left) before the caller's deadline; when only that sub-budget runs out, the stage stops,
+    /// [`Self::second_stage_stopped`] is called, and the inventory returns.
+    fn second_stage_reserve(&self) -> Option<Duration> {
+        None
+    }
+    /// Called before the second stage, only when it may stop early.
+    fn begin_second_stage(&mut self) {}
+    /// The second stage ran out of its sub-budget with `pending` seams it
+    /// would still have evaluated. The consumer must not present anything it
+    /// observed in the second stage as part of a complete selection.
+    fn second_stage_stopped(&mut self, _pending: usize) {}
 }
 
 const DEFAULT_REVIEW_EVIDENCE_WINDOW: usize = 32;
@@ -3067,8 +3184,17 @@ fn classify_scoped_seams_streamed_with_shared_context<'index>(
             rest.push(ordinal);
         }
     }
-    let mut evaluated = classify_evidence_windows(seams, &first, &pass, consumer, window_size)?;
+    let mut evaluated = classify_evidence_windows(
+        seams,
+        &first,
+        &pass,
+        consumer,
+        window_size,
+        &StageProgress::default(),
+    )?;
     if consumer.first_stage_sufficient() {
+        #[cfg(test)]
+        evaluation_probe::record_sufficient_return();
         trace_latency_phase(
             "evidence_for_seams",
             "review_scope_first_stage_sufficient",
@@ -3076,22 +3202,114 @@ fn classify_scoped_seams_streamed_with_shared_context<'index>(
         );
         return Ok((evaluated, rest.len(), pass.limitations()?));
     }
-    // Skipped seams are not counted as unevaluated: the consumer proved it
-    // would discard them, so no scoped result can depend on them.
-    if let Some(scope) = consumer.second_stage_scope() {
-        rest = narrow_second_stage(seams, rest, &pass, &scope)?;
-    }
-    evaluated = evaluated
-        .checked_add(classify_evidence_windows(
+    let caller = cancellation::current_token();
+    // The reserve is capped at a fifth of what is left, so a short caller
+    // budget still gives the second stage most of its time.
+    let sub_budget = consumer.second_stage_reserve().and_then(|reserve| {
+        let caller = caller.as_ref()?;
+        let left = caller.remaining_budget()?;
+        caller.sub_budget(reserve.min(left / 5))
+    });
+    let Some(sub_budget) = sub_budget else {
+        let second = run_second_stage(
             seams,
-            &rest,
+            rest,
             &pass,
             consumer,
             window_size,
-        )?)
-        .ok_or("review evidence evaluation count overflow")?;
+            &StageProgress::default(),
+        )?;
+        evaluated = evaluated
+            .checked_add(second)
+            .ok_or("review evidence evaluation count overflow")?;
+        return finish_evidence_pass(&pass, evaluated);
+    };
+    consumer.begin_second_stage();
+    let progress = StageProgress {
+        pending: Cell::new(rest.len()),
+        evaluated: Cell::new(0),
+    };
+    let second = cancellation::with_token(&sub_budget, || {
+        run_second_stage(seams, rest, &pass, consumer, window_size, &progress)
+    });
+    match second {
+        Ok(second) => {
+            evaluated = evaluated
+                .checked_add(second)
+                .ok_or("review evidence evaluation count overflow")?;
+        }
+        Err(error) => {
+            // Only the sub-budget's own expiry is a stop. A caller abort or
+            // expiry, or an ordinary failure, ends the attempt as before; the
+            // caller's checkpoint hands its abort to this work as observed.
+            cancellation::checkpoint()?;
+            if sub_budget.observed_abort()
+                != Some(cancellation::AnalysisAbortKind::DeadlineExceeded)
+            {
+                return Err(error);
+            }
+            evaluated = evaluated
+                .checked_add(progress.evaluated.get())
+                .ok_or("review evidence evaluation count overflow")?;
+            // With nothing pending, every kept seam was observed before the
+            // expiry was seen: the stage is complete and its selection stands.
+            let pending = progress.pending.get();
+            if pending > 0 {
+                trace_latency_phase(
+                    "evidence_for_seams",
+                    &format!("second_stage_stopped_pending_{pending}"),
+                    Duration::ZERO,
+                );
+                consumer.second_stage_stopped(pending);
+            }
+        }
+    }
+    finish_evidence_pass(&pass, evaluated)
+}
+
+/// The terminal filesystem recapture (#4292) and caller checkpoint shared by
+/// every second-stage exit, including a budget stop (#12940): evidence
+/// observed before the stop is still checked against a changing workspace.
+fn finish_evidence_pass(
+    pass: &test_grip_evidence::EvidencePass<'_>,
+    evaluated: usize,
+) -> Result<(usize, usize, Vec<AnalysisLimitation>), String> {
+    #[cfg(test)]
+    evaluation_probe::before_outer_guard(pass.tracked_path_count());
+    if !pass.finalize_filesystem_currentness() {
+        return Err(
+            "filesystem generation changed during evidence pass; no complete guidance is available; re-run once the workspace stops changing"
+                .into(),
+        );
+    }
     cancellation::checkpoint()?;
     Ok((evaluated, 0, pass.limitations()?))
+}
+
+/// Seams a stage still has to evaluate and has evaluated, kept current per
+/// window so a stopped stage can report them (#12940).
+#[derive(Default)]
+struct StageProgress {
+    pending: Cell<usize>,
+    evaluated: Cell<usize>,
+}
+
+/// Narrows (when the consumer scopes it) and evaluates the second stage.
+fn run_second_stage(
+    seams: &[RepoSeam],
+    mut rest: Vec<usize>,
+    pass: &test_grip_evidence::EvidencePass<'_>,
+    consumer: &mut dyn ScopedEvidenceConsumer,
+    window_size: usize,
+    progress: &StageProgress,
+) -> Result<usize, String> {
+    // Skipped seams are not counted as unevaluated: the consumer proved it
+    // would discard them, so no scoped result can depend on them.
+    if let Some(scope) = consumer.second_stage_scope() {
+        rest = narrow_second_stage(seams, rest, pass, &scope)?;
+    }
+    progress.pending.set(rest.len());
+    classify_evidence_windows(seams, &rest, pass, consumer, window_size, progress)
 }
 
 /// The remaining ordinals `scope` keeps (#12940). The pool is the tests a
@@ -3140,14 +3358,82 @@ fn narrow_second_stage(
     Ok(kept)
 }
 
+/// Wraps a stage's consumer and measures live payloads at the boundaries:
+/// records the evidence pass has issued since the stage began and the
+/// consumer has not yet observed, plus the consumer's retained set. A caller
+/// that buffers windows between `evidence_for` and `observe` shows up here
+/// whatever its own bookkeeping says (#4292).
+struct LivePayloadMeter<'a, 'p> {
+    pass: &'a test_grip_evidence::EvidencePass<'p>,
+    inner: &'a mut dyn ScopedEvidenceConsumer,
+    issued_at_start: usize,
+    observed: usize,
+    peak: usize,
+}
+
+impl<'a, 'p> LivePayloadMeter<'a, 'p> {
+    fn begin(
+        pass: &'a test_grip_evidence::EvidencePass<'p>,
+        inner: &'a mut dyn ScopedEvidenceConsumer,
+    ) -> Self {
+        let peak = inner.retained_payloads();
+        Self {
+            issued_at_start: pass.issued_evidence(),
+            pass,
+            inner,
+            observed: 0,
+            peak,
+        }
+    }
+
+    fn sample(&mut self) {
+        let issued = self
+            .pass
+            .issued_evidence()
+            .saturating_sub(self.issued_at_start);
+        let outstanding = issued.saturating_sub(self.observed);
+        self.peak = self
+            .peak
+            .max(outstanding.saturating_add(self.inner.retained_payloads()));
+    }
+
+    fn observe(&mut self, ordinal: usize, entry: ClassifiedSeam) -> Result<(), String> {
+        self.sample();
+        self.inner.observe(ordinal, entry)?;
+        self.observed = self.observed.saturating_add(1);
+        self.sample();
+        Ok(())
+    }
+
+    fn retained_payloads(&self) -> usize {
+        self.inner.retained_payloads()
+    }
+
+    fn finish(mut self) -> usize {
+        self.sample();
+        self.peak
+    }
+}
+
 fn classify_evidence_windows(
     seams: &[RepoSeam],
     ordinals: &[usize],
     pass: &test_grip_evidence::EvidencePass<'_>,
     consumer: &mut dyn ScopedEvidenceConsumer,
     window_size: usize,
+    progress: &StageProgress,
 ) -> Result<usize, String> {
+    // Each window is classified and handed to the consumer before the next one
+    // is built, so live payloads stay within one window plus the consumer's
+    // retained set. Observations are provisional: the pass recaptures every
+    // admitted path below before this stage returns, and on a changed
+    // generation the error discards the consumer, so no complete guidance
+    // (nor the first-stage sufficiency or narrowing decision) can rest on a
+    // stale window (#4292). A second stage stopped by its own budget skips
+    // this recapture; `finish_evidence_pass` then recaptures before the
+    // partial selection is returned (#12940).
     let mut evaluated = 0usize;
+    let mut consumer = LivePayloadMeter::begin(pass, consumer);
     for window in ordinals.chunks(window_size) {
         cancellation::checkpoint()?;
         let window_seams = window
@@ -3155,6 +3441,7 @@ fn classify_evidence_windows(
             .map(|ordinal| seams[*ordinal].clone())
             .collect::<Vec<_>>();
         let evidence = pass.evidence_for(&window_seams);
+        pass.clear_window_memos();
         cancellation::checkpoint()?;
         let classified = seam_classification::classify_seams_owned(window_seams, evidence);
         if classified.len() != window.len() {
@@ -3167,11 +3454,16 @@ fn classify_evidence_windows(
                 return Err("review evidence window identity mismatch".into());
             }
             consumer.observe(ordinal, entry)?;
+            #[cfg(test)]
+            evaluation_probe::after_observe();
         }
         evaluated = evaluated
             .checked_add(window.len())
             .ok_or("review evidence evaluation count overflow")?;
-        pass.clear_window_memos();
+        progress
+            .pending
+            .set(progress.pending.get().saturating_sub(window.len()));
+        progress.evaluated.set(evaluated);
         trace_latency_phase(
             "review_evidence_window",
             &format!(
@@ -3184,6 +3476,25 @@ fn classify_evidence_windows(
         // No partially completed window can cross the caller's cancellation
         // boundary as a complete aggregate, even after its payloads were moved.
         cancellation::checkpoint()?;
+    }
+    // Its own phase: `review_evidence_window` lines report evaluated and
+    // retained counts, and readers of that phase parse every line for them.
+    // The peak is measured at the producer/consumer boundary (see
+    // `LivePayloadMeter`), not from this loop's window counts, so buffering
+    // windows anywhere between the two raises it (#4292).
+    let peak_live = consumer.finish();
+    trace_latency_phase(
+        "review_evidence_live",
+        &format!("peak_live_payloads_{peak_live}_width_{window_size}"),
+        Duration::ZERO,
+    );
+    #[cfg(test)]
+    evaluation_probe::before_stage_recapture(pass.tracked_path_count());
+    if !pass.finalize_filesystem_currentness() {
+        return Err(
+            "filesystem generation changed during evidence pass; no complete guidance is available; re-run once the workspace stops changing"
+                .into(),
+        );
     }
     Ok(evaluated)
 }
@@ -3230,10 +3541,10 @@ pub(crate) fn prepare_diff_scoped_classified_workspace(
     // before building.
     let state = if let Some(paths) = generated_context {
         let (corpus, _) = discover_analyzable_rust_corpus_for_changed_paths(root, config, paths)?;
-        workspace_state_from_paths(root, config, corpus.analyzable)
+        workspace_state_from_paths(root, workspace_key_inputs(root, config), corpus.analyzable)
     } else {
         let rust_files = discover_analyzable_rust_corpus(root, config)?.analyzable;
-        workspace_state_from_paths(root, config, rust_files)
+        workspace_state_from_paths(root, workspace_key_inputs(root, config), rust_files)
     };
     prepare_diff_scoped_classified_workspace_from_state(state, config, true)
 }
@@ -3465,16 +3776,20 @@ fn inventory_diff_scoped_classified_seams_inner<'a>(
         if let Some(paths) = generated_context {
             let (corpus, _) =
                 discover_analyzable_rust_corpus_for_changed_paths(root, config, paths)?;
-            collect_workspace_state_from_files(root, config, corpus.analyzable)?
+            collect_workspace_state_from_files(
+                root,
+                workspace_key_inputs(root, config),
+                corpus.analyzable,
+            )?
         } else {
             collect_workspace_state(root, config)?
         }
     } else if let Some(paths) = generated_context {
         let (corpus, _) = discover_analyzable_rust_corpus_for_changed_paths(root, config, paths)?;
-        workspace_state_from_paths(root, config, corpus.analyzable)
+        workspace_state_from_paths(root, workspace_key_inputs(root, config), corpus.analyzable)
     } else {
         let rust_files = discover_analyzable_rust_corpus(root, config)?.analyzable;
-        workspace_state_from_paths(root, config, rust_files)
+        workspace_state_from_paths(root, workspace_key_inputs(root, config), rust_files)
     };
     cancellation::checkpoint()?;
     let (reuse_identity, workspace_cache_key) = if reuse_requested {
@@ -3588,8 +3903,16 @@ fn repo_seam_limit_from_index(
     };
     let limit = limit_and_source.as_ref().map(|(limit, _)| *limit);
     let bounded = inventory_seams_from_index_bounded(production_files, index, limit)?;
+    let every_file_admitted = rust_index::declined_rust_files(index).is_empty();
     Ok(Ok(limit_and_source.and_then(|(limit, source)| {
-        (bounded.total_unique > limit).then_some(SeamLimitInfo {
+        // The consumer of this fact judges completeness the way `ripr repair`
+        // does: a built-in default cut of a repository within the repair
+        // ceiling is lifted to the exact total when every file was admitted
+        // (`repair_widens_cut`). That verdict needs only the seam count this
+        // walk already has, so it is decided here instead of by a second,
+        // repo-wide classification whose seams were discarded.
+        let widened = every_file_admitted && repair_widens_cut(&source, bounded.total_unique);
+        (bounded.total_unique > limit && !widened).then_some(SeamLimitInfo {
             analyzed: bounded.seams.len(),
             total: bounded.total_unique,
             source,
@@ -3644,6 +3967,9 @@ fn classify_scoped_seams_with_shared_context<'index>(
         evaluation_probe::record(first.len());
         evidence = pass.evidence_for(&first);
         cancellation::checkpoint()?;
+        if !pass.finalize_filesystem_currentness() {
+            test_grip_evidence::EvidencePass::withdraw_target_bearing_evidence(&mut evidence);
+        }
         let classified_first =
             classify_seams_retaining(&first, &evidence, super::witness::repo_adapter_input(true));
         if (stages.sufficient)(&classified_first) {
@@ -3676,6 +4002,9 @@ fn classify_scoped_seams_with_shared_context<'index>(
     // joins the rest without changing any seam's classification or the
     // original seam order.
     evidence.extend(pass.evidence_for(&rest));
+    if !pass.finalize_filesystem_currentness() {
+        test_grip_evidence::EvidencePass::withdraw_target_bearing_evidence(&mut evidence);
+    }
     trace_latency_phase(
         "evidence_for_seams",
         "review_scope_ok",
@@ -4073,20 +4402,22 @@ fn production_files_with_role(root: &Path, config: &RiprConfig, files: &[PathBuf
         .collect()
 }
 
-/// Producer-owned source role (#3283): layout plus declared Cargo
-/// targets plus the repository production-like opt-in. Shared by the
-/// full inventory path and the warm no-impact fast path (issue #3859)
-/// so both derive the identical production set; the fast path feeds it
-/// discovered paths instead of read file contents, which is exact
-/// because role classification never consults file bytes.
-fn production_role_context<'a, I>(
+fn production_role_context<'a>(
     workspace_root: &Path,
     config: &RiprConfig,
-    files: I,
-) -> workspace::SourceRoleContext
-where
-    I: IntoIterator<Item = &'a Path>,
-{
+    files: impl IntoIterator<Item = &'a Path>,
+) -> workspace::SourceRoleContext {
+    let mut context = layout_role_context(workspace_root, config, files);
+    context.resolve_manifest_side_modules(workspace_root, &config.languages().rust);
+    context
+}
+
+/// Manifest and configured roles, available without walking module declarations.
+fn layout_role_context<'a>(
+    workspace_root: &Path,
+    config: &RiprConfig,
+    files: impl IntoIterator<Item = &'a Path>,
+) -> workspace::SourceRoleContext {
     let mut context = workspace::context_for_files(workspace_root, files);
     context.production_like_targets = config.analysis().production_like_targets().clone();
     context.harness_targets = harness_targets_from_config(workspace_root, config);
@@ -4114,7 +4445,7 @@ fn collect_workspace_state(
     config: &RiprConfig,
 ) -> Result<OwnedWorkspaceState, String> {
     let rust_files = discover_analyzable_rust_corpus(root, config)?.analyzable;
-    collect_workspace_state_from_files(root, config, rust_files)
+    collect_workspace_state_from_files(root, workspace_key_inputs(root, config), rust_files)
 }
 
 /// Collect the workspace state for a pre-discovered corpus file list.
@@ -4130,7 +4461,7 @@ fn collect_workspace_state(
 /// byte-identical to [`super::seam_cache::files_content_hash`].
 fn collect_workspace_state_from_files(
     root: &Path,
-    config: &RiprConfig,
+    inputs: WorkspaceKeyInputs,
     rust_files: Vec<PathBuf>,
 ) -> Result<OwnedWorkspaceState, String> {
     let mut sorted_files = rust_files;
@@ -4156,9 +4487,7 @@ fn collect_workspace_state_from_files(
         workspace_root: root.to_path_buf(),
         files: sorted_files,
         files_content_hash: builder.finish(),
-        config_text: Some(classified_config_identity(config)),
-        test_intent_text: read_optional(root, &Path::new(".ripr").join("test_intent.toml")),
-        suppressions_text: read_optional(root, config.suppressions().path()),
+        inputs,
     })
 }
 
@@ -4167,7 +4496,7 @@ fn collect_workspace_state_from_files(
 /// [`OwnedWorkspaceState::build_index_single_pass`].
 fn workspace_state_from_paths(
     root: &Path,
-    config: &RiprConfig,
+    inputs: WorkspaceKeyInputs,
     rust_files: Vec<PathBuf>,
 ) -> OwnedWorkspaceState {
     let mut sorted_files = rust_files;
@@ -4177,9 +4506,7 @@ fn workspace_state_from_paths(
         workspace_root: root.to_path_buf(),
         files: sorted_files,
         files_content_hash: String::new(),
-        config_text: Some(classified_config_identity(config)),
-        test_intent_text: read_optional(root, &Path::new(".ripr").join("test_intent.toml")),
-        suppressions_text: read_optional(root, config.suppressions().path()),
+        inputs,
     }
 }
 
@@ -4218,6 +4545,8 @@ fn classified_config_identity(config: &RiprConfig) -> String {
 /// Cache-key inputs other than the corpus content hash, in owned form so
 /// the fingerprint fast path can build a key without holding file bytes.
 struct WorkspaceKeyInputs {
+    providers: Arc<ProviderPass>,
+    rust_config: crate::config::RustLanguageConfig,
     cfg_features: Option<String>,
     config_text: Option<String>,
     test_intent_text: Option<String>,
@@ -4226,7 +4555,9 @@ struct WorkspaceKeyInputs {
 
 fn workspace_key_inputs(root: &Path, config: &RiprConfig) -> WorkspaceKeyInputs {
     WorkspaceKeyInputs {
+        providers: Arc::new(ProviderPass::new(root)),
         cfg_features: std::env::var("RIPR_CFG_FEATURES").ok(),
+        rust_config: config.languages().rust.clone(),
         config_text: Some(classified_config_identity(config)),
         test_intent_text: read_optional(root, &Path::new(".ripr").join("test_intent.toml")),
         suppressions_text: read_optional(root, config.suppressions().path()),
@@ -4259,21 +4590,22 @@ pub(crate) fn current_cache_keys_at(
         builder.push_digest(&path, key.content_hash());
         keys.push(key);
     }
-    let key = inputs.cache_key(root, builder.finish());
+    let key = inputs.cache_key(builder.finish());
     key.require_reusable()?;
     Ok((key, keys))
 }
 
 impl WorkspaceKeyInputs {
-    fn cache_key(&self, root: &Path, files_content_hash: String) -> RepoSeamCacheKey {
+    fn cache_key(&self, files_content_hash: String) -> RepoSeamCacheKey {
         WorkspaceKeyContext {
-            workspace_root: root,
+            rust_config: &self.rust_config,
+            workspace_root: self.providers.root(),
             cfg_features: self.cfg_features.as_deref(),
             config_text: self.config_text.as_deref(),
             test_intent_text: self.test_intent_text.as_deref(),
             suppressions_text: self.suppressions_text.as_deref(),
         }
-        .cache_key(files_content_hash)
+        .cache_key_for_pass(files_content_hash, &self.providers)
     }
 }
 
@@ -4288,7 +4620,7 @@ fn fingerprint_cached_workspace_key(
     fingerprint: Option<&str>,
 ) -> Option<RepoSeamCacheKey> {
     let stored_hash = RepoCorpusFingerprintCache::at(root).lookup(root, fingerprint?)?;
-    Some(inputs.cache_key(root, stored_hash))
+    Some(inputs.cache_key(stored_hash))
 }
 
 /// Persist `fingerprint -> files_content_hash` after a full content read
@@ -4302,15 +4634,16 @@ fn store_corpus_fingerprint_mapping(
     pre_read_fingerprint: Option<String>,
     key: &RepoSeamCacheKey,
     store_failures: &mut FileFactCacheStats,
-) {
+) -> Result<(), String> {
     let Some(fingerprint) = pre_read_fingerprint else {
-        return;
+        return cancellation::checkpoint();
     };
     let post_read = corpus_fingerprint(&state.workspace_root, &state.files);
+    cancellation::checkpoint()?;
     if post_read.as_deref() != Some(fingerprint.as_str()) {
         // The corpus changed while it was being read; the signature no
         // longer describes the hashed bytes, so storing would be dishonest.
-        return;
+        return Ok(());
     }
     if let Err(reason) = RepoCorpusFingerprintCache::at(&state.workspace_root).store(
         &state.workspace_root,
@@ -4326,6 +4659,7 @@ fn store_corpus_fingerprint_mapping(
             },
         );
     }
+    cancellation::checkpoint()
 }
 
 /// Identity input only (hashed, never echoed). Read through the same
@@ -4362,9 +4696,7 @@ struct OwnedWorkspaceState {
     workspace_root: PathBuf,
     files: Vec<PathBuf>,
     files_content_hash: String,
-    config_text: Option<String>,
-    test_intent_text: Option<String>,
-    suppressions_text: Option<String>,
+    inputs: WorkspaceKeyInputs,
 }
 
 /// Test-only hook between the hashing read in
@@ -4391,10 +4723,12 @@ impl OwnedWorkspaceState {
         // The fold is in input order, and `files_content_hash` folds sorted
         // paths, so the two compare only for sorted input.
         debug_assert!(self.files.windows(2).all(|pair| pair[0] <= pair[1]));
-        let cached = rust_index::build_index_from_paths_with_cache_and_test_harnesses(
+        let cached = rust_index::build_index_from_paths_with_cache_and_test_harnesses_and_consumed(
             &self.workspace_root,
             &self.files,
             harness_registrations(config),
+            None,
+            Arc::clone(&self.inputs.providers),
         )?;
         if cached.files_content_hash != self.files_content_hash {
             return Err(format!(
@@ -4419,6 +4753,7 @@ impl OwnedWorkspaceState {
             &self.files,
             harness_registrations(config),
             Some(&mut self.consumed),
+            Arc::clone(&self.inputs.providers),
         )?;
         self.files_content_hash = cached.files_content_hash.clone();
         Ok(cached)
@@ -4465,15 +4800,7 @@ impl OwnedWorkspaceState {
     }
 
     fn cache_key(&self) -> super::seam_cache::RepoSeamCacheKey {
-        let cfg_features = std::env::var("RIPR_CFG_FEATURES").ok();
-        WorkspaceKeyContext {
-            workspace_root: &self.workspace_root,
-            cfg_features: cfg_features.as_deref(),
-            config_text: self.config_text.as_deref(),
-            test_intent_text: self.test_intent_text.as_deref(),
-            suppressions_text: self.suppressions_text.as_deref(),
-        }
-        .cache_key(self.files_content_hash.clone())
+        self.inputs.cache_key(self.files_content_hash.clone())
     }
 }
 

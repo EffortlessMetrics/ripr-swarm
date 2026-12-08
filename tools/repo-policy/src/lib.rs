@@ -15,6 +15,8 @@ pub mod docs_gate;
 pub mod executable_files;
 mod identity;
 pub mod markdown_headings;
+pub mod positioning_language;
+pub mod product_gate_plan;
 pub mod python_wheel;
 pub mod qualification_scope;
 pub mod static_language;
@@ -2387,14 +2389,48 @@ const QUEUE_PREFLIGHT_JOB: &str = r#"
           persist-credentials: false
       - name: Check native queue group before policy compilation
         uses: ./.github/actions/queue-group-current
+      - name: Check indirect source owners
+        if: ${{ needs.admission.outputs.docs_only == 'false' }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse --show-prefix)" = ""
+          test "$(git rev-parse --verify HEAD)" = "${GITHUB_SHA:?expected queue SHA}"
+          test "$(git write-tree)" = "$(git rev-parse "$GITHUB_SHA^{tree}")"
+          flags=$(git ls-files -v | cut -c1 | sort -u)
+          test "$flags" = H
+          git diff-files --quiet --
+          extra_manifests=$(git ls-files --others -- 'Cargo.toml' '*/Cargo.toml')
+          test -z "$extra_manifests"
+          python3 .github/actions/pr-candidate-admission/mechanical_relocation.py indirect-owners --check --repo .
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
-          toolchain: 1.95.0
+          toolchain: 1.100.0
           components: rustfmt, clippy
-      - name: Formatting preflight
-        run: cargo fmt --check
+      - name: Validate current formatting proof
+        env:
+          DOCS_ONLY: ${{ needs.admission.outputs.docs_only }}
+          FORMATTING_RECEIPT: ${{ needs.admission.outputs.formatting_receipt }}
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          git diff --quiet HEAD --
+          case "$DOCS_ONLY" in
+            false)
+              expected="rustfmt-v1:$GITHUB_REPOSITORY:$GITHUB_SHA:$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT:1.100.0"
+              [[ "$FORMATTING_RECEIPT" == "$expected" ]]
+              ;;
+            true)
+              [[ -z "$FORMATTING_RECEIPT" ]]
+              cargo fmt --check
+              ;;
+            *) exit 1 ;;
+          esac
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          git diff --quiet HEAD --
       - name: Check canonical product-free policy
         run: cargo run --locked -p repo-policy -- queue-preflight
+      - name: Test complete workflow contracts
+        run: cargo test --locked -p repo-policy --test workflow_contracts
       - name: Lint the product-free policy package
         run: cargo clippy --locked -p repo-policy --all-targets --all-features -- -D warnings
 "#;

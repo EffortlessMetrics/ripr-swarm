@@ -118,6 +118,7 @@ pub(crate) struct ReExportIndex {
     /// Names each module assigns exactly once onto its CommonJS exports: a
     /// whole-module forward into that module resolves only these (#15284).
     commonjs_own_names: HashMap<String, HashSet<String>>,
+    complete_commonjs_files: HashSet<PathBuf>,
     /// Import-then-export forwards (#15922): `import { N as l } from './A';
     /// export { l as M }` (or `export const M = l`) as `(module, M) -> (N,
     /// A_module)`. An import binding is immutable, so the export is the
@@ -294,6 +295,7 @@ impl ReExportIndex {
         let mut outbound_calls: Vec<(PathBuf, OutboundImportCall)> = Vec::new();
         let mut commonjs_forwards: HashMap<String, String> = HashMap::new();
         let mut commonjs_own_names: HashMap<String, HashSet<String>> = HashMap::new();
+        let mut complete_commonjs_files = HashSet::new();
         let mut commonjs_entries: Vec<((String, String), (String, String))> = Vec::new();
         let mut import_forwards: HashMap<(String, String), (String, String)> = HashMap::new();
         let mut class_heritage = Vec::new();
@@ -358,6 +360,9 @@ impl ReExportIndex {
             for (from, to) in file_facts.commonjs_forwards {
                 commonjs_forwards.entry(from).or_insert(to);
             }
+            if file_facts.commonjs_names_complete {
+                complete_commonjs_files.insert(relative.clone());
+            }
             if !file_facts.commonjs_own_names.is_empty() {
                 commonjs_own_names
                     .entry(module.clone())
@@ -409,6 +414,7 @@ impl ReExportIndex {
             rename_aliases: HashMap::new(),
             commonjs_forwards,
             commonjs_own_names,
+            complete_commonjs_files,
             import_forwards,
             class_heritage,
             prototype_writing_modules,
@@ -1471,6 +1477,35 @@ impl ReExportIndex {
         }
     }
 
+    /// A same-named member of the declaring ES module must actually export
+    /// this callable. A private function, a class method or a forwarded name
+    /// does not become that member just because the module path matches.
+    pub(super) fn direct_named_callable_export(
+        &self,
+        owner: &TypeScriptOwner,
+        test: &TypeScriptTest,
+        alias_map: Option<&TsAliasMap>,
+        workspace_root: Option<&Path>,
+    ) -> bool {
+        if owner.commonjs_whole_function
+            || !matches!(
+                owner.owner_kind,
+                OwnerKind::Function | OwnerKind::ArrowFunction | OwnerKind::Component
+            )
+        {
+            return false;
+        }
+        let module = normalized_module_path(&owner.file);
+        let Some(mocks) = self.mocked_module_names(test, alias_map, workspace_root) else {
+            return false;
+        };
+        !self.ambiguous_modules.contains(&module)
+            && matches!(
+                self.resolve_export(&module, &owner.name, 0, &mut Vec::new(), &|m| mock_names_module(test, &mocks, m)),
+                ExportResolution::Found(target, name) if target == module && name == owner.name
+            )
+    }
+
     /// Return whether `test` importing `imported_name` from `import_source`
     /// reaches `owner` through the bounded re-export chain (or through a
     /// directory specifier that resolves to the owner's `index` module). A
@@ -1896,6 +1931,204 @@ impl ReExportIndex {
         members
     }
 
+    /// Record, for every test file, the modules each of its bindings reaches
+    /// only through a barrel (#14083 A4), so RIPR-SPEC-0243 rule 5 counts
+    /// `import { extend } from '../src'` (where `src/index` has `export *
+    /// from './utils'`) as a second binding of `src/utils`, exactly as it
+    /// counts `import { extend } from '../src/utils'`.
+    ///
+    /// A named import reaches the module its name resolves to. A namespace
+    /// import, a `require()` binding and a dynamic load reach every module the
+    /// barrel re-exports from. A chain the index cannot decide (ambiguous,
+    /// cyclic or over-deep) reaches every module it could, so the record can
+    /// only over-withhold. Mocks are ignored for the same reason.
+    pub(crate) fn record_barrel_reached_modules(
+        &self,
+        tests: &mut [TypeScriptTest],
+        alias_map: Option<&TsAliasMap>,
+        workspace_root: Option<&Path>,
+    ) {
+        if self.entries.is_empty()
+            && self.star_edges.is_empty()
+            && self.import_forwards.is_empty()
+            && self.commonjs_forwards.is_empty()
+            && self.namespace_exports.is_empty()
+        {
+            return;
+        }
+        let mut resolved: HashMap<*const Vec<TypeScriptImport>, Shared<TypeScriptBarrelReach>> =
+            HashMap::new();
+        for test in tests {
+            let reached = resolved
+                .entry(test.imports_in_file.identity())
+                .or_insert_with(|| {
+                    Shared::from(self.barrel_reached_modules(test, alias_map, workspace_root))
+                });
+            if !reached.is_empty() {
+                test.barrel_reached_modules_in_file = reached.clone();
+            }
+        }
+    }
+
+    fn barrel_reached_modules(
+        &self,
+        test: &TypeScriptTest,
+        alias_map: Option<&TsAliasMap>,
+        workspace_root: Option<&Path>,
+    ) -> Vec<TypeScriptBarrelReach> {
+        let not_mocked = |_: &str| false;
+        let resolve = |source: &str| {
+            normalized_relative_import_module(&test.file, source, alias_map, workspace_root)
+                .map(|module| self.canonical_module(&module))
+        };
+        let mut reached = Vec::new();
+        let mut push =
+            |local: Option<&str>, barrel: &str, modules: BTreeSet<String>| {
+                reached.extend(modules.into_iter().filter(|module| module != barrel).map(
+                    |module| TypeScriptBarrelReach {
+                        local: local.map(str::to_string),
+                        module,
+                    },
+                ));
+            };
+        for import in test.imports_in_file.iter() {
+            let Some(barrel) = resolve(&import.source) else {
+                continue;
+            };
+            let named = (!import.namespace)
+                .then_some(import.imported.as_deref())
+                .flatten();
+            let modules = match named {
+                Some(name) => {
+                    match self.resolve_export(&barrel, name, 0, &mut Vec::new(), &not_mocked) {
+                        ExportResolution::Found(module, _) => BTreeSet::from([module]),
+                        ExportResolution::NotFound => BTreeSet::new(),
+                        ExportResolution::Unknown => self.reexported_modules(&barrel),
+                    }
+                }
+                None => self.reexported_modules(&barrel),
+            };
+            push(Some(import.local.as_str()), &barrel, modules);
+        }
+        for specifier in test.dynamic_load_specifiers_in_file.iter() {
+            if let Some(barrel) = resolve(specifier) {
+                let modules = self.reexported_modules(&barrel);
+                push(None, &barrel, modules);
+            }
+        }
+        reached
+    }
+
+    /// Every module `module`'s re-exports can bind a name from, followed
+    /// through each kind of re-export edge, `module` itself included. Unlike
+    /// name resolution the walk is not cut at [`MAX_REEXPORT_HOPS`]: a module
+    /// it stopped short of would under-withhold. The seen set ends it.
+    fn reexported_modules(&self, module: &str) -> BTreeSet<String> {
+        let mut seen = BTreeSet::from([self.canonical_module(module)]);
+        let mut frontier: Vec<String> = seen.iter().cloned().collect();
+        while let Some(current) = frontier.pop() {
+            let mut next: Vec<&String> = self.star_sources(&current).iter().collect();
+            next.extend(self.entry_names(&current).iter().filter_map(|name| {
+                self.entries
+                    .get(&(current.clone(), name.clone()))
+                    .map(|(_, source)| source)
+            }));
+            next.extend(
+                self.import_forwards
+                    .iter()
+                    .filter(|((from, _), _)| *from == current)
+                    .map(|(_, (_, source))| source),
+            );
+            next.extend(
+                self.namespace_exports
+                    .iter()
+                    .filter(|((from, _), _)| *from == current)
+                    .map(|(_, target)| target),
+            );
+            next.extend(self.commonjs_forwards.get(&current));
+            for target in next {
+                let target = self.canonical_module(target);
+                if seen.insert(target.clone()) {
+                    frontier.push(target);
+                }
+            }
+        }
+        seen
+    }
+
+    /// Filter only as-written, unique require destructures of a declared class.
+    /// A barrel rewrite may introduce a declaration name the test never requested.
+    pub(super) fn prune_absent_class_imports(
+        &self,
+        tests: &mut [TypeScriptTest],
+        plain_locals: &HashMap<PathBuf, String>,
+        classes: &ExportedClasses,
+        root: &Path,
+    ) {
+        if self.complete_commonjs_files.is_empty() || classes.named.is_empty() {
+            return;
+        }
+        let mut filtered = HashMap::new();
+        for test in tests {
+            if !test.mocks_in_file.is_empty() {
+                continue;
+            }
+            let Some(local) = plain_locals.get(&test.file) else {
+                continue;
+            };
+            let imports = filtered
+                .entry(test.imports_in_file.identity())
+                .or_insert_with(|| {
+                    let mut bindings = test
+                        .imports_in_file
+                        .iter()
+                        .filter(|import| &import.local == local);
+                    let import = bindings.next()?;
+                    let name = import.imported.as_ref()?;
+                    if bindings.next().is_some()
+                        || !is_relative_specifier(&import.source)
+                        || import.namespace
+                        || super::guard_entry_guard::INHERITED_KEYS.contains(&name.as_str())
+                    {
+                        return None;
+                    }
+                    // Match the actual indexed file. A barrel, outDir redirect or
+                    // extension-stripped neighbour cannot establish missing keys.
+                    let base = relative_import_base(&test.file, &import.source)?;
+                    if matches!(import.source.rsplit('/').next(), Some("" | "." | "..")) {
+                        return None;
+                    }
+                    let extensionless = base.extension().is_none();
+                    let file = if extensionless {
+                        base.with_extension("js")
+                    } else {
+                        base.clone()
+                    };
+                    if !self.complete_commonjs_files.contains(&file)
+                        || (extensionless
+                            && !matches!(std::fs::symlink_metadata(root.join(&base)), Err(e)
+                            if e.kind() == std::io::ErrorKind::NotFound))
+                    {
+                        return None;
+                    }
+                    let module = normalized_module_path(&file);
+                    let exported = self.commonjs_own_names.get(&module)?;
+                    if self.ambiguous_modules.contains(&module)
+                        || exported.contains(name)
+                        || !classes.named.contains(&(module, name.clone()))
+                    {
+                        return None;
+                    }
+                    let mut kept = test.imports_in_file.to_vec();
+                    kept.retain(|import| &import.local != local);
+                    Some(Shared::from(kept))
+                });
+            if let Some(imports) = imports {
+                test.imports_in_file = imports.clone();
+            }
+        }
+    }
+
     /// Apply [`Self::with_class_barrel_imports`] to every test, one rewritten
     /// list per file's shared import list.
     pub(crate) fn rewrite_class_barrel_imports(
@@ -2264,6 +2497,11 @@ pub(crate) struct ModuleExportFacts {
     /// (#15284).
     #[serde(default)]
     pub(crate) commonjs_own_names: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) commonjs_names_complete: bool,
+    /// Unique first-statement const binding from a direct, single-key require destructure.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) plain_require_local: Option<String>,
     /// CommonJS named edges (`exports.n = require('./a').m`), the same shape
     /// as `entries`. A CommonJS member read can be `undefined`, so the index
     /// admits one only when the source is established to export the member
@@ -2301,6 +2539,7 @@ impl ModuleExportFacts {
             pairs.iter().map(|(a, b)| a.len() + b.len()).sum::<usize>()
         };
         string_pair_bytes(&self.entries)
+            .saturating_add(self.plain_require_local.as_ref().map_or(0, String::len))
             .saturating_add(string_pair_bytes(&self.commonjs_entries))
             .saturating_add(string_pair_bytes(&self.import_forwards))
             .saturating_add(
@@ -2382,8 +2621,11 @@ pub(crate) fn module_export_facts(
 ) -> ModuleExportFacts {
     // intermediate module path (normalized, no extension)
     let module = normalized_module_path(relative);
+    let uses = super::commonjs_reexports::ModuleUses::of_body(body);
+    let (enum_imports, plain_require_local) = super::owners::imports_and_plain_require_local(body);
     let mut facts = ModuleExportFacts {
-        enum_imports: extract_imports_for_test_file(body),
+        enum_imports,
+        plain_require_local: plain_require_local.filter(|name| uses.binds_once(name)),
         class_heritage: super::class_heritage::class_heritage_facts(body, source),
         prototype_writes: super::class_heritage::rewires_prototypes(source),
         rebound_classes: super::class_heritage::rebound_class_names(body, source),
@@ -2591,8 +2833,13 @@ pub(crate) fn module_export_facts(
     }
     // CommonJS barrels (#15284): `module.exports = { n: require('./a') }`,
     // `exports.n = require('./a').n`, `module.exports = require('./a')`.
-    let commonjs =
-        super::commonjs_reexports::commonjs_reexports(relative, body, alias_map, workspace_root);
+    let commonjs = super::commonjs_reexports::commonjs_reexports(
+        relative,
+        body,
+        alias_map,
+        workspace_root,
+        &uses,
+    );
     // Every CommonJS edge resolved its `require()` target on disk (a
     // directory's `index`, a `package.json` `main`), so the facts are not
     // persisted across runs, like an ES `export ... from`.
@@ -2602,6 +2849,7 @@ pub(crate) fn module_export_facts(
     facts.commonjs_entries = commonjs.entries;
     facts.commonjs_forwards = commonjs.forwards;
     facts.commonjs_own_names = commonjs.own_names;
+    facts.commonjs_names_complete = commonjs.names_complete;
     facts
 }
 
@@ -2931,7 +3179,7 @@ pub(crate) fn related_test_candidates<'a>(
     if candidates.is_empty() && !heuristic_tried {
         candidates = heuristic_candidates();
     }
-    sort_related_candidates(&mut candidates);
+    sort_related_candidates(&mut candidates, &owner.file);
     candidates
 }
 
@@ -2983,7 +3231,10 @@ fn build_entry_call(
     None
 }
 
-pub(crate) fn sort_related_candidates(candidates: &mut [TypeScriptRelatedCandidate<'_>]) {
+pub(crate) fn sort_related_candidates(
+    candidates: &mut [TypeScriptRelatedCandidate<'_>],
+    owner_file: &Path,
+) {
     candidates.sort_by(|left, right| {
         right
             .relation
@@ -3001,10 +3252,34 @@ pub(crate) fn sort_related_candidates(candidates: &mut [TypeScriptRelatedCandida
                     .unwrap_or(0);
                 right_rank.cmp(&left_rank)
             })
+            // #15626: among equally related, equally strong tests, the
+            // owner's own module directory comes before a sibling module's
+            // tests, so the first row and the `verify:` target name the
+            // owner's tests rather than the alphabetically first directory.
+            .then_with(|| {
+                shared_directory_depth(owner_file, &right.test.file)
+                    .cmp(&shared_directory_depth(owner_file, &left.test.file))
+            })
             .then_with(|| left.test.file.cmp(&right.test.file))
             .then_with(|| left.test.line.cmp(&right.test.line))
             .then_with(|| left.test.name.cmp(&right.test.name))
     });
+}
+
+/// Number of leading directory components the owner file and a test file
+/// share (`src/startOfWeek/index.ts` and `src/startOfWeek/test.ts` share two;
+/// `src/getDefaultOptions/test.ts` shares one). Separators are normalized so
+/// a Windows-shaped path ranks the same as its POSIX form.
+fn shared_directory_depth(owner_file: &Path, test_file: &Path) -> usize {
+    let owner = normalized_path(owner_file);
+    let test = normalized_path(test_file);
+    let owner_dirs = owner.rsplit_once('/').map_or("", |(dir, _)| dir);
+    let test_dirs = test.rsplit_once('/').map_or("", |(dir, _)| dir);
+    owner_dirs
+        .split('/')
+        .zip(test_dirs.split('/'))
+        .take_while(|(left, right)| !left.is_empty() && left == right)
+        .count()
 }
 
 pub(crate) fn owner_call_relation(
@@ -5857,6 +6132,19 @@ pub(crate) fn import_alias_owner_locals<'t>(
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
 ) -> Vec<&'t str> {
+    named_import_owner_locals(test, owner, alias_map, workspace_root)
+        .into_iter()
+        .filter(|local| *local != owner.name)
+        .collect()
+}
+
+/// Shadow-checked named imports of the owner in this one test.
+pub(crate) fn named_import_owner_locals<'t>(
+    test: &'t TypeScriptTest,
+    owner: &TypeScriptOwner,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> Vec<&'t str> {
     test.imports_in_file
         .iter()
         .filter(|import| {
@@ -5864,7 +6152,6 @@ pub(crate) fn import_alias_owner_locals<'t>(
                 && import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
                 && import.imported.as_deref() == Some(owner.name.as_str())
                 && !owner.commonjs_whole_function
-                && import.local != owner.name
                 && contains_call_name(&test.body_text, &import.local)
                 && !local_identifier_declared_in_test_body(&test.body_text, &import.local)
                 && !local_destructured_in_test_body(&test.body_text, &import.local)
@@ -6642,6 +6929,23 @@ fn import_source_resolution(
     }
 }
 
+/// Whether `import` names a workspace module other than the owner's: it
+/// resolves to another module, or it is a relative specifier that does not
+/// resolve. A package import (`vitest`) is neither.
+pub(crate) fn import_names_other_workspace_module(
+    import: &TypeScriptImport,
+    test_file: &Path,
+    owner: &TypeScriptOwner,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> bool {
+    match import_source_resolution(test_file, &import.source, owner, alias_map, workspace_root) {
+        ImportSourceResolution::OwnerModule => false,
+        ImportSourceResolution::OtherModule => true,
+        ImportSourceResolution::Unresolved => import.source.starts_with('.'),
+    }
+}
+
 pub(crate) fn owner_name_shadowed_by_unrelated_import(
     test: &TypeScriptTest,
     owner: &TypeScriptOwner,
@@ -6729,7 +7033,23 @@ pub(crate) fn default_object_second_binding(
         && (test.imports_in_file.iter().any(|other| {
             !std::ptr::eq(other, import)
                 && import_source_matches_owner(other, &test.file, owner, alias_map, workspace_root)
-        }) || file_loads_owner_module(test, owner, alias_map, workspace_root))
+        }) || file_loads_owner_module(test, owner, alias_map, workspace_root)
+            || barrel_reaches_owner_module(import, test, owner))
+}
+
+/// Another binding in the test file (or a dynamic load) that names a barrel
+/// whose re-exports reach the owner's module (#14083 A4): `import { extend }
+/// from '../src'` where `src/index` has `export * from './utils'`. Rule 5
+/// withholds for it as it does for a binding that names the module.
+fn barrel_reaches_owner_module(
+    import: &TypeScriptImport,
+    test: &TypeScriptTest,
+    owner: &TypeScriptOwner,
+) -> bool {
+    let owner_module = normalized_module_path(&owner.file);
+    test.barrel_reached_modules_in_file.iter().any(|reach| {
+        reach.local.as_deref() != Some(import.local.as_str()) && reach.module == owner_module
+    })
 }
 
 /// A dynamic `import("...")`, `require("...")`, `requireActual("...")` or
@@ -7223,6 +7543,8 @@ fn out_dir_map_for(root: &Path) -> Option<TsOutDirMap> {
 /// (an LSP session sees filesystem changes on its next run).
 #[derive(Default)]
 struct RunResolverCache {
+    sole_repair_bindings: HashMap<PathBuf, std::sync::Arc<HashSet<String>>>,
+    stable_repair_callables: HashMap<PathBuf, std::sync::Arc<HashSet<String>>>,
     directory_modules: HashMap<(PathBuf, String), Option<String>>,
     out_dir_maps: HashMap<PathBuf, Option<TsOutDirMap>>,
     /// Alias-map answers keyed by `(alias-map digest, specifier)` (#10925).
@@ -7234,7 +7556,8 @@ struct RunResolverCache {
     config_directories: HashMap<(PathBuf, bool), Option<bool>>,
     /// Directory listings the alias resolver read, by absolute path
     /// (`None`: unreadable). One read per directory per run.
-    directory_listings: HashMap<PathBuf, Option<std::sync::Arc<super::tsconfig::DirNames>>>,
+    directory_listings:
+        HashMap<PathBuf, Option<std::sync::Arc<crate::analysis::disk_spelling::DirNames>>>,
     /// Tracked `*.snap` files per analysis root (`None`: unknown).
     tracked_snapshots: HashMap<PathBuf, Option<std::sync::Arc<HashSet<String>>>>,
     /// Owning nearer-config directory (#12754), keyed by
@@ -7351,6 +7674,123 @@ fn run_memoized<K: Clone + Eq + std::hash::Hash, V: Clone>(
     value
 }
 
+/// Names with exactly one binding anywhere in a parsed test file. Counting
+/// nested and type declarations can only send a call to the site-specific check.
+pub(super) fn sole_repair_binding(file: &Path, source: &str, local: &str) -> bool {
+    let names = run_memoized(
+        &file.to_path_buf(),
+        |cache| &mut cache.sole_repair_bindings,
+        || {
+            let names = parse_on_worker(file, source, |file, source, allocator| {
+                use oxc_ast_visit::Visit;
+                #[derive(Default)]
+                struct Bindings<'a> {
+                    seen: HashSet<&'a str>,
+                    repeated: HashSet<&'a str>,
+                }
+                impl<'a> Visit<'a> for Bindings<'a> {
+                    fn visit_binding_identifier(
+                        &mut self,
+                        id: &oxc_ast::ast::BindingIdentifier<'a>,
+                    ) {
+                        if !self.seen.insert(id.name.as_str()) {
+                            self.repeated.insert(id.name.as_str());
+                        }
+                    }
+                }
+                let parsed = Parser::new(allocator, source, source_type_for(file)).parse();
+                if !parsed.errors.is_empty() || tests_extract::file_is_opaque(source) {
+                    return HashSet::new();
+                }
+                let mut bindings = Bindings::default();
+                bindings.visit_program(&parsed.program);
+                bindings
+                    .seen
+                    .difference(&bindings.repeated)
+                    .map(|name| (*name).to_owned())
+                    .collect()
+            });
+            std::sync::Arc::new(names.unwrap_or_default())
+        },
+    );
+    names.contains(local)
+}
+
+/// A live ES export still has to hold the changed callable. Scan writes in
+/// nested functions too: one of them can run during module initialization.
+pub(super) fn stable_repair_callable(owner: &TypeScriptOwner, source: &str) -> bool {
+    let names = run_memoized(
+        &owner.file,
+        |cache| &mut cache.stable_repair_callables,
+        || {
+            std::sync::Arc::new(
+                parse_on_worker(&owner.file, source, |file, source, allocator| {
+                    let parsed = Parser::new(allocator, source, source_type_for(file)).parse();
+                    let mut names = HashSet::new();
+                    if !parsed.errors.is_empty() || tests_extract::file_is_opaque(source) {
+                        return names;
+                    }
+                    let body = &parsed.program.body;
+                    let Some(reassigned) =
+                        super::repair_export_writes::module_writes(&parsed.program)
+                    else {
+                        return names;
+                    };
+                    for statement in body {
+                        let declaration = match statement {
+                            Statement::ExportNamedDeclaration(export) => {
+                                export.declaration.as_ref()
+                            }
+                            Statement::ExportDefaultDeclaration(export) => {
+                                if let ExportDefaultDeclarationKind::FunctionDeclaration(function) =
+                                    &export.declaration
+                                    && let Some(id) = &function.id
+                                    && function.body.is_some()
+                                {
+                                    names.insert(id.name.to_string());
+                                }
+                                continue;
+                            }
+                            other => other.as_declaration(),
+                        };
+                        match declaration {
+                            Some(Declaration::FunctionDeclaration(function))
+                                if function.body.is_some() =>
+                            {
+                                if let Some(id) = &function.id {
+                                    names.insert(id.name.to_string());
+                                }
+                            }
+                            Some(Declaration::VariableDeclaration(decl))
+                                if decl.kind.is_const() =>
+                            {
+                                for item in &decl.declarations {
+                                    if let BindingPattern::BindingIdentifier(id) = &item.id
+                                        && matches!(
+                                            item.init,
+                                            Some(
+                                                Expression::FunctionExpression(_)
+                                                    | Expression::ArrowFunctionExpression(_)
+                                            )
+                                        )
+                                    {
+                                        names.insert(id.name.to_string());
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    names.retain(|name| !reassigned.contains(name.as_str()));
+                    names
+                })
+                .unwrap_or_default(),
+            )
+        },
+    );
+    names.contains(&owner.name)
+}
+
 /// Per-run memo of one config directory's snapshot-config verdict.
 pub(crate) fn run_cached_config_directory(
     directory: &Path,
@@ -7367,8 +7807,8 @@ pub(crate) fn run_cached_config_directory(
 /// Per-run memo of one directory's entry names for the alias resolver.
 pub(crate) fn run_cached_directory_listing(
     directory: &Path,
-    compute: impl FnOnce() -> Option<std::sync::Arc<super::tsconfig::DirNames>>,
-) -> Option<std::sync::Arc<super::tsconfig::DirNames>> {
+    compute: impl FnOnce() -> Option<std::sync::Arc<crate::analysis::disk_spelling::DirNames>>,
+) -> Option<std::sync::Arc<crate::analysis::disk_spelling::DirNames>> {
     run_memoized(
         &directory.to_path_buf(),
         |cache| &mut cache.directory_listings,

@@ -601,21 +601,32 @@ registry or git source in a table a test target sees (`[dependencies]`,
 (`use std::thread;` for `thread::sleep(..)`). Manifests are read where the
 analyzed sources are read.
 
+A leading `::` (`::pricing::discount(5)`, `use ::pricing::discount;`) names
+the extern prelude when the test's package is edition 2018 or later, its own
+or inherited through `edition.workspace = true`, and no target of it sets
+its own edition. No local item, module, pattern or `use` enters that
+prelude, so a module of the test file named `pricing` does not redirect the
+path; the same crate test above applies to its first segment.
+
 The rule answers only when the files settle it. The name-only reading stays
 when:
 
-- a site's qualifier is unreadable (a leading `::` included), or the test has
+- a site's qualifier is unreadable, or the test has
   a call site that does not name another crate (`wscore::discount(6)` beside
   `pricing::discount(5)`);
 - the test mentions the name anywhere that is not a read call site: a
   function reference (`let f = wscore::discount;`), a method call, or a `use`
   inside the body whose path does not start at another crate
-  (`use wscore::discount as cut;`, a leading `::`, a brace-first list). A
+  (`use wscore::discount as cut;`, a brace-first list). A
   body `use` whose first segment names another crate
-  (`use pricing::discount;`, `use pricing::{discount, tax};`) is not such a
-  mention;
+  (`use pricing::discount;`, `use ::pricing::discount;`,
+  `use pricing::{discount, tax};`, with or
+  without attributes before it) is not such a mention. A `cfg` or `cfg_attr`
+  attribute makes the import conditional and a `pub use` is not read, so
+  both stay mentions;
 - the segment is bound by a local item, a child module, a pattern, a nested
-  block, a renamed or unreadable import (an `extern crate` item included), or
+  block, a renamed, unreadable or `cfg`-gated import (an `extern crate` item
+  included), or
   may be bound by a glob other than an inline module's `use super::*;`. A
   `use super::*;` at the top of a file reads a module another file declares,
   so it keeps the name-only reading too;
@@ -625,6 +636,10 @@ when:
   mentions it or the package its `package =` field names. Any `[patch]` in a
   manifest up to the root turns the registry and git reading off, since a
   registry crate may re-export the patched package;
+- a leading `::` is read under edition 2015 (where it starts at the crate
+  root), under an edition the reader does not know, under a target-level
+  edition, or with any import of its first segment in scope (an
+  `extern crate wscore as pricing;` adds `pricing` to the extern prelude);
 - a bare call has no `use` that binds the name;
 - the changed function is a method. A spelling inside `stringify!` is not a
   call site.
@@ -640,6 +655,9 @@ namesake of a public entry there is outside this rule.
 - `crates/ripr/tests/foreign_crate_call.rs::a_reference_to_the_function_keeps_its_relation_beside_a_namesake_call`
 - `crates/ripr/tests/foreign_crate_call.rs::a_body_use_that_may_bind_the_function_keeps_its_relation`
 - `crates/ripr/tests/foreign_crate_call.rs::a_unit_test_calling_a_std_namesake_is_not_related`
+- `crates/ripr/tests/foreign_crate_call.rs::a_leading_path_separator_under_edition_2015_keeps_its_relation`
+- `crates/ripr/tests/foreign_crate_call.rs::an_inherited_edition_reads_the_extern_prelude`
+- `crates/ripr/tests/foreign_crate_call.rs::a_conditional_module_import_keeps_its_relation`
 
 ## Implementation Mapping
 

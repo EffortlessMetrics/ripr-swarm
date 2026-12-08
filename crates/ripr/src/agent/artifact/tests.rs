@@ -2185,7 +2185,13 @@ fn repo_exposure_metadata_carries_generated_at_unix_ms() -> Result<(), String> {
             None,
             &crate::config::RiprConfig::default(),
         )?;
+        let before = crate::git::test_process_spawns();
         let metadata = repo_exposure_artifact_metadata(&context, CONTENT_SHA256_PLACEHOLDER)?;
+        assert_eq!(
+            crate::git::test_process_spawns() - before,
+            2,
+            "a clean committed artifact needs one tracked-status/HEAD read and one untracked Rust read",
+        );
         let generated_at = metadata["generated_at"]
             .as_str()
             .ok_or_else(|| "artifact metadata omitted generated_at".to_string())?;
@@ -3037,10 +3043,7 @@ fn untracked_rust_sources_make_the_worktree_dirty() -> Result<(), String> {
 
 /// A temp path that does not exist yet, for `git clone` targets.
 fn fresh_temp_path(label: &str) -> Result<PathBuf, String> {
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|error| format!("clock error: {error}"))?
-        .as_nanos();
+    let stamp = crate::testing::unique_temp_suffix();
     Ok(std::env::temp_dir().join(format!("ripr-artifact-{label}-{stamp}")))
 }
 

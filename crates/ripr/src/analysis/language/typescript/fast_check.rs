@@ -391,6 +391,7 @@ fn throw_oracle(line: usize, rendered: &str) -> TypeScriptAssertion {
         oracle_strength: OracleStrength::Weak,
         mock_payload: None,
         error_payload: None,
+        observed_start: None,
         observed_expression: None,
         expected_value_or_variant: None,
         has_dynamic_matcher_arg: false,
@@ -419,18 +420,13 @@ fn oracle_from_expression(
                     | oxc_ast::ast::BinaryOperator::Inequality
             ) =>
         {
-            let observed = source_text_span(
-                source,
-                binary.left.span().start as usize,
-                binary.left.span().end as usize,
-            )
-            .or_else(|| {
-                source_text_span(
-                    source,
-                    binary.right.span().start as usize,
-                    binary.right.span().end as usize,
-                )
-            });
+            let (observed, observed_start) = [binary.left.span(), binary.right.span()]
+                .into_iter()
+                .find_map(|span| {
+                    source_text_span(source, span.start as usize, span.end as usize)
+                        .map(|text| (text, span.start))
+                })
+                .unzip();
             Some(TypeScriptAssertion {
                 matcher: "fast-check:property-return".to_string(),
                 argument_count: 2,
@@ -439,6 +435,7 @@ fn oracle_from_expression(
                 oracle_strength: OracleStrength::Weak,
                 mock_payload: None,
                 error_payload: None,
+                observed_start,
                 observed_expression: observed,
                 expected_value_or_variant: None,
                 has_dynamic_matcher_arg: true,
