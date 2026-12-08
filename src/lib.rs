@@ -11,7 +11,7 @@ pub fn discounted(price: u32, percent: u32) -> u32 {
 
 /// True when an order qualifies for free shipping.
 pub fn free_shipping(total: u32) -> bool {
-    total >= 75
+    total >= 80
 }
 
 /// Loyalty points earned for an order total.
