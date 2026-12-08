@@ -257,8 +257,9 @@ Test discovery:
   untokenizable module keeps the cap even beside path evidence (#17321).
   `yield from` is not read as an import, and an f-string whose text holds
   `__import__` or `import_module` counts as a dynamic import. A path edit is
-  rebuilt only from a plain literal argument (`extend` only from a list or
-  tuple literal); concatenation, formatting or a variable is not evidence.
+  rebuilt only from a plain literal argument (`extend` only from a list
+  literal, each item a separate entry); concatenation, formatting or a
+  variable is not evidence.
   For a nested project
   the test path is taken relative to that project. A test file
   under `src/` is left alone: pytest's default import mode puts its package

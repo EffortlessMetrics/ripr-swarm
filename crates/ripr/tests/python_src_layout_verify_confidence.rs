@@ -279,7 +279,29 @@ fn unreadable_conftest_keeps_the_cap() -> Result<(), String> {
 fn intermediate_conftest_imports_and_path_edits_count() -> Result<(), String> {
     let through_src = "from src.acme.price import discount\n\n\ndef test_discount():\n    assert discount(10, 10) > 0\n";
     let bare = "from acme.price import discount\n\n\ndef test_discount():\n    assert discount(10, 10) > 0\n";
-    let cases: [Case; 20] = [
+    let cases: [Case; 22] = [
+        (
+            "extend list whose entries are vendor and ../src",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import sys\nsys.path.extend(['vendor', '../src'])\n",
+                ),
+            ],
+            "medium",
+        ),
+        (
+            "extend list holding vendor and the project src",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import sys\nsys.path.extend(['vendor', 'src'])\n",
+                ),
+            ],
+            "high",
+        ),
         (
             "sys.path edit joining src under an unknown variable base",
             vec![

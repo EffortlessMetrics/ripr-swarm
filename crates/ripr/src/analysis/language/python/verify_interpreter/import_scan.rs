@@ -73,11 +73,7 @@ pub(super) fn scan(source: &str) -> Option<ImportFacts> {
                             facts.dynamic.push(literal_argument_head(&tokens, at + 2));
                         }
                     }
-                    "sys" => {
-                        if let Some(edit) = read_path_edit(&tokens, at + 1) {
-                            facts.path_edits.push(edit);
-                        }
-                    }
+                    "sys" => facts.path_edits.extend(read_path_edits(&tokens, at + 1)),
                     _ => {}
                 }
                 at + 1
@@ -152,10 +148,10 @@ fn literal_argument_head(tokens: &[Tok], at: usize) -> Option<String> {
 }
 
 /// After a `sys` name at `at - 1`: when `.path.insert(`, `.path.append(` or
-/// `.path.extend(` follows, the directory the call adds, rebuilt from its
+/// `.path.extend(` follows, the directories the call adds, rebuilt from their
 /// plain string literals and any `__file__` base. `print(sys.path)`, a call
-/// with no literal, and a base the reading does not follow yield `None`.
-fn read_path_edit(tokens: &[Tok], at: usize) -> Option<PathEdit> {
+/// with no literal, and an entry the reading does not follow add nothing.
+fn read_path_edits(tokens: &[Tok], at: usize) -> Vec<PathEdit> {
     let is_name = |index: usize, wanted: &[&str]| matches!(tokens.get(index), Some(Tok::Name { name }) if wanted.contains(&name.as_str()));
     let edits = matches!(tokens.get(at), Some(Tok::Dot))
         && is_name(at + 1, &["path"])
@@ -163,40 +159,51 @@ fn read_path_edit(tokens: &[Tok], at: usize) -> Option<PathEdit> {
         && is_name(at + 3, &["insert", "append", "extend"])
         && matches!(tokens.get(at + 4), Some(Tok::Lpar));
     if !edits {
-        return None;
+        return Vec::new();
     }
     // `extend` adds each item of its argument: `extend("src")` adds `s`, `r`
-    // and `c`. Only a list or tuple literal argument is rebuilt.
+    // and `c`. Only a list literal argument is rebuilt (`('src')` is a plain
+    // string), and each of its items is a separate entry
+    // (`extend(['vendor', 'src'])`).
     let extend = is_name(at + 3, &["extend"]);
-    if extend && !matches!(tokens.get(at + 5), Some(Tok::Lsqb | Tok::Lpar)) {
-        return None;
+    if extend && !matches!(tokens.get(at + 5), Some(Tok::Lsqb)) {
+        return Vec::new();
     }
+    // Commas at this depth separate entries: the call's own arguments for
+    // `insert`/`append` (the index of `insert` carries no literal and is
+    // dropped), the literal's items for `extend`.
+    let entry_depth = if extend { 2 } else { 1 };
     let mut depth = 0_usize;
-    let mut parts = Vec::new();
-    let mut from_file = false;
-    let mut ups = 0_usize;
+    let mut entries = Vec::new();
+    let mut entry = EntryReading::default();
     for token in &tokens[at + 4..] {
         match token {
             Tok::Lpar | Tok::Lsqb | Tok::Lbrace => depth += 1,
             Tok::Rpar | Tok::Rsqb | Tok::Rbrace => {
+                if depth == entry_depth {
+                    entries.extend(std::mem::take(&mut entry).finish());
+                }
                 depth = depth.saturating_sub(1);
                 if depth == 0 {
                     break;
                 }
             }
+            Tok::Comma if depth == entry_depth => {
+                entries.extend(std::mem::take(&mut entry).finish());
+            }
             Tok::String {
                 value,
                 kind: StringKind::String | StringKind::RawString,
                 ..
-            } => parts.push(value.clone()),
+            } => entry.parts.push(value.clone()),
             // An f-string or bytes path is not rebuilt.
-            Tok::String { .. } => return None,
+            Tok::String { .. } => entry.unresolved = true,
             // `"src" + "/x"`, `"%s" % x` and the like build a path this
             // reading does not evaluate.
-            Tok::Plus | Tok::Percent | Tok::Star | Tok::Colon | Tok::If => return None,
+            Tok::Plus | Tok::Percent | Tok::Star | Tok::Colon | Tok::If => entry.unresolved = true,
             Tok::Name { name } => match name.as_str() {
-                "__file__" => from_file = true,
-                "dirname" | "parent" => ups += 1,
+                "__file__" => entry.from_file = true,
+                "dirname" | "parent" => entry.ups += 1,
                 // Only known path helpers are transparent. Anything else
                 // (`parents[n]`, `getcwd()`, `home()`, `.format`, or a bare
                 // variable such as `BASE` or `VENDOR_ROOT`) supplies a base or
@@ -204,24 +211,41 @@ fn read_path_edit(tokens: &[Tok], at: usize) -> Option<PathEdit> {
                 "os" | "path" | "pathlib" | "posixpath" | "ntpath" | "join" | "abspath"
                 | "realpath" | "normpath" | "fspath" | "resolve" | "absolute" | "Path"
                 | "PurePath" | "PosixPath" | "WindowsPath" | "str" => {}
-                _ => return None,
+                _ => entry.unresolved = true,
             },
             _ => {}
         }
     }
-    if parts.is_empty() {
-        return None;
+    entries
+}
+
+/// One `sys.path` entry being read inside a path-edit call.
+#[derive(Default)]
+struct EntryReading {
+    parts: Vec<String>,
+    from_file: bool,
+    ups: usize,
+    unresolved: bool,
+}
+
+impl EntryReading {
+    /// The entry's directory, or `None` when it has no literal or holds
+    /// something the reading does not follow.
+    fn finish(self) -> Option<PathEdit> {
+        if self.unresolved || self.parts.is_empty() {
+            return None;
+        }
+        let from_module_dir = if self.from_file {
+            // `dirname(__file__)` / `Path(__file__).parent` is the module's
+            // own directory; each further step goes one level up. A bare
+            // `__file__` with no step names the file, not a directory.
+            Some(self.ups.checked_sub(1)?)
+        } else {
+            None
+        };
+        Some(PathEdit {
+            from_module_dir,
+            parts: self.parts,
+        })
     }
-    let from_module_dir = if from_file {
-        // `dirname(__file__)` / `Path(__file__).parent` is the module's own
-        // directory; each further step goes one level up. A bare `__file__`
-        // with no step names the file, not a directory.
-        Some(ups.checked_sub(1)?)
-    } else {
-        None
-    };
-    Some(PathEdit {
-        from_module_dir,
-        parts,
-    })
 }
