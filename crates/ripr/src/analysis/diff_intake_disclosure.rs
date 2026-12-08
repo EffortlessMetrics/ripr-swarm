@@ -223,7 +223,7 @@ pub(crate) fn lfs_pointer_source_detail(paths: &[String]) -> String {
 /// the unsupported-input refusal.
 pub(crate) fn git_header_names_unrouted_path(header: &str) -> bool {
     let bytes = header.as_bytes();
-    if bytes.len() % 2 == 0 {
+    if bytes.len().is_multiple_of(2) {
         return false;
     }
     let middle = bytes.len() / 2;
