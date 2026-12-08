@@ -1,0 +1,209 @@
+//! #17366: extracting a helper out of a generic function leaves the old
+//! function's header untouched, but git aligns that header with the new
+//! helper. The old function's `where` clause then reads as added lines and
+//! the helper's `fn` line as added while part of its body is context. Each
+//! seeded a `static_unknown` probe no test can close, so `verify` stayed
+//! refused with `gaps=0` and the agent loop could never reach DONE.
+//!
+//! Base source now decides both: a header whose tokens match the base
+//! function of the same name is unchanged, and a function base source does
+//! not hold has a new header. A real bound change and a changed signature of
+//! a function that exists at base keep their probes.
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+#[path = "common/mod.rs"]
+mod common;
+
+const TESTS: &str = "
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn doubles() {
+        assert_eq!(scaled(3u32), 6);
+    }
+}
+";
+
+const BASE: &str = "pub fn scaled<T>(value: T) -> u64
+where
+    T: Into<u64>,
+{
+    let v: u64 = value.into();
+    v * 2
+}
+";
+
+const EXTRACTED: &str = "pub fn scaled<T>(value: T) -> u64
+where
+    T: Into<u64>,
+{
+    scaled_by(value, 2)
+}
+
+pub fn scaled_by<T>(value: T, factor: u64) -> u64
+where
+    T: Into<u64>,
+{
+    let v: u64 = value.into();
+    v * factor
+}
+";
+
+struct Scratch(PathBuf);
+
+/// The agent format's `#ripr` header and `verify=` line, and the
+/// `(line, expression)` of every `static_unknown` finding.
+type Report = (String, String, Vec<(u64, String)>);
+
+impl Scratch {
+    /// A crate whose committed `src/lib.rs` is `BASE` and whose worktree
+    /// holds `after`, both followed by the same test module.
+    fn create(after: &str) -> Result<Self, String> {
+        static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "ripr-extracted-helper-header-{}-{}",
+            std::process::id(),
+            SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(root.join("src")).map_err(|error| error.to_string())?;
+        let git = |args: &[&str]| {
+            common::fixture_git::fixture_git_ok(&root, args)
+                .map_err(|error| format!("fixture git {args:?}: {error}"))
+        };
+        // CI sets TMPDIR inside the checkout; its own repository keeps the
+        // scratch an exact Git top-level (#10683).
+        git(&["init", "-q"])?;
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )
+        .map_err(|error| error.to_string())?;
+        std::fs::write(root.join(".gitignore"), "/target/\n").map_err(|error| error.to_string())?;
+        std::fs::write(root.join("src/lib.rs"), format!("{BASE}{TESTS}"))
+            .map_err(|error| error.to_string())?;
+        git(&["add", "-A"])?;
+        git(&[
+            "-c",
+            "user.name=ripr",
+            "-c",
+            "user.email=ripr@example.invalid",
+            "commit",
+            "-q",
+            "-m",
+            "base",
+        ])?;
+        std::fs::write(root.join("src/lib.rs"), format!("{after}{TESTS}"))
+            .map_err(|error| error.to_string())?;
+        Ok(Self(root))
+    }
+
+    fn check(&self) -> Result<Report, String> {
+        let run = |format: &str| {
+            Command::new(env!("CARGO_BIN_EXE_ripr"))
+                .args(["check", "--root"])
+                .arg(&self.0)
+                .args(["--worktree", "--base", "HEAD", "--format", format])
+                .output()
+                .map_err(|error| format!("ripr check: {error}"))
+                .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+        };
+        let agent = run("agent")?;
+        let line = |prefix: &str| {
+            agent
+                .lines()
+                .find(|line| line.starts_with(prefix))
+                .map(str::to_owned)
+                .ok_or_else(|| format!("no `{prefix}` line in:\n{agent}"))
+        };
+        let json: serde_json::Value =
+            serde_json::from_str(&run("json")?).map_err(|error| error.to_string())?;
+        let unknown = json["findings"]
+            .as_array()
+            .ok_or("no findings array")?
+            .iter()
+            .filter(|finding| finding["classification"] == "static_unknown")
+            .map(|finding| {
+                (
+                    finding["probe"]["line"].as_u64().unwrap_or_default(),
+                    finding["probe"]["expression"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string(),
+                )
+            })
+            .collect();
+        Ok((line("#ripr agent")?, line("verify=")?, unknown))
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn extracting_a_helper_from_a_generic_fn_reaches_verify_complete() -> Result<(), String> {
+    let (header, verify, unknown) = Scratch::create(EXTRACTED)?.check()?;
+    assert_eq!(unknown, Vec::new(), "{header}");
+    assert!(header.contains("findings=2 gaps=0 exposed=2"), "{header}");
+    assert!(verify.starts_with("verify=complete|"), "{verify}");
+    Ok(())
+}
+
+#[test]
+fn a_real_bound_change_in_the_extracted_shape_keeps_its_probes() -> Result<(), String> {
+    let after = EXTRACTED.replacen("T: Into<u64>,", "T: Into<u64> + Copy,", 1);
+    let (header, verify, unknown) = Scratch::create(&after)?.check()?;
+    assert!(
+        unknown.contains(&(3, "T: Into<u64> + Copy,".to_string())),
+        "{unknown:?}"
+    );
+    assert!(verify.starts_with("verify=refused|"), "{header}\n{verify}");
+    Ok(())
+}
+
+#[test]
+fn a_changed_signature_of_a_function_that_exists_at_base_keeps_its_probe() -> Result<(), String> {
+    let after = EXTRACTED
+        .replacen("(value: T) -> u64", "(value: T, _unused: u8) -> u64", 1)
+        .replace("scaled(3u32)", "scaled(3u32, 0)");
+    let (header, verify, unknown) = Scratch::create(&after)?.check()?;
+    assert!(
+        unknown
+            .iter()
+            .any(|(line, text)| *line == 1 && text.contains("_unused: u8")),
+        "{unknown:?}"
+    );
+    assert!(verify.starts_with("verify=refused|"), "{header}\n{verify}");
+    Ok(())
+}
+
+#[test]
+fn a_renamed_function_keeps_its_signature_probe() -> Result<(), String> {
+    // `rescaled` does not exist at base, but the removed `fn scaled` line
+    // beside its header shows a rename, not a new function.
+    let after = BASE
+        .replace("pub fn scaled<", "pub fn rescaled<")
+        .replace("v * 2", "v * 3");
+    let scratch = Scratch::create(&after)?;
+    std::fs::write(
+        scratch.0.join("src/lib.rs"),
+        format!(
+            "{after}{}",
+            TESTS.replace("scaled(3u32), 6", "rescaled(3u32), 9")
+        ),
+    )
+    .map_err(|error| error.to_string())?;
+    let (_, _, unknown) = scratch.check()?;
+    assert!(
+        unknown
+            .iter()
+            .any(|(line, text)| *line == 1 && text.contains("rescaled")),
+        "{unknown:?}"
+    );
+    Ok(())
+}
