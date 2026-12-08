@@ -289,3 +289,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_else_arm_no_exposed_credit (24)
+
+Reason:
+RIPR-SPEC-0260: formatting-only re-bless; a Python or TypeScript finding's no-repair-start line names the missing Git base instead of a Rust-only spot list (#17401)
+
+Command:
+`cargo xtask goldens bless python_else_arm_no_exposed_credit --reason "..."`
+
+Updated:
+- `expected/human.txt`

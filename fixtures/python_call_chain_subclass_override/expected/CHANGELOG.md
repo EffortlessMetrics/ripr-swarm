@@ -145,3 +145,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_call_chain_subclass_override (13)
+
+Reason:
+RIPR-SPEC-0028: formatting-only re-bless; a Python or TypeScript finding's no-repair-start line names the missing Git base instead of a Rust-only spot list (#17401)
+
+Command:
+`cargo xtask goldens bless python_call_chain_subclass_override --reason "..."`
+
+Updated:
+- `expected/human.txt`

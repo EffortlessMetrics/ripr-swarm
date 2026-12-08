@@ -197,3 +197,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_parametrize_tuple_unpack (16)
+
+Reason:
+RIPR-SPEC-0028: formatting-only re-bless; a Python or TypeScript finding's no-repair-start line names the missing Git base instead of a Rust-only spot list (#17401)
+
+Command:
+`cargo xtask goldens bless python_parametrize_tuple_unpack --reason "..."`
+
+Updated:
+- `expected/human.txt`

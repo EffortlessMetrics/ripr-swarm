@@ -33,3 +33,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_match_or_mixed_sequence (4)
+
+Reason:
+RIPR-SPEC-0260: formatting-only re-bless; a Python or TypeScript finding's no-repair-start line names the missing Git base instead of a Rust-only spot list (#17401)
+
+Command:
+`cargo xtask goldens bless python_match_or_mixed_sequence --reason "..."`
+
+Updated:
+- `expected/human.txt`

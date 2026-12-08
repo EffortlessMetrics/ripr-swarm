@@ -368,3 +368,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_transitive_reach_positive (31)
+
+Reason:
+RIPR-SPEC-0201: formatting-only re-bless; a Python or TypeScript finding's no-repair-start line names the missing Git base instead of a Rust-only spot list (#17401)
+
+Command:
+`cargo xtask goldens bless python_transitive_reach_positive --reason "..."`
+
+Updated:
+- `expected/human.txt`

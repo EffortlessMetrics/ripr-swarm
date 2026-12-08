@@ -80,3 +80,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_patched_callee_reachable_unrevealed (7)
+
+Reason:
+RIPR-SPEC-0028: formatting-only re-bless; a Python or TypeScript finding's no-repair-start line names the missing Git base instead of a Rust-only spot list (#17401)
+
+Command:
+`cargo xtask goldens bless python_patched_callee_reachable_unrevealed --reason "..."`
+
+Updated:
+- `expected/human.txt`

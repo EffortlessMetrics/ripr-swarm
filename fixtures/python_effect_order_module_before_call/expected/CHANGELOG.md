@@ -196,3 +196,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_effect_order_module_before_call (17)
+
+Reason:
+RIPR-SPEC-0028: formatting-only re-bless; a Python or TypeScript finding's no-repair-start line names the missing Git base instead of a Rust-only spot list (#17401)
+
+Command:
+`cargo xtask goldens bless python_effect_order_module_before_call --reason "..."`
+
+Updated:
+- `expected/human.txt`

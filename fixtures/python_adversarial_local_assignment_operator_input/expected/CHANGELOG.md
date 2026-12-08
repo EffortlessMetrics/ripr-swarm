@@ -581,3 +581,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_adversarial_local_assignment_operator_input (47)
+
+Reason:
+RIPR-SPEC-0028: formatting-only re-bless; a Python or TypeScript finding's no-repair-start line names the missing Git base instead of a Rust-only spot list (#17401)
+
+Command:
+`cargo xtask goldens bless python_adversarial_local_assignment_operator_input --reason "..."`
+
+Updated:
+- `expected/human.txt`

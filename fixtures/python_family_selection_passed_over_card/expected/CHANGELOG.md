@@ -22,3 +22,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_family_selection_passed_over_card (3)
+
+Reason:
+RIPR-SPEC-0224: formatting-only re-bless; a Python or TypeScript finding's no-repair-start line names the missing Git base instead of a Rust-only spot list (#17401)
+
+Command:
+`cargo xtask goldens bless python_family_selection_passed_over_card --reason "..."`
+
+Updated:
+- `expected/human.txt`

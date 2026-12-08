@@ -788,3 +788,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_fixture_name_relation (42)
+
+Reason:
+RIPR-SPEC-0028: formatting-only re-bless; a Python or TypeScript finding's no-repair-start line names the missing Git base instead of a Rust-only spot list (#17401)
+
+Command:
+`cargo xtask goldens bless python_fixture_name_relation --reason "..."`
+
+Updated:
+- `expected/human.txt`
