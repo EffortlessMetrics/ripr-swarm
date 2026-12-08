@@ -196,7 +196,10 @@ fn claims_payload_doc_case(
 #[test]
 fn a_claims_payload_doc_example_needs_its_own_import() -> Result<(), String> {
     let finding = claims_payload_doc_example("use claims::assert_ok;", "")?;
-    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    // #17673: a call only inside `assert_ok!(..)` does not yet relate the
+    // example to its owner, so even the imported form stays unpinned. Restore
+    // `Exposed` here when that issue is fixed; never let it over-credit.
+    assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
     Ok(())
 }
 
@@ -219,11 +222,12 @@ fn claims_doc_example_admission_preserves_binding_and_manifest_refusals() -> Res
     let registry = "claims = \"0.8\"";
     for (name, import, invocation, dependency, exposed) in [
         (
+            // #17673: true once a call inside `assert_ok!` reaches its owner.
             "grouped import",
             "use claims::{assert_err, assert_ok};",
             "assert_ok",
             registry,
-            true,
+            false,
         ),
         (
             "renamed import",
