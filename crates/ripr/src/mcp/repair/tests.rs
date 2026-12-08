@@ -728,11 +728,8 @@ fn tombstone_eviction_drops_oldest_first_and_reads_fail_closed() -> Result<(), S
 }
 
 fn unique_test_dir(name: &str) -> Result<PathBuf, String> {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|error| format!("clock: {error}"))?
-        .as_nanos();
-    Ok(std::env::temp_dir().join(format!("ripr-mcp-repair-{name}-{nanos}")))
+    let suffix = crate::testing::unique_temp_suffix();
+    Ok(std::env::temp_dir().join(format!("ripr-mcp-repair-{name}-{suffix}")))
 }
 
 #[test]

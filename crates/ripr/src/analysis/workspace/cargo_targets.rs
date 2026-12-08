@@ -1908,10 +1908,7 @@ mod extraction;
 fn unique_workspace(tag: &str) -> PathBuf {
     std::env::temp_dir().join(format!(
         "ripr-harness-{tag}-{}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|elapsed| elapsed.as_nanos())
-            .unwrap_or(0)
+        crate::testing::unique_temp_suffix()
     ))
 }
 

@@ -5903,6 +5903,7 @@ fn e2e_review_comments_doc_with_outcome(
         production_files_considered: changed.len(),
         classified_seams_considered: 0,
         unevaluated_seams: 0,
+        budget_stopped_seams: 0,
         absent_changed_files: Vec::new(),
         downstream_consumable: true,
         limitation: "review_comments_diff_scope_only",
@@ -6565,6 +6566,68 @@ fn parser_declined_scope_warning_follows_the_disclosed_list() -> Result<(), Stri
             gate["warnings"][0]
                 .as_str()
                 .is_some_and(|w| w.contains("malformed static_limited_omitted_seams")),
+            "{gate}"
+        );
+    }
+
+    // #12940: a review stopped by its budget is never a clean pass, even with
+    // no candidates; the same absent/zero/positive/malformed rule.
+    let with_stopped = |value: Value| -> Result<Value, String> {
+        let mut doc: Value = serde_json::from_str(&clean_doc).map_err(|e| e.to_string())?;
+        doc["analysis_scope"]["budget_stopped_seams"] = value;
+        let doc = serde_json::to_string(&doc).map_err(|e| e.to_string())?;
+        serde_json::from_str(&e2e_gate_json(Some(&doc), None)?).map_err(|e| e.to_string())
+    };
+    let zero = with_stopped(json!(0))?;
+    assert_eq!(zero["status"], "pass", "{zero}");
+    assert_eq!(zero["warnings"], json!([]), "{zero}");
+    let stopped = with_stopped(json!(200))?;
+    assert_eq!(stopped["status"], "advisory", "{stopped}");
+    assert!(
+        stopped["warnings"][0]
+            .as_str()
+            .is_some_and(|w| w.contains("budget_stopped_seams: 200 scoped seam(s)")),
+        "{stopped}"
+    );
+    for malformed in [json!("200"), json!(-1), json!(1.5), json!([200])] {
+        let gate = with_stopped(malformed)?;
+        assert_eq!(gate["status"], "advisory", "{gate}");
+        assert!(
+            gate["warnings"][0]
+                .as_str()
+                .is_some_and(|w| w.contains("malformed budget_stopped_seams")),
+            "{gate}"
+        );
+    }
+
+    // #17231: a changed file absent from the working tree follows the
+    // parser_declined_files list rule: empty is silent, a listed file warns
+    // with its name, anything that is not a list of strings is malformed.
+    let with_absent = |value: Value| -> Result<Value, String> {
+        let mut doc: Value = serde_json::from_str(&clean_doc).map_err(|e| e.to_string())?;
+        doc["analysis_scope"]["absent_changed_files"] = value;
+        let doc = serde_json::to_string(&doc).map_err(|e| e.to_string())?;
+        serde_json::from_str(&e2e_gate_json(Some(&doc), None)?).map_err(|e| e.to_string())
+    };
+    let empty = with_absent(json!([]))?;
+    assert_eq!(empty["status"], "pass", "{empty}");
+    assert_eq!(empty["warnings"], json!([]), "{empty}");
+    let absent = with_absent(json!(["src/gone.rs"]))?;
+    assert_eq!(absent["status"], "advisory", "{absent}");
+    assert_eq!(absent["summary"]["evaluated"], 0, "{absent}");
+    assert!(
+        absent["warnings"][0]
+            .as_str()
+            .is_some_and(|w| w.contains("absent_changed_files") && w.contains("`src/gone.rs`")),
+        "{absent}"
+    );
+    for malformed in [json!("src/gone.rs"), json!([7]), json!({"a": 1})] {
+        let gate = with_absent(malformed)?;
+        assert_eq!(gate["status"], "advisory", "{gate}");
+        assert!(
+            gate["warnings"][0]
+                .as_str()
+                .is_some_and(|w| w.contains("malformed absent_changed_files")),
             "{gate}"
         );
     }

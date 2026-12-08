@@ -472,6 +472,18 @@ impl CliProgressSink {
         Self::project_terminal(&mut projection, event);
     }
 
+    /// Discard a held success terminal without projecting `failed`, used when
+    /// analysis succeeded and the command stops quietly on a closed stdout
+    /// pipe (docs/EXIT_CODES.md, #17037). Finishes any in-place TTY row and
+    /// stops the heartbeat.
+    pub(crate) fn suppress_held_failure(&self) {
+        self.stop_heartbeat();
+        let mut projection = Self::lock_state(&self.inner);
+        projection.pending_success = None;
+        projection.terminal = true;
+        Self::finish_in_place(&mut projection);
+    }
+
     pub(crate) fn with_writer(
         writer: Box<dyn Write + Send>,
         tty: bool,

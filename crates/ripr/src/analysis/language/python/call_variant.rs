@@ -70,7 +70,7 @@ pub(super) enum CallVariant {
     },
 }
 
-type Token = (Tok, String);
+pub(super) type Token = (Tok, String);
 
 /// The changed call when the only edit between the lines is a strip side, a
 /// `round` digit count, a sort direction or a `get` fallback on a bare name;
@@ -751,7 +751,7 @@ fn normalize_rounded(mut digits: Vec<u8>, mut exponent: i64) -> (Vec<u8>, i64) {
 
 /// Each token of one trimmed line with its source spelling; None when the
 /// line does not lex on its own or holds a comment.
-fn spellings(line: &str) -> Option<Vec<Token>> {
+pub(super) fn spellings(line: &str) -> Option<Vec<Token>> {
     let text = line.trim();
     let mut tokens = Vec::new();
     let mut code_end = 0usize;

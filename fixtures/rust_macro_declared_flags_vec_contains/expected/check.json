@@ -39,7 +39,7 @@
         "infect": {"state":"unknown","confidence":"low","summary":"Changed boundary input is unresolved: boundary operands `self.bits() & other.bits()` and `other.bits()` are local or computed values ripr cannot map to the related tests' inputs, so it cannot tell which side of the boundary a test reaches; activation/infection is unknown; a related test that passes literal inputs on each side of the boundary would let ripr decide"},
         "propagate": {"state":"yes","confidence":"medium","summary":"Changed behavior appears to influence returned value: self.bits() & other.bits() != other.bits()"},
         "observe": {"state":"no","confidence":"medium","summary":"Related tests were found, but no assertion appears to observe the changed value, error, field, or effect"},
-        "discriminate": {"state":"no","confidence":"medium","summary":"No assertion found on related tests"}
+        "discriminate": {"state":"no","confidence":"medium","summary":"Related tests contain assertions, but none is established as observing the changed behavior"}
        },
       "evidence_stages": [
         {"stage":"reach","state":"weak","confidence":"low"},
@@ -48,11 +48,11 @@
         {"stage":"observe","state":"no","confidence":"medium"},
         {"stage":"discriminate","state":"no","confidence":"medium"}
       ],
-      "evidence_path": ["reach weak: No test is seen calling contains; tests share only a name token", "infection unknown: Changed boundary input is unresolved: boundary operands `self.bits() & other.bits()` and `other.bits()` are local or computed values ripr cannot map to the related tests' inputs, so it cannot tell which side of the boundary a test reaches; activation/infection is unknown; a related test that passes literal inputs on each side of the boundary would let ripr decide", "propagation yes: Changed behavior appears to influence returned value: self.bits() & other.bits() != other.bits()", "observation no: Related tests were found, but no assertion appears to observe the changed value, error, field, or effect", "discriminator no: No assertion found on related tests", "local flow reaches returned value: self.bits() & other.bits() != other.bits() (line 9)", "related test src/tests/contains.rs:4 cases uses weak relational check oracle: assert!(value.contains(&(\"A\", TestFlags::A)));", "source table row value \"A\" at line 5", "source table row value \"B\" at line 5", "source enum variant value TestFlags::A at line 9", "source function argument value other = \"A\" at line 9"],
+      "evidence_path": ["reach weak: No test is seen calling contains; tests share only a name token", "infection unknown: Changed boundary input is unresolved: boundary operands `self.bits() & other.bits()` and `other.bits()` are local or computed values ripr cannot map to the related tests' inputs, so it cannot tell which side of the boundary a test reaches; activation/infection is unknown; a related test that passes literal inputs on each side of the boundary would let ripr decide", "propagation yes: Changed behavior appears to influence returned value: self.bits() & other.bits() != other.bits()", "observation no: Related tests were found, but no assertion appears to observe the changed value, error, field, or effect", "discriminator no: Related tests contain assertions, but none is established as observing the changed behavior", "local flow reaches returned value: self.bits() & other.bits() != other.bits() (line 9)", "related test src/tests/contains.rs:4 cases uses weak relational check oracle: assert!(value.contains(&(\"A\", TestFlags::A)));", "source table row value \"A\" at line 5", "source table row value \"B\" at line 5", "source enum variant value TestFlags::A at line 9", "source function argument value other = \"A\" at line 9"],
       "flow_sinks": [
         {"kind":"return_value","text":"self.bits() & other.bits() != other.bits()","line":9}
       ],
-      "evidence": ["Changed behavior appears to influence returned value: self.bits() & other.bits() != other.bits()", "Changed boundary input is unresolved: boundary operands `self.bits() & other.bits()` and `other.bits()` are local or computed values ripr cannot map to the related tests' inputs, so it cannot tell which side of the boundary a test reaches; activation/infection is unknown; a related test that passes literal inputs on each side of the boundary would let ripr decide", "No assertion found on related tests", "No test is seen calling contains; tests share only a name token", "Related tests were found, but no assertion appears to observe the changed value, error, field, or effect"],
+      "evidence": ["Changed behavior appears to influence returned value: self.bits() & other.bits() != other.bits()", "Changed boundary input is unresolved: boundary operands `self.bits() & other.bits()` and `other.bits()` are local or computed values ripr cannot map to the related tests' inputs, so it cannot tell which side of the boundary a test reaches; activation/infection is unknown; a related test that passes literal inputs on each side of the boundary would let ripr decide", "No test is seen calling contains; tests share only a name token", "Related tests contain assertions, but none is established as observing the changed behavior", "Related tests were found, but no assertion appears to observe the changed value, error, field, or effect"],
       "missing": ["Changed boundary input is unresolved: boundary operands `self.bits() & other.bits()` and `other.bits()` are local or computed values ripr cannot map to the related tests' inputs, so it cannot tell which side of the boundary a test reaches; activation/infection is unknown; a related test that passes literal inputs on each side of the boundary would let ripr decide", "No detected boundary input for the changed predicate", "No relevant oracle was detected", "No strong discriminator was detected"],
       "assertion_texts": {
         "5": "let value: Vec<(&str, TestFlags)> = vec![(\"A\", TestFlags::A), (\"B\", TestFlags::B)];",
@@ -124,8 +124,8 @@
         }
       ],
       "stop_reasons": ["infection_evidence_unknown"],
-      "oracle_kind": "relational_check",
-      "oracle_strength": "weak",
+      "oracle_kind": "unknown",
+      "oracle_strength": "none",
       "recommended_next_step": "Open the related test, check whether it reaches the changed code, and inspect other existing tests. Trace their inputs through the local or computed operand (including default and empty cases) to see which side of the changed condition they exercise, then name an input that would exercise the other side. ripr.toml does not support fixture/builder value mappings. Add or tighten a test only if this finds a gap; compare old and new code with the project's configured test runner (`cargo test` for ordinary Cargo tests). The static class may remain unknown.",
       "suggested_next_action": "Open the related test, check whether it reaches the changed code, and inspect other existing tests. Trace their inputs through the local or computed operand (including default and empty cases) to see which side of the changed condition they exercise, then name an input that would exercise the other side. ripr.toml does not support fixture/builder value mappings. Add or tighten a test only if this finds a gap; compare old and new code with the project's configured test runner (`cargo test` for ordinary Cargo tests). The static class may remain unknown.",
       "language": "rust",
@@ -161,7 +161,7 @@
         "infect": {"state":"yes","confidence":"medium","summary":"Reachable tests can plausibly activate this changed behavior"},
         "propagate": {"state":"yes","confidence":"high","summary":"Complete propagation witness reaches returned value: self.bits() & other.bits() != other.bits()"},
         "observe": {"state":"no","confidence":"medium","summary":"Related tests were found, but no assertion appears to observe the changed value, error, field, or effect"},
-        "discriminate": {"state":"no","confidence":"medium","summary":"No assertion found on related tests"}
+        "discriminate": {"state":"no","confidence":"medium","summary":"Related tests contain assertions, but none is established as observing the changed behavior"}
        },
       "evidence_stages": [
         {"stage":"reach","state":"weak","confidence":"low"},
@@ -170,11 +170,11 @@
         {"stage":"observe","state":"no","confidence":"medium"},
         {"stage":"discriminate","state":"no","confidence":"medium"}
       ],
-      "evidence_path": ["reach weak: No test is seen calling contains; tests share only a name token", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches returned value: self.bits() & other.bits() != other.bits()", "observation no: Related tests were found, but no assertion appears to observe the changed value, error, field, or effect", "discriminator no: No assertion found on related tests", "local flow reaches returned value: self.bits() & other.bits() != other.bits() (line 9)", "related test src/tests/contains.rs:4 cases uses weak relational check oracle: assert!(value.contains(&(\"A\", TestFlags::A)));", "source table row value \"A\" at line 5", "source table row value \"B\" at line 5", "source enum variant value TestFlags::A at line 9", "source function argument value other = \"A\" at line 9"],
+      "evidence_path": ["reach weak: No test is seen calling contains; tests share only a name token", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches returned value: self.bits() & other.bits() != other.bits()", "observation no: Related tests were found, but no assertion appears to observe the changed value, error, field, or effect", "discriminator no: Related tests contain assertions, but none is established as observing the changed behavior", "local flow reaches returned value: self.bits() & other.bits() != other.bits() (line 9)", "related test src/tests/contains.rs:4 cases uses weak relational check oracle: assert!(value.contains(&(\"A\", TestFlags::A)));", "source table row value \"A\" at line 5", "source table row value \"B\" at line 5", "source enum variant value TestFlags::A at line 9", "source function argument value other = \"A\" at line 9"],
       "flow_sinks": [
         {"kind":"return_value","text":"self.bits() & other.bits() != other.bits()","line":9}
       ],
-      "evidence": ["Complete propagation witness reaches returned value: self.bits() & other.bits() != other.bits()", "No assertion found on related tests", "No test is seen calling contains; tests share only a name token", "Reachable tests can plausibly activate this changed behavior", "Related tests were found, but no assertion appears to observe the changed value, error, field, or effect"],
+      "evidence": ["Complete propagation witness reaches returned value: self.bits() & other.bits() != other.bits()", "No test is seen calling contains; tests share only a name token", "Reachable tests can plausibly activate this changed behavior", "Related tests contain assertions, but none is established as observing the changed behavior", "Related tests were found, but no assertion appears to observe the changed value, error, field, or effect"],
       "missing": ["No detected assertion observes the changed value, error, field, or effect", "No relevant oracle was detected", "No strong discriminator was detected"],
       "assertion_texts": {
         "5": "let value: Vec<(&str, TestFlags)> = vec![(\"A\", TestFlags::A), (\"B\", TestFlags::B)];",
@@ -246,8 +246,8 @@
         }
       ],
       "stop_reasons": [],
-      "oracle_kind": "relational_check",
-      "oracle_strength": "weak",
+      "oracle_kind": "unknown",
+      "oracle_strength": "none",
       "recommended_next_step": "The indexed related tests do not establish a call to the changed owner. Inspect existing tests, doctests and examples before changing assertions; they may already constrain the changed behavior. Add or strengthen a test only if that inspection finds a gap.",
       "suggested_next_action": "The indexed related tests do not establish a call to the changed owner. Inspect existing tests, doctests and examples before changing assertions; they may already constrain the changed behavior. Add or strengthen a test only if that inspection finds a gap.",
       "language": "rust",

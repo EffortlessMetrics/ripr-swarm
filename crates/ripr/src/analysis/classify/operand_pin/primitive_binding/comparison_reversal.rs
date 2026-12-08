@@ -1,5 +1,8 @@
 //! In a direct tail `if`, reversing a built-in integer comparison cannot
-//! change the selected arm. Called for a verified, sole replaced file line.
+//! change the selected arm. Flipping its strictness (`>` to `>=`) moves only
+//! the input where the operands are equal, so it cannot change the result when
+//! both arms are the guard's own operands (#11550's clamp). Called for a
+//! verified, sole replaced file line.
 
 use super::{RustIndex, TypeSite, closed_scope_with, function, items, type_is_primitive};
 use crate::analysis::classify::const_readers::{pulls_in_unscanned_text, read_workspace_rust};
@@ -43,7 +46,7 @@ pub(in crate::analysis) fn reversed_integer_guard(
     }
     let facts = index.files().get(&owner.file)?;
     if changed.replacement_counterparts().get(&line)? != &removed
-        || reversed_line(&facts.source, line, &guard)? != removed.text
+        || !equivalent_old_lines(&facts.source, line, &branch, &guard)?.contains(&removed.text)
     {
         return None;
     }
@@ -131,10 +134,43 @@ pub(in crate::analysis) fn reversed_integer_guard(
     .then_some(())
 }
 
-/// Reverse only the three parsed tokens and preserve every byte outside them.
-fn reversed_line(source: &str, line: usize, guard: &ast::BinExpr) -> Option<String> {
+/// The old spellings of this line that select the same value for every input.
+/// The operand reversal always qualifies. A strictness flip, alone or with the
+/// reversal, qualifies only when both arms are guard operands: the flip changes
+/// the selected arm only where the operands are equal, and there both arms
+/// yield that same value.
+fn equivalent_old_lines(
+    source: &str,
+    line: usize,
+    branch: &ast::IfExpr,
+    guard: &ast::BinExpr,
+) -> Option<Vec<String>> {
     let operator = guard.op_token()?;
-    let reversed = match operator.text() {
+    let operator = operator.text();
+    let mut lines = vec![rewritten_line(
+        source,
+        line,
+        guard,
+        true,
+        reversed(operator)?,
+    )?];
+    if let Some(flipped) = flipped(operator)
+        && arms_meet_at_equal_operands(branch, guard).is_some()
+    {
+        lines.push(rewritten_line(source, line, guard, false, flipped)?);
+        lines.push(rewritten_line(
+            source,
+            line,
+            guard,
+            true,
+            reversed(flipped)?,
+        )?);
+    }
+    Some(lines)
+}
+
+fn reversed(operator: &str) -> Option<&'static str> {
+    Some(match operator {
         "<" => ">",
         ">" => "<",
         "<=" => ">=",
@@ -142,7 +178,57 @@ fn reversed_line(source: &str, line: usize, guard: &ast::BinExpr) -> Option<Stri
         "==" => "==",
         "!=" => "!=",
         _ => return None,
+    })
+}
+
+fn flipped(operator: &str) -> Option<&'static str> {
+    Some(match operator {
+        "<" => "<=",
+        "<=" => "<",
+        ">" => ">=",
+        ">=" => ">",
+        _ => return None,
+    })
+}
+
+/// Both arms are plain blocks whose only expression spells one of the guard's
+/// operands. The caller has already admitted each operand as a built-in
+/// integer parameter or literal, so equal operands give equal arm values.
+fn arms_meet_at_equal_operands(branch: &ast::IfExpr, guard: &ast::BinExpr) -> Option<()> {
+    let operands = [
+        guard.lhs()?.syntax().text().to_string(),
+        guard.rhs()?.syntax().text().to_string(),
+    ];
+    let arm = |block: ast::BlockExpr| -> Option<String> {
+        let list = block.stmt_list()?;
+        if block.modifier().is_some() || list.statements().next().is_some() {
+            return None;
+        }
+        match list.tail_expr()? {
+            expr @ (ast::Expr::Literal(_) | ast::Expr::PathExpr(_)) => {
+                Some(expr.syntax().text().to_string())
+            }
+            _ => None,
+        }
     };
+    let then = arm(branch.then_branch()?)?;
+    let Some(ast::ElseBranch::Block(other)) = branch.else_branch() else {
+        return None;
+    };
+    let other = arm(other)?;
+    (operands.contains(&then) && operands.contains(&other)).then_some(())
+}
+
+/// Rewrite only the three parsed tokens, swapping the operands when `swap`,
+/// and preserve every byte outside them.
+fn rewritten_line(
+    source: &str,
+    line: usize,
+    guard: &ast::BinExpr,
+    swap: bool,
+    operator_text: &str,
+) -> Option<String> {
+    let operator = guard.op_token()?;
     let left = guard.lhs()?;
     let right = guard.rhs()?;
     let left_range: std::ops::Range<usize> = left.syntax().text_range().into();
@@ -162,9 +248,14 @@ fn reversed_line(source: &str, line: usize, guard: &ast::BinExpr) -> Option<Stri
     }
     let prefix = before.rsplit('\n').next()?;
     let suffix = after.split('\n').next()?.trim_end_matches('\r');
+    let (first, second) = if swap {
+        (right_range, left_range)
+    } else {
+        (left_range, right_range)
+    };
     Some(format!(
-        "{prefix}{}{left_space}{reversed}{right_space}{}{suffix}",
-        source.get(right_range)?,
-        source.get(left_range)?
+        "{prefix}{}{left_space}{operator_text}{right_space}{}{suffix}",
+        source.get(first)?,
+        source.get(second)?
     ))
 }

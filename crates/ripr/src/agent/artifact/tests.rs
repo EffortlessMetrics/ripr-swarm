@@ -3043,10 +3043,7 @@ fn untracked_rust_sources_make_the_worktree_dirty() -> Result<(), String> {
 
 /// A temp path that does not exist yet, for `git clone` targets.
 fn fresh_temp_path(label: &str) -> Result<PathBuf, String> {
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|error| format!("clock error: {error}"))?
-        .as_nanos();
+    let stamp = crate::testing::unique_temp_suffix();
     Ok(std::env::temp_dir().join(format!("ripr-artifact-{label}-{stamp}")))
 }
 

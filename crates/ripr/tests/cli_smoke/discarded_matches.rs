@@ -96,9 +96,20 @@ const BOUNDED_EVIDENCE_LEGEND: &str = concat!(
     "      base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers\n",
 );
 
-/// Project only the new, exact selected-digest legend out of current human
-/// output. Refuse old/malformed output rather than letting normalization hide
-/// a missing legend or another rendering change. JSON/full never use this.
+/// The digest's one-line pointer to `--legend`, printed directly after the
+/// selected Evidence line on every run (#10481).
+const BOUNDED_EVIDENCE_POINTER: &str =
+    "    Terms: rerun with `--legend` for the stage, state and summary definitions\n";
+
+/// Heading of the first-run legend block, printed once after the top finding
+/// and its routes (#10481).
+const EVIDENCE_TERMS_HEADING: &str = "  Evidence terms:\n";
+
+/// Project the current selected-digest legend surfaces out of human output:
+/// the pointer line directly after the selected Evidence line, and the one
+/// `Evidence terms:` block that follows it. Refuse old/malformed output rather
+/// than letting normalization hide a missing legend or another rendering
+/// change. JSON/full never use this.
 fn strip_bounded_evidence_legend(bytes: &[u8]) -> Result<Vec<u8>, String> {
     let value = std::str::from_utf8(bytes).map_err(|error| error.to_string())?;
     let mut offset = 0;
@@ -112,17 +123,27 @@ fn strip_bounded_evidence_legend(bytes: &[u8]) -> Result<Vec<u8>, String> {
         offset += line.len();
     }
     let start = selected_end.ok_or("missing selected Evidence line")?;
-    if value.matches(BOUNDED_EVIDENCE_LEGEND).count() != 1
+    let block = format!("{EVIDENCE_TERMS_HEADING}{BOUNDED_EVIDENCE_LEGEND}");
+    let refused = || {
+        "expected the pointer after selected Evidence and exactly one literal Evidence terms block after it".to_string()
+    };
+    if value.matches(BOUNDED_EVIDENCE_POINTER).count() != 1
+        || !value[start..].starts_with(BOUNDED_EVIDENCE_POINTER)
+        || value.matches(EVIDENCE_TERMS_HEADING).count() != 1
+        || value.matches(BOUNDED_EVIDENCE_LEGEND).count() != 1
         || value.matches("    Stages (static evidence):").count() != 1
         || value.matches("    States: yes =").count() != 1
-        || !value[start..].starts_with(BOUNDED_EVIDENCE_LEGEND)
     {
-        return Err(
-            "expected exactly one literal legend immediately after selected Evidence".to_string(),
-        );
+        return Err(refused());
     }
+    let after_pointer = start + BOUNDED_EVIDENCE_POINTER.len();
+    let block_at = value[after_pointer..]
+        .find(&block)
+        .map(|at| after_pointer + at)
+        .ok_or_else(refused)?;
     let mut projected = value[..start].to_string();
-    projected.push_str(&value[start + BOUNDED_EVIDENCE_LEGEND.len()..]);
+    projected.push_str(&value[after_pointer..block_at]);
+    projected.push_str(&value[block_at + block.len()..]);
     Ok(projected.into_bytes())
 }
 
@@ -133,8 +154,11 @@ fn bounded_legend_capture_projection_is_exact_and_preserves_evidence() -> Result
         "  Evidence: reach yes · infection weak · propagation no · observation no · assertion missing\n",
     );
     let after = "    - reach detail\n    - infection detail\n    - 3 more detail line(s) in --format human-full\n";
-    let retained = format!("{before}{after}");
-    let current = format!("{before}{BOUNDED_EVIDENCE_LEGEND}{after}");
+    let routes = "\nNext: drill into the top finding:\n  ripr explain x\n";
+    let tail = "\nMore:\n  Full evidence: rerun with --format human-full\n";
+    let block = format!("{EVIDENCE_TERMS_HEADING}{BOUNDED_EVIDENCE_LEGEND}");
+    let retained = format!("{before}{after}{routes}{tail}");
+    let current = format!("{before}{BOUNDED_EVIDENCE_POINTER}{after}{routes}{block}{tail}");
     assert_eq!(
         strip_bounded_evidence_legend(current.as_bytes())?,
         retained.as_bytes()
@@ -163,12 +187,19 @@ fn bounded_legend_capture_projection_is_exact_and_preserves_evidence() -> Result
             "",
         ),
         current.replace("weak = partial evidence", "weak = proof"),
-        format!("{before}{after}{BOUNDED_EVIDENCE_LEGEND}"),
-        format!("{before}{BOUNDED_EVIDENCE_LEGEND}{BOUNDED_EVIDENCE_LEGEND}{after}"),
-        format!("unrelated prose:\n{BOUNDED_EVIDENCE_LEGEND}{retained}"),
+        // The old layout: the legend inline after Evidence, no pointer.
+        format!("{before}{BOUNDED_EVIDENCE_LEGEND}{after}{routes}{tail}"),
+        // Block without the pointer, and pointer without the block.
+        format!("{before}{after}{routes}{block}{tail}"),
+        format!("{before}{BOUNDED_EVIDENCE_POINTER}{after}{routes}{tail}"),
+        // Pointer not directly after Evidence; block before the finding.
+        format!("{before}{after}{BOUNDED_EVIDENCE_POINTER}{routes}{block}{tail}"),
+        format!("{block}{before}{BOUNDED_EVIDENCE_POINTER}{after}{routes}{tail}"),
+        // Repeated block, repeated legend, repeated Evidence.
+        format!("{before}{BOUNDED_EVIDENCE_POINTER}{after}{routes}{block}{block}{tail}"),
         format!("{current}unrelated prose:\n{BOUNDED_EVIDENCE_LEGEND}"),
-        format!("{before}{BOUNDED_EVIDENCE_LEGEND}{after}{before}"),
-        BOUNDED_EVIDENCE_LEGEND.to_string(),
+        format!("{current}{before}"),
+        block.clone(),
     ] {
         assert!(
             strip_bounded_evidence_legend(malformed.as_bytes()).is_err(),
@@ -413,6 +444,8 @@ fn normalize_moved_repair_advisories(bytes: &[u8]) -> (Vec<u8>, usize) {
         "  no repair start offered: ripr found no repairable spot in this finding's file to bind it to,",
         "  no repair start offered: ripr found no spot in this finding's file to bind it to,",
     ];
+    const SUBDIRECTORY_WITHHELD_START: &str =
+        "  no repair start offered: this root is not the exact Git top-level (";
     const EXPOSED_ADVISORY: &str = "  no repair start offered: nothing to repair here; the related tests already notice this change (exposed)";
     const COUNTED_START: &str = "  no repair start offered: ripr found ";
     const COUNTED_REST: &str =
@@ -489,8 +522,14 @@ fn normalize_moved_repair_advisories(bytes: &[u8]) -> (Vec<u8>, usize) {
     // rather than claiming detection. Start-to-gap binding is established
     // producer-side (`repair_route_for` answers only for its own finding
     // id); multi-finding captures stay exact per the equal-count control.
-    let is_start_line =
-        |line: &str| line.starts_with("  ripr repair ") && line.contains(" --root ");
+    // The subjects run from a copy below the checkout's Git top-level, where
+    // the repair attempt refuses, so the live producer withholds that start
+    // and names the top-level instead (#16428). In the same 1/1 shape the
+    // withheld start takes the start's slot; any other shape stays exact.
+    let is_start_line = |line: &str| {
+        (line.starts_with("  ripr repair ") && line.contains(" --root "))
+            || line.starts_with(SUBDIRECTORY_WITHHELD_START)
+    };
     let value_gaps_only = !gaps.is_empty()
         && value_gaps == 1
         && gaps.len() == 1
@@ -520,6 +559,13 @@ fn normalize_moved_repair_advisories(bytes: &[u8]) -> (Vec<u8>, usize) {
             }
         })
         .collect::<String>()
+        // A withheld start prints no spot-id header (#16428); the slot's
+        // header goes on both sides so the line after it is the only
+        // difference the slot absorbs.
+        .replace(
+            &format!("  (spot id, for repair)\n{MOVED_GAP_SLOT}"),
+            MOVED_GAP_SLOT,
+        )
         .into_bytes();
     (projected, normalized)
 }
@@ -551,6 +597,25 @@ fn moved_repair_start_projection_masks_only_the_single_shape() {
         assert_eq!(slots, 0, "{other}");
         assert!(String::from_utf8_lossy(&kept).contains(start), "{other}");
     }
+    // #16428: a start withheld below the Git top-level takes the same slot
+    // in the same shape, and the spot-id header before the slot drops on
+    // both sides; beside a boundary gap it stays exact.
+    let withheld = "  no repair start offered: this root is not the exact Git top-level (/x), and a repair attempt starts only there; rerun `ripr check` from /x, then use the start it prints there\n";
+    let (headed, slots) = normalize_moved_repair_advisories(
+        format!("  <gap-id-label>: gap:rust:src/lib.rs:f:return_value:r:x\n  (spot id, for repair)\n{start}").as_bytes(),
+    );
+    assert_eq!(slots, 1);
+    let (bare, slots) = normalize_moved_repair_advisories(
+        format!("  <gap-id-label>: gap:rust:src/lib.rs:f:return_value:r:x\n{withheld}").as_bytes(),
+    );
+    assert_eq!(slots, 1);
+    assert_eq!(headed, bare);
+    let (kept, slots) = normalize_moved_repair_advisories(
+        format!("  <gap-id-label>: gap:rust:src/lib.rs:f:predicate_boundary:p:x > 1\n{withheld}")
+            .as_bytes(),
+    );
+    assert_eq!(slots, 0);
+    assert!(String::from_utf8_lossy(&kept).contains(withheld));
     let (mixed, slots) = normalize_moved_repair_advisories(
         format!(
             "  <gap-id-label>: gap:rust:a.rs:f:return_value:r:x\n  Canonical gap: gap:rust:a.rs:g:predicate_boundary:p:y\n{start}"

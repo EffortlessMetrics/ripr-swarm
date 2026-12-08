@@ -164,9 +164,16 @@ must not become actionable packets without stricter proof. It pins:
 - heuristic related-test links and owner-name-only test titles;
 - method receiver and static class-method repair-packet gaps, remaining
   receiver ambiguity, and module-initializer missing target shape;
-- helper-gated oracle and table-case named limitations that look
-  repair-shaped but still lack helper semantics or row binding;
-- mocked module, decorator-indirection, and dynamic-dispatch static limits.
+- helper-gated oracle, custom-matcher, and table-case named limitations that
+  look repair-shaped but still lack helper semantics, matcher semantics, or row
+  binding;
+- packet-validator refusals for unresolved boundary constants, guarded or
+  written boundary inputs, unreachable boundaries, wrong-family oracles, and
+  missing target shapes;
+- private-member reach uncertainty and spy-fabricated observers;
+- JavaScript exact-oracle incomplete packets and unconfirmed effect observers;
+- mocked module, decorator-indirection, dynamic-dispatch, missing-import-graph,
+  and metaprogramming static limits.
 
 Each row points at an existing checked TypeScript-family fixture finding,
 records the current disposition, preserves `repair_packet_ready = false`, and

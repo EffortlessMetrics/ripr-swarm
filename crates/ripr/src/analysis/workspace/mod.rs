@@ -36,7 +36,8 @@ pub(crate) use cargo_targets::{
 pub(crate) use discover::is_regular_source_below_root;
 pub(crate) use module_graph::{
     apply_module_graph_evidence, covered_rust_source_manifest_dirs, discovers_targets,
-    standalone_packages_have_no_source_aliases, target_manifest_directories,
+    inherited_workspace_edition, normalize_components, standalone_packages_have_no_source_aliases,
+    target_manifest_directories,
 };
 pub(crate) use path_dependencies::{
     PathDependencyAdjacency, PathDependencyGraphStatus, reverse_dependent_scope_expansion,
