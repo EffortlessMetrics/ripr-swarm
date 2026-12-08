@@ -1495,3 +1495,125 @@ fn a_local_module_shadows_only_relative_dependency_imports() -> Result<(), Strin
     }
     Ok(())
 }
+
+/// #17528: `mk` is a member of a virtual workspace at `crates/mk`; its
+/// `is_event` comparison changes from `== 1` to `== 3`.
+const MEMBER_ROOT_TOML: &str =
+    "[workspace]\nresolver = \"2\"\nmembers = [\"crates/mk\", \"crates/other\"]\n";
+const MEMBER_MK_TOML: &str = "[package]\nname = \"mk\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dev-dependencies]\nother = { path = \"../other\" }\n";
+const MEMBER_OTHER_TOML: &str =
+    "[package]\nname = \"other\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
+
+fn member_meta_lib(kind: u8) -> String {
+    format!(
+        "pub struct Meta {{\n    kind: u8,\n}}\n\nimpl Meta {{\n    pub fn new(kind: u8) -> Self {{\n        Meta {{ kind }}\n    }}\n\n    pub fn is_event(&self) -> bool {{\n        self.kind == {kind}\n    }}\n}}\n"
+    )
+}
+
+/// `other` declares `type_name` with its own `new` and `is_event`.
+fn member_other_lib(type_name: &str) -> String {
+    format!(
+        "pub struct {type_name} {{\n    kind: u8,\n}}\n\nimpl {type_name} {{\n    pub fn new(kind: u8) -> Self {{\n        {type_name} {{ kind }}\n    }}\n\n    pub fn is_event(&self) -> bool {{\n        self.kind > 0\n    }}\n}}\n"
+    )
+}
+
+fn member_method_case(other_lib: String, test: &str) -> Case {
+    Case {
+        files: vec![
+            ("Cargo.toml", MEMBER_ROOT_TOML.to_string()),
+            ("crates/mk/Cargo.toml", MEMBER_MK_TOML.to_string()),
+            ("crates/mk/src/lib.rs", member_meta_lib(1)),
+            ("crates/mk/tests/it.rs", test.to_string()),
+            ("crates/other/Cargo.toml", MEMBER_OTHER_TOML.to_string()),
+            ("crates/other/src/lib.rs", other_lib),
+        ],
+        changed: ("crates/mk/src/lib.rs", member_meta_lib(3)),
+        location: "./crates/mk/src/lib.rs:11",
+    }
+}
+
+/// The `is_event` finding's reach state and the relation reason of the test
+/// named `test_name`, after asserting the fixture produced exactly that owner.
+fn member_method_reach(case: &Case, test_name: &str) -> Result<(String, String), String> {
+    let repo = Repo::create(case)?;
+    let output = repo.ripr(&["check", "--base", "main", "--format", "json"])?;
+    let json: serde_json::Value =
+        serde_json::from_slice(&output.stdout).map_err(|e| format!("{e}: {}", text(&output)))?;
+    let findings = json["findings"].as_array().cloned().unwrap_or_default();
+    let Some(finding) = findings.iter().find(|finding| {
+        finding["canonical_gap"]["owner"] == "impl Meta::is_event"
+            && finding["canonical_gap"]["file"] == "crates/mk/src/lib.rs"
+            && finding["probe"]["expression"] == "self.kind == 3"
+    }) else {
+        return Err(format!(
+            "the fixture must produce the changed `self.kind == 3` in mk:\n{}",
+            text(&output)
+        ));
+    };
+    let reach = finding["ripr"]["reach"]["state"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let reason = finding["related_tests"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|related| related["name"] == test_name)
+        .and_then(|related| related["relation_reason"].as_str())
+        .unwrap_or("unrelated")
+        .to_string();
+    Ok((reach, reason))
+}
+
+#[test]
+fn a_member_integration_test_calling_a_method_on_its_own_crate_type_reaches_the_owner()
+-> Result<(), String> {
+    // The same test reaches `is_event` when the crate sits at the analysis
+    // root; at `crates/mk` it must read the same.
+    let case = member_method_case(
+        member_other_lib("Flag"),
+        "#[test]\nfn method_call() {\n    let m = mk::Meta::new(1);\n    assert!(m.is_event());\n    assert!(!mk::Meta::new(2).is_event());\n}\n",
+    );
+    let (reach, reason) = member_method_reach(&case, "method_call")?;
+    assert_eq!(
+        (reach.as_str(), reason.as_str()),
+        ("yes", "direct_owner_call")
+    );
+    Ok(())
+}
+
+#[test]
+fn a_member_integration_test_calling_another_crates_receiver_does_not_reach_the_owner()
+-> Result<(), String> {
+    // Each test calls `is_event` only on a value of `other`'s type: a
+    // same-named `Meta`, a differently named `Flag`, and `mk::Meta` where the
+    // test file rebinds `mk` to `other`, whose `Meta` is a renamed re-export
+    // of `Flag` (no second `Meta` declaration, so only the crate-name
+    // shadow reading refuses it).
+    let renamed = format!(
+        "{}\npub use self::Flag as Meta;\n",
+        member_other_lib("Flag")
+    );
+    for (other_lib, test) in [
+        (
+            member_other_lib("Meta"),
+            "#[test]\nfn method_call() {\n    let m = other::Meta::new(1);\n    assert!(m.is_event());\n}\n",
+        ),
+        (
+            member_other_lib("Flag"),
+            "#[test]\nfn method_call() {\n    let m = other::Flag::new(1);\n    assert!(m.is_event());\n}\n",
+        ),
+        (
+            renamed,
+            "use other as mk;\n\n#[test]\nfn method_call() {\n    let m = mk::Meta::new(1);\n    assert!(m.is_event());\n}\n",
+        ),
+    ] {
+        let case = member_method_case(other_lib, test);
+        let (reach, reason) = member_method_reach(&case, "method_call")?;
+        assert!(
+            reach != "yes" && reason != "direct_owner_call",
+            "{test}: reach {reach}, relation {reason}"
+        );
+    }
+    Ok(())
+}
