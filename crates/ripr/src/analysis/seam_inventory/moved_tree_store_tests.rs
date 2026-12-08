@@ -8,6 +8,15 @@
 
 use super::*;
 
+/// Removes the fixture root on every exit path, including a returned error.
+struct TempRoot(PathBuf);
+
+impl Drop for TempRoot {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 const SOURCE: &str =
     "pub fn discount(amount: i32, threshold: i32) -> bool { amount >= threshold }\n";
 const WEAK_TEST: &str =
@@ -15,8 +24,9 @@ const WEAK_TEST: &str =
 const STRONG_TEST: &str =
     "#[test]\nfn discount_runs() {\n    assert!(demo::foo::discount(3, 3));\n}\n";
 
-fn fixture(label: &str) -> Result<PathBuf, String> {
-    let root = make_tempdir(label)?;
+fn fixture(label: &str) -> Result<TempRoot, String> {
+    let guard = TempRoot(make_tempdir(label)?);
+    let root = guard.0.clone();
     write_file(
         &root.join("Cargo.toml"),
         "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
@@ -24,12 +34,13 @@ fn fixture(label: &str) -> Result<PathBuf, String> {
     write_file(&root.join("src/lib.rs"), "pub mod foo;\n")?;
     write_file(&root.join("src/foo.rs"), SOURCE)?;
     write_file(&root.join("tests/foo_test.rs"), WEAK_TEST)?;
-    Ok(root)
+    Ok(guard)
 }
 
 #[test]
 fn given_edit_during_walk_then_result_is_not_cached() -> Result<(), String> {
-    let root = fixture("moved-before-store")?;
+    let guard = fixture("moved-before-store")?;
+    let root = guard.0.clone();
     let test_path = root.join("tests/foo_test.rs");
     let edited = test_path.clone();
     between_passes::install_before_store(&root, move || {
@@ -41,7 +52,6 @@ fn given_edit_during_walk_then_result_is_not_cached() -> Result<(), String> {
     }
     let after_moved = list_cache_entries(&root)?.len();
     if after_moved != 0 {
-        let _ = std::fs::remove_dir_all(&root);
         return Err(format!(
             "a walk whose tree moved before the store must not be cached, found {after_moved} entries"
         ));
@@ -49,7 +59,6 @@ fn given_edit_during_walk_then_result_is_not_cached() -> Result<(), String> {
     // Control: on the now stable tree the walk is cached exactly once.
     let stable = inventory_classified_seams_at(&root)?;
     let after_stable = list_cache_entries(&root)?.len();
-    let _ = std::fs::remove_dir_all(&root);
     if stable.is_empty() || after_stable != 1 {
         return Err(format!(
             "a walk on a stable tree is cached once, found {after_stable}"
@@ -63,7 +72,8 @@ fn given_edit_during_walk_then_result_is_not_cached() -> Result<(), String> {
 #[cfg(unix)]
 #[test]
 fn given_edit_undone_during_walk_then_result_is_not_cached() -> Result<(), String> {
-    let root = fixture("undone-before-store")?;
+    let guard = fixture("undone-before-store")?;
+    let root = guard.0.clone();
     let test_path = root.join("tests/foo_test.rs");
     let edited = test_path.clone();
     between_passes::install_before_store(&root, move || {
@@ -73,7 +83,6 @@ fn given_edit_undone_during_walk_then_result_is_not_cached() -> Result<(), Strin
     inventory_classified_seams_at(&root)?;
     let after_undone = list_cache_entries(&root)?.len();
     let bytes = std::fs::read_to_string(&test_path).map_err(|err| err.to_string())?;
-    let _ = std::fs::remove_dir_all(&root);
     if bytes != WEAK_TEST {
         return Err("the hook must restore the hashed bytes".into());
     }
@@ -87,7 +96,8 @@ fn given_edit_undone_during_walk_then_result_is_not_cached() -> Result<(), Strin
 
 #[test]
 fn given_withdrawn_entry_when_inventory_loads_then_it_is_a_miss() -> Result<(), String> {
-    let root = fixture("withdrawn-entry")?;
+    let guard = fixture("withdrawn-entry")?;
+    let root = guard.0.clone();
     let key = workspace_cache_key_at_with_config(&root, &RiprConfig::default())?;
     let cache = RepoSeamFactCache::at(&root);
     let healthy = inventory_classified_seams_at(&root)?;
@@ -114,17 +124,14 @@ fn given_withdrawn_entry_when_inventory_loads_then_it_is_a_miss() -> Result<(), 
     cache.store_classified_seams_with_limit_and_fallback(&key, &withdrawn, None, &[], 20_000)?;
     let loaded = cache.load_classified_seams_with_fallback(&key)?;
     if !matches!(loaded, CacheLoad::Hit(_)) {
-        let _ = std::fs::remove_dir_all(&root);
         return Err("fixture must persist the withdrawn entry".into());
     }
     if !matches!(reject_stand_in_entry(loaded), CacheLoad::Miss) {
-        let _ = std::fs::remove_dir_all(&root);
         return Err("an entry holding withdrawn evidence must be a miss".into());
     }
     // The rerun recomputes real evidence and replaces the entry.
     let rerun = inventory_classified_seams_at(&root)?;
     let control = reject_stand_in_entry(cache.load_classified_seams_with_fallback(&key)?);
-    let _ = std::fs::remove_dir_all(&root);
     if rerun
         .iter()
         .any(|entry| test_grip_evidence::is_currentness_withdrawn(&entry.evidence))
