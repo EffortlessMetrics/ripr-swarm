@@ -45,6 +45,7 @@
 //! project files named above only. It never runs
 //! the interpreter or any code from the checkout.
 
+mod import_scan;
 use crate::analysis::python_env::{
     VenvPytest, project_venv_pytest, project_venv_python, project_venv_site_packages,
 };
@@ -148,7 +149,7 @@ pub(super) fn apply_at(root: &Path, findings: &mut [Finding]) {
             });
         let Some((dir, foreign)) = nested else {
             root_decision.rewrite_evidence(&mut finding.evidence, &[]);
-            cap_unestablished_src_import(root, &mut finding.evidence);
+            cap_unestablished_src_import(root, None, &mut finding.evidence);
             continue;
         };
         let decision = decisions
@@ -158,14 +159,16 @@ pub(super) fn apply_at(root: &Path, findings: &mut [Finding]) {
         if decision.venv_python.is_none() && root_decision.venv_python.is_some() {
             cap_confidence(&mut finding.evidence, "medium");
         }
-        cap_unestablished_src_import(&root.join(&dir), &mut finding.evidence);
+        cap_unestablished_src_import(&root.join(&dir), Some(&dir), &mut finding.evidence);
     }
 }
 
 /// #15619: a pytest route run from `project` whose package lives under
 /// `src/` cannot import it unless something puts it on the import path.
 /// When nothing statically does, the route is not `high`.
-fn cap_unestablished_src_import(project: &Path, evidence: &mut [String]) {
+/// `nested_dir` is the project directory relative to the analysis root when
+/// the project is nested; the test-file evidence is rebased onto it once.
+fn cap_unestablished_src_import(project: &Path, nested_dir: Option<&str>, evidence: &mut [String]) {
     let pytest_route = evidence
         .iter()
         .find_map(|line| line.strip_prefix(SUGGESTED))
@@ -189,7 +192,16 @@ fn cap_unestablished_src_import(project: &Path, evidence: &mut [String]) {
     let test_file = evidence
         .iter()
         .find_map(|line| line.strip_prefix(TEST_FILE))
-        .map(Path::new);
+        .map(|file| {
+            let prefix = nested_dir.map(|dir| format!("{dir}/"));
+            match prefix
+                .as_deref()
+                .and_then(|prefix| file.strip_prefix(prefix))
+            {
+                Some(rebased) => Path::new(rebased),
+                None => Path::new(file),
+            }
+        });
     if src_import_unestablished(project, test_file) {
         cap_confidence(evidence, "medium");
     }
@@ -225,10 +237,10 @@ fn src_import_unestablished(project: &Path, test_file: Option<&Path>) -> bool {
 /// `from src.pricing import ...` resolves `src` as a namespace package, and a
 /// standard-library or installed module needs nothing. Any of these counts as
 /// a need: a bare import of one of `packages`; an import of a module that
-/// lives beside the project or test (a helper whose own imports are not read);
-/// `importlib.import_module` or `__import__` of such a module or of a name the
-/// scan cannot read; a `pytest_plugins` assignment; and an unreadable test
-/// module.
+/// lives beside the project or test, or a relative import (a helper whose own
+/// imports are not read); `importlib.import_module` or `__import__` of such a
+/// module or of anything but a complete plain string literal; the name
+/// `pytest_plugins` in code; and a module that cannot be read or tokenized.
 fn test_imports_bare_src_package(
     project: &Path,
     test_file: Option<&Path>,
@@ -253,9 +265,6 @@ fn test_imports_bare_src_package(
         }
     }
     let local = |head: &str| {
-        if head == RELATIVE_IMPORT {
-            return true;
-        }
         if head == "src" {
             return false;
         }
@@ -265,158 +274,17 @@ fn test_imports_bare_src_package(
     };
     let needs = |head: &str| packages.iter().any(|package| package == head) || local(head);
     texts.iter().any(|text| {
-        let code = python_logical_statements(text);
-        code.iter().any(|statement| {
-            dynamic_import_may_need(statement, "import_module", &needs)
-                || dynamic_import_may_need(statement, "__import__", &needs)
-                || assigns_pytest_plugins(statement)
-        }) || code
-            .iter()
-            .flat_map(|statement| imported_module_heads(statement))
-            .any(&needs)
-    })
-}
-
-/// Whether `statement` assigns `pytest_plugins` (`pytest_plugins = [...]`,
-/// `pytest_plugins += ...`, or a chained `alias = pytest_plugins = [...]`).
-/// The name only inside a string or expression is not an assignment.
-fn assigns_pytest_plugins(statement: &str) -> bool {
-    let Some((targets, _)) = statement.rsplit_once('=') else {
-        return false;
-    };
-    targets.split('=').any(|target| {
-        target
-            .trim()
-            .trim_end_matches(['+', '-', '*', '/', '|', '&', ':'])
-            .trim_end()
-            .split(':')
-            .next()
-            .is_some_and(|name| name.trim() == "pytest_plugins")
-    })
-}
-
-/// Whether a dynamic import call (`call` is `import_module` or `__import__`,
-/// with any whitespace before its `(`) in `statement` may need `src` on the
-/// path. A literal module name is judged like a static import
-/// (`import_module("json")` needs nothing); any other argument cannot be
-/// named and counts as a need. A mention with no call (`from importlib
-/// import import_module`) is not a call and needs nothing by itself.
-fn dynamic_import_may_need(statement: &str, call: &str, needs: &dyn Fn(&str) -> bool) -> bool {
-    statement.match_indices(call).any(|(at, _)| {
-        let after = statement[at + call.len()..].trim_start();
-        let Some(argument) = after.strip_prefix('(') else {
-            return false;
-        };
-        let argument = argument.trim_start();
-        let Some(quote) = argument
-            .chars()
-            .next()
-            .filter(|ch| *ch == '"' || *ch == '\'')
-        else {
+        let Some(facts) = import_scan::scan(text) else {
             return true;
         };
-        // Only a complete plain literal is read: `"json"` followed by `)` or
-        // `,`. Concatenation, escapes or any other expression counts as a need.
-        let Some((module, rest)) = argument[1..].split_once(quote) else {
-            return true;
-        };
-        let complete = rest.trim_start().starts_with([')', ',']);
-        if !complete || module.contains('\\') {
-            return true;
-        }
-        let head = module.split('.').next().unwrap_or_default();
-        head.is_empty() || needs(head)
+        facts.relative
+            || facts.pytest_plugins
+            || facts.heads.iter().any(|head| needs(head))
+            || facts
+                .dynamic
+                .iter()
+                .any(|head| head.as_deref().is_none_or(&needs))
     })
-}
-
-/// The statements of `text` to scan for imports: each logical statement
-/// (comments dropped, backslash and bracket continuations joined, `;`-split)
-/// and also each physical line, `;`-split. Brackets are counted on raw
-/// characters, so an unbalanced bracket inside a string or docstring can join
-/// the rest of the file into one statement; the physical lines keep every
-/// import that starts a line visible, so a mis-join cannot hide one.
-fn python_logical_statements(text: &str) -> Vec<String> {
-    let mut statements = Vec::new();
-    for line in text.lines() {
-        // Also read the whole line: a `#` inside a string (`str('#'); import
-        // acme`) must not cut off a later statement. Reading comment text as
-        // code can only add a need, never hide one.
-        split_statements(line.split('#').next().unwrap_or_default(), &mut statements);
-        split_statements(line, &mut statements);
-    }
-    let mut current = String::new();
-    let mut depth = 0_i32;
-    for line in text.lines() {
-        let code = line.split('#').next().unwrap_or_default();
-        let (code, continued) = match code.trim_end().strip_suffix('\\') {
-            Some(code) => (code, true),
-            None => (code, false),
-        };
-        for ch in code.chars() {
-            match ch {
-                '(' | '[' | '{' => depth += 1,
-                ')' | ']' | '}' => depth = (depth - 1).max(0),
-                _ => {}
-            }
-        }
-        current.push(' ');
-        current.push_str(code);
-        if !continued && depth == 0 {
-            split_statements(&current, &mut statements);
-            current.clear();
-        }
-    }
-    split_statements(&current, &mut statements);
-    statements
-}
-
-/// `;`-separated statements of `line`, plus the text after each `:` so the
-/// body of a one-line compound statement (`try: import acme`) is read too.
-fn split_statements(line: &str, statements: &mut Vec<String>) {
-    for statement in line.split(';') {
-        let mut rest = statement;
-        loop {
-            let trimmed = rest.trim();
-            if !trimmed.is_empty() {
-                statements.push(trimmed.to_string());
-            }
-            match rest.split_once(':') {
-                Some((_, after)) => rest = after,
-                None => break,
-            }
-        }
-    }
-}
-
-/// Head reported for a relative import (`from .helper import x`): a sibling
-/// module whose own imports are not read, so it counts as a need.
-const RELATIVE_IMPORT: &str = ".";
-
-/// The first dotted segment of each module named by one `import` or
-/// `from ... import` statement, or [`RELATIVE_IMPORT`] for a relative one.
-fn imported_module_heads(statement: &str) -> Vec<&str> {
-    // The keyword may be followed by any whitespace (`import<TAB>acme`).
-    let (keyword, rest) = statement
-        .split_once(char::is_whitespace)
-        .unwrap_or((statement, ""));
-    let modules: Vec<&str> = if keyword == "from" {
-        rest.split_whitespace().next().into_iter().collect()
-    } else if keyword == "import" {
-        rest.split(',')
-            .filter_map(|item| item.split_whitespace().next())
-            .collect()
-    } else {
-        Vec::new()
-    };
-    modules
-        .into_iter()
-        .filter_map(|module| {
-            if module.starts_with('.') {
-                return Some(RELATIVE_IMPORT);
-            }
-            module.split('.').next().filter(|head| !head.is_empty())
-        })
-        .collect()
 }
 
 /// Names of the importable packages and modules directly under `src`: a
@@ -501,19 +369,16 @@ fn conftest_dirs(project: &Path, test_dir: Option<&Path>) -> Vec<std::path::Path
     dirs
 }
 
-/// A `conftest.py` pytest loads for the test (see [`conftest_dirs`]) that
-/// edits `sys.path`. Whether the edit names `src` is not checked: any edit is
-/// treated as establishing the import, so this never under-reports.
+/// A `conftest.py` pytest loads for the test (see [`conftest_dirs`]) whose
+/// code adds a `src` directory to `sys.path` (`sys.path.insert(0, "src")`).
+/// A comment, `print(sys.path)` or an edit naming another directory is not
+/// evidence.
 fn conftest_edits_sys_path(project: &Path, test_dir: Option<&Path>) -> bool {
     conftest_dirs(project, test_dir).iter().any(|dir| {
-        // Only code counts: a `# sys.path` comment edits nothing.
-        std::fs::read_to_string(dir.join("conftest.py")).is_ok_and(|text| {
-            text.lines().any(|line| {
-                line.split('#')
-                    .next()
-                    .is_some_and(|code| code.contains("sys.path"))
-            })
-        })
+        std::fs::read_to_string(dir.join("conftest.py"))
+            .ok()
+            .and_then(|text| import_scan::scan(&text))
+            .is_some_and(|facts| facts.adds_src_to_path)
     })
 }
 

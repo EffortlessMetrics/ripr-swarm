@@ -279,7 +279,26 @@ fn unreadable_conftest_keeps_the_cap() -> Result<(), String> {
 fn intermediate_conftest_imports_and_path_edits_count() -> Result<(), String> {
     let through_src = "from src.acme.price import discount\n\n\ndef test_discount():\n    assert discount(10, 10) > 0\n";
     let bare = "from acme.price import discount\n\n\ndef test_discount():\n    assert discount(10, 10) > 0\n";
-    let cases: [Case; 4] = [
+    let cases: [Case; 6] = [
+        (
+            "sys.path edit naming another directory",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import sys\nsys.path.insert(0, 'vendor')\n",
+                ),
+            ],
+            "medium",
+        ),
+        (
+            "sys.path read without an edit",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                ("tests/conftest.py", "import sys\nprint(sys.path)\n"),
+            ],
+            "medium",
+        ),
         (
             "sys.path only in an intermediate conftest comment",
             vec![
@@ -371,7 +390,31 @@ fn import_spellings_the_scan_cannot_clear_are_not_high() -> Result<(), String> {
     ));
     let dunder_concat = test(&format!("price = __import__('a' + 'cme.price')\n{via_src}"));
     let relative = test("from .helper import discount");
-    let cases: [Case; 24] = [
+    let continued_after_hash = test(&format!("MARK = str('#'); import \\\n    acme\n{via_src}"));
+    let inline_hash_suite = test(&format!("if \"#\": import acme\n{via_src}"));
+    let colon_text = test(&format!("NOTE = \"note: import acme please\"\n{via_src}"));
+    let semicolon_text = test(&format!("NOTE = \"; import acme.price\"\n{via_src}"));
+    let cases: [Case; 28] = [
+        (
+            "continued import after a quoted hash",
+            vec![("tests/test_price.py", continued_after_hash.as_str())],
+            "medium",
+        ),
+        (
+            "inline suite after a quoted hash",
+            vec![("tests/test_price.py", inline_hash_suite.as_str())],
+            "medium",
+        ),
+        (
+            "import-like text after a colon in a string",
+            vec![("tests/test_price.py", colon_text.as_str())],
+            "high",
+        ),
+        (
+            "import-like text after a semicolon in a string",
+            vec![("tests/test_price.py", semicolon_text.as_str())],
+            "high",
+        ),
         (
             "relative helper import",
             vec![
@@ -518,6 +561,43 @@ fn import_spellings_the_scan_cannot_clear_are_not_high() -> Result<(), String> {
     for (name, extra, expected) in cases {
         let (_guard, root) = materialize("src", &extra)?;
         let (_, confidence) = route(&root)?;
+        assert_eq!(confidence, expected, "{name}");
+    }
+    Ok(())
+}
+
+/// A pytest project nested below the analysis root (`services/app`): its own
+/// `tests/conftest.py` that adds `src` establishes the import, and without it
+/// a bare import is capped. The test-file evidence carries the
+/// `services/app/` prefix, which must be rebased before walking conftests.
+#[test]
+fn nested_project_conftest_path_edit_counts() -> Result<(), String> {
+    let bare = "from acme.price import discount\n\n\ndef test_discount():\n    assert discount(10, 10) > 0\n";
+    for (name, conftest, expected) in [
+        ("no path setup", None, "medium"),
+        (
+            "project conftest adds src",
+            Some("import sys\nsys.path.insert(0, 'src')\n"),
+            "high",
+        ),
+    ] {
+        let (_guard, root) = materialize("services/app/src", &[])?;
+        let app = root.join("services/app");
+        std::fs::rename(root.join("tests"), app.join("tests"))
+            .map_err(|error| format!("{name}: move tests: {error}"))?;
+        std::fs::rename(root.join("pyproject.toml"), app.join("pyproject.toml"))
+            .map_err(|error| format!("{name}: move pyproject: {error}"))?;
+        write(&app, "tests/test_price.py", bare)?;
+        if let Some(conftest) = conftest {
+            write(&app, "tests/conftest.py", conftest)?;
+        }
+        fixture_git_ok(&root, &["add", "-A"])?;
+        fixture_git_ok(&root, &["commit", "-q", "-m", "nest project"])?;
+        let (command, confidence) = route_from(&root, "HEAD~2")?;
+        assert!(
+            command.contains("tests/test_price.py::test_discount"),
+            "{name}: {command}"
+        );
         assert_eq!(confidence, expected, "{name}");
     }
     Ok(())

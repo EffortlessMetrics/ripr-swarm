@@ -236,21 +236,22 @@ Test discovery:
   `found no collectors` until the project is installed. Established means a
   pytest `pythonpath` setting naming `src` (`pyproject.toml`, `pytest.ini`,
   `setup.cfg`, `tox.ini`), a `conftest.py` pytest loads for the test (the
-  project directory and every directory down to the test's) that edits
-  `sys.path`, or the project venv's `site-packages` holding the
-  package, an `__editable__` hook or a `.pth` naming a `src` directory. The
-  cap is skipped only when the test file and those `conftest.py` files are
-  read and none may need `src` on the import path: `python -m pytest` puts
-  the project directory on `sys.path`, so `from src.pkg import ...` resolves
-  `src` as a namespace package and keeps `high`. The scan fails closed
-  (#17314): a bare import of a `src` package, an import of a helper module
-  beside the project or test (relative imports included), `importlib.import_module` or `__import__` of
-  such a module or of anything but a complete plain string literal, a
-  `pytest_plugins` assignment (chained targets included) or
-  an unreadable test file all keep the cap. Statements are read both per
-  physical line and after joining backslash and bracket continuations,
-  split on `;` and after each `:` (one-line compound statements), so a
-  string holding a bracket or `#` cannot hide a later import. A test file
+  project directory and every directory down to the test's) whose code
+  calls `sys.path.insert`, `append` or `extend` with a string naming a `src`
+  directory, or the project venv's `site-packages` holding the package, an
+  `__editable__` hook or a `.pth` naming a `src` directory. The cap is
+  skipped only when the test file and those `conftest.py` files are read
+  and none may need `src` on the import path: `python -m pytest` puts the
+  project directory on `sys.path`, so `from src.pkg import ...` resolves
+  `src` as a namespace package and keeps `high`. The files are read with the
+  Python lexer, so strings, comments, continuations and one-line compound
+  statements are handled as Python handles them (#17314). It fails closed: a
+  bare import of a `src` package, an import of a helper module beside the
+  project or test (relative imports included), `importlib.import_module` or
+  `__import__` of such a module or of anything but a complete plain string
+  literal, the name `pytest_plugins` in code, and a test or conftest file
+  that cannot be read or tokenized all keep the cap. For a nested project
+  the test path is taken relative to that project. A test file
   under `src/` is left alone: pytest's default import mode puts its package
   root on `sys.path`
 
