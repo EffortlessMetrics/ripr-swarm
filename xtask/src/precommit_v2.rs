@@ -364,11 +364,20 @@ fn run_composition_in(
     };
     report.impact_plan = build_impact_plan(&report.change_set, &package_roots);
 
-    let coverage = coverage_enumeration(ci_policy, &report.change_set, &report.impact_plan);
+    let coverage = admission_coverage_override(
+        ci_policy,
+        std::env::var(CI_POLICY_COVERAGE_ENV).ok().as_deref(),
+        coverage_enumeration(ci_policy, &report.change_set, &report.impact_plan),
+    );
     if coverage == CoverageEnumeration::SkipUnaffectedChangeSet {
         report
             .skipped
             .push(COVERAGE_ENUMERATION_SKIPPED.to_string());
+    }
+    if coverage == CoverageEnumeration::DeferredToMergeQueue {
+        report
+            .skipped
+            .push(COVERAGE_ENUMERATION_DEFERRED.to_string());
     }
     let policy_result = policy(ci_policy, coverage);
     // #8793: a file-policy instrument failure (cargo lock wait or timeout)
@@ -1020,6 +1029,32 @@ pub(crate) fn impact_plan_disclosure(plan: &ImpactPlan) -> String {
 
 /// Skipped-row text for a local run that built no `covered_by` test binary.
 const COVERAGE_ENUMERATION_SKIPPED: &str = "check-file-policy did not build or list test-valued covered_by selectors: no Rust source, manifest, workspace-wide Rust control file or policy/ path changed. Hosted qualification enumerates them.";
+
+/// Environment switch for the hosted H admission policy preflight (#17438).
+const CI_POLICY_COVERAGE_ENV: &str = "RIPR_CI_POLICY_COVERAGE";
+
+/// The only value that changes anything: H admission defers the selector
+/// build and listing to the merge-queue run, which always enumerates.
+const CI_POLICY_COVERAGE_DEFERRED: &str = "deferred-to-merge-queue";
+
+/// Skipped-row text for an H admission run that deferred the enumeration.
+const COVERAGE_ENUMERATION_DEFERRED: &str = "check-file-policy did not build or list test-valued covered_by selectors: H admission defers them to the merge-queue ci-policy run (#17438).";
+
+/// H admission may defer the `covered_by` build; nothing else may. Only
+/// `ci-policy` honours the switch, only for its one exact value; any other
+/// value, or a local run, keeps the decision already made, which never builds
+/// less than the deferral would (#17438).
+fn admission_coverage_override(
+    ci_policy: bool,
+    requested: Option<&str>,
+    decided: CoverageEnumeration,
+) -> CoverageEnumeration {
+    if ci_policy && requested == Some(CI_POLICY_COVERAGE_DEFERRED) {
+        CoverageEnumeration::DeferredToMergeQueue
+    } else {
+        decided
+    }
+}
 
 /// Whether this run must build test binaries to enumerate the test-valued
 /// `covered_by` selectors (#13705).
@@ -2215,6 +2250,43 @@ mod tests {
                 ) == CoverageEnumeration::EnumerateResolvingLibrarySelectorsInSource,
             "an impacted package or workspace widening must enumerate",
         )
+    }
+
+    /// #17438: only `ci-policy` with the exact switch value defers; a local
+    /// run, a missing value or any other value keeps the decided enumeration.
+    #[test]
+    fn only_the_exact_admission_switch_defers_and_only_for_ci_policy() {
+        use CoverageEnumeration::{
+            DeferredToMergeQueue, Enumerate, EnumerateResolvingLibrarySelectorsInSource,
+            SkipUnaffectedChangeSet,
+        };
+        assert_eq!(
+            admission_coverage_override(true, Some("deferred-to-merge-queue"), Enumerate),
+            DeferredToMergeQueue
+        );
+        for value in [
+            None,
+            Some(""),
+            Some("deferred"),
+            Some("Deferred-To-Merge-Queue"),
+            Some("deferred-to-merge-queue "),
+            Some("skip"),
+        ] {
+            assert_eq!(
+                admission_coverage_override(true, value, Enumerate),
+                Enumerate,
+                "{value:?}"
+            );
+        }
+        for decided in [
+            EnumerateResolvingLibrarySelectorsInSource,
+            SkipUnaffectedChangeSet,
+        ] {
+            assert_eq!(
+                admission_coverage_override(false, Some("deferred-to-merge-queue"), decided),
+                decided
+            );
+        }
     }
 
     /// The composition hands the decision to the policy leg and discloses a

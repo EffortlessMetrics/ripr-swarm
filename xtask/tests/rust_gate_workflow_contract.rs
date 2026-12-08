@@ -2549,3 +2549,39 @@ fn failed_merge_group_stop_only_shortens_a_confirmed_failure() {
     assert_ne!(removed, ROUTED);
     assert!(!failed_group_stop_violations(&removed).is_empty());
 }
+
+/// #17438: only the H-only admission job may defer the `covered_by`
+/// enumeration. The queue's gates run, the shards and every other routed job
+/// keep the full `ci-policy`.
+#[test]
+fn covered_by_deferral_is_confined_to_the_h_admission_job() -> Result<(), String> {
+    const SWITCH: &str = "RIPR_CI_POLICY_COVERAGE";
+    let admission = job_body(ROUTED, "admission-policy").ok_or("admission-policy job")?;
+    let checks = [
+        (
+            !WORKFLOW.contains(SWITCH),
+            "rust-gates.yml must never defer",
+        ),
+        (
+            !SHARDS.contains(SWITCH),
+            "rust-test-shards.yml must never defer",
+        ),
+        (
+            ROUTED.matches(SWITCH).count() == 1,
+            "exactly one routed binding",
+        ),
+        (
+            admission.contains("          RIPR_CI_POLICY_COVERAGE: deferred-to-merge-queue\n"),
+            "the binding belongs to the admission-policy job",
+        ),
+        (
+            admission.contains("github.event_name == 'pull_request' &&")
+                && admission.contains("needs.admission.outputs.proof_phase == 'admission'"),
+            "the job runs only for an H admission request",
+        ),
+    ];
+    match checks.iter().find(|(ok, _)| !ok) {
+        Some((_, why)) => Err((*why).to_string()),
+        None => Ok(()),
+    }
+}

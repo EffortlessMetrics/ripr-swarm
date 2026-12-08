@@ -1223,8 +1223,9 @@ The normal required workflow does not query runner inventory, read
 report consumers. Ordinary H admission allocates neither hosted producer, the
 docs gate, nor extension product jobs. It runs one job, `Repository policy
 preflight for the admitted head`, which runs the gates' `xtask ci-policy` on the
-admitted PR preview so a PR-local policy finding is refused before enqueue
-instead of failing every deeper queue composition (#17438; rationale and
+admitted PR preview, deferring only the test-valued `covered_by` build and
+listing to the queue's full run, so a PR-local policy finding is refused before
+enqueue instead of failing every deeper queue composition (#17438; rationale and
 numbers in [merge flow](MERGE_FLOW.md#native-h-admission-and-g-qualification)).
 Its Result requires current metadata verdicts, that preflight to succeed and all
 product children to be skipped, and reports the `admission` proof phase. Every
