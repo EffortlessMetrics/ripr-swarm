@@ -14,7 +14,7 @@ permissions:
 
 env:
   # Rehearse ripr Server Binaries run whose archives, wheels and npm packages are installed.
-  REHEARSAL_RUN: "47555528119"
+  REHEARSAL_RUN: "48104296616"
   VERSION: "0.11.0"
   CARGO_TERM_COLOR: never
 
@@ -44,6 +44,7 @@ jobs:
 
   vsix:
     name: build VSIX
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -70,6 +71,7 @@ jobs:
   git-route:
     # QUICKSTART "Development build": the verbatim cargo install --git line.
     name: git install (${{ matrix.os }})
+    if: false
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
@@ -199,6 +201,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
+          - { os: macos-latest, target: aarch64-apple-darwin }
+          - { os: macos-15-intel, target: x86_64-apple-darwin }
           - { os: windows-latest, target: x86_64-pc-windows-msvc }
     defaults:
       run:
@@ -246,10 +252,10 @@ jobs:
           New-Item -ItemType Directory bin-test | Out-Null; Set-Location bin-test
           Invoke-Expression (Get-Content ../snippet.ps1 -Raw)
           ripr --version
-          & ../.github/clean-install-scratch/walk.ps1 -Route archive
+          & "$env:GITHUB_WORKSPACE/.github/clean-install-scratch/walk.ps1" -Route archive
           $ec = $LASTEXITCODE
           $env:OUT = "$env:RUNNER_TEMP/walk-archive-windows"
-          bash ../.github/clean-install-scratch/walk.sh archive
+          bash "$env:GITHUB_WORKSPACE/.github/clean-install-scratch/walk.sh" archive
           if ($ec -ne 0 -or $LASTEXITCODE -ne 0) { exit 1 }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
@@ -260,7 +266,6 @@ jobs:
             ${{ runner.temp }}/ps-walk-*
 
   pkg-route:
-    if: false
     # The rehearsal's PyPI wheel and npm packages, installed offline the way a
     # user would, then the same walk.
     name: ${{ matrix.channel }} (${{ matrix.os }})
