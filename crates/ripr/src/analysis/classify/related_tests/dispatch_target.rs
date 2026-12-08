@@ -93,24 +93,366 @@ pub(super) fn every_call_runs_an_override(
     let Some(helpers) = helper_bodies(test, name, index) else {
         return false;
     };
-    let overrides = Overrides {
-        trait_name,
-        typed: &overriding,
-        typed_ok: typed_overrides,
-        ids: &override_ids,
-    };
     let mut any_site = false;
     let every_site_overrides = std::iter::once(test).chain(&helpers).all(|body| {
         let masked = mask_comments_and_strings(&body.body);
         if !every_mention_is_a_call(&masked, name) {
             return false;
         }
+        // #17310: a name aliased to an overriding type (`use shapes::Square
+        // as Circle;`) types its calls as that override, read in the scope
+        // of this body: a test-local alias does not reach a helper.
+        let mut typed = overriding.clone();
+        if typed_overrides {
+            typed.extend(alias_names(&overriding, body, index));
+        }
+        let overrides = Overrides {
+            trait_name,
+            typed: &typed,
+            typed_ok: typed_overrides,
+            ids: &override_ids,
+        };
         method_call_sites(&masked, name).all(|at| {
             any_site = true;
             overrides.run_at(body, &masked, at, name, index)
         })
     });
     any_site && every_site_overrides
+}
+
+/// #17310: the names that denote one of `types` through an alias: a rename
+/// (`use shapes::Square as Circle;`, also inside a use group) or a type
+/// alias (`type Circle = shapes::Square;`) that `test` spells as a type.
+/// One in `test`'s scope (its fn body, or a module it sees) counts whatever
+/// else shares its name, since it shadows a glob or prelude namesake there.
+/// One declared elsewhere counts only when no struct, enum or union has
+/// that name, so the alias is all it can mean.
+fn alias_names(types: &[String], test: &TestSummary, index: &RustIndex) -> Vec<String> {
+    let mentions: Vec<&str> = types.iter().map(String::as_str).collect();
+    let mut aliases: Vec<String> = Vec::new();
+    let scan = alias_declarations(test, index, &mentions);
+    for declaration in &scan.declarations {
+        if declaration
+            .target
+            .as_ref()
+            .is_some_and(|target| types.contains(target))
+            && !declaration.glob
+            && !aliases.contains(&declaration.alias)
+            && !types.contains(&declaration.alias)
+            && scan.counts(declaration, index)
+        {
+            aliases.push(declaration.alias.clone());
+        }
+    }
+    aliases
+}
+
+/// #17310: whether `name`, as `test` spells it, may denote another type
+/// through an alias that counts there (see `alias_names`), so the type it
+/// spells narrows nothing.
+pub(in crate::analysis::classify) fn name_may_be_alias(
+    name: &str,
+    test: &TestSummary,
+    index: &RustIndex,
+) -> bool {
+    let scan = alias_declarations(test, index, &[name]);
+    scan.declarations
+        .iter()
+        .any(|declaration| declaration.alias == name && scan.counts(declaration, index))
+}
+
+/// One alias declaration a test may see.
+struct AliasDeclaration {
+    alias: String,
+    /// The last segment of the path it renames or aliases, when a path.
+    target: Option<String>,
+    /// The test's scope holds the declaration.
+    in_scope: bool,
+    /// A glob import of `target`'s items (`use shapes::E::*;`), not an
+    /// alias; `alias` is then `*`.
+    glob: bool,
+    /// The module declaring it: its enclosing `mod`, else its file's module
+    /// (`geom` for `geom.rs`); `None` at a crate root.
+    module: Option<String>,
+    /// The range of the block or module declaring it, when that is in the
+    /// test's file.
+    scope: Option<ra_ap_syntax::TextRange>,
+}
+
+/// A plain `use` in the test's scope that names one item: `use
+/// shapes::al::Circle;` has parent `al` and name `Circle`.
+struct ScopedImport {
+    parent: Option<String>,
+    name: String,
+    /// The range of the block or module holding the `use`.
+    scope: ra_ap_syntax::TextRange,
+}
+
+/// The alias declarations a test may see, and the plain imports in its
+/// scope that may reach one declared elsewhere.
+struct AliasScan {
+    declarations: Vec<AliasDeclaration>,
+    imports: Vec<ScopedImport>,
+}
+
+impl AliasScan {
+    /// Whether `declaration` may decide what its name means in the test:
+    /// it is in the test's scope, a `use` in that scope names it through its
+    /// module (`use shapes::al::Circle;` for `mod al`), or no struct, enum or
+    /// union takes its name.
+    fn counts(&self, declaration: &AliasDeclaration, index: &RustIndex) -> bool {
+        declaration.in_scope
+            || declared_count(&declaration.alias, index) == 0
+            || self.imports.iter().any(|import| {
+                import.name == declaration.alias
+                    && match (import.parent.as_deref(), declaration.module.as_deref()) {
+                        (Some(parent), Some(module)) => parent == module,
+                        (Some(parent), None) => {
+                            matches!(parent, "crate" | "self" | "super")
+                                || !module_named(parent, index)
+                        }
+                        (None, _) => false,
+                    }
+            })
+    }
+
+    /// Whether an explicit import in the test's scope names `variant` from
+    /// somewhere other than `ty`, in the scope of `glob` or inside it, so it
+    /// takes precedence over the glob (`use shapes::A;` beside `use
+    /// shapes::E::*;`).
+    fn shadows_glob(&self, glob: &AliasDeclaration, ty: &str, variant: &str) -> bool {
+        glob.scope.is_some_and(|scope| {
+            self.imports.iter().any(|import| {
+                import.name == variant
+                    && import.parent.as_deref() != Some(ty)
+                    && scope.contains_range(import.scope)
+            })
+        })
+    }
+}
+
+/// Whether some workspace file declares `mod name`, or is the file of a
+/// module `name` (`name.rs`, `name/mod.rs`).
+fn module_named(name: &str, index: &RustIndex) -> bool {
+    index.files().iter().any(|(path, facts)| {
+        file_module(path).as_deref() == Some(name)
+            || (facts.source.contains(name) && {
+                let masked = mask_comments_and_strings(&facts.source);
+                masked.match_indices("mod").any(|(at, _)| {
+                    ident_boundary(&masked, at, at + 3)
+                        && masked[at + 3..]
+                            .trim_start()
+                            .strip_prefix(name)
+                            .is_some_and(|tail| {
+                                !tail.starts_with(|c: char| c.is_alphanumeric() || c == '_')
+                            })
+                })
+            })
+    })
+}
+
+/// The module a source file is, by its path: `geom` for `geom.rs` or
+/// `geom/mod.rs`; `None` for a crate root (`lib.rs`, `main.rs`).
+fn file_module(path: &std::path::Path) -> Option<String> {
+    let stem = path.file_stem()?.to_str()?;
+    match stem {
+        "lib" | "main" => None,
+        "mod" => path.parent()?.file_name()?.to_str().map(str::to_owned),
+        _ => Some(stem.to_owned()),
+    }
+}
+
+/// The block, module or file whose items `node` belongs to.
+fn item_scope(node: &ra_ap_syntax::SyntaxNode) -> Option<ra_ap_syntax::SyntaxNode> {
+    node.ancestors().skip(1).find(|ancestor| {
+        ast::BlockExpr::can_cast(ancestor.kind())
+            || ast::Module::can_cast(ancestor.kind())
+            || ast::SourceFile::can_cast(ancestor.kind())
+    })
+}
+
+/// Whether the item `node`, in the file whose tree is `root`, is in the
+/// scope of the test starting at byte `at` of that file: the scope declaring
+/// it holds the test, either the test fn's own body (or a block holding the
+/// test), or a module (the file or a `mod`) whose every child `mod` down to
+/// the test glob-imports `super`. An item in another fn's body, or in a
+/// parent module the test's `mod` does not import, is not.
+fn in_test_scope(
+    root: &ra_ap_syntax::SyntaxNode,
+    at: Option<ra_ap_syntax::TextSize>,
+    node: &ra_ap_syntax::SyntaxNode,
+) -> bool {
+    let Some(at) = at else {
+        return false;
+    };
+    let Some(scope) = item_scope(node) else {
+        return false;
+    };
+    if ast::BlockExpr::can_cast(scope.kind()) {
+        return scope.text_range().contains(at)
+            || scope
+                .parent()
+                .and_then(ast::Fn::cast)
+                .is_some_and(|function| function.syntax().text_range().contains(at));
+    }
+    if !scope.text_range().contains(at) {
+        return false;
+    }
+    let Some(token) = root.token_at_offset(at).right_biased() else {
+        return false;
+    };
+    token
+        .parent_ancestors()
+        .take_while(|ancestor| *ancestor != scope)
+        .filter_map(ast::Module::cast)
+        .all(|module| {
+            module.item_list().is_some_and(|items| {
+                ast::HasModuleItem::items(&items).any(|item| {
+                    matches!(item, ast::Item::Use(_))
+                        && item
+                            .syntax()
+                            .text()
+                            .to_string()
+                            .split_whitespace()
+                            .collect::<String>()
+                            .contains("super::*")
+                })
+            })
+        })
+}
+
+/// The byte where the test's first line of code starts in `source`, the
+/// text of the test's file.
+fn test_offset(source: &str, test: &TestSummary) -> Option<ra_ap_syntax::TextSize> {
+    let line = line_start_offset(source, test.start_line)?;
+    let at = line + source[line..].len() - source[line..].trim_start().len();
+    u32::try_from(at).ok().map(ra_ap_syntax::TextSize::from)
+}
+
+/// The renames and `type` aliases in workspace files that mention one of
+/// `mentions`. A `type` alias names a type, not a value: `Circle(3)` beside
+/// `type Circle = Square;` still builds the glob-imported `Circle` (or does
+/// not compile), so it is listed only when `test` also spells it in a type
+/// position (`Circle::new`, `let c: Circle`).
+fn alias_declarations(test: &TestSummary, index: &RustIndex, mentions: &[&str]) -> AliasScan {
+    let mut declarations = Vec::new();
+    let mut imports = Vec::new();
+    let masked_test = mask_comments_and_strings(&test.body);
+    let last_segment = |path: Option<ast::Path>| {
+        path.and_then(|path| path.segment())
+            .and_then(|segment| segment.name_ref())
+            .map(|name| name.text().to_string())
+    };
+    for (path, facts) in index.files().iter() {
+        let test_file = *path == test.file;
+        // Only a `use .. as`, a `type` item or a glob declares one; the
+        // test's own file also holds its imports.
+        if !test_file
+            && (!mentions
+                .iter()
+                .any(|mention| facts.source.contains(mention))
+                || !(facts.source.contains(" as ")
+                    || facts.source.contains("type ")
+                    || facts.source.contains("::*")))
+        {
+            continue;
+        }
+        let Some(parse) = parse_clean_source_file(&facts.source) else {
+            continue;
+        };
+        let root = parse.tree().syntax().clone();
+        let at = test_file
+            .then(|| test_offset(&facts.source, test))
+            .flatten();
+        let module_of = |node: &ra_ap_syntax::SyntaxNode| {
+            node.ancestors()
+                .find_map(ast::Module::cast)
+                .and_then(|module| module.name())
+                .map(|name| name.text().to_string())
+                .or_else(|| file_module(path))
+        };
+        let scope_of = |node: &ra_ap_syntax::SyntaxNode| {
+            test_file
+                .then(|| item_scope(node))
+                .flatten()
+                .map(|scope| scope.text_range())
+        };
+        for tree in root.descendants().filter_map(ast::UseTree::cast) {
+            let glob = tree.star_token().is_some();
+            let rename = tree.rename().and_then(|rename| rename.name());
+            if !glob && rename.is_none() {
+                // A plain import in the test's scope (`use shapes::al::Circle;`).
+                if at.is_some()
+                    && tree.use_tree_list().is_none()
+                    && in_test_scope(&root, at, tree.syntax())
+                    && let (Some(name), Some(scope)) =
+                        (last_segment(tree.path()), item_scope(tree.syntax()))
+                {
+                    let parent = tree
+                        .path()
+                        .and_then(|path| path.qualifier())
+                        .and_then(|qualifier| last_segment(Some(qualifier)));
+                    imports.push(ScopedImport {
+                        parent,
+                        name,
+                        scope: scope.text_range(),
+                    });
+                }
+                continue;
+            }
+            let alias = match rename {
+                Some(name) => name.text().to_string(),
+                None => "*".to_owned(),
+            };
+            declarations.push(AliasDeclaration {
+                alias,
+                target: last_segment(tree.path()),
+                in_scope: in_test_scope(&root, at, tree.syntax()),
+                glob,
+                module: module_of(tree.syntax()),
+                scope: scope_of(tree.syntax()),
+            });
+        }
+        // A `type` alias names a type, not a value: `Circle(3)` beside
+        // `type Circle = Square;` still builds the glob-imported `Circle`.
+        for item in root.descendants().filter_map(ast::TypeAlias::cast) {
+            let Some(alias) = item.name().map(|name| name.text().to_string()) else {
+                continue;
+            };
+            if !crate::analysis::classify::owner_pin::dyn_box::used_outside_constructor(
+                &masked_test,
+                &alias,
+            ) {
+                continue;
+            }
+            let target = match item.ty() {
+                Some(ast::Type::PathType(target)) => last_segment(target.path()),
+                _ => None,
+            };
+            declarations.push(AliasDeclaration {
+                alias,
+                target,
+                in_scope: in_test_scope(&root, at, item.syntax()),
+                glob: false,
+                module: module_of(item.syntax()),
+                scope: scope_of(item.syntax()),
+            });
+        }
+    }
+    AliasScan {
+        declarations,
+        imports,
+    }
+}
+
+/// The byte offset where 1-based line `line` of `text` starts.
+fn line_start_offset(text: &str, line: usize) -> Option<usize> {
+    if line <= 1 {
+        return Some(0);
+    }
+    text.match_indices('\n')
+        .nth(line - 2)
+        .map(|(offset, _)| offset + 1)
 }
 
 /// The overrides of one trait default: the trait, the self types of its
@@ -146,6 +488,7 @@ impl Overrides<'_> {
                     &body.body,
                     true,
                 ) || trait_call_on_unit_value(masked, at, name, self.trait_name, ty)
+                    || call_on_override_value(masked, body, at, name, self.trait_name, ty, index)
                     || crate::analysis::classify::owner_pin::receiver_parameter_is_type(
                         body, masked, at, ty,
                     )
@@ -245,18 +588,28 @@ fn trait_object_call_may_run_override(
             Some(QualifiedReceiver::Place) => None,
             None => dyn_box::method_receiver_local(masked, at),
         };
-        // Types whose own impl of the trait answers a call on them.
+        // Types whose own impl of the trait answers a call on them, as the
+        // impl spells its self type (`Holder<Circle>`, `Holder<T>`).
         let implementors: Vec<String> = index
             .functions()
             .iter()
             .filter(|function| owner_trait_name(&function.id.0).as_deref() == Some(trait_name))
-            .filter_map(|function| impl_self_type_name(&function.id.0))
-            .filter(|ty| declared_once(ty, index))
+            .filter(|function| {
+                impl_self_type_name(&function.id.0).is_some_and(|ty| declared_once(&ty, index))
+            })
+            .filter_map(|function| impl_self_type_spelling(&function.id.0))
             .collect();
-        let returns_override = |returns: Vec<String>| {
-            returns
-                .iter()
-                .any(|returned| returned_may_run_override(returned, types, &implementors))
+        // #17310: a return a generic parameter names is whatever the call
+        // picks: an override when the test names one. A trait parameter or
+        // an associated type (`-> Self::Out`) is picked by an impl ripr does
+        // not read here, so it leaves the override open.
+        let names_override = dyn_box::names_any_type(test, types);
+        let returns_override = |returns: Vec<dyn_box::DeclaredReturn>| {
+            returns.iter().any(|returned| {
+                returned.opaque
+                    || (returned.caller_generic && names_override)
+                    || returned_may_run_override(&returned.ty, types, &implementors, index)
+            })
         };
         return (untyped_argument && dyn_box::names_any_type(test, types))
             || (qualified.is_none()
@@ -291,6 +644,21 @@ fn returned_may_run_override(
     returned: &str,
     override_types: &[String],
     implementors: &[String],
+    index: &RustIndex,
+) -> bool {
+    returned_may_run_override_at(returned, override_types, implementors, index, 0)
+}
+
+/// How many workspace aliases a declared return is followed through; past
+/// that, it leaves the override open.
+const ALIAS_HOPS: usize = 4;
+
+fn returned_may_run_override_at(
+    returned: &str,
+    override_types: &[String],
+    implementors: &[String],
+    index: &RustIndex,
+    depth: usize,
 ) -> bool {
     use crate::analysis::classify::owner_pin::dyn_box;
     let mut ty = returned.trim();
@@ -322,7 +690,33 @@ fn returned_may_run_override(
     {
         return true;
     }
-    if implementors.iter().any(|implementor| implementor == head) {
+    // #17310: an impl for one instantiation (`impl Shape for Holder<Circle>`)
+    // answers only that one; `Holder<Square>` derefs past it. An impl whose
+    // arguments are not all workspace types (`Holder<T>`) covers every one.
+    let returned_args = first_type_argument(ty).map(|_| type_arguments(ty));
+    if implementors.iter().any(|implementor| {
+        let implementor_path = implementor.split('<').next().unwrap_or(implementor).trim();
+        let implementor_head = implementor_path
+            .rsplit("::")
+            .next()
+            .unwrap_or(implementor_path);
+        implementor_head.trim() == head && {
+            let implementor_args = type_arguments(implementor);
+            implementor_args.is_empty()
+                || !implementor_args
+                    .iter()
+                    .all(|arg| declared_count(type_head_name(arg), index) > 0)
+                || returned_args.as_ref().is_some_and(|args| {
+                    args.iter()
+                        .map(|arg| compact_spelling(arg))
+                        .collect::<Vec<_>>()
+                        == implementor_args
+                            .iter()
+                            .map(|arg| compact_spelling(arg))
+                            .collect::<Vec<_>>()
+                })
+        }
+    }) {
         return false;
     }
     // A std wrapper hands the call its first type argument: the value of
@@ -331,9 +725,87 @@ fn returned_may_run_override(
     if matches!(head, "Result" | "Option" | "Box" | "Rc" | "Arc")
         && let Some(inner) = first_type_argument(ty)
     {
-        return returned_may_run_override(inner, override_types, implementors);
+        return returned_may_run_override_at(inner, override_types, implementors, index, depth);
+    }
+    // #17310: a workspace alias (`type Sq = Square;`) is its target. Its
+    // own type arguments are not substituted into the target, so a generic
+    // alias naming an override (`Ptr<Square>` for `type Ptr<T> = Box<T>`)
+    // is read by that spelling first.
+    if let Some(target) = alias_target(head, index) {
+        return depth >= ALIAS_HOPS
+            || (ty.contains('<') && dyn_box::text_names_any_type(ty, override_types))
+            || returned_may_run_override_at(
+                &target,
+                override_types,
+                implementors,
+                index,
+                depth + 1,
+            );
     }
     dyn_box::text_names_any_type(ty, override_types)
+}
+
+/// The target type of the workspace type alias `name` (`Square` for
+/// `type Sq = Square;`). Two aliases of that name with different targets
+/// give the first; `None` when no alias has that name.
+fn alias_target(name: &str, index: &RustIndex) -> Option<String> {
+    index.files().values().find_map(|facts| {
+        if !facts.source.contains(name) {
+            return None;
+        }
+        let parse = parse_clean_source_file(&facts.source)?;
+        parse
+            .tree()
+            .syntax()
+            .descendants()
+            .filter_map(ast::TypeAlias::cast)
+            .filter(|item| item.name().is_some_and(|alias| alias.text() == name))
+            .find_map(|item| item.ty().map(|ty| ty.syntax().text().to_string()))
+    })
+}
+
+/// The self type of an impl method id as the impl spells it
+/// (`Holder<Circle>` for `src/lib.rs::impl Shape for Holder<Circle>::base`).
+fn impl_self_type_spelling(id: &str) -> Option<String> {
+    let (_, after_for) = id.rsplit_once(" for ")?;
+    let (ty, _) = after_for.rsplit_once("::")?;
+    Some(ty.trim().to_owned())
+}
+
+/// The top-level type arguments of `Head<A, B>` (`A`, `B`), or none.
+fn type_arguments(ty: &str) -> Vec<&str> {
+    let Some(open) = ty.find('<') else {
+        return Vec::new();
+    };
+    let bytes = ty.as_bytes();
+    let mut arguments = Vec::new();
+    let mut depth = 0usize;
+    let mut start = open + 1;
+    for (offset, &byte) in bytes.iter().enumerate().skip(open + 1) {
+        match byte {
+            b'<' | b'(' | b'[' => depth += 1,
+            b'>' if offset.checked_sub(1).and_then(|prior| bytes.get(prior)) == Some(&b'-') => {}
+            b')' | b']' => depth = depth.saturating_sub(1),
+            b'>' if depth == 0 => {
+                arguments.push(ty[start..offset].trim());
+                return arguments;
+            }
+            b'>' => depth -= 1,
+            b',' if depth == 0 => {
+                arguments.push(ty[start..offset].trim());
+                start = offset + 1;
+            }
+            _ => {}
+        }
+    }
+    Vec::new()
+}
+
+/// The last path segment of a type spelling before its arguments.
+fn type_head_name(ty: &str) -> &str {
+    let ty = ty.trim_start_matches(['&', ' ']);
+    let path = ty.split('<').next().unwrap_or(ty).trim();
+    path.rsplit("::").next().unwrap_or(path).trim()
 }
 
 /// The first top-level type argument of a type spelled `Head<A, ..>`, or
@@ -473,6 +945,414 @@ fn trait_call_on_unit_value(text: &str, at: usize, name: &str, trait_name: &str,
     let arg = text[start..end].trim();
     let arg = arg.strip_prefix('&').map_or(arg, str::trim_start);
     arg == ty
+}
+
+/// #17310: whether the call of `name` at byte `at` of `text` runs on a
+/// value of `ty` that the receiver spells without a constructor ripr reads
+/// elsewhere. The receiver is the method-call receiver or the first
+/// argument of a trait- or type-qualified call (`Shape::area(&r)`,
+/// `E::area(&r)`), or what a live unannotated `let` binds a plain local to
+/// (`let e = E::A; e.area()`). It runs on `ty` when it is:
+/// - a variant of the enum `ty` (`E::A`, `E::B(1)`, `E::C { x: 1 }`), one
+///   `ty`'s declaration lists, so an associated const spelled `E::A` is not
+///   taken for one;
+/// - a bare `const` or `static` whose declared type is `ty` (`SQ` for
+///   `const SQ: Square`) or may hold it (`const SQ: &dyn Shape`), when no
+///   `let` binds that name;
+/// - a receiver holding a non-ASCII identifier character
+///   (`|ß: Box<Square>| ß.area()`, `aßb.area()`): ripr's receiver readers
+///   take ASCII identifiers only, so such a receiver is never typed (or is
+///   read as a wrong suffix) and the call fails closed.
+fn call_on_override_value(
+    text: &str,
+    test: &TestSummary,
+    at: usize,
+    name: &str,
+    trait_name: &str,
+    ty: &str,
+    index: &RustIndex,
+) -> bool {
+    let scope_body = test.body.as_str();
+    let receiver = if at >= 1 && text.as_bytes().get(at - 1) == Some(&b'.') {
+        text[..at - 1].trim_end()
+    } else if at >= 2
+        && text.get(at - 2..at) == Some("::")
+        && ident_ending_at(text, at - 2).is_some_and(|path| path == trait_name || path == ty)
+    {
+        let Some((start, end)) = first_argument_span(text, at + name.len()) else {
+            return false;
+        };
+        let arg = text[start..end].trim();
+        let arg = arg.strip_prefix('&').map_or(arg, str::trim_start);
+        arg.strip_prefix("mut")
+            .filter(|rest| rest.starts_with(char::is_whitespace))
+            .map_or(arg, str::trim_start)
+    } else {
+        return false;
+    };
+    // `receiver` ends in the receiver expression but holds the text before
+    // it too, so only its trailing identifier (read by Unicode class, as
+    // the ASCII readers cannot) decides.
+    let tail_start = receiver
+        .char_indices()
+        .rev()
+        .take_while(|&(_, character)| character.is_alphanumeric() || character == '_')
+        .last()
+        .map_or(receiver.len(), |(start, _)| start);
+    if !receiver[tail_start..].is_ascii() {
+        return true;
+    }
+    // Follow plain moves (`let t = s;`, `let t = { s };`, `let r = &s;`)
+    // back to the value they hold, each read at its own `let`.
+    let mut value = receiver;
+    let mut site = at;
+    let mut bound = false;
+    for hop in 0..=MOVE_HOPS {
+        let Some(initializer) = local_bound_to(text, scope_body, site, value) else {
+            break;
+        };
+        if hop == MOVE_HOPS {
+            // A chain longer than ripr follows may end at the override:
+            // fail closed, as `ALIAS_HOPS` does.
+            return true;
+        }
+        bound = true;
+        value = moved_value(initializer);
+        // Resolve the next hop where the moved value is written, so a block
+        // tail sees the block's own bindings (`{ let s = Circle(3); s }`).
+        site = (value.as_ptr() as usize).saturating_sub(text.as_ptr() as usize);
+        if ident_ending_at(value, value.len()) != Some(value) {
+            break;
+        }
+    }
+    if variant_path_type(value)
+        .is_some_and(|(path_ty, variant)| path_ty == ty && enum_lists_variant(ty, variant, index))
+    {
+        return true;
+    }
+    if bound && super::literal_type_head(pointee(value)) == Some(ty) {
+        return true;
+    }
+    // A bare name ends the value text, after anything but a path or field
+    // separator (`assert_eq!(SQ.area(), 7)`, `Shape::area(&SQ)`, `let t = SQ;`).
+    let Some(bare) = ident_ending_at(value, value.len()) else {
+        return false;
+    };
+    let before = value[..value.len() - bare.len()].trim_end();
+    let qualified = before.ends_with("::");
+    if !value.ends_with(bare)
+        || before.ends_with('.')
+        || (before.ends_with(':') && !qualified)
+        || bare.starts_with(|c: char| c.is_ascii_digit())
+        || (!qualified && mentions_let_of(scope_body, bare))
+    {
+        return false;
+    }
+    // A variant brought in by a glob of the enum (`use shapes::E::*; A`).
+    (!qualified && enum_lists_variant(ty, bare, index) && glob_imports_type(ty, bare, test, index))
+        // A const or static, bare or path-qualified (`SQ`, `shapes::SQ`,
+        // `Square::ONE`).
+        || const_or_static_has_type(bare, ty, index)
+}
+
+/// Whether a glob of the items of `ty` (`use shapes::E::*;`, `use E::*;`)
+/// may bring its variant `variant` to `test`: one in the test's scope, or
+/// one elsewhere when no const, static, fn, struct, enum or union takes
+/// the variant's name, so the glob is all a bare `variant` can mean.
+fn glob_imports_type(ty: &str, variant: &str, test: &TestSummary, index: &RustIndex) -> bool {
+    let scan = alias_declarations(test, index, &[ty]);
+    scan.declarations.iter().any(|declaration| {
+        declaration.glob
+            && declaration.target.as_deref() == Some(ty)
+            && if declaration.in_scope {
+                !scan.shadows_glob(declaration, ty, variant)
+            } else {
+                !item_named(variant, index)
+            }
+    })
+}
+
+/// Whether some workspace file declares an item named `name` that a bare
+/// `name` may read: a const, static, fn, struct, enum or union.
+fn item_named(name: &str, index: &RustIndex) -> bool {
+    index.files().values().any(|facts| {
+        if !facts.source.contains(name) {
+            return false;
+        }
+        let masked = mask_comments_and_strings(&facts.source);
+        ["const", "static", "fn", "struct", "enum", "union"]
+            .iter()
+            .any(|keyword| {
+                masked.match_indices(keyword).any(|(at, _)| {
+                    if !ident_boundary(&masked, at, at + keyword.len()) {
+                        return false;
+                    }
+                    let rest = masked[at + keyword.len()..].trim_start();
+                    let rest = rest.strip_prefix("mut ").map_or(rest, str::trim_start);
+                    rest.strip_prefix(name).is_some_and(|tail| {
+                        !tail.starts_with(|c: char| c.is_alphanumeric() || c == '_')
+                    })
+                })
+            })
+    })
+}
+
+/// How many plain moves a receiver is followed back through.
+const MOVE_HOPS: usize = 8;
+
+/// The value a `let` initializer moves or borrows: `s` for `s`, `&s`,
+/// `&mut s` and a block whose tail is one of those (`{ ..; s }`).
+fn moved_value(initializer: &str) -> &str {
+    let mut value = strip_block_label(initializer.trim());
+    while let Some(inner) = value
+        .strip_prefix('(')
+        .and_then(|rest| rest.strip_suffix(')'))
+        .filter(|_| matching_open(value.as_bytes(), value.len() - 1, b'(', b')') == Some(0))
+    {
+        value = inner.trim();
+    }
+    while let Some(inner) = value
+        .strip_prefix('{')
+        .and_then(|rest| rest.strip_suffix('}'))
+    {
+        let tail = crate::analysis::classify::owner_pin::dyn_box::last_statement_end(
+            inner,
+            0,
+            inner.len(),
+        )
+        .unwrap_or(0);
+        value = strip_block_label(inner[tail..].trim());
+    }
+    let value = value.strip_prefix('&').map_or(value, str::trim_start);
+    let value = value
+        .strip_prefix("mut")
+        .filter(|rest| rest.starts_with(char::is_whitespace))
+        .map_or(value, str::trim_start);
+    // `&*s` reborrows what `s` points at: follow `s`.
+    value.trim_start_matches(['*', ' '])
+}
+
+/// Whether a value declared `declared` answers a method call as `ty`: the
+/// type itself (`Square`, `shapes::Square`), through a reference or a std
+/// smart pointer (`&Square`, `Box<Square>`), or a type hidden behind
+/// `dyn`/`impl` (`&dyn Shape`), which may hold it. A user type that only
+/// wraps `ty` (`Holder<Square>`) answers with its own impl.
+fn holds(declared: &ast::Type, ty: &str) -> bool {
+    match declared {
+        ast::Type::RefType(reference) => reference.ty().is_some_and(|inner| holds(&inner, ty)),
+        ast::Type::ParenType(paren) => paren.ty().is_some_and(|inner| holds(&inner, ty)),
+        ast::Type::DynTraitType(_) | ast::Type::ImplTraitType(_) => true,
+        ast::Type::PathType(path) => {
+            let Some(segment) = path.path().and_then(|path| path.segment()) else {
+                return false;
+            };
+            let Some(name) = segment.name_ref() else {
+                return false;
+            };
+            if name.text() == ty {
+                return true;
+            }
+            ["Box", "Rc", "Arc"]
+                .iter()
+                .any(|pointer| name.text() == *pointer)
+                && ast::HasGenericArgs::generic_arg_list(&segment)
+                    .and_then(|args| args.generic_args().next())
+                    .and_then(|arg| match arg {
+                        ast::GenericArg::TypeArg(arg) => arg.ty(),
+                        _ => None,
+                    })
+                    .is_some_and(|inner| holds(&inner, ty))
+        }
+        _ => false,
+    }
+}
+
+/// The argument of a std smart-pointer constructor (`Box::new(Square(3))`,
+/// `std::rc::Rc::new(..)`, `Arc::new(..)`), which a reborrow `&*t` or a
+/// method call reaches through deref; any other `value` unchanged.
+fn pointee(value: &str) -> &str {
+    let Some(open) = value.find("::new(") else {
+        return value;
+    };
+    let path = value[..open].trim_start_matches("::");
+    let head = path.rsplit("::").next().unwrap_or(path);
+    let std_path = path == head
+        || [
+            "std::boxed::",
+            "std::rc::",
+            "std::sync::",
+            "alloc::boxed::",
+            "alloc::rc::",
+            "alloc::sync::",
+        ]
+        .iter()
+        .any(|prefix| path.strip_prefix(prefix) == Some(head));
+    let argument_start = open + "::new(".len();
+    if !std_path
+        || !matches!(head, "Box" | "Rc" | "Arc")
+        || matching_open(value.as_bytes(), value.len().saturating_sub(1), b'(', b')')
+            != Some(argument_start - 1)
+    {
+        return value;
+    }
+    value[argument_start..value.len() - 1].trim()
+}
+
+/// `expr` without a leading block label (`'b: { s }` reads as `{ s }`).
+fn strip_block_label(expr: &str) -> &str {
+    let Some(rest) = expr.strip_prefix('\'') else {
+        return expr;
+    };
+    let label_end = rest
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .unwrap_or(rest.len());
+    rest[label_end..]
+        .trim_start()
+        .strip_prefix(':')
+        .map(str::trim_start)
+        .filter(|block| block.starts_with('{'))
+        .unwrap_or(expr)
+}
+
+/// Whether `body` binds `name` with a `let` anywhere.
+fn mentions_let_of(body: &str, name: &str) -> bool {
+    let masked = mask_comments_and_strings(body);
+    masked.match_indices("let").any(|(at, _)| {
+        ident_boundary(&masked, at, at + "let".len()) && {
+            let rest = masked[at + "let".len()..].trim_start();
+            let rest = rest
+                .strip_prefix("mut")
+                .filter(|tail| tail.starts_with(char::is_whitespace))
+                .map_or(rest, str::trim_start);
+            rest.strip_prefix(name)
+                .is_some_and(|tail| !tail.starts_with(|c: char| c.is_alphanumeric() || c == '_'))
+        }
+    })
+}
+
+/// Whether some workspace `const` or `static` named `name` declares a type
+/// that may hold `ty` (`const SQ: Square`, `static SQ: shapes::Square`,
+/// `const SQ: &dyn Shape`).
+fn const_or_static_has_type(name: &str, ty: &str, index: &RustIndex) -> bool {
+    let names_ty =
+        |declared: Option<ast::Type>| declared.is_some_and(|declared| holds(&declared, ty));
+    // Every workspace const or static spelled `name`, by whether its type
+    // may hold `ty`. ripr does not resolve which one a test names, so only
+    // a single declaration decides: a namesake in another module proves
+    // nothing about the test's scope, and the call keeps main's reading.
+    let mut declarations = Vec::new();
+    for facts in index.files().values() {
+        if !facts.source.contains(name) {
+            continue;
+        }
+        let Some(parse) = parse_clean_source_file(&facts.source) else {
+            continue;
+        };
+        let root = parse.tree().syntax().clone();
+        for node in root.descendants() {
+            if let Some(item) = ast::Const::cast(node.clone()) {
+                if item.name().is_some_and(|n| n.text() == name) {
+                    declarations.push(names_ty(item.ty()));
+                }
+            } else if let Some(item) = ast::Static::cast(node)
+                && item.name().is_some_and(|n| n.text() == name)
+            {
+                declarations.push(names_ty(item.ty()));
+            }
+        }
+    }
+    declarations == [true]
+}
+
+/// The initializer of the live, unannotated `let` of a plain local
+/// `receiver` (a method-call receiver text ending in that name) at the call
+/// starting at byte `at` of `text`. `None` for any other receiver, a
+/// binding ripr cannot place, or one a closure or pattern shadows.
+fn local_bound_to<'t>(
+    text: &'t str,
+    scope_body: &str,
+    at: usize,
+    receiver: &str,
+) -> Option<&'t str> {
+    let local = ident_ending_at(receiver, receiver.len())?;
+    let before = receiver[..receiver.len() - local.len()].trim_end();
+    if before.ends_with(['.', ':']) || local.starts_with(|c: char| c.is_ascii_uppercase()) {
+        return None;
+    }
+    if super::receiver_binding_shadowed_at(scope_body, local, at.saturating_sub(1)) {
+        return None;
+    }
+    let prefix = text
+        .get(..at)
+        .and_then(|before| before.rfind(';').map(|end| &before[..=end]))?;
+    let statement = live_let_statement_before(prefix, text, scope_body, local, at)?;
+    let eq = statement.find('=')?;
+    if statement[..eq].contains(':') {
+        return None;
+    }
+    // The statement finder stops at the first `;`, which sits inside the
+    // initializer when that is a block with statements of its own
+    // (`let t = { let s = Circle(3); s };`). Re-read to the `;` that closes
+    // the `let` at bracket depth zero.
+    let start = (statement.as_ptr() as usize).checked_sub(text.as_ptr() as usize)? + eq + 1;
+    let mut depth = 0usize;
+    let mut end = None;
+    for (offset, byte) in text.get(start..)?.bytes().enumerate() {
+        match byte {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth = depth.checked_sub(1)?,
+            b';' if depth == 0 => {
+                end = Some(start + offset);
+                break;
+            }
+            _ => {}
+        }
+    }
+    Some(text.get(start..end?)?.trim())
+}
+
+/// The `(type, variant)` of an expression ending in `Type::Variant`, with an
+/// optional tuple or struct payload after it.
+fn variant_path_type(expression: &str) -> Option<(&str, &str)> {
+    let bytes = expression.as_bytes();
+    let mut end = expression.len();
+    if let Some(&last) = bytes.last()
+        && (last == b')' || last == b'}')
+    {
+        let open_byte = if last == b')' { b'(' } else { b'{' };
+        end = matching_open(bytes, bytes.len() - 1, open_byte, last)?;
+        end = expression[..end].trim_end().len();
+    }
+    let variant = ident_ending_at(expression, end)?;
+    let before_variant = end - variant.len();
+    if expression.get(before_variant.checked_sub(2)?..before_variant) != Some("::") {
+        return None;
+    }
+    let path_end = before_variant - 2;
+    let ty = ident_ending_at(expression, path_end)?;
+    let ty_start = path_end - ty.len();
+    // A method-call chain (`x.E::A`) is not Rust; anything else before the
+    // type (a path, an operator, a delimiter) leaves it a path expression.
+    (!expression[..ty_start].trim_end().ends_with('.')).then_some((ty, variant))
+}
+
+/// Whether some workspace file declares `enum ty` with a variant `variant`.
+fn enum_lists_variant(ty: &str, variant: &str, index: &RustIndex) -> bool {
+    index.files().values().any(|facts| {
+        facts.source.contains(ty)
+            && facts.source.contains(variant)
+            && parse_clean_source_file(&facts.source).is_some_and(|parse| {
+                parse
+                    .tree()
+                    .syntax()
+                    .descendants()
+                    .filter_map(ast::Enum::cast)
+                    .filter(|item| item.name().is_some_and(|name| name.text() == ty))
+                    .filter_map(|item| item.variant_list())
+                    .flat_map(|list| list.variants())
+                    .any(|item| item.name().is_some_and(|name| name.text() == variant))
+            })
+    })
 }
 
 /// Whether every call of a trait impl method's name in `test` is a method
@@ -838,6 +1718,12 @@ fn candidate_cfg_gated(id: &str, index: &RustIndex) -> bool {
 /// across the indexed files (comments and strings masked), so the name
 /// identifies one type.
 fn declared_once(name: &str, index: &RustIndex) -> bool {
+    declared_count(name, index) == 1
+}
+
+/// How many struct, enum or union declarations named `name` the workspace
+/// holds.
+fn declared_count(name: &str, index: &RustIndex) -> usize {
     let mut count = 0usize;
     for facts in index.files().values() {
         if !facts.source.contains(name) {
@@ -858,7 +1744,7 @@ fn declared_once(name: &str, index: &RustIndex) -> bool {
             }
         }
     }
-    count == 1
+    count
 }
 
 /// Whether `ident` appears in `text` as a whole identifier.

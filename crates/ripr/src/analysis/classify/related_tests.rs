@@ -33,7 +33,9 @@ use std::path::Path;
 
 mod dependent_test_hosts;
 mod dispatch_target;
-pub(in crate::analysis::classify) use dispatch_target::declared_unrestricted_pub;
+pub(in crate::analysis::classify) use dispatch_target::{
+    declared_unrestricted_pub, name_may_be_alias,
+};
 mod drop_dispatch;
 mod equality_dispatch;
 mod generic_sibling;
