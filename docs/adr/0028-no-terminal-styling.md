@@ -11,7 +11,9 @@ an ANSI escape sequence; the only escape-adjacent code removes control
 characters from text that came from the analyzed repository
 (`crates/ripr/src/terminal_text.rs`, `crates/ripr/src/stderr_guard.rs`). The
 package has no styling dependency and never reads `NO_COLOR`, `CLICOLOR`,
-`CLICOLOR_FORCE`, `FORCE_COLOR`, `TERM` or `COLORTERM`.
+`CLICOLOR_FORCE`, `FORCE_COLOR` or `COLORTERM`. It reads `TERM` only to tell a
+`dumb` terminal apart for the progress form described below, never for
+styling.
 
 Terminal detection does exist, for a different purpose. The CLI asks whether
 stderr is a terminal to choose how progress is shown
