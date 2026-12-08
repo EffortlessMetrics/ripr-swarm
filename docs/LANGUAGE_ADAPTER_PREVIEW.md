@@ -70,6 +70,9 @@ build includes both preview adapters; `cargo build -p ripr --no-default-features
 
 - with no `ripr.toml`, detected Python markers are a configuration error, while
   detected TypeScript markers are ignored silently;
+- with a `ripr.toml` that sets no `enabled` list, Rust is analyzed and changed
+  Python files in a detected Python project are named in a
+  `language_adapter_unavailable` limitation, so the run is not complete;
 - a `ripr.toml` that lists `python` or `typescript` fails closed with an error
   naming the missing Cargo feature, and the editor shows the adapter as
   unavailable instead of publishing preview diagnostics.

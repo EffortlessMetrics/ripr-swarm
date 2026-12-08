@@ -239,7 +239,7 @@ fn uncompiled_configured_limitation(
         AnalysisRecovery::new(
             AnalysisRecoveryKind::EnableLanguage,
             format!(
-                "Rebuild ripr with Cargo feature `{feature}` to analyze these files, as the inherited ripr.toml enables {}, and re-run the analysis.",
+                "Rebuild ripr with Cargo feature `{feature}` to analyze these files, as ripr.toml or project detection selects {} for this run, and re-run the analysis.",
                 language.as_str()
             ),
         )?,
@@ -2215,7 +2215,8 @@ fn run_pipeline_for_diff_text_with_language_config(
             &scope_label,
         ));
     }
-    // #16130: an inherited `ripr.toml` asked for these languages, and this
+    // #16130/#17502: an inherited `ripr.toml` asked for these languages, or
+    // a `ripr.toml` without a language list kept detected Python, and this
     // binary lacks their adapters. Unlike the silent no-config case above,
     // the run was configured to read these files, so it names them in a
     // public limitation and does not read as complete over them.
