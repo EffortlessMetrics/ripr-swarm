@@ -416,3 +416,14 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — currentness_matrix_move (31)
+
+Reason:
+RIPR-SPEC-0156: removal-only next step says what to check (#17401)
+
+Command:
+`cargo xtask goldens bless currentness_matrix_move --reason "..."`
+
+Updated:
+- `expected/human.txt`
