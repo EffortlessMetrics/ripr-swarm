@@ -1387,6 +1387,13 @@ SARIF finding result levels, the `severity` field of `ripr context` packets,
 `warning`, and `note`. Use suppressions for accepted debt; Finding severities
 cannot be `off`.
 
+`warning` is the only stronger level. `info` and `note` render the same way
+everywhere a level is shown: a GitHub `notice` annotation, a SARIF `note`
+result and an LSP Information diagnostic. The configured word itself is still
+printed in human output and JSON `severity`; human output shows a configured
+`warning` as `note` for base-side evidence or an unconfirmed test link. In
+`ripr agent brief` seam ordering, `info` sorts ahead of `note`.
+
 | Key | Default |
 | --- | --- |
 | `exposed` | `info` |
@@ -1402,7 +1409,8 @@ cannot be `off`.
 Seam severities apply to LSP seam diagnostics, SARIF seam results, the seam
 `severity` field in `review-comments` output, and agent results: agent-brief
 seam selection and its `severity` field, `ripr agent start` and `ripr agent
-card`. Valid values are `off`, `info`, `warning`, and `note`. A class set to `off` publishes no LSP diagnostic or SARIF result and is
+card`. Valid values are `off`, `info`, `warning`, and `note`; as for findings,
+`info` and `note` give the same LSP and SARIF level. A class set to `off` publishes no LSP diagnostic or SARIF result and is
 left out of agent results with the omission reason named (agent start and agent
 card refuse it); `review-comments` output still lists it, labelled `off`.
 `ripr check` findings use `[severity.findings]`.

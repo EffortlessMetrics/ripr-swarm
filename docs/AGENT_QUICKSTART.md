@@ -49,7 +49,7 @@ variant requires a full JSON report for ordinary completion.
 
 ## What `--agents` does to your files
 
-- It writes a short block (about 700 tokens) between `<!-- ripr:agents:begin ... -->`
+- It writes a short block (about 3.4 KB, roughly 900 tokens) between `<!-- ripr:agents:begin ... -->`
   and `<!-- ripr:agents:end -->` markers.
 - A missing file is created. An existing file keeps all of your content; the
   section is appended after it.
@@ -91,13 +91,13 @@ Loop (max 3 rounds per gap):
            need `git add -N PATH`); check its exit status before reading it, and change no inputs before DONE.
 5. DONE    Use that same report; require exit 0 and its last line `verify=complete|...` or
            `verify=complete_with_limits|...` (only analyzer limits remain; report its `limits=`).
-           `verify=refused`, a missing `verify=` line, or a cut-off report mean STOP; `done=` or an empty gap list alone is never enough.
-           If gaps remain, return to FIND; if inputs change, repeat VERIFY before DONE.
+           `verify=refused` with gap rows: return to FIND; if inputs change, repeat VERIFY before DONE.
+           `verify=refused` with `gaps=0`, a missing `verify=` line, or a cut-off report means STOP; `done=` or an empty gap list alone is never enough.
            Report tests and static result; this does not establish runtime bug detection.
 
 STOP and report instead of looping when:
 - the outcome names empty scope, no changed behavior, partial analysis, unsupported input or failed analysis;
-- verify is refused and the top finding says "Analyzer limit" / "Tests cannot close this static-analysis limitation";
+- verify is refused with `gaps=0`: only `limits=` remain (analyzer limits; human output says "Analyzer limit"); report them as unproven;
 - the same gap remains after 3 exact-assert tests (it may be an equivalent change, e.g. `>` vs
   `>=` where both branches return the same value); or `ripr check` exits 2 or 3.
 
