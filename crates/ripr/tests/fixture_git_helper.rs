@@ -96,6 +96,54 @@ mod tests {
         Ok(())
     }
 
+    /// #3742: many integration tests still commit with a plain `git`, not
+    /// the shared helper. The Cargo test environment (`.cargo/config.toml`
+    /// `[env]`) must turn detached maintenance off for those too, so a
+    /// repository that asks for it still resolves it off in a plain child.
+    #[test]
+    fn cargo_test_environment_turns_off_maintenance_for_plain_git() -> Result<(), String> {
+        let root = unique_root("plain-git-maintenance")?;
+        fixture_git_ok(&root, &["init", "-q", "-b", "main"])?;
+        fixture_git_ok(&root, &["config", "maintenance.auto", "true"])?;
+        fixture_git_ok(&root, &["config", "gc.auto", "1"])?;
+        let null_config = if cfg!(windows) { "NUL" } else { "/dev/null" };
+        // Inherit the test process environment as a plain fixture `git`
+        // does; only isolate it from the host's own configuration files.
+        let plain = |args: &[&str], keep_parameters: bool| -> Result<String, String> {
+            let mut command = Command::new("git");
+            command
+                .args(args)
+                .current_dir(&*root)
+                .env("GIT_CONFIG_GLOBAL", null_config)
+                .env("GIT_CONFIG_SYSTEM", null_config);
+            if !keep_parameters {
+                command.env_remove("GIT_CONFIG_PARAMETERS");
+            }
+            let output = command
+                .output()
+                .map_err(|error| format!("spawn git {args:?}: {error}"))?;
+            Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+        };
+        for (key, want) in [("maintenance.auto", "false"), ("gc.auto", "0")] {
+            let effective = plain(&["config", "--get", key], true)?;
+            if effective != want {
+                return Err(format!(
+                    "a plain fixture git resolves {key} to {effective:?}, want {want:?}; \
+                     run the tests through cargo so .cargo/config.toml [env] applies"
+                ));
+            }
+        }
+        // The environment is the only thing turning it off: without it the
+        // repository's own request stands.
+        let unprotected = plain(&["config", "--get", "maintenance.auto"], false)?;
+        if unprotected != "true" {
+            return Err(format!(
+                "control: without GIT_CONFIG_PARAMETERS maintenance.auto is {unprotected:?}, want \"true\""
+            ));
+        }
+        Ok(())
+    }
+
     #[test]
     fn fixture_setup_preserves_utf8_bytes_in_its_own_worktree() -> Result<(), String> {
         let root = unique_root("bytes with spaces")?;

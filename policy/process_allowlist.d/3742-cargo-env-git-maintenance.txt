@@ -1,0 +1,1 @@
+crates/ripr/tests/fixture_git_helper.rs|Command::new|1|cli-tests|#3742: one plain `git` spawn (no shared helper) against a unique temp fixture repository, to prove that the Cargo test environment turns off detached background maintenance for any fixture Git. No shell, network, or user-repository mutation.

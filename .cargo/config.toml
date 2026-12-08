@@ -20,3 +20,12 @@ linker = "rust-lld.exe"
 TEMP = { value = "target", relative = true, force = true }
 TMP = { value = "target", relative = true, force = true }
 TMPDIR = { value = "target", relative = true, force = true }
+# Test fixtures commit with the host's Git. Since Git 2.47 a commit starts
+# `git maintenance run --auto --detach`, which creates and then deletes
+# `.git/objects/maintenance.lock` after the commit has already returned
+# (hosted runners use Git 2.56). A test that snapshots a fixture tree,
+# `.git` included, then sees a file appear or vanish under it (#16575,
+# #9142, #3742). The shared fixture helpers already pass these pairs; this
+# covers every other `git` a test, xtask or the product starts under Cargo.
+# It is not forced, so a GIT_CONFIG_PARAMETERS set outside Cargo still wins.
+GIT_CONFIG_PARAMETERS = "'maintenance.auto'='false' 'gc.auto'='0'"
