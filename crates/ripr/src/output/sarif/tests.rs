@@ -745,6 +745,28 @@ fn sarif_discloses_incomplete_zero_finding_outcome_at_run_level() -> Result<(), 
         false
     );
 
+    // A partial run keeps findings yet still discloses its outcome, and the
+    // compact renderer carries the same invocation.
+    let mut partial = sample_output();
+    partial.analysis_outcome = Some(AnalysisOutcome::new(
+        AnalysisOutcomeKind::PartialWithLimitations,
+        Default::default(),
+        AnalysisOutcomeCounts::default(),
+        incomplete_outcome()?.limitations,
+    )?);
+    let partial = parse_json(&render_findings_sarif_compact_with_budget(
+        &partial,
+        &RiprConfig::default(),
+        &[],
+        None,
+    ))?;
+    let partial_invocation = &partial["runs"][0]["invocations"][0];
+    assert_eq!(partial_invocation["executionSuccessful"], true);
+    assert_eq!(
+        partial_invocation["toolExecutionNotifications"][0]["properties"]["analysis_outcome"],
+        "partial_with_limitations"
+    );
+
     // Negative control: a complete run states no invocation notification.
     let mut complete = sample_output();
     complete.analysis_outcome = Some(complete_with_findings_outcome(1)?);

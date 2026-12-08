@@ -5243,8 +5243,8 @@ When a diff-scoped `sarif` or `sarif-compact` run is incomplete (its
 carries one warning-level `toolExecutionNotifications` entry whose descriptor
 id `analysis_incomplete` is declared in `tool.driver.notifications` and whose
 `properties.analysis_outcome` names the kind. `executionSuccessful` is `false`
-only for `analysis_failed`. An empty `results` list on such a run is therefore
-not read as a clean scan. Complete runs emit no `invocations` entry.
+only for `analysis_failed`. The notification is present even when `results` is
+empty. Complete runs emit no `invocations` entry.
 
 Rule IDs are stable public integration strings.
 
