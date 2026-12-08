@@ -3171,7 +3171,7 @@ pub(super) fn unresolved_loop_list_boundary(
             // not disappear behind the selected stronger numeric assertion.
             !candidate.test.assertions.is_empty()
                 && candidate.test.assertions.iter().all(|assertion| {
-                    assertion.oracle_strength.rank() >= OracleStrength::Strong.rank()
+                    (assertion.oracle_strength.rank() >= OracleStrength::Strong.rank()
                         && rows.iter().any(|row| {
                             row.file == candidate.test.file
                                 && ((row.line == assertion.line
@@ -3179,9 +3179,80 @@ pub(super) fn unresolved_loop_list_boundary(
                                     || is_indirect_integer_sequence_assertion(
                                         row, owner, candidate, assertion,
                                     ))
-                        })
+                        }))
+                        || is_empty_input_none_assertion(&assertion.gate_text, owner, candidate)
                 })
         })
+        // At least one real value pin: empty-input `None` checks alone are
+        // not this rule's evidence.
+        && oracle_candidates.iter().any(|candidate| {
+            candidate
+                .test
+                .assertions
+                .iter()
+                .any(|assertion| !is_empty_input_none_assertion(&assertion.gate_text, owner, candidate))
+        })
+}
+
+/// #12954: `assert owner([]) is None` (or `== None`, or `()` for the input)
+/// on a one-parameter owner. The empty input never enters the selection
+/// loop, so the assertion cannot observe a changed loop comparison either
+/// way, whatever its oracle strength. A `None` check on a non-empty input, an
+/// `is not None` check, a message, another callee or a rebound owner name is
+/// outside the rule.
+fn is_empty_input_none_assertion(
+    text: &str,
+    owner: &PythonOwner,
+    candidate: &PythonRelatedCandidate<'_>,
+) -> bool {
+    use rustpython_parser::ast::{self, Expr, Mod, Stmt};
+    if owner.parameters.len() != 1 {
+        return false;
+    }
+    let Ok(Mod::Module(module)) = super::source_facts::parse_module_result(
+        std::path::Path::new("<loop-boundary-empty-none>"),
+        text.trim(),
+    ) else {
+        return false;
+    };
+    let test = match module.body.as_slice() {
+        [Stmt::Assert(assertion)] if assertion.msg.is_none() => assertion.test.as_ref(),
+        [Stmt::Expr(expression)] => expression.value.as_ref(),
+        _ => return false,
+    };
+    let Expr::Compare(compare) = test else {
+        return false;
+    };
+    let ([ast::CmpOp::Is | ast::CmpOp::Eq], [right]) =
+        (compare.ops.as_slice(), compare.comparators.as_slice())
+    else {
+        return false;
+    };
+    if !matches!(right, Expr::Constant(value) if matches!(value.value, ast::Constant::None)) {
+        return false;
+    }
+    let Expr::Call(call) = compare.left.as_ref() else {
+        return false;
+    };
+    let Expr::Name(callee) = call.func.as_ref() else {
+        return false;
+    };
+    let callee = callee.id.to_string();
+    let bindings = &candidate.test.constant_rebinding;
+    if !owner_module_callees(candidate.test, owner).contains(&callee)
+        || bindings.assigns_attribute(&owner.name)
+        || bindings.rebinds(&callee)
+        || !call.keywords.is_empty()
+    {
+        return false;
+    }
+    matches!(
+        call.args.as_slice(),
+        [Expr::List(list)] if list.elts.is_empty()
+    ) || matches!(
+        call.args.as_slice(),
+        [Expr::Tuple(tuple)] if tuple.elts.is_empty()
+    )
 }
 
 /// A literal a selection loop can compare and a value pin can check: an
@@ -3255,21 +3326,11 @@ fn is_direct_integer_sequence_assertion(
         let Expr::Compare(compare) = expr else {
             return false;
         };
-        let (op, [right]) = (compare.ops.as_slice(), compare.comparators.as_slice()) else {
+        let ([ast::CmpOp::Eq], [right]) = (compare.ops.as_slice(), compare.comparators.as_slice())
+        else {
             return false;
         };
-        // #12954: `owner([]) is None` (or `== None`) pins the empty input,
-        // which never enters the loop, so it cannot observe the changed
-        // comparison either way. It may sit beside the value pins; any other
-        // `None` comparison is outside the rule.
-        let none_pin = match op {
-            [ast::CmpOp::Is | ast::CmpOp::Eq] if is_none_constant(right) => true,
-            [ast::CmpOp::Eq] => false,
-            _ => return false,
-        };
-        let observed = if none_pin {
-            compare.left.as_ref()
-        } else if selection_literal(right) {
+        let observed = if selection_literal(right) {
             compare.left.as_ref()
         } else if selection_literal(&compare.left) {
             right
@@ -3341,13 +3402,7 @@ fn is_direct_integer_sequence_assertion(
             Expr::Tuple(tuple) => &tuple.elts,
             _ => return false,
         };
-        if none_pin {
-            return elements.is_empty();
-        }
         !elements.is_empty() && elements.iter().all(selection_literal)
-    }
-    fn is_none_constant(expr: &Expr) -> bool {
-        matches!(expr, Expr::Constant(value) if matches!(value.value, ast::Constant::None))
     }
     !module.body.is_empty() && module.body.iter().all(|statement| {
         matches!(statement, Stmt::Assert(assertion) if assertion.msg.is_none() && value_pin(&assertion.test, owner, candidate))

@@ -5,6 +5,6 @@ def largest(xs):
     except StopIteration:
         return None
     for x in it:
-        if x > best:
+        if x >= best:
             best = x
     return best
