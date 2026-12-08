@@ -253,9 +253,16 @@ Test discovery:
   bare import of a `src` package, an import of a helper module beside the
   project or test (relative imports included), `importlib.import_module` or
   `__import__` of such a module or of anything but a complete plain string
-  literal, the name `pytest_plugins` in code, and a test or conftest file
+  literal, the name `pytest_plugins` in code, a literal write to the current
+  module's plugin key (#17320), and a test or conftest file
   that cannot be read or tokenized all keep the cap. An unreadable or
   untokenizable module keeps the cap even beside path evidence (#17321).
+  The plugin check recognizes a literal `pytest_plugins` key assigned through
+  `globals()` or `sys.modules[__name__].__dict__`, and a literal attribute
+  set by `setattr(sys.modules[__name__], ...)`. A single text literal is
+  compared by its decoded value, including Unicode prefixes and raw-string
+  semantics. The check does not resolve aliases
+  or computed keys. A string mention alone supplies no plugin evidence.
   `yield from` is not read as an import, and an f-string whose text holds
   `__import__` or `import_module` counts as a dynamic import. A path edit is
   rebuilt only from a plain literal argument (`extend` only from a list
