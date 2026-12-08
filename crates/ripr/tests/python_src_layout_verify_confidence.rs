@@ -327,7 +327,7 @@ fn symlinked_path_edit_resolves_through_the_file_system() -> Result<(), String> 
 fn intermediate_conftest_imports_and_path_edits_count() -> Result<(), String> {
     let through_src = "from src.acme.price import discount\n\n\ndef test_discount():\n    assert discount(10, 10) > 0\n";
     let bare = "from acme.price import discount\n\n\ndef test_discount():\n    assert discount(10, 10) > 0\n";
-    let cases: [Case; 55] = [
+    let cases: [Case; 56] = [
         (
             "ROOT rebound by /=",
             vec![
@@ -867,6 +867,17 @@ fn intermediate_conftest_imports_and_path_edits_count() -> Result<(), String> {
                 (
                     "tests/conftest.py",
                     "import sys\nfrom pathlib import Path\nsys.path.insert(0, str(Path(__file__).resolve().parents[18446744073709551615] / 'src'))\n",
+                ),
+            ],
+            "medium",
+        ),
+        (
+            "parent step after a maximal parents index",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import sys\nfrom pathlib import Path\nsys.path.insert(0, str(Path(__file__).parents[18446744073709551614].parent / 'src'))\n",
                 ),
             ],
             "medium",

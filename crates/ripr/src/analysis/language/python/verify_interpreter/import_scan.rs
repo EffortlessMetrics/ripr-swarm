@@ -541,8 +541,8 @@ fn read_entry(tokens: &[Tok], vars: &PathVars, use_at: usize) -> Option<PathValu
                 "__file__" if !based => from_file = true,
                 // A parent step applies to what precedes it; after a literal
                 // (`dirname('alias')`, `Path('src').parent`) it is not read.
-                "dirname" if call && parts.is_empty() => ups += 1,
-                "parent" if attribute && parts.is_empty() => ups += 1,
+                "dirname" if call && parts.is_empty() => ups = ups.checked_add(1)?,
+                "parent" if attribute && parts.is_empty() => ups = ups.checked_add(1)?,
                 "parents" if attribute && parts.is_empty() => parents_pending = 3,
                 // These return a `str` path, so a `Path` inside them is fine.
                 "join" | "abspath" | "realpath" | "normpath" | "fspath" | "str" if call => {
@@ -570,7 +570,7 @@ fn read_entry(tokens: &[Tok], vars: &PathVars, use_at: usize) -> Option<PathValu
                     parts.clone_from(&value.edit.parts);
                     if let Some(up) = value.edit.from_module_dir {
                         from_file = true;
-                        ups = up + 1;
+                        ups = up.checked_add(1)?;
                     }
                 }
             },
