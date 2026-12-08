@@ -2022,7 +2022,7 @@ fn check_help_is_one_screen_and_all_is_the_full_reference() -> Result<(), String
         "--format FORMAT",
         "--json",
         "--mode MODE",
-        "instant, draft (default), fast, deep, or ready",
+        "instant, draft (default), fast (same as draft), deep, or",
         "--root PATH",
         // #10515: discover the shipped analysis budget and recover before a
         // first run reaches it. Repo seam walks bypass that budget.
