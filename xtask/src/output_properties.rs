@@ -21,8 +21,9 @@
 //! check, and the class vocabulary check reads `json` and `sarif`; human,
 //! full human, GitHub and the context packet get only the forbidden-word scan
 //! (no schema is asserted for them). SARIF refusal documents and documents
-//! cut by `RIPR_SARIF_RESULTS_BYTES` are not rendered here. The envelope subset does not set `additionalProperties: false`; the
-//! OASIS schema does, so unexpected extra SARIF fields are rejected there.
+//! cut by `RIPR_SARIF_RESULTS_BYTES` are not rendered here. The envelope
+//! subset does not set `additionalProperties: false`; the OASIS schema does,
+//! so unexpected extra SARIF fields are rejected there.
 //! Every committed `fixtures/*/expected/sarif.json` golden is also validated
 //! against the OASIS schema.
 //!
@@ -449,7 +450,8 @@ fn check_schemas(rendered: &Rendered) -> Result<(), String> {
 /// the producer to the shapes `docs/OUTPUT_SCHEMA.md` documents, so a renamed
 /// or retyped field fails here instead of reaching consumers unnoticed. They
 /// mirror `related_test_json`, `canonical_gap_json` and `flow_sink_json` in
-/// `crates/ripr/src/output/json/report.rs`.
+/// `crates/ripr/src/output/json/report.rs`. `canonical_gap.owner` may be
+/// empty: the Perl preview projection emits `""` for an unnamed owner.
 const FINDING_SHAPE_PINS: &str = r##"{
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
@@ -529,7 +531,7 @@ const FINDING_SHAPE_PINS: &str = r##"{
         "id": { "type": "string", "minLength": 1 },
         "language": { "type": "string", "minLength": 1 },
         "file": { "type": "string", "minLength": 1 },
-        "owner": { "type": "string", "minLength": 1 },
+        "owner": { "type": "string" },
         "behavior_kind": { "type": "string", "minLength": 1 },
         "probe_kind": { "type": "string", "minLength": 1 },
         "normalized_discriminator": { "type": "string", "minLength": 1 }
@@ -1148,6 +1150,45 @@ mod negative {
             })?;
             if validate(&text, &pins).is_ok() {
                 return Err(format!("{name}: the finding shape pins accepted the drift"));
+            }
+        }
+        Ok(())
+    }
+
+    /// `check_schemas` itself must apply the pins to both JSON renders, so a
+    /// drifted related-test row in either fails the property run.
+    #[test]
+    fn schema_check_applies_the_finding_shape_pins_to_json_and_terse() -> Result<(), String> {
+        for format in ["json", "json_terse"] {
+            let mut rendered = one_fn_sample()?;
+            check_schemas(&rendered)?;
+            let entry = rendered
+                .by_format
+                .iter_mut()
+                .find(|(name, _)| *name == format)
+                .ok_or_else(|| format!("no {format} render"))?;
+            let mut value: Value =
+                serde_json::from_str(&entry.1).map_err(|error| error.to_string())?;
+            let row = value
+                .pointer_mut("/findings/0/related_tests/0")
+                .and_then(Value::as_object_mut)
+                .ok_or_else(|| format!("{format} sample has no related-test row"))?;
+            // A full row renames `oracle_strength`; a terse `table_row`
+            // reference is retyped, since its core fields live in the table.
+            if let Some(strength) = row.remove("oracle_strength") {
+                row.insert("oracleStrength".to_string(), strength);
+            } else if row.contains_key("table_row") {
+                row.insert("table_row".to_string(), Value::from("0"));
+            } else {
+                return Err(format!("{format} row has neither form: {row:?}"));
+            }
+            entry.1 = serde_json::to_string(&value).map_err(|error| error.to_string())?;
+            match check_schemas(&rendered) {
+                Ok(()) => return Err(format!("{format}: drifted row was accepted")),
+                Err(error) if error.contains("pinned finding sub-object shapes") => {}
+                Err(error) => {
+                    return Err(format!("{format}: rejected for another reason: {error}"));
+                }
             }
         }
         Ok(())
