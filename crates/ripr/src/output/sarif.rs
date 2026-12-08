@@ -742,6 +742,10 @@ const SARIF_ANALYSIS_INCOMPLETE_NOTIFICATION_ID: &str = "analysis_incomplete";
 /// end of what it could read.
 fn insert_incomplete_analysis_notification(run: &mut Value, outcome: &AnalysisOutcome) {
     let kind = outcome.kind.as_str();
+    let failed = matches!(
+        outcome.kind,
+        AnalysisOutcomeKind::AnalysisFailed | AnalysisOutcomeKind::UnsupportedInput
+    );
     run["tool"]["driver"]["notifications"] = json!([
         {
             "id": SARIF_ANALYSIS_INCOMPLETE_NOTIFICATION_ID,
@@ -752,17 +756,14 @@ fn insert_incomplete_analysis_notification(run: &mut Value, outcome: &AnalysisOu
     ]);
     run["invocations"] = json!([
         {
-            // ripr could not analyze the requested input at all: SARIF's
-            // unsuccessful-execution signal. A partial run did execute, and
-            // its error-level notification is SARIF's signal that the result
-            // set is not comprehensive (SARIF 2.1.0 Appendix I).
-            "executionSuccessful": !matches!(
-                outcome.kind,
-                AnalysisOutcomeKind::AnalysisFailed | AnalysisOutcomeKind::UnsupportedInput
-            ),
+            // ripr could not analyze the requested input at all: an
+            // unsuccessful execution with an error (SARIF 2.1.0 3.20.14,
+            // 3.20.21). A partial run did execute and its results are
+            // probably valid: a warning (3.58.6).
+            "executionSuccessful": !failed,
             "toolExecutionNotifications": [
                 {
-                    "level": "error",
+                    "level": if failed { "error" } else { "warning" },
                     "descriptor": { "id": SARIF_ANALYSIS_INCOMPLETE_NOTIFICATION_ID },
                     "message": {
                         "text": format!(

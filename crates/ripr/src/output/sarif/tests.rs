@@ -715,8 +715,8 @@ fn sarif_discloses_incomplete_zero_finding_outcome_at_run_level() -> Result<(), 
         "unresolved_conflict_markers"
     );
     // #17337: code scanning reads `invocations`, not ripr's properties, so
-    // the incomplete run also carries an error-level notification there, and
-    // input ripr could not analyze is an unsuccessful execution.
+    // the incomplete run also carries a notification there; input ripr could
+    // not analyze is an unsuccessful execution with an error.
     let invocation = &sarif["runs"][0]["invocations"][0];
     assert_eq!(invocation["executionSuccessful"], false);
     let notification = &invocation["toolExecutionNotifications"][0];
@@ -765,7 +765,7 @@ fn sarif_discloses_incomplete_zero_finding_outcome_at_run_level() -> Result<(), 
     assert_eq!(partial_invocation["executionSuccessful"], true);
     assert_eq!(
         partial_invocation["toolExecutionNotifications"][0]["level"],
-        "error"
+        "warning"
     );
     assert_eq!(
         partial_invocation["toolExecutionNotifications"][0]["properties"]["analysis_outcome"],
