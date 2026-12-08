@@ -169,6 +169,19 @@ fn leaf_rows(document: &serde_json::Value) -> Result<Vec<&serde_json::Value>, St
         .collect())
 }
 
+/// Gate's machine rows are scoped, but its human page documents both forms.
+fn human_leaf_rows(document: &serde_json::Value) -> Result<Vec<&serde_json::Value>, String> {
+    Ok(leaf_rows(document)?
+        .into_iter()
+        .filter(|row| {
+            !matches!(
+                row["path"].as_str(),
+                Some("gate" | "gate evaluate" | "gate check")
+            )
+        })
+        .collect())
+}
+
 fn run_ripr_text(args: &[&str]) -> Result<(bool, String, String), String> {
     let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
         .args(args)
@@ -189,12 +202,9 @@ fn shared_body_leaf_rows_list_only_the_leaf_flags() -> Result<(), String> {
     let leaves = leaf_rows(&document)?;
     assert_eq!(
         leaves.len(),
-        23,
+        26,
         "every option_section leaf of a leaf-scoped family is leaf_section"
     );
-    // No shared-body row remains for these families. Other families (for
-    // example `gate`, whose body documents both subcommands) may still
-    // share a body.
     let families: Vec<&str> = leaves
         .iter()
         .filter_map(|row| row["path"].as_str()?.split(' ').next())
@@ -277,7 +287,7 @@ fn every_leaf_row_flag_is_accepted_by_the_leaf_parser() -> Result<(), String> {
 fn every_leaf_usage_flag_is_in_the_leaf_row() -> Result<(), String> {
     let document = catalog()?;
     let mut checked = 0;
-    for row in leaf_rows(&document)? {
+    for row in human_leaf_rows(&document)? {
         let path = row["path"].as_str().ok_or("path missing")?;
         let names = flag_names(row);
         let mut args: Vec<&str> = path.split(' ').collect();
@@ -320,7 +330,7 @@ fn leaf_help_is_scoped_and_family_help_is_unchanged() -> Result<(), String> {
     let (_, family_stdout, _) = run_ripr_text(&["help", "reports"])?;
     assert!(family_stdout.contains("Kani result options:"));
     assert!(family_stdout.contains("Index options:"));
-    for row in leaf_rows(&document)? {
+    for row in human_leaf_rows(&document)? {
         let path = row["path"].as_str().ok_or("path missing")?;
         let words: Vec<&str> = path.split(' ').collect();
         let mut via_flag = words.clone();
@@ -354,26 +364,92 @@ fn leaf_help_is_scoped_and_family_help_is_unchanged() -> Result<(), String> {
     Ok(())
 }
 
-/// #14086: `gate check` and `gate evaluate` print the gate help, so their rows
-/// carry its flags. The body documents both subcommands, so all three gate
-/// rows say `shared_help_body` rather than claiming the union as their own.
+/// Gate keeps one human help page. Probe every documented gate option on
+/// all three spellings, including the implicit evaluator. The sentinel stops
+/// each accepted flag at parsing, before a report or analysis can run.
 #[test]
-fn gate_rows_carry_the_shared_gate_flags() -> Result<(), String> {
+fn gate_rows_match_the_gate_parsers() -> Result<(), String> {
+    const SENTINEL: &str = "--zz-catalog-probe";
     let document = catalog()?;
     let commands = document["commands"].as_array().ok_or("commands missing")?;
-    for path in ["gate", "gate check", "gate evaluate"] {
-        let row = commands
+    let row = |path: &str| {
+        commands
             .iter()
             .find(|row| row["path"] == path)
-            .ok_or_else(|| format!("{path} missing from help --json"))?;
-        assert_eq!(row["flags_scope"], "shared_help_body", "{path}");
+            .ok_or("gate row missing")
+    };
+    let check = row("gate check")?;
+    let evaluate = row("gate evaluate")?;
+    assert_eq!(row("gate")?["flags"], evaluate["flags"]);
+    let names = [
+        "--acknowledgement-label",
+        "--acknowledgements",
+        "--agent-receipt",
+        "--agent-verify",
+        "--base",
+        "--baseline",
+        "--exception-policy",
+        "--gap-ledger",
+        "--guidance-out",
+        "--head",
+        "--label",
+        "--labels-json",
+        "--mode",
+        "--mutation-calibration",
+        "--out",
+        "--out-md",
+        "--pr-guidance",
+        "--recommendation-calibration",
+        "--repo-exposure",
+        "--root",
+        "--sarif-policy",
+        "--suppression-policy",
+        "--timeout-ms",
+    ];
+    let catalog_names: std::collections::BTreeSet<_> = flag_names(check)
+        .into_iter()
+        .chain(flag_names(evaluate))
+        .collect();
+    assert_eq!(
+        catalog_names,
+        names.map(str::to_owned).into_iter().collect()
+    );
+    for path in ["gate", "gate check", "gate evaluate"] {
+        let row = row(path)?;
+        assert_eq!(row["flags_scope"], "leaf_section");
         let flags = row["flags"].as_array().ok_or("flags missing")?;
-        for name in ["--base", "--mode", "--root", "--pr-guidance", "--out-md"] {
-            let flag = flags
-                .iter()
-                .find(|flag| flag["name"] == name)
-                .ok_or_else(|| format!("{path} lost {name}: {:?}", flag_names(row)))?;
-            assert_eq!(flag["takes_value"], true, "{path} {name}");
+        for name in names {
+            let value = match name {
+                "--root" => ".",
+                "--mode" => "visible-only",
+                "--timeout-ms" => "1",
+                _ => "x",
+            };
+            let mut args: Vec<_> = path.split(' ').collect();
+            args.extend([name, value, SENTINEL]);
+            let output = run_ripr(&args)?;
+            let refused = if let Some(flag) = flags.iter().find(|flag| flag["name"] == name) {
+                assert_eq!(flag["takes_value"], true, "{path} {name}");
+                assert_eq!(
+                    flag["required"],
+                    path == "gate check" && name == "--base",
+                    "{path} {name}"
+                );
+                assert_eq!(
+                    flag["repeatable"],
+                    matches!(name, "--label" | "--acknowledgement-label"),
+                    "{path} {name}"
+                );
+                SENTINEL
+            } else {
+                name
+            };
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(2), "{args:?}");
+            assert!(
+                stderr.contains(&format!("unknown {path} argument {refused:?}")),
+                "{args:?}: {stderr}"
+            );
         }
     }
     Ok(())
