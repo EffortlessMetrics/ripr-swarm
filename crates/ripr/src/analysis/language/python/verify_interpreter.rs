@@ -29,20 +29,23 @@
 //!
 //! - A `src/`-layout project (#15619) imports its package by its bare name
 //!   only when it is installed or put on the import path. When the test (or
-//!   a `conftest.py` beside the project or test) imports a `src` package by
-//!   its bare name and neither is statically established, a pytest route
+//!   a `conftest.py` pytest loads for it) may need that bare import (it is
+//!   not shown otherwise, #17314) and neither is statically established, a
+//!   pytest route
 //!   drops from `high` to `medium`: run from the project directory, pytest
 //!   fails with `found no collectors`. A test importing through `src.` keeps
 //!   `high`, because `python -m pytest` puts the project directory on
 //!   `sys.path` and `src` resolves as a namespace package. Established
-//!   means a pytest `pythonpath` setting naming `src`, a `conftest.py` beside
-//!   the project or test that edits `sys.path`, or the venv's site-packages
-//!   holding the package or a `.pth` / `__editable__` install hook.
+//!   means a pytest `pythonpath` setting naming `src`, a `conftest.py` from
+//!   the project directory down to the test's that edits `sys.path`, or the
+//!   venv's site-packages holding the package or a `.pth` / `__editable__`
+//!   install hook.
 //!
 //! Detection reads directory listings, `pyvenv.cfg`, `.pth` files and the
 //! project files named above only. It never runs
 //! the interpreter or any code from the checkout.
 
+mod import_scan;
 use crate::analysis::python_env::{
     VenvPytest, project_venv_pytest, project_venv_python, project_venv_site_packages,
 };
@@ -146,7 +149,7 @@ pub(super) fn apply_at(root: &Path, findings: &mut [Finding]) {
             });
         let Some((dir, foreign)) = nested else {
             root_decision.rewrite_evidence(&mut finding.evidence, &[]);
-            cap_unestablished_src_import(root, &mut finding.evidence);
+            cap_unestablished_src_import(root, None, &mut finding.evidence);
             continue;
         };
         let decision = decisions
@@ -156,14 +159,16 @@ pub(super) fn apply_at(root: &Path, findings: &mut [Finding]) {
         if decision.venv_python.is_none() && root_decision.venv_python.is_some() {
             cap_confidence(&mut finding.evidence, "medium");
         }
-        cap_unestablished_src_import(&root.join(&dir), &mut finding.evidence);
+        cap_unestablished_src_import(&root.join(&dir), Some(&dir), &mut finding.evidence);
     }
 }
 
 /// #15619: a pytest route run from `project` whose package lives under
 /// `src/` cannot import it unless something puts it on the import path.
 /// When nothing statically does, the route is not `high`.
-fn cap_unestablished_src_import(project: &Path, evidence: &mut [String]) {
+/// `nested_dir` is the project directory relative to the analysis root when
+/// the project is nested; the test-file evidence is rebased onto it once.
+fn cap_unestablished_src_import(project: &Path, nested_dir: Option<&str>, evidence: &mut [String]) {
     let pytest_route = evidence
         .iter()
         .find_map(|line| line.strip_prefix(SUGGESTED))
@@ -187,7 +192,16 @@ fn cap_unestablished_src_import(project: &Path, evidence: &mut [String]) {
     let test_file = evidence
         .iter()
         .find_map(|line| line.strip_prefix(TEST_FILE))
-        .map(Path::new);
+        .map(|file| {
+            let prefix = nested_dir.map(|dir| format!("{dir}/"));
+            match prefix
+                .as_deref()
+                .and_then(|prefix| file.strip_prefix(prefix))
+            {
+                Some(rebased) => Path::new(rebased),
+                None => Path::new(file),
+            }
+        });
     if src_import_unestablished(project, test_file) {
         cap_confidence(evidence, "medium");
     }
@@ -215,13 +229,18 @@ fn src_import_unestablished(project: &Path, test_file: Option<&Path>) -> bool {
         || venv_installs_any(project, &packages))
 }
 
-/// Whether the test module, or a `conftest.py` pytest loads beside the project
-/// or the test, imports one of `packages` by its bare name (`import acme`,
-/// `from acme.price import ...`). Only a bare import needs `src` on the import
-/// path: `python -m pytest` puts the project directory on `sys.path`, so
+/// Whether the test module, or a `conftest.py` pytest loads for it (see
+/// [`conftest_dirs`]), may need `src` itself on the import path. This fails
+/// closed (#17314): only a positive reading keeps the route `high`.
+///
+/// `python -m pytest` puts the project directory on `sys.path`, so
 /// `from src.pricing import ...` resolves `src` as a namespace package, and a
-/// test importing nothing from `src` needs nothing. An unreadable test module
-/// is not evidence that the import is unneeded, so it counts as bare.
+/// standard-library or installed module needs nothing. Any of these counts as
+/// a need: a bare import of one of `packages`; an import of a module that
+/// lives beside the project or test, or a relative import (a helper whose own
+/// imports are not read); `importlib.import_module` or `__import__` of such a
+/// module or of anything but a complete plain string literal; the name
+/// `pytest_plugins` in code; and a module that cannot be read or tokenized.
 fn test_imports_bare_src_package(
     project: &Path,
     test_file: Option<&Path>,
@@ -234,41 +253,37 @@ fn test_imports_bare_src_package(
     let Ok(test_text) = std::fs::read_to_string(project.join(test_file)) else {
         return true;
     };
+    let dirs = conftest_dirs(project, test_dir);
     let mut texts = vec![test_text];
-    let mut conftests = vec![project.join("conftest.py")];
-    if let Some(test_dir) = test_dir {
-        conftests.push(project.join(test_dir).join("conftest.py"));
+    for conftest in dirs.iter().map(|dir| dir.join("conftest.py")) {
+        match std::fs::read_to_string(&conftest) {
+            Ok(text) => texts.push(text),
+            // An absent conftest loads nothing; one that exists but cannot be
+            // read may import anything.
+            Err(_) if !conftest.exists() => {}
+            Err(_) => return true,
+        }
     }
-    texts.extend(
-        conftests
-            .iter()
-            .filter_map(|path| std::fs::read_to_string(path).ok()),
-    );
+    let local = |head: &str| {
+        if head == "src" {
+            return false;
+        }
+        let module = format!("{head}.py");
+        dirs.iter()
+            .any(|dir| dir.join(&module).is_file() || dir.join(head).is_dir())
+    };
+    let needs = |head: &str| packages.iter().any(|package| package == head) || local(head);
     texts.iter().any(|text| {
-        imported_module_heads(text).any(|head| packages.iter().any(|package| package == head))
-    })
-}
-
-/// The first dotted segment of each absolute module named by an `import` or
-/// `from ... import` statement at the start of a line. Relative imports
-/// (`from . import x`) name no top-level module and are skipped.
-fn imported_module_heads(text: &str) -> impl Iterator<Item = &str> {
-    text.lines().flat_map(|line| {
-        let line = line.trim();
-        let modules: Vec<&str> = if let Some(rest) = line.strip_prefix("from ") {
-            rest.split_whitespace().next().into_iter().collect()
-        } else if let Some(rest) = line.strip_prefix("import ") {
-            rest.split(',')
-                .filter_map(|item| item.split_whitespace().next())
-                .collect()
-        } else {
-            Vec::new()
+        let Some(facts) = import_scan::scan(text) else {
+            return true;
         };
-        modules
-            .into_iter()
-            .filter(|module| !module.starts_with('.'))
-            .filter_map(|module| module.split('.').next())
-            .filter(|head| !head.is_empty())
+        facts.relative
+            || facts.pytest_plugins
+            || facts.heads.iter().any(|head| needs(head))
+            || facts
+                .dynamic
+                .iter()
+                .any(|head| head.as_deref().is_none_or(&needs))
     })
 }
 
@@ -337,16 +352,33 @@ fn names_src(value: &str) -> bool {
         .any(|token| matches!(token.trim_end_matches('/'), "src" | "./src"))
 }
 
-/// A `conftest.py` at the project directory or the test's directory that
-/// edits `sys.path`. Whether the edit names `src` is not checked: any edit is
-/// treated as establishing the import, so this never under-reports.
-fn conftest_edits_sys_path(project: &Path, test_dir: Option<&Path>) -> bool {
+/// The directories whose `conftest.py` pytest loads for a test in `test_dir`:
+/// the project directory and every directory from it down to `test_dir`
+/// (`tests/` and `tests/unit/` for `tests/unit/test_x.py`). The walk stays
+/// inside the project; a `..` or absolute component ends it.
+fn conftest_dirs(project: &Path, test_dir: Option<&Path>) -> Vec<std::path::PathBuf> {
     let mut dirs = vec![project.to_path_buf()];
-    if let Some(test_dir) = test_dir {
-        dirs.push(project.join(test_dir));
+    let mut current = project.to_path_buf();
+    for component in test_dir.into_iter().flat_map(Path::components) {
+        let std::path::Component::Normal(name) = component else {
+            break;
+        };
+        current.push(name);
+        dirs.push(current.clone());
     }
-    dirs.iter().any(|dir| {
-        std::fs::read_to_string(dir.join("conftest.py")).is_ok_and(|text| text.contains("sys.path"))
+    dirs
+}
+
+/// A `conftest.py` pytest loads for the test (see [`conftest_dirs`]) whose
+/// code adds a `src` directory to `sys.path` (`sys.path.insert(0, "src")`).
+/// A comment, `print(sys.path)` or an edit naming another directory is not
+/// evidence.
+fn conftest_edits_sys_path(project: &Path, test_dir: Option<&Path>) -> bool {
+    conftest_dirs(project, test_dir).iter().any(|dir| {
+        std::fs::read_to_string(dir.join("conftest.py"))
+            .ok()
+            .and_then(|text| import_scan::scan(&text))
+            .is_some_and(|facts| facts.adds_src_to_path)
     })
 }
 
