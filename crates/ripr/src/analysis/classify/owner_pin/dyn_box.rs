@@ -821,6 +821,7 @@ fn candidate_returns(
     name: &str,
     method: bool,
     self_type: Option<&str>,
+    modules: &[String],
     test: &TestSummary,
 ) -> Vec<DeclaredReturn> {
     let candidates: Vec<_> = index
@@ -830,9 +831,12 @@ fn candidate_returns(
         .collect();
     // #17310: a name an alias in the test's scope binds (`use shapes::Square
     // as Circle;`, `type Circle = ..`) may not be the type it spells, so it
-    // narrows nothing.
+    // narrows nothing. #17315: a path spelled before it (`modules`) is read
+    // as that path.
     let own: Vec<_> = self_type
-        .filter(|self_type| !super::super::related_tests::name_may_be_alias(self_type, test, index))
+        .filter(|self_type| {
+            !super::super::related_tests::path_may_be_alias(modules, self_type, test, index)
+        })
         .map(|self_type| {
             candidates
                 .iter()
@@ -1165,7 +1169,12 @@ fn initializer_returns_typed(
     let Some(open) = final_call_open(call) else {
         return Vec::new();
     };
-    let callee = call[..open].trim_end();
+    let spelled = call[..open].trim_end();
+    // #17315: a path call spelled with spaces around `::` (`shapes :: al ::
+    // Circle::new`) or a bare qualified self type (`<shapes::al::Circle>::new`)
+    // names the same function as its compact path.
+    let compact = compact_path_callee(spelled);
+    let callee = compact.as_deref().unwrap_or(spelled);
     let name_start = callee
         .char_indices()
         .rev()
@@ -1183,6 +1192,7 @@ fn initializer_returns_typed(
         return Vec::new();
     }
     let qualifier = callee[..name_start].trim_end();
+    let mut modules: Vec<String> = Vec::new();
     let self_type = if method {
         let at = (binding.as_ptr() as usize).saturating_sub(test.body.as_ptr() as usize);
         local_concrete_type(
@@ -1193,12 +1203,44 @@ fn initializer_returns_typed(
             depth,
         )
     } else {
-        qualifier
+        let mut path: Vec<String> = qualifier
             .strip_suffix("::")
-            .map(|path| path.rsplit("::").next().unwrap_or(path).to_owned())
-            .filter(|ty| ty != "Self" && is_plain_identifier(ty))
+            .map(|path| path.split("::").map(str::to_owned).collect())
+            .unwrap_or_default();
+        let ty = path
+            .pop()
+            .filter(|ty| ty != "Self" && is_plain_identifier(ty));
+        modules = path;
+        ty
     };
-    candidate_returns(index, name, method, self_type.as_deref(), test)
+    candidate_returns(index, name, method, self_type.as_deref(), &modules, test)
+}
+
+/// #17315: `callee` as a compact path, when it is a path spelled with
+/// whitespace around `::` or whose first segment is a bare type in angle
+/// brackets (`<shapes::al::Circle>::new` reads `shapes::al::Circle::new`).
+/// `None` for any other spelling, including a qualified self type with a
+/// trait (`<T as Tr>::f`) or generic arguments, which name another impl or a
+/// specialisation.
+fn compact_path_callee(callee: &str) -> Option<String> {
+    let callee = callee.trim();
+    let path = if callee.starts_with('<') {
+        let close = matching_close(callee, 0, b'<', b'>')?;
+        let inner = &callee[1..close];
+        if inner.contains(['<', '>']) || inner.split_whitespace().any(|word| word == "as") {
+            return None;
+        }
+        format!("{}{}", inner.trim(), &callee[close + 1..])
+    } else {
+        callee.to_owned()
+    };
+    let compact = path
+        .split("::")
+        .map(str::trim)
+        .collect::<Vec<_>>()
+        .join("::");
+    (compact != callee && compact.split("::").all(is_plain_identifier) && !compact.is_empty())
+        .then_some(compact)
 }
 
 /// #15752: the declared return types of the workspace methods a method-call
@@ -1228,7 +1270,22 @@ pub(in crate::analysis::classify) fn method_call_receiver_returns(
         .map_or(0, |(offset, character)| offset + character.len_utf8());
     let name = &callee[name_start..];
     let before = callee[..name_start].trim_end();
-    if !is_plain_identifier(name) || !before.ends_with('.') || before.ends_with("..") {
+    if !is_plain_identifier(name) {
+        return Vec::new();
+    }
+    // #17315: a type-qualified call (`shapes::al::Circle::new(3).area()`)
+    // returns what that type's function, or every function of that name
+    // when the path may be an alias, declares.
+    if before.ends_with("::") {
+        let Some(mut path) = path_qualifier_before(callee, name_start) else {
+            return Vec::new();
+        };
+        let Some(self_type) = path.pop().filter(|ty| ty != "Self") else {
+            return Vec::new();
+        };
+        return candidate_returns(index, name, false, Some(&self_type), &path, test);
+    }
+    if !before.ends_with('.') || before.ends_with("..") {
         return Vec::new();
     }
     // `c.dup().area()` with `c` a local ripr can type reads that type's
@@ -1243,7 +1300,51 @@ pub(in crate::analysis::classify) fn method_call_receiver_returns(
         || !inner[..inner_start].trim_end().ends_with(['.', ':', ')']))
     .then(|| local_concrete_type(test, &inner[inner_start..], at, index, 0))
     .flatten();
-    candidate_returns(index, name, true, self_type.as_deref(), test)
+    candidate_returns(index, name, true, self_type.as_deref(), &[], test)
+}
+
+/// #17315: the path segments a type-qualified call spells before the name
+/// starting at byte `name_start` of `text`, outermost first and ending in
+/// the type: `shapes::al::Circle` for `shapes :: al :: Circle::new` or
+/// `<shapes::al::Circle>::new`. `None` when a segment is not a plain
+/// identifier, or for a turbofish (`Vec::<u8>::new`) or a qualified self
+/// type with a trait (`<T as Tr>::f`).
+fn path_qualifier_before(text: &str, name_start: usize) -> Option<Vec<String>> {
+    let mut segments = Vec::new();
+    let mut rest = text[..name_start].trim_end();
+    while let Some(before) = rest.strip_suffix("::") {
+        let before = before.trim_end();
+        if let Some(inner_end) = before.strip_suffix('>') {
+            let open = inner_end.rfind('<')?;
+            let inner = &inner_end[open + 1..];
+            if inner.split_whitespace().any(|word| word == "as")
+                || inner_end[..open].trim_end().ends_with("::")
+            {
+                return None;
+            }
+            for segment in inner.rsplit("::") {
+                let segment = segment.trim();
+                if !is_plain_identifier(segment) {
+                    return None;
+                }
+                segments.push(segment.to_owned());
+            }
+            break;
+        }
+        let start = before
+            .char_indices()
+            .rev()
+            .find(|&(_, character)| !(character.is_alphanumeric() || character == '_'))
+            .map_or(0, |(offset, character)| offset + character.len_utf8());
+        let segment = &before[start..];
+        if !is_plain_identifier(segment) {
+            return None;
+        }
+        segments.push(segment.to_owned());
+        rest = before[..start].trim_end();
+    }
+    segments.reverse();
+    (!segments.is_empty()).then_some(segments)
 }
 
 /// #15752: whether `receiver` is a local with no `let` binding in `test`
