@@ -40,6 +40,13 @@ fn a_return_or_later_read_that_can_carry_the_write_is_not_read() {
     assert_eq!(read(&owner_with("return { ...cart };"), WRITE), None);
     assert_eq!(read(&owner_with("return cart.dirty ? 1 : 0;"), WRITE), None);
     assert_eq!(read(&owner_with("return cart[key];"), WRITE), None);
+    // A later method call runs with the whole object as `this`.
+    assert_eq!(read(&owner_with("return cart.total();"), WRITE), None);
+    assert_eq!(
+        read(&owner_with("return cart.items.join(\",\");"), WRITE),
+        None
+    );
+    assert_eq!(read(&owner_with("return cart.summary?.();"), WRITE), None);
 }
 
 #[test]

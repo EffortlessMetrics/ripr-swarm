@@ -66,12 +66,45 @@ pub(crate) fn assigned_parameter_field_unreturned(
     if whole_object_escapes {
         return None;
     }
-    // The written field is not named again after the changed line.
+    // The written field is not named again after the changed line, and no
+    // later statement calls a method on the parameter or one of its members:
+    // `cart.total()` runs with the whole object as `this` and can read the
+    // write (graphite review on #17679).
     let after = masked.get(line_end..)?;
-    if ts_references_identifier(after, field) {
+    if ts_references_identifier(after, field) || member_call_after(after, root) {
         return None;
     }
     Some((root.to_string(), field.to_string()))
+}
+
+/// Whether `text` calls a member chain rooted at `root` (`root.m(`,
+/// `root.a.m(`, `root?.m(`, `root.m?.(`).
+fn member_call_after(text: &str, root: &str) -> bool {
+    identifier_offsets(text, root).iter().any(|at| {
+        let mut rest = &text[at + root.len()..];
+        loop {
+            let trimmed = rest.trim_start();
+            let Some(after_dot) = trimmed
+                .strip_prefix("?.")
+                .or_else(|| trimmed.strip_prefix("!."))
+                .or_else(|| trimmed.strip_prefix('.'))
+            else {
+                return trimmed.starts_with('(');
+            };
+            let after_dot = after_dot.trim_start();
+            if after_dot.starts_with('(') {
+                // `root.m?.(`: an optional call.
+                return true;
+            }
+            let name_len = after_dot
+                .find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+                .unwrap_or(after_dot.len());
+            if name_len == 0 {
+                return false;
+            }
+            rest = &after_dot[name_len..];
+        }
+    })
 }
 
 /// `root.a.b = value;` split into `root` and `b`. Compound assignments,
