@@ -65,14 +65,10 @@ fn parse_show_options(args: &[String]) -> Result<ConfigShowOptions, String> {
             }
             "--root" => {
                 let Some((value, after_value)) = tail.split_first() else {
-                    return Err(
-                        "missing value for --root; pass a value right after it".to_string()
-                    );
+                    return Err("missing value for --root; pass a value right after it".to_string());
                 };
                 if value == "--root" || value == "--json" {
-                    return Err(
-                        "missing value for --root; pass a value right after it".to_string()
-                    );
+                    return Err("missing value for --root; pass a value right after it".to_string());
                 }
                 let reconciled = reconcile_root(
                     root.as_deref().unwrap_or(Path::new(".")),
