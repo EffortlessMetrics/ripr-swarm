@@ -281,6 +281,13 @@ fn symlinked_path_edit_resolves_through_the_file_system() -> Result<(), String> 
     let bare = "from acme.price import discount\n\n\ndef test_discount():\n    assert discount(10, 10) > 0\n";
     for (name, inserted, expected) in [
         ("jump/../src through a symlink", "jump/../src", "medium"),
+        // `'prefix' 'alias'` is the one string `prefixalias`, not the
+        // `prefix/alias` symlink to the project's `src`.
+        (
+            "adjacent literals beside a symlink to src",
+            "prefix' 'alias",
+            "medium",
+        ),
         ("project src", "src", "high"),
     ] {
         let conftest = format!("import sys\nsys.path.insert(0, '{inserted}')\n");
@@ -297,6 +304,10 @@ fn symlinked_path_edit_resolves_through_the_file_system() -> Result<(), String> 
             .map_err(|error| format!("{name}: drop flat test: {error}"))?;
         std::os::unix::fs::symlink("decoy/inner", root.join("jump"))
             .map_err(|error| format!("{name}: symlink: {error}"))?;
+        std::fs::create_dir_all(root.join("prefix"))
+            .map_err(|error| format!("{name}: prefix dir: {error}"))?;
+        std::os::unix::fs::symlink("../src", root.join("prefix/alias"))
+            .map_err(|error| format!("{name}: alias symlink: {error}"))?;
         fixture_git_ok(&root, &["add", "-A"])?;
         fixture_git_ok(&root, &["commit", "-q", "-m", "nest test"])?;
         let (command, confidence) = route_from(&root, "HEAD~2")?;
@@ -316,7 +327,128 @@ fn symlinked_path_edit_resolves_through_the_file_system() -> Result<(), String> 
 fn intermediate_conftest_imports_and_path_edits_count() -> Result<(), String> {
     let through_src = "from src.acme.price import discount\n\n\ndef test_discount():\n    assert discount(10, 10) > 0\n";
     let bare = "from acme.price import discount\n\n\ndef test_discount():\n    assert discount(10, 10) > 0\n";
-    let cases: [Case; 24] = [
+    let cases: [Case; 35] = [
+        (
+            "module-level ROOT from __file__, stringified",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import sys\nfrom pathlib import Path\nROOT = Path(__file__).resolve().parent.parent\nsys.path.insert(0, str(ROOT / 'src'))\n",
+                ),
+            ],
+            "high",
+        ),
+        (
+            "module-level ROOT used as a Path object entry",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import sys\nfrom pathlib import Path\nROOT = Path(__file__).resolve().parent.parent\nsys.path.insert(0, ROOT / 'src')\n",
+                ),
+            ],
+            "medium",
+        ),
+        (
+            "SRC variable joined from __file__",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import os, sys\nSRC = os.path.join(os.path.dirname(__file__), '..', 'src')\nsys.path.insert(0, SRC)\n",
+                ),
+            ],
+            "high",
+        ),
+        (
+            "ROOT bound twice",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import sys\nfrom pathlib import Path\nROOT = Path(__file__).resolve().parent.parent\nROOT = Path('/elsewhere')\nsys.path.insert(0, str(ROOT / 'src'))\n",
+                ),
+            ],
+            "medium",
+        ),
+        (
+            "ROOT from the environment",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import os, sys\nROOT = os.environ['ROOT']\nsys.path.insert(0, os.path.join(ROOT, 'src'))\n",
+                ),
+            ],
+            "medium",
+        ),
+        (
+            "parents[1] of the conftest",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import sys\nfrom pathlib import Path\nsys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))\n",
+                ),
+            ],
+            "high",
+        ),
+        (
+            "parents[0] of the conftest is tests",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import sys\nfrom pathlib import Path\nsys.path.insert(0, str(Path(__file__).resolve().parents[0] / 'src'))\n",
+                ),
+            ],
+            "medium",
+        ),
+        (
+            "tuple extend holding vendor and src",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import sys\nsys.path.extend(('vendor', 'src'))\n",
+                ),
+            ],
+            "high",
+        ),
+        (
+            "parenthesized string extend adds characters",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import sys\nsys.path.extend(('src'))\n",
+                ),
+            ],
+            "medium",
+        ),
+        (
+            "a Path object entry is ignored by the path finder",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import sys\nfrom pathlib import Path\nsys.path.insert(0, Path('src'))\n",
+                ),
+            ],
+            "medium",
+        ),
+        (
+            "str of a Path names the project src",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import sys\nfrom pathlib import Path\nsys.path.insert(0, str(Path('src')))\n",
+                ),
+            ],
+            "high",
+        ),
         (
             "adjacent literals concatenate into .src",
             vec![
@@ -362,7 +494,7 @@ fn intermediate_conftest_imports_and_path_edits_count() -> Result<(), String> {
             "high",
         ),
         (
-            "sys.path edit joining src under an unknown variable base",
+            "sys.path edit joining src under a vendor variable base",
             vec![
                 ("tests/unit/test_price.py", bare),
                 (
@@ -501,7 +633,7 @@ fn intermediate_conftest_imports_and_path_edits_count() -> Result<(), String> {
             "high",
         ),
         (
-            "sys.path edit from a variable",
+            "sys.path edit from a module-level literal variable",
             vec![
                 ("tests/unit/test_price.py", bare),
                 (
@@ -509,7 +641,7 @@ fn intermediate_conftest_imports_and_path_edits_count() -> Result<(), String> {
                     "import sys\nSRC = 'src'\nsys.path.insert(0, SRC)\n",
                 ),
             ],
-            "medium",
+            "high",
         ),
         (
             "sys.path edit naming another directory",

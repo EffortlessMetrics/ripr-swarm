@@ -22,13 +22,14 @@ pub(super) struct ImportFacts {
     pub(super) dynamic: Vec<Option<String>>,
     /// The name `pytest_plugins` appears in code (not only in a string).
     pub(super) pytest_plugins: bool,
-    /// Every `sys.path.insert`/`append`/`extend` call whose path the scan
-    /// can rebuild from its literals and `__file__` (see [`PathEdit`]).
+    /// Every `sys.path.insert`/`append`/`extend` entry whose path the scan
+    /// can rebuild from its literals, `__file__` and module-level path names
+    /// (see [`PathEdit`]).
     pub(super) path_edits: Vec<PathEdit>,
 }
 
 /// The directory a `sys.path` edit adds, rebuilt lexically from the call.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct PathEdit {
     /// `Some(n)` when the path starts at the module's own directory, `n`
     /// levels up (`dirname(__file__)` or `Path(__file__).parent` is 0); `None`
@@ -46,6 +47,7 @@ pub(super) fn scan(source: &str) -> Option<ImportFacts> {
         tokens.push(token);
     }
     let mut facts = ImportFacts::default();
+    let vars = read_path_vars(&tokens);
     let mut at = 0;
     while at < tokens.len() {
         at = match &tokens[at] {
@@ -73,7 +75,9 @@ pub(super) fn scan(source: &str) -> Option<ImportFacts> {
                             facts.dynamic.push(literal_argument_head(&tokens, at + 2));
                         }
                     }
-                    "sys" => facts.path_edits.extend(read_path_edits(&tokens, at + 1)),
+                    "sys" => facts
+                        .path_edits
+                        .extend(read_path_edits(&tokens, at + 1, &vars)),
                     _ => {}
                 }
                 at + 1
@@ -148,10 +152,10 @@ fn literal_argument_head(tokens: &[Tok], at: usize) -> Option<String> {
 }
 
 /// After a `sys` name at `at - 1`: when `.path.insert(`, `.path.append(` or
-/// `.path.extend(` follows, the directories the call adds, rebuilt from their
-/// plain string literals and any `__file__` base. `print(sys.path)`, a call
-/// with no literal, and an entry the reading does not follow add nothing.
-fn read_path_edits(tokens: &[Tok], at: usize) -> Vec<PathEdit> {
+/// `.path.extend(` follows, the directories the call adds, each rebuilt by
+/// [`read_entry`]. `print(sys.path)` and an entry the reading does not follow
+/// add nothing.
+fn read_path_edits(tokens: &[Tok], at: usize, vars: &PathVars) -> Vec<PathEdit> {
     let is_name = |index: usize, wanted: &[&str]| matches!(tokens.get(index), Some(Tok::Name { name }) if wanted.contains(&name.as_str()));
     let edits = matches!(tokens.get(at), Some(Tok::Dot))
         && is_name(at + 1, &["path"])
@@ -162,35 +166,128 @@ fn read_path_edits(tokens: &[Tok], at: usize) -> Vec<PathEdit> {
         return Vec::new();
     }
     // `extend` adds each item of its argument: `extend("src")` adds `s`, `r`
-    // and `c`. Only a list literal argument is rebuilt (`('src')` is a plain
-    // string), and each of its items is a separate entry
-    // (`extend(['vendor', 'src'])`).
+    // and `c`. Only a list or tuple literal is read, each item an entry;
+    // `('src')` without a comma is a plain string.
     let extend = is_name(at + 3, &["extend"]);
-    if extend && !matches!(tokens.get(at + 5), Some(Tok::Lsqb)) {
+    if extend && !matches!(tokens.get(at + 5), Some(Tok::Lsqb | Tok::Lpar)) {
         return Vec::new();
     }
-    // Commas at this depth separate entries: the call's own arguments for
-    // `insert`/`append` (the index of `insert` carries no literal and is
-    // dropped), the literal's items for `extend`.
-    let entry_depth = if extend { 2 } else { 1 };
+    // The bracket whose top-level commas separate entries: the call's own
+    // parenthesis for `insert`/`append` (the index of `insert` carries no
+    // path and is dropped), the list or tuple for `extend`.
+    let open = if extend { at + 5 } else { at + 4 };
     let mut depth = 0_usize;
-    let mut entries = Vec::new();
-    let mut entry = EntryReading::default();
-    for token in &tokens[at + 4..] {
+    let mut start = open + 1;
+    let mut slices = Vec::new();
+    let mut comma = false;
+    for (index, token) in tokens.iter().enumerate().skip(open) {
         match token {
             Tok::Lpar | Tok::Lsqb | Tok::Lbrace => depth += 1,
             Tok::Rpar | Tok::Rsqb | Tok::Rbrace => {
-                if depth == entry_depth {
-                    entries.extend(std::mem::take(&mut entry).finish());
-                }
                 depth = depth.saturating_sub(1);
                 if depth == 0 {
+                    slices.push(&tokens[start..index]);
                     break;
                 }
             }
-            Tok::Comma if depth == entry_depth => {
-                entries.extend(std::mem::take(&mut entry).finish());
+            Tok::Comma if depth == 1 => {
+                comma = true;
+                slices.push(&tokens[start..index]);
+                start = index + 1;
             }
+            _ => {}
+        }
+    }
+    if extend && matches!(tokens.get(open), Some(Tok::Lpar)) && !comma {
+        return Vec::new();
+    }
+    slices
+        .into_iter()
+        .filter_map(|slice| read_entry(slice, vars))
+        // The path-based finder ignores a non-string `sys.path` entry, so a
+        // `Path` object not wrapped in `str(...)` adds nothing.
+        .filter(|value| !value.path_object)
+        .map(|value| value.edit)
+        .collect()
+}
+
+/// A path expression this reading follows, and whether it is a `Path`
+/// object rather than a `str`.
+#[derive(Clone, Debug)]
+struct PathValue {
+    edit: PathEdit,
+    path_object: bool,
+}
+
+/// Module-level names bound once to a path expression
+/// (`ROOT = Path(__file__).resolve().parent.parent`). A name bound more than
+/// once, inside a block, or to anything else maps to `None`.
+type PathVars = std::collections::HashMap<String, Option<PathValue>>;
+
+/// Read the module's simple top-level path assignments, in order, so a later
+/// one may build on an earlier one (`SRC = ROOT / 'src'`).
+fn read_path_vars(tokens: &[Tok]) -> PathVars {
+    let mut vars = PathVars::new();
+    let mut indent = 0_usize;
+    let mut depth = 0_usize;
+    let mut at = 0;
+    while at < tokens.len() {
+        match &tokens[at] {
+            Tok::Indent => indent += 1,
+            Tok::Dedent => indent = indent.saturating_sub(1),
+            Tok::Lpar | Tok::Lsqb | Tok::Lbrace => depth += 1,
+            Tok::Rpar | Tok::Rsqb | Tok::Rbrace => depth = depth.saturating_sub(1),
+            Tok::Name { name }
+                if depth == 0
+                    && matches!(tokens.get(at + 1), Some(Tok::Equal))
+                    && (at == 0
+                        || matches!(
+                            tokens[at - 1],
+                            Tok::Newline | Tok::Indent | Tok::Dedent | Tok::Semi
+                        )) =>
+            {
+                let end = (at + 2..tokens.len())
+                    .find(|&index| matches!(tokens[index], Tok::Newline | Tok::Semi))
+                    .unwrap_or(tokens.len());
+                let value = if indent == 0 && !vars.contains_key(name) {
+                    read_entry(&tokens[at + 2..end], &vars)
+                } else {
+                    None
+                };
+                vars.insert(name.clone(), value);
+                at = end;
+                continue;
+            }
+            _ => {}
+        }
+        at += 1;
+    }
+    vars
+}
+
+/// Rebuild one path expression from its tokens: plain string literals as
+/// components, a `__file__` base with `dirname`/`parent`/`parents[n]` steps,
+/// known path helpers, and names from `vars`. Anything else (another name,
+/// an operator other than `/`, an f-string, adjacent literals, a parent step
+/// after a literal or without `__file__`) yields `None`.
+fn read_entry(tokens: &[Tok], vars: &PathVars) -> Option<PathValue> {
+    let mut parts: Vec<String> = Vec::new();
+    let mut from_file = false;
+    let mut based = false;
+    let mut ups = 0_usize;
+    let mut stringified = false;
+    let mut path_object = false;
+    let mut parents_pending = false;
+    let mut last_was_literal = false;
+    for token in tokens {
+        let literal = matches!(
+            token,
+            Tok::String {
+                kind: StringKind::String | StringKind::RawString,
+                ..
+            }
+        );
+        match token {
             Tok::String {
                 value,
                 kind: StringKind::String | StringKind::RawString,
@@ -198,70 +295,78 @@ fn read_path_edits(tokens: &[Tok], at: usize) -> Vec<PathEdit> {
             } => {
                 // `'.' 'src'` is one implicitly concatenated literal (`.src`),
                 // not two path components.
-                if entry.last_was_literal {
-                    entry.unresolved = true;
+                if last_was_literal {
+                    return None;
                 }
-                entry.parts.push(value.clone());
-                entry.last_was_literal = true;
-                continue;
+                parts.push(value.clone());
             }
             // An f-string or bytes path is not rebuilt.
-            Tok::String { .. } => entry.unresolved = true,
+            Tok::String { .. } => return None,
             // `"src" + "/x"`, `"%s" % x` and the like build a path this
             // reading does not evaluate.
-            Tok::Plus | Tok::Percent | Tok::Star | Tok::Colon | Tok::If => entry.unresolved = true,
+            Tok::Plus | Tok::Percent | Tok::Star | Tok::Colon | Tok::If => return None,
+            // `parents[n]` is `n + 1` steps up from the file.
+            Tok::Int { value } if parents_pending => {
+                ups += value.to_string().parse::<usize>().ok()? + 1;
+                parents_pending = false;
+            }
             Tok::Name { name } => match name.as_str() {
-                "__file__" => entry.from_file = true,
+                "__file__" if !based => from_file = true,
                 // A parent step applies to what precedes it; after a literal
                 // (`dirname('alias')`, `Path('src').parent`) it is not read.
-                "dirname" | "parent" if entry.parts.is_empty() => entry.ups += 1,
-                "dirname" | "parent" => entry.unresolved = true,
-                // Only known path helpers are transparent. Anything else
-                // (`parents[n]`, `getcwd()`, `home()`, `.format`, or a bare
-                // variable such as `BASE` or `VENDOR_ROOT`) supplies a base or
-                // a value this reading does not follow.
-                "os" | "path" | "pathlib" | "posixpath" | "ntpath" | "join" | "abspath"
-                | "realpath" | "normpath" | "fspath" | "resolve" | "absolute" | "Path"
-                | "PurePath" | "PosixPath" | "WindowsPath" | "str" => {}
-                _ => entry.unresolved = true,
+                "dirname" | "parent" if parts.is_empty() => ups += 1,
+                "parents" if parts.is_empty() => parents_pending = true,
+                // These return a `str` path, so a `Path` inside them is fine.
+                "join" | "abspath" | "realpath" | "normpath" | "fspath" | "str" => {
+                    stringified = true;
+                }
+                "Path" | "PurePath" | "PosixPath" | "WindowsPath" => {
+                    path_object |= !stringified;
+                }
+                "os" | "path" | "pathlib" | "posixpath" | "ntpath" | "resolve" | "absolute" => {}
+                other => {
+                    // A bound name is a base, so it must come first.
+                    let Some(Some(value)) = vars.get(other) else {
+                        return None;
+                    };
+                    if based || from_file || ups > 0 || !parts.is_empty() {
+                        return None;
+                    }
+                    based = true;
+                    path_object |= value.path_object && !stringified;
+                    parts.clone_from(&value.edit.parts);
+                    if let Some(up) = value.edit.from_module_dir {
+                        from_file = true;
+                        ups = up + 1;
+                    }
+                }
             },
             _ => {}
         }
-        entry.last_was_literal = false;
-    }
-    entries
-}
-
-/// One `sys.path` entry being read inside a path-edit call.
-#[derive(Default)]
-struct EntryReading {
-    parts: Vec<String>,
-    last_was_literal: bool,
-    from_file: bool,
-    ups: usize,
-    unresolved: bool,
-}
-
-impl EntryReading {
-    /// The entry's directory, or `None` when it has no literal or holds
-    /// something the reading does not follow.
-    fn finish(self) -> Option<PathEdit> {
-        // A parent step without a `__file__` base (`dirname('alias')`) is not
-        // read.
-        if self.unresolved || self.parts.is_empty() || (self.ups > 0 && !self.from_file) {
+        if parents_pending && !matches!(token, Tok::Name { .. } | Tok::Lsqb | Tok::Int { .. }) {
             return None;
         }
-        let from_module_dir = if self.from_file {
-            // `dirname(__file__)` / `Path(__file__).parent` is the module's
-            // own directory; each further step goes one level up. A bare
-            // `__file__` with no step names the file, not a directory.
-            Some(self.ups.checked_sub(1)?)
-        } else {
-            None
-        };
-        Some(PathEdit {
-            from_module_dir,
-            parts: self.parts,
-        })
+        last_was_literal = literal;
     }
+    if parents_pending {
+        return None;
+    }
+    let from_module_dir = if from_file {
+        // `dirname(__file__)` / `Path(__file__).parent` is the module's own
+        // directory; each further step goes one level up. A bare `__file__`
+        // with no step names the file, not a directory.
+        Some(ups.checked_sub(1)?)
+    } else if ups > 0 || parts.is_empty() {
+        // A parent step without a `__file__` base, or no path at all.
+        return None;
+    } else {
+        None
+    };
+    Some(PathValue {
+        edit: PathEdit {
+            from_module_dir,
+            parts,
+        },
+        path_object,
+    })
 }

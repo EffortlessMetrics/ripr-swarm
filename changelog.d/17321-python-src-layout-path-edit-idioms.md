@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: the `src/`-layout verify-confidence check now reads the common conftest path idioms `Path(__file__).resolve().parents[n] / 'src'`, a module-level `ROOT`/`SRC` path name and a tuple `sys.path.extend(...)`, so they keep `high` when they add the project's own `src`. A `Path` object inserted without `str(...)` no longer reads `high`, because Python's path finder ignores it (#17321).
