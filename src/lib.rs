@@ -1,3 +1,5 @@
+//! Pricing helpers for the scratch shop.
+
 /// Price after a percentage discount, never below zero.
 pub fn discounted(price: u32, percent: u32) -> u32 {
     if percent > 90 {
@@ -33,5 +35,11 @@ mod tests {
     #[test]
     fn points_runs() {
         assert!(points(300) > 0);
+    }
+
+    #[test]
+    fn points_boundary() {
+        assert_eq!(points(200), 20);
+        assert_eq!(points(201), 40);
     }
 }
