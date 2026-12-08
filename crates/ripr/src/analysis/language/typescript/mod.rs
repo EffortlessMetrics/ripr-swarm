@@ -731,7 +731,7 @@ impl TypeScriptAdapter {
         );
         let source_cache = workspace_read.sources;
         // #17394: files a runner config's include patterns name are tests too,
-        // so the code they call is not read as untested.
+        // so the code they call is not read as having no test path.
         let runner_tests = runner_test_include::runner_included_test_files(
             &workspace_files,
             &source_cache,
