@@ -327,7 +327,7 @@ fn symlinked_path_edit_resolves_through_the_file_system() -> Result<(), String> 
 fn intermediate_conftest_imports_and_path_edits_count() -> Result<(), String> {
     let through_src = "from src.acme.price import discount\n\n\ndef test_discount():\n    assert discount(10, 10) > 0\n";
     let bare = "from acme.price import discount\n\n\ndef test_discount():\n    assert discount(10, 10) > 0\n";
-    let cases: [Case; 75] = [
+    let cases: [Case; 79] = [
         (
             "ROOT rebound by /=",
             vec![
@@ -1147,6 +1147,50 @@ fn intermediate_conftest_imports_and_path_edits_count() -> Result<(), String> {
                 (
                     "tests/conftest.py",
                     "import sys\nsys.path.insert(0, \"src\")\n",
+                ),
+            ],
+            "high",
+        ),
+        (
+            "edit inside a tuple assignment whose earlier target rebinds ROOT",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import sys\nfrom pathlib import Path\nROOT = Path(__file__).resolve().parents[1]\nd = {}\nROOT, d[sys.path.insert(0, str(ROOT / 'src'))] = ROOT / 'vendor', 0\n",
+                ),
+            ],
+            "medium",
+        ),
+        (
+            "edit as a subscript target whose right-hand side rebinds ROOT",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import sys\nfrom pathlib import Path\nROOT = Path(__file__).resolve().parents[1]\nd = {}\nd[sys.path.insert(0, str(ROOT / 'src'))] = exec(\"ROOT = ROOT / 'vendor'\")\n",
+                ),
+            ],
+            "medium",
+        ),
+        (
+            "f-string joining src to an empty ROOT",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import sys\nROOT = ''\nsys.path.insert(0, f'{ROOT}/src')\n",
+                ),
+            ],
+            "medium",
+        ),
+        (
+            "whole-statement edit after a semicolon with a trailing comment and a later rebinding",
+            vec![
+                ("tests/unit/test_price.py", bare),
+                (
+                    "tests/conftest.py",
+                    "import sys\nfrom pathlib import Path\nROOT = Path(__file__).resolve().parents[1]\nx = 1; sys.path.insert(0, str(ROOT / 'src'))  # put src first\nROOT = ROOT / 'vendor'\n",
                 ),
             ],
             "high",

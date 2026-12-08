@@ -259,6 +259,7 @@ fn runs_in_order(tokens: &[Tok], at: usize) -> bool {
         .position(|token| matches!(token, Tok::Newline))
         .map_or(tokens.len(), |offset| at + offset);
     indent == 0
+        && is_whole_statement(tokens, at)
         && !tokens[line_start..line_end].iter().any(|token| {
             matches!(
                 token,
@@ -272,6 +273,46 @@ fn runs_in_order(tokens: &[Tok], at: usize) -> bool {
                     | Tok::ColonEqual
             )
         })
+}
+
+/// Whether the `sys` name at `at` starts an expression statement that is
+/// only the `sys.path` call: it opens its logical line or follows `;`, and
+/// the call's closing parenthesis ends the statement. Inside a larger
+/// statement, such as an assignment whose right-hand side or later targets
+/// run before the edit, the module text before `at` is half a statement and
+/// cannot say what the names hold when the edit runs.
+fn is_whole_statement(tokens: &[Tok], at: usize) -> bool {
+    let starts = at
+        .checked_sub(1)
+        .and_then(|before| tokens.get(before))
+        .is_none_or(|token| matches!(token, Tok::Newline | Tok::Indent | Tok::Dedent | Tok::Semi));
+    if !starts {
+        return false;
+    }
+    let Some(open) = tokens
+        .iter()
+        .skip(at)
+        .position(|token| matches!(token, Tok::Lpar))
+        .map(|offset| at + offset)
+    else {
+        return false;
+    };
+    let mut depth = 0_usize;
+    for (index, token) in tokens.iter().enumerate().skip(open) {
+        match token {
+            Tok::Lpar | Tok::Lsqb | Tok::Lbrace => depth += 1,
+            Tok::Rpar | Tok::Rsqb | Tok::Rbrace => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return tokens.get(index + 1).is_none_or(|token| {
+                        matches!(token, Tok::Newline | Tok::Semi | Tok::EndOfFile)
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 /// After a `sys` name at `at - 1`: when `.path.insert(`, `.path.append(` or
@@ -407,6 +448,7 @@ const REFLECTION: &[&str] = &[
     "exec",
     "eval",
     "__dict__",
+    "__globals__",
     "modules",
     "_getframe",
     "f_globals",
@@ -764,6 +806,14 @@ fn read_entry(tokens: &[Tok], vars: &PathVars, use_at: usize) -> Option<PathValu
                     return None;
                 };
                 if *bound_at >= use_at {
+                    return None;
+                }
+                // `ROOT = ''` formats `f'{ROOT}/src'` as `/src`, not as
+                // `src`: only a value with a base and no empty component
+                // joins to the path the parts spell.
+                if value.edit.parts.iter().any(String::is_empty)
+                    || (value.edit.from_module_dir.is_none() && value.edit.parts.is_empty())
+                {
                     return None;
                 }
                 based = true;
