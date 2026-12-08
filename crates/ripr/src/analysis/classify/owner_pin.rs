@@ -22545,7 +22545,8 @@ fn is_plain_assert_of_matches(text: &str) -> bool {
 /// RIPR-SPEC-0197 literal `matches!` pins: the scrutinee and the pinned value of a
 /// `matches!(scrutinee, pattern)` condition whose pattern is literal-only, so
 /// that matching it is equality with one value. Anything else refuses: a
-/// guard except `_ if scrutinee == scalar_literal`, an or-pattern, a bare
+/// guard except `_ if scrutinee == scalar_literal` or `b if b == scalar_literal`
+/// for a fresh snake_case binding `b`, an or-pattern, a bare
 /// wildcard, a rest or range, a reference or slice
 /// pattern, a binding without a literal subpattern, and every path or
 /// constant, since the line cannot tell a constant from a binding or check
@@ -22579,19 +22580,27 @@ fn literal_matches_operands(condition: &str) -> Option<[String; 2]> {
     let pattern = literal_value_pattern(raw_pattern).or_else(|| {
         // A wildcard binds nothing. Its exact scalar equality guard therefore
         // reads the same immutable scrutinee, rather than a pattern binding.
+        // A fresh snake_case binding (`v if v == 2`) binds a copy of that
+        // same scrutinee, so its guard compares the same value. A name with
+        // an uppercase letter may be a constant pattern and still refuses.
         if !is_plain_identifier(scrutinee) {
             return None;
         }
-        let after_wildcard = raw_pattern.strip_prefix('_')?;
-        if !after_wildcard.starts_with(char::is_whitespace) {
-            return None;
-        }
-        let guard = after_wildcard.trim_start().strip_prefix("if ")?;
+        let (subject, after_pattern) = match raw_pattern.strip_prefix('_') {
+            Some(after) if after.starts_with(char::is_whitespace) => (scrutinee, after),
+            _ => {
+                let end = raw_pattern.find(char::is_whitespace)?;
+                let binding = raw_pattern.get(..end)?;
+                (is_plain_identifier(binding)
+                    && binding.starts_with(|c: char| c.is_ascii_lowercase())
+                    && !binding.chars().any(|c| c.is_ascii_uppercase())
+                    && !matches!(binding, "ref" | "mut" | "box" | "if"))
+                .then_some((binding, raw_pattern.get(end..)?))?
+            }
+        };
+        let guard = after_pattern.trim_start().strip_prefix("if ")?;
         let operands = top_level_equality_operands(guard)?;
-        let expected = match (
-            operands[0].trim() == scrutinee,
-            operands[1].trim() == scrutinee,
-        ) {
+        let expected = match (operands[0].trim() == subject, operands[1].trim() == subject) {
             (true, false) => &operands[1],
             (false, true) => &operands[0],
             _ => return None,
