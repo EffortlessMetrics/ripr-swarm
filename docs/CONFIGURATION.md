@@ -1251,8 +1251,9 @@ The `badge-plus-*` and `repo-badge-plus-*` formats read
 neutral "needs test-efficiency" badge and warns on stderr. See
 [Badge adoption](BADGE_ADOPTION.md).
 
-The `context` command does not accept `--format`; its output is always
-JSON-shaped, and `--json` is accepted for parity with `check`.
+The `context` command's output is always JSON: `--json` and `--format json`
+are accepted for parity with `check`, and `--format json-compact` removes JSON
+whitespace. Any other `--format` value is a usage error (exit 2).
 
 ## `ripr.toml`
 
