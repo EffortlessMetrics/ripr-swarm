@@ -450,6 +450,7 @@ pub(crate) use source_facts::{detect_python_test_framework, detect_python_test_f
 use source_facts::{
     extract_source_facts, extract_workspace_source_facts, source_fact_snapshot_observation,
 };
+pub(crate) use verify_interpreter::src_layout_import_unestablished;
 mod source_utils;
 use source_utils::{is_test_file, normalized_path};
 mod callee_patch;

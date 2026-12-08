@@ -468,6 +468,14 @@ pub(crate) fn detect_python_test_frameworks(root: &Path) -> Vec<&'static str> {
         .collect()
 }
 
+/// Whether the root is a `src/`-layout Python project that the printed pytest
+/// command can import only once it is installed (#17341). Static: reads
+/// project files and the project virtualenv's listing, never runs Python.
+#[cfg(feature = "lang-python")]
+pub(crate) fn python_src_layout_needs_install(root: &Path) -> bool {
+    language::src_layout_import_unestablished(root)
+}
+
 #[cfg(feature = "lang-typescript")]
 pub(crate) fn workspace_typescript_repo_readiness(root: &Path) -> Option<TypeScriptRepoReadiness> {
     use language::{

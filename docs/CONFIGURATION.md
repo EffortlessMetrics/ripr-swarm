@@ -618,12 +618,14 @@ per-entry `elapsed_ms` on checks and runtime probes) are omitted. Pass
 `--timings` with `--json` to include them; see
 [Output schema](OUTPUT_SCHEMA.md#doctor-volatile-timing-fields-and-stable-output-9807).
 
-The JSON report includes a `runtime_probes` array. A primary runtime probe is
-`required: true` only when its language is enabled in the effective
-configuration; a missing required runtime makes the report fail. Detected but
-disabled preview runtimes and optional test/package runners remain visible as
-`required: false` advisory results, so their absence does not make a Rust-only
-workspace fail.
+The JSON report includes a `runtime_probes` array: the primary runtime of each
+detected or enabled language (`node`, `python3`), detected package managers and
+pytest. Every probe is `required: false` (#17341): `ripr check` reads source
+statically and never starts these tools, so a missing one is a `~` advisory
+that names the printed verify command and never changes the exit code. On a
+`src/`-layout Python project whose package no static fact makes importable,
+the pytest line also names the editable install (`python -m pip install -e .`)
+the verify command needs.
 
 `doctor` also reports the repository config status for the selected root:
 

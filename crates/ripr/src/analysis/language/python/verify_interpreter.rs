@@ -207,6 +207,15 @@ fn cap_unestablished_src_import(project: &Path, nested_dir: Option<&str>, eviden
     }
 }
 
+/// Whether the project at `root` is a `src/`-layout Python project whose
+/// package no static fact makes importable for an arbitrary test (#17341):
+/// the same reading the route confidence uses, with no test file to clear
+/// the import need. `ripr doctor` reads it to say that the printed pytest
+/// command needs the project installed first.
+pub(crate) fn src_layout_import_unestablished(root: &Path) -> bool {
+    src_import_unestablished(root, None)
+}
+
 /// Whether `project` is a `src/`-layout Python project whose package is not
 /// statically established as importable from the project directory.
 fn src_import_unestablished(project: &Path, test_file: Option<&Path>) -> bool {

@@ -30,7 +30,7 @@ fn pytest_probe_without_venv_routes_python_dash_m_pytest_and_stays_advisory() ->
         .map_err(|e| format!("write: {e}"))?;
     let mut report = output::doctor::DoctorReport::new(&root.display().to_string());
     let mut seen = Vec::new();
-    let ok = add_language_runtime_probes(
+    add_language_runtime_probes(
         &root,
         &[LanguageId::Python],
         &[LanguageId::Rust],
@@ -59,7 +59,6 @@ fn pytest_probe_without_venv_routes_python_dash_m_pytest_and_stays_advisory() ->
     assert_eq!(probe.status, output::doctor::DoctorStatus::Fail);
     assert!(probe.evidence.contains("No module named pytest"));
     assert!(!probe.required);
-    assert!(ok);
     assert_eq!(report.status, output::doctor::DoctorStatus::Pass);
     std::fs::remove_dir_all(&root).map_err(|e| format!("rm: {e}"))?;
     Ok(())
@@ -154,7 +153,7 @@ fn venv_missing_pytest_gives_one_install_message_with_unchanged_severity() -> Re
     std::fs::write(root.join("pyproject.toml"), "[tool.pytest.ini_options]\n")
         .map_err(|e| format!("write: {e}"))?;
     let mut report = output::doctor::DoctorReport::new(&root.display().to_string());
-    let ok = add_language_runtime_probes(
+    add_language_runtime_probes(
         &root,
         &[LanguageId::Python],
         &[LanguageId::Rust],
@@ -163,7 +162,7 @@ fn venv_missing_pytest_gives_one_install_message_with_unchanged_severity() -> Re
         |_| (output::doctor::DoctorStatus::Pass, "ok".to_string()),
     );
     // Same severity as the PATH-missing case: a failed, non-required probe.
-    assert!(ok);
+    assert_eq!(report.status, output::doctor::DoctorStatus::Pass);
     let probe = report
         .runtime_probes
         .iter()
@@ -988,7 +987,9 @@ fn source_build_compact_reports_enabled_runtime_as_advisory() {
         "SPEC-0007: source-build still reports enabled language runtimes:\n{text}"
     );
     assert!(
-        text.contains("optional"),
+        text.contains(
+            "~ typescript verify-route runtime: node not available — needed only by the printed verify command"
+        ),
         "source-build runtime failure must stay advisory:\n{text}"
     );
     assert!(
@@ -996,6 +997,37 @@ fn source_build_compact_reports_enabled_runtime_as_advisory() {
         "source-build must not fail the profile on an enabled runtime:\n{text}"
     );
     assert!(text.contains("✓ doctor checks passed"), "{text}");
+}
+
+/// #17341: a TypeScript root without node still analyzes. The compact
+/// screen says only the verify command needs node, and keeps recommending
+/// `ripr check` instead of claiming no check command can run.
+#[test]
+fn analysis_compact_reports_missing_node_as_verify_route_advisory() {
+    let mut report = passing_report();
+    report.add_runtime_probe(
+        "typescript",
+        "node",
+        output::doctor::DoctorStatus::Fail,
+        "node not available",
+        false,
+        "install Node.js",
+    );
+    assert_eq!(report.status, output::doctor::DoctorStatus::Pass);
+    let environment = empty_environment();
+    let lines = render_screen(&report, &environment, false, true);
+    assert_fits_one_screen(&lines);
+    let text = lines.join("\n");
+    assert!(
+        text.contains(
+            "~ typescript verify-route runtime: node not available — needed only by the printed verify command, not by `ripr check`; install Node.js"
+        ),
+        "{text}"
+    );
+    assert!(!text.contains("! typescript"), "{text}");
+    assert!(!text.contains("no check command can run"), "{text}");
+    assert!(text.contains("✓ doctor checks passed"), "{text}");
+    assert!(text.contains("Recommended first command:"), "{text}");
 }
 
 #[test]
@@ -3835,7 +3867,7 @@ fn detect_languages_stays_shallow_when_nested_rust_lives_under_typescript_root()
 }
 
 #[test]
-fn enabled_language_keeps_primary_runtime_required_when_other_tool_is_detected() {
+fn enabled_language_appends_primary_runtime_when_other_tool_is_detected() {
     let mut probes = vec![("typescript", "yarn", "install Yarn")];
     append_missing_primary_runtime_probes(&mut probes, &[LanguageId::TypeScript]);
     assert_eq!(
@@ -3845,16 +3877,6 @@ fn enabled_language_keeps_primary_runtime_required_when_other_tool_is_detected()
             ("typescript", "node", "install Node.js"),
         ]
     );
-    assert!(runtime_probe_is_required(
-        "typescript",
-        "node",
-        &[LanguageId::TypeScript]
-    ));
-    assert!(!runtime_probe_is_required(
-        "typescript",
-        "yarn",
-        &[LanguageId::TypeScript]
-    ));
 }
 
 /// #4378: `ripr doctor` on Windows suggested `apt install python3` and
@@ -3904,89 +3926,78 @@ fn language_runtime_probe_line_names_labels_evidence_and_hint() {
     assert!(fail.contains("python3 not available — install python3 (e.g. apt install python3)"));
 }
 
+/// #17341: `ripr check` never starts node or python, so an enabled
+/// language's missing runtime is advisory: doctor still passes and the
+/// probe stays visible with its failed state, in both profiles.
 #[test]
-fn configured_primary_runtime_failure_fails_report_and_optional_preview_does_not()
--> Result<(), String> {
-    let root = unique_command_test_dir("runtime-probe-requirement");
+fn enabled_language_missing_primary_runtime_stays_advisory() -> Result<(), String> {
+    let root = unique_command_test_dir("runtime-probe-advisory");
     std::fs::create_dir_all(&root).map_err(|err| format!("create root: {err}"))?;
     std::fs::write(root.join("package.json"), "{}")
         .map_err(|err| format!("write package marker: {err}"))?;
-
-    let mut required_report = output::doctor::DoctorReport::new(&root.display().to_string());
-    let required_ok = add_language_runtime_probes(
-        &root,
-        &[LanguageId::TypeScript],
-        &[LanguageId::TypeScript],
-        &mut required_report,
-        false,
-        |tool| {
-            if tool == "node" {
-                (
-                    output::doctor::DoctorStatus::Fail,
-                    "node not available".to_string(),
-                )
-            } else {
-                (
-                    output::doctor::DoctorStatus::Pass,
-                    format!("{tool} available"),
-                )
-            }
-        },
-    );
-    assert!(!required_ok);
-    assert_eq!(required_report.status, output::doctor::DoctorStatus::Fail);
-    if output::doctor::doctor_report_result(&required_report).is_ok() {
-        return Err("required runtime failure unexpectedly passed doctor".to_string());
+    let missing_node = |tool: &str| {
+        if tool == "node" {
+            (
+                output::doctor::DoctorStatus::Fail,
+                "node not available".to_string(),
+            )
+        } else {
+            (
+                output::doctor::DoctorStatus::Pass,
+                format!("{tool} available"),
+            )
+        }
+    };
+    for (profile, enabled) in [
+        (
+            output::doctor::DoctorProfile::Analysis,
+            LanguageId::TypeScript,
+        ),
+        (output::doctor::DoctorProfile::Analysis, LanguageId::Rust),
+        (
+            output::doctor::DoctorProfile::SourceBuild,
+            LanguageId::TypeScript,
+        ),
+    ] {
+        let mut report = output::doctor::DoctorReport::new(&root.display().to_string());
+        report.profile = profile;
+        add_language_runtime_probes(
+            &root,
+            &[LanguageId::TypeScript],
+            &[enabled],
+            &mut report,
+            false,
+            missing_node,
+        );
+        assert_eq!(
+            report.status,
+            output::doctor::DoctorStatus::Pass,
+            "{profile:?} {enabled:?}"
+        );
+        output::doctor::doctor_report_result(&report)
+            .map_err(|error| format!("missing node must not fail doctor: {error}"))?;
+        let node = report
+            .runtime_probes
+            .iter()
+            .find(|probe| probe.tool == "node")
+            .ok_or_else(|| format!("missing node probe for {profile:?}"))?;
+        assert!(!node.required, "{profile:?} {enabled:?}");
+        assert_eq!(node.status, output::doctor::DoctorStatus::Fail);
+        let line = language_runtime_probe_display_line(node);
+        assert_eq!(
+            line,
+            "~ typescript verify-route runtime: node not available — needed only by the printed verify command, not by `ripr check`; install Node.js"
+        );
     }
-    let node_probe = required_report
-        .runtime_probes
-        .iter()
-        .find(|probe| probe.tool == "node")
-        .ok_or_else(|| "missing node runtime probe".to_string())?;
-    assert!(node_probe.required);
-    assert_eq!(node_probe.status, output::doctor::DoctorStatus::Fail);
-
-    let mut optional_report = output::doctor::DoctorReport::new(&root.display().to_string());
-    let optional_ok = add_language_runtime_probes(
-        &root,
-        &[LanguageId::TypeScript],
-        &[LanguageId::Rust],
-        &mut optional_report,
-        false,
-        |tool| {
-            if tool == "node" {
-                (
-                    output::doctor::DoctorStatus::Fail,
-                    "node not available".to_string(),
-                )
-            } else {
-                (
-                    output::doctor::DoctorStatus::Pass,
-                    format!("{tool} available"),
-                )
-            }
-        },
-    );
-    assert!(optional_ok);
-    assert_eq!(optional_report.status, output::doctor::DoctorStatus::Pass);
-    output::doctor::doctor_report_result(&optional_report)
-        .map_err(|error| format!("optional runtime failure should remain advisory: {error}"))?;
-    let node_probe = optional_report
-        .runtime_probes
-        .iter()
-        .find(|probe| probe.tool == "node")
-        .ok_or_else(|| "missing optional node runtime probe".to_string())?;
-    assert!(!node_probe.required);
-    assert_eq!(node_probe.status, output::doctor::DoctorStatus::Fail);
-
     std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
 
+    // A configured-only language still gets its primary runtime probed.
     let configured_only_root = unique_command_test_dir("runtime-probe-configured-only");
     std::fs::create_dir_all(&configured_only_root)
         .map_err(|err| format!("create configured-only root: {err}"))?;
     let mut configured_only_report =
         output::doctor::DoctorReport::new(&configured_only_root.display().to_string());
-    let configured_only_ok = add_language_runtime_probes(
+    add_language_runtime_probes(
         &configured_only_root,
         &[],
         &[LanguageId::Python],
@@ -3999,13 +4010,17 @@ fn configured_primary_runtime_failure_fails_report_and_optional_preview_does_not
             )
         },
     );
-    assert!(!configured_only_ok);
+    assert_eq!(
+        configured_only_report.status,
+        output::doctor::DoctorStatus::Pass
+    );
     assert!(
         configured_only_report
             .runtime_probes
             .iter()
             .any(|probe| probe.language == "python"
-                && probe.tool == python_runtime_for_os(std::env::consts::OS).0)
+                && probe.tool == python_runtime_for_os(std::env::consts::OS).0
+                && !probe.required)
     );
     std::fs::remove_dir_all(&configured_only_root)
         .map_err(|err| format!("remove configured-only root: {err}"))?;
@@ -4014,10 +4029,9 @@ fn configured_primary_runtime_failure_fails_report_and_optional_preview_does_not
 
 #[test]
 fn source_build_profile_keeps_enabled_language_runtime_failure_advisory() -> Result<(), String> {
-    // PR #4196 review: an enabled TypeScript root with no node is an
-    // analysis failure, but not a RIPR source-build prerequisite. The
-    // same probe outcome must fail analysis and stay advisory for
-    // source-build, while still being reported.
+    // PR #4196 review: a missing enabled runtime is not a RIPR source-build
+    // prerequisite. #17341: nor is it an analysis prerequisite, so both
+    // profiles report the same advisory probe and pass.
     let root = unique_command_test_dir("runtime-probe-source-build");
     std::fs::create_dir_all(&root).map_err(|err| format!("create root: {err}"))?;
     std::fs::write(root.join("package.json"), "{}")
@@ -4042,7 +4056,7 @@ fn source_build_profile_keeps_enabled_language_runtime_failure_advisory() -> Res
     ] {
         let mut report = output::doctor::DoctorReport::new(&root.display().to_string());
         report.profile = profile;
-        let ok = add_language_runtime_probes(
+        add_language_runtime_probes(
             &root,
             &[LanguageId::TypeScript],
             &[LanguageId::TypeScript],
@@ -4057,7 +4071,6 @@ fn source_build_profile_keeps_enabled_language_runtime_failure_advisory() -> Res
             .ok_or_else(|| format!("missing node probe for {profile:?}"))?;
         outcomes.push((
             profile,
-            ok,
             report.status,
             node.required,
             node.status,
@@ -4070,15 +4083,13 @@ fn source_build_profile_keeps_enabled_language_runtime_failure_advisory() -> Res
         vec![
             (
                 output::doctor::DoctorProfile::Analysis,
+                output::doctor::DoctorStatus::Pass,
                 false,
                 output::doctor::DoctorStatus::Fail,
                 true,
-                output::doctor::DoctorStatus::Fail,
-                false,
             ),
             (
                 output::doctor::DoctorProfile::SourceBuild,
-                true,
                 output::doctor::DoctorStatus::Pass,
                 false,
                 output::doctor::DoctorStatus::Fail,
@@ -4087,6 +4098,94 @@ fn source_build_profile_keeps_enabled_language_runtime_failure_advisory() -> Res
         ]
     );
     Ok(())
+}
+
+/// #17341: a src-layout project imports its package under the printed
+/// pytest command only once installed; the pytest line names that step.
+#[test]
+#[cfg(feature = "lang-python")]
+fn src_layout_pytest_route_names_the_install_step() -> Result<(), String> {
+    let root = unique_command_test_dir("pytest-src-layout");
+    std::fs::create_dir_all(root.join("src/pkg")).map_err(|e| format!("mkdir: {e}"))?;
+    std::fs::write(root.join("src/pkg/__init__.py"), "").map_err(|e| format!("write: {e}"))?;
+    std::fs::write(
+        root.join("pyproject.toml"),
+        "[project]\nname = \"pkg\"\n[tool.pytest.ini_options]\n",
+    )
+    .map_err(|e| format!("write: {e}"))?;
+    let mut report = output::doctor::DoctorReport::new(&root.display().to_string());
+    add_language_runtime_probes(
+        &root,
+        &[LanguageId::Python],
+        &[LanguageId::Python],
+        &mut report,
+        false,
+        |_| {
+            (
+                output::doctor::DoctorStatus::Pass,
+                "pytest 9.1.1".to_string(),
+            )
+        },
+    );
+    let pytest = report
+        .runtime_probes
+        .iter()
+        .find(|probe| probe.tool == "pytest")
+        .ok_or_else(|| "missing pytest probe".to_string())?;
+    assert_eq!(pytest.status, output::doctor::DoctorStatus::Pass);
+    assert!(
+        pytest.evidence.ends_with(
+            "; src layout: install the project into that interpreter before verifying (`python -m pip install -e .`)"
+        ),
+        "{}",
+        pytest.evidence
+    );
+    // A pytest `pythonpath` naming `src` makes the package importable.
+    std::fs::write(
+        root.join("pyproject.toml"),
+        "[project]\nname = \"pkg\"\n[tool.pytest.ini_options]\npythonpath = [\"src\"]\n",
+    )
+    .map_err(|e| format!("write: {e}"))?;
+    let mut report = output::doctor::DoctorReport::new(&root.display().to_string());
+    add_language_runtime_probes(
+        &root,
+        &[LanguageId::Python],
+        &[LanguageId::Python],
+        &mut report,
+        false,
+        |_| {
+            (
+                output::doctor::DoctorStatus::Pass,
+                "pytest 9.1.1".to_string(),
+            )
+        },
+    );
+    assert!(
+        report
+            .runtime_probes
+            .iter()
+            .all(|probe| !probe.evidence.contains("src layout")),
+        "{:?}",
+        report.runtime_probes
+    );
+    std::fs::remove_dir_all(&root).map_err(|e| format!("remove: {e}"))?;
+    Ok(())
+}
+
+#[test]
+fn src_layout_install_command_follows_the_verify_interpreter() {
+    assert_eq!(
+        python_src_layout_install_command(None, false),
+        "python -m pip install -e ."
+    );
+    assert_eq!(
+        python_src_layout_install_command(Some(".venv/bin/python"), false),
+        ".venv/bin/python -m pip install -e ."
+    );
+    assert_eq!(
+        python_src_layout_install_command(Some(".venv/bin/python"), true),
+        "uv pip install --python .venv/bin/python -e ."
+    );
 }
 
 #[test]

@@ -836,8 +836,9 @@ fails on missing tools or rustc below RIPR's build MSRV. Missing cargo or rustc
 evidence names an install route (rustup or the OS package manager); a rustc
 below the build minimum still names `rustup update stable`. It reports its
 language `runtime_probes` with `required: false` because a language runtime is
-an analysis capability, not a build prerequisite. It does not establish
-whether project verification will succeed; that requires running the selected
+not a build prerequisite; the analysis profile reports them the same way,
+because `ripr check` never starts a language runtime (#17341). It does not
+establish whether project verification will succeed; that requires running the selected
 project verification command with its own toolchain.
 When Rust is in scope, `cargo_toml` pass evidence names the selected-root
 manifest, or a nested/ancestor Cargo.toml (`Cargo.toml found at

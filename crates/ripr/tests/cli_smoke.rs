@@ -16368,7 +16368,7 @@ fn doctor_json_reports_no_config_defaults_for_an_unloadable_config() -> Result<(
 
 #[test]
 #[cfg(feature = "lang-typescript")]
-fn doctor_json_process_fails_for_enabled_missing_node_runtime() -> Result<(), String> {
+fn doctor_json_process_keeps_enabled_missing_node_runtime_advisory() -> Result<(), String> {
     let workspace = make_temp_workspace(None)?;
     std::fs::write(
         workspace.join("ripr.toml"),
@@ -16400,6 +16400,19 @@ fn doctor_json_process_fails_for_enabled_missing_node_runtime() -> Result<(), St
             .map_err(|error| format!("make node runtime shim executable: {error}"))?;
     }
 
+    // Unix links the host git in, so every core check can pass and the exit
+    // code isolates the node probe. Windows keeps the shim-only PATH and
+    // checks that the node probe is not what decides the status.
+    #[cfg(unix)]
+    {
+        let host_path = std::env::var_os("PATH").ok_or("PATH is not set")?;
+        let git = std::env::split_paths(&host_path)
+            .map(|dir| dir.join("git"))
+            .find(|candidate| candidate.is_file())
+            .ok_or("git is not on PATH")?;
+        std::os::unix::fs::symlink(&git, shim_dir.join("git"))
+            .map_err(|error| format!("link git: {error}"))?;
+    }
     let search_path = std::env::join_paths([shim_dir])
         .map_err(|error| format!("build isolated runtime PATH: {error}"))?;
     let search_path = search_path.to_string_lossy().into_owned();
@@ -16412,14 +16425,40 @@ fn doctor_json_process_fails_for_enabled_missing_node_runtime() -> Result<(), St
     )
     .map_err(|error| format!("run doctor process: {error}"))?;
 
-    if output.status.success() {
+    // #17341: `ripr check` never starts node, so a missing node is an
+    // advisory about the printed verify command, not a doctor failure.
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .map_err(|error| format!("doctor JSON did not parse: {error}"))?;
+    let failed_checks: Vec<&serde_json::Value> = report["checks"]
+        .as_array()
+        .map(|checks| {
+            checks
+                .iter()
+                .filter(|check| check["status"] == "fail")
+                .collect()
+        })
+        .unwrap_or_default();
+    let expected = if failed_checks.is_empty() {
+        (Some(0), "pass")
+    } else {
+        (Some(3), "fail")
+    };
+    if (
+        output.status.code(),
+        report["status"].as_str().unwrap_or(""),
+    ) != expected
+    {
         return Err(format!(
-            "enabled TypeScript without a working node runtime must fail doctor; stdout: {}",
-            String::from_utf8_lossy(&output.stdout)
+            "a missing node must not decide doctor's status (exit {:?}, failed checks {failed_checks:?}): {report}",
+            output.status.code()
         ));
     }
-    let report: serde_json::Value = serde_json::from_slice(&output.stdout)
-        .map_err(|error| format!("doctor failure JSON did not parse: {error}"))?;
+    #[cfg(unix)]
+    if output.status.code() != Some(0) {
+        return Err(format!(
+            "enabled TypeScript without node must leave doctor passing: {report}"
+        ));
+    }
     let node_probe = report["runtime_probes"]
         .as_array()
         .and_then(|probes| {
@@ -16427,10 +16466,10 @@ fn doctor_json_process_fails_for_enabled_missing_node_runtime() -> Result<(), St
                 .iter()
                 .find(|probe| probe["language"] == "typescript" && probe["tool"] == "node")
         })
-        .ok_or_else(|| format!("doctor JSON omitted the required node probe: {report}"))?;
-    if node_probe["required"] != true || node_probe["status"] != "fail" {
+        .ok_or_else(|| format!("doctor JSON omitted the node probe: {report}"))?;
+    if node_probe["required"] != false || node_probe["status"] != "fail" {
         return Err(format!(
-            "required node probe did not fail closed: {node_probe}"
+            "node probe must stay visible as an advisory failure: {node_probe}"
         ));
     }
 

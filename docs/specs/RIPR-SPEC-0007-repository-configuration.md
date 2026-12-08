@@ -182,10 +182,13 @@ or no `ripr.toml`, leaves the default.
 ### Doctor blocking and advisory marks (#9033)
 
 Doctor's human output marks a blocking failure with `!` and an advisory with
-`~`. A failed core check or a failed required runtime probe is blocking: it
+`~`. A failed core check is blocking: it
 uses `!` and the completed run exits 3 (#5102). An advisory never changes the exit status: the
 artifact root not covered by git ignore rules, the artifact root tracked by
-git, and an unwritable cache each use `~`. `ripr doctor --help` documents both
+git, and an unwritable cache each use `~`. A failed language runtime probe
+(`node`, `python3`, a package manager, pytest) is advisory too (#17341):
+`ripr check` never starts it, so its `~` line says only the printed verify command needs it, and doctor
+keeps recommending `ripr check`. `ripr doctor --help` documents both
 marks. This obligation does not change JSON fields or output schemas.
 
 When a repository has a `.mcp.json`, doctor also checks that it registers a
@@ -779,7 +782,7 @@ detail dump. `ripr doctor --json` remains the complete typed report. Compact
 `--profile source-build` still reports enabled primary language runtimes as
 advisory lines; optional extra tools stay behind verbose. Compact still
 discloses a refused `[perl].executable` (not run). A failing `cargo_toml`
-or required runtime does not recommend `ripr check`. The compact enablement
+does not recommend `ripr check`. The compact enablement
 tip is one physical line and names `enabled = [...]` under `[languages]`,
 not as same-line TOML. A tool probe that ran and then exited nonzero
 (`git --version failed`) or timed out gets a `Fix:` that names repair of
@@ -860,7 +863,7 @@ the same escaped rule when it excluded a file under that root.
 Given a repository whose ignore rules do not cover the artifact root, or whose
 index tracks an artifact root, or whose cache directory is unwritable, doctor
 prints each advisory starting with `~ ` and exits with the status of its core
-checks alone; only a failed core check or required runtime probe prints `!`
+checks alone; only a failed core check prints `!`
 and exits 3.
 
 ### Doctor cache-writability probe depth (#6707)

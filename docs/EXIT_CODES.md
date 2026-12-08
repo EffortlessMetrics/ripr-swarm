@@ -407,11 +407,14 @@ tree; and a repair `--phase after` whose edit cage recorded a violation.
 ## `ripr doctor` exit codes
 
 `ripr doctor` uses the same contract: `0` when all checks pass, `3` when
-the diagnosis completed and any check failed (including missing language
-runtimes that are enabled in the effective configuration), and `2` only
+the diagnosis completed and any check failed, and `2` only
 when the run could not complete — a usage error (no check ran) or an
 operational failure before a report exists (#5102). Both the human and
 `--json` surfaces use this mapping; the report is written before exit `3`.
+Language runtime probes (`node`, `python3`, package managers, pytest)
+are advisory in both profiles: `ripr check` never starts them, so a missing
+one is reported for the printed verify command and does not change the exit
+code (#17341).
 
 The `Cargo.toml` check applies only when Rust is in scope for the root:
 Rust is enabled and either a Cargo.toml is found at the selected root, an
