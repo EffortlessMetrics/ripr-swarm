@@ -62,6 +62,14 @@ pub(crate) struct MacroScope {
     pub macros: Vec<ScopedMacro>,
     pub modules: Vec<ScopedModule>,
     pub uses: Vec<ScopedUse>,
+    /// `use crate::name;` items written directly inside an inline module, at
+    /// any depth (#12886). Such an import names the macro for that module's
+    /// own items only, never for the file's top level or a child module.
+    pub module_uses: Vec<ScopedUse>,
+    /// Every `macro_rules!` name defined anywhere in the file, nested ones
+    /// included. A module-scoped import of a name the file also defines
+    /// textually is not resolved.
+    pub defined_anywhere: std::collections::BTreeSet<String>,
     /// `macro_export` is spelled somewhere this scope does not list as a
     /// plain exported top-level macro (inside a module or function, behind a
     /// `cfg`, with arguments, in a macro body). That macro is named by a
@@ -132,6 +140,34 @@ pub(crate) fn macro_scope(source: &str) -> Option<MacroScope> {
             _ => {}
         }
     }
+    for module in parse
+        .syntax_node()
+        .descendants()
+        .filter_map(ast::Module::cast)
+    {
+        let Some(items) = module.item_list() else {
+            continue;
+        };
+        for item in items.items() {
+            if let ast::Item::Use(item) = item
+                && let Some((names, members)) = crate_path_import(&item)
+            {
+                let range = item.syntax().text_range();
+                scope.module_uses.push(ScopedUse {
+                    names,
+                    start: usize::from(range.start()),
+                    end: usize::from(range.end()),
+                    members,
+                });
+            }
+        }
+    }
+    scope.defined_anywhere = parse
+        .syntax_node()
+        .descendants()
+        .filter_map(ast::MacroRules::cast)
+        .filter_map(|rule| rule.name().map(|name| name.text().to_string()))
+        .collect();
     let spelled = parse
         .syntax_node()
         .descendants_with_tokens()
@@ -154,6 +190,11 @@ pub(crate) struct GeneratorCalls {
     /// A bare call inside an inline module. A bare call in a function of the
     /// file's own top level still sees the file's top-level `use` items.
     pub nested_in_module: bool,
+    /// A bare call whose nearest enclosing inline module does not itself
+    /// hold `use crate::name;` for the called name, or a bare call outside
+    /// every inline module (#12886). When this is false and some call is
+    /// bare, every bare call is named by its own module's import.
+    pub module_unimported: bool,
     /// Byte range of the `crate::` in front of each top-level `crate::name!`.
     pub crate_prefixes: Vec<(usize, usize)>,
 }
@@ -188,7 +229,7 @@ pub(crate) fn generator_calls(
             .syntax()
             .parent()
             .is_some_and(|parent| parent.kind() == SyntaxKind::SOURCE_FILE);
-        let entry = calls.entry(name).or_default();
+        let entry = calls.entry(name.clone()).or_default();
         match path.qualifier() {
             None => {
                 entry.bare = true;
@@ -197,6 +238,19 @@ pub(crate) fn generator_calls(
                     .syntax()
                     .ancestors()
                     .any(|ancestor| ast::Module::can_cast(ancestor.kind()));
+                let imported_by_own_module = call
+                    .syntax()
+                    .ancestors()
+                    .find_map(ast::Module::cast)
+                    .and_then(|module| module.item_list())
+                    .is_some_and(|items| {
+                        items.items().any(|item| {
+                            matches!(item, ast::Item::Use(item)
+                                if crate_path_import(&item)
+                                    .is_some_and(|(names, _)| names.contains(&name)))
+                        })
+                    });
+                entry.module_unimported |= !imported_by_own_module;
             }
             Some(qualifier) if top_level && qualifier.qualifier().is_none() => {
                 let head: String = qualifier
@@ -453,7 +507,7 @@ pub(crate) fn splice_imported_macros(source: &str, imported: &ImportedMacros) ->
     if !imported.path_imports.is_empty()
         && let Some(scope) = macro_scope(source)
     {
-        for import in &scope.uses {
+        for import in scope.uses.iter().chain(&scope.module_uses) {
             let hoisted = |name: &String| imported.path_imports.contains(name);
             if import.names.iter().all(hoisted) {
                 blank(&mut body, import.start, import.end)?;

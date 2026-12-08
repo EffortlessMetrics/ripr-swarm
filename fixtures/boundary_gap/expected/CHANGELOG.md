@@ -1,5 +1,15 @@
 # Golden Output Changes
 
+## Pending — corpus cache generation 1.246 for the inline-module wrapper import (#12886)
+
+An exported assertion wrapper named by `use crate::name;` inside the inline
+test module that calls it now names the macro-wrapped limit, which bumps the
+analyzer cache schema to 1.246 (1.244 and 1.245 are claimed in flight by
+#17228 and #17415). The portable unchanged-attempt snapshots now carry
+generation 1.246. Their content commitments, verify bindings and receipt
+hashes were recomputed. The test evidence and unchanged movement are
+identical to the prior fixture.
+
 ## Pending — corpus cache generation 1.243 for the variant-arm repair start (#11111)
 
 A test whose one owner call the shared arm reading reads as selecting an
