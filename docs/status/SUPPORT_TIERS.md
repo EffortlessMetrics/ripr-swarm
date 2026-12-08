@@ -20,7 +20,7 @@ the buyer-readable map over those artifacts.
 | `stable building block` | Fixture-backed behavior that is expected to hold inside its documented static-analysis scope. |
 | `usable` | End-to-end product loop is proof-linked and ready for advisory adoption in its documented scope, but is not a stability or runtime-adequacy claim. |
 | `usable alpha` | Implemented and useful for advisory PR work, with known static limits and proof artifacts. |
-| `preview` | Opt-in surface that is fixture-backed enough to evaluate, but not a default promise or gate input. |
+| `preview` | Advisory surface that is fixture-backed enough to evaluate, but not a support promise or gate input. A preview language adapter is enabled by `[languages]` or, with no `ripr.toml`, by the project-marker detection documented in [Configuration](../CONFIGURATION.md#languages). |
 | `scaffold` | Plumbing exists, but the product loop is not useful yet without the next fact-extraction slices. |
 | `blocked` | The surface is intentionally waiting on a named upstream capability. |
 | `deferred` | Valid product direction, but not part of the current safe adoption path. |

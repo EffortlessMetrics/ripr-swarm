@@ -24,7 +24,7 @@ const END_LINE: &str = "<!-- ripr:agents:end -->";
 /// The instruction block. `docs/AGENT_QUICKSTART.md` carries the identical
 /// text; a unit test keeps the two equal.
 pub(super) const AGENT_BLOCK: &str = r#"## ripr: static test-gap finder (Rust). Run it after you change behavior.
-ripr reads your diff and says which changed lines no test would notice. It never runs
+ripr reads your diff and says which changed lines no test appears to check. It never runs
 tests or mutants; "exposed" is static evidence only. It does not edit files.
 
 Before you start: save the source change in the worktree; do not commit it just for this loop.
@@ -187,7 +187,7 @@ impl AgentLanguages {
         }
         format!(
             r#"## ripr: static test-gap finder ({label}, preview). Run it after you change behavior.
-ripr reads your diff and says which changed lines no test would notice. It never runs
+ripr reads your diff and says which changed lines no test appears to check. It never runs
 tests; "exposed" is static evidence only. It does not edit files. {label} support is a
 preview, so results are advisory.
 
