@@ -1,0 +1,23 @@
+name: 'Sandbox: provide unreleased ripr 0.11.0'
+description: >-
+  SANDBOX ONLY. ripr 0.11.0 has no release archives yet, so this builds ripr
+  from ripr-swarm at a pinned commit (cached) and puts it on PATH. The
+  ripr-check action then finds "ripr 0.11.0 is already on PATH" and skips its
+  own download, which is the only difference from a real 0.11.0 adopter.
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache@v4
+      id: bin
+      with:
+        path: ${{ runner.temp }}/ripr-prebuilt
+        key: sandbox-ripr-d7d97698e8ecefaf445cd5a32b4d654429a8fd79-${{ runner.os }}
+    - if: steps.bin.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        git clone --quiet --filter=blob:none https://github.com/EffortlessMetrics/ripr-swarm "$RUNNER_TEMP/ripr-src"
+        cd "$RUNNER_TEMP/ripr-src" && git checkout --quiet d7d97698e8ecefaf445cd5a32b4d654429a8fd79
+        CARGO_PROFILE_RELEASE_DEBUG=0 cargo build --release -p ripr --locked
+        mkdir -p "$RUNNER_TEMP/ripr-prebuilt" && cp target/release/ripr "$RUNNER_TEMP/ripr-prebuilt/"
+    - shell: bash
+      run: echo "$RUNNER_TEMP/ripr-prebuilt" >> "$GITHUB_PATH"
