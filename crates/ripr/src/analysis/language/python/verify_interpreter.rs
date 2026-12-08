@@ -27,11 +27,25 @@
 //!   relative to the root. Run from the root, pytest cannot import the
 //!   project's own package. A root-level project carries no cwd line.
 //!
-//! Detection reads directory listings, `pyvenv.cfg` and the project files
-//! named above only. It never runs
+//! - A `src/`-layout project (#15619) imports its package by its bare name
+//!   only when it is installed or put on the import path. When the test (or
+//!   a `conftest.py` beside the project or test) imports a `src` package by
+//!   its bare name and neither is statically established, a pytest route
+//!   drops from `high` to `medium`: run from the project directory, pytest
+//!   fails with `found no collectors`. A test importing through `src.` keeps
+//!   `high`, because `python -m pytest` puts the project directory on
+//!   `sys.path` and `src` resolves as a namespace package. Established
+//!   means a pytest `pythonpath` setting naming `src`, a `conftest.py` beside
+//!   the project or test that edits `sys.path`, or the venv's site-packages
+//!   holding the package or a `.pth` / `__editable__` install hook.
+//!
+//! Detection reads directory listings, `pyvenv.cfg`, `.pth` files and the
+//! project files named above only. It never runs
 //! the interpreter or any code from the checkout.
 
-use crate::analysis::python_env::{VenvPytest, project_venv_pytest, project_venv_python};
+use crate::analysis::python_env::{
+    VenvPytest, project_venv_pytest, project_venv_python, project_venv_site_packages,
+};
 use crate::domain::{Finding, LanguageId};
 use std::collections::BTreeMap;
 use std::path::{Component, Path};
@@ -132,6 +146,7 @@ pub(super) fn apply_at(root: &Path, findings: &mut [Finding]) {
             });
         let Some((dir, foreign)) = nested else {
             root_decision.rewrite_evidence(&mut finding.evidence, &[]);
+            cap_unestablished_src_import(root, &mut finding.evidence);
             continue;
         };
         let decision = decisions
@@ -141,7 +156,225 @@ pub(super) fn apply_at(root: &Path, findings: &mut [Finding]) {
         if decision.venv_python.is_none() && root_decision.venv_python.is_some() {
             cap_confidence(&mut finding.evidence, "medium");
         }
+        cap_unestablished_src_import(&root.join(&dir), &mut finding.evidence);
     }
+}
+
+/// #15619: a pytest route run from `project` whose package lives under
+/// `src/` cannot import it unless something puts it on the import path.
+/// When nothing statically does, the route is not `high`.
+fn cap_unestablished_src_import(project: &Path, evidence: &mut [String]) {
+    let pytest_route = evidence
+        .iter()
+        .find_map(|line| line.strip_prefix(SUGGESTED))
+        .is_some_and(|command| command.contains(" -m pytest "));
+    if !pytest_route {
+        return;
+    }
+    // pytest's default import mode puts the first directory above a test
+    // module without `__init__.py` on `sys.path`; a test inside `src/` can
+    // therefore import its own package. Leave that case alone.
+    let test_under_src = evidence
+        .iter()
+        .find_map(|line| line.strip_prefix(TEST_FILE))
+        .is_some_and(|file| {
+            let file = file.replace('\\', "/");
+            file.starts_with("src/") || file.contains("/src/")
+        });
+    if test_under_src {
+        return;
+    }
+    let test_file = evidence
+        .iter()
+        .find_map(|line| line.strip_prefix(TEST_FILE))
+        .map(Path::new);
+    if src_import_unestablished(project, test_file) {
+        cap_confidence(evidence, "medium");
+    }
+}
+
+/// Whether `project` is a `src/`-layout Python project whose package is not
+/// statically established as importable from the project directory.
+fn src_import_unestablished(project: &Path, test_file: Option<&Path>) -> bool {
+    let src = project.join("src");
+    // `src/__init__.py` makes `src` itself a package the project directory
+    // imports (`from src.module import ...`): not a src layout.
+    if src.join("__init__.py").is_file() {
+        return false;
+    }
+    let packages = src_packages(&src);
+    if packages.is_empty() || !owns_python_project(project) {
+        return false;
+    }
+    let test_dir = test_file.and_then(Path::parent);
+    if !test_imports_bare_src_package(project, test_file, test_dir, &packages) {
+        return false;
+    }
+    !(pytest_pythonpath_names_src(project)
+        || conftest_edits_sys_path(project, test_dir)
+        || venv_installs_any(project, &packages))
+}
+
+/// Whether the test module, or a `conftest.py` pytest loads beside the project
+/// or the test, imports one of `packages` by its bare name (`import acme`,
+/// `from acme.price import ...`). Only a bare import needs `src` on the import
+/// path: `python -m pytest` puts the project directory on `sys.path`, so
+/// `from src.pricing import ...` resolves `src` as a namespace package, and a
+/// test importing nothing from `src` needs nothing. An unreadable test module
+/// is not evidence that the import is unneeded, so it counts as bare.
+fn test_imports_bare_src_package(
+    project: &Path,
+    test_file: Option<&Path>,
+    test_dir: Option<&Path>,
+    packages: &[String],
+) -> bool {
+    let Some(test_file) = test_file else {
+        return true;
+    };
+    let Ok(test_text) = std::fs::read_to_string(project.join(test_file)) else {
+        return true;
+    };
+    let mut texts = vec![test_text];
+    let mut conftests = vec![project.join("conftest.py")];
+    if let Some(test_dir) = test_dir {
+        conftests.push(project.join(test_dir).join("conftest.py"));
+    }
+    texts.extend(
+        conftests
+            .iter()
+            .filter_map(|path| std::fs::read_to_string(path).ok()),
+    );
+    texts.iter().any(|text| {
+        imported_module_heads(text).any(|head| packages.iter().any(|package| package == head))
+    })
+}
+
+/// The first dotted segment of each absolute module named by an `import` or
+/// `from ... import` statement at the start of a line. Relative imports
+/// (`from . import x`) name no top-level module and are skipped.
+fn imported_module_heads(text: &str) -> impl Iterator<Item = &str> {
+    text.lines().flat_map(|line| {
+        let line = line.trim();
+        let modules: Vec<&str> = if let Some(rest) = line.strip_prefix("from ") {
+            rest.split_whitespace().next().into_iter().collect()
+        } else if let Some(rest) = line.strip_prefix("import ") {
+            rest.split(',')
+                .filter_map(|item| item.split_whitespace().next())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        modules
+            .into_iter()
+            .filter(|module| !module.starts_with('.'))
+            .filter_map(|module| module.split('.').next())
+            .filter(|head| !head.is_empty())
+    })
+}
+
+/// Names of the importable packages and modules directly under `src`: a
+/// directory holding a `.py` file, or a `.py` file.
+fn src_packages(src: &Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(src) else {
+        return Vec::new();
+    };
+    let mut names = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        if name.starts_with('.') || name.starts_with('_') || name.ends_with(".egg-info") {
+            continue;
+        }
+        if path.is_dir() {
+            let has_module = std::fs::read_dir(&path)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .any(|child| child.path().extension().is_some_and(|ext| ext == "py"));
+            if has_module {
+                names.push(name.to_string());
+            }
+        } else if let Some(stem) = name.strip_suffix(".py") {
+            names.push(stem.to_string());
+        }
+    }
+    names
+}
+
+/// A pytest `pythonpath` setting (pytest 7+) that names `src`, in any of the
+/// configuration files pytest reads at the project directory.
+fn pytest_pythonpath_names_src(project: &Path) -> bool {
+    ["pyproject.toml", "pytest.ini", "setup.cfg", "tox.ini"]
+        .iter()
+        .filter_map(|file| std::fs::read_to_string(project.join(file)).ok())
+        .any(|text| {
+            let mut in_setting = false;
+            text.lines().any(|line| {
+                let line = line.split('#').next().unwrap_or_default().trim();
+                if let Some(rest) = line.strip_prefix("pythonpath") {
+                    let rest = rest.trim_start();
+                    if rest.starts_with('=') {
+                        in_setting = true;
+                        return names_src(rest);
+                    }
+                }
+                // An ini continuation line or a TOML array element.
+                if in_setting && !line.is_empty() && !line.starts_with('[') && !line.contains('=') {
+                    return names_src(line);
+                }
+                in_setting = false;
+                false
+            })
+        })
+}
+
+/// Whether a `pythonpath` value names the `src` directory.
+fn names_src(value: &str) -> bool {
+    value
+        .split(|c: char| c.is_whitespace() || matches!(c, '=' | ',' | '[' | ']' | '"' | '\''))
+        .any(|token| matches!(token.trim_end_matches('/'), "src" | "./src"))
+}
+
+/// A `conftest.py` at the project directory or the test's directory that
+/// edits `sys.path`. Whether the edit names `src` is not checked: any edit is
+/// treated as establishing the import, so this never under-reports.
+fn conftest_edits_sys_path(project: &Path, test_dir: Option<&Path>) -> bool {
+    let mut dirs = vec![project.to_path_buf()];
+    if let Some(test_dir) = test_dir {
+        dirs.push(project.join(test_dir));
+    }
+    dirs.iter().any(|dir| {
+        std::fs::read_to_string(dir.join("conftest.py")).is_ok_and(|text| text.contains("sys.path"))
+    })
+}
+
+/// Whether the project venv's site-packages holds one of `packages`, an
+/// editable-install hook (`__editable__*`), or a `.pth` file naming a `src`
+/// directory. No venv, or an unreadable one, establishes nothing.
+fn venv_installs_any(project: &Path, packages: &[String]) -> bool {
+    let Ok(site) = project_venv_site_packages(project) else {
+        return false;
+    };
+    std::fs::read_dir(site)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|entry| {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                return false;
+            };
+            let stem = name.strip_suffix(".py").unwrap_or(name);
+            packages.iter().any(|package| package == stem)
+                || name.starts_with("__editable__")
+                || (name.ends_with(".pth")
+                    && std::fs::read_to_string(entry.path()).is_ok_and(|text| {
+                        text.lines()
+                            .any(|line| line.trim_end_matches('/').ends_with("src"))
+                    }))
+        })
 }
 
 /// Lower the route confidence to `cap` unless it is already at or below it.

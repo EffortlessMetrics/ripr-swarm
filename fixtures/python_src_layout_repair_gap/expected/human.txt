@@ -27,7 +27,7 @@ Start here:
   Suggested test file: tests/test_pricing.py
   Suggested test: test_loyalty_discount_high_value_smoke
   Test node: tests/test_pricing.py::test_loyalty_discount_high_value_smoke
-  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_src_layout_repair_gap/input && python -m pytest tests/test_pricing.py::test_loyalty_discount_high_value_smoke) (high)
+  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_src_layout_repair_gap/input && python -m pytest tests/test_pricing.py::test_loyalty_discount_high_value_smoke) (medium)
   Next step — Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `subtotal == loyalty_threshold`
   Evidence: reach yes · infection yes · propagation weak · observation weak · assertion weak
     Terms: rerun with `--legend` for the stage, state and summary definitions

@@ -46,11 +46,13 @@ fn pytest_dist_info_version(name: &str) -> Option<&str> {
         .then_some(version)
 }
 
-/// Whether the project virtualenv has pytest installed, read from its
-/// `site-packages` listing and `pyvenv.cfg` without running the interpreter.
-pub(crate) fn project_venv_pytest(root: &Path) -> VenvPytest {
+/// The project virtualenv's own `site-packages`, read from `pyvenv.cfg` and
+/// the `lib/python3.X` listing. `Err(VenvPytest::NoVenv)` without a venv,
+/// `Err(VenvPytest::Unknown)` when the layout cannot be read statically
+/// (system site-packages included, ambiguous or absent `lib/python3.X`).
+pub(crate) fn project_venv_site_packages(root: &Path) -> Result<std::path::PathBuf, VenvPytest> {
     let Some(python) = project_venv_python(root) else {
-        return VenvPytest::NoVenv;
+        return Err(VenvPytest::NoVenv);
     };
     let venv = root.join(python.split('/').next().unwrap_or(".venv"));
     let cfg = std::fs::read_to_string(venv.join("pyvenv.cfg")).unwrap_or_default();
@@ -61,7 +63,7 @@ pub(crate) fn project_venv_pytest(root: &Path) -> VenvPytest {
         };
         let (key, value) = (key.trim(), value.trim());
         if key == "include-system-site-packages" && value.eq_ignore_ascii_case("true") {
-            return VenvPytest::Unknown;
+            return Err(VenvPytest::Unknown);
         }
         if key == "version" || key == "version_info" {
             let mut parts = value.split('.');
@@ -86,10 +88,19 @@ pub(crate) fn project_venv_pytest(root: &Path) -> VenvPytest {
         }),
         _ => None,
     };
-    let Some(lib) = lib else {
-        return VenvPytest::Unknown;
+    lib.map(|lib| lib.join("site-packages"))
+        .filter(|site| site.is_dir())
+        .ok_or(VenvPytest::Unknown)
+}
+
+/// Whether the project virtualenv has pytest installed, read from its
+/// `site-packages` listing and `pyvenv.cfg` without running the interpreter.
+pub(crate) fn project_venv_pytest(root: &Path) -> VenvPytest {
+    let site = match project_venv_site_packages(root) {
+        Ok(site) => site,
+        Err(fact) => return fact,
     };
-    let Ok(entries) = std::fs::read_dir(lib.join("site-packages")) else {
+    let Ok(entries) = std::fs::read_dir(site) else {
         return VenvPytest::Unknown;
     };
     let mut installed = false;

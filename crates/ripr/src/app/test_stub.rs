@@ -422,7 +422,18 @@ fn classified_candidates(classified: &[ClassifiedSeam]) -> Vec<AtCandidate<'_>> 
 /// symlink cannot point `--at` (and `--write`) at a file outside the root.
 fn scoped_file(root: &Path, file: &str) -> Option<PathBuf> {
     let normalized = file.replace('\\', "/");
-    let path = Path::new(normalized.trim_start_matches("./"));
+    // `ripr check` prints the locator in stable path text (#16050), so
+    // `src/a%5Cb.rs` names the Unix file `src/a\b.rs`. Decode after the
+    // separator fold, or a sibling file literally named `src/a%5Cb.rs` would
+    // capture the scope (#16087).
+    let decoded = crate::analysis::decode_stable_path_text(normalized.trim_start_matches("./"));
+    // A decoded backslash is a Unix file-name byte. The per-file seam
+    // readers fold it into a separator, so such a file takes the repo-wide
+    // route, which compares stable identities (#15908).
+    if decoded.as_os_str().as_encoded_bytes().contains(&b'\\') {
+        return None;
+    }
+    let path = decoded.as_path();
     let canonical_root = root.canonicalize().ok()?;
     let target = if path.is_absolute() {
         path.canonicalize().ok()?

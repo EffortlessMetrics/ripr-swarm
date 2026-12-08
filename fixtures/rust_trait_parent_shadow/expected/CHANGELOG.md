@@ -354,3 +354,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_trait_parent_shadow (29)
+
+Reason:
+RIPR-SPEC-0108: #16609 discriminate summary says assertions exist but none is established as observing the change, instead of no assertion found
+
+Command:
+`cargo xtask goldens bless rust_trait_parent_shadow --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human-full.txt`
