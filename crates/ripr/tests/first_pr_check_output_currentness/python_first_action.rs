@@ -167,6 +167,113 @@ fn python_ledger_reaches_first_action_and_ci_panel() -> Result<(), Box<dyn std::
 }
 
 #[test]
+fn isolated_first_action_without_prior_report() -> Result<(), Box<dyn std::error::Error>> {
+    isolated_first_action_retry(false)
+}
+
+#[test]
+fn isolated_first_action_after_canonical_report() -> Result<(), Box<dyn std::error::Error>> {
+    isolated_first_action_retry(true)
+}
+
+fn isolated_first_action_retry(prior_report: bool) -> Result<(), Box<dyn std::error::Error>> {
+    const SAVED: &str = "target/ripr/reports/first-run-gap-decision-ledger.json";
+    let root = fixture()?;
+    let ledger = generate(&root)?;
+    let row = &ledger["records"][0];
+    assert_eq!(row["language"], "python");
+    if prior_report {
+        assert_eq!(first(&root)?["inputs"]["gap_ledger"], LEDGER);
+    }
+    fs::write(
+        root.join("target/ripr/reports/repo-exposure.json"),
+        ripr(
+            &root,
+            &["check", "--root", ".", "--format", "repo-exposure-json"],
+        )?,
+    )?;
+    git(&root, &["update-ref", "refs/remotes/origin/main", "HEAD~1"])?;
+    let event = root.join("event.json");
+    fs::write(&event, br#"{"repository":{"default_branch":"main"}}"#)?;
+    let step = |name| {
+        ci(
+            &root,
+            &["ci-packet", "--step", name, "--root", ".", "--quiet"],
+            Some(&event),
+        )
+    };
+    step("Render RIPR gap decision ledger")?;
+    assert_eq!(
+        read(&root, LEDGER)?["inputs"]["source_kind"],
+        "repo_exposure"
+    );
+    assert_eq!(read(&root, SAVED)?, ledger);
+    assert_eq!(root.join(FIRST).exists(), prior_report);
+
+    let retry = || -> Result<Value, Box<dyn std::error::Error>> {
+        step("Render RIPR first useful action")?;
+        read(&root, FIRST)
+    };
+    let action = retry()?;
+    assert_eq!(action["inputs"]["gap_ledger"], SAVED);
+    assert_eq!(action["status"], "actionable");
+    assert_eq!(
+        action["selected"]["canonical_gap_id"],
+        row["canonical_gap_id"]
+    );
+    assert_eq!(
+        action["commands"]["verify"],
+        row["verification_commands"][0]
+    );
+
+    // Equivalent JSON from another write still differs from the selected pair.
+    for name in [LEDGER, SAVED] {
+        let path = root.join(name);
+        let original = fs::read(&path)?;
+        let mut changed = original.clone();
+        changed.push(b'\n');
+        fs::write(&path, changed)?;
+        let unbound = retry()?;
+        assert_eq!(unbound["inputs"]["gap_ledger"], LEDGER);
+        assert!(unbound["commands"]["verify"].is_null());
+        fs::write(&path, original)?;
+    }
+    assert_eq!(retry()?["inputs"]["gap_ledger"], SAVED);
+
+    // Refuse the saved ledger for either a different range or changed test bytes.
+    git(&root, &["update-ref", "refs/remotes/origin/main", "HEAD"])?;
+    let wrong_range = retry()?;
+    git(&root, &["update-ref", "refs/remotes/origin/main", "HEAD~1"])?;
+    fs::write(root.join("tests/test_calculator.py"), super::STRONG)?;
+    let changed_test = retry()?;
+    for refused in [wrong_range, changed_test] {
+        assert_eq!(refused["inputs"]["gap_ledger"], LEDGER);
+        assert_ne!(refused["status"], "actionable");
+        assert!(refused["selected"]["canonical_gap_id"].is_null());
+        assert!(refused["commands"]["verify"].is_null());
+    }
+    // A later ledger step can choose canonical while the older Python bytes
+    // still validate. Its isolated retry must honor that newer choice.
+    fs::write(root.join("tests/test_calculator.py"), super::WEAK)?;
+    assert_eq!(retry()?["inputs"]["gap_ledger"], SAVED);
+    let mut incomplete = ledger.clone();
+    incomplete["analysis_outcome"]["analysis_complete"] = json!(false);
+    fs::write(root.join(LEDGER), serde_json::to_vec(&incomplete)?)?;
+    step("Render RIPR gap decision ledger")?;
+    assert_eq!(
+        read(&root, LEDGER)?["inputs"]["source_kind"],
+        "repo_exposure"
+    );
+    assert_eq!(read(&root, SAVED)?, ledger);
+    let after_replacement = retry()?;
+    assert_eq!(after_replacement["inputs"]["gap_ledger"], LEDGER);
+    assert_ne!(after_replacement["status"], "actionable");
+    assert!(after_replacement["commands"]["verify"].is_null());
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
 fn saved_python_start_tracks_ledger_and_test_bytes() -> Result<(), Box<dyn std::error::Error>> {
     let root = fixture()?;
     generate(&root)?;
@@ -1263,3 +1370,7 @@ fn explicit_ledger_binds_to_the_producer_directory() -> Result<(), Box<dyn std::
     fs::remove_dir_all(root)?;
     Ok(())
 }
+
+#[cfg(target_os = "linux")]
+#[path = "python_first_action/concurrency.rs"]
+mod concurrency;

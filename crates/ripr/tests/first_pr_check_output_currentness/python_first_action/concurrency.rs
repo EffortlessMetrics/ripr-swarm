@@ -1,0 +1,302 @@
+use super::{FIRST, LEDGER, ci, fixture, fs, generate, git, read, ripr};
+use crate::fixture_command;
+
+/// Pause the actual packet reader or writer at a git query inside its critical
+/// section. The git shim checks its caller's open descriptors, so queries from
+/// CLI preflight cannot open the barrier early.
+#[test]
+fn reserved_ledger_competing_writers_and_readers() -> Result<(), Box<dyn std::error::Error>> {
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    const SAVED: &str = "target/ripr/reports/first-run-gap-decision-ledger.json";
+    const CHOICE: &str = "target/ripr/reports/first-run-ledger-choice.sha256";
+    const EXPOSE: &str = "target/ripr/reports/repo-exposure.json";
+    const PRODUCE: &str = "Render RIPR gap decision ledger";
+    const CONSUME: &str = "Render RIPR first useful action";
+    let root = fixture()?;
+    git(&root, &["update-ref", "refs/remotes/origin/main", "HEAD~1"])?;
+    let python = generate(&root)?;
+    fs::write(
+        root.join(EXPOSE),
+        ripr(
+            &root,
+            &["check", "--root", ".", "--format", "repo-exposure-json"],
+        )?,
+    )?;
+    let event = root.join("event.json");
+    fs::write(&event, br#"{"repository":{"default_branch":"main"}}"#)?;
+    let step = |stage| {
+        ci(
+            &root,
+            &["ci-packet", "--step", stage, "--root", ".", "--quiet"],
+            Some(&event),
+        )
+    };
+    step(PRODUCE)?;
+    step(CONSUME)?;
+    assert_eq!(read(&root, FIRST)?["inputs"]["gap_ledger"], SAVED);
+
+    let shim = root.join("shim");
+    fs::create_dir(&shim)?;
+    let git_path = fixture_command(&root, "sh")
+        .args(["-c", "command -v git"])
+        .output()?;
+    let real_git = std::str::from_utf8(&git_path.stdout)?.trim();
+    fs::write(
+        shim.join("git"),
+        r#"#!/bin/sh
+for fd in /proc/$PPID/fd/*; do
+    case "$(readlink "$fd")" in
+        */.first-run-ledger.lock)
+            echo "$PPID" > "$BARRIER/owner.tmp"
+            mv "$BARRIER/owner.tmp" "$BARRIER/owner"
+            i=0
+            while [ ! -f "$BARRIER/release" ] && [ "$i" -lt 500 ]; do
+                sleep .02
+                i=$((i+1))
+            done
+            break
+            ;;
+    esac
+done
+exec "$REAL_GIT" "$@"
+"#,
+    )?;
+    fs::set_permissions(shim.join("git"), fs::Permissions::from_mode(0o755))?;
+    let path = std::env::join_paths(std::iter::once(shim.clone()).chain(std::env::split_paths(
+        &std::env::var_os("PATH").ok_or("missing PATH")?,
+    )))?;
+    let snapshot = || {
+        [LEDGER, SAVED, CHOICE, FIRST]
+            .into_iter()
+            .map(|p| fs::read(root.join(p)))
+            .collect::<std::io::Result<Vec<_>>>()
+    };
+    for stage in [PRODUCE, CONSUME, "Render RIPR first-pr start-here"] {
+        let original = snapshot()?;
+        let mut owner = fixture_command(&root, env!("CARGO_BIN_EXE_ripr"))
+            .args([
+                "reports",
+                "ci-packet",
+                "--step",
+                stage,
+                "--root",
+                ".",
+                "--quiet",
+            ])
+            .env("PATH", &path)
+            .env("REAL_GIT", real_git)
+            .env("BARRIER", &shim)
+            .env("GITHUB_EVENT_PATH", &event)
+            .env_remove("GITHUB_BASE_REF")
+            .stdout(Stdio::null())
+            .spawn()?;
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while !shim.join("owner").exists() {
+            assert!(
+                owner.try_wait()?.is_none() && Instant::now() < deadline,
+                "{stage}: owner failed to reach locked git query"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        for dest in [LEDGER, SAVED] {
+            for args in [
+                vec![
+                    "reports",
+                    "gap-ledger",
+                    "--check-output",
+                    "target/check.json",
+                    "--out",
+                    dest,
+                ],
+                vec![
+                    "first-pr",
+                    "--base",
+                    "HEAD~1",
+                    "--check-output",
+                    "target/check.json",
+                    "--gap-ledger",
+                    dest,
+                ],
+            ] {
+                let result = fixture_command(&root, env!("CARGO_BIN_EXE_ripr"))
+                    .args(&args)
+                    .output()?;
+                assert_eq!(result.status.code(), Some(2), "{args:?}");
+                assert!(
+                    String::from_utf8_lossy(&result.stderr).contains("first-run ledger lock"),
+                    "{args:?}"
+                );
+            }
+        }
+        ripr(
+            &root,
+            &[
+                "reports",
+                "gap-ledger",
+                "--check-output",
+                "target/check.json",
+                "--out",
+                "target/independent.json",
+                "--out-md",
+                "target/independent.md",
+            ],
+        )?;
+        for contender in [PRODUCE, CONSUME] {
+            assert!(step(contender)?.contains("cannot acquire first-run ledger lock"));
+        }
+        assert_eq!(snapshot()?, original);
+        // Terminate the actual owner in the producer case. Its parent cannot
+        // publish on its behalf, and the next reader can still use prior proof.
+        if stage == PRODUCE {
+            let pid = fs::read_to_string(shim.join("owner"))?;
+            assert!(
+                fixture_command(&root, "kill")
+                    .args(["-KILL", pid.trim()])
+                    .status()?
+                    .success()
+            );
+        }
+        fs::write(shim.join("release"), "")?;
+        assert!(owner.wait()?.success());
+        fs::remove_file(shim.join("release"))?;
+        fs::remove_file(shim.join("owner"))?;
+        assert_eq!(read(&root, SAVED)?, python);
+        assert_eq!(read(&root, FIRST)?["inputs"]["gap_ledger"], SAVED);
+    }
+
+    let previous = fs::read(root.join(LEDGER))?;
+    ripr(
+        &root,
+        &[
+            "reports",
+            "gap-ledger",
+            "--check-output",
+            "target/check.json",
+        ],
+    )?;
+    assert_ne!(fs::read(root.join(LEDGER))?, previous);
+    step(CONSUME)?;
+    assert_eq!(read(&root, FIRST)?["inputs"]["gap_ledger"], LEDGER);
+    assert_eq!(read(&root, FIRST)?["status"], "actionable");
+    // The receipt cannot commit before the saved rename. A failed last
+    // data write must withhold the choice even when the old bytes match.
+    let saved = root.join(SAVED);
+    fs::set_permissions(&saved, fs::Permissions::from_mode(0o444))?;
+    step(PRODUCE)?;
+    assert_eq!(fs::read(root.join(CHOICE))?, b"pending\n");
+    assert!(step(CONSUME)?.contains("publication interrupted"));
+    assert_eq!(read(&root, SAVED)?, python);
+    fs::set_permissions(&saved, fs::Permissions::from_mode(0o644))?;
+    // A different source now wins. A later failure after its JSON rename
+    // leaves its transaction pending and the earlier saved evidence intact.
+    let blocked = root.join("md-is-dir");
+    fs::create_dir(&blocked)?;
+    let previous_saved = fs::read(&saved)?;
+    let failed = fixture_command(&root, env!("CARGO_BIN_EXE_ripr"))
+        .args([
+            "reports",
+            "gap-ledger",
+            "--repo-exposure",
+            EXPOSE,
+            "--out",
+            SAVED,
+            "--out-md",
+            "md-is-dir",
+        ])
+        .output()?;
+    assert_eq!(failed.status.code(), Some(2));
+    assert_eq!(fs::read(&saved)?, previous_saved);
+    assert!(step(CONSUME)?.contains("publication interrupted"));
+    // Restart from the on-disk boundary left by process death after the
+    // saved rename. Use the actual preimage produced by the failing writer.
+    use sha2::{Digest, Sha256};
+    let backup = root.join("target/ripr/reports/.first-run-ledger-previous.json");
+    assert_eq!(fs::read(&backup)?, previous_saved);
+    fs::write(&saved, b"uncommitted replacement")?;
+    fs::write(
+        root.join(CHOICE),
+        format!("pending sha256:{:x}\n", Sha256::digest(&previous_saved)),
+    )?;
+    assert!(step(CONSUME)?.contains("publication interrupted"));
+    assert_eq!(fs::read(&saved)?, previous_saved);
+    let writer = [
+        "reports",
+        "gap-ledger",
+        "--repo-exposure",
+        EXPOSE,
+        "--out-md",
+        "md-is-dir",
+    ];
+    let out = fixture_command(&root, env!("CARGO_BIN_EXE_ripr"))
+        .args(writer)
+        .output()?;
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(fs::read(root.join(CHOICE))?, b"pending\n");
+    assert!(step(CONSUME)?.contains("publication interrupted"));
+    assert_eq!(read(&root, SAVED)?, python);
+    step(PRODUCE)?;
+    step(CONSUME)?;
+    assert_eq!(read(&root, FIRST)?["inputs"]["gap_ledger"], LEDGER);
+    assert!(read(&root, FIRST)?["commands"]["verify"].is_null());
+    // First publication: another input is enough to launch first-action
+    // before a canonical ledger exists. It still has to acquire ownership.
+    let dir = root.join("target/ripr/reports");
+    let canonical = fs::read(root.join(LEDGER))?;
+    fs::remove_file(root.join(LEDGER))?;
+    fs::write(dir.join("pr-evidence-ledger.json"), b"{}")?;
+    let guard = fs::File::open(dir.join(".first-run-ledger.lock"))?;
+    guard.try_lock()?;
+    assert!(step(CONSUME)?.contains("cannot acquire first-run ledger lock"));
+    drop(guard);
+    fs::write(root.join(LEDGER), canonical)?;
+
+    // Both the logical and direct spellings of an unrecognizable redirected
+    // reports directory must refuse before mutation.
+    let artifacts = root.join("artifacts");
+    fs::rename(&dir, &artifacts)?;
+    std::os::unix::fs::symlink(&artifacts, &dir)?;
+    let before = snapshot()?;
+    for dest in [LEDGER, "artifacts/gap-decision-ledger.json"] {
+        let result = fixture_command(&root, env!("CARGO_BIN_EXE_ripr"))
+            .args([
+                "reports",
+                "gap-ledger",
+                "--check-output",
+                "target/check.json",
+                "--out",
+                dest,
+            ])
+            .output()?;
+        assert_eq!(result.status.code(), Some(2));
+        assert!(
+            String::from_utf8_lossy(&result.stderr)
+                .contains("redirected first-run ledger directory")
+        );
+    }
+    assert_eq!(snapshot()?, before);
+    fs::remove_file(&dir)?;
+    fs::rename(artifacts, &dir)?;
+    let lock = root.join("target/ripr/reports/.first-run-ledger.lock");
+    fs::remove_file(&lock)?;
+    let witness = root.join("lock-witness");
+    fs::write(&witness, b"untouched")?;
+    std::os::unix::fs::symlink(&witness, &lock)?;
+    let before = snapshot()?;
+    let refused = fixture_command(&root, env!("CARGO_BIN_EXE_ripr"))
+        .args([
+            "reports",
+            "gap-ledger",
+            "--check-output",
+            "target/check.json",
+        ])
+        .output()?;
+    assert_eq!(refused.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("open first-run ledger lock"));
+    assert_eq!(snapshot()?, before);
+    assert_eq!(fs::read(witness)?, b"untouched");
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
