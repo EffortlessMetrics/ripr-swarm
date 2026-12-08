@@ -2010,13 +2010,20 @@ fn check_help_is_one_screen_and_all_is_the_full_reference() -> Result<(), String
             "`ripr check --help` must fit one screen (<= 35 lines), got {lines}"
         ));
     }
+    // #17342: the one screen also fits an 80-column terminal.
+    if let Some(wide) = short.lines().find(|line| line.chars().count() > 80) {
+        return Err(format!(
+            "`ripr check --help` must fit 80 columns, got {} in {wide:?}",
+            wide.chars().count()
+        ));
+    }
     let short = normalized(&short);
     for needle in [
         "--base REV",
         "origin/HEAD ref, then origin/main",
         "--diff PATH",
         "--worktree",
-        "already the",
+        "tracked edits (default if any)",
         "--committed",
         "committed history only",
         "--format FORMAT",
@@ -2027,14 +2034,13 @@ fn check_help_is_one_screen_and_all_is_the_full_reference() -> Result<(), String
         // #10515: discover the shipped analysis budget and recover before a
         // first run reaches it. Repo seam walks bypass that budget.
         "--timeout SECS",
-        "Analysis-worker budget (600s default; 0 off; repo formats skip)",
-        "Pre-worker git/post-run rendering outside",
-        "in-worker git diff",
+        "Seconds for analysis (default 600, 0 = none; repo-wide formats ignore it)",
+        "Loading the diff counts",
         "each git call has its own timeout",
-        "Raise/disable on analysis_timeout",
+        "If it times out, raise it or pass 0",
         "--quiet",
-        "Unknown totals show no percentage or ETA",
-        "progress makes no speed claim",
+        "Hide progress lines on stderr",
+        "percentage or ETA for an unknown total, nor a speed claim",
         // The completed-run and gate-blocked exit contract, sentence by sentence.
         "Exit status: 0 for a completed run, including findings that are `exposed` or weak.",
         "`unsupported_input` reports exit 2, as do usage errors.",
