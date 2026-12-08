@@ -1458,11 +1458,43 @@ impl MemberCrates {
 /// The nearest package manifest at or above `directory`, read through the
 /// committed-source overlay. `None` for a virtual workspace, an unreadable
 /// or unparsable manifest, or no manifest below `root`.
+/// Most distinct manifest texts [`parse_manifest`] keeps. A workspace has
+/// one manifest per package plus its root; past this many the memo is
+/// cleared rather than grown, so a long-lived process stays bounded.
+const PARSED_MANIFEST_MEMO_LIMIT: usize = 256;
+
+/// `text` parsed as a TOML table, or `None` when it does not parse.
+///
+/// Target placement asks the nearest manifest about every indexed file, once
+/// per owner crate root, and a workspace root manifest can declare hundreds
+/// of `[[example]]` targets (bevy's is 168 KB), so parsing it per question
+/// dominated `ripr check` there. The memo is keyed by the exact text, so
+/// a worktree read and a committed read of different bytes never share an
+/// answer, and a parse failure is answered the same way every time.
+fn parse_manifest(text: &str) -> Option<Arc<toml::Table>> {
+    type Memo = Mutex<std::collections::HashMap<Box<str>, Option<Arc<toml::Table>>>>;
+    static MEMO: OnceLock<Memo> = OnceLock::new();
+    let memo = MEMO.get_or_init(Memo::default);
+    if let Ok(known) = memo.lock()
+        && let Some(answer) = known.get(text)
+    {
+        return answer.clone();
+    }
+    let answer = text.parse::<toml::Table>().ok().map(Arc::new);
+    if let Ok(mut known) = memo.lock() {
+        if known.len() >= PARSED_MANIFEST_MEMO_LIMIT {
+            known.clear();
+        }
+        known.insert(text.into(), answer.clone());
+    }
+    answer
+}
+
 fn committed_package(
     read_root: &Path,
     root: &Path,
     directory: &Path,
-) -> Option<(PathBuf, toml::Table)> {
+) -> Option<(PathBuf, Arc<toml::Table>)> {
     for candidate in directory
         .ancestors()
         .take_while(|candidate| candidate.starts_with(root))
@@ -1473,7 +1505,7 @@ fn committed_package(
         );
         match crate::analysis::committed_source::read_cargo_manifest(read_root, &relative) {
             Ok(Some(bytes)) => {
-                let manifest = String::from_utf8(bytes).ok()?.parse::<toml::Table>().ok()?;
+                let manifest = parse_manifest(&String::from_utf8(bytes).ok()?)?;
                 manifest.get("package")?;
                 return Some((candidate.to_path_buf(), manifest));
             }
@@ -1533,7 +1565,7 @@ fn implicit_dependency_features(
 
 struct Package {
     directory: PathBuf,
-    manifest: toml::Table,
+    manifest: Arc<toml::Table>,
 }
 
 impl Package {
@@ -1749,7 +1781,7 @@ fn foreign_dependency_names_in(root: &Path, directory: &Path) -> Option<ForeignD
 /// workspace's `[workspace.package]` one among `manifests`. A missing
 /// edition is 2015; an unknown one, or any target that sets its own
 /// edition, answers `false`.
-fn extern_prelude_paths(manifest: &toml::Table, manifests: &[(PathBuf, toml::Table)]) -> bool {
+fn extern_prelude_paths(manifest: &toml::Table, manifests: &[(PathBuf, Arc<toml::Table>)]) -> bool {
     let edition = manifest
         .get("package")
         .and_then(|package| package.get("edition"));
@@ -1908,7 +1940,7 @@ fn nearest_package_snapshot(
     for candidate in &chain {
         match read_manifest(root, candidate, snapshot) {
             Ok(Some(text)) => {
-                let manifest = text.parse::<toml::Table>().ok()?;
+                let manifest = parse_manifest(&text)?;
                 let package = manifest.get("package")?;
                 if package.get("workspace").is_some() {
                     return None;
@@ -1930,7 +1962,7 @@ fn nearest_package_snapshot(
 }
 
 /// Every manifest from the first directory of `chain` up to the root.
-fn ancestor_manifests(chain: &[PathBuf]) -> Option<Vec<(PathBuf, toml::Table)>> {
+fn ancestor_manifests(chain: &[PathBuf]) -> Option<Vec<(PathBuf, Arc<toml::Table>)>> {
     ancestor_manifests_snapshot(chain.last()?, chain, false)
 }
 
@@ -1938,13 +1970,11 @@ fn ancestor_manifests_snapshot(
     root: &Path,
     chain: &[PathBuf],
     snapshot: bool,
-) -> Option<Vec<(PathBuf, toml::Table)>> {
+) -> Option<Vec<(PathBuf, Arc<toml::Table>)>> {
     let mut manifests = Vec::new();
     for directory in chain {
         match read_manifest(root, directory, snapshot) {
-            Ok(Some(text)) => {
-                manifests.push((directory.clone(), text.parse::<toml::Table>().ok()?))
-            }
+            Ok(Some(text)) => manifests.push((directory.clone(), parse_manifest(&text)?)),
             Ok(None) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(_) => return None,
