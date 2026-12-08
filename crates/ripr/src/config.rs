@@ -236,9 +236,9 @@ path = ".ripr/suppressions.toml"
 # a detected Python or TypeScript project. Add `typescript` or
 # `python` to opt into preview adapters when the ripr binary was built with
 # the matching Cargo feature (`lang-typescript` or `lang-python`). When this
-# file is absent, Python project markers can enable Python preview analysis
-# automatically for the detected repository root; this explicit list remains
-# authoritative when present.
+# file is absent, Python or TypeScript project markers can enable the matching
+# preview analysis automatically for the detected repository root; this
+# explicit list remains authoritative when present.
 # Valid values: rust, typescript, javascript (alias for typescript), python, perl.
 # (`perl` consumes externally-produced `ripr-perl-facts-v1` packets and does
 # not parse Perl source directly. Pass --perl-facts <path> for an explicit
