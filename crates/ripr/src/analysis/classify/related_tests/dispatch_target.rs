@@ -260,7 +260,7 @@ fn trait_object_call_may_run_override(
         };
         return (untyped_argument && dyn_box::names_any_type(test, types))
             || (qualified.is_none()
-                && returns_override(dyn_box::method_call_receiver_returns(masked, at, index)))
+                && returns_override(dyn_box::method_call_receiver_returns(test, masked, at, index)))
             || local.is_some_and(|receiver| {
                 returns_override(dyn_box::local_initializer_returns(
                     test, receiver, at, index,
@@ -281,9 +281,10 @@ fn trait_object_call_may_run_override(
 /// one of `override_types`' impls. `Square`, `&Square` and `&'a mut Square`
 /// name an override. A type with its own impl of the trait (`Holder<Square>`
 /// beside `impl Shape for Holder<T>`, one of `implementors`) answers the
-/// call itself, so a type argument it carries runs nothing. Any other type
-/// that names an override (`Box<Square>`, `Option<Square>`) may hand it to
-/// the call.
+/// call itself, so a type argument it carries runs nothing. A std wrapper
+/// (`Box<Square>`, `Option<Square>`, `Result<Square, E>`) is read through
+/// its first type argument, so `Result<Circle, ErrorSquare>` runs `Circle`.
+/// Any other type that names an override may hand it to the call.
 fn returned_may_run_override(
     returned: &str,
     override_types: &[String],
@@ -322,7 +323,38 @@ fn returned_may_run_override(
     if implementors.iter().any(|implementor| implementor == head) {
         return false;
     }
-    dyn_box::text_names_any_type(returned, override_types)
+    // A std wrapper hands the call its first type argument: the value of
+    // `Box<T>`, `Rc<T>`, `Arc<T>` or `Option<T>`, and the success value of
+    // `Result<T, E>`. The error type of a `Result` never answers the call.
+    if matches!(head, "Result" | "Option" | "Box" | "Rc" | "Arc")
+        && let Some(inner) = first_type_argument(ty)
+    {
+        return returned_may_run_override(inner, override_types, implementors);
+    }
+    dyn_box::text_names_any_type(ty, override_types)
+}
+
+/// The first top-level type argument of a type spelled `Head<A, ..>`, or
+/// `None` when the spelling does not close cleanly.
+fn first_type_argument(ty: &str) -> Option<&str> {
+    let open = ty.find('<')?;
+    let mut depth = 0usize;
+    let bytes = ty.as_bytes();
+    for (offset, &byte) in bytes.iter().enumerate().skip(open + 1) {
+        match byte {
+            b'<' | b'(' | b'[' => depth += 1,
+            b'>' if offset.checked_sub(1).and_then(|prior| bytes.get(prior)) == Some(&b'-') => {
+                return None;
+            }
+            b'>' | b')' | b']' if depth > 0 => depth -= 1,
+            b'>' | b',' if depth == 0 => {
+                let inner = ty[open + 1..offset].trim();
+                return (!inner.is_empty()).then_some(inner);
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// The first argument of a trait-qualified call, read as its receiver.

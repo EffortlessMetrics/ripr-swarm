@@ -703,7 +703,7 @@ fn receivers_typed_through_shadows_clones_and_returns_run_the_override() -> Resu
         ),
         (
             "a boxed clone beside an unrelated workspace clone",
-            "pub struct Other;\nimpl Clone for Other { fn clone(&self) -> Self { Other } }\n",
+            "pub struct Other;\nimpl Clone for Other { fn clone(&self) -> Self { Other } }\nimpl Clone for Square { fn clone(&self) -> Self { Square(self.0) } }\n",
             "let s = Box::new(Square(3));\n    let t = s.clone();\n    assert_eq!(t.area(), 7);",
         ),
         (
@@ -715,6 +715,41 @@ fn receivers_typed_through_shadows_clones_and_returns_run_the_override() -> Resu
             "a workspace method returning Self",
             "trait Dup { fn dup(&self) -> Self; }\nimpl Dup for Square { fn dup(&self) -> Self { Square(self.0) } }\n",
             "let s = Square(3);\n    let t = s.dup();\n    assert_eq!(t.area(), 7);",
+        ),
+        (
+            "a conversion shadowing its source into the override",
+            "fn make_circle() -> Circle { Circle(3) }\nfn to_square(c: Circle) -> Square { Square(c.0) }\n",
+            "let s = make_circle();\n    let s = to_square(s);\n    assert_eq!(s.area(), 7);",
+        ),
+        (
+            "a type-qualified constructor returning Self beside the other type's",
+            "impl Square { pub fn new(n: u32) -> Self { Square(n) } }\nimpl Circle { pub fn new(n: u32) -> Self { Circle(n) } }\n",
+            "let c = Square::new(3);\n    assert_eq!(c.area(), 7);",
+        ),
+        (
+            "a type-qualified factory returning Self beside the other type's",
+            "impl Square { pub fn make() -> Self { Square(3) } }\nimpl Circle { pub fn make() -> Self { Circle(3) } }\n",
+            "let c = Square::make();\n    assert_eq!(c.area(), 7);",
+        ),
+        (
+            "a Self clone of a typed local beside the other type's",
+            "impl Clone for Square { fn clone(&self) -> Self { Square(self.0) } }\nimpl Clone for Circle { fn clone(&self) -> Self { Circle(self.0) } }\n",
+            "let c = Square(3);\n    let t = c.clone();\n    assert_eq!(t.area(), 7);",
+        ),
+        (
+            "a Self trait method on a typed local beside the other type's",
+            "trait Dup { fn dup(&self) -> Self; }\nimpl Dup for Square { fn dup(&self) -> Self { Square(self.0) } }\nimpl Dup for Circle { fn dup(&self) -> Self { Circle(self.0) } }\n",
+            "let c = Square(3);\n    assert_eq!(c.dup().area(), 7);",
+        ),
+        (
+            "a shadowing generic identity over the override",
+            "fn make() -> Square { Square(3) }\nfn id<T>(t: T) -> T { t }\n",
+            "let s = make();\n    let s = id(s);\n    assert_eq!(s.area(), 7);",
+        ),
+        (
+            "an unwrapped Result factory",
+            "fn make() -> Result<Square, String> { Ok(Square(3)) }\n",
+            "let s = make().unwrap();\n    assert_eq!(s.area(), 7);",
         ),
     ] {
         assert_no_direct_credit(&shape_file(items, body))
@@ -776,13 +811,43 @@ fn receivers_typed_through_shadows_clones_and_returns_keep_default_credit() -> R
         ),
         (
             "a boxed clone beside an unrelated workspace clone",
-            "pub struct Other;\nimpl Clone for Other { fn clone(&self) -> Self { Other } }\n",
+            "pub struct Other;\nimpl Clone for Other { fn clone(&self) -> Self { Other } }\nimpl Clone for Circle { fn clone(&self) -> Self { Circle(self.0) } }\n",
             "let s = Box::new(Circle(3));\n    let t = s.clone();\n    assert_eq!(t.area(), 7);",
         ),
         (
             "a workspace method returning Self",
             "trait Dup { fn dup(&self) -> Self; }\nimpl Dup for Circle { fn dup(&self) -> Self { Circle(self.0) } }\n",
             "let s = Circle(3);\n    let t = s.dup();\n    assert_eq!(t.area(), 7);",
+        ),
+        (
+            "a conversion shadowing the override into the default",
+            "fn make_square() -> Square { Square(3) }\nfn to_circle(s: Square) -> Circle { Circle(s.0) }\n",
+            "let s = make_square();\n    let s = to_circle(s);\n    assert_eq!(s.area(), 7);",
+        ),
+        (
+            "a type-qualified constructor returning Self beside the other type's",
+            "impl Circle { pub fn new(n: u32) -> Self { Circle(n) } }\nimpl Square { pub fn new(n: u32) -> Self { Square(n) } }\n",
+            "let c = Circle::new(3);\n    assert_eq!(c.area(), 7);",
+        ),
+        (
+            "a type-qualified factory returning Self beside the other type's",
+            "impl Circle { pub fn make() -> Self { Circle(3) } }\nimpl Square { pub fn make() -> Self { Square(3) } }\n",
+            "let c = Circle::make();\n    assert_eq!(c.area(), 7);",
+        ),
+        (
+            "a Self clone of a typed local beside the other type's",
+            "impl Clone for Circle { fn clone(&self) -> Self { Circle(self.0) } }\nimpl Clone for Square { fn clone(&self) -> Self { Square(self.0) } }\n",
+            "let c = Circle(3);\n    let t = c.clone();\n    assert_eq!(t.area(), 7);",
+        ),
+        (
+            "a Self trait method on a typed local beside the other type's",
+            "trait Dup { fn dup(&self) -> Self; }\nimpl Dup for Circle { fn dup(&self) -> Self { Circle(self.0) } }\nimpl Dup for Square { fn dup(&self) -> Self { Square(self.0) } }\n",
+            "let c = Circle(3);\n    assert_eq!(c.dup().area(), 7);",
+        ),
+        (
+            "an unwrapped Result factory whose error type overrides",
+            "#[derive(Debug)]\npub struct ErrorSquare;\nimpl Shape for ErrorSquare {\n    fn base(&self) -> u32 { 1 }\n    fn area(&self) -> u32 { 9 }\n}\nfn make() -> Result<Circle, ErrorSquare> { Ok(Circle(3)) }\n",
+            "let s = make().unwrap();\n    assert_eq!(s.area(), 7);",
         ),
         (
             "a factory returning a type with its own impl",
