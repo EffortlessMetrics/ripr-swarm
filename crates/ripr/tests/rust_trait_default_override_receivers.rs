@@ -1188,8 +1188,104 @@ fn override_values_through_variants_aliases_and_moves_run_the_override() -> Resu
             "",
             "let s = Circle(1).mk2();\n    assert_eq!(s.area(), 7);",
         ),
+        (
+            "nonascii mid-name closure",
+            "",
+            "",
+            "let f = |a\u{df}b: Box<Square>| a\u{df}b.area();\n    assert_eq!(f(Box::new(Square(3))), 7);",
+        ),
+        (
+            "nonascii mid-name let",
+            "",
+            "",
+            "let a\u{df}b = Square(3);\n    assert_eq!(a\u{df}b.area(), 7);",
+        ),
+        (
+            "boxed tail after block deref",
+            "",
+            "",
+            "let s = Box::new(Square(3));\n    let t = { { let s = Box::new(Circle(3)); let _ = &s; } &*s };\n    assert_eq!(t.area(), 7);",
+        ),
+        (
+            "unboxed tail after block borrow",
+            "",
+            "",
+            "let s = Square(3);\n    let t = { { let s = Circle(3); let _ = &s; } &s };\n    assert_eq!(t.area(), 7);",
+        ),
+        (
+            "reborrow of boxed square",
+            "",
+            "",
+            "let s = Box::new(Square(3));\n    let t = &*s;\n    assert_eq!(t.area(), 7);",
+        ),
+        (
+            "reborrow of rc square",
+            "",
+            "",
+            "let s = std::rc::Rc::new(Square(3));\n    let t = &*s;\n    assert_eq!(t.area(), 7);",
+        ),
+        (
+            "file alias, test in child mod with super glob",
+            "",
+            RAW_TEST_FILE,
+            "use shapes::*;\nuse shapes::Square as Circle;\nmod tests {\n    use super::*;\n    #[test]\n    fn shape_area() {\n        let c = Circle(3);\n        assert_eq!(c.area(), 7);\n    }\n}\n",
+        ),
+        (
+            "alias in test mod beside test",
+            "",
+            RAW_TEST_FILE,
+            "mod tests {\n    use shapes::*;\n    use shapes::Square as Circle;\n    #[test]\n    fn shape_area() {\n        let c = Circle(3);\n        assert_eq!(c.area(), 7);\n    }\n}\n",
+        ),
+        (
+            "move chain 4 hops",
+            "",
+            "",
+            "let s = Square(3);\n    let a = s;\n    let b = a;\n    let c = b;\n    let d = c;\n    assert_eq!(d.area(), 7);",
+        ),
+        (
+            "move chain 9 hops fails closed",
+            "",
+            "",
+            "let s = Square(3);\n    let a = s;\n    let b = a;\n    let c = b;\n    let d = c;\n    let e = d;\n    let f = e;\n    let g = f;\n    let h = g;\n    let i = h;\n    assert_eq!(i.area(), 7);",
+        ),
+        (
+            "enum variant glob",
+            "pub enum E { A }\nimpl Shape for E { fn base(&self) -> u32 { 1 } fn area(&self) -> u32 { 7 } }\n",
+            "use shapes::E::*;\n",
+            "assert_eq!(A.area(), 7);",
+        ),
+        (
+            "path-qualified const",
+            "pub const SQ: Square = Square(3);\n",
+            "",
+            "assert_eq!(shapes::SQ.area(), 7);",
+        ),
+        (
+            "path-qualified static",
+            "pub static SQ: Square = Square(3);\n",
+            "",
+            "assert_eq!(shapes::SQ.area(), 7);",
+        ),
+        (
+            "assoc const of override type",
+            "impl Square { pub const ONE: Square = Square(1); }\n",
+            "",
+            "assert_eq!(Square::ONE.area(), 7);",
+        ),
+        (
+            "labelled block tail",
+            "",
+            "",
+            "let s = Square(3);\n    let t = 'b: { s };\n    assert_eq!(t.area(), 7);",
+        ),
+        (
+            "parenthesized move",
+            "",
+            "",
+            "let s = Square(3);\n    let t = (s);\n    assert_eq!(t.area(), 7);",
+        ),
     ] {
-        assert_no_direct_credit_with_lib(lib, &shape_file(items, body))
+        assert_no_direct_credit_with_lib(lib, &test_file(items, body))
             .map_err(|error| format!("{label}: {error}"))?;
     }
     Ok(())
@@ -1344,9 +1440,77 @@ fn default_values_through_variants_aliases_and_moves_keep_credit() -> Result<(),
             "",
             "let c = Circle(3);\n    let t = c.clone();\n    assert_eq!(t.area(), 7);",
         ),
+        (
+            "tail after block borrow circle keeps",
+            "",
+            "",
+            "let c = Circle(3);\n    let t = { { let c = Square(3); let _ = &c; } &c };\n    assert_eq!(t.area(), 7);",
+        ),
+        (
+            "reborrow of boxed circle keeps",
+            "",
+            "",
+            "let c = Box::new(Circle(3));\n    let t = &*c;\n    assert_eq!(t.area(), 7);",
+        ),
+        (
+            "const namesake in other module keeps",
+            "pub const C: Circle = Circle(3);\npub mod other { pub const C: super::Square = super::Square(3); }\n",
+            "",
+            "assert_eq!(C.area(), 7);",
+        ),
+        (
+            "alias in another fn body keeps",
+            "",
+            "fn other() { use shapes::Square as Circle; let _ = Circle(1); }\n",
+            "other();\n    let c = Circle(3);\n    assert_eq!(c.area(), 7);",
+        ),
+        (
+            "file alias, test in child mod without super glob keeps",
+            "",
+            RAW_TEST_FILE,
+            "use shapes::Square as Circle;\nfn _unused() -> Circle { Circle(1) }\nmod tests {\n    use shapes::*;\n    #[test]\n    fn shape_area() {\n        let c = Circle(3);\n        assert_eq!(c.area(), 7);\n    }\n}\n",
+        ),
+        (
+            "move chain 4 hops circle keeps",
+            "",
+            "",
+            "let s = Circle(3);\n    let a = s;\n    let b = a;\n    let c = b;\n    let d = c;\n    assert_eq!(d.area(), 7);",
+        ),
+        (
+            "enum default variant glob keeps",
+            "pub enum D { A }\nimpl Shape for D { fn base(&self) -> u32 { 1 } }\n",
+            "use shapes::D::*;\n",
+            "assert_eq!(A.area(), 2);",
+        ),
+        (
+            "path-qualified const default keeps",
+            "pub const CI: Circle = Circle(3);\n",
+            "",
+            "assert_eq!(shapes::CI.area(), 7);",
+        ),
+        (
+            "labelled block circle keeps",
+            "",
+            "",
+            "let c = Circle(3);\n    let t = 'b: { c };\n    assert_eq!(t.area(), 7);",
+        ),
     ] {
-        assert_direct_credit_with_lib(lib, &shape_file(items, body))
+        assert_direct_credit_with_lib(lib, &test_file(items, body))
             .map_err(|error| format!("{label}: {error}"))?;
     }
     Ok(())
+}
+
+/// Marks a #17310 row whose body is the whole test file (a test inside a
+/// `mod`, beside a file-level alias).
+const RAW_TEST_FILE: &str = "<whole test file>";
+
+/// The test file for a #17310 row: the body itself for [`RAW_TEST_FILE`]
+/// rows, else [`shape_file`].
+fn test_file(items: &str, body: &str) -> String {
+    if items == RAW_TEST_FILE {
+        body.to_string()
+    } else {
+        shape_file(items, body)
+    }
 }

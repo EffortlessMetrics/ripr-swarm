@@ -612,9 +612,10 @@ fn plain_box_value(binding: &str) -> Option<&str> {
 
 /// The byte after the last `;` of `masked[from..to]` that is not nested in
 /// a bracket, if any.
-/// #17310: a `}` that closes a top-level block also ends a statement when
-/// another expression follows it (`{ { let s = ..; } s }`), but not when
-/// the expression continues (`} else {`, `}.f()`, `} + 1`).
+/// #17310: in a block body, a `}` that closes a top-level block also ends
+/// a statement when another expression follows it (`{ { let s = ..; } s }`,
+/// `{ .. } *s`), as Rust parses a block-like expression statement, but not
+/// when the block continues (`} else {`, `}.f()`, `}?`, `} as T`).
 pub(in crate::analysis::classify) fn last_statement_end(
     masked: &str,
     from: usize,
@@ -633,7 +634,14 @@ pub(in crate::analysis::classify) fn last_statement_end(
                     .chars()
                     .take_while(|c| c.is_alphanumeric() || *c == '_')
                     .collect();
-                if rest.starts_with(|c: char| c.is_alphabetic() || c == '_' || c == '{')
+                // A block-like statement ends at its `}` unless the block
+                // continues as an expression (`else`, `as`, `.f()`, `?`, a
+                // closer or separator), so `{ .. } *s` and `{ .. } &s` start
+                // a new statement like `{ .. } s` does.
+                if rest
+                    .chars()
+                    .next()
+                    .is_some_and(|c| !matches!(c, '.' | '?' | ')' | ']' | '}' | ',' | ';' | '='))
                     && next_word != "else"
                     && next_word != "as"
                 {

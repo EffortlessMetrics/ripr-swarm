@@ -121,14 +121,18 @@ pub(super) fn every_call_runs_an_override(
 
 /// #17310: the names that denote one of `types` through an alias: a rename
 /// (`use shapes::Square as Circle;`, also inside a use group) or a type
-/// alias (`type Circle = shapes::Square;`). One declared in the module that
-/// holds the test counts whatever else shares its name, since it shadows a
-/// glob or prelude namesake there. One declared elsewhere counts only when
-/// no struct, enum or union has that name, so the alias is all it can mean.
+/// alias (`type Circle = shapes::Square;`). One in the test's scope (its fn
+/// body, or a module it sees) counts whatever else shares its name, since
+/// it shadows a glob or prelude namesake there. One declared elsewhere
+/// counts only when no struct, enum or union has that name, so the alias is
+/// all it can mean.
 fn alias_names(types: &[String], test: &TestSummary, index: &RustIndex) -> Vec<String> {
     let mut aliases: Vec<String> = Vec::new();
     for (path, facts) in index.files().iter() {
-        if !types.iter().any(|ty| facts.source.contains(ty.as_str())) {
+        // Only a `use .. as` or a `type` item declares an alias.
+        if !types.iter().any(|ty| facts.source.contains(ty.as_str()))
+            || !(facts.source.contains(" as ") || facts.source.contains("type "))
+        {
             continue;
         }
         let Some(parse) = parse_clean_source_file(&facts.source) else {
@@ -144,17 +148,59 @@ fn alias_names(types: &[String], test: &TestSummary, index: &RustIndex) -> Vec<S
         let test_at = (*path == test.file)
             .then(|| line_start_offset(&facts.source, test.start_line))
             .flatten();
-        // An alias is in the test's scope when the module holding it (the
-        // file, or the nearest `mod` item) also holds the test.
+        // An alias is in the test's scope when the scope declaring it holds
+        // the test: the test fn's own body (or a block holding the test),
+        // or a module (the file or a `mod`) whose every child `mod` down to
+        // the test glob-imports `super`. An alias in another fn's body, or
+        // in a parent module the test's `mod` does not import, is not.
         let in_test_scope = |node: &ra_ap_syntax::SyntaxNode| {
-            test_at.is_some_and(|test_at| {
-                node.ancestors()
-                    .find_map(ast::Module::cast)
-                    .is_none_or(|module| {
-                        u32::try_from(test_at)
-                            .is_ok_and(|at| module.syntax().text_range().contains(at.into()))
+            let Some(at) = test_at
+                .map(|line| {
+                    line + facts.source[line..].len() - facts.source[line..].trim_start().len()
+                })
+                .and_then(|at| u32::try_from(at).ok())
+                .map(ra_ap_syntax::TextSize::from)
+            else {
+                return false;
+            };
+            let Some(scope) = node.ancestors().skip(1).find(|ancestor| {
+                ast::BlockExpr::can_cast(ancestor.kind())
+                    || ast::Module::can_cast(ancestor.kind())
+                    || ast::SourceFile::can_cast(ancestor.kind())
+            }) else {
+                return false;
+            };
+            if ast::BlockExpr::can_cast(scope.kind()) {
+                return scope.text_range().contains(at)
+                    || scope
+                        .parent()
+                        .and_then(ast::Fn::cast)
+                        .is_some_and(|function| function.syntax().text_range().contains(at));
+            }
+            if !scope.text_range().contains(at) {
+                return false;
+            }
+            let Some(token) = root.token_at_offset(at).right_biased() else {
+                return false;
+            };
+            token
+                .parent_ancestors()
+                .take_while(|ancestor| *ancestor != scope)
+                .filter_map(ast::Module::cast)
+                .all(|module| {
+                    module.item_list().is_some_and(|items| {
+                        ast::HasModuleItem::items(&items).any(|item| {
+                            matches!(item, ast::Item::Use(_))
+                                && item
+                                    .syntax()
+                                    .text()
+                                    .to_string()
+                                    .split_whitespace()
+                                    .collect::<String>()
+                                    .contains("super::*")
+                        })
                     })
-            })
+                })
         };
         let renames = root
             .descendants()
@@ -703,9 +749,10 @@ fn trait_call_on_unit_value(text: &str, at: usize, name: &str, trait_name: &str,
 /// - a bare `const` or `static` whose declared type is `ty` (`SQ` for
 ///   `const SQ: Square`) or may hold it (`const SQ: &dyn Shape`), when no
 ///   `let` binds that name;
-/// - a name ending in a non-ASCII character (`|ß: Box<Square>| ß.area()`):
-///   ripr's receiver readers take ASCII identifiers only, so such a
-///   receiver is never typed and the call fails closed.
+/// - a receiver holding a non-ASCII identifier character
+///   (`|ß: Box<Square>| ß.area()`, `aßb.area()`): ripr's receiver readers
+///   take ASCII identifiers only, so such a receiver is never typed (or is
+///   read as a wrong suffix) and the call fails closed.
 fn call_on_override_value(
     text: &str,
     scope_body: &str,
@@ -734,8 +781,7 @@ fn call_on_override_value(
     };
     if receiver
         .chars()
-        .next_back()
-        .is_some_and(|last| !last.is_ascii() && last.is_alphanumeric())
+        .any(|character| !character.is_ascii() && character.is_alphanumeric())
     {
         return true;
     }
@@ -744,10 +790,15 @@ fn call_on_override_value(
     let mut value = receiver;
     let mut site = at;
     let mut bound = false;
-    for _ in 0..MOVE_HOPS {
+    for hop in 0..=MOVE_HOPS {
         let Some(initializer) = local_bound_to(text, scope_body, site, value) else {
             break;
         };
+        if hop == MOVE_HOPS {
+            // A chain longer than ripr follows may end at the override:
+            // fail closed, as `ALIAS_HOPS` does.
+            return true;
+        }
         bound = true;
         value = moved_value(initializer);
         // Resolve the next hop where the moved value is written, so a block
@@ -762,7 +813,7 @@ fn call_on_override_value(
     {
         return true;
     }
-    if bound && super::literal_type_head(value) == Some(ty) {
+    if bound && super::literal_type_head(pointee(value)) == Some(ty) {
         return true;
     }
     // A bare name ends the value text, after anything but a path or field
@@ -771,20 +822,48 @@ fn call_on_override_value(
         return false;
     };
     let before = value[..value.len() - bare.len()].trim_end();
-    value.ends_with(bare)
-        && !before.ends_with(['.', ':'])
-        && !bare.starts_with(|c: char| c.is_ascii_digit())
-        && !mentions_let_of(scope_body, bare)
-        && const_or_static_has_type(bare, ty, index)
+    let qualified = before.ends_with("::");
+    if !value.ends_with(bare)
+        || before.ends_with('.')
+        || (before.ends_with(':') && !qualified)
+        || bare.starts_with(|c: char| c.is_ascii_digit())
+        || (!qualified && mentions_let_of(scope_body, bare))
+    {
+        return false;
+    }
+    // A variant brought in by a glob of the enum (`use shapes::E::*; A`).
+    (!qualified && enum_lists_variant(ty, bare, index) && glob_imports_type(ty, index))
+        // A const or static, bare or path-qualified (`SQ`, `shapes::SQ`,
+        // `Square::ONE`).
+        || const_or_static_has_type(bare, ty, index)
+}
+
+/// Whether some workspace file glob-imports the items of `ty`
+/// (`use shapes::E::*;`, `use E::*;`).
+fn glob_imports_type(ty: &str, index: &RustIndex) -> bool {
+    let glob = format!("{ty}::*");
+    index.files().values().any(|facts| {
+        let masked = mask_comments_and_strings(&facts.source);
+        masked
+            .match_indices(&glob)
+            .any(|(at, _)| !masked[..at].ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_'))
+    })
 }
 
 /// How many plain moves a receiver is followed back through.
-const MOVE_HOPS: usize = 4;
+const MOVE_HOPS: usize = 8;
 
 /// The value a `let` initializer moves or borrows: `s` for `s`, `&s`,
 /// `&mut s` and a block whose tail is one of those (`{ ..; s }`).
 fn moved_value(initializer: &str) -> &str {
-    let mut value = initializer.trim();
+    let mut value = strip_block_label(initializer.trim());
+    while let Some(inner) = value
+        .strip_prefix('(')
+        .and_then(|rest| rest.strip_suffix(')'))
+        .filter(|_| matching_open(value.as_bytes(), value.len() - 1, b'(', b')') == Some(0))
+    {
+        value = inner.trim();
+    }
     while let Some(inner) = value
         .strip_prefix('{')
         .and_then(|rest| rest.strip_suffix('}'))
@@ -795,13 +874,62 @@ fn moved_value(initializer: &str) -> &str {
             inner.len(),
         )
         .unwrap_or(0);
-        value = inner[tail..].trim();
+        value = strip_block_label(inner[tail..].trim());
     }
     let value = value.strip_prefix('&').map_or(value, str::trim_start);
-    value
+    let value = value
         .strip_prefix("mut")
         .filter(|rest| rest.starts_with(char::is_whitespace))
-        .map_or(value, str::trim_start)
+        .map_or(value, str::trim_start);
+    // `&*s` reborrows what `s` points at: follow `s`.
+    value.trim_start_matches(['*', ' '])
+}
+
+/// The argument of a std smart-pointer constructor (`Box::new(Square(3))`,
+/// `std::rc::Rc::new(..)`, `Arc::new(..)`), which a reborrow `&*t` or a
+/// method call reaches through deref; any other `value` unchanged.
+fn pointee(value: &str) -> &str {
+    let Some(open) = value.find("::new(") else {
+        return value;
+    };
+    let path = value[..open].trim_start_matches("::");
+    let head = path.rsplit("::").next().unwrap_or(path);
+    let std_path = path == head
+        || [
+            "std::boxed::",
+            "std::rc::",
+            "std::sync::",
+            "alloc::boxed::",
+            "alloc::rc::",
+            "alloc::sync::",
+        ]
+        .iter()
+        .any(|prefix| path.strip_prefix(prefix) == Some(head));
+    let argument_start = open + "::new(".len();
+    if !std_path
+        || !matches!(head, "Box" | "Rc" | "Arc")
+        || matching_open(value.as_bytes(), value.len().saturating_sub(1), b'(', b')')
+            != Some(argument_start - 1)
+    {
+        return value;
+    }
+    value[argument_start..value.len() - 1].trim()
+}
+
+/// `expr` without a leading block label (`'b: { s }` reads as `{ s }`).
+fn strip_block_label(expr: &str) -> &str {
+    let Some(rest) = expr.strip_prefix('\'') else {
+        return expr;
+    };
+    let label_end = rest
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .unwrap_or(rest.len());
+    rest[label_end..]
+        .trim_start()
+        .strip_prefix(':')
+        .map(str::trim_start)
+        .filter(|block| block.starts_with('{'))
+        .unwrap_or(expr)
 }
 
 /// Whether `body` binds `name` with a `let` anywhere.
@@ -841,20 +969,32 @@ fn const_or_static_has_type(name: &str, ty: &str, index: &RustIndex) -> bool {
             })
         })
     };
-    index.files().values().any(|facts| {
-        facts.source.contains(name)
-            && parse_clean_source_file(&facts.source).is_some_and(|parse| {
-                let root = parse.tree().syntax().clone();
-                root.descendants().filter_map(ast::Const::cast).any(|item| {
-                    item.name().is_some_and(|n| n.text() == name) && names_ty(item.ty())
-                }) || root
-                    .descendants()
-                    .filter_map(ast::Static::cast)
-                    .any(|item| {
-                        item.name().is_some_and(|n| n.text() == name) && names_ty(item.ty())
-                    })
-            })
-    })
+    // Every workspace const or static spelled `name`, by whether its type
+    // may hold `ty`. ripr does not resolve which one a test names, so only
+    // a single declaration decides: a namesake in another module proves
+    // nothing about the test's scope, and the call keeps main's reading.
+    let mut declarations = Vec::new();
+    for facts in index.files().values() {
+        if !facts.source.contains(name) {
+            continue;
+        }
+        let Some(parse) = parse_clean_source_file(&facts.source) else {
+            continue;
+        };
+        let root = parse.tree().syntax().clone();
+        for node in root.descendants() {
+            if let Some(item) = ast::Const::cast(node.clone()) {
+                if item.name().is_some_and(|n| n.text() == name) {
+                    declarations.push(names_ty(item.ty()));
+                }
+            } else if let Some(item) = ast::Static::cast(node)
+                && item.name().is_some_and(|n| n.text() == name)
+            {
+                declarations.push(names_ty(item.ty()));
+            }
+        }
+    }
+    declarations == [true]
 }
 
 /// The initializer of the live, unannotated `let` of a plain local
