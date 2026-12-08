@@ -1535,10 +1535,12 @@ fn parse_languages_enabled(
             other => {
                 return Err(format!(
                     "languages.enabled lists unknown language `{other}`; valid values are rust, typescript, javascript (alias for typescript), python, perl (Perl consumes externally-produced fact packets; use --perl-facts <path> or a configured managed [perl].producer){}",
-                    near_value_hint(
-                        other,
-                        &["rust", "typescript", "javascript", "python", "perl"]
-                    )
+                    suggest::language_abbreviation(other)
+                        .map(|name| format!(" ({})", suggest::suggestion_line(name)))
+                        .unwrap_or_else(|| near_value_hint(
+                            other,
+                            &["rust", "typescript", "javascript", "python", "perl"]
+                        ))
                 ));
             }
         };
@@ -2266,13 +2268,7 @@ fn assign_severity(
 /// `perl_lsp` is one edit from both `perllsp` and `perl-lsp`, and the distance
 /// tie would otherwise go to whichever is listed first.
 fn near_value_hint(value: &str, accepted: &[&'static str]) -> String {
-    let normalized = value.trim().to_ascii_lowercase();
-    let hyphenated = normalized.replace(['_', ' '], "-");
-    accepted
-        .iter()
-        .copied()
-        .find(|candidate| *candidate == hyphenated)
-        .or_else(|| suggest::did_you_mean(&normalized, accepted))
+    suggest::near_value(value, accepted)
         .map(|nearest| format!(" ({})", suggest::suggestion_line(nearest)))
         .unwrap_or_default()
 }
