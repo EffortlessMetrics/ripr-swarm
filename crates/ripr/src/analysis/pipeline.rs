@@ -1654,6 +1654,15 @@ fn run_pipeline_for_diff_text_with_language_config(
     // Truncated-stream evidence (#4375): file sections that parsed a textual
     // header but closed without a validated hunk body.
     let truncated_file_sections = parsed_diff.truncated_file_sections;
+    // #17522: TypeScript/JavaScript/Python files whose header says a
+    // generator wrote them are skipped, like Rust's header rule (#4746).
+    let (changed_files, generator_header_skip) =
+        super::generator_header::partition_generator_headers(
+            &options.root,
+            changed_files,
+            languages,
+        )?;
+    limitations.extend(generator_header_skip);
     let analysis_changed_files = changed_files
         .iter()
         .filter(|file| !pure_rename_paths.contains(&file.path))

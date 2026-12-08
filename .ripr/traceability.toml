@@ -3847,6 +3847,12 @@ id = "RIPR-SPEC-0026"
 name = "Language adapter contract"
 spec = "docs/specs/RIPR-SPEC-0026-language-adapter-contract.md"
 tests = [
+  "crates/ripr/tests/generator_header_skip.rs::generator_headed_typescript_and_python_files_have_no_finding_and_are_named",
+  "crates/ripr/tests/generator_header_skip.rs::a_header_that_does_not_claim_generation_keeps_the_file_analyzed",
+  "crates/ripr/src/analysis/generator_header_tests.rs::generator_markers_in_comments_are_headers",
+  "crates/ripr/src/analysis/generator_header_tests.rs::code_lines_and_partial_markers_are_not_headers",
+  "crates/ripr/src/analysis/generator_header_tests.rs::only_the_first_five_lines_are_read",
+  "crates/ripr/src/analysis/generator_header_tests.rs::a_header_after_a_long_first_line_is_out_of_the_byte_window",
   "crates/ripr/src/analysis/language/python/classify/property_tests.rs",
   "crates/ripr/src/analysis/language/typescript/tests/classification_property_tests.rs",
   "crates/ripr/src/analysis/classify/decision/tests.rs::rust_gating_projection_and_modeled_oracle_upgrade",
@@ -3918,6 +3924,7 @@ fixtures = [
   "fixtures/ts_full_repo_guidance",
 ]
 code = [
+  "crates/ripr/src/analysis/generator_header.rs",
   "crates/ripr/Cargo.toml",
   "crates/ripr/src/config.rs",
   "crates/ripr-contract/src/config/typescript.rs",
