@@ -304,7 +304,7 @@ fn repair_agent_loop_stays_inside_its_work_budget() -> TestResult {
 }
 
 #[test]
-fn single_gap_steps_may_not_outwork_the_whole_check() {
+fn single_gap_steps_may_not_outwork_the_whole_check() -> Result<(), String> {
     let work = |calls: usize, reads: u64, complete: bool| Work {
         counts: [0; 5],
         rows: (0..calls)
@@ -330,10 +330,11 @@ fn single_gap_steps_may_not_outwork_the_whole_check() {
     ];
     for (step, expected) in failures {
         match judge_against_check("s", &check, &step) {
-            Ok(()) => panic!("{step:?} passed, expected `{expected}`"),
+            Ok(()) => return Err(format!("{step:?} passed, expected `{expected}`")),
             Err(reason) => assert!(reason.contains(expected), "{reason}"),
         }
     }
+    Ok(())
 }
 
 #[test]
@@ -350,6 +351,8 @@ weakly_exposed|src/lib.rs:1|age >= 18|missing=age == 18|test=t1|id=probe:a\n\
 stages=reach:yes\n\
 weakly_exposed|src/lib.rs:3|total >= 100|test=t2|id=probe:b\n";
     assert_eq!(first_gap_id(agent), Ok("probe:a".to_string()));
-    assert!(first_gap_id("#ripr agent id=probe:header\n").is_err());
-    assert!(first_gap_id("").is_err());
+    for report in ["#ripr agent id=probe:header\n", ""] {
+        let refusal = first_gap_id(report).err().unwrap_or_default();
+        assert!(refusal.contains("no gap id"), "{report:?}: {refusal}");
+    }
 }
