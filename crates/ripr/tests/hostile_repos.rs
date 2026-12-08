@@ -699,6 +699,79 @@ fn oversized_config_is_a_typed_refusal_not_an_allocation_abort() -> Result<(), S
     Ok(())
 }
 
+/// Plant a FIFO at `path` and prove it is one, so a test cannot pass on a
+/// fixture that silently fell back to a regular file or nothing.
+#[cfg(unix)]
+fn plant_fifo(path: &Path) -> Result<(), String> {
+    use std::os::unix::fs::FileTypeExt;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("mkdir failed: {e}"))?;
+    }
+    let made = Command::new("mkfifo")
+        .arg(path)
+        .status()
+        .map_err(|e| format!("spawn mkfifo failed: {e}"))?;
+    if !made.success() {
+        return Err(format!("mkfifo {} failed", path.display()));
+    }
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_fifo() => Ok(()),
+        other => Err(format!("{} is not a FIFO: {other:?}", path.display())),
+    }
+}
+
+/// #17443: a FIFO named like a Rust source or test file, a member
+/// `Cargo.toml`, or a `.cargo/config.toml` blocked `open` forever in the
+/// module-graph scan, the workspace manifest scan and the drop-in config read.
+/// Python and TypeScript FIFOs ride along in the same tree. Each run must
+/// finish and still report the real change; a FIFO is not source to read.
+#[cfg(unix)]
+#[test]
+fn fifo_source_and_member_files_do_not_block_the_run() -> Result<(), String> {
+    let scratch = Scratch::new("fifo-source")?;
+    let cases: [(&str, &[&str]); 5] = [
+        ("source", &["src/fifo.rs"]),
+        ("test", &["tests/fifo.rs"]),
+        ("member-manifest", &["member/Cargo.toml"]),
+        ("cargo-config", &[".cargo/config.toml"]),
+        (
+            "preview-languages",
+            &[
+                "src/fifo.py",
+                "tests/test_fifo.py",
+                "src/fifo.ts",
+                "test/fifo.test.ts",
+            ],
+        ),
+    ];
+    for (label, fifos) in cases {
+        let root = scratch.path.join(label);
+        repo(&root, change_lib)?;
+        if label == "member-manifest" {
+            fs::create_dir_all(root.join("member/src"))
+                .map_err(|e| format!("mkdir failed: {e}"))?;
+            fs::write(root.join("member/src/lib.rs"), "pub fn m() {}\n")
+                .map_err(|e| format!("write failed: {e}"))?;
+        }
+        if label == "preview-languages" {
+            let mut enabled = vec!["\"rust\""];
+            if cfg!(feature = "lang-python") {
+                enabled.push("\"python\"");
+            }
+            if cfg!(feature = "lang-typescript") {
+                enabled.push("\"typescript\"");
+            }
+            let config = format!("[languages]\nenabled = [{}]\n", enabled.join(", "));
+            fs::write(root.join("ripr.toml"), config).map_err(|e| format!("write failed: {e}"))?;
+        }
+        for fifo in fifos {
+            plant_fifo(&root.join(fifo))?;
+        }
+        assert_found_change(&ripr(&root, &["check"], &[])?, &format!("FIFO {label}"))?;
+    }
+    Ok(())
+}
+
 /// #11563: a FIFO named `ripr.toml` or `Cargo.toml` blocked `open` forever.
 #[cfg(unix)]
 #[test]
@@ -709,15 +782,7 @@ fn fifo_metadata_files_are_refused_instead_of_blocking() -> Result<(), String> {
     let fifo = |name: &str| -> Result<(), String> {
         let path = root.join(name);
         let _ = fs::remove_file(&path);
-        let made = Command::new("mkfifo")
-            .arg(&path)
-            .status()
-            .map_err(|e| format!("mkfifo failed: {e}"))?;
-        if made.success() {
-            Ok(())
-        } else {
-            Err(format!("mkfifo {name} failed"))
-        }
+        plant_fifo(&path)
     };
     fifo("ripr.toml")?;
     let ran = ripr(&root, &["check"], &[])?;
@@ -3078,13 +3143,7 @@ fn fifo_typescript_config_files_do_not_block_the_run() -> Result<(), String> {
         if fifo.exists() {
             fs::remove_file(&fifo).map_err(|e| format!("remove {name} failed: {e}"))?;
         }
-        let made = Command::new("mkfifo")
-            .arg(&fifo)
-            .status()
-            .map_err(|e| format!("spawn mkfifo failed: {e}"))?;
-        if !made.success() {
-            return Err(format!("mkfifo {name} failed"));
-        }
+        plant_fifo(&fifo)?;
         let ran = ripr(&root, &["check", "--base", "main", "--committed"], &[])?;
         assert_sane(&ran, &format!("FIFO {name}"))?;
     }

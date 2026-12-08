@@ -579,7 +579,7 @@ fn placed_file_is_edition_2015(root: &Path, file: &Path) -> bool {
     };
     let Some((manifest, package)) = file_dir.ancestors().find_map(|dir| {
         let manifest = dir.join("Cargo.toml");
-        let parsed = std::fs::read_to_string(root.join(&manifest))
+        let parsed = crate::bounded_input::read_metadata_toml(root.join(&manifest))
             .ok()?
             .parse::<toml::Table>()
             .ok()?;

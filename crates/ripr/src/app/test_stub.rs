@@ -1948,7 +1948,7 @@ fn match_line_endings(text: &str, file: &str) -> String {
 pub(crate) fn package_manifest_for(root: &Path, stub: &RustTestStub) -> Option<PathBuf> {
     stub.placement.file().ancestors().skip(1).find_map(|dir| {
         let manifest = dir.join("Cargo.toml");
-        let text = std::fs::read_to_string(root.join(&manifest)).ok()?;
+        let text = crate::bounded_input::read_metadata_toml(root.join(&manifest)).ok()?;
         let parsed = text.parse::<toml::Table>().ok()?;
         parsed.contains_key("package").then_some(manifest)
     })
@@ -2000,7 +2000,7 @@ fn lookup_inner(root: &Path, manifest: &Path, stub: &RustTestStub) -> Option<Tar
     else {
         return Some(Unresolved);
     };
-    let text = std::fs::read_to_string(root.join(manifest)).ok()?;
+    let text = crate::bounded_input::read_metadata_toml(root.join(manifest)).ok()?;
     let parsed = text.parse::<toml::Table>().ok()?;
     let package = parsed.get("package")?.as_table()?;
     let package_dir = manifest.parent().unwrap_or(Path::new(""));
@@ -2163,7 +2163,7 @@ pub(crate) fn test_target_registration(
     if !plain {
         return None;
     }
-    let parsed = std::fs::read_to_string(root.join(manifest))
+    let parsed = crate::bounded_input::read_metadata_toml(root.join(manifest))
         .ok()?
         .parse::<toml::Table>()
         .ok()?;
@@ -2294,7 +2294,7 @@ pub(crate) fn focused_result_run_command(root: &Path, test_file: &str) -> Option
     if !file.exists() && file.with_extension("").join("main.rs").is_file() {
         return None;
     }
-    let text = std::fs::read_to_string(root.join(&resolved.manifest)).ok()?;
+    let text = crate::bounded_input::read_metadata_toml(root.join(&resolved.manifest)).ok()?;
     let parsed = text.parse::<toml::Table>().ok()?;
     let package = parsed.get("package")?.as_table()?.get("name")?.as_str()?;
     if package.is_empty() {

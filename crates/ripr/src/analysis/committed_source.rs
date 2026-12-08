@@ -448,7 +448,9 @@ pub(crate) fn tracked_files_matching(
 /// path, `Ok(None)` for a dirty path with no content at `HEAD`, and the
 /// working-tree bytes otherwise.
 pub(crate) fn read_source_bytes(root: &Path, relative: &Path) -> std::io::Result<Option<Vec<u8>>> {
-    read_selected_bytes(root, relative, |path| std::fs::read(path))
+    read_selected_bytes(root, relative, |path| {
+        crate::bounded_input::read_repository_file_bytes(path)
+    })
 }
 
 fn read_selected_bytes(

@@ -5334,8 +5334,9 @@ fn collect_named_workspace_files_by_name(
         } else if matches!(name, "Cargo.toml" | "Cargo.lock") {
             let index = usize::from(name == "Cargo.lock");
             let relative = path.strip_prefix(root).unwrap_or(&path).to_path_buf();
-            let bytes =
-                std::fs::read(&path).unwrap_or_else(|_| b"<workspace input unreadable>".to_vec());
+            // A FIFO named `Cargo.toml` must not block the scan (#17443).
+            let bytes = crate::bounded_input::read_repository_file_bytes(&path)
+                .unwrap_or_else(|_| b"<workspace input unreadable>".to_vec());
             files[index].push((relative, bytes));
         }
     }
@@ -5363,8 +5364,9 @@ pub(super) fn collect_named_workspace_files(
             collect_named_workspace_files(root, &path, file_name, files);
         } else if name == file_name {
             let relative = path.strip_prefix(root).unwrap_or(&path).to_path_buf();
-            let bytes =
-                std::fs::read(&path).unwrap_or_else(|_| b"<workspace input unreadable>".to_vec());
+            // A FIFO named `Cargo.toml` must not block the scan (#17443).
+            let bytes = crate::bounded_input::read_repository_file_bytes(&path)
+                .unwrap_or_else(|_| b"<workspace input unreadable>".to_vec());
             files.push((relative, bytes));
         }
     }
