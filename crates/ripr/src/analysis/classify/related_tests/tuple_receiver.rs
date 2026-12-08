@@ -59,7 +59,7 @@ pub(in crate::analysis::classify) fn flat_tuple_position(
                     return None;
                 }
                 let bound = binding.name()?;
-                if unraw(&bound.text().to_string()) == unraw(name) {
+                if unraw(bound.text()) == unraw(name) {
                     if position.is_some() {
                         return None;
                     }

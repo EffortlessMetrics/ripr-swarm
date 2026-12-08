@@ -53,7 +53,7 @@ pub(super) fn tuple_receiver_type(
         .filter(|pattern| {
             pattern
                 .name()
-                .is_some_and(|name| unraw(&name.text().to_string()) == unraw(receiver))
+                .is_some_and(|name| unraw(name.text()) == unraw(receiver))
         });
     let (Some(pattern), None) = (bindings.next(), bindings.next()) else {
         return None;
