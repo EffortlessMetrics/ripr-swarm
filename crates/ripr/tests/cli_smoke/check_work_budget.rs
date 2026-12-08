@@ -27,7 +27,7 @@ use super::run_command_with_env;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-const TRACE_ENV: &str = "RIPR_PROBE_READ_TRACE";
+pub(super) const TRACE_ENV: &str = "RIPR_PROBE_READ_TRACE";
 const ROW_PREFIX: &str = "ripr_probe_read_trace ";
 
 /// Classifier calls the five-gap diff produces: one row each.
@@ -41,9 +41,9 @@ const READS_CEILING: u64 = 1_150;
 const READS_FLOOR: u64 = 500;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Row {
-    reads: u64,
-    complete: bool,
+pub(super) struct Row {
+    pub(super) reads: u64,
+    pub(super) complete: bool,
 }
 
 /// Every probe-read row on `stderr`. A row that does not parse or lacks a
@@ -53,7 +53,7 @@ struct Row {
 /// only says how many of them are missing from its per-site detail (the row
 /// keeps 64 distinct reads), so it is not a reason to distrust the total and
 /// is not read here.
-fn rows_from_stderr(stderr: &str) -> Result<Vec<Row>, String> {
+pub(super) fn rows_from_stderr(stderr: &str) -> Result<Vec<Row>, String> {
     stderr
         .lines()
         .filter_map(|line| line.strip_prefix(ROW_PREFIX))
