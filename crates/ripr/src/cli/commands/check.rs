@@ -449,10 +449,15 @@ pub(super) fn resolve_implicit_workspace_root(input: &mut CheckInput) -> Result<
 }
 
 /// Stderr line when implicit root resolution skipped a closer `ripr.toml`
-/// (#7468). Recovery is `--root .`: the warning only fires for implicit
-/// check, so cwd is still the invocation directory. That spelling is
-/// shell-neutral (Bash and PowerShell). Explicit `--root` skips the
-/// workspace walk, and config discovery from there loads the closer file.
+/// (#7468). Recovery is `--root` at the directory that holds the closer file,
+/// spelled relative to the invocation directory (#17530): `.` when the file
+/// sits there, `..`/`../..` from below it. `--root .` from a deeper directory
+/// would load the file but analyze a narrower root, where its root-relative
+/// patterns stop matching. Both spellings are shell-neutral (Bash and
+/// PowerShell). Explicit `--root` skips the workspace walk, and config
+/// discovery from there loads the closer file. The narrower root no longer
+/// reads tests outside it, which the line says, because in a workspace those
+/// are often the tests that notice the change.
 fn skipped_closer_config_warning(invocation_root: &Path, analysis_root: &Path) -> Option<String> {
     let (closer, loaded) =
         crate::config::closer_config_skipped_by_analysis_root(invocation_root, analysis_root)?;
@@ -462,9 +467,36 @@ fn skipped_closer_config_warning(invocation_root: &Path, analysis_root: &Path) -
         Some(path) => format!("applied `{}`", output::path::human_path(&path)),
         None => "used built-in defaults".to_string(),
     };
+    let recovery_root = closer
+        .parent()
+        .and_then(|directory| relative_ancestor_spelling(invocation_root, directory))
+        .unwrap_or_else(|| ".".to_string());
+    let target = match closer.parent() {
+        Some(directory) if recovery_root != "." => {
+            format!("`{}`", output::path::human_path(directory))
+        }
+        _ => "this directory".to_string(),
+    };
     Some(format!(
-        "ripr: warning: resolved analysis root `{shown_analysis}` {governed}; ignored closer `{shown_closer}`. Pass `--root .` to analyze this directory with the closer file."
+        "ripr: warning: resolved analysis root `{shown_analysis}` {governed}; ignored closer `{shown_closer}`. Pass `--root {recovery_root}` to analyze {target} with the closer file; tests outside it are then not read."
     ))
+}
+
+/// `.`, `..`, `../..`, ... when `ancestor` is `directory` or one of its
+/// ancestors; `None` otherwise.
+fn relative_ancestor_spelling(directory: &Path, ancestor: &Path) -> Option<String> {
+    let directory = std::fs::canonicalize(directory).ok()?;
+    let ancestor = std::fs::canonicalize(ancestor).ok()?;
+    let below = directory.strip_prefix(&ancestor).ok()?;
+    let depth = below
+        .components()
+        .filter(|component| matches!(component, std::path::Component::Normal(_)))
+        .count();
+    Some(if depth == 0 {
+        ".".to_string()
+    } else {
+        vec![".."; depth].join("/")
+    })
 }
 
 /// Options that consume the next argument as a value. `help_request` skips
