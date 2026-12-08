@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript and JavaScript: test files named by the runner's own config are now read as tests. That covers Vitest `test.include`, including per-project `dir`, and Jest `testMatch`, so `src/**/tests.ts` or `**/test.tp.ts` (date-fns) count as tests. Before, such a file was read as production code and the code it tests read `no_static_path`. A config whose matching ripr cannot bound (an `exclude`, `testPathIgnorePatterns`, `testRegex`, a moved `root`, or non-literal patterns) is left as before (#17394).
