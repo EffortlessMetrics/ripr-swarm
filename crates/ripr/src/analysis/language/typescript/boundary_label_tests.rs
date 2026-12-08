@@ -985,3 +985,23 @@ fn quoted_literal_in_concatenation_names_no_boundary() {
         Some("kind == \"a\"")
     );
 }
+
+/// A property named like a keyword (`foo.delete`) is an operand, so the `-`
+/// after it is subtraction and the left operand is computed.
+#[test]
+fn keyword_named_property_before_minus_is_subtraction() {
+    assert_eq!(
+        typescript_boundary_discriminator("  if (foo.delete - 1 < n) {"),
+        None
+    );
+    // Controls: the same property alone is a plain operand, and a sign
+    // after a comparison operator is still kept.
+    assert_eq!(
+        typescript_boundary_discriminator("  if (foo.delete < n) {").as_deref(),
+        Some("foo.delete == n")
+    );
+    assert_eq!(
+        typescript_boundary_discriminator("  if (n < -1) {").as_deref(),
+        Some("n == -1")
+    );
+}

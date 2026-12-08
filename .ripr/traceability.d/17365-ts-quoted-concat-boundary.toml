@@ -3,6 +3,7 @@
 id = "RIPR-SPEC-0027"
 tests = [
   "crates/ripr/src/analysis/language/typescript/boundary_label_tests.rs::quoted_literal_in_concatenation_names_no_boundary",
+  "crates/ripr/src/analysis/language/typescript/boundary_label_tests.rs::keyword_named_property_before_minus_is_subtraction",
 ]
 code = [
   "crates/ripr/src/analysis/language/typescript/probe_shape.rs",
