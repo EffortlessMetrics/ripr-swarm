@@ -1,6 +1,5 @@
-//! RIPR-SPEC-0028 / #17441, #17400: Django test case classes are collected as
-//! unittest tests, and a bare `python -m unittest` route for a Django test
-//! module is not presented as a high-confidence verify command.
+//! RIPR-SPEC-0028 / #17441: Django test case classes are collected as
+//! unittest tests.
 
 #![cfg(feature = "lang-python")]
 
@@ -114,38 +113,5 @@ fn django_test_case_bases_are_collected_like_test_case() -> Result<(), String> {
     // collected, so nothing reaches the owner.
     let lookalike = finding("from helpers import MySimpleTestCase", "MySimpleTestCase")?;
     assert_eq!(lookalike["classification"], "no_static_path", "{lookalike}");
-    Ok(())
-}
-
-#[test]
-fn django_unittest_route_is_low_and_says_why() -> Result<(), String> {
-    let django = finding("from django.test import SimpleTestCase", "SimpleTestCase")?;
-    assert_eq!(
-        evidence_value(&django, "suggested_verify_command: ").as_deref(),
-        Some("python -m unittest tests.test_widgets.DecompressTests.test_decompress"),
-        "{django}"
-    );
-    assert_eq!(
-        evidence_value(&django, "suggested_verify_command_confidence: ").as_deref(),
-        Some("low"),
-        "{django}"
-    );
-    assert!(
-        evidence_value(&django, "suggested_verify_django_settings: ")
-            .is_some_and(|why| why.contains("DJANGO_SETTINGS_MODULE")),
-        "{django}"
-    );
-    // Control: the same route for a plain unittest module keeps `high`.
-    let plain = finding("import unittest", "unittest.TestCase")?;
-    assert_eq!(
-        evidence_value(&plain, "suggested_verify_command_confidence: ").as_deref(),
-        Some("high"),
-        "{plain}"
-    );
-    assert_eq!(
-        evidence_value(&plain, "suggested_verify_django_settings: "),
-        None,
-        "{plain}"
-    );
     Ok(())
 }

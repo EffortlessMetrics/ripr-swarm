@@ -1,2 +1,2 @@
 <!-- section: Fixed -->
-- Python: tests on Django's `SimpleTestCase`, `TransactionTestCase`, `LiveServerTestCase` and `StaticLiveServerTestCase` are now collected like `TestCase` tests, so the code they call no longer reads as having no test path (#17441). A bare `python -m unittest <id>` verify command for a test module that imports Django now reads `low` confidence and says to use the project's runner (`python manage.py test` or `runtests.py`), which sets `DJANGO_SETTINGS_MODULE`, instead of `high` (#17400).
+- Python: tests on Django's `SimpleTestCase`, `TransactionTestCase`, `LiveServerTestCase` and `StaticLiveServerTestCase` are now collected like `TestCase` tests, so the code they call no longer reads as having no test path (#17441).

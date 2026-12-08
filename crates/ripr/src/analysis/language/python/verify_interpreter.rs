@@ -150,7 +150,6 @@ pub(super) fn apply_at(root: &Path, findings: &mut [Finding]) {
         let Some((dir, foreign)) = nested else {
             root_decision.rewrite_evidence(&mut finding.evidence, &[]);
             cap_unestablished_src_import(root, None, &mut finding.evidence);
-            cap_django_unittest_route(root, None, &mut finding.evidence);
             continue;
         };
         let decision = decisions
@@ -161,63 +160,7 @@ pub(super) fn apply_at(root: &Path, findings: &mut [Finding]) {
             cap_confidence(&mut finding.evidence, "medium");
         }
         cap_unestablished_src_import(&root.join(&dir), Some(&dir), &mut finding.evidence);
-        cap_django_unittest_route(&root.join(&dir), Some(&dir), &mut finding.evidence);
     }
-}
-
-/// Evidence line naming why a Django unittest route is not `high` (#17400).
-pub(super) const DJANGO_SETTINGS: &str = "suggested_verify_django_settings: ";
-
-/// #17400: a test module that imports Django needs `DJANGO_SETTINGS_MODULE`
-/// (or `settings.configure()`) before its `TestCase` can set up. The
-/// project's own runner (`manage.py test`, a `runtests.py`, or a pytest
-/// plugin setting) provides it; a bare `python -m unittest <id>` does not,
-/// and stops with `ImproperlyConfigured` on a clean checkout. No static fact
-/// here establishes the settings for that bare route, so it reads `low` and
-/// says why. Pytest routes are left alone: pytest-django configures
-/// settings from the project's pytest configuration.
-fn cap_django_unittest_route(project: &Path, nested_dir: Option<&str>, evidence: &mut Vec<String>) {
-    let unittest_route = evidence
-        .iter()
-        .find_map(|line| line.strip_prefix(SUGGESTED))
-        .is_some_and(|command| command.contains(" -m unittest "));
-    if !unittest_route
-        || evidence
-            .iter()
-            .any(|line| line.starts_with(DJANGO_SETTINGS))
-    {
-        return;
-    }
-    let Some(test_file) = evidence
-        .iter()
-        .find_map(|line| line.strip_prefix(TEST_FILE))
-        .map(|file| {
-            let prefix = nested_dir.map(|dir| format!("{dir}/"));
-            prefix
-                .as_deref()
-                .and_then(|prefix| file.strip_prefix(prefix))
-                .unwrap_or(file)
-                .to_string()
-        })
-    else {
-        return;
-    };
-    let imports_django = std::fs::read_to_string(project.join(&test_file))
-        .ok()
-        .and_then(|text| import_scan::scan(&text))
-        .is_some_and(|facts| facts.heads.iter().any(|head| head == "django"));
-    if !imports_django {
-        return;
-    }
-    cap_confidence(evidence, "low");
-    let at = evidence
-        .iter()
-        .position(|line| line.starts_with(CONFIDENCE))
-        .map_or(evidence.len(), |index| index + 1);
-    evidence.insert(
-        at,
-        format!("{DJANGO_SETTINGS}required (the test imports django; run it with the project's runner, such as `python manage.py test` or `runtests.py`, which sets DJANGO_SETTINGS_MODULE)"),
-    );
 }
 
 /// #15619: a pytest route run from `project` whose package lives under

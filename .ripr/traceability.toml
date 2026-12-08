@@ -4386,7 +4386,6 @@ name = "Python preview static facts"
 spec = "docs/specs/RIPR-SPEC-0028-python-preview-static-facts.md"
 tests = [
   "crates/ripr/tests/python_django_unittest.rs::django_test_case_bases_are_collected_like_test_case",
-  "crates/ripr/tests/python_django_unittest.rs::django_unittest_route_is_low_and_says_why",
   "crates/ripr/src/lsp/backend/flat_python_watch_tests.rs::flat_python_root_watchers_cover_only_direct_root_paths",
   "crates/ripr/src/lsp/backend/flat_python_watch_tests.rs::flat_python_registered_events_reload_defaults_and_keep_explicit_config",
   "crates/ripr/src/cli/commands/init_tests.rs::generated_config_handles_flat_python_layout",
