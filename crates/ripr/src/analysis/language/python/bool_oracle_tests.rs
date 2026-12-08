@@ -980,6 +980,14 @@ fn negative_control_given_a_class_whose_own_mro_may_redefine_the_assertion_then_
         "class TestCase(LooseCase):\n    pass\n\n\nclass T(TestCase):\n    def test_adult(self):\n",
         // A nested class is judged by its own bases, not its enclosing class.
         "class Outer(TestCase):\n    class T(LooseCase):\n        def test_adult(self):\n",
+        // #17450 review: a mixin binding a guarded name through shapes the
+        // text screen cannot see still precedes `TestCase` in the MRO.
+        "class Mixin:\n    from helpers import wrap as assertTrue\n\n\nclass T(Mixin, TestCase):\n    def test_adult(self):\n",
+        "class Mixin:\n    assertTrue, _ignored = wrap, None\n\n\nclass T(Mixin, TestCase):\n    def test_adult(self):\n",
+        "class Mixin:\n    [assertFalse] = [wrap]\n\n\nclass T(Mixin, TestCase):\n    def test_adult(self):\n",
+        "class Mixin:\n    for assertTrue in [wrap]:\n        pass\n\n\nclass T(Mixin, TestCase):\n    def test_adult(self):\n",
+        "class Mixin:\n    pass\n\n\nMixin.assertTrue, _ignored = wrap, None\n\n\nclass T(Mixin, TestCase):\n    def test_adult(self):\n",
+        "class Mixin:\n    pass\n\n\nsetattr(Mixin, \"assertTrue\", wrap)\n\n\nclass T(Mixin, TestCase):\n    def test_adult(self):\n",
     ] {
         let body = if classes.starts_with("class Outer") {
             ADULT_BODY

@@ -75,11 +75,140 @@ pub(in crate::analysis::language::python) fn stock_unittest_receivers(
     else {
         return StockUnittestReceivers::default();
     };
+    if binds_guarded_name_in_ast(&module.body) {
+        return StockUnittestReceivers::default();
+    }
     let scope = Scope::new(&module.body);
     let mut classes = Vec::new();
     collect_classes(&module.body, &scope, &mut classes);
     StockUnittestReceivers {
         classes: Some(classes),
+    }
+}
+
+/// AST backstop for binding shapes the text screen misses (#17450 review):
+/// any class body binding a guarded name (an import alias, a tuple or list
+/// target, a `for` or `with` target, ...), and any attribute target naming a
+/// guarded name anywhere (`Mixin.assertTrue, x = f, 1`). A module-level name
+/// binding is not checked: `self.assertTrue` never reads a module global.
+fn binds_guarded_name_in_ast(module: &[Stmt]) -> bool {
+    GUARDED
+        .iter()
+        .any(|name| class_body_binds(module, name) || attribute_target_binds(module, name))
+}
+
+fn class_body_binds(body: &[Stmt], name: &str) -> bool {
+    let mut found = false;
+    for_each_nested_body(body, &mut |stmt| {
+        if let Stmt::ClassDef(class) = stmt
+            && count_bindings(&class.body, name) > 0
+        {
+            found = true;
+        }
+    });
+    found
+}
+
+fn attribute_target_binds(body: &[Stmt], name: &str) -> bool {
+    let mut found = false;
+    for_each_nested_body(body, &mut |stmt| {
+        let hit = match stmt {
+            Stmt::Assign(assign) => assign
+                .targets
+                .iter()
+                .any(|target| names_guarded_attribute(target, name)),
+            Stmt::AugAssign(assign) => names_guarded_attribute(&assign.target, name),
+            Stmt::AnnAssign(assign) => names_guarded_attribute(&assign.target, name),
+            Stmt::Delete(delete) => delete
+                .targets
+                .iter()
+                .any(|target| names_guarded_attribute(target, name)),
+            Stmt::For(stmt) => names_guarded_attribute(&stmt.target, name),
+            Stmt::AsyncFor(stmt) => names_guarded_attribute(&stmt.target, name),
+            Stmt::With(stmt) => stmt.items.iter().any(|item| {
+                item.optional_vars
+                    .as_deref()
+                    .is_some_and(|target| names_guarded_attribute(target, name))
+            }),
+            Stmt::AsyncWith(stmt) => stmt.items.iter().any(|item| {
+                item.optional_vars
+                    .as_deref()
+                    .is_some_and(|target| names_guarded_attribute(target, name))
+            }),
+            _ => false,
+        };
+        found |= hit;
+    });
+    found
+}
+
+fn names_guarded_attribute(target: &Expr, name: &str) -> bool {
+    match target {
+        Expr::Attribute(attribute) => attribute.attr.as_str() == name,
+        Expr::Tuple(tuple) => tuple
+            .elts
+            .iter()
+            .any(|elt| names_guarded_attribute(elt, name)),
+        Expr::List(list) => list
+            .elts
+            .iter()
+            .any(|elt| names_guarded_attribute(elt, name)),
+        Expr::Starred(starred) => names_guarded_attribute(&starred.value, name),
+        _ => false,
+    }
+}
+
+/// Visit every statement at any depth.
+fn for_each_nested_body(body: &[Stmt], visit: &mut dyn FnMut(&Stmt)) {
+    for stmt in body {
+        visit(stmt);
+        match stmt {
+            Stmt::ClassDef(class) => for_each_nested_body(&class.body, visit),
+            Stmt::FunctionDef(function) => for_each_nested_body(&function.body, visit),
+            Stmt::AsyncFunctionDef(function) => for_each_nested_body(&function.body, visit),
+            Stmt::For(stmt) => {
+                for_each_nested_body(&stmt.body, visit);
+                for_each_nested_body(&stmt.orelse, visit);
+            }
+            Stmt::AsyncFor(stmt) => {
+                for_each_nested_body(&stmt.body, visit);
+                for_each_nested_body(&stmt.orelse, visit);
+            }
+            Stmt::While(stmt) => {
+                for_each_nested_body(&stmt.body, visit);
+                for_each_nested_body(&stmt.orelse, visit);
+            }
+            Stmt::If(stmt) => {
+                for_each_nested_body(&stmt.body, visit);
+                for_each_nested_body(&stmt.orelse, visit);
+            }
+            Stmt::With(stmt) => for_each_nested_body(&stmt.body, visit),
+            Stmt::AsyncWith(stmt) => for_each_nested_body(&stmt.body, visit),
+            Stmt::Try(stmt) => {
+                for_each_nested_body(&stmt.body, visit);
+                for handler in &stmt.handlers {
+                    let ast::ExceptHandler::ExceptHandler(handler) = handler;
+                    for_each_nested_body(&handler.body, visit);
+                }
+                for_each_nested_body(&stmt.orelse, visit);
+                for_each_nested_body(&stmt.finalbody, visit);
+            }
+            Stmt::TryStar(stmt) => {
+                for_each_nested_body(&stmt.body, visit);
+                for handler in &stmt.handlers {
+                    let ast::ExceptHandler::ExceptHandler(handler) = handler;
+                    for_each_nested_body(&handler.body, visit);
+                }
+                for_each_nested_body(&stmt.orelse, visit);
+                for_each_nested_body(&stmt.finalbody, visit);
+            }
+            Stmt::Match(stmt) => {
+                for case in &stmt.cases {
+                    for_each_nested_body(&case.body, visit);
+                }
+            }
+            _ => {}
+        }
     }
 }
 
@@ -97,6 +226,13 @@ fn rebinds_guarded_name(text: &str) -> bool {
                     !after.starts_with(|ch: char| ch.is_alphanumeric() || ch == '_')
                 })
             });
+        }
+        // A quoted guarded name, as in `setattr(Mixin, "assertTrue", f)`,
+        // may rebind it out of the AST's sight.
+        if GUARDED.iter().any(|name| {
+            line.contains(&format!("\"{name}\"")) || line.contains(&format!("'{name}'"))
+        }) {
+            return true;
         }
         GUARDED.iter().any(|name| {
             line.match_indices(name).any(|(at, _)| {
