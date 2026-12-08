@@ -7,6 +7,9 @@ $out = Join-Path $env:RUNNER_TEMP "ps-walk-$Route-$($PSVersionTable.PSVersion.Ma
 New-Item -ItemType Directory -Force -Path $out | Out-Null
 function Rec($step, $code, $note) { "$Route`tps$($PSVersionTable.PSVersion.Major)-$step`t$code`t$note" | Tee-Object -FilePath (Join-Path $out summary.tsv) -Append }
 
+git config --global user.name *> $null; if ($LASTEXITCODE -ne 0) { git config --global user.name 'clean install' }
+git config --global user.email *> $null; if ($LASTEXITCODE -ne 0) { git config --global user.email 'clean-install@example.invalid' }
+Set-Location $env:RUNNER_TEMP
 (Get-Command ripr -All | ForEach-Object Source) -join '; ' | Write-Host
 ripr --version; Rec version $LASTEXITCODE ''
 if ($LASTEXITCODE -ne 0) { $fails++ }

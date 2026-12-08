@@ -20,6 +20,7 @@ env:
 
 jobs:
   package:
+    if: false
     name: publish-dry-run (packaged crates)
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -57,6 +58,7 @@ jobs:
         run: |
           corepack enable npm
           npm ci
+          npm run compile
           npm run package
           ls -la dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -73,7 +75,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [windows-latest]
     defaults:
       run:
         shell: bash
@@ -86,11 +88,29 @@ jobs:
         run: |
           rustc --version; cargo --version; git --version; command -v ripr || echo "no ambient ripr"
       - name: cargo install --locked --git (verbatim, timed)
+        id: verbatim
+        continue-on-error: true
         run: |
+          set -o pipefail
           start=$SECONDS
           cd "$RUNNER_TEMP"
           cargo install --locked --git https://github.com/EffortlessMetrics/ripr-swarm ripr 2>&1 | tail -n 40
           echo "install_seconds=$((SECONDS-start))" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Retry with git core.longpaths (Windows workaround probe)
+        if: steps.verbatim.outcome == 'failure' && runner.os == 'Windows'
+        run: |
+          set -o pipefail
+          git config --global core.longpaths true
+          cd "$RUNNER_TEMP"
+          rm -rf ~/.cargo/git/checkouts/ripr-swarm-* || true
+          if cargo install --locked --git https://github.com/EffortlessMetrics/ripr-swarm ripr 2>&1 | tail -n 20; then
+            echo "longpaths_workaround=works" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "longpaths_workaround=fails; trying fetch-with-cli" | tee -a "$GITHUB_STEP_SUMMARY"
+            rm -rf ~/.cargo/git/checkouts/ripr-swarm-* || true
+            CARGO_NET_GIT_FETCH_WITH_CLI=true cargo install --locked --git https://github.com/EffortlessMetrics/ripr-swarm ripr 2>&1 | tail -n 20
+            echo "fetch_with_cli_workaround=works" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
       - name: Bash walk
         env:
           OUT: ${{ runner.temp }}/walk-git-${{ matrix.os }}
@@ -112,6 +132,7 @@ jobs:
             ${{ runner.temp }}/ps-walk-*
 
   crate-route:
+    if: false
     # The two packaged .crate files from publish-dry-run, installed the way
     # crates.io would build them (ripr-contract resolved from its package).
     name: packaged crate install (${{ matrix.os }})
@@ -178,10 +199,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
-          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
-          - { os: macos-latest, target: aarch64-apple-darwin }
-          - { os: macos-15-intel, target: x86_64-apple-darwin }
           - { os: windows-latest, target: x86_64-pc-windows-msvc }
     defaults:
       run:
@@ -243,6 +260,7 @@ jobs:
             ${{ runner.temp }}/ps-walk-*
 
   pkg-route:
+    if: false
     # The rehearsal's PyPI wheel and npm packages, installed offline the way a
     # user would, then the same walk.
     name: ${{ matrix.channel }} (${{ matrix.os }})
