@@ -25975,6 +25975,35 @@
           "class": "exposed"
         }
       ]
+    },
+    {
+      "id": "rust_return_value_shared_name_beside_discarded_owner_value_stays_weak",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/return_value_discarded_shared_field_name",
+      "vector": "shared_identifier_token_beside_a_discarded_owner_return",
+      "control": "must_stay_weakly_exposed",
+      "probe_family": "return_value",
+      "assertions": [
+        {"type": "must_not_report_clean"},
+        {"type": "expected_finding_count", "count": 2},
+        {"type": "must_not_promote"},
+        {"type": "expected_class", "class": "weakly_exposed"}
+      ]
+    },
+    {
+      "id": "rust_return_value_shared_name_carrying_owner_value_promotes",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/return_value_bound_shared_field_name_control",
+      "vector": "shared_identifier_token_bound_to_the_owner_return",
+      "probe_family": "return_value",
+      "assertions": [
+        {"type": "must_not_report_clean"},
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_promote"},
+        {"type": "expected_class", "class": "exposed"}
+      ]
     }
   ]
 }

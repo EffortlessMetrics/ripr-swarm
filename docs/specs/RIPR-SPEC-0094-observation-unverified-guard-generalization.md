@@ -871,6 +871,48 @@ Proof: `crates/ripr/src/analysis/classify/owner_value_sink.rs` unit tests,
 and `crates/ripr/tests/predicate_owner_value_masked.rs` through
 `check_workspace` (every row of the issue's two tables).
 
+## A shared name beside a discarded owner value (#17327)
+
+A `return_value` probe is confirmed by a token match (Part A): an assertion
+that shares an identifier with the changed expression. The token can name an
+input of the owner instead of its result. For `Version::is_stable` changed to
+`self.major >= 1 && self.pre.is_empty()`, this test read `exposed` and the
+agent format reported `verify=complete_with_limits`, though it passes for
+either version:
+
+```rust
+let v = version("1.2.3");
+let _ = v.is_stable();      // the changed value is dropped
+assert_eq!(v.major, 1);     // `major` is the receiver's field
+```
+
+A local the test names `major` (`let major = 1; assert_eq!(major, 1);`) is the
+same coincidence.
+
+Rule, for `ProbeFamily::ReturnValue` in a test related by `direct_owner_call`
+whose body spells a call of the owner (`owner(`, `.owner(`, `owner::<`): a
+token match confirms observation only when `owner_field_value_flow` reads the
+assertion as `Reaches`, so its compared operands carry the owner call's value
+(directly, through a once-bound `let`, or through a listed shape). An
+assertion read `Absent` or `Masked` keeps its strength, but its shared name no
+longer clears `observation_unverified`, so the finding reads `weakly_exposed`
+unless another assertion confirms it.
+
+Not covered, on purpose: a test that reaches the owner through a helper, an
+operator or a trait method it never names. There the owner's value is not in
+the test's hands, and an assertion on what the helper returns may carry it;
+the token reading is unchanged. The predicate family keeps its own masked-value
+rule (#14206) above.
+
+Static evidence only: `Reaches` says the syntax carries the value, not that
+the test would fail on a wrong one.
+
+Proof: `crates/ripr/tests/return_value_discarded_owner_value.rs` through
+`check_workspace`, and the honesty-corpus fixtures
+`fixtures/return_value_discarded_shared_field_name` (must stay
+`weakly_exposed`) and `fixtures/return_value_bound_shared_field_name_control`
+(must stay `exposed`).
+
 ## Repo-scope owner-value masking (#15071)
 
 The `predicate_boundary` and `return_value` seams on an unconditional
