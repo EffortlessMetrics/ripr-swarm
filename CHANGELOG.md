@@ -13203,9 +13203,9 @@ entries below are the complete record.
   that runs an override through a block tail (`let t = { s };`), a clone
   (`s.clone()`, `Rc::clone(&s)`) or a block initializer holding statements,
   which ripr now follows to the overriding value, or from a call whose
-  receiver ripr cannot follow: a boxed value moved more than four times, or
-  an indexed element, struct field or closure parameter in a test that names
-  an overriding type. Tests that name only types keeping the default keep
+  receiver ripr cannot follow: a boxed value moved or borrowed through more
+  than four `let` bindings, or an indexed element, struct field or closure
+  parameter in a test that names an overriding type. Tests that name only types keeping the default keep
   their credit (#15752).
 - `ripr agent stub --at` decodes the stable path text `ripr check` prints, so `--at src/a%5Cb.rs:LINE` stubs the Unix file `src/a\b.rs` even when a file literally named `src/a%5Cb.rs` also exists (#16087).
 - `ripr agent repair --gap-id` accepts the canonical Rust gap id that
