@@ -253,6 +253,9 @@ fn test_imports_bare_src_package(
         }
     }
     let local = |head: &str| {
+        if head == RELATIVE_IMPORT {
+            return true;
+        }
         if head == "src" {
             return false;
         }
@@ -385,9 +388,12 @@ fn split_statements(line: &str, statements: &mut Vec<String>) {
     }
 }
 
-/// The first dotted segment of each absolute module named by one `import` or
-/// `from ... import` statement. Relative imports (`from . import x`) name no
-/// top-level module and are skipped.
+/// Head reported for a relative import (`from .helper import x`): a sibling
+/// module whose own imports are not read, so it counts as a need.
+const RELATIVE_IMPORT: &str = ".";
+
+/// The first dotted segment of each module named by one `import` or
+/// `from ... import` statement, or [`RELATIVE_IMPORT`] for a relative one.
 fn imported_module_heads(statement: &str) -> Vec<&str> {
     // The keyword may be followed by any whitespace (`import<TAB>acme`).
     let (keyword, rest) = statement
@@ -404,9 +410,12 @@ fn imported_module_heads(statement: &str) -> Vec<&str> {
     };
     modules
         .into_iter()
-        .filter(|module| !module.starts_with('.'))
-        .filter_map(|module| module.split('.').next())
-        .filter(|head| !head.is_empty())
+        .filter_map(|module| {
+            if module.starts_with('.') {
+                return Some(RELATIVE_IMPORT);
+            }
+            module.split('.').next().filter(|head| !head.is_empty())
+        })
         .collect()
 }
 

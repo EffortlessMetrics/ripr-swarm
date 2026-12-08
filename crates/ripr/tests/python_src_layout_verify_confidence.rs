@@ -370,7 +370,17 @@ fn import_spellings_the_scan_cannot_clear_are_not_high() -> Result<(), String> {
         "import importlib\nprice = importlib.import_module(\"\\x61cme.price\")\n{via_src}"
     ));
     let dunder_concat = test(&format!("price = __import__('a' + 'cme.price')\n{via_src}"));
-    let cases: [Case; 23] = [
+    let relative = test("from .helper import discount");
+    let cases: [Case; 24] = [
+        (
+            "relative helper import",
+            vec![
+                ("tests/__init__.py", ""),
+                ("tests/test_price.py", relative.as_str()),
+                ("tests/helper.py", "from acme.price import discount\n"),
+            ],
+            "medium",
+        ),
         (
             "concatenated import_module argument",
             vec![("tests/test_price.py", concatenated.as_str())],

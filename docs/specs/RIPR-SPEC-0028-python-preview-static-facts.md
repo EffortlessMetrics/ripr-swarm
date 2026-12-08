@@ -244,7 +244,7 @@ Test discovery:
   the project directory on `sys.path`, so `from src.pkg import ...` resolves
   `src` as a namespace package and keeps `high`. The scan fails closed
   (#17314): a bare import of a `src` package, an import of a helper module
-  beside the project or test, `importlib.import_module` or `__import__` of
+  beside the project or test (relative imports included), `importlib.import_module` or `__import__` of
   such a module or of anything but a complete plain string literal, a
   `pytest_plugins` assignment (chained targets included) or
   an unreadable test file all keep the cap. Statements are read both per
