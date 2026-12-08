@@ -686,6 +686,16 @@ fn receivers_typed_through_shadows_clones_and_returns_run_the_override() -> Resu
             "struct F;\nimpl F { fn build(&self) -> Square { Square(3) } }\n",
             "let s = F.build();\n    assert_eq!(Shape::area(&s), 7);",
         ),
+        (
+            "an unwrapped optional factory",
+            "fn make() -> Option<Square> { Some(Square(3)) }\n",
+            "let s = make().unwrap();\n    assert_eq!(s.area(), 7);",
+        ),
+        (
+            "a boxed factory",
+            "fn make() -> Box<Square> { Box::new(Square(3)) }\n",
+            "let s = make();\n    assert_eq!(s.area(), 7);",
+        ),
     ] {
         assert_no_direct_credit(&shape_file(items, body))
             .map_err(|error| format!("{label}: {error}"))?;
@@ -694,7 +704,8 @@ fn receivers_typed_through_shadows_clones_and_returns_run_the_override() -> Resu
 }
 
 /// Control: the same receivers holding the default-keeping `Circle` keep
-/// credit.
+/// credit, as does a block tail whose comment names the override and a
+/// factory returning a type whose own impl keeps the default.
 #[test]
 fn receivers_typed_through_shadows_clones_and_returns_keep_default_credit() -> Result<(), String> {
     for (label, items, body) in [
@@ -737,6 +748,16 @@ fn receivers_typed_through_shadows_clones_and_returns_keep_default_credit() -> R
             "a method factory, qualified",
             "struct F;\nimpl F { fn build(&self) -> Circle { Circle(3) } }\n",
             "let s = F.build();\n    assert_eq!(Shape::area(&s), 7);",
+        ),
+        (
+            "a block tail beside a commented-out override",
+            "",
+            "let s = Box::new(Circle(3));\n    let other = Box::new(Square(3));\n    let t = { s // ; other\n    };\n    assert_eq!(t.area(), 7);\n    assert_eq!(other.base(), 3);",
+        ),
+        (
+            "a factory returning a type with its own impl",
+            "struct Holder<T>(T);\nimpl<T> Shape for Holder<T> { fn base(&self) -> u32 { 1 } }\nfn make() -> Holder<Square> { Holder(Square(3)) }\n",
+            "let s = make();\n    assert_eq!(s.area(), 2);",
         ),
     ] {
         assert_direct_credit(&shape_file(items, body))

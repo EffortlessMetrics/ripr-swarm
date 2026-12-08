@@ -317,8 +317,17 @@ const MOVE_HOPS: usize = 4;
 /// `= { ..; other }`), with no annotation. The source is read at its own
 /// offset, so a `let` inside the block that it names is the live one.
 /// `.clone()` is followed only when `workspace_clone` is false: a workspace method
-/// named `clone` may return another type.
+/// named `clone` may return another type. Comments and strings are masked
+/// first, so a `;` or a name inside them (`{ s // ; other }`) is not read.
 fn moved_from(binding: &str, workspace_clone: bool) -> Option<(&str, usize)> {
+    let masked = mask_comments_and_strings(binding);
+    let (value, offset) = masked_moved_from(&masked, workspace_clone)?;
+    // Masking keeps every byte offset, and the value is unmasked text.
+    Some((binding.get(offset..offset + value.len())?, offset))
+}
+
+/// [`moved_from`] over the masked binding text.
+fn masked_moved_from(binding: &str, workspace_clone: bool) -> Option<(&str, usize)> {
     let mut value = binding.trim_start().strip_prefix('=')?.trim();
     while let Some(inner) = value
         .strip_prefix('{')

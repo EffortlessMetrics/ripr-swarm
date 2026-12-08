@@ -245,10 +245,18 @@ fn trait_object_call_may_run_override(
             Some(QualifiedReceiver::Place) => None,
             None => dyn_box::method_receiver_local(masked, at),
         };
+        // Types whose own impl of the trait answers a call on them.
+        let implementors: Vec<String> = index
+            .functions()
+            .iter()
+            .filter(|function| owner_trait_name(&function.id.0).as_deref() == Some(trait_name))
+            .filter_map(|function| impl_self_type_name(&function.id.0))
+            .filter(|ty| declared_once(ty, index))
+            .collect();
         let returns_override = |returns: Vec<String>| {
             returns
                 .iter()
-                .any(|returned| dyn_box::text_names_any_type(returned, types))
+                .any(|returned| returned_may_run_override(returned, types, &implementors))
         };
         return (untyped_argument && dyn_box::names_any_type(test, types))
             || (qualified.is_none()
@@ -267,6 +275,54 @@ fn trait_object_call_may_run_override(
             declared_once(ty, index) && !override_types.iter().any(|other| other == ty)
         })
     })
+}
+
+/// #15752: whether a value of the declared return type `returned` may run
+/// one of `override_types`' impls. `Square`, `&Square` and `&'a mut Square`
+/// name an override. A type with its own impl of the trait (`Holder<Square>`
+/// beside `impl Shape for Holder<T>`, one of `implementors`) answers the
+/// call itself, so a type argument it carries runs nothing. Any other type
+/// that names an override (`Box<Square>`, `Option<Square>`) may hand it to
+/// the call.
+fn returned_may_run_override(
+    returned: &str,
+    override_types: &[String],
+    implementors: &[String],
+) -> bool {
+    use crate::analysis::classify::owner_pin::dyn_box;
+    let mut ty = returned.trim();
+    loop {
+        let before = ty;
+        ty = ty.strip_prefix('&').map_or(ty, str::trim_start);
+        if let Some(rest) = ty.strip_prefix('\'') {
+            ty = rest
+                .trim_start_matches(|character: char| {
+                    character.is_alphanumeric() || character == '_'
+                })
+                .trim_start();
+        }
+        if let Some(rest) = ty
+            .strip_prefix("mut")
+            .filter(|rest| rest.starts_with(char::is_whitespace))
+        {
+            ty = rest.trim_start();
+        }
+        if ty == before {
+            break;
+        }
+    }
+    let path = ty.split('<').next().unwrap_or(ty).trim();
+    let head = path.rsplit("::").next().unwrap_or(path).trim();
+    if override_types
+        .iter()
+        .any(|override_type| override_type == head)
+    {
+        return true;
+    }
+    if implementors.iter().any(|implementor| implementor == head) {
+        return false;
+    }
+    dyn_box::text_names_any_type(returned, override_types)
 }
 
 /// The first argument of a trait-qualified call, read as its receiver.
