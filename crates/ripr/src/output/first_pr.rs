@@ -1456,7 +1456,12 @@ impl Selection {
 
     fn is_unbound_no_action_limit(&self) -> bool {
         matches!(self, Self::Blocked { reason_code: Some(code), .. }
-            if matches!(code.as_str(), "check_output_wrong_root" | "source_currentness_unavailable"))
+        if matches!(
+            code.as_str(),
+            "check_output_wrong_root"
+                | "check_output_relative_root"
+                | "source_currentness_unavailable"
+        ))
     }
 
     fn agent_packet_command(&self) -> Option<String> {
@@ -1948,6 +1953,44 @@ fn unbound_no_action_limit(
     };
     let source_root = string_path(ledger, &["input_root"]);
     let root_identity = check_output_root(ledger, root);
+    // #17618: a check run without `--root` records its root as `.`. That
+    // names no directory first-pr can verify, so the refusal stands, but the
+    // shared human-full inspection cannot be passed back as `--check-output`.
+    // Name the cause and print the JSON route first-pr will bind: a fresh
+    // check with the absolute root, written to the root's own report slot,
+    // then the same first-pr over it.
+    if matches!(root_identity, CheckOutputRoot::Unknown)
+        && let Some(relative) = source_root
+            .as_deref()
+            .filter(|source| !Path::new(source).is_absolute())
+    {
+        let recovery = inspect
+            .is_some()
+            .then(|| relative_root_recovery(root, options));
+        let boundary = match &recovery {
+            Some((_, slot)) => format!(
+                "The next command writes a fresh check JSON with the absolute root to `{slot}` and runs first-pr on it."
+            ),
+            None => inspection_boundary.to_string(),
+        };
+        let recovery = recovery.map(|(command, _)| command);
+        let mut message = format!(
+            "The check output records its root as `{relative}`, a relative path, so first-pr cannot tell which directory that check analyzed. Run `ripr check` with an absolute `--root` and pass its JSON back. {boundary} The supplied input is not overwritten."
+        );
+        if let Some(note) = gap_records(ledger)
+            .iter()
+            .find_map(|record| static_limitation_note(record))
+        {
+            message.push(' ');
+            message.push_str(&note);
+        }
+        return Some(Selection::blocked_with_reason(
+            "blocked_artifact",
+            "check_output_relative_root",
+            message,
+            recovery,
+        ));
+    }
     if let CheckOutputRoot::Foreign(source) = &root_identity {
         return Some(Selection::blocked_with_reason(
             "wrong_root",
@@ -1988,6 +2031,62 @@ fn unbound_no_action_limit(
         message,
         inspect,
     ))
+}
+
+/// The recovery for a check output whose producer root is relative
+/// (#17618): `ripr check` with the canonical absolute root writes a JSON
+/// whose root first-pr can bind, and the same first-pr reads it. The JSON
+/// goes in first-pr's output directory, which this run has just written its
+/// packet to (so a shell redirect into it cannot fail on a missing
+/// directory), as `check.json`, or `check-rooted.json` when the supplied
+/// input already is that file, so the recovery never overwrites the input it
+/// refuses. Returns the command and the slot it writes, as first-pr spells
+/// its output paths.
+fn relative_root_recovery(root: &Path, options: &FirstPrOptions) -> (String, String) {
+    let out_dir = options.out_dir.trim_end_matches(['/', '\\']);
+    let slot_named = |name: &str| {
+        if out_dir.is_empty() {
+            name.to_string()
+        } else {
+            format!("{out_dir}/{name}")
+        }
+    };
+    let mut slot = slot_named("check.json");
+    if options
+        .check_output
+        .as_deref()
+        .is_some_and(|supplied| resolve_path(root, supplied) == resolve_path(root, &slot))
+    {
+        slot = slot_named("check-rooted.json");
+    }
+    let command_root = shell_arg(&options.command_root());
+    let base = shell_arg(&options.base);
+    let check_output = options.anchored_arg(&slot);
+    // Replay the caller's own head and output locations so the rerun lands
+    // where this run did; defaults stay implicit.
+    let mut replay = String::new();
+    if options.head != DEFAULT_HEAD {
+        replay.push_str(&format!(" --head {}", shell_arg(&options.head)));
+    }
+    if options.gap_ledger_explicit {
+        replay.push_str(&format!(
+            " --gap-ledger {}",
+            options.anchored_arg(&options.gap_ledger)
+        ));
+    }
+    if options.out_dir != DEFAULT_OUT_DIR {
+        replay.push_str(&format!(
+            " --output-dir {}",
+            options.anchored_arg(&options.out_dir)
+        ));
+    }
+    (
+        format!(
+            "ripr check --root {command_root} --base {base} --json > {check_output} && ripr {} --root {command_root} --base {base}{replay} --check-output {check_output}",
+            options.command
+        ),
+        slot,
+    )
 }
 
 /// A `--check-output` supplied as a plain root-relative path names the

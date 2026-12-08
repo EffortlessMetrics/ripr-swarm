@@ -827,6 +827,15 @@ fn render_blocked_markdown(selected: &Value, out: &mut String) {
         } else {
             out.push_str("- Safe next action: establish a checkout at the selected head and inspect its intended analysis; do not infer no action while corpus currentness is unavailable.\n");
         }
+    } else if selected.get("reason_code").and_then(Value::as_str)
+        == Some("check_output_relative_root")
+        && selected
+            .get("next_command")
+            .and_then(Value::as_str)
+            .is_some()
+    {
+        // #17618: the next command is the JSON route first-pr will bind.
+        out.push_str("- Safe next action: run the next command; it writes a check JSON with an absolute root and reruns first-pr on it.\n");
     } else {
         out.push_str(
             "- Safe next action: resolve this fail-closed state before assigning repair work.\n",
