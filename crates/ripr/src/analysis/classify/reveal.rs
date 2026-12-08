@@ -6564,7 +6564,7 @@ pub(in crate::analysis) fn oracle_crediting_relations(
 
 /// A relation made only by the test's name or path (a changed token, the
 /// owner's name), with no captured call, helper chain or assertion affinity.
-fn is_name_only_relation(reason: RelationReason) -> bool {
+pub(super) fn is_name_only_relation(reason: RelationReason) -> bool {
     matches!(
         reason,
         RelationReason::WeakTokenSubstring | RelationReason::OwnerNamedTest
