@@ -25,7 +25,9 @@ They never select styling and never change the report on stdout. A stderr
 terminal counts as interactive for progress only when `TERM` is not `dumb` and
 no CI system is detected (`CI` or `TF_BUILD` set to anything but empty, `0` or
 `false`): a CI job that allocates a pseudo-terminal keeps every carriage-return
-redraw in its log, so there progress is written as plain lines, as on a pipe.
+redraw in its log, so there stderr is treated as on a pipe: progress is written
+as plain lines, and a machine format silences it unless `RIPR_PROGRESS` is set
+to a value other than empty, `0` or `false`.
 
 That behavior was pinned for one route only: `ripr help --json` must be
 byte-identical under those variables
@@ -47,7 +49,8 @@ reader can take the absence of styling for an unfinished feature.
   `COLORTERM` are intentionally inert for styling. (`TERM=dumb`, like a
   detected CI system, only makes a terminal stderr behave like a pipe for
   progress: plain lines instead of in-place redraw, and a machine format
-  silenced unless `RIPR_PROGRESS` is set; see Context.) `NO_COLOR` is satisfied trivially. The
+  silenced unless `RIPR_PROGRESS` is on, for example `RIPR_PROGRESS=1`; see
+  Context.) `NO_COLOR` is satisfied trivially. The
   force variables do not turn styling on, because there is none to turn on.
 - Emphasis in human output is carried by text: headings, labels, indentation
   and the fixed vocabulary of exposure classes. The `✓` marks in `ripr doctor`
