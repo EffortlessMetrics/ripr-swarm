@@ -302,7 +302,9 @@ mod tests {
 
     #[test]
     fn bytes_word_is_a_unit() {
-        assert!("3 bytes".parse::<ByteSize>().is_ok());
+        assert_eq!("3 bytes".parse::<ByteSize>().unwrap(), ByteSize::b(3));
+        assert_eq!("1 byte".parse::<ByteSize>().unwrap(), ByteSize::b(1));
+        assert_eq!("7 BYTES".parse::<ByteSize>().unwrap(), ByteSize::b(7));
     }
 
     #[test]
