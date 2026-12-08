@@ -680,7 +680,7 @@ fn default_config_for_root(root: &Path) -> Result<RiprConfig, String> {
 
 /// What project detection does with Python markers in a binary built
 /// without `lang-python`.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum UnavailablePython {
     /// No `ripr.toml`: refuse and name the missing feature.
     Refuse,
@@ -704,7 +704,7 @@ fn add_detected_preview_languages(
             if !config.languages.enabled.contains(&LanguageId::Python) {
                 config.languages.enabled.push(LanguageId::Python);
             }
-        } else if matches!(unavailable_python, UnavailablePython::Refuse) {
+        } else if unavailable_python == UnavailablePython::Refuse {
             return Err(
                 "Python project markers were detected, but this ripr binary was built without Cargo feature `lang-python`; use a Python-enabled ripr binary or set `[languages] enabled = [\"rust\"]` in `ripr.toml` to keep Python preview disabled"
                     .to_string(),
