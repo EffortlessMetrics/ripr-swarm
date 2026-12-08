@@ -13,6 +13,7 @@ import {
   ExtensionLifecycleCoordinator,
 } from './lifecycleCoordinator';
 import { workspaceHasAnalyzableProject } from './workspaceHelpers';
+import { WithheldFindingsCodeActionProvider } from './withheldFindingsAction';
 
 let controller: RiprClientController | undefined;
 // Live-applied settings that the initialize handshake also carries when a
@@ -407,6 +408,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         output.appendLine(`ripr server start after selecting a workspace file failed: ${String(error)}`);
       }
     }),
+    // #17414: the withheld-findings hint names the editor-neutral profile
+    // route; give it a one-click path to the VS Code setting.
+    vscode.languages.registerCodeActionsProvider(
+      RIPR_DOCUMENT_SELECTORS,
+      new WithheldFindingsCodeActionProvider(),
+      { providedCodeActionKinds: WithheldFindingsCodeActionProvider.providedCodeActionKinds }
+    ),
     vscode.workspace.onDidChangeConfiguration(async (event) => {
       if (
         configurationChangeRequiresRestart(

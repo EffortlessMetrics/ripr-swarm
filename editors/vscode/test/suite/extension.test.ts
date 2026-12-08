@@ -15,6 +15,11 @@ import {
 } from '../../src/client';
 import { explicitSetting, getConfig } from '../../src/config';
 import { configurationChangeRequiresRestart } from '../../src/extension';
+import {
+  SHOW_WITHHELD_FINDINGS_ACTION_TITLE,
+  WITHHELD_FINDINGS_DIAGNOSTIC_CODE,
+  withheldFindingsCodeActions
+} from '../../src/withheldFindingsAction';
 import { hasUnsafeShellMetacharacter, redirectStaysInWorkspace, redirectTargetMatches, serverShellArg } from '../../src/packetJson';
 import {
   NO_RUNNING_SERVER_MESSAGE,
@@ -2855,6 +2860,39 @@ suite('Extension Smoke', () => {
     } finally {
       await context.dispose();
     }
+  });
+
+  test('the withheld-findings hint offers one quick fix that opens ripr.diagnosticProfile (#17414)', () => {
+    const range = new vscode.Range(2, 0, 2, 10);
+    const hint = new vscode.Diagnostic(range, 'ripr: 1 finding not shown', vscode.DiagnosticSeverity.Hint);
+    hint.source = 'ripr';
+    hint.code = WITHHELD_FINDINGS_DIAGNOSTIC_CODE;
+    const [action, ...rest] = withheldFindingsCodeActions([hint]);
+    assert.ok(action, 'the hint must offer an action');
+    assert.strictEqual(rest.length, 0);
+    assert.strictEqual(action.title, SHOW_WITHHELD_FINDINGS_ACTION_TITLE);
+    assert.ok(action.kind?.contains(vscode.CodeActionKind.QuickFix), String(action.kind?.value));
+    assert.deepStrictEqual(action.diagnostics, [hint]);
+    assert.strictEqual(action.command?.command, 'workbench.action.openSettings');
+    assert.deepStrictEqual(action.command?.arguments, ['ripr.diagnosticProfile']);
+    assert.ok(action.title.includes('ripr.diagnosticProfile'), action.title);
+
+    // The code arrives as `{ value, target }` when the server links it.
+    const linked = new vscode.Diagnostic(range, 'linked', vscode.DiagnosticSeverity.Hint);
+    linked.source = 'ripr';
+    linked.code = { value: WITHHELD_FINDINGS_DIAGNOSTIC_CODE, target: vscode.Uri.parse('https://example.invalid/code') };
+    assert.strictEqual(withheldFindingsCodeActions([linked]).length, 1);
+
+    // Controls: a ripr finding, a foreign source with the same code, and an
+    // empty context offer nothing.
+    const finding = new vscode.Diagnostic(range, 'weak', vscode.DiagnosticSeverity.Information);
+    finding.source = 'ripr';
+    finding.code = 'weakly_exposed';
+    const foreign = new vscode.Diagnostic(range, 'other', vscode.DiagnosticSeverity.Hint);
+    foreign.source = 'rust-analyzer';
+    foreign.code = WITHHELD_FINDINGS_DIAGNOSTIC_CODE;
+    assert.deepStrictEqual(withheldFindingsCodeActions([finding, foreign]), []);
+    assert.deepStrictEqual(withheldFindingsCodeActions([]), []);
   });
 
   test('limited partial scope keeps the budget remedy alongside the component recovery (#5004)', async () => {
