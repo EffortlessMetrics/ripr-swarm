@@ -1296,6 +1296,54 @@ fn override_values_through_variants_aliases_and_moves_run_the_override() -> Resu
             "",
             "let s = make();\n    assert_eq!(s.area(), 7);",
         ),
+        (
+            "move chain 7 hops square refuses",
+            "",
+            "",
+            "let s = Square(3);\n    let a = s;\n    let b = a;\n    let c = b;\n    let d = c;\n    let e = d;\n    let f = e;\n    let g = f;\n    assert_eq!(g.area(), 7);",
+        ),
+        (
+            "move chain 8 hops circle fails closed",
+            "",
+            "",
+            "let s = Circle(3);\n    let a = s;\n    let b = a;\n    let c = b;\n    let d = c;\n    let e = d;\n    let f = e;\n    let g = f;\n    let h = g;\n    assert_eq!(h.area(), 7);",
+        ),
+        (
+            "move chain 8 hops square fails closed",
+            "",
+            "",
+            "let s = Square(3);\n    let a = s;\n    let b = a;\n    let c = b;\n    let d = c;\n    let e = d;\n    let f = e;\n    let g = f;\n    let h = g;\n    assert_eq!(h.area(), 7);",
+        ),
+        (
+            "annotated type alias in scope then clone",
+            "impl Clone for Square { fn clone(&self) -> Self { Square(self.0) } }\nimpl Clone for Circle { fn clone(&self) -> Self { Circle(self.0) } }\n",
+            "type Circle = shapes::Square;\n",
+            "let c: Circle = shapes::Square(3);\n    let t = c.clone();\n    assert_eq!(t.area(), 7);",
+        ),
+        (
+            "helper-local alias",
+            "",
+            RAW_TEST_FILE,
+            "use shapes::*;\nfn check() {\n    type Circle = shapes::Square;\n    let c: Circle = Square(3);\n    assert_eq!(c.area(), 7);\n}\n#[test]\nfn helper_runs() {\n    let s = Square(3);\n    assert_eq!(s.area(), 7);\n    check();\n}\n",
+        ),
+        (
+            "glob in other lib mod, no namesake",
+            "pub enum E { A, B(u32) }\nimpl Shape for E { fn base(&self) -> u32 { 1 } fn area(&self) -> u32 { 7 } }\npub mod m { pub use super::E::*; }\n",
+            "use shapes::m::*;\n",
+            "assert_eq!(A.area(), 7);",
+        ),
+        (
+            "glob in test fn beside root const",
+            "pub enum E { A, B(u32) }\nimpl Shape for E { fn base(&self) -> u32 { 1 } fn area(&self) -> u32 { 7 } }\npub const A: Circle = Circle(3);\n",
+            "",
+            "use shapes::E::*;\n    assert_eq!(A.area(), 7);",
+        ),
+        (
+            "glob in test file",
+            "pub enum E { A, B(u32) }\nimpl Shape for E { fn base(&self) -> u32 { 1 } fn area(&self) -> u32 { 7 } }\n",
+            "use shapes::E::*;\n",
+            "assert_eq!(A.area(), 7);",
+        ),
     ] {
         assert_no_direct_credit_with_lib(lib, &test_file(items, body))
             .map_err(|error| format!("{label}: {error}"))?;
@@ -1553,6 +1601,30 @@ fn default_values_through_variants_aliases_and_moves_keep_credit() -> Result<(),
             "",
             "",
             "let \u{df} = 1;\n    let _ = \u{df};\n    assert_eq!(Shape::area(&Circle(3)), 7);",
+        ),
+        (
+            "annotated alias in other mod then clone keeps",
+            "impl Clone for Square { fn clone(&self) -> Self { Square(self.0) } }\nimpl Clone for Circle { fn clone(&self) -> Self { Circle(self.0) } }\n",
+            "mod other { pub type Circle = shapes::Square; }\n",
+            "let c: Circle = Circle(3);\n    let t = c.clone();\n    assert_eq!(t.area(), 7);",
+        ),
+        (
+            "test-local alias beside default helper keeps",
+            "",
+            RAW_TEST_FILE,
+            "use shapes::*;\nfn check() {\n    let c = Circle(3);\n    assert_eq!(c.area(), 6);\n}\n#[test]\nfn helper_runs() {\n    type Circle = shapes::Square;\n    let s: Circle = Square(3);\n    assert_eq!(s.area(), 7);\n    check();\n}\n",
+        ),
+        (
+            "glob in other lib mod beside root const keeps",
+            "pub enum E { A, B(u32) }\nimpl Shape for E { fn base(&self) -> u32 { 1 } fn area(&self) -> u32 { 7 } }\npub mod m { pub use super::E::*; }\npub const A: Circle = Circle(3);\n",
+            "",
+            "assert_eq!(A.area(), 6);",
+        ),
+        (
+            "glob in another test fn beside root const keeps",
+            "pub enum E { A, B(u32) }\nimpl Shape for E { fn base(&self) -> u32 { 1 } fn area(&self) -> u32 { 7 } }\npub const A: Circle = Circle(3);\n",
+            "fn _other() { use shapes::E::*; let _ = A; }\n",
+            "assert_eq!(A.area(), 6);",
         ),
     ] {
         assert_direct_credit_with_lib(lib, &test_file(items, body))

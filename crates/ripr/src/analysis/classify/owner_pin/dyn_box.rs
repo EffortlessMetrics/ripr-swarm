@@ -39,7 +39,7 @@ use super::{
 };
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::syntax::parse_clean_source_file;
-use ra_ap_syntax::{AstNode, ast, ast::HasName};
+use ra_ap_syntax::{AstNode, ast};
 
 /// Method names a `Box<dyn Trait>` receiver may resolve on the `Box` (its
 /// inherent methods and its `Deref`, `AsRef` and `Borrow` family) or on a
@@ -821,18 +821,18 @@ fn candidate_returns(
     name: &str,
     method: bool,
     self_type: Option<&str>,
-    masked_test: &str,
+    test: &TestSummary,
 ) -> Vec<DeclaredReturn> {
     let candidates: Vec<_> = index
         .functions()
         .iter()
         .filter(|function| function.name == name && function.item.has_self_param == method)
         .collect();
-    // #17310: a name some file aliases (`use shapes::Square as Circle;`,
-    // `type Circle = ..`) may not be the type it spells, so it narrows
-    // nothing.
+    // #17310: a name an alias in the test's scope binds (`use shapes::Square
+    // as Circle;`, `type Circle = ..`) may not be the type it spells, so it
+    // narrows nothing.
     let own: Vec<_> = self_type
-        .filter(|self_type| !name_is_aliased(self_type, masked_test, index))
+        .filter(|self_type| !super::super::related_tests::name_may_be_alias(self_type, test, index))
         .map(|self_type| {
             candidates
                 .iter()
@@ -858,30 +858,6 @@ fn candidate_returns(
             })
         })
         .collect()
-}
-
-/// Whether some workspace file binds `name` as an alias: a rename
-/// (`use path::Square as Circle;`), or a type alias (`type Circle = ..;`)
-/// when the test (`masked_test`) spells `name` outside a tuple constructor.
-/// A type alias names a type only: `Circle(3)` beside it still builds the
-/// glob-imported `Circle`.
-fn name_is_aliased(name: &str, masked_test: &str, index: &RustIndex) -> bool {
-    let type_spelled = used_outside_constructor(masked_test, name);
-    index.files().values().any(|facts| {
-        facts.source.contains(name)
-            && parse_clean_source_file(&facts.source).is_some_and(|parse| {
-                parse.tree().syntax().descendants().any(|node| {
-                    ast::Rename::cast(node.clone())
-                        .and_then(|rename| rename.name())
-                        .or_else(|| {
-                            ast::TypeAlias::cast(node)
-                                .filter(|_| type_spelled)
-                                .and_then(|item| item.name())
-                        })
-                        .is_some_and(|alias| alias.text() == name)
-                })
-            })
-    })
 }
 
 /// #17310: whether `masked` spells `alias` (not as a path segment after
@@ -1222,13 +1198,7 @@ fn initializer_returns_typed(
             .map(|path| path.rsplit("::").next().unwrap_or(path).to_owned())
             .filter(|ty| ty != "Self" && is_plain_identifier(ty))
     };
-    candidate_returns(
-        index,
-        name,
-        method,
-        self_type.as_deref(),
-        &mask_comments_and_strings(&test.body),
-    )
+    candidate_returns(index, name, method, self_type.as_deref(), test)
 }
 
 /// #15752: the declared return types of the workspace methods a method-call
@@ -1273,13 +1243,7 @@ pub(in crate::analysis::classify) fn method_call_receiver_returns(
         || !inner[..inner_start].trim_end().ends_with(['.', ':', ')']))
     .then(|| local_concrete_type(test, &inner[inner_start..], at, index, 0))
     .flatten();
-    candidate_returns(
-        index,
-        name,
-        true,
-        self_type.as_deref(),
-        &mask_comments_and_strings(&test.body),
-    )
+    candidate_returns(index, name, true, self_type.as_deref(), test)
 }
 
 /// #15752: whether `receiver` is a local with no `let` binding in `test`

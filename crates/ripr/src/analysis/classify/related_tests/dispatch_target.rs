@@ -93,24 +93,25 @@ pub(super) fn every_call_runs_an_override(
     let Some(helpers) = helper_bodies(test, name, index) else {
         return false;
     };
-    // #17310: a name aliased to an overriding type (`use shapes::Square as
-    // Circle;`) types its calls as that override.
-    let mut typed = overriding.clone();
-    if typed_overrides {
-        typed.extend(alias_names(&overriding, test, index));
-    }
-    let overrides = Overrides {
-        trait_name,
-        typed: &typed,
-        typed_ok: typed_overrides,
-        ids: &override_ids,
-    };
     let mut any_site = false;
     let every_site_overrides = std::iter::once(test).chain(&helpers).all(|body| {
         let masked = mask_comments_and_strings(&body.body);
         if !every_mention_is_a_call(&masked, name) {
             return false;
         }
+        // #17310: a name aliased to an overriding type (`use shapes::Square
+        // as Circle;`) types its calls as that override, read in the scope
+        // of this body: a test-local alias does not reach a helper.
+        let mut typed = overriding.clone();
+        if typed_overrides {
+            typed.extend(alias_names(&overriding, body, index));
+        }
+        let overrides = Overrides {
+            trait_name,
+            typed: &typed,
+            typed_ok: typed_overrides,
+            ids: &override_ids,
+        };
         method_call_sites(&masked, name).all(|at| {
             any_site = true;
             overrides.run_at(body, &masked, at, name, index)
@@ -121,28 +122,93 @@ pub(super) fn every_call_runs_an_override(
 
 /// #17310: the names that denote one of `types` through an alias: a rename
 /// (`use shapes::Square as Circle;`, also inside a use group) or a type
-/// alias (`type Circle = shapes::Square;`). One in the test's scope (its fn
-/// body, or a module it sees) counts whatever else shares its name, since
-/// it shadows a glob or prelude namesake there. One declared elsewhere
-/// counts only when no struct, enum or union has that name, so the alias is
-/// all it can mean.
+/// alias (`type Circle = shapes::Square;`) that `test` spells as a type.
+/// One in `test`'s scope (its fn body, or a module it sees) counts whatever
+/// else shares its name, since it shadows a glob or prelude namesake there.
+/// One declared elsewhere counts only when no struct, enum or union has
+/// that name, so the alias is all it can mean.
 fn alias_names(types: &[String], test: &TestSummary, index: &RustIndex) -> Vec<String> {
+    let mentions: Vec<&str> = types.iter().map(String::as_str).collect();
     let mut aliases: Vec<String> = Vec::new();
+    for declaration in alias_declarations(test, index, &mentions) {
+        if declaration
+            .target
+            .as_ref()
+            .is_some_and(|target| types.contains(target))
+            && !declaration.glob
+            && !aliases.contains(&declaration.alias)
+            && !types.contains(&declaration.alias)
+            && declaration.counts(index)
+        {
+            aliases.push(declaration.alias);
+        }
+    }
+    aliases
+}
+
+/// #17310: whether `name`, as `test` spells it, may denote another type
+/// through an alias that counts there (see `alias_names`), so the type it
+/// spells narrows nothing.
+pub(in crate::analysis::classify) fn name_may_be_alias(
+    name: &str,
+    test: &TestSummary,
+    index: &RustIndex,
+) -> bool {
+    alias_declarations(test, index, &[name])
+        .into_iter()
+        .any(|declaration| declaration.alias == name && declaration.counts(index))
+}
+
+/// One alias declaration a test may see.
+struct AliasDeclaration {
+    alias: String,
+    /// The last segment of the path it renames or aliases, when a path.
+    target: Option<String>,
+    /// The test's scope holds the declaration.
+    in_scope: bool,
+    /// A glob import of `target`'s items (`use shapes::E::*;`), not an
+    /// alias; `alias` is then `*`.
+    glob: bool,
+}
+
+impl AliasDeclaration {
+    /// In scope, or declared elsewhere under a name no struct, enum or
+    /// union takes.
+    fn counts(&self, index: &RustIndex) -> bool {
+        self.in_scope || declared_count(&self.alias, index) == 0
+    }
+}
+
+/// The renames and `type` aliases in workspace files that mention one of
+/// `mentions`. A `type` alias names a type, not a value: `Circle(3)` beside
+/// `type Circle = Square;` still builds the glob-imported `Circle` (or does
+/// not compile), so it is listed only when `test` also spells it in a type
+/// position (`Circle::new`, `let c: Circle`).
+fn alias_declarations(
+    test: &TestSummary,
+    index: &RustIndex,
+    mentions: &[&str],
+) -> Vec<AliasDeclaration> {
+    let mut declarations = Vec::new();
     let masked_test = mask_comments_and_strings(&test.body);
     for (path, facts) in index.files().iter() {
-        // Only a `use .. as` or a `type` item declares an alias.
-        if !types.iter().any(|ty| facts.source.contains(ty.as_str()))
-            || !(facts.source.contains(" as ") || facts.source.contains("type "))
+        // Only a `use .. as`, a `type` item or a glob declares one.
+        if !mentions
+            .iter()
+            .any(|mention| facts.source.contains(mention))
+            || !(facts.source.contains(" as ")
+                || facts.source.contains("type ")
+                || facts.source.contains("::*"))
         {
             continue;
         }
         let Some(parse) = parse_clean_source_file(&facts.source) else {
             continue;
         };
-        let names_type = |path: Option<ast::Path>| {
+        let last_segment = |path: Option<ast::Path>| {
             path.and_then(|path| path.segment())
                 .and_then(|segment| segment.name_ref())
-                .is_some_and(|name| types.iter().any(|ty| name.text() == ty.as_str()))
+                .map(|name| name.text().to_string())
         };
         let root = parse.tree().syntax().clone();
         // The byte where the test starts, when it sits in this file.
@@ -207,13 +273,19 @@ fn alias_names(types: &[String], test: &TestSummary, index: &RustIndex) -> Vec<S
             .descendants()
             .filter_map(ast::UseTree::cast)
             .filter_map(|tree| {
-                let alias = tree.rename()?.name()?.text().to_string();
-                names_type(tree.path()).then(|| (alias, in_test_scope(tree.syntax())))
+                let glob = tree.star_token().is_some();
+                let alias = if glob {
+                    "*".to_owned()
+                } else {
+                    tree.rename()?.name()?.text().to_string()
+                };
+                Some(AliasDeclaration {
+                    alias,
+                    target: last_segment(tree.path()),
+                    in_scope: in_test_scope(tree.syntax()),
+                    glob,
+                })
             });
-        // A `type` alias names a type, not a value: `Circle(3)` beside
-        // `type Circle = Square;` still builds the glob-imported `Circle`
-        // (or does not compile). It counts only when the test also spells
-        // it in a type position (`Circle::new`, `let c: Circle`).
         let type_aliases = root
             .descendants()
             .filter_map(ast::TypeAlias::cast)
@@ -225,21 +297,20 @@ fn alias_names(types: &[String], test: &TestSummary, index: &RustIndex) -> Vec<S
                 ) {
                     return None;
                 }
-                let ast::Type::PathType(target) = item.ty()? else {
-                    return None;
+                let target = match item.ty() {
+                    Some(ast::Type::PathType(target)) => last_segment(target.path()),
+                    _ => None,
                 };
-                names_type(target.path()).then(|| (alias, in_test_scope(item.syntax())))
+                Some(AliasDeclaration {
+                    alias,
+                    target,
+                    in_scope: in_test_scope(item.syntax()),
+                    glob: false,
+                })
             });
-        for (alias, local) in renames.chain(type_aliases) {
-            if !aliases.contains(&alias)
-                && !types.contains(&alias)
-                && (local || declared_count(&alias, index) == 0)
-            {
-                aliases.push(alias);
-            }
-        }
+        declarations.extend(renames.chain(type_aliases));
     }
-    aliases
+    declarations
 }
 
 /// The byte offset where 1-based line `line` of `text` starts.
@@ -285,15 +356,7 @@ impl Overrides<'_> {
                     &body.body,
                     true,
                 ) || trait_call_on_unit_value(masked, at, name, self.trait_name, ty)
-                    || call_on_override_value(
-                        masked,
-                        &body.body,
-                        at,
-                        name,
-                        self.trait_name,
-                        ty,
-                        index,
-                    )
+                    || call_on_override_value(masked, body, at, name, self.trait_name, ty, index)
                     || crate::analysis::classify::owner_pin::receiver_parameter_is_type(
                         body, masked, at, ty,
                     )
@@ -770,13 +833,14 @@ fn trait_call_on_unit_value(text: &str, at: usize, name: &str, trait_name: &str,
 ///   read as a wrong suffix) and the call fails closed.
 fn call_on_override_value(
     text: &str,
-    scope_body: &str,
+    test: &TestSummary,
     at: usize,
     name: &str,
     trait_name: &str,
     ty: &str,
     index: &RustIndex,
 ) -> bool {
+    let scope_body = test.body.as_str();
     let receiver = if at >= 1 && text.as_bytes().get(at - 1) == Some(&b'.') {
         text[..at - 1].trim_end()
     } else if at >= 2
@@ -853,21 +917,48 @@ fn call_on_override_value(
         return false;
     }
     // A variant brought in by a glob of the enum (`use shapes::E::*; A`).
-    (!qualified && enum_lists_variant(ty, bare, index) && glob_imports_type(ty, index))
+    (!qualified && enum_lists_variant(ty, bare, index) && glob_imports_type(ty, bare, test, index))
         // A const or static, bare or path-qualified (`SQ`, `shapes::SQ`,
         // `Square::ONE`).
         || const_or_static_has_type(bare, ty, index)
 }
 
-/// Whether some workspace file glob-imports the items of `ty`
-/// (`use shapes::E::*;`, `use E::*;`).
-fn glob_imports_type(ty: &str, index: &RustIndex) -> bool {
-    let glob = format!("{ty}::*");
+/// Whether a glob of the items of `ty` (`use shapes::E::*;`, `use E::*;`)
+/// may bring its variant `variant` to `test`: one in the test's scope, or
+/// one elsewhere when no const, static, fn, struct, enum or union takes
+/// the variant's name, so the glob is all a bare `variant` can mean.
+fn glob_imports_type(ty: &str, variant: &str, test: &TestSummary, index: &RustIndex) -> bool {
+    alias_declarations(test, index, &[ty])
+        .into_iter()
+        .any(|declaration| {
+            declaration.glob
+                && declaration.target.as_deref() == Some(ty)
+                && (declaration.in_scope || !item_named(variant, index))
+        })
+}
+
+/// Whether some workspace file declares an item named `name` that a bare
+/// `name` may read: a const, static, fn, struct, enum or union.
+fn item_named(name: &str, index: &RustIndex) -> bool {
     index.files().values().any(|facts| {
+        if !facts.source.contains(name) {
+            return false;
+        }
         let masked = mask_comments_and_strings(&facts.source);
-        masked
-            .match_indices(&glob)
-            .any(|(at, _)| !masked[..at].ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_'))
+        ["const", "static", "fn", "struct", "enum", "union"]
+            .iter()
+            .any(|keyword| {
+                masked.match_indices(keyword).any(|(at, _)| {
+                    if !ident_boundary(&masked, at, at + keyword.len()) {
+                        return false;
+                    }
+                    let rest = masked[at + keyword.len()..].trim_start();
+                    let rest = rest.strip_prefix("mut ").map_or(rest, str::trim_start);
+                    rest.strip_prefix(name).is_some_and(|tail| {
+                        !tail.starts_with(|c: char| c.is_alphanumeric() || c == '_')
+                    })
+                })
+            })
     })
 }
 

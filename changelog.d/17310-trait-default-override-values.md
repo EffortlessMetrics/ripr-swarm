@@ -10,5 +10,5 @@
   labelled or plain block tail. Default-type receivers spelled the same way
   keep their credit, with two fail-closed exceptions: a receiver named with
   non-ASCII characters, and a `const` or `static` declared `&dyn Shape`,
-  lose credit whatever value they hold. A move chain longer than eight hops
-  also fails closed (#17310).
+  lose credit whatever value they hold. A value traced back through more
+  than eight `let` bindings also fails closed (#17310).
