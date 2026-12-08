@@ -48,7 +48,7 @@ Loop (max 3 rounds per gap):
 5. DONE    Use that same report; require exit 0 and its last line `verify=complete|...` or
            `verify=complete_with_limits|...` (only analyzer limits remain; report its `limits=`).
            `verify=refused` with gap rows: return to FIND; if inputs change, repeat VERIFY before DONE.
-           `verify=refused` with `gaps=0`, a missing `verify=` line, or a cut-off report mean STOP; `done=` or an empty gap list alone is never enough.
+           `verify=refused` with `gaps=0`, a missing `verify=` line, or a cut-off report means STOP; `done=` or an empty gap list alone is never enough.
            Report tests and static result; this does not establish runtime bug detection.
 
 STOP and report instead of looping when:
@@ -215,7 +215,7 @@ Loop (max 3 rounds per gap):
 5. DONE    Use that same report; require exit 0 and its last line `verify=complete|...` or
            `verify=complete_with_limits|...` (only analyzer limits remain; report its `limits=`).
            `verify=refused` with gap rows: return to FIND; if inputs change, repeat VERIFY before DONE.
-           `verify=refused` with `gaps=0`, a missing `verify=` line, or a cut-off report mean STOP.
+           `verify=refused` with `gaps=0`, a missing `verify=` line, or a cut-off report means STOP.
            `done=` or an empty gap list alone is never enough.
            Report tests and static result; this does not establish runtime bug detection.
 
