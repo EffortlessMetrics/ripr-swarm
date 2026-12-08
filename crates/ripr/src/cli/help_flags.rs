@@ -10,8 +10,11 @@
 //! empty `values` means "not a closed set the catalog can state".
 //!
 //! Subcommand groups that document several subcommands in one shared body
-//! (`policy`, `reports`, `baseline`, ...) cannot be split from the text; their
-//! rows are marked `flags_scope: "shared_help_body"` and list the union.
+//! (`policy`, `reports`, `baseline`, ...) are projected through
+//! `help_leaf::leaf_help`, so each leaf row lists only its own usage line and
+//! options section and is marked `flags_scope: "leaf_section"` (#14314). A
+//! shared-body path with no section mapping would still be marked
+//! `shared_help_body` and list the union.
 
 use serde::Serialize;
 
@@ -52,8 +55,19 @@ fn closed_values(path: &str, flag: &str) -> Vec<String> {
             .into_iter()
             .map(str::to_string)
             .collect(),
+        ("outcome", "--format") => super::commands::OUTCOME_FORMAT_NAMES
+            .iter()
+            .map(|value| (*value).to_string())
+            .collect(),
         // Mirrors `parse_pilot_format`.
         ("pilot", "--format") => vec!["human".to_string(), "json".to_string()],
+        // Mirrors `parse_init_ci`.
+        ("init", "--ci") => vec!["github".to_string(), "gitlab".to_string()],
+        // Mirrors `parse_agents`.
+        ("init", "--agents") => ["claude", "codex", "cursor", "all"]
+            .into_iter()
+            .map(str::to_string)
+            .collect(),
         _ => Vec::new(),
     }
 }
@@ -62,6 +76,17 @@ fn closed_values(path: &str, flag: &str) -> Vec<String> {
 /// word (`PATH`, `FILE:LINE`, `PATH[::TEST_NODE]`) or an angle-bracket name.
 fn is_metavar(token: &str) -> bool {
     if token.starts_with('<') && token.ends_with('>') {
+        return true;
+    }
+    // A closed lowercase choice list (`before|after|verify`) is a value too.
+    if token.contains('|')
+        && token.split('|').all(|choice| {
+            !choice.is_empty()
+                && choice
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        })
+    {
         return true;
     }
     let mut saw_upper = false;
@@ -73,6 +98,34 @@ fn is_metavar(token: &str) -> bool {
         }
     }
     saw_upper
+}
+
+/// `true` when an option line opens with two or more comma-joined long flags
+/// (`--root, --label, ...`). `--help, -h` is one flag with a short form.
+fn is_flag_reference_list(rest: &str) -> bool {
+    let mut tokens = rest.split_whitespace();
+    let first = tokens.next().unwrap_or_default();
+    first.starts_with("--")
+        && first.ends_with(',')
+        && tokens.next().is_some_and(|next| next.starts_with("--"))
+}
+
+/// `true` for a value position that spells its closed set instead of a
+/// placeholder: two or more lowercase words joined by `|`.
+fn is_literal_alternatives(token: &str) -> bool {
+    let mut words = 0usize;
+    for word in token.split('|') {
+        if word.is_empty()
+            || !word
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            || !word.as_bytes()[0].is_ascii_lowercase()
+        {
+            return false;
+        }
+        words += 1;
+    }
+    words >= 2
 }
 
 struct ParsedOption {
@@ -115,6 +168,19 @@ fn parse_options(body: &str) -> Vec<ParsedOption> {
             }
             continue;
         }
+        // `--root, --label, --out` followed by "As for <sibling>" refers to
+        // flags defined on their own lines elsewhere in the body. Reading the
+        // list as a definition would report its first member as a valueless
+        // switch and shadow the real row (#14086).
+        if is_flag_reference_list(rest) {
+            options.push(ParsedOption {
+                name: String::new(),
+                takes_value: false,
+                literal_value: None,
+                description: String::new(),
+            });
+            continue;
+        }
         let mut tokens = rest.split_whitespace().peekable();
         let mut name = String::new();
         // `--name=VALUE` spells a value-taking flag without a separate token;
@@ -138,7 +204,14 @@ fn parse_options(body: &str) -> Vec<ParsedOption> {
         let mut takes_value = inline_value;
         let mut literal_value = None;
         if let Some(token) = tokens.peek().copied() {
-            if is_metavar(token) {
+            if is_literal_alternatives(token) {
+                // `--phase before|after|verify`: the closed set, spelled out
+                // where a placeholder would be. Checked before `is_metavar`,
+                // which accepts the same token but keeps no values.
+                takes_value = true;
+                literal_value = Some(token.to_string());
+                tokens.next();
+            } else if is_metavar(token) {
                 takes_value = true;
                 tokens.next();
             } else if name == "--format"
@@ -162,29 +235,68 @@ fn parse_options(body: &str) -> Vec<ParsedOption> {
     options
 }
 
-/// Flags the usage line shows outside square brackets.
-fn required_in_usage(body: &str, name: &str) -> bool {
-    let mut usage = String::new();
+/// Flags every usage form requires: shown outside square brackets and outside
+/// a parenthesised `(A|B)` choice in each `ripr ...` form. A flag that only one
+/// form names, or that is one branch of a choice, is not required on its own.
+/// Where a shared body shows forms for several commands (`gate evaluate` and
+/// `gate check`), only the forms spelled for `path` count.
+fn required_in_usage(path: &str, body: &str, name: &str) -> bool {
+    let forms = usage_forms(body);
+    let prefix = format!("ripr {path}");
+    let own: Vec<&String> = forms
+        .iter()
+        .filter(|form| {
+            form.strip_prefix(&prefix)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+        })
+        .collect();
+    let scoped: Vec<&String> = if own.is_empty() {
+        forms.iter().collect()
+    } else {
+        own
+    };
+    !scoped.is_empty() && scoped.iter().all(|form| form_requires(form, name))
+}
+
+/// The usage block split into its alternative `ripr ...` forms; an indented
+/// continuation line belongs to the form above it.
+fn usage_forms(body: &str) -> Vec<String> {
+    let mut forms: Vec<String> = Vec::new();
     let mut in_usage = false;
     for line in body.lines() {
-        if let Some(rest) = line.strip_prefix("Usage:") {
+        let rest = if let Some(rest) = line.strip_prefix("Usage:") {
             in_usage = true;
-            usage.push_str(rest);
-            usage.push(' ');
+            rest
         } else if in_usage && !line.trim().is_empty() {
-            usage.push_str(line);
-            usage.push(' ');
+            line
         } else if in_usage {
             break;
+        } else {
+            continue;
+        };
+        let trimmed = rest.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        match forms.last_mut() {
+            Some(form) if trimmed != "ripr" && !trimmed.starts_with("ripr ") => {
+                form.push(' ');
+                form.push_str(trimmed);
+            }
+            _ => forms.push(trimmed.to_string()),
         }
     }
+    forms
+}
+
+fn form_requires(usage: &str, name: &str) -> bool {
     let mut depth = 0i32;
     let bytes = usage.as_bytes();
     let mut index = 0usize;
     while index < bytes.len() {
         match bytes[index] {
-            b'[' => depth += 1,
-            b']' => depth -= 1,
+            b'[' | b'(' => depth += 1,
+            b']' | b')' => depth -= 1,
             b'-' if depth == 0 && usage[index..].starts_with(name) => {
                 let after = usage[index + name.len()..].chars().next();
                 if after.is_none_or(|ch| !(ch.is_ascii_alphanumeric() || ch == '-')) {
@@ -215,7 +327,7 @@ pub(crate) fn flags_for(path: &str, body: &str) -> Vec<FlagJson> {
         if values.is_empty()
             && let Some(literal) = &option.literal_value
         {
-            values.push(literal.clone());
+            values.extend(literal.split('|').map(str::to_string));
         }
         let env = FLAG_ENVS
             .iter()
@@ -223,7 +335,7 @@ pub(crate) fn flags_for(path: &str, body: &str) -> Vec<FlagJson> {
             .map(|(_, _, env)| *env);
         flags.push(FlagJson {
             takes_value: option.takes_value,
-            required: required_in_usage(body, &option.name),
+            required: required_in_usage(path, body, &option.name),
             name: option.name,
             values,
             repeatable,
@@ -235,105 +347,4 @@ pub(crate) fn flags_for(path: &str, body: &str) -> Vec<FlagJson> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    const BODY: &str = "Do a thing.\n\nUsage: ripr thing --need VALUE [--root PATH] [--path GLOB] [--json]\n\nOptions:\n  --root PATH      Workspace root. Defaults to the\n                   current directory.\n  --need VALUE     A required value.\n  --path GLOB      Analyze matching files (repeatable).\n  --format FORMAT  Output format.\n  --json           Print JSON.\n  -q, --quiet      Silence progress.\n  --help, -h       Print this help.\n  - a bullet that is not an option\n";
-
-    fn flag<'a>(flags: &'a [FlagJson], name: &str) -> Result<&'a FlagJson, String> {
-        flags
-            .iter()
-            .find(|candidate| candidate.name == name)
-            .ok_or_else(|| format!("flag {name} not parsed: {flags:?}"))
-    }
-
-    /// No shipped help body writes `--name=VALUE`, but a value-taking flag
-    /// spelled that way must not read as a boolean switch.
-    #[test]
-    fn an_equals_spelled_flag_takes_a_value() -> Result<(), String> {
-        let body = "Do a thing.\n\nUsage: ripr thing [--depth=N] [--json]\n\nOptions:\n  --depth=N        How deep.\n  --json           Print JSON.\n";
-        let flags = flags_for("thing", body);
-        assert!(flag(&flags, "--depth")?.takes_value, "{flags:?}");
-        assert!(!flag(&flags, "--json")?.takes_value, "{flags:?}");
-        Ok(())
-    }
-
-    #[test]
-    fn parses_value_required_repeatable_and_env() -> Result<(), String> {
-        let flags = flags_for("thing", BODY);
-        let root = flag(&flags, "--root")?;
-        if !root.takes_value || root.required || root.repeatable {
-            return Err(format!("--root: {root:?}"));
-        }
-        let need = flag(&flags, "--need")?;
-        if !need.takes_value || !need.required {
-            return Err(format!("--need must be required with a value: {need:?}"));
-        }
-        let path = flag(&flags, "--path")?;
-        if !path.repeatable || path.required {
-            return Err(format!("--path must be repeatable and optional: {path:?}"));
-        }
-        let json = flag(&flags, "--json")?;
-        if json.takes_value || json.required {
-            return Err(format!("--json is an optional switch: {json:?}"));
-        }
-        let quiet = flag(&flags, "--quiet")?;
-        if quiet.takes_value || quiet.env != Some("RIPR_QUIET") {
-            return Err(format!("--quiet carries RIPR_QUIET: {quiet:?}"));
-        }
-        // Negative: a bullet line is not an option, and each flag appears once.
-        if flags.iter().any(|flag| !flag.name.starts_with("--")) {
-            return Err(format!("only long flags are listed: {flags:?}"));
-        }
-        if flags.len() != 7 {
-            return Err(format!("expected 7 flags, got {}: {flags:?}", flags.len()));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn closed_values_come_from_typed_owners_only() -> Result<(), String> {
-        let check = flags_for("check", BODY);
-        let format = flag(&check, "--format")?;
-        let expected: Vec<String> = crate::OutputFormat::accepted_cli_names()
-            .into_iter()
-            .map(str::to_string)
-            .collect();
-        if format.values != expected {
-            return Err(format!("check --format values: {:?}", format.values));
-        }
-        let thing = flags_for("thing", BODY);
-        if !flag(&thing, "--format")?.values.is_empty() {
-            return Err("an unknown command gets no invented value set".to_string());
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn production_bodies_yield_the_documented_flags() -> Result<(), String> {
-        let body = crate::cli::help::help_text_for("check").ok_or("check has a help body")?;
-        let flags = flags_for("check", body);
-        for (name, takes_value, repeatable, env) in [
-            ("--root", true, false, None),
-            ("--base", true, false, None),
-            ("--path", true, true, None),
-            ("--exclude", true, true, None),
-            ("--worktree", false, false, None),
-            ("--quiet", false, false, Some("RIPR_QUIET")),
-            ("--timeout", true, false, Some("RIPR_CHECK_TIMEOUT")),
-        ] {
-            let parsed = flag(&flags, name)?;
-            if parsed.takes_value != takes_value
-                || parsed.repeatable != repeatable
-                || parsed.env != env
-            {
-                return Err(format!("check {name}: {parsed:?}"));
-            }
-        }
-        let mode = flag(&flags, "--mode")?;
-        if mode.values != ["instant", "draft", "fast", "deep", "ready"] {
-            return Err(format!("check --mode values: {:?}", mode.values));
-        }
-        Ok(())
-    }
-}
+mod tests;

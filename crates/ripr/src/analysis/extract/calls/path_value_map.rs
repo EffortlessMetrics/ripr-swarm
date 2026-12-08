@@ -2,12 +2,13 @@
 
 use super::MAX_CALL_FACTS_PER_LINE;
 use crate::analysis::facts::CallFact;
+use crate::analysis::syntax::source_declares_value_name;
 
 /// Scan `masked` for bounded `literal.iter().map(path).collect::<Vec..>()` chains
 /// and append synthetic owner call facts (`path(first_literal)`) for reach only.
 pub(super) fn add_path_value_map_calls(
     masked: &str,
-    _body: &str,
+    body: &str,
     start_line: usize,
     calls: &mut Vec<CallFact>,
 ) {
@@ -26,7 +27,17 @@ pub(super) fn add_path_value_map_calls(
             .filter(|call| call.line == line)
             .map(|call| call.name.clone())
             .collect();
-        for (target, call) in synthetic_calls_in_line(masked_line) {
+        for (target, call, bare) in synthetic_calls_in_line(masked_line) {
+            // A bare mapped name the test body binds itself (`let inc = |x| x;`)
+            // is that local value, not the owner; a call fact for it would raise
+            // reach on a function the test never runs (#12844). A path such as
+            // `module::inc` names no local binding, so it keeps its fact. A glob
+            // import (`use super::*;`) is not a declaration the scan can see and
+            // routinely brings the owner itself, so it keeps the fact. A body
+            // that does not parse may bind anything, so it withholds.
+            if bare && source_declares_value_name(body, &target) {
+                continue;
+            }
             if line_names.len() >= MAX_CALL_FACTS_PER_LINE {
                 break;
             }
@@ -48,8 +59,11 @@ pub(super) fn add_path_value_map_calls(
     }
 }
 
-/// `(owner leaf name, representative call text)` for each bounded chain on the line.
-pub(in crate::analysis::extract) fn synthetic_calls_in_line(line: &str) -> Vec<(String, String)> {
+/// `(owner leaf name, representative call text, written as a bare name)` for
+/// each bounded chain on the line.
+pub(in crate::analysis::extract) fn synthetic_calls_in_line(
+    line: &str,
+) -> Vec<(String, String, bool)> {
     let mut out = Vec::new();
     let needle = ".map(";
     let mut search = 0;
@@ -72,7 +86,8 @@ pub(in crate::analysis::extract) fn synthetic_calls_in_line(line: &str) -> Vec<(
             .next()
             .filter(|name| !name.is_empty())
             .unwrap_or(chain.owner_path.as_str());
-        out.push((leaf.to_string(), format!("{}({input})", leaf)));
+        let bare = !chain.owner_path.contains("::");
+        out.push((leaf.to_string(), format!("{}({input})", leaf), bare));
     }
     out
 }
@@ -269,55 +284,4 @@ fn split_top_level_commas(text: &str) -> Option<Vec<String>> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_map_collect_chain() {
-        let line = "assert_eq!(vec![1, 2].into_iter().map(inc).collect::<Vec<_>>(), vec![2, 3]);";
-        let calls = synthetic_calls_in_line(line);
-        assert_eq!(calls, vec![("inc".to_string(), "inc(1)".to_string())]);
-    }
-
-    #[test]
-    fn a_trailing_comma_is_not_an_element_but_a_wrapped_literal_is_refused() {
-        assert_eq!(
-            literal_sequence("vec![1, 2,]"),
-            Some(vec!["1".to_string(), "2".to_string()])
-        );
-        assert_eq!(literal_sequence("wrap(vec![1, 2])"), None);
-        assert_eq!(literal_sequence("vec![1, 2].len()"), None);
-        assert_eq!(
-            literal_sequence("[1, 2] "),
-            Some(vec!["1".to_string(), "2".to_string()])
-        );
-    }
-
-    #[test]
-    fn integer_elements_are_whole_decimal_literals_only() {
-        assert_eq!(integer_element("1_000"), Some(1000));
-        assert_eq!(integer_element("-7"), Some(-7));
-        assert_eq!(integer_element("1u32"), Some(1));
-        for unread in [
-            "0x10", "1e3", "1.5", "2 * 3", "1 << 3", "1u3", "", "-", "u8",
-        ] {
-            assert_eq!(integer_element(unread), None, "{unread}");
-        }
-    }
-
-    #[test]
-    fn an_indexed_value_or_a_longer_macro_name_is_not_the_literal_receiver() {
-        for line in [
-            "rows[0].iter().map(inc).collect::<Vec<_>>();",
-            "my_vec![1, 2].into_iter().map(inc).collect::<Vec<_>>();",
-        ] {
-            assert!(synthetic_calls_in_line(line).is_empty(), "{line}");
-        }
-    }
-
-    #[test]
-    fn refuses_unbounded_paths() {
-        let line = "v.iter().map(|x| inc(x)).collect::<Vec<_>>();";
-        assert!(synthetic_calls_in_line(line).is_empty());
-    }
-}
+mod tests;

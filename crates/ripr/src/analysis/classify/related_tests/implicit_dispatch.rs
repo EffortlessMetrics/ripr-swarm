@@ -1,10 +1,12 @@
 //! The unnamed owner calls a test can make through language syntax (#9567):
 //! an operator, a loop or adaptor driving an iterator, the end of a scope that
-//! drops a value. One owner has at most one reading, since each reads a
-//! different trait's method.
+//! drops a value, `str::parse` running `FromStr::from_str` (#5334), or
+//! `.into()` running `From::from` (#15277). One owner has at most one
+//! reading, since each reads a different trait's method.
 
 use super::{
-    FunctionSummary, RustIndex, TestSummary, drop_dispatch, iterator_dispatch, operator_dispatch,
+    FunctionSummary, RustIndex, TestSummary, drop_dispatch, into_dispatch, iterator_dispatch,
+    operator_dispatch, parse_dispatch,
 };
 
 /// The syntax-run reading of an owner.
@@ -12,6 +14,8 @@ pub(super) enum ImplicitOwner<'a> {
     Operator(operator_dispatch::OperatorOwner<'a>),
     Iterator(iterator_dispatch::IteratorOwner<'a>),
     Drop(drop_dispatch::DropOwner<'a>),
+    Parse(parse_dispatch::ParseOwner<'a>),
+    Into(into_dispatch::IntoOwner<'a>),
 }
 
 /// Whether `owner` is shaped like a method any reading can attribute. A
@@ -21,6 +25,8 @@ pub(super) fn has_implicit_shape(owner: &FunctionSummary) -> bool {
     operator_dispatch::has_operator_shape(owner)
         || iterator_dispatch::has_iterator_shape(owner)
         || drop_dispatch::has_drop_shape(owner)
+        || parse_dispatch::has_parse_shape(owner)
+        || into_dispatch::has_into_shape(owner)
 }
 
 /// The reading of `owner`, or `None` when no reading attributes it.
@@ -32,6 +38,8 @@ pub(super) fn implicit_owner<'a>(
         .map(ImplicitOwner::Operator)
         .or_else(|| iterator_dispatch::iterator_owner(owner, index).map(ImplicitOwner::Iterator))
         .or_else(|| drop_dispatch::drop_owner(owner, index).map(ImplicitOwner::Drop))
+        .or_else(|| parse_dispatch::parse_owner(owner, index).map(ImplicitOwner::Parse))
+        .or_else(|| into_dispatch::into_owner(owner, index).map(ImplicitOwner::Into))
 }
 
 /// Whether `test` reaches the owner through the syntax its reading follows.
@@ -55,6 +63,12 @@ pub(super) fn test_reaches_owner(
         }
         ImplicitOwner::Drop(drop) => {
             drop_dispatch::test_drops_owner_value(test, owner, drop, test_source, index)
+        }
+        ImplicitOwner::Parse(parse) => {
+            parse_dispatch::test_parses_into_owner(test, owner, parse, test_source, index)
+        }
+        ImplicitOwner::Into(into) => {
+            into_dispatch::test_converts_into_owner(test, owner, into, test_source, index)
         }
     }
 }
@@ -148,44 +162,4 @@ pub(super) fn impl_overrides(index: &RustIndex, owner: &FunctionSummary, name: &
 }
 
 #[cfg(test)]
-mod tests {
-    use super::at_test_top_level;
-
-    #[test]
-    fn only_the_body_top_level_is_top_level() {
-        let body = "fn t() {\n    a();\n    if x { b(); }\n    let f = || { c(); };\n    d();\n}";
-        // Offset of the first `needle`; a missing one lands at the end, which
-        // is the body's closing depth and fails the asserts below.
-        let offset = |text: &str, needle: &str| text.split(needle).next().map_or(0, str::len);
-        let at = |needle: &str| at_test_top_level(body, offset(body, needle));
-        assert!(at("a()") && at("d()"));
-        assert!(!at("b()") && !at("c()"));
-        let gated =
-            "fn t() {\n    #[cfg(any())]\n    drop(g);\n    let f = || drop(h);\n    keep(k);\n}";
-        assert!(!at_test_top_level(gated, offset(gated, "drop(g")));
-        assert!(!at_test_top_level(gated, offset(gated, "drop(h")));
-        assert!(at_test_top_level(gated, offset(gated, "keep(k")));
-        let bare = "a(); { b(); }";
-        assert!(at_test_top_level(bare, 0));
-        assert!(!at_test_top_level(bare, offset(bare, "b()")));
-    }
-
-    #[test]
-    fn an_earlier_exit_refuses_the_top_level() {
-        let offset = |text: &str, needle: &str| text.split(needle).next().map_or(0, str::len);
-        let top_level = |exit: &str| {
-            let body = format!("fn t() {{\n    {exit}\n    drop(g);\n}}");
-            at_test_top_level(&body, offset(&body, "drop(g"))
-        };
-        assert!(!top_level("if c.get() == 0 { return; }"));
-        assert!(!top_level("let v = parse()?;"));
-        assert!(!top_level("if c { panic!(\"no\"); }"));
-        assert!(!top_level("if c { unreachable!(); }"));
-        // Names that merely contain an exit word do not refuse.
-        assert!(top_level("let returned = 1; let not_panic = 2;"));
-        assert!(top_level("keep(k);"));
-        // An exit after the point does not refuse it.
-        let after = "fn t() {\n    drop(g);\n    if c { return; }\n}";
-        assert!(at_test_top_level(after, offset(after, "drop(g")));
-    }
-}
+mod tests;

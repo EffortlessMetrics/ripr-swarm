@@ -6,20 +6,39 @@ Optimize for structured, durable review records. Do not optimize for a low comme
 
 ## Required context
 
-Before reviewing, use the repository's checked-in context:
+Start with `AGENTS.md`, the current review procedure, and
+`docs/agent-context/review-invariants.md`. Inspect the complete candidate diff,
+its governing claim, and the affected semantic owners and consumers. Reuse
+context already read for the same unchanged subject.
 
-- `AGENTS.md`
-- `docs/ENGINEERING.md`
-- `docs/ARCHITECTURE.md`
-- `docs/PR_AUTOMATION.md`
-- `docs/SCOPED_PR_CONTRACT.md`
-- `docs/CI.md`
-- `.factory/rules/droid-review.md`
-- `policy/workflow_allowlist.txt`
-- `docs/agent-context/review-invariants.md`
-- `docs/agent-context/validation.md`
+Select additional checked-in context by the behavior and decision under review:
 
-For product, analyzer, output, fixture, LSP, release, or workflow changes, inspect the relevant docs linked from `README.md`.
+| Changed surface or current decision | Context to inspect |
+| --- | --- |
+| Rust implementation or tests | `.factory/rules/rust.md` and the applicable sections of `docs/ENGINEERING.md` |
+| Ownership, layering, public output, or product claim | `docs/ARCHITECTURE.md`, the relevant spec/schema/help, and the affected docs linked from `README.md` |
+| Scope, evidence package, or completion claim | The applicable sections of `docs/SCOPED_PR_CONTRACT.md` |
+| Local execution, platform, or test-result interpretation | The applicable sections of `docs/agent-context/validation.md` |
+| Workflow, CI routing, permissions, or artifact handling | `.factory/rules/github-actions.md`, `.factory/rules/security.md`, the affected sections of `docs/CI.md`, and matching rows of `policy/workflow_allowlist.txt` |
+| PR publication, qualification request, review inventory, or merge | `docs/MERGE_FLOW.md` and the applicable sections of `docs/PR_AUTOMATION.md` and `docs/CI.md` for that transition |
+| Process, filesystem, network, credentials, or untrusted input | `.factory/rules/security.md` and the relevant process, network, path, and provenance contracts |
+| Release, package, or installed-artifact claim | The affected release/package contracts and their authority, artifact, platform, and verification requirements |
+| Factory review-provider configuration or operation | `.factory/rules/droid-review.md` and the affected provider guidance |
+
+Use headings or a targeted search to locate a large document's relevant section,
+then read that section and its governing qualifications. A link is a route to
+an applicable obligation, not a request to load every linked file in full.
+For example, a CLI renderer review needs its output contract and Rust rules;
+it does not automatically need the complete CI catalog or workflow allowlist.
+Its later qualification step still needs the installed request and proof rules.
+
+Widen the read when a consumer, dependency, finding, or trust boundary makes
+another surface relevant. A narrow file diff does not by itself establish a
+narrow risk boundary. Preserve every applicable invariant and required check;
+there is no token cap that permits skipping necessary context. Record the
+material sections inspected in the existing review record, and refresh them
+when their subject or governing contract changes. File-size estimates describe
+potential reading, not observed model consumption or successful review.
 
 ## Product contract
 
@@ -174,7 +193,7 @@ For user-visible human output, JSON output, GitHub annotations, context packets,
 
 ### Architecture
 
-The public package shape should remain:
+The user-facing product package shape remains:
 
 ```text
 Package: ripr
@@ -183,14 +202,20 @@ Library: ripr
 Automation: xtask, unpublished
 ```
 
-Do not recommend splitting into `ripr-core`, `ripr-cli`, `ripr-lsp`, `ripr-engine`, or similar unless the PR explicitly establishes a real external contract.
+ADR 0027 permits internal support crates such as `ripr-contract` to publish in
+lockstep for measured compiler-unit needs, with their established `ripr::`
+re-exports and no separate product API. Unpublished `repo-policy` is the bounded
+automation exception described in the provider roots. Do not recommend
+`ripr-core`, `ripr-cli`, `ripr-lsp`, `ripr-engine`, or similar product splits
+without a real external contract; the support exception is not a general split
+licence.
 
 Check internal seam ownership:
 
 * `domain`: exposure concepts, probes, RIPR evidence, oracle strength, classifications.
 * `app`: orchestration and public library API.
 * `analysis`: diff loading, syntax indexing, facts, probes, classification.
-* `output`: human, JSON, GitHub, future SARIF rendering.
+* `output`: human, JSON, GitHub, SARIF rendering.
 * `cli`: command adapter.
 * `lsp`: editor protocol adapter.
 * `agent`: bounded repair-loop command production and provenance.
@@ -261,12 +286,20 @@ For crate, binary, extension, server binary, badge, or marketplace changes:
 * check server binary/version consistency;
 * check docs and badge policy where relevant.
 
-Expected validation may include:
+From the source root, inspect the package file inventory and run the existing
+release rehearsal as appropriate:
 
 ```bash
 cargo package -p ripr --list
-cargo publish -p ripr --dry-run
+cargo xtask publish-dry-run
 ```
+
+The first command lists source-package contents; it is not release qualification.
+The rehearsal builds the publish stage and packages from it. Release evidence and
+any separately authorized publication use that retained stage under
+[RELEASE.md](../../../docs/RELEASE.md) and
+[RELEASE_TRANSACTION.md](../../../docs/RELEASE_TRANSACTION.md). A plain checkout
+`cargo publish --dry-run` does not establish the staged release claim.
 
 ## Validation commands
 
@@ -291,10 +324,13 @@ cargo xtask receipts
 cargo xtask receipts check
 ```
 
+On native Windows, run `cargo xtask precommit` from the repository root. It
+checks formatting in bounded rustfmt batches before running other gates. On
+Unix, `cargo fmt --check` runs the formatting check alone.
+
 Direct Rust checks:
 
 ```bash
-cargo fmt --check
 cargo check --workspace --all-targets
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
@@ -498,11 +534,15 @@ Before merging a PR:
 3. Inspect available current-head checks and review evidence. A forbidden settings
    read is not a blanket block or reason to seek broader access. A failure to read
    ordinary PR/check evidence is a separate unknown; do not declare it passed.
-   The normal merge endpoint enforces applicable requirements.
-4. Only after substantive exact-head `REVIEW_READY`, addressed threads and
-   required proof, use normal protected squash merge:
-   ```bash
-   gh pr merge <PR> --squash --match-head-commit <reviewed-head-sha>
-   ```
-   Do not use an admin bypass. Special history-preserving source-integration
-   transactions follow their own governing issue, not this ordinary PR route.
+   Preserve the existing required checks and native enforcement.
+4. After current-head required qualification is green, substantive exact-head
+   `REVIEW_READY` admits, and all findings/threads are addressed, enqueue that
+   exact head through the installed [native queue interface](../../../docs/MERGE_FLOW.md#enqueue-interface).
+   The permitted auto-merge call is an immediate enqueue of an already-green,
+   reviewed head, never an armed wait. Direct expected-head squash and the
+   historical guarded-merge helper are refused routes.
+5. Inspect the actual merge-group subject and its required qualification, then
+   verify the protected queue-driven landing and resulting repository object.
+   PR success does not establish future group proof or landing. Do not use an
+   admin bypass. Special history-preserving source-integration transactions
+   follow their own governing issue, not this ordinary PR route.

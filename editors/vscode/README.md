@@ -19,7 +19,9 @@ advisory, not runtime mutation results.
 Install `EffortlessMetrics.ripr` and open a Rust/Cargo workspace. The released
 extension uses a compatible `ripr` already on your `PATH` and otherwise
 downloads and caches its matching native server, so you do not need to build
-that server with `cargo install ripr`. Workspace analysis and
+that server with `cargo install ripr`. A `PATH` binary older than the
+extension's expected server version does not skip that download; if no
+download is possible, the extension still uses it and warns once. Workspace analysis and
 test execution still need their own tooling on the workspace host.
 
 ripr analyzes Rust out of the box. TypeScript/JavaScript and Python are preview
@@ -35,9 +37,9 @@ enabled = ["rust", "typescript"]
 After changing `enabled`, run **ripr: Restart Server** (or reload the window).
 With no `ripr.toml`, Python auto-enables on Python project markers or
 detectable `.py` files under root `src/` or `tests/`, and TypeScript
-auto-enables on a `tsconfig.json` or `jsconfig.json`, or detectable
-`.ts`/`.tsx` files under `src/` or `tests/`; a `package.json` or JavaScript
-files alone do not enable it.
+auto-enables on a `tsconfig.json`, `jsconfig.json`, `deno.json` or
+`deno.jsonc`, or detectable `.ts`, `.tsx`, `.mts` or `.cts` files under
+`src/` or `tests/`; a `package.json` or JavaScript files alone do not enable it.
 [Support tiers](https://github.com/EffortlessMetrics/ripr/blob/main/docs/status/SUPPORT_TIERS.md)
 lists per-language conditions.
 
@@ -69,6 +71,14 @@ describes that release. A development extension needs a compatible local server
 until matching release assets are available. Do not assume an unreleased server
 can be downloaded.
 
+### Behind a proxy
+
+The managed server download uses VS Code's proxy support: set `http.proxy`
+(or `HTTPS_PROXY` in the environment VS Code starts from), list hosts that
+should go direct in `http.noProxy`, and leave `http.proxySupport` on. The
+download still verifies the archive checksum. If no proxy route works, set
+`ripr.server.path` to a `ripr` binary or install `ripr` on `PATH`.
+
 ## What ripr Does
 
 A test can execute the changed code without checking the behavior that changed.
@@ -94,8 +104,8 @@ route.
 
 Use the copied continuation commands to finish the attempt. The before/after
 receipt records static evidence movement; retain actual test results separately.
-Do not substitute a probe ID from `ripr check` for the repository-scoped seam ID
-required by the repair command.
+`ripr repair` accepts both repository-scoped seam IDs and `probe:` finding IDs
+from `ripr check` (refusing stale or ambiguous IDs rather than guessing).
 
 Follow the [editor repair walkthrough](https://github.com/EffortlessMetrics/ripr-swarm/blob/main/docs/EDITOR_FIRST_RUN_TO_FIRST_RECEIPT.md)
 and [repair recovery](https://github.com/EffortlessMetrics/ripr-swarm/blob/main/docs/REPAIR_ATTEMPT.md)
@@ -127,7 +137,7 @@ with the defaults.
 ## Commands
 
 Start with `ripr: Show Status`, `ripr: Show Output`, and
-`ripr: Refresh Diagnostics`. Finding-specific code actions appear on diagnostics.
+`ripr: Refresh Full Analysis`. Finding-specific code actions appear on diagnostics.
 The development extension also exposes the following commands:
 
 <details>
@@ -137,6 +147,7 @@ The development extension also exposes the following commands:
 - `ripr: Select Workspace Root`
 - `ripr: Diagnose Setup`
 - `ripr: Start Current Repair`
+- `ripr: Start or Continue Repair`
 - `ripr: Copy Current Repair Packet`
 - `ripr: Copy Repo Gap Map`
 - `ripr: First PR - Open Packet`
@@ -170,13 +181,13 @@ The development extension also exposes the following commands:
 
 </details>
 
-Some repair commands appear in the editor context menu for Rust and preview
-languages. `Copy Repair Packet at Cursor` stays at the top level; the remaining
-top-packet copy and inspection commands live behind the **ripr** submenu so the
-context menu stays glanceable. Actions that need a diagnostic payload remain
-code-action-only. Default shortcuts are `Ctrl+Alt+R` for Show Status,
-`Ctrl+Alt+P` for Copy Top Repair Packet, and `Ctrl+Alt+Shift+P` for Copy Repair
-Packet at Cursor; use `Cmd` instead of `Ctrl` on macOS. All are configurable.
+The editor context menu for Rust and preview languages contributes a single
+**ripr** submenu (`Copy Repair Packet at Cursor`, `Show Status`, and
+`Show Main Analysis Limit`) so the top-level context menu stays uncluttered.
+Actions that need a diagnostic payload remain code-action-only. Default
+shortcuts are `Ctrl+Alt+R` for Show Status, `Ctrl+Alt+P` for Copy Top Repair
+Packet, and `Ctrl+Alt+Shift+P` for Copy Repair Packet at Cursor; use `Cmd`
+instead of `Ctrl` on macOS. All are configurable.
 
 ## Preview Limitations
 

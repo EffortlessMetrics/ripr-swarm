@@ -1,0 +1,117 @@
+use super::{
+    binary_rendered_source_paths, binary_source_detail, deleted_files_disclosure,
+    deletion_only_scope_sentence,
+};
+use std::path::{Path, PathBuf};
+
+#[test]
+fn a_deletion_beside_other_changes_names_the_file_and_the_narrower_scope() -> Result<(), String> {
+    let message = deleted_files_disclosure(&[PathBuf::from("src/pricing.rs")], true)
+        .ok_or_else(|| "a deleted file must produce a disclosure".to_string())?;
+    assert_eq!(
+        message,
+        "ripr: diff deleted 1 file(s) (src/pricing.rs); deleted files produce no probes \
+             (deleted behavior has no new-side code to analyze), so this result covers only \
+             the other changed files."
+    );
+    Ok(())
+}
+
+#[test]
+fn a_deletion_only_diff_keeps_its_wording_and_names_the_files() -> Result<(), String> {
+    let paths = ["src/a.rs", "src/b.rs", "src/c.rs", "src/d.rs"].map(PathBuf::from);
+    let message = deleted_files_disclosure(&paths, false)
+        .ok_or_else(|| "deleted files must produce a disclosure".to_string())?;
+    assert_eq!(
+        message,
+        "ripr: diff deleted 4 file(s) (src/a.rs, src/b.rs, src/c.rs and 1 more); \
+             deletion-only diffs produce no probes (deleted behavior has no new-side code to \
+             analyze)."
+    );
+    assert_eq!(deleted_files_disclosure(&[], false), None);
+    assert_eq!(deleted_files_disclosure(&[], true), None);
+    Ok(())
+}
+
+/// #16977: the MCP empty-scope cause for a deletion-only diff names the
+/// base it was analyzed against and the same deletion fact the stderr line
+/// carries, and says a different base does not help.
+#[test]
+fn a_deletion_only_scope_sentence_names_the_base_and_the_deleted_files() -> Result<(), String> {
+    let named = deletion_only_scope_sentence(Some("main"), &["calc.py".to_string()])
+        .ok_or_else(|| "a deleted file must produce a cause".to_string())?;
+    assert_eq!(
+        named,
+        "the committed diff against requested base `main` only deleted files: diff deleted 1 \
+             file(s) (calc.py); deletion-only diffs produce no probes (deleted behavior has no \
+             new-side code to analyze), so a different base does not make them analyzable. This \
+             is not an all-clear for the deleted behavior or the tests it held"
+    );
+    let stderr = deleted_files_disclosure(&[PathBuf::from("calc.py")], false)
+        .ok_or_else(|| "a deleted file must produce a disclosure".to_string())?;
+    let fact = stderr
+        .strip_prefix("ripr: ")
+        .and_then(|rest| rest.strip_suffix('.'))
+        .ok_or_else(|| format!("stderr shape changed: {stderr}"))?;
+    assert!(named.contains(fact), "{named} / {fact}");
+    let default = deletion_only_scope_sentence(None, &["calc.py".to_string()])
+        .ok_or_else(|| "a deleted file must produce a cause".to_string())?;
+    assert!(
+        default.starts_with("the committed diff against the default base only deleted files"),
+        "{default}"
+    );
+    assert_eq!(deletion_only_scope_sentence(Some("main"), &[]), None);
+    Ok(())
+}
+
+#[test]
+fn a_control_character_in_a_deleted_path_is_written_escaped() -> Result<(), String> {
+    let message = deleted_files_disclosure(&[PathBuf::from("src/\u{1b}[2Jx.rs")], true)
+        .ok_or_else(|| "a deleted file must produce a disclosure".to_string())?;
+    assert!(!message.contains('\u{1b}'), "{message}");
+    assert!(message.contains("src/\\u{1b}[2Jx.rs"), "{message}");
+    Ok(())
+}
+
+#[test]
+fn only_unread_routed_sources_are_named() {
+    let paths = [
+        "src/tax.rs",
+        "logo.png",
+        "app/x and y.py",
+        "src/copied.rs",
+        "src/café.rs",
+    ]
+    .map(PathBuf::from);
+    let named = binary_rendered_source_paths(&paths, |path| path == Path::new("src/copied.rs"));
+    assert_eq!(
+        named,
+        vec![
+            "src/tax.rs".to_string(),
+            "app/x and y.py".to_string(),
+            "src/café.rs".to_string(),
+        ]
+    );
+    assert!(binary_rendered_source_paths(&[], |_| false).is_empty());
+}
+
+#[test]
+fn hostile_names_keep_the_detail_inside_the_limitation_cap() {
+    let name = format!("src/{}.rs", "\u{1b}".repeat(400));
+    let detail = binary_source_detail(&[name.clone(), name.clone(), name]);
+    assert!(
+        detail.chars().count() <= crate::analysis_outcome::MAX_ANALYSIS_LIMITATION_DETAIL_CHARS,
+        "{detail}"
+    );
+    assert!(!detail.contains('\u{1b}'));
+}
+
+#[test]
+fn the_binary_source_detail_counts_and_escapes_the_paths() {
+    let detail = binary_source_detail(&["src/\u{1b}x.rs".to_string()]);
+    assert_eq!(
+        detail,
+        "1 changed source file(s) were rendered by git as binary, so their changes were not \
+             analyzed: src/\\u{1b}x.rs"
+    );
+}

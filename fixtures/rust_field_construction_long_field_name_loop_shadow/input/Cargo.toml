@@ -1,0 +1,4 @@
+[package]
+name = "rust_field_construction_long_field_name_loop_shadow_fixture"
+version = "0.0.0"
+edition = "2024"

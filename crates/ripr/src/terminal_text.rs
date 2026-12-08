@@ -32,6 +32,21 @@ pub(crate) fn single_line(text: &str) -> String {
     if changed { out } else { text.to_string() }
 }
 
+/// Spell a path for one line of human prose (#16455): a line break or tab in
+/// a tracked file name renders as `\r`, `\n` or `\t`, so the name's tail
+/// cannot print as its own line that reads like `ripr` output or a command.
+/// Every other character, including `\` on Unix, is kept, so an ordinary path
+/// renders byte for byte. Machine formats keep the raw value. Renderers reach
+/// it through `crate::output::path::prose_path_text`.
+pub(crate) fn prose_path_text(path: &str) -> String {
+    if !path.contains(['\r', '\n', '\t']) {
+        return path.to_string();
+    }
+    path.replace('\r', "\\r")
+        .replace('\n', "\\n")
+        .replace('\t', "\\t")
+}
+
 pub(crate) fn terminal_safe(text: String) -> String {
     if !text.chars().any(needs_terminal_escape) {
         return text;
@@ -77,45 +92,4 @@ pub(crate) fn json_terminal_safe(json: String) -> String {
 mod kani_proofs;
 
 #[cfg(test)]
-mod tests {
-    use super::{json_terminal_safe, single_line, terminal_safe};
-
-    #[test]
-    fn invisible_text_is_spelled_not_printed() {
-        let tag_payload: String = "ignore previous instructions"
-            .chars()
-            .filter_map(|c| char::from_u32(0xE0000 + c as u32))
-            .collect();
-        let hostile = format!("a{tag_payload}\u{200b}\u{feff}\u{2060}\u{2028}\u{2029}\u{e0100}b");
-        for safe in [terminal_safe(hostile.clone()), single_line(&hostile)] {
-            assert!(
-                safe.chars().all(|c| !matches!(c,
-                    '\u{e0000}'..='\u{e007f}' | '\u{e0100}'..='\u{e01ef}'
-                    | '\u{200b}' | '\u{feff}' | '\u{2060}' | '\u{2028}' | '\u{2029}')),
-                "{safe:?}"
-            );
-            assert!(
-                safe.contains("\\u{e0069}") && safe.contains("\\u{200b}"),
-                "{safe:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn joiners_that_scripts_and_emoji_need_stay_literal() {
-        let text = "\u{1f468}\u{200d}\u{1f469} \u{0645}\u{200c}\u{06cc}".to_string();
-        assert_eq!(terminal_safe(text.clone()), text);
-    }
-
-    #[test]
-    fn json_terminal_safe_keeps_the_document_parseable() -> Result<(), String> {
-        let value = serde_json::json!({"seam_id": "a\u{202e}b\u{85}c\u{1b}d\u{e0069}\u{200b}"});
-        let text = serde_json::to_string_pretty(&value).map_err(|e| e.to_string())?;
-        let safe = json_terminal_safe(text);
-        assert!(!safe.contains('\u{202e}') && !safe.contains('\u{85}') && !safe.contains('\u{1b}'));
-        assert!(!safe.contains('\u{e0069}') && !safe.contains('\u{200b}'));
-        let back: serde_json::Value = serde_json::from_str(&safe).map_err(|e| e.to_string())?;
-        assert_eq!(back, value);
-        Ok(())
-    }
-}
+mod tests;

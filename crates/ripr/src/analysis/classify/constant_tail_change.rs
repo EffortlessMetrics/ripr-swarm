@@ -1,0 +1,792 @@
+//! #14852: a returned constant replaced by a different constant.
+//!
+//! cargo-mutants' most common mutant (FnValue) replaces a function body with
+//! a constant (`true` → `false`, `vec![1, 2]` → `vec![]`). When the owner's
+//! whole body is one constant tail on both sides of the diff, every call
+//! returns the new constant instead of the old one, so the changed value is
+//! the owner's return with nothing in between, and the two values differ on
+//! every input. Only that shape is admitted; whether a related test pins the
+//! returned value stays reveal's question.
+//!
+//! The decision reads the base-side owner body reconstructed from the diff,
+//! never the probe's one paired removed line (`probe.before`), which may be
+//! another statement of a body the diff rewrote. Fails closed on:
+//!
+//! - any name, call, path, field, cast, block or unread macro in either tail
+//!   (`-delta`, `a & b`, `p.x`, `flag`): a named value can agree with the
+//!   constant on the inputs a test passes;
+//! - a base body that is not a whole-body constant tail (an early return, a
+//!   statement, a binding);
+//! - a base-side item that is not verified to be the same item by the
+//!   shared owner [`crate::analysis::diff::verified_base_owner`] (same
+//!   qualified path and attributes, unique under it, no changed header, no
+//!   changed `mod` declaration on its module chain and no changed `#[path]`
+//!   declaration), so a diff that swaps two modules', impls', `cfg` twins'
+//!   or `#[path]` targets' functions never pairs one with the other;
+//! - a gate the shared owner reports: a `cfg` or `cfg_attr` on the
+//!   function, an inner attribute of its body (#15003), an enclosing item,
+//!   the file, or a `mod` declaration on its module chain, any `#[path]`
+//!   declaration, or a gate outside `mod` declarations (a gated `use` naming
+//!   the owner, an owner file reached only through `include!`, a module-
+//!   emitting macro; #14952) (a gated function may be compiled out for one
+//!   a test runs instead);
+//! - any other difference inside the item (signature, comments,
+//!   attributes), or a first or last item line the diff touched;
+//! - constants that are not provably different values after folding
+//!   (`false` → `!true`; an integer outside `i8` range, whose value an
+//!   allowed overflow lint could wrap; a float);
+//! - a `vec!` (or standard assertion macro) the new-side workspace may
+//!   rebind, or that the base side of any changed Rust file may rebind,
+//!   including a removed `#[macro_use]`, `macro_rules`, `extern crate` or
+//!   `use` line ([`base_side_may_rebind_trusted_macros`]). The diff parser
+//!   registers no section for a deleted file, so a deleted file is seen
+//!   only through such a removed line in a surviving file.
+//!
+//! #14938: the same folder also answers the opposite question for probe
+//! seeding, [`is_equal_constant_respelling`]: a returned constant rewritten
+//! as the same value (`65` → `0x41`, `"A"` → `"\x41"`, `1.0` → `1e0`) with
+//! every numeric literal suffix kept. Floats fold (as exact decimals) only
+//! for that equality; a float tail is never an admitted change.
+
+use crate::analysis::diff::{ChangedFile, ModuleDeclarations};
+use crate::analysis::facts::FunctionSummary;
+use crate::analysis::rust_index::{RustIndex, find_file_facts};
+use crate::domain::{FlowSinkFact, FlowSinkKind, Probe, ProbeFamily};
+use ra_ap_syntax::{AstNode, SyntaxKind, ast, ast::HasArgList};
+
+/// Owners longer than this are not read.
+const MAX_OWNER_LINES: usize = 64;
+/// Collection literals with more elements than this are not folded.
+const MAX_ELEMENTS: usize = 256;
+/// Expression nesting deeper than this is not folded.
+const MAX_DEPTH: usize = 16;
+const INTEGER_SUFFIXES: [&str; 12] = [
+    "i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize",
+];
+
+/// A whole-body constant tail the diff replaced with a different constant.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::analysis) struct ConstantTailChange {
+    /// New-side line of the changed tail (the probe's line).
+    pub(in crate::analysis) line: usize,
+    /// The tail's raw source text, never a masked copy.
+    pub(in crate::analysis) text: String,
+}
+
+impl ConstantTailChange {
+    /// The owner's returned-value sink this change reaches.
+    pub(in crate::analysis) fn return_sink(&self, owner: &FunctionSummary) -> FlowSinkFact {
+        FlowSinkFact {
+            kind: FlowSinkKind::ReturnValue,
+            text: self.text.clone(),
+            line: self.line,
+            owner: Some(owner.id.clone()),
+        }
+    }
+}
+
+/// The admitted change for `probe`, read from the owner's new-side item and
+/// its base-side counterpart in `changed`. `base_may_rebind_vec` is the
+/// diff-wide answer of [`base_side_may_rebind_trusted_macros`]. `None`
+/// whenever any condition in the module documentation fails.
+pub(in crate::analysis) fn constant_tail_change(
+    probe: &Probe,
+    owner: &FunctionSummary,
+    changed: &ChangedFile,
+    index: &RustIndex,
+    modules: &ModuleDeclarations,
+    base_may_rebind_vec: bool,
+) -> Option<ConstantTailChange> {
+    if probe.family != ProbeFamily::ReturnValue
+        || probe.owner.as_ref() != Some(&owner.id)
+        || !probe.location.file.ends_with(&owner.file)
+        || owner.end_line < owner.start_line
+        || owner.end_line - owner.start_line >= MAX_OWNER_LINES
+    {
+        return None;
+    }
+    let facts = find_file_facts(index, &owner.file)?;
+    let new_source: &str = facts.source.as_ref();
+    // The cheap reading of the owner's own lines runs first; most probes
+    // stop here, before any whole-file parse.
+    let owner_text = new_source
+        .lines()
+        .collect::<Vec<_>>()
+        .get(owner.start_line.checked_sub(1)?..owner.end_line)?
+        .join("\n");
+    whole_body_constant_tail(&owner_text)?;
+
+    // Identity of the base-side item is the shared owner's question; this
+    // claim reads only the two item texts it verified.
+    let base = crate::analysis::diff::verified_base_owner(
+        new_source,
+        &owner.file,
+        changed,
+        modules,
+        &owner.name,
+        owner.start_line,
+        owner.end_line,
+    )?;
+    // A `cfg` or `cfg_attr` on the item, an enclosing item or the file may
+    // compile this function out in favour of one a test runs instead.
+    if base.cfg_gated {
+        return None;
+    }
+    let new_tail = whole_body_constant_tail(&base.new_text)?;
+    let old_tail = whole_body_constant_tail(&base.old_text)?;
+    let tail_line =
+        base.new_first_line + base.new_text.get(..new_tail.start)?.matches('\n').count();
+    if tail_line != probe.location.line || compact(&new_tail.text) != compact(&probe.expression) {
+        return None;
+    }
+    // Only the tail differs inside the item: signature, attributes, comments
+    // and closing text are the same on both sides.
+    if compact(base.old_text.get(..old_tail.start)?)
+        != compact(base.new_text.get(..new_tail.start)?)
+        || compact(base.old_text.get(old_tail.end..)?)
+            != compact(base.new_text.get(new_tail.end..)?)
+    {
+        return None;
+    }
+    // A float anywhere refuses, as before #14938 taught the folder floats
+    // for equality only: a float tail is never admitted as a changed value.
+    if old_tail.value.holds_float()
+        || new_tail.value.holds_float()
+        || !distinct(&old_tail.value, &new_tail.value)
+    {
+        return None;
+    }
+    if (old_tail.uses_vec || new_tail.uses_vec)
+        && (base_may_rebind_vec || super::activation::macro_names_rebound(index, &TRUSTED_MACROS))
+    {
+        return None;
+    }
+    Some(ConstantTailChange {
+        line: tail_line,
+        text: new_tail.text,
+    })
+}
+
+/// #14936: a deleted early-return guard whose returned constant is the
+/// value the candidate owner returns on every input.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::analysis) struct DeletedGuardAgreement {
+    /// Raw text of the candidate owner's whole-body constant tail.
+    pub(in crate::analysis) tail: String,
+}
+
+impl DeletedGuardAgreement {
+    /// The discriminate-stage summary that replaces a credited oracle.
+    pub(in crate::analysis) fn summary(&self) -> String {
+        format!(
+            "Discriminator unconfirmed: the deleted early return gives the same value as the remaining tail `{}`, so a test whose input took the return sees the same value on both sides (deleted_guard_same_value)",
+            self.tail
+        )
+    }
+}
+
+/// #14936: whether the removed-only `return_value` probe `probe` is a
+/// deleted `if <cond> { return <constant>; }` guard whose constant equals
+/// what the candidate owner now returns for every input.
+///
+/// On the base side an input that takes the guard returns the guard's
+/// constant; on the candidate side every input returns the owner's
+/// whole-body constant tail. When the two fold to the same value, no
+/// assertion on the owner's return can tell the guard's deletion apart on the
+/// inputs it handled, so an exact pin is no discriminator for it.
+///
+/// This only ever withholds credit, so it reads more loosely than the
+/// admission in [`constant_tail_change`]: `Vec::new()` and `String::new()`
+/// read as empty values, and a possibly rebound `vec!` is not refused. It
+/// fails closed (keeps today's reading) on everything else:
+///
+/// - a probe that is not removed-only, or whose owner or file differ;
+/// - a candidate body that is not one constant tail (any statement, early
+///   return, binding or name);
+/// - a base-side item the shared owner
+///   [`crate::analysis::diff::verified_base_owner`] does not verify, or one
+///   it reports as gated;
+/// - a deleted line that is not the base body's first statement, not a
+///   guard with no `else` whose block is exactly one `return <constant>`,
+///   or not the removed line the probe stands on;
+/// - constants that do not fold to the same value.
+pub(in crate::analysis) fn deleted_guard_agreement(
+    probe: &Probe,
+    owner: &FunctionSummary,
+    changed: &ChangedFile,
+    index: &RustIndex,
+    modules: &ModuleDeclarations,
+) -> Option<DeletedGuardAgreement> {
+    if probe.family != ProbeFamily::ReturnValue
+        || probe.after.is_some()
+        || probe.owner.as_ref() != Some(&owner.id)
+        || !probe.location.file.ends_with(&owner.file)
+        || owner.end_line < owner.start_line
+        || owner.end_line - owner.start_line >= MAX_OWNER_LINES
+    {
+        return None;
+    }
+    let before = probe.before.as_deref()?;
+    if !before.contains("return") {
+        return None;
+    }
+    let facts = find_file_facts(index, &owner.file)?;
+    let new_source: &str = facts.source.as_ref();
+    let base = crate::analysis::diff::verified_base_owner(
+        new_source,
+        &owner.file,
+        changed,
+        modules,
+        &owner.name,
+        owner.start_line,
+        owner.end_line,
+    )?;
+    if base.cfg_gated {
+        return None;
+    }
+    let (tail_value, tail_text) = whole_body_agreement_tail(&base.new_text)?;
+    let (guard_value, guard_text, guard_offset) = first_statement_return_guard(&base.old_text)?;
+    let guard_line = base.old_first_line + base.old_text.get(..guard_offset)?.matches('\n').count();
+    // The guard is exactly the removed line this probe stands on.
+    // Compare trimmed text, not whitespace-collapsed text: a collapse would
+    // also merge whitespace inside string literals, so a second deleted guard
+    // returning `"a  b"` could borrow the first guard's `"a b"` agreement.
+    if guard_text.trim() != before.trim()
+        || !changed.removed_lines.iter().any(|line| {
+            line.line == guard_line
+                && line.new_side_line == probe.location.line
+                && line.text.trim() == before.trim()
+        })
+    {
+        return None;
+    }
+    (guard_value == tail_value).then_some(DeletedGuardAgreement { tail: tail_text })
+}
+
+/// The folded value and raw text of the tail of the one function in `text`
+/// when its body is that tail alone, with no attribute anywhere in it.
+fn whole_body_agreement_tail(text: &str) -> Option<(Const, String)> {
+    let parse = crate::analysis::syntax::parse_clean_source_file(text)?;
+    let mut items = parse.tree().syntax().children();
+    let function = ast::Fn::cast(items.next()?)?;
+    if items.next().is_some() {
+        return None;
+    }
+    let list = function.body()?.stmt_list()?;
+    if list.statements().next().is_some()
+        || list
+            .syntax()
+            .descendants_with_tokens()
+            .any(|element| element.kind() == SyntaxKind::POUND)
+    {
+        return None;
+    }
+    let tail = list.tail_expr()?;
+    Some((
+        fold_agreement_value(&tail)?,
+        tail.syntax().text().to_string(),
+    ))
+}
+
+/// The folded returned constant, raw text and byte offset of the first
+/// statement of the one function in `text` when that statement is
+/// `if <cond> { return <constant>; }` with no `else`.
+fn first_statement_return_guard(text: &str) -> Option<(Const, String, usize)> {
+    let parse = crate::analysis::syntax::parse_clean_source_file(text)?;
+    let mut items = parse.tree().syntax().children();
+    let function = ast::Fn::cast(items.next()?)?;
+    if items.next().is_some() {
+        return None;
+    }
+    let list = function.body()?.stmt_list()?;
+    let first = list.statements().next()?;
+    let ast::Stmt::ExprStmt(statement) = first else {
+        return None;
+    };
+    let ast::Expr::IfExpr(guard) = statement.expr()? else {
+        return None;
+    };
+    if guard.else_branch().is_some() {
+        return None;
+    }
+    let block = guard.then_branch()?.stmt_list()?;
+    let mut statements = block.statements();
+    let returned = match (statements.next(), block.tail_expr()) {
+        (Some(ast::Stmt::ExprStmt(only)), None) if statements.next().is_none() => only.expr()?,
+        (None, Some(tail)) => tail,
+        _ => return None,
+    };
+    let ast::Expr::ReturnExpr(returned) = returned else {
+        return None;
+    };
+    let value = fold_agreement_value(&returned.expr()?)?;
+    let range = statement.syntax().text_range();
+    Some((
+        value,
+        statement.syntax().text().to_string(),
+        usize::from(range.start()),
+    ))
+}
+
+/// [`fold`], plus a bare `Vec::new()` or `String::new()` read as the empty
+/// value. Used only where a match withholds credit.
+fn fold_agreement_value(expr: &ast::Expr) -> Option<Const> {
+    if let ast::Expr::CallExpr(call) = expr
+        && call.arg_list()?.args().next().is_none()
+        && let Some(ast::Expr::PathExpr(path)) = call.expr()
+    {
+        return match compact(&path.syntax().text().to_string()).as_str() {
+            "Vec::new" => Some(Const::List {
+                vec: true,
+                elements: Vec::new(),
+            }),
+            "String::new" => Some(Const::Str(String::new())),
+            _ => None,
+        };
+    }
+    let mut uses_vec = false;
+    fold(expr, 0, &mut uses_vec)
+}
+
+/// `vec` plus the standard assertion macros. The binding scan reads the
+/// arguments of every macro it does not trust as a possible definition site,
+/// so trusting only `vec` would refuse every `assert_eq!(f(), vec![..])`;
+/// trusting the assertion macros also requires that none of them is rebound.
+const TRUSTED_MACROS: [&str; 7] = [
+    "vec",
+    "assert",
+    "assert_eq",
+    "assert_ne",
+    "debug_assert",
+    "debug_assert_eq",
+    "debug_assert_ne",
+];
+
+/// Whether the base side of the diff may bind `vec` (or a standard assertion
+/// macro) to something other than the standard one. The new side is the
+/// index's question ([`super::activation::macro_names_rebound`]); a binding
+/// the diff removed lives only in the base side of a changed file, possibly
+/// a deleted file or another crate. Computed once per run over every changed
+/// file. Any removed line naming `macro_use`, `macro_rules`, `extern crate`
+/// or `no_implicit_prelude`, any changed Rust file whose base side cannot be
+/// reconstructed, and any binding site in a reconstructed base side answer
+/// yes.
+pub(in crate::analysis) fn base_side_may_rebind_trusted_macros(
+    changed_files: &[ChangedFile],
+    index: &RustIndex,
+) -> bool {
+    changed_files.iter().any(|changed| {
+        let is_rust = changed
+            .path
+            .extension()
+            .is_some_and(|extension| extension == "rs");
+        if !is_rust {
+            return false;
+        }
+        if changed.removed_lines.iter().any(|line| {
+            [
+                "macro_use",
+                "macro_rules",
+                "extern crate",
+                "no_implicit_prelude",
+            ]
+            .iter()
+            .any(|marker| line.text.contains(marker))
+        }) {
+            return true;
+        }
+        if changed.removed_lines.is_empty() {
+            return false;
+        }
+        let base =
+            if changed.added_lines.is_empty() && find_file_facts(index, &changed.path).is_none() {
+                // A file the index does not hold and the diff only removes from
+                // (a deleted file, where a diff source registers one): its base
+                // side is exactly its removed lines.
+                Some(
+                    changed
+                        .removed_lines
+                        .iter()
+                        .map(|line| line.text.as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                )
+            } else {
+                find_file_facts(index, &changed.path).and_then(|facts| {
+                    crate::analysis::diff::reconstruct_old_source(&facts.source, changed)
+                })
+            };
+        let Some(base) = base else {
+            return true;
+        };
+        !crate::analysis::syntax::trusted_macro_binding_sites(
+            &base,
+            index.macro_scope_crates(),
+            &TRUSTED_MACROS,
+            &|_, _| false,
+            &|_| false,
+        )
+        .is_empty()
+    })
+}
+
+fn compact(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// One folded constant. Integers keep their mathematical value; whether two
+/// of them are different typed values is [`distinct`]'s question.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Const {
+    Bool(bool),
+    Int(i128),
+    Byte(u8),
+    Char(char),
+    Str(String),
+    /// A float literal as its exact decimal value, `digits × 10^exponent`
+    /// with no leading or trailing zero digit (zero is empty digits), so two
+    /// spellings fold equal only when they are the same rational number and
+    /// therefore round alike at every width, `f16` and `f128` included. Two
+    /// floats are never [`distinct`]: only equality is read from them.
+    Float {
+        digits: String,
+        exponent: i64,
+    },
+    /// Elements of an array (`vec == false`) or `vec!` (`vec == true`).
+    List {
+        vec: bool,
+        elements: Vec<Const>,
+    },
+}
+
+impl Const {
+    fn holds_float(&self) -> bool {
+        match self {
+            Const::Float { .. } => true,
+            Const::List { elements, .. } => elements.iter().any(Const::holds_float),
+            _ => false,
+        }
+    }
+}
+
+struct ConstantTail {
+    /// Byte range of the tail inside the owner text.
+    start: usize,
+    end: usize,
+    /// Raw tail text.
+    text: String,
+    value: Const,
+    uses_vec: bool,
+}
+
+/// The tail of `text` when `text` is exactly one function whose body is one
+/// tail expression that folds to a constant. Offsets are into `text`.
+fn whole_body_constant_tail(text: &str) -> Option<ConstantTail> {
+    let parse = crate::analysis::syntax::parse_clean_source_file(text)?;
+    let mut items = parse.tree().syntax().children();
+    let function = ast::Fn::cast(items.next()?)?;
+    if items.next().is_some() {
+        return None;
+    }
+    constant_tail_of(&function)
+}
+
+/// The tail of `function` when its body is one tail expression that folds to
+/// a constant. Offsets are into the parsed text.
+fn constant_tail_of(function: &ast::Fn) -> Option<ConstantTail> {
+    let list = function.body()?.stmt_list()?;
+    if list.statements().next().is_some() {
+        return None;
+    }
+    // An inner attribute in the body (`#![cfg(any())]`) applies to the
+    // function itself, and the shared gate check reads only outer ones, so
+    // any attribute in the body refuses (fail closed).
+    if list
+        .syntax()
+        .descendants_with_tokens()
+        .any(|element| element.kind() == SyntaxKind::POUND)
+    {
+        return None;
+    }
+    let tail = list.tail_expr()?;
+    let mut uses_vec = false;
+    let value = fold(&tail, 0, &mut uses_vec)?;
+    let range = tail.syntax().text_range();
+    Some(ConstantTail {
+        start: usize::from(range.start()),
+        end: usize::from(range.end()),
+        text: tail.syntax().text().to_string(),
+        value,
+        uses_vec,
+    })
+}
+
+fn fold(expr: &ast::Expr, depth: usize, uses_vec: &mut bool) -> Option<Const> {
+    if depth > MAX_DEPTH {
+        return None;
+    }
+    // An attribute anywhere in the constant, such as `#[cfg(any())]` on a
+    // collection element, can remove what the syntax shows, so the folded
+    // value would not be the returned value (#14953 review).
+    if expr
+        .syntax()
+        .descendants_with_tokens()
+        .any(|element| element.kind() == SyntaxKind::POUND)
+    {
+        return None;
+    }
+    let next = depth + 1;
+    match expr {
+        ast::Expr::Literal(literal) => fold_literal(literal),
+        ast::Expr::ParenExpr(inner) => fold(&inner.expr()?, next, uses_vec),
+        ast::Expr::PrefixExpr(prefix) => {
+            let operand = fold(&prefix.expr()?, next, uses_vec)?;
+            match (prefix.op_kind()?, operand) {
+                (ast::UnaryOp::Not, Const::Bool(value)) => Some(Const::Bool(!value)),
+                (ast::UnaryOp::Neg, Const::Int(value)) => Some(Const::Int(value.checked_neg()?)),
+                _ => None,
+            }
+        }
+        ast::Expr::BinExpr(binary) => {
+            let lhs = fold(&binary.lhs()?, next, uses_vec)?;
+            let rhs = fold(&binary.rhs()?, next, uses_vec)?;
+            fold_binary(binary.op_kind()?, &lhs, &rhs)
+        }
+        ast::Expr::ArrayExpr(array) => fold_array(array, false, next, uses_vec),
+        ast::Expr::MacroExpr(macro_expr) => {
+            let call = macro_expr.macro_call()?;
+            if call.excl_token().is_none() || call.path()?.syntax().text() != "vec" {
+                return None;
+            }
+            let tree = call.token_tree()?;
+            let inner = tree.syntax().text().to_string();
+            let inner = inner.get(1..inner.len().checked_sub(1)?)?;
+            let parsed = crate::analysis::syntax::parse_clean_source_file(&format!(
+                "fn ripr_vec() {{ let _ = [{inner}]; }}"
+            ))?;
+            let array = parsed
+                .tree()
+                .syntax()
+                .descendants()
+                .find_map(ast::LetStmt::cast)?
+                .initializer()?;
+            let ast::Expr::ArrayExpr(array) = array else {
+                return None;
+            };
+            *uses_vec = true;
+            fold_array(&array, true, next, uses_vec)
+        }
+        _ => None,
+    }
+}
+
+fn fold_literal(literal: &ast::Literal) -> Option<Const> {
+    match literal.kind() {
+        ast::LiteralKind::Bool(value) => Some(Const::Bool(value)),
+        ast::LiteralKind::IntNumber(number) => {
+            // `1f32` lexes as an integer literal with a float suffix.
+            if number
+                .suffix()
+                .is_some_and(|suffix| !INTEGER_SUFFIXES.contains(&suffix))
+            {
+                return None;
+            }
+            Some(Const::Int(i128::try_from(number.value().ok()?).ok()?))
+        }
+        ast::LiteralKind::Byte(byte) => Some(Const::Byte(byte.value().ok()?)),
+        ast::LiteralKind::Char(character) => Some(Const::Char(character.value().ok()?)),
+        ast::LiteralKind::String(text) => Some(Const::Str(text.value().ok()?.into_owned())),
+        ast::LiteralKind::FloatNumber(number) => {
+            let text = ast::AstToken::text(&number);
+            let digits = text
+                .strip_suffix(number.suffix().unwrap_or(""))?
+                .replace('_', "");
+            exact_decimal(&digits)
+        }
+        _ => None,
+    }
+}
+
+/// A float literal's text (`1.5`, `15e-1`, `1.`, `2E+3`, no `_` or suffix)
+/// as its exact decimal [`Const::Float`]; `None` for any other shape.
+fn exact_decimal(text: &str) -> Option<Const> {
+    let (mantissa, exponent) = match text.find(['e', 'E']) {
+        Some(at) => (&text[..at], text.get(at + 1..)?),
+        None => (text, "0"),
+    };
+    let exponent_digits = exponent.strip_prefix(['+', '-']).unwrap_or(exponent);
+    if exponent_digits.is_empty()
+        || exponent_digits.len() > 9
+        || !exponent_digits.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    if whole.is_empty()
+        || !format!("{whole}{fraction}")
+            .bytes()
+            .all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    let mut exponent = exponent.parse::<i64>().ok()? - i64::try_from(fraction.len()).ok()?;
+    let digits = format!("{whole}{fraction}");
+    let digits = digits.trim_start_matches('0');
+    let trimmed = digits.trim_end_matches('0');
+    exponent += i64::try_from(digits.len() - trimmed.len()).ok()?;
+    if trimmed.is_empty() {
+        exponent = 0;
+    }
+    Some(Const::Float {
+        digits: trimmed.to_string(),
+        exponent,
+    })
+}
+
+/// #14938: whether `new` respells the constant expression `old` as the same
+/// value (`65` as `0x41`, `"A"` as `"\x41"` or `r#"A"#`, `'A'` as
+/// `'\u{41}'`, `1.0` as `1e0`), so no test can tell the two apart. Both
+/// sides must fold with the #14852 folder, and every numeric literal keeps
+/// its suffix in order: `1` to `1i8` can change the inferred type. A `vec!`,
+/// an attribute or anything the folder refuses answers `false`.
+pub(in crate::analysis) fn is_equal_constant_respelling(old: &str, new: &str) -> bool {
+    let (old, new) = (old.trim(), new.trim());
+    if old == new {
+        return false;
+    }
+    let read = |text: &str| {
+        let tail = whole_body_constant_tail(&format!("fn ripr_respelling() {{ {text} }}"))?;
+        let parse = crate::analysis::syntax::parse_clean_source_file(&format!(
+            "fn ripr_suffixes() {{ {text} }}"
+        ))?;
+        // The folder negates in `i128`, so `-(-128i8)` folds to 128 although
+        // it overflows `i8`. Equality reads a minus sign only directly on a
+        // literal, where both spellings negate the same typed literal.
+        let negates_non_literal = parse
+            .tree()
+            .syntax()
+            .descendants()
+            .filter_map(ast::PrefixExpr::cast)
+            .any(|prefix| {
+                prefix.op_kind() == Some(ast::UnaryOp::Neg)
+                    && !matches!(prefix.expr(), Some(ast::Expr::Literal(_)))
+            });
+        if negates_non_literal {
+            return None;
+        }
+        let suffixes = parse
+            .tree()
+            .syntax()
+            .descendants()
+            .filter_map(ast::Literal::cast)
+            .map(|literal| match literal.kind() {
+                ast::LiteralKind::IntNumber(number) => {
+                    Some(number.suffix().unwrap_or("").to_string())
+                }
+                ast::LiteralKind::FloatNumber(number) => {
+                    Some(format!("float:{}", number.suffix().unwrap_or("")))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        (!tail.uses_vec).then_some((tail.value, suffixes))
+    };
+    match (read(old), read(new)) {
+        (Some(old), Some(new)) => old == new,
+        _ => false,
+    }
+}
+
+fn fold_binary(op: ast::BinaryOp, lhs: &Const, rhs: &Const) -> Option<Const> {
+    use ast::{ArithOp, BinaryOp, CmpOp, LogicOp};
+    match (op, lhs, rhs) {
+        (BinaryOp::LogicOp(LogicOp::And), Const::Bool(a), Const::Bool(b)) => {
+            Some(Const::Bool(*a && *b))
+        }
+        (BinaryOp::LogicOp(LogicOp::Or), Const::Bool(a), Const::Bool(b)) => {
+            Some(Const::Bool(*a || *b))
+        }
+        (BinaryOp::ArithOp(ArithOp::BitAnd), Const::Bool(a), Const::Bool(b)) => {
+            Some(Const::Bool(*a & *b))
+        }
+        (BinaryOp::ArithOp(ArithOp::BitOr), Const::Bool(a), Const::Bool(b)) => {
+            Some(Const::Bool(*a | *b))
+        }
+        (BinaryOp::ArithOp(ArithOp::BitXor), Const::Bool(a), Const::Bool(b)) => {
+            Some(Const::Bool(*a ^ *b))
+        }
+        (BinaryOp::CmpOp(CmpOp::Eq { negated }), a, b) => {
+            let equal = match (a, b) {
+                (Const::Bool(a), Const::Bool(b)) => a == b,
+                (Const::Int(a), Const::Int(b))
+                    if fits_every_signed(*a) && fits_every_signed(*b) =>
+                {
+                    a == b
+                }
+                _ => return None,
+            };
+            Some(Const::Bool(equal != negated))
+        }
+        _ => None,
+    }
+}
+
+fn fold_array(
+    array: &ast::ArrayExpr,
+    vec: bool,
+    depth: usize,
+    uses_vec: &mut bool,
+) -> Option<Const> {
+    if array.semicolon_token().is_some() {
+        return None;
+    }
+    let mut elements = Vec::new();
+    for element in array.exprs() {
+        if elements.len() == MAX_ELEMENTS {
+            return None;
+        }
+        elements.push(fold(&element, depth, uses_vec)?);
+    }
+    Some(Const::List { vec, elements })
+}
+
+/// Whether `value` is the same typed value in every integer type that can
+/// hold it: `i8::MIN..=i8::MAX`. A negative literal does not compile for an
+/// unsigned type, and a larger one could wrap under an allowed
+/// `overflowing_literals` lint.
+fn fits_every_signed(value: i128) -> bool {
+    (i128::from(i8::MIN)..=i128::from(i8::MAX)).contains(&value)
+}
+
+/// Whether two folded constants of one owner's return type are provably
+/// different values. Anything not provable answers `false`.
+fn distinct(old: &Const, new: &Const) -> bool {
+    match (old, new) {
+        (Const::Bool(a), Const::Bool(b)) => a != b,
+        (Const::Int(a), Const::Int(b)) => fits_every_signed(*a) && fits_every_signed(*b) && a != b,
+        (Const::Byte(a), Const::Byte(b)) => a != b,
+        (Const::Char(a), Const::Char(b)) => a != b,
+        (Const::Str(a), Const::Str(b)) => a != b,
+        (
+            Const::List {
+                vec: old_vec,
+                elements: old_elements,
+            },
+            Const::List {
+                vec: new_vec,
+                elements: new_elements,
+            },
+        ) => {
+            old_vec == new_vec
+                && (old_elements.len() != new_elements.len()
+                    || old_elements
+                        .iter()
+                        .zip(new_elements)
+                        .any(|(old, new)| distinct(old, new)))
+        }
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests;

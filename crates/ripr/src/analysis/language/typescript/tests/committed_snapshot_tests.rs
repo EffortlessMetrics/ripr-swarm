@@ -2195,3 +2195,526 @@ fn root_spread_of_unread_base_and_computed_key_refuse_but_plain_configs_keep_cre
     }
     Ok(())
 }
+
+/// #9940 residuals must withhold speculative runner-config identity credit.
+#[test]
+fn exported_config_mutations_and_unread_merges_refuse() -> Result<(), String> {
+    let jest = jest_snap(&[("price 1", "140")]);
+    for (text, expected) in [
+        (
+            "const config = {}; config[name] = true; module.exports = config;",
+            OracleStrength::Medium,
+        ),
+        (
+            "const config = {}; config[name] ||= true; export default config;",
+            OracleStrength::Medium,
+        ),
+        (
+            "module.exports = mergeConfig(base, { testEnvironment: 'node' });",
+            OracleStrength::Medium,
+        ),
+        (
+            "export default defineConfig(mergeConfig(base, {}));",
+            OracleStrength::Medium,
+        ),
+        (
+            "const config = mergeConfig(base, {}); export default config;",
+            OracleStrength::Medium,
+        ),
+        (
+            "const config = {}; config. // earlier line\nprojects = ['./other']; module.exports = config;",
+            OracleStrength::Medium,
+        ),
+        (
+            "export default { testEnvironment: 'node' };",
+            OracleStrength::Strong,
+        ),
+        (
+            "const config = { testEnvironment: 'node' }; export default config;",
+            OracleStrength::Strong,
+        ),
+        (
+            "import { defineConfig as dc } from 'vite'; const config = {}; export default dc(config);",
+            OracleStrength::Strong,
+        ),
+        (
+            "const defineConfig = makeConfig; export default defineConfig({});",
+            OracleStrength::Medium,
+        ),
+        (
+            "module.exports = Object.assign({}, base, {});",
+            OracleStrength::Medium,
+        ),
+        (
+            "exports.default = mergeConfig(base, {});",
+            OracleStrength::Medium,
+        ),
+        (
+            "module.exports = {}; module.exports[name] = true;",
+            OracleStrength::Medium,
+        ),
+        (
+            "const config = { test: {} }; config.test[name] = true; export default config;",
+            OracleStrength::Medium,
+        ),
+        (
+            "const config = {}; config = mergeConfig(base, {}); export default config;",
+            OracleStrength::Medium,
+        ),
+        (
+            "const cpus = 4; const config = {maxWorkers: cpus / 2}; config. // splitkey\nprojects = ['./other']; module.exports = config;",
+            OracleStrength::Medium,
+        ),
+        (
+            "const cpus = 4; const config = {maxWorkers: cpus / 2}; module.exports = config;",
+            OracleStrength::Strong,
+        ),
+        (
+            "var config = {}, config = mergeConfig(base, {}); export default config;",
+            OracleStrength::Medium,
+        ),
+        (
+            "export const config = {}; export {config as default};",
+            OracleStrength::Strong,
+        ),
+        ("module['exports'] = {};", OracleStrength::Strong),
+        (
+            "module[`exports`] = {}; module[`exports`][name] = true;",
+            OracleStrength::Medium,
+        ),
+        (
+            "const config = {}; config[`test`] = mergeConfig(base, {}); export default config;",
+            OracleStrength::Medium,
+        ),
+        (
+            "module['exports'] = {}; module['exports'][name] = true;",
+            OracleStrength::Medium,
+        ),
+        (
+            "exports.default = {}; exports.default[name] = true;",
+            OracleStrength::Medium,
+        ),
+        (
+            "const other = {}; other[name] = true; const config = {}; config.test = other; module.exports = config;",
+            OracleStrength::Medium,
+        ),
+        (
+            "const config = {}; config.test = {}; module.exports = config;",
+            OracleStrength::Strong,
+        ),
+        (
+            "module['exports'] = mergeConfig(base, {});",
+            OracleStrength::Medium,
+        ),
+        (
+            "const config = {}; Object.assign(config, base); module.exports = config;",
+            OracleStrength::Medium,
+        ),
+        (
+            "const config = {}; config.test = mergeConfig(base, {}); module.exports = config;",
+            OracleStrength::Medium,
+        ),
+        (
+            "export default { test: mergeConfig(base, {}) };",
+            OracleStrength::Medium,
+        ),
+        (
+            "export default { test: { ...base } };",
+            OracleStrength::Medium,
+        ),
+        (
+            "const config = mergeConfig(base, {}); export {config as default};",
+            OracleStrength::Medium,
+        ),
+        (
+            "const config = {}; export {config as default};",
+            OracleStrength::Strong,
+        ),
+        ("export = mergeConfig(base, {});", OracleStrength::Medium),
+        (
+            "module.exports = {transform: {...data}, moduleFileExtensions: [...extensions]};",
+            OracleStrength::Strong,
+        ),
+        (
+            "const name = 'snapshot' + 'Resolver'; const config = {}; config[name] = './resolver.cjs'; module.exports = config;",
+            OracleStrength::Medium,
+        ),
+        (
+            r#"const config = {}; config["up\u0064ate"] = true; export default config;"#,
+            OracleStrength::Medium,
+        ),
+        (
+            "const config = {}; config[`testEnvironment`] = 'node'; export default config;",
+            OracleStrength::Strong,
+        ),
+        (
+            "const config = {}; config[1] = 'data'; export default config;",
+            OracleStrength::Strong,
+        ),
+        (
+            "const config = {}; void (config[name] === true); export default config;",
+            OracleStrength::Strong,
+        ),
+        (
+            "const data = {}; const other = {}; data['test'] = other; other[name] = true; export default {};",
+            OracleStrength::Strong,
+        ),
+        (
+            "const data = {}; data[name] = true; export default { transform: { ...data }, moduleFileExtensions: [...extensions] };",
+            OracleStrength::Strong,
+        ),
+        (
+            "export default { transform: mergeConfig(base, {}) };",
+            OracleStrength::Strong,
+        ),
+        (
+            "const config = {}; config['testEnvironment'] = 'node'; module.exports = config;",
+            OracleStrength::Strong,
+        ),
+    ] {
+        assert_eq!(
+            strengths(
+                "snap-config-residuals",
+                PRICE_TEST,
+                &[(SNAP_PATH, &jest), ("jest.config.js", text)]
+            )?,
+            vec![expected],
+            "{text}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn vitest_config_wrapper_alias_keeps_credit_but_dynamic_test_member_refuses() -> Result<(), String>
+{
+    let snapshot = jest_snap(&[("price 1", "140")]).replace(JEST_HEADER, VITEST_HEADER);
+    for (text, expected) in [
+        (
+            "import {defineConfig as dc} from 'vitest/config'; export default dc({test: {}});",
+            OracleStrength::Strong,
+        ),
+        (
+            "const name = 'update'; const config = {test: {}}; config.test[name] = true; export default config;",
+            OracleStrength::Medium,
+        ),
+        (
+            "const config = {test: {}}; config['test'][name] = true; export default config;",
+            OracleStrength::Medium,
+        ),
+        (
+            "export default mergeConfig(base, {test: {}});",
+            OracleStrength::Medium,
+        ),
+    ] {
+        assert_eq!(
+            strengths(
+                "snap-vitest-config-admission",
+                PRICE_TEST,
+                &[(SNAP_PATH, &snapshot), ("vitest.config.ts", text)]
+            )?,
+            vec![expected],
+            "{text}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn block_commented_snapshot_entry_does_not_promote() -> Result<(), String> {
+    let live = jest_snap(&[("price 1", "140")]);
+    assert_eq!(
+        strengths("snap-block-live", PRICE_TEST, &[(SNAP_PATH, &live)])?,
+        vec![OracleStrength::Strong]
+    );
+    let commented = format!("{JEST_HEADER}/*\n{}*/\n", entry("price 1", "140"));
+    assert_eq!(
+        strengths("snap-block-comment", PRICE_TEST, &[(SNAP_PATH, &commented)])?,
+        vec![OracleStrength::Medium]
+    );
+    Ok(())
+}
+
+#[test]
+fn snapshot_entries_ignore_non_code_and_keep_live_counters() -> Result<(), String> {
+    let live = entry("price 1", "140");
+    let fake_one = entry("price 1", "fake");
+    let fake_two = entry("price 2", "fake");
+    let cases = [
+        (
+            format!("{JEST_HEADER}/*\n{fake_one}*/\n"),
+            OracleStrength::Medium,
+        ),
+        (
+            format!("{JEST_HEADER}const value = \"start\\\nexports[`price 1`] = fake\\\nend\";\n"),
+            OracleStrength::Medium,
+        ),
+        (
+            format!("{JEST_HEADER}{live}/*\n{fake_two}*/\n"),
+            OracleStrength::Strong,
+        ),
+        (
+            format!("{JEST_HEADER}exports[`other 1`] = `/* \\` \\${{x}} */`;\n{live}"),
+            OracleStrength::Strong,
+        ),
+        (
+            format!("{JEST_HEADER}{live}if (true) {{\n{fake_one}}}\n"),
+            OracleStrength::Medium,
+        ),
+        (
+            format!("{JEST_HEADER}{live}if (true) {{\n{fake_two}}}\n"),
+            OracleStrength::Medium,
+        ),
+        (
+            format!("{JEST_HEADER}{live}void (\n{fake_two});\n"),
+            OracleStrength::Medium,
+        ),
+        (format!("{JEST_HEADER}{live}{live}"), OracleStrength::Medium),
+        (
+            format!("{JEST_HEADER}{live}{fake_two}"),
+            OracleStrength::Medium,
+        ),
+        (
+            format!("{JEST_HEADER}{live}/* unterminated"),
+            OracleStrength::Medium,
+        ),
+    ];
+    for (snap, expected) in cases {
+        assert_eq!(
+            strengths("snap-lexical", PRICE_TEST, &[(SNAP_PATH, &snap)])?,
+            vec![expected],
+            "{snap}"
+        );
+    }
+    let hinted = "test(\"price\", () => { expect(price(150)).toMatchSnapshot(\"cap\"); });\n";
+    let jest = jest_snap(&[("price: cap 1", "140")]);
+    assert_eq!(
+        strengths("snap-hint-live", hinted, &[(SNAP_PATH, &jest)])?,
+        vec![OracleStrength::Strong]
+    );
+    let vitest = format!("{VITEST_HEADER}{live}");
+    assert_eq!(
+        strengths(
+            "snap-vitest-live",
+            PRICE_TEST,
+            &[
+                (SNAP_PATH, &vitest),
+                ("vitest.config.ts", "export default { test: {} };")
+            ]
+        )?,
+        vec![OracleStrength::Strong]
+    );
+    Ok(())
+}
+
+#[test]
+fn adapter_snapshot_comment_does_not_expose_changed_owner() -> Result<(), String> {
+    fn classify(label: &str, snap: &str) -> Result<ExposureClass, String> {
+        let root = ts_unique_tempdir(label)?;
+        ts_write_file(&root.join(".git/HEAD"), "x\n")?;
+        ts_write_file(
+            &root.join("src/price.ts"),
+            "export function price(n: number): number {\n  return n + 1;\n}\n",
+        )?;
+        ts_write_file(&root.join("test/price.test.ts"), PRICE_TEST)?;
+        ts_write_file(&root.join(SNAP_PATH), snap)?;
+        let result = TypeScriptAdapter.analyze_diff(
+            &ts_analysis_options(root.clone()),
+            &OraclePolicy::default(),
+            &[changed_with_lines(
+                "src/price.ts",
+                &[(2, "  return n + 1;")],
+            )],
+        );
+        let _ = std::fs::remove_dir_all(&root);
+        result?
+            .findings
+            .into_iter()
+            .find(|finding| finding.probe.location.line == 2)
+            .map(|finding| finding.class)
+            .ok_or_else(|| format!("{label}: missing changed-owner finding"))
+    }
+    let live = jest_snap(&[("price 1", "140")]);
+    let commented = format!("{JEST_HEADER}/*\n{}*/\n", entry("price 1", "140"));
+    assert_eq!(
+        classify("adapter-snap-live", &live)?,
+        ExposureClass::Exposed
+    );
+    assert_eq!(
+        classify("adapter-snap-comment", &commented)?,
+        ExposureClass::WeaklyExposed
+    );
+    Ok(())
+}
+
+#[test]
+fn destructured_config_writes_refuse_but_unrelated_patterns_keep_credit() -> Result<(), String> {
+    let jest = jest_snap(&[("price 1", "140")]);
+    for (write, expected) in [
+        ("[config] = [replacement];", OracleStrength::Medium),
+        (
+            "({config} = {config: replacement});",
+            OracleStrength::Medium,
+        ),
+        (
+            "({value: config} = {value: replacement});",
+            OracleStrength::Medium,
+        ),
+        (
+            "[config[name]] = ['./alternate.cjs'];",
+            OracleStrength::Medium,
+        ),
+        (
+            "({value: config[name]} = {value: './alternate.cjs'});",
+            OracleStrength::Medium,
+        ),
+        (
+            "[, {value: [config[name]]}] = input;",
+            OracleStrength::Medium,
+        ),
+        ("[config = replacement] = input;", OracleStrength::Medium),
+        ("({config = replacement} = input);", OracleStrength::Medium),
+        ("[...config] = input;", OracleStrength::Medium),
+        ("({...config} = input);", OracleStrength::Medium),
+        ("[...config[name]] = input;", OracleStrength::Medium),
+        ("({...config[name]} = input);", OracleStrength::Medium),
+        ("[config.test] = [replacement];", OracleStrength::Medium),
+        ("[config['test']] = [replacement];", OracleStrength::Medium),
+        ("[config.test[name]] = [true];", OracleStrength::Medium),
+        ("[config!] = [replacement];", OracleStrength::Medium),
+        ("[config as any] = [replacement];", OracleStrength::Medium),
+        (
+            "[config satisfies unknown] = [replacement];",
+            OracleStrength::Medium,
+        ),
+        ("[<any>config] = [replacement];", OracleStrength::Medium),
+        (
+            "[config[name]!] = ['./alternate.cjs'];",
+            OracleStrength::Medium,
+        ),
+        (
+            "for ([config] of [[replacement]]) {}",
+            OracleStrength::Medium,
+        ),
+        (
+            "for ([config[name]] of [['./alternate.cjs']]) {}",
+            OracleStrength::Medium,
+        ),
+        (
+            "for ({value: config[name]} of input) {}",
+            OracleStrength::Medium,
+        ),
+        ("for (config in input) {}", OracleStrength::Medium),
+        ("[other!] = [replacement];", OracleStrength::Strong),
+        (
+            "[config.testEnvironment!] = ['node'];",
+            OracleStrength::Strong,
+        ),
+        ("for ([other] of input) {}", OracleStrength::Strong),
+        ("for (other in config) {}", OracleStrength::Strong),
+        ("[other] = [replacement];", OracleStrength::Strong),
+        ("({config: other} = input);", OracleStrength::Strong),
+        ("({other = config} = input);", OracleStrength::Strong),
+        (
+            "[, {value: [other[name]]}] = input;",
+            OracleStrength::Strong,
+        ),
+        ("[...other] = input;", OracleStrength::Strong),
+        ("({value: {...other}} = input);", OracleStrength::Strong),
+        (
+            "[config.testEnvironment] = ['node'];",
+            OracleStrength::Strong,
+        ),
+        ("[config[1]] = ['data'];", OracleStrength::Strong),
+        ("config.test = {};", OracleStrength::Strong),
+    ] {
+        let text = format!(
+            "let config = {{test: {{}}}}; let other = {{}}; const name = 'snapshot' + 'Resolver'; const replacement = require('./base.cjs'); {write} module.exports = config;"
+        );
+        assert_eq!(
+            strengths(
+                "snap-config-patterns",
+                PRICE_TEST,
+                &[
+                    (SNAP_PATH, &jest),
+                    ("jest.config.ts", &text),
+                    (
+                        "base.cjs",
+                        "module.exports = {snapshotResolver: './alternate.cjs'};"
+                    )
+                ]
+            )?,
+            vec![expected],
+            "{write}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn wrapped_commonjs_exports_track_destructured_config_writes() -> Result<(), String> {
+    let jest = jest_snap(&[("price 1", "140")]);
+    for (body, expected) in [
+        (
+            "(module.exports as any) = replacement;",
+            OracleStrength::Medium,
+        ),
+        ("module.exports! = replacement;", OracleStrength::Medium),
+        (
+            "(exports.default as any) = replacement;",
+            OracleStrength::Medium,
+        ),
+        (
+            "(module.exports as any) = config; [config[name]] = ['./alternate.cjs'];",
+            OracleStrength::Medium,
+        ),
+        (
+            "[config] = [replacement]; module.exports! = config;",
+            OracleStrength::Medium,
+        ),
+        (
+            "module.exports = config; [module.exports[name]] = ['./alternate.cjs'];",
+            OracleStrength::Medium,
+        ),
+        (
+            "[module.exports as any] = [replacement];",
+            OracleStrength::Medium,
+        ),
+        (
+            "({value: module.exports!} = {value: replacement});",
+            OracleStrength::Medium,
+        ),
+        ("(module.exports as any) = {};", OracleStrength::Strong),
+        ("module.exports! = {};", OracleStrength::Strong),
+        (
+            "(module['exports'] as any) = config;",
+            OracleStrength::Strong,
+        ),
+        ("(exports.default as any) = config;", OracleStrength::Strong),
+        (
+            "(module.exports as any) = config; [other[name]] = ['data'];",
+            OracleStrength::Strong,
+        ),
+    ] {
+        let text = format!(
+            "let config = {{}}; let other = {{}}; const name = 'snapshot' + 'Resolver'; const replacement = require('./base.cjs'); {body}"
+        );
+        assert_eq!(
+            strengths(
+                "snap-wrapped-exports",
+                PRICE_TEST,
+                &[
+                    (SNAP_PATH, &jest),
+                    ("jest.config.ts", &text),
+                    (
+                        "base.cjs",
+                        "module.exports = {snapshotResolver: './alternate.cjs'};"
+                    )
+                ]
+            )?,
+            vec![expected],
+            "{body}"
+        );
+    }
+    Ok(())
+}

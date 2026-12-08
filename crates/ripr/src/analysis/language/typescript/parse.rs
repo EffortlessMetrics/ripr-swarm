@@ -13,7 +13,10 @@
 //!    parser no longer depends on the caller's (often 1 MiB) stack. The
 //!    budget stays far below the worker's own measured overflow depth, so
 //!    inputs under the budget keep parsing — including deep but legitimate
-//!    files that previously aborted the process.
+//!    files that previously aborted the process. A parse requested from
+//!    inside a parse worker (a literal mask or a re-parse while facts are
+//!    derived) runs inline on that worker's stack, up to
+//!    [`MAX_INLINE_PARSE_DEPTH`] stacked parses (#13908).
 
 use super::*;
 use crate::domain::EvidenceState;
@@ -28,8 +31,8 @@ use crate::domain::EvidenceState;
 /// thousands under Windows debug builds (the worst frame sizes observed for
 /// this fix; release builds recurse further per stack byte). The reservation
 /// is address-space only: the worker touches pages as the parse actually
-/// recurses, and at most one worker is alive at a time because the adapter
-/// parses workspace files sequentially.
+/// recurses. The fact loop's lookahead (`fact_prefetch`) runs a few workers
+/// at once, each holding its own reservation.
 pub(crate) const PARSE_WORKER_STACK_BYTES: usize = 256 * 1024 * 1024;
 
 /// Maximum estimated expression nesting depth accepted for a parse.
@@ -63,7 +66,13 @@ const PARSE_WORKER_FAILED: &str = "static limit parse_worker_failed: TypeScript 
 /// could not run, which depends on the environment rather than on the source.
 /// The nesting-budget refusal is deterministic and returns false.
 pub(crate) fn is_worker_failure(reason: &str) -> bool {
-    reason == PARSE_WORKER_FAILED || reason.starts_with(PARSE_WORKER_UNAVAILABLE)
+    reason == PARSE_WORKER_FAILED || is_worker_unavailable(reason)
+}
+
+/// Whether `reason` means the worker thread could not be started at all: an
+/// environment failure, unlike a worker panic, which follows from the source.
+pub(crate) fn is_worker_unavailable(reason: &str) -> bool {
+    reason.starts_with(PARSE_WORKER_UNAVAILABLE)
 }
 
 pub(crate) fn parse_error_reason(file: &Path, source: &str) -> Option<String> {
@@ -102,6 +111,7 @@ fn unmodeled_confidence_basis() -> Vec<crate::domain::ConfidenceCap> {
         &ExposureClass::StaticUnknown,
         &crate::domain::ConfidenceBasisInputs {
             has_related_test: false,
+            has_heuristic_related_test: false,
             strong_oracle_present: false,
             boundary_input_matched: true,
         },
@@ -129,6 +139,7 @@ pub(crate) fn unsupported_syntax_finding(
         1,
     );
     let probe = Probe {
+        before_condition: None,
         id: unsup_probe_id.clone(),
         location: SourceLocation::new(file.to_string_lossy().as_ref(), line, 1),
         owner: None,
@@ -215,7 +226,9 @@ pub(crate) fn unsupported_syntax_finding(
         observed_sink: None,
         oracle_alignment: None,
         alignment_reason: None,
+        superseded_alignment_reason: None,
         source_currentness,
+        base_line: None,
     }
 }
 
@@ -247,6 +260,7 @@ pub(crate) fn enum_member_finding(
         1,
     );
     let probe = Probe {
+        before_condition: None,
         id: probe_id.clone(),
         location: SourceLocation::new(file.to_string_lossy().as_ref(), line, 1),
         owner: None,
@@ -315,8 +329,39 @@ pub(crate) fn enum_member_finding(
         observed_sink: None,
         oracle_alignment: None,
         alignment_reason: None,
+        superseded_alignment_reason: None,
         source_currentness,
+        base_line: None,
     }
+}
+
+/// Parses stacked on one parse worker (its own plus inline ones) before a
+/// further nested parse is handed to that worker's own parse worker. The
+/// adapter nests at most one parse inside another (a mask or re-parse inside fact extraction), so 2
+/// covers every real call while keeping at most two budget-bounded parses on
+/// one stack, which holds tens of thousands of levels.
+const MAX_INLINE_PARSE_DEPTH: usize = 2;
+
+thread_local! {
+    /// Parses active on this thread: 0 off a parse worker, 1 on a fresh
+    /// worker, more for parses run inline on it.
+    static PARSE_WORKER_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// `Some(previous depth)` when this thread is a parse worker with room for
+/// one more inline parse, which is now counted.
+fn enter_inline_parse() -> Option<usize> {
+    PARSE_WORKER_DEPTH.with(|depth| {
+        let current = depth.get();
+        (1..MAX_INLINE_PARSE_DEPTH).contains(&current).then(|| {
+            depth.set(current + 1);
+            current
+        })
+    })
+}
+
+fn leave_inline_parse(previous: usize) {
+    PARSE_WORKER_DEPTH.with(|depth| depth.set(previous));
 }
 
 /// Parse `source` for `file` behind the nesting budget and the large-stack
@@ -331,24 +376,157 @@ where
     if let Some(estimated) = nesting_over_budget(source, source_may_contain_jsx(file)) {
         return Err(nesting_budget_refusal_reason(estimated));
     }
-    let owned_file = file.to_path_buf();
-    let owned_source = source.to_string();
     #[cfg(test)]
     let injection_owner = std::thread::current().id();
-    let spawn = std::thread::Builder::new()
-        .name("ripr-ts-oxc-parse".to_string())
-        .stack_size(PARSE_WORKER_STACK_BYTES)
-        .spawn(move || {
+    // #13908: a parse requested from inside a parse worker (a literal mask or
+    // a re-parse of a rewritten source while facts are derived) already runs
+    // on a large worker stack. It runs inline there instead of starting one
+    // more 256 MiB thread; a panic still becomes the same typed failure.
+    if let Some(depth) = enter_inline_parse() {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            #[cfg(test)]
+            injected_worker_panic::fire(injection_owner, file);
+            let allocator = Allocator::default();
+            analyze(file, source, &allocator)
+        }));
+        leave_inline_parse(depth);
+        return result.map_err(|_panic| PARSE_WORKER_FAILED.to_string());
+    }
+    let owned_file = file.to_path_buf();
+    let owned_source = source.to_string();
+    let (reply, outcome) = std::sync::mpsc::channel();
+    let job: WorkerJob = Box::new(move |retired: &std::sync::Mutex<bool>| {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             #[cfg(test)]
             injected_worker_panic::fire(injection_owner, &owned_file);
             let allocator = Allocator::default();
             analyze(&owned_file, &owned_source, &allocator)
-        });
-    match spawn {
-        Ok(handle) => handle
-            .join()
-            .map_err(|_join_error| PARSE_WORKER_FAILED.to_string()),
-        Err(err) => Err(format!("{PARSE_WORKER_UNAVAILABLE}: {err}")),
+        }));
+        if result.is_err() {
+            // Retire before replying: the caller's next parse must see this
+            // worker as gone and start a fresh one.
+            retire(retired);
+        }
+        // The caller may have gone; a lost reply has no one to tell.
+        let _ = reply.send(result.map_err(|_panic| ()));
+    });
+    PARSE_WORKER
+        .with(|slot| slot.borrow_mut().submit(job))
+        .map_err(|err| format!("{PARSE_WORKER_UNAVAILABLE}: {err}"))?;
+    match outcome.recv() {
+        Ok(Ok(value)) => Ok(value),
+        _ => Err(PARSE_WORKER_FAILED.to_string()),
+    }
+}
+
+/// One unit of work for a parse worker. It marks the worker retired (before
+/// it replies) when the parse panicked, so the next job starts on a fresh
+/// thread.
+type WorkerJob = Box<dyn FnOnce(&std::sync::Mutex<bool>) + Send>;
+
+/// How long an idle parse worker keeps its stack before it exits. A worker
+/// belongs to one calling thread (so rayon parallelism is unchanged); the
+/// bound keeps a long-running LSP or MCP process from holding a touched
+/// 256 MiB stack per analysis thread forever.
+const PARSE_WORKER_IDLE: std::time::Duration = std::time::Duration::from_secs(10);
+
+struct WorkerLink {
+    jobs: std::sync::mpsc::Sender<WorkerJob>,
+    /// Set by the worker, under the lock, when it retires; submission checks
+    /// it under the same lock, so a job is either run or returned.
+    retired: std::sync::Arc<std::sync::Mutex<bool>>,
+}
+
+#[derive(Default)]
+struct ParseWorkerSlot(Option<WorkerLink>);
+
+thread_local! {
+    /// This calling thread's reusable parse worker (one 256 MiB-stack thread
+    /// reused across parses instead of one spawn per parse). Dropping the
+    /// slot (calling thread exit) closes the channel and the worker exits.
+    static PARSE_WORKER: std::cell::RefCell<ParseWorkerSlot> =
+        std::cell::RefCell::new(ParseWorkerSlot::default());
+}
+
+impl ParseWorkerSlot {
+    /// Hand `job` to this thread's worker, starting a fresh one when there is
+    /// none, when it retired (idle or after a panic), or when it is gone.
+    /// `Err` is the thread-spawn failure text.
+    fn submit(&mut self, mut job: WorkerJob) -> Result<(), String> {
+        if let Some(link) = &self.0 {
+            // Send under the retire lock: the worker retires under the same
+            // lock, so the job is either queued for a live worker or comes
+            // back here unrun.
+            if let Ok(retired) = link.retired.lock()
+                && !*retired
+            {
+                match link.jobs.send(job) {
+                    Ok(()) => return Ok(()),
+                    Err(std::sync::mpsc::SendError(returned)) => job = returned,
+                }
+            }
+            self.0 = None;
+        }
+        let (jobs, inbox) = std::sync::mpsc::channel::<WorkerJob>();
+        let retired = std::sync::Arc::new(std::sync::Mutex::new(false));
+        let worker_retired = std::sync::Arc::clone(&retired);
+        // Queue the first job before the worker exists, so its idle timeout
+        // cannot retire it before the job arrives. The receiver is alive
+        // here, so this send cannot fail; a spawn failure drops the job unrun.
+        jobs.send(job)
+            .map_err(|_send_error| "parse worker exited at start".to_string())?;
+        std::thread::Builder::new()
+            .name("ripr-ts-oxc-parse".to_string())
+            .stack_size(PARSE_WORKER_STACK_BYTES)
+            .spawn(move || {
+                PARSE_WORKER_DEPTH.with(|depth| depth.set(1));
+                parse_worker_loop(&inbox, &worker_retired);
+            })
+            .map_err(|error| error.to_string())?;
+        self.0 = Some(WorkerLink { jobs, retired });
+        Ok(())
+    }
+}
+
+fn parse_worker_loop(
+    inbox: &std::sync::mpsc::Receiver<WorkerJob>,
+    retired: &std::sync::Mutex<bool>,
+) {
+    let is_retired = || retired.lock().map(|flag| *flag).unwrap_or(true);
+    loop {
+        match inbox.recv_timeout(PARSE_WORKER_IDLE) {
+            Ok(job) => {
+                job(retired);
+                if is_retired() {
+                    return;
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                // Retire under the lock the submitter holds while sending, so a
+                // job racing the timeout is run, not dropped.
+                let Ok(mut flag) = retired.lock() else { return };
+                match inbox.try_recv() {
+                    Ok(job) => {
+                        drop(flag);
+                        job(retired);
+                        if is_retired() {
+                            return;
+                        }
+                    }
+                    Err(_) => {
+                        *flag = true;
+                        return;
+                    }
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+        }
+    }
+}
+
+fn retire(retired: &std::sync::Mutex<bool>) {
+    if let Ok(mut flag) = retired.lock() {
+        *flag = true;
     }
 }
 
@@ -359,53 +537,8 @@ where
 /// thread and path; its identity is passed explicitly to the parse worker so
 /// overlapping analyses on different test threads cannot affect each other.
 #[cfg(test)]
-pub(crate) mod injected_worker_panic {
-    use std::collections::HashMap;
-    use std::path::{Path, PathBuf};
-    use std::sync::{LazyLock, Mutex};
-    use std::thread::ThreadId;
-
-    /// Initiating thread and path -> parses allowed to succeed first.
-    static ARMED: LazyLock<Mutex<HashMap<(ThreadId, PathBuf), usize>>> =
-        LazyLock::new(|| Mutex::new(HashMap::new()));
-
-    /// Disarms the path when dropped.
-    pub(crate) struct Armed((ThreadId, PathBuf));
-
-    impl Drop for Armed {
-        fn drop(&mut self) {
-            if let Ok(mut armed) = ARMED.lock() {
-                armed.remove(&self.0);
-            }
-        }
-    }
-
-    /// Panic on the worker for every parse of `path` after `allow` successes.
-    pub(crate) fn arm(path: &Path, allow: usize) -> Armed {
-        let key = (std::thread::current().id(), path.to_path_buf());
-        if let Ok(mut armed) = ARMED.lock() {
-            armed.insert(key.clone(), allow);
-        }
-        Armed(key)
-    }
-
-    pub(super) fn fire(owner: ThreadId, path: &Path) {
-        let due = match ARMED.lock() {
-            Ok(mut armed) => match armed.get_mut(&(owner, path.to_path_buf())) {
-                Some(0) => true,
-                Some(remaining) => {
-                    *remaining -= 1;
-                    false
-                }
-                None => false,
-            },
-            Err(_) => false,
-        };
-        if due {
-            std::panic::resume_unwind(Box::new("injected TypeScript parse worker panic (#11132)"));
-        }
-    }
-}
+#[path = "parse/injected_worker_panic_tests.rs"]
+pub(crate) mod injected_worker_panic;
 
 /// Typed `expression_nesting_budget` static-limit reason for a source whose
 /// estimated nesting depth is over [`PARSE_NESTING_BUDGET`].
@@ -821,270 +954,10 @@ fn expression_position(prev: Option<u8>, last_word: LastWord) -> bool {
 }
 
 #[cfg(test)]
-mod parse_depth_tests {
-    #[test]
-    fn unmodeled_producers_carry_a_discriminator_not_established_basis() {
-        use crate::domain::ConfidenceCap;
-        let path = std::path::Path::new("src/a.ts");
-        let limit = TypeScriptParseLimit {
-            file: path.to_path_buf(),
-            reason: "depth".to_string(),
-        };
-        let unsupported = unsupported_syntax_finding(path, 1, "x", &limit);
-        let member = enum_member_finding(path, 1, "High = 2,", "Level::High");
-        for finding in [&unsupported, &member] {
-            assert_eq!(
-                finding.confidence_basis.last(),
-                Some(&ConfidenceCap::DiscriminatorNotEstablished)
-            );
-        }
-    }
+mod parse_depth_tests;
 
-    /// Producer-wide invariant: every committed TypeScript/JavaScript preview
-    /// finding in the fixture goldens carries a non-empty `confidence_basis`
-    /// and a `confidence_why_capped` line, whichever producer built it.
-    #[test]
-    fn every_ts_js_preview_finding_in_the_goldens_has_a_confidence_basis() -> Result<(), String> {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
-        let mut checked = 0usize;
-        let mut missing = Vec::new();
-        for entry in std::fs::read_dir(&root).map_err(|e| e.to_string())? {
-            let path = entry
-                .map_err(|e| e.to_string())?
-                .path()
-                .join("expected/check.json");
-            let Ok(text) = std::fs::read_to_string(&path) else {
-                continue;
-            };
-            let value: serde_json::Value =
-                serde_json::from_str(&text).map_err(|e| e.to_string())?;
-            for finding in value["findings"].as_array().into_iter().flatten() {
-                let language = finding["language"].as_str().unwrap_or("");
-                if language != "typescript" && language != "javascript" {
-                    continue;
-                }
-                checked += 1;
-                let has_basis = finding["confidence_basis"]
-                    .as_array()
-                    .is_some_and(|basis| !basis.is_empty());
-                if !has_basis || finding["confidence_why_capped"].as_str().is_none() {
-                    missing.push(format!("{} {}", path.display(), finding["id"]));
-                }
-            }
-        }
-        assert!(
-            checked > 20,
-            "expected many TS/JS golden findings, saw {checked}"
-        );
-        assert!(missing.is_empty(), "findings without a basis: {missing:#?}");
-        Ok(())
-    }
-
-    use super::*;
-
-    /// Wrap `inner` in `depth` balanced parentheses.
-    fn nested(depth: usize, inner: &str) -> String {
-        let mut source = String::new();
-        source.extend(std::iter::repeat_n('(', depth));
-        source.push_str(inner);
-        source.extend(std::iter::repeat_n(')', depth));
-        source
-    }
-
-    /// #11661 family, TypeScript: oxc parses `a < a < a ..` (speculative
-    /// type arguments) and `Array<Array<..` recursively; 300,000 links
-    /// overflowed even the 256 MiB worker in a release build.
-    #[test]
-    fn nesting_estimate_counts_angle_bracket_runs() {
-        let comparisons = format!("const v = a{};", " < a".repeat(5_000));
-        let generics = format!(
-            "let y: {}number{};",
-            "Array<".repeat(5_000),
-            ">".repeat(5_000)
-        );
-        let arrows = format!("const f = {}1;", "() => ".repeat(5_000));
-        let ternaries = format!("const v = {}2;", "a ? 1 : ".repeat(5_000));
-        let function_types = format!("let y: {}number;", "() => ".repeat(5_000));
-        for source in [comparisons, generics, arrows, ternaries, function_types] {
-            assert!(
-                max_expression_nesting_estimate_with(&source, false) > PARSE_NESTING_BUDGET,
-                "{}",
-                &source[..30]
-            );
-        }
-        // Ordinary generics, comparisons and arrows stay far below the budget.
-        let ordinary = "const f = (a: Map<string, Array<number>>) => a.size < 3 && a.size > 1 ? new Set<Array<Map<K, V>>>() : [1 < 2, 3 > 2];";
-        assert!(max_expression_nesting_estimate_with(ordinary, false) < 20);
-    }
-
-    #[test]
-    fn nesting_estimate_counts_recursive_expression_shapes() {
-        assert_eq!(max_expression_nesting_estimate("((((a))))"), 4);
-        assert_eq!(max_expression_nesting_estimate("[[[{a}]]]"), 4);
-        // Nested ternaries: each `?` opens a chain link, each `:` closes one.
-        assert_eq!(max_expression_nesting_estimate("a ? b ? c : d : e"), 2);
-        // Prefix operator runs.
-        assert_eq!(max_expression_nesting_estimate("!!!!value"), 4);
-        assert_eq!(max_expression_nesting_estimate("- - -value"), 3);
-        assert_eq!(
-            max_expression_nesting_estimate("await await await value"),
-            3
-        );
-        // Combined contributors sum while they nest together.
-        assert_eq!(max_expression_nesting_estimate("!!(answer ? yes : no)"), 3);
-    }
-
-    #[test]
-    fn nesting_estimate_ignores_lexical_shells() {
-        // String, comment, template, and regex contents do not nest.
-        assert_eq!(
-            max_expression_nesting_estimate("const s = ')))((( (( ';"),
-            0
-        );
-        assert_eq!(
-            max_expression_nesting_estimate("/* ((( (( */ const a = 1; // ((( "),
-            0
-        );
-        assert_eq!(
-            max_expression_nesting_estimate("const t = `a ${f((g))} b )(` ;"),
-            3
-        );
-        assert_eq!(max_expression_nesting_estimate("const r = /a(b)c/ ;"), 0);
-        assert_eq!(max_expression_nesting_estimate("return /(((/;"), 0);
-        // Division chains are iterative in the parser and count for nothing.
-        assert_eq!(max_expression_nesting_estimate("const q = a / b / c;"), 0);
-        // Binary/member chains are iterative in the parser and count for nothing.
-        assert_eq!(
-            max_expression_nesting_estimate("a.b + c.d + e.f + g.h + i.j + k.l;"),
-            0
-        );
-    }
-
-    /// Hostile-input regression: nested template interpolations and JSX
-    /// elements recurse in the parser but were invisible to the estimate, so a
-    /// 50k-deep template hung (quadratic) and a 20k-deep JSX tree overflowed
-    /// the stack.
-    #[test]
-    fn nesting_estimate_counts_template_interpolations_and_jsx_elements() {
-        assert_eq!(max_expression_nesting_estimate("`${`${`${x}`}`}`"), 3);
-        let templates = format!("{}x{}", "`${".repeat(5000), "}`".repeat(5000));
-        assert_eq!(max_expression_nesting_estimate(&templates), 5000);
-        let elements = format!("return {}x{};", "<a>".repeat(5000), "</a>".repeat(5000));
-        assert_eq!(max_expression_nesting_estimate(&elements), 5000);
-        // Siblings, self-closing tags and fragments do not accumulate.
-        let flat = "return <><a/><b></b><c x=\"1\" /></>;";
-        assert_eq!(max_expression_nesting_estimate(flat), 2);
-        // An open `<` counts while unclosed (#11769) and `>` closes it, so a
-        // comparison adds one transient level and generics add their depth.
-        assert_eq!(max_expression_nesting_estimate("if (a <b && c > d) {}"), 2);
-        assert_eq!(
-            max_expression_nesting_estimate("const x = f<Array<T>>(y);"),
-            2
-        );
-        // Plain TypeScript: `<T>value` is an assertion, never an element (it
-        // adds one transient angle level that `>` closes, never a JSX level).
-        assert_eq!(
-            max_expression_nesting_estimate_with("x = <T>y; z = <U>w;", false),
-            1
-        );
-        for file in ["deep.ts", "deep.tsx", "deep.js"] {
-            let reason = parse_on_worker(Path::new(file), &templates, |_, _, _| ());
-            assert!(
-                reason.is_err_and(|r| r.contains("expression_nesting_budget")),
-                "{file}"
-            );
-        }
-        let jsx_refused = parse_on_worker(
-            Path::new("deep.tsx"),
-            &format!(
-                "export const v = {}x{};",
-                "<a>".repeat(5000),
-                "</a>".repeat(5000)
-            ),
-            |_, _, _| (),
-        );
-        assert!(jsx_refused.is_err_and(|r| r.contains("expression_nesting_budget")));
-    }
-
-    #[test]
-    fn nesting_budget_refuses_over_budget_source_with_typed_reason() {
-        // Balanced at budget+1: the oxc worker would parse this cleanly, so
-        // any non-`None` reason can only come from the pre-parse budget.
-        let source = format!(
-            "const over = {}v{};",
-            "(".repeat(PARSE_NESTING_BUDGET + 1),
-            ")".repeat(PARSE_NESTING_BUDGET + 1)
-        );
-        let reason = parse_error_reason(Path::new("src/over.ts"), &source);
-        let reason = reason.unwrap_or_default();
-        assert!(
-            reason.contains("expression_nesting_budget"),
-            "typed budget refusal expected, got: {reason}"
-        );
-        assert!(
-            !reason.contains("parser error"),
-            "budget refusal must not masquerade as a parser error: {reason}"
-        );
-    }
-
-    #[test]
-    fn nesting_budget_admits_deep_legitimate_source_on_worker_stack() {
-        // Exactly at budget: admitted, and the large-stack worker parses it
-        // cleanly (None) — the parse previously ran on the caller's stack,
-        // where far shallower nesting already aborted (issue #4101).
-        let source = nested(PARSE_NESTING_BUDGET, "value");
-        assert_eq!(
-            max_expression_nesting_estimate(&source),
-            PARSE_NESTING_BUDGET
-        );
-        let reason = parse_error_reason(Path::new("src/deep.ts"), &source);
-        assert_eq!(reason, None);
-    }
-
-    #[test]
-    fn previously_aborting_depth_now_parses_and_classifies() {
-        // Depth 400 aborted the unguarded Windows-debug main-thread parse
-        // (issue #4101 red witness). It must now parse cleanly.
-        let source = format!(
-            "export function deep(v: number): number {{\n  const r = {};\n  return r;\n}}\n",
-            nested(400, "v")
-        );
-        let reason = parse_error_reason(Path::new("src/deep.ts"), &source);
-        assert_eq!(reason, None);
-        let owners = extract_owners(Path::new("src/deep.ts"), &source);
-        assert_eq!(owners.len(), 1);
-        assert_eq!(
-            owners.first().map(|owner| owner.name.as_str()),
-            Some("deep")
-        );
-    }
-
-    #[test]
-    fn unsupported_syntax_finding_carries_budget_reason() {
-        let reason = nesting_budget_refusal_reason(PARSE_NESTING_BUDGET + 1);
-        let limit = TypeScriptParseLimit {
-            file: PathBuf::from("src/over.ts"),
-            reason: reason.clone(),
-        };
-        let finding =
-            unsupported_syntax_finding(Path::new("src/over.ts"), 2, "  const over = ...;", &limit);
-        assert!(matches!(finding.class, ExposureClass::StaticUnknown));
-        assert_eq!(
-            finding.static_limit_kind,
-            Some(StaticLimitKind::UnsupportedSyntax)
-        );
-        let joined = finding.evidence.join("\n");
-        assert!(
-            joined.contains(
-                "static_limit unsupported_syntax: static limit expression_nesting_budget"
-            ),
-            "budget reason must ride the unsupported_syntax evidence line: {joined}"
-        );
-        assert!(
-            finding
-                .missing
-                .iter()
-                .any(|line| line.contains(reason.as_str()))
-        );
-    }
-}
+/// #13908: a parse requested from inside a parse worker runs inline on it,
+/// up to [`MAX_INLINE_PARSE_DEPTH`], with the same results and failure
+/// mapping as a spawned worker.
+#[cfg(test)]
+mod inline_parse_tests;

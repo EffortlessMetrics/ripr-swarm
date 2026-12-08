@@ -44,6 +44,7 @@ const APP_TEST: &str = "use app::checkout;\n\n#[test]\nfn checkout_discounts() {
 const NOTICED: &str = "1 appear noticed by tests";
 const NOT_NOTICED: &str = "0 appear noticed by tests";
 const NO_PATH: &str = "1 no test path";
+const UNCLEAR: &str = "1 unclear";
 
 /// The files of one workspace on `main`; `wscore/src/lib.rs` changes on
 /// `feature` from `WSCORE_OLD` to `WSCORE_NEW`.
@@ -351,15 +352,22 @@ fn boundary_pin_through_another_crates_function_is_noticed_by_check() -> Result<
 
 #[test]
 fn narrow_check_modes_that_leave_the_test_out_claim_nothing() -> Result<(), String> {
-    // The unchanged `app` test is outside these modes' evidence, so they keep
-    // the earlier no-path reading and, as always, offer no start.
+    // The unchanged `app` test is outside these modes' evidence, so they must
+    // not read it as noticed, and must not claim a definite no-path either: the
+    // search never ran there, so the honest reading is unclear (#5316). As
+    // always, they offer no start.
     for extra in [&["--no-unchanged-tests"][..], &["--mode", "instant"][..]] {
         let repo = Repo::create(&Case::audit())?;
         let check = repo.check(extra)?;
         assert_changed_subject(&format!("audit {extra:?}"), &check)?;
-        if check.contains(NOTICED) || !check.contains(NO_PATH) {
+        if check.contains(NOTICED) || check.contains(NO_PATH) || !check.contains(UNCLEAR) {
             return Err(format!(
-                "{extra:?}: the unread test must not read as noticed:\n{check}"
+                "{extra:?}: the unread test must read as unclear, neither noticed nor no-path:\n{check}"
+            ));
+        }
+        if !check.contains("partial index reach abstains") {
+            return Err(format!(
+                "{extra:?}: the unclear reading must name the partial-index limit:\n{check}"
             ));
         }
         assert_no_repair_start(&format!("audit {extra:?}"), &repo, &check)?;
@@ -1293,4 +1301,197 @@ fn a_re_export_of_a_private_module_is_not_followed() -> Result<(), String> {
         .with("app/src/lib.rs", APP_LIB),
         NO_PATH,
     )
+}
+
+/// The public check wire contract for an indexed test in a direct dependent,
+/// a facade with a specific unresolved-path witness, and an independent crate.
+fn dependent_host_evidence(
+    dependency: &str,
+    facade_lib: &str,
+) -> Result<serde_json::Value, String> {
+    let before = "pub fn bump_counter(buf: &mut Vec<u8>, byte: u8) -> usize {\n    buf.push(byte);\n    buf.len()\n}\n";
+    let case = Case {
+        files: vec![
+            ("Cargo.toml", "[workspace]\nmembers = [\"inner\", \"facade\"]\nresolver = \"2\"\n".into()),
+            ("inner/Cargo.toml", "[package]\nname = \"inner\"\nversion = \"0.1.0\"\nedition = \"2024\"\n".into()),
+            ("inner/src/lib.rs", before.into()),
+            ("facade/Cargo.toml", format!("[package]\nname = \"facade\"\nversion = \"0.1.0\"\nedition = \"2024\"\n{dependency}")),
+            ("facade/src/lib.rs", facade_lib.into()),
+            ("facade/tests/t.rs", "use facade::*;\n\n#[test]\nfn payload() {\n    let mut buf = Vec::new();\n    WRITE(&mut buf, 7);\n    assert_eq!(buf, [7]);\n}\n".into()),
+        ],
+        changed: ("inner/src/lib.rs", before.replace("push(byte)", "push(byte + 1)")),
+        location: "./inner/src/lib.rs:2",
+    };
+    let repo = Repo::create(&case)?;
+    let output = repo.ripr(&["check", "--base", "main", "--mode", "ready", "--json"])?;
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .map_err(|e| format!("check JSON: {e}\n{}", text(&output)))?;
+    let finding = report["findings"]
+        .as_array()
+        .and_then(|rows| {
+            rows.iter().find(|row| {
+                let probe = &row["probe"];
+                probe["family"] == "call_deletion"
+                    && probe["file"] == "./inner/src/lib.rs"
+                    && probe["line"] == 2
+                    && probe["expression"] == "buf.push(byte + 1)"
+            })
+        })
+        .ok_or("missing rendered call-deletion finding")?;
+    let evidence: Vec<_> = finding["evidence"]
+        .as_array()
+        .ok_or("missing rendered evidence")?
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .filter(|line| {
+            line.contains("hosts indexed tests")
+                || line.starts_with("For example, the test `payload`")
+        })
+        .collect();
+    Ok(serde_json::json!({
+        "classification": finding["classification"],
+        "static_limit_kind": finding["static_limit_kind"],
+        "related_tests": finding["related_tests"],
+        "has_canonical_gap": !finding["canonical_gap"].is_null(),
+        "stop_reasons": finding["stop_reasons"],
+        "host_evidence": evidence,
+    }))
+}
+
+#[test]
+fn dependent_test_host_hint_yields_to_the_facade_witness() -> Result<(), String> {
+    let dependency = "\n[dependencies]\ninner = { path = \"../inner\" }\n";
+    let pointer = "pub const WRITE: fn(&mut Vec<u8>, u8) -> usize = inner::bump_counter;\n";
+    let dependent = dependent_host_evidence(dependency, pointer)?;
+    let facade = dependent_host_evidence(dependency, &format!("pub use inner::*;\n{pointer}"))?;
+    let independent = dependent_host_evidence(
+        "",
+        "pub const WRITE: fn(&mut Vec<u8>, u8) -> usize = |buf, byte| { buf.push(byte); buf.len() };\n",
+    )?;
+    let actual = serde_json::json!({
+        "dependent": dependent,
+        "facade": facade,
+        "independent": independent,
+    });
+    let expected: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/dependent-test-host.check.json"))
+            .map_err(|e| e.to_string())?;
+    assert_eq!(actual, expected);
+    Ok(())
+}
+
+#[test]
+fn direct_dependency_import_credits_only_the_exported_owner() -> Result<(), String> {
+    for (module, expected) in [
+        ("pub mod sub { pub use super::discount; }", NOTICED),
+        ("pub mod sub { pub use super::*; }", NOTICED),
+        ("pub mod sub;", NOTICED),
+        (
+            "pub mod sub { pub use super::*; pub use super::other as r#discount; }",
+            NOT_NOTICED,
+        ),
+        (
+            "#[cfg(feature = \"owner\")] pub mod sub;\n#[cfg(not(feature = \"owner\"))] pub mod sub { pub use super::other as discount; }",
+            NOT_NOTICED,
+        ),
+        (
+            "pub mod sub { pub use super::*; pub const discount: fn(u32) -> u32 = super::other; }",
+            NOT_NOTICED,
+        ),
+        (
+            "pub mod sub { pub use super::other as discount; }",
+            NOT_NOTICED,
+        ),
+        (
+            "pub mod sub {\n    #[cfg(feature = \"owner\")] pub use super::discount;\n    #[cfg(not(feature = \"owner\"))] pub use super::other as discount;\n}",
+            NOT_NOTICED,
+        ),
+        (
+            "#[cfg(feature = \"owner\")] pub mod sub { pub use super::discount; }\n#[cfg(not(feature = \"owner\"))] pub mod sub { pub use super::other as discount; }",
+            NOT_NOTICED,
+        ),
+    ] {
+        let core =
+            |owner: &str| format!("{owner}pub fn other(price: u32) -> u32 {{ price }}\n{module}\n");
+        let mut case = Case::audit()
+            .with("wscore/src/lib.rs", &core(WSCORE_OLD))
+            // The same file is live, conditional, or unused according to
+            // the module declaration in this row.
+            .with("wscore/src/sub.rs", "pub use super::discount;\n")
+            .with("wscore/Cargo.toml", &format!("{WSCORE_TOML}\n[features]\nowner = []\n"))
+            .with("app/src/lib.rs", "")
+            .with("app/tests/t.rs", "use wscore::sub::discount;\n#[test]\nfn boundary() {\n    assert_eq!(discount(100), 100);\n}\n");
+        case.changed.1 = core(WSCORE_NEW);
+        let check = Repo::create(&case)?.check(&[])?;
+        assert_changed_subject_at(module, &check, case.location)?;
+        assert!(check.contains(expected), "{module}: {check}");
+    }
+    Ok(())
+}
+
+#[test]
+fn direct_dependency_import_through_a_module_alias_names_the_owner() -> Result<(), String> {
+    for alias in [
+        "pub use internal as sub;",
+        "pub use crate::internal::{self as sub};",
+    ] {
+        let core = |owner: &str| format!("pub mod internal {{ {owner}}}\n{alias}\n");
+        let mut case = Case::audit()
+        .with("wscore/src/lib.rs", &core(WSCORE_OLD))
+        .with("app/src/lib.rs", "")
+        .with("app/tests/t.rs", "use wscore::sub::discount;\n#[test]\nfn boundary() {\n    assert_eq!(discount(100), 100);\n}\n");
+        case.changed.1 = core(WSCORE_NEW);
+        let check = Repo::create(&case)?.check(&[])?;
+        assert_changed_subject_at("module alias", &check, case.location)?;
+        assert!(check.contains(NOTICED), "{check}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_local_module_shadows_only_relative_dependency_imports() -> Result<(), String> {
+    for (path, export, nested_import, expected) in [
+        ("wscore::sub::discount", "discount", None, NOT_NOTICED),
+        ("wscore::sub::discount", "discount", Some(""), NOTICED),
+        (
+            "wscore::sub::discount",
+            "discount",
+            Some("use super::wscore;"),
+            NOT_NOTICED,
+        ),
+        ("::wscore::sub::discount", "discount", None, NOTICED),
+        ("::{wscore::sub::discount}", "discount", None, NOTICED),
+        ("wscore::{sub::discount}", "discount", None, NOT_NOTICED),
+        (
+            "::wscore::sub::discount",
+            "other as discount",
+            None,
+            NOT_NOTICED,
+        ),
+    ] {
+        let core = |owner: &str| {
+            format!(
+                "{owner}pub fn other(price: u32) -> u32 {{ price }}\npub mod sub {{ pub use super::{export}; }}\n"
+            )
+        };
+        let test = format!(
+            "use {path};\n#[test]\nfn boundary() {{\n    assert_eq!(discount(100), 100);\n}}\n"
+        );
+        let test = match nested_import {
+            Some(import) => format!("mod nested {{\n{import}\n{test}}}\n"),
+            None => test,
+        };
+        let test = format!(
+            "mod wscore {{ pub mod sub {{ pub use ::wscore::other as discount; }} }}\n{test}"
+        );
+        let mut case = Case::audit()
+            .with("wscore/src/lib.rs", &core(WSCORE_OLD))
+            .with("app/src/lib.rs", "")
+            .with("app/tests/t.rs", &test);
+        case.changed.1 = core(WSCORE_NEW);
+        let check = Repo::create(&case)?.check(&[])?;
+        assert_changed_subject_at("consumer shadow", &check, case.location)?;
+        assert!(check.contains(expected), "{path} with {export}: {check}");
+    }
+    Ok(())
 }

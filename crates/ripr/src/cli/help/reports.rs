@@ -2,8 +2,8 @@ pub(super) const REPORTS_HELP: &str = r#"Write reviewer-first report projections
 
 Usage:
   ripr reports index [--root PATH] [--reports-dir PATH] [--review-dir PATH] [--receipts-dir PATH] [--workflow-dir PATH] [--agent-dir PATH] [--pilot-dir PATH] [--ci-dir PATH] [--out PATH] [--out-md PATH]
-  ripr reports ci-packet [--root PATH] [--step NAME]...
-  ripr reports ci-summary [--root PATH] [--base-ref REF] [--upload-sarif VALUE] [--gate-baseline VALUE] [--comment-mode MODE]
+  ripr reports ci-packet [--root PATH] [--step NAME]... [--quiet]
+  ripr reports ci-summary [--full] [--root PATH] [--base-ref REF] [--upload-sarif VALUE] [--gate-baseline VALUE] [--comment-mode MODE]
   ripr reports gap-ledger --records PATH [--root PATH] [--out PATH] [--out-md PATH]
   ripr reports gap-ledger --check-output PATH [--root PATH] [--out PATH] [--out-md PATH]
   ripr reports gap-ledger --repo-exposure PATH [--root PATH] [--out PATH] [--out-md PATH]
@@ -26,8 +26,10 @@ Index options:
 CI packet options:
   --root PATH           Checkout to analyze and write target/ripr and target/ci under. Defaults to current directory.
   --step NAME           Run only the named step (repeatable), still under its condition, to reproduce one step locally.
+  --quiet               Run every step with RIPR_QUIET=1, dropping their progress and `wrote <path>` lines.
 
 CI summary options:
+  --full                Preview the detailed report sections locally from the same artifacts.
   --root PATH           Checkout whose target/ripr and target/ci artifacts to read. Defaults to current directory.
   --base-ref REF        PR base branch named in the regeneration route. Defaults to GITHUB_BASE_REF, then the event's default branch, then main.
   --upload-sarif VALUE  `true` reports SARIF generation; anything else reports the upload as disabled. Defaults to RIPR_UPLOAD_SARIF.
@@ -43,11 +45,11 @@ Gap ledger options:
   --out-md PATH         Markdown output path. Defaults to target/ripr/reports/gap-decision-ledger.md.
 
 Kani result options:
-  --input PATH          Existing Kani native result JSON. Required.
+  --input PATH          Existing Kani native result JSON (schema 0.1.0). Required.
   --binding PATH        Source, configuration and native-artifact binding JSON. Required.
   --root PATH           Root for the bound source files. Defaults to current directory.
-  --out PATH            JSON report. Defaults to target/ripr/reports/kani.json under --root.
-  --out-md PATH         Markdown report. Defaults to target/ripr/reports/kani.md under --root.
+  --out PATH            JSON report. Defaults to target/ripr/reports/kani-import.json under --root.
+  --out-md PATH         Markdown report. Defaults to target/ripr/reports/kani-import.md under --root.
 
 TypeScript limitation options:
   --check-output PATH   Existing `ripr check --json` output to aggregate.
@@ -81,8 +83,10 @@ GITHUB_REPOSITORY, GITHUB_ACTOR) from its environment. RIPR_PILOT_TIMEOUT_MS
 and automatic extension, and an invalid value is refused. Each step prints as
 a log group; an advisory step's failure is logged and the packet continues,
 while a failed diff capture, gate evaluation, or (in a blocking gate mode)
-PR guidance or SARIF render makes the command exit nonzero after the rest of
-the packet is written. It reads no token and posts no PR comments.
+PR guidance or SARIF render makes the command exit 2 after the rest of the
+packet is written. A gate that blocked, with no other required failure, exits
+3 instead, as `ripr gate evaluate` does. It reads no token and posts no PR
+comments.
 
 The CI summary prints the generated workflow's step summary as Markdown on
 stdout, from the artifacts earlier steps wrote. It reads only; it never runs
@@ -96,6 +100,12 @@ summarizes projection eligibility, preserves gate-decision as the configured
 pass/fail authority, and does not rerun hidden analysis, publish comments,
 edit source, generate tests, call providers, run mutation testing, or change
 default CI blocking.
+
+The binding JSON requires schema_version ("ripr_kani_binding.v1"), repository,
+run_id, artifact_sha256, source_files, context and selected_harnesses.
+See the “Imported Kani observation” section of docs/OUTPUT_SCHEMA.md for the
+field shapes, digest rules and replay command. Its one-file binding example
+is docs/verification/kani-binding-v1.example.json.
 
 The Kani report imports existing native output and checks its supplied binding
 against the selected source root. Explicit input and output paths are relative
@@ -122,6 +132,12 @@ over explicit TypeScript-family preview audit corpus rows. It reports the
 bounded false-actionable rate for rows that must remain non-actionable and does
 not rerun analysis, execute TypeScript tests, edit source, generate tests, call
 providers, run mutation testing, change gates, or contribute badge authority.
+The corpus is a JSON object with `"schema_version": "0.1"`, `"kind": "typescript_preview_false_actionable_audit_corpus"`
+and a `"cases"` array. Each case needs the string fields id, language,
+risk_class, evidence_kind, disposition, gap_state, actionability_category,
+authority_boundary, source_fixture and source_finding_id, the boolean fields
+repair_packet_ready and must_remain_non_actionable, and may carry
+static_limit_kind.
 "#;
 pub(super) const COVERAGE_GRIP_HELP: &str = r#"Report whether line coverage and behavior evidence moved together.
 
@@ -182,7 +198,7 @@ make CI blocking by default.
 "#;
 pub(super) const FIRST_ACTION_HELP: &str = r#"Recommend the next focused test to add from existing review artifacts.
 
-Usage: ripr first-action [--root PATH] [--pr-guidance PATH] [--assistant-proof PATH] [--gap-ledger PATH] [--ledger PATH] [--baseline-delta PATH] [--receipt PATH] [--gate-decision PATH] [--coverage-frontier PATH] [--editor-context PATH] [--out PATH] [--out-md PATH]
+Usage: ripr first-action [--root PATH] [--pr-guidance PATH] [--assistant-proof PATH] [--gap-ledger PATH] [--gap-base REV] [--ledger PATH] [--baseline-delta PATH] [--receipt PATH] [--gate-decision PATH] [--coverage-frontier PATH] [--editor-context PATH] [--out PATH] [--out-md PATH]
 
 At least one artifact input is required. Each one below is individually
 optional, but `ripr first-action` with none exits 2 rather than guessing where
@@ -194,6 +210,7 @@ Options:
   --pr-guidance PATH         Optional PR guidance JSON from `ripr review-comments`.
   --assistant-proof PATH     Optional proof JSON from `ripr assistant-loop proof`.
   --gap-ledger PATH          Optional gap decision ledger JSON from `ripr reports gap-ledger`.
+  --gap-base REV             Require the Python preview ledger to match this base and the current HEAD.
   --ledger PATH              Optional PR evidence ledger JSON from `ripr pr-ledger record`.
   --baseline-delta PATH      Optional baseline-debt-delta JSON from `ripr baseline diff`.
   --receipt PATH             Optional agent receipt JSON from `ripr agent receipt`.
@@ -258,77 +275,4 @@ still join, including with a high-signal confidence label.
 "#;
 
 #[cfg(test)]
-mod tests {
-    use super::CALIBRATE_HELP;
-
-    #[test]
-    fn calibrate_help_names_how_to_produce_cargo_mutants_input() {
-        for needle in [
-            "Producing the input:",
-            "cargo install cargo-mutants --locked",
-            "`cargo mutants`",
-            "`mutants.out/`",
-            "27.1.0",
-            "calibration fixtures",
-            "runtime-mutants.json",
-        ] {
-            assert!(
-                CALIBRATE_HELP.contains(needle),
-                "calibrate help omitted producer contract {needle:?}"
-            );
-        }
-        assert!(
-            CALIBRATE_HELP.contains("It does not run mutation testing"),
-            "producer recipe must not recast calibrate as a mutation runner"
-        );
-    }
-
-    #[test]
-    fn calibrate_help_producer_block_is_more_than_the_option_line() -> Result<(), String> {
-        let after_options = CALIBRATE_HELP
-            .split("The calibration report is advisory.")
-            .nth(1)
-            .ok_or("advisory paragraph is the producer-block anchor")?;
-        if !after_options.contains("Producing the input:") {
-            return Err(
-                "a mutants.out mention on --mutants-json is not the producer recipe".to_string(),
-            );
-        }
-        if !after_options.contains("cargo install cargo-mutants --locked") {
-            return Err(
-                "producer block must name the install command, not only the output directory"
-                    .to_string(),
-            );
-        }
-        Ok(())
-    }
-
-    /// #7451: naming mutants.json as a valid path is not enough if the
-    /// reader still thinks matched_total means observed runtime evidence.
-    #[test]
-    fn calibrate_help_discloses_mutants_json_only_denominator() -> Result<(), String> {
-        for needle in [
-            "mutants.json-only import counts unexecuted candidates in matched_total",
-            "no runtime observation",
-            "unknown",
-            "no_runtime_data",
-            "Pass outcomes.json",
-        ] {
-            if !CALIBRATE_HELP.contains(needle) {
-                return Err(format!(
-                    "calibrate help omitted mutants.json-only denominator contract {needle:?}"
-                ));
-            }
-        }
-        let after_options = CALIBRATE_HELP
-            .split("The calibration report is advisory.")
-            .nth(1)
-            .ok_or("advisory paragraph is the producer-block anchor")?;
-        if !after_options.contains("mutants.json-only path counts unexecuted candidates") {
-            return Err(format!(
-                "the option one-liner is not the full denominator caveat:\n{after_options}"
-            ));
-        }
-        Ok(())
-    }
-}
+mod tests;

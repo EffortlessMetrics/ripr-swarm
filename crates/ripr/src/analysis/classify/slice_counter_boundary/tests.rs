@@ -1,0 +1,224 @@
+use super::*;
+use crate::analysis::facts::FunctionSourceRole;
+use std::path::PathBuf;
+
+fn owner_body(body: &str) -> FunctionSummary {
+    FunctionSummary {
+        id: SymbolId("src/lib.rs::chunk_size".to_string()),
+        name: "chunk_size".to_string(),
+        file: PathBuf::from("src/lib.rs"),
+        start_line: 10,
+        end_line: 22,
+        body: body.into(),
+        calls: Vec::new().into(),
+        returns: Vec::new(),
+        literals: Vec::new().into(),
+        source_role: FunctionSourceRole::Production,
+        attrs: Vec::new().into(),
+        impl_attrs: Vec::new(),
+        nested_fn_names: Vec::new().into(),
+        let_bindings: Vec::new().into(),
+        item: Default::default(),
+        impl_context: FunctionImplContext::Free,
+    }
+}
+
+#[test]
+fn grid_bits_owner_shape_is_recognized() -> Result<(), ()> {
+    let body = "pub fn chunk_size(hex: &[u8]) -> Result<u64, ChunkError> {\n    let mut size: u64 = 0;\n    let mut count = 0;\n    for &b in hex {\n        count += 1;\n        if 16 < count {\n            return Err(ChunkError::TooLong);\n        }\n        let digit = (b as char).to_digit(16).ok_or(ChunkError::BadDigit)?;\n        size = (size << 4) | u64::from(digit);\n    }\n    Ok(size)\n}";
+    let owner = owner_body(body);
+    let (slice, counter) = per_byte_counter_shape(&owner, "16 < count").ok_or(())?;
+    assert_eq!(slice, "hex");
+    assert_eq!(counter, "count");
+    assert_eq!(immutable_slice_parameter(&owner, "hex"), Some(0));
+    Ok(())
+}
+
+fn counter_body(loop_body: &str, after_loop: &str) -> String {
+    format!(
+        "pub fn chunk_size(hex: &[u8]) -> Result<u64, ChunkError> {{\n    let mut count = 0;\n    for &b in hex {{\n{loop_body}    }}\n{after_loop}    Ok(0)\n}}"
+    )
+}
+
+fn shape(body: &str, expression: &str) -> Option<(String, String)> {
+    per_byte_counter_shape(&owner_body(body), expression)
+}
+
+const GUARD: &str =
+    "        if 16 < count {\n            return Err(ChunkError::TooLong);\n        }\n";
+
+#[test]
+fn an_unconditional_increment_before_the_predicate_is_the_accepted_shape() {
+    let body = counter_body(&format!("        count += 1;\n{GUARD}"), "");
+    assert_eq!(
+        shape(&body, "16 < count"),
+        Some(("hex".to_string(), "count".to_string()))
+    );
+}
+
+#[test]
+fn a_conditional_increment_is_refused() {
+    let body = counter_body(
+        &format!("        if b != 0 {{\n            count += 1;\n        }}\n{GUARD}"),
+        "",
+    );
+    assert_eq!(shape(&body, "16 < count"), None);
+}
+
+#[test]
+fn a_counter_reset_in_the_loop_is_refused() {
+    let body = counter_body(
+        &format!(
+            "        count += 1;\n        if b == 0 {{\n            count = 0;\n        }}\n{GUARD}"
+        ),
+        "",
+    );
+    assert_eq!(shape(&body, "16 < count"), None);
+}
+
+#[test]
+fn a_second_increment_is_refused() {
+    let body = counter_body(
+        &format!("        count += 1;\n        count += 1;\n{GUARD}"),
+        "",
+    );
+    assert_eq!(shape(&body, "16 < count"), None);
+}
+
+#[test]
+fn a_break_or_continue_in_the_loop_is_refused() {
+    let skip = counter_body(
+        &format!(
+            "        if b == 0 {{\n            continue;\n        }}\n        count += 1;\n{GUARD}"
+        ),
+        "",
+    );
+    assert_eq!(shape(&skip, "16 < count"), None);
+    let stop = counter_body(
+        &format!(
+            "        count += 1;\n        if b == 0 {{\n            break;\n        }}\n{GUARD}"
+        ),
+        "",
+    );
+    assert_eq!(shape(&stop, "16 < count"), None);
+}
+
+#[test]
+fn a_predicate_after_the_loop_is_refused() {
+    let body = counter_body(
+        "        count += 1;\n",
+        "    if 16 < count {\n        return Err(ChunkError::TooLong);\n    }\n",
+    );
+    assert_eq!(shape(&body, "16 < count"), None);
+}
+
+#[test]
+fn a_predicate_before_the_increment_is_refused() {
+    let body = counter_body(&format!("{GUARD}        count += 1;\n"), "");
+    assert_eq!(shape(&body, "16 < count"), None);
+}
+
+#[test]
+fn an_early_exit_outside_the_loop_is_refused() {
+    let before = "pub fn chunk_size(hex: &[u8]) -> Result<u64, ChunkError> {\n    let mut count = 0;\n    let head = hex.first().ok_or(ChunkError::Empty)?;\n    for &b in hex {\n        count += 1;\n        if 16 < count {\n            return Err(ChunkError::TooLong);\n        }\n    }\n    Ok(0)\n}";
+    assert_eq!(shape(before, "16 < count"), None);
+    let after = counter_body(
+        &format!("        count += 1;\n{GUARD}"),
+        "    check(count)?;\n",
+    );
+    assert_eq!(shape(&after, "16 < count"), None);
+}
+
+#[test]
+fn an_early_exit_before_the_predicate_is_refused() {
+    let body = counter_body(
+        &format!(
+            "        count += 1;\n        let digit = (b as char).to_digit(16).ok_or(ChunkError::BadDigit)?;\n{GUARD}"
+        ),
+        "",
+    );
+    assert_eq!(shape(&body, "16 < count"), None);
+}
+
+#[test]
+fn a_shadowed_counter_is_refused() {
+    let body = counter_body(
+        &format!("        count += 1;\n        let count = 0;\n{GUARD}"),
+        "",
+    );
+    assert_eq!(shape(&body, "16 < count"), None);
+}
+
+#[test]
+fn the_predicate_is_judged_over_every_counter_value_not_the_last() {
+    // Equality is true only while the counter passes through 16: the
+    // final value of a 17-element slice is 17.
+    assert_eq!(predicate_ever_true("count == 16", "count", 17), Some(true));
+    assert_eq!(predicate_ever_true("count == 16", "count", 15), Some(false));
+    assert_eq!(predicate_ever_true("count != 16", "count", 1), Some(true));
+    // A counter-on-left strict bound ends false at the final value only
+    // when the loop never reached it.
+    assert_eq!(predicate_ever_true("count < 3", "count", 10), Some(true));
+    assert_eq!(predicate_ever_true("16 < count", "count", 16), Some(false));
+    assert_eq!(predicate_ever_true("16 < count", "count", 17), Some(true));
+    assert_eq!(predicate_ever_true("count <= 1", "count", 4), Some(true));
+    assert_eq!(predicate_ever_true("count == other", "count", 4), None);
+}
+
+#[test]
+fn only_adjacent_lengths_flipping_the_predicate_pin_the_boundary() {
+    let outcome = |lengths: &[usize]| {
+        lengths
+            .iter()
+            .map(|length| {
+                (
+                    *length,
+                    predicate_ever_true("64 < count", "count", *length) == Some(true),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    // 4 and 100 straddle the predicate but neither kills `64 <= count`.
+    assert!(!adjacent_flip(&outcome(&[4, 100])));
+    assert!(!adjacent_flip(&outcome(&[63, 66])));
+    assert!(!adjacent_flip(&outcome(&[4, 63])));
+    assert!(adjacent_flip(&outcome(&[64, 65])));
+    assert!(adjacent_flip(&outcome(&[4, 64, 65, 100])));
+}
+
+#[test]
+fn a_later_zero_initialised_local_does_not_hide_the_counter() {
+    let body = "pub fn chunk_size(hex: &[u8]) -> Result<u64, ChunkError> {\n    let mut count = 0;\n    let mut size = 0;\n    let mut pending;\n    for &b in hex {\n        count += 1;\n        if 16 < count {\n            return Err(ChunkError::TooLong);\n        }\n    }\n    Ok(0)\n}";
+    assert_eq!(
+        shape(body, "16 < count"),
+        Some(("hex".to_string(), "count".to_string()))
+    );
+}
+
+#[test]
+fn an_uninitialised_or_nonzero_counter_binding_is_refused() {
+    let loop_part =
+        format!("    for &b in hex {{\n        count += 1;\n{GUARD}    }}\n    Ok(0)\n}}");
+    let head = "pub fn chunk_size(hex: &[u8]) -> Result<u64, ChunkError> {\n";
+    assert_eq!(
+        shape(
+            &format!("{head}    let mut count;\n    count = 0;\n{loop_part}"),
+            "16 < count"
+        ),
+        None
+    );
+    assert_eq!(
+        shape(
+            &format!("{head}    let mut count = 1;\n{loop_part}"),
+            "16 < count"
+        ),
+        None
+    );
+    assert_eq!(
+        shape(
+            &format!("{head}    let count = 0;\n{loop_part}"),
+            "16 < count"
+        ),
+        None
+    );
+}

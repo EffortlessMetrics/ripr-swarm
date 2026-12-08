@@ -13,6 +13,12 @@
 //!   (or is `_`), so it is never called;
 //! - statements after a top-level `return ..;`.
 //!
+//! The same view also judges the `fmt` body itself (#8999): a changed line, or
+//! the only call to a changed helper, that sits in a region above is code the
+//! formatting cannot run, so formatting a value of the impl's type reaches
+//! neither. Only a line made wholly of dead code, and a callee whose every
+//! call site in the caller is such a line, count as dead.
+//!
 //! A condition that is merely unknown (`if cond { .. }`, a `const` flag, an
 //! empty `for` range) is not here: it may run, so it stays reached. Every
 //! shape that does not match exactly is left live, so the pass can only
@@ -20,6 +26,7 @@
 
 use super::is_ident_byte;
 use crate::analysis::extract::mask_comments_and_strings;
+use crate::analysis::rust_index::FunctionSummary;
 
 /// `body` with every provably dead region replaced by spaces (newlines kept),
 /// so byte offsets and line structure are unchanged.
@@ -48,6 +55,66 @@ pub(super) fn live_body(body: &str) -> String {
         }
     }
     String::from_utf8(out).unwrap_or_else(|_| body.to_string())
+}
+
+/// Per body line (index 0 is `function.start_line`): the line holds code and
+/// every byte of it is dead. A blank or comment-only line, and a line with any
+/// live byte (`if false { a } else { b }` on one row), is not dead.
+fn dead_line_flags(function: &FunctionSummary) -> Vec<bool> {
+    dead_flags_of(function.body.as_str())
+}
+
+fn dead_flags_of(body: &str) -> Vec<bool> {
+    let live = live_body(body);
+    // `live_body` keeps length and line structure; a mismatch means the pass
+    // could not align, so nothing is judged dead.
+    if live.len() != body.len() {
+        return Vec::new();
+    }
+    // Mask each whole text once so string and comment state carries across
+    // lines (a live line that closes a multi-line string literal is code, not
+    // the inside of a string), then compare line by line. A line with no code
+    // is never dead code, and a line with any live code is not dead.
+    let masked = mask_comments_and_strings(body);
+    let live_masked = mask_comments_and_strings(&live);
+    if masked.len() != body.len() || live_masked.len() != body.len() {
+        return Vec::new();
+    }
+    masked
+        .lines()
+        .zip(live_masked.lines())
+        .map(|(masked_line, live_line)| {
+            !masked_line.trim().is_empty() && live_line.trim().is_empty()
+        })
+        .collect()
+}
+
+/// Whether the 1-based file `line` inside `function` holds only code that
+/// provably never runs. A line outside the function is not dead.
+pub(super) fn line_is_dead(function: &FunctionSummary, line: usize) -> bool {
+    let Some(at) = line.checked_sub(function.start_line) else {
+        return false;
+    };
+    if line > function.end_line {
+        return false;
+    }
+    dead_line_flags(function).get(at).copied().unwrap_or(false)
+}
+
+/// Whether every call of `callee` recorded in `function` sits on a dead line.
+/// No recorded call means unknown, never dead.
+pub(super) fn calls_only_in_dead_code(function: &FunctionSummary, callee: &str) -> bool {
+    let mut sites = function.calls.iter().filter(|call| call.name == callee);
+    let Some(first) = sites.next() else {
+        return false;
+    };
+    let flags = dead_line_flags(function);
+    std::iter::once(first).chain(sites).all(|call| {
+        call.line
+            .checked_sub(function.start_line)
+            .and_then(|at| flags.get(at).copied())
+            .unwrap_or(false)
+    })
 }
 
 fn whole_word_at(bytes: &[u8], at: usize, word: &str) -> bool {
@@ -574,245 +641,4 @@ fn blank_statements(bytes: &[u8], from: usize, limit: usize, dead: &mut Vec<(usi
 }
 
 #[cfg(test)]
-mod tests {
-    use super::live_body;
-
-    fn live(body: &str) -> String {
-        live_body(body)
-    }
-
-    #[test]
-    fn straight_line_code_is_untouched() {
-        let body = "let m = Merge { n: 1 };\nassert_eq!(m.to_string(), \"x\");";
-        assert_eq!(live(body), body);
-    }
-
-    #[test]
-    fn conditional_and_loop_bodies_with_unknown_conditions_stay_live() {
-        for body in [
-            "if cond { m.to_string(); }",
-            "const OFF: bool = false; if OFF { m.to_string(); }",
-            "for _ in 0..0 { m.to_string(); }",
-            "if false || cond { m.to_string(); }",
-            "if cfg!(any()) { m.to_string(); }",
-            "let f = || m.to_string(); f();",
-            "fn go() -> String { m.to_string() } go();",
-            "if c { return; } m.to_string();",
-            "let f = || return 1; f(); m.to_string();",
-        ] {
-            assert_eq!(live(body), body, "{body}");
-        }
-    }
-
-    #[test]
-    fn a_literal_false_block_is_dead_but_its_else_is_live() {
-        let out = live("if false { a.to_string(); } else { b.to_string(); }");
-        assert!(!out.contains("a.to_string"), "{out}");
-        assert!(out.contains("b.to_string"), "{out}");
-        assert!(!live("while false { m.to_string(); }").contains("to_string"));
-        assert!(!live("if x { } else if false { m.to_string(); }").contains("to_string"));
-    }
-
-    #[test]
-    fn disabled_cfg_statements_are_dead() {
-        assert!(!live("#[cfg(any())]\n{ m.to_string(); }").contains("to_string"));
-        assert!(!live("#[cfg(false)] m.to_string();").contains("to_string"));
-        let kept = live("#[cfg(any())] a.to_string(); b.to_string();");
-        assert!(
-            !kept.contains("a.to_string") && kept.contains("b.to_string"),
-            "{kept}"
-        );
-        assert!(live("#[cfg(unix)] m.to_string();").contains("to_string"));
-    }
-
-    #[test]
-    fn an_unmentioned_nested_fn_or_closure_is_dead() {
-        assert!(!live("a(); fn unused() -> String { m.to_string() }").contains("m.to_string"));
-        assert!(!live("let _f = || m.to_string();").contains("to_string"));
-        assert!(!live("let _ = move || { m.to_string() };").contains("to_string"));
-        assert!(live("let f = || m.to_string(); let s = f();").contains("to_string"));
-        assert!(live("fn used() -> String { m.to_string() } used();").contains("to_string"));
-    }
-
-    #[test]
-    fn statements_after_a_top_level_return_are_dead() {
-        let out = live("a.to_string(); return; b.to_string();");
-        assert!(
-            out.contains("a.to_string") && !out.contains("b.to_string"),
-            "{out}"
-        );
-        let wrapped = live("{ a.to_string(); return; b.to_string(); }");
-        assert!(
-            wrapped.contains("a.to_string") && !wrapped.contains("b.to_string"),
-            "{wrapped}"
-        );
-        assert_eq!(
-            live("{ if c { return; } a.to_string(); }"),
-            "{ if c { return; } a.to_string(); }"
-        );
-    }
-
-    #[test]
-    fn the_tests_own_fn_wrapper_is_not_a_nested_fn() {
-        for body in [
-            "#[test]\nfn straight() {\n    assert_eq!(m.to_string(), \"x\");\n}",
-            "fn straight() { m.to_string(); }",
-            "pub async fn straight() { m.to_string(); }",
-        ] {
-            assert_eq!(live(body), body, "{body}");
-        }
-        let out = live("#[test]\nfn t() {\n    a.to_string();\n    return;\n    b.to_string();\n}");
-        assert!(
-            out.contains("a.to_string") && !out.contains("b.to_string"),
-            "{out}"
-        );
-        let nested =
-            live("#[test]\nfn t() {\n    fn unused() { m.to_string(); }\n    a.to_string();\n}");
-        assert!(
-            !nested.contains("m.to_string") && nested.contains("a.to_string"),
-            "{nested}"
-        );
-    }
-
-    #[test]
-    fn methods_of_a_local_impl_or_trait_are_implicitly_called_and_stay_live() {
-        for body in [
-            "a(); impl Drop for Guard { fn drop(&mut self) { m.to_string(); } }",
-            "a(); unsafe impl Send for Guard { fn poke(&self) { m.to_string(); } }",
-            "a(); impl<T> From<T> for Guard { fn from(t: T) -> Self { m.to_string(); Guard } }",
-            "a(); trait Tr { fn go(&self) { m.to_string(); } }",
-            "a(); pub(crate) trait Tr { fn go(&self) { m.to_string(); } }",
-            "#[test]\nfn t() {\n    a();\n    impl Drop for Guard { fn drop(&mut self) { m.to_string(); } }\n}",
-        ] {
-            assert_eq!(live(body), body, "{body}");
-        }
-        // A free nested fn next to an impl is still judged, and an
-        // `-> impl Trait` return type is not an item impl.
-        let out =
-            live("a(); impl Drop for G { fn drop(&mut self) {} } fn unused() { m.to_string(); }");
-        assert!(!out.contains("m.to_string"), "{out}");
-        let out = live("a(); fn unused() -> impl Fn() { fn inner() { m.to_string(); } || {} }");
-        assert!(!out.contains("m.to_string"), "{out}");
-    }
-
-    #[test]
-    fn a_test_fn_with_any_modifier_is_the_wrapper_not_a_nested_fn() {
-        for body in [
-            "pub(crate) fn t() { m.to_string(); }",
-            "pub(in crate::a) fn t() { m.to_string(); }",
-            "const fn t() { m.to_string(); }",
-            "extern \"C\" fn t() { m.to_string(); }",
-            "#[test]\npub const unsafe extern \"C\" fn t() { m.to_string(); }",
-            "#[test]\npub(crate) async fn t() { m.to_string(); }",
-            // A leading header this reader cannot parse judges no nested fn.
-            "const X: u32 = 1; fn unused() { m.to_string(); }",
-        ] {
-            assert_eq!(live(body), body, "{body}");
-        }
-        // The same wrapper still has its own dead code judged.
-        let out = live("pub(crate) fn t() { a.to_string(); return; b.to_string(); }");
-        assert!(
-            out.contains("a.to_string") && !out.contains("b.to_string"),
-            "{out}"
-        );
-    }
-
-    #[test]
-    fn impl_headers_with_brackets_or_const_braces_still_shield_their_methods() {
-        for body in [
-            "a(); impl Drop for G<[u8; 4]> { fn drop(&mut self) { m.to_string(); } }",
-            "a(); impl Iterator for S where X: Y<[u8; 2]> { fn next(&mut self) -> Option<u8> { m.to_string(); None } }",
-            "a(); impl Foo<{ 1 }> for G { fn go(&self) { m.to_string(); } }",
-            "a(); impl<const N: usize> Foo<{ N }> for G { fn go(&self) { m.to_string(); } }",
-        ] {
-            assert_eq!(live(body), body, "{body}");
-        }
-        let out =
-            live("a(); impl Foo<{ 1 }> for G { fn go(&self) {} } fn unused() { m.to_string(); }");
-        assert!(!out.contains("m.to_string"), "{out}");
-    }
-
-    #[test]
-    fn items_after_a_return_are_hoisted_and_stay_live() {
-        for body in [
-            "let s = helper(); return; fn helper() -> String { m.to_string() }",
-            "a(); return; impl Drop for G { fn drop(&mut self) { m.to_string(); } }",
-        ] {
-            assert_eq!(live(body), body, "{body}");
-        }
-        let out = live("helper(); return; b.to_string(); fn helper() { c.to_string(); }");
-        assert!(
-            !out.contains("b.to_string") && out.contains("c.to_string"),
-            "{out}"
-        );
-        let out = live("a(); return; #[derive(Debug)] struct S; b.to_string();");
-        assert!(
-            out.contains("struct S") && !out.contains("b.to_string"),
-            "{out}"
-        );
-    }
-
-    #[test]
-    fn hoisted_items_with_const_generic_braces_after_a_return_stay_live() {
-        for body in [
-            "a(); return; impl Drop for G<{ N }> { fn drop(&mut self) { m.to_string(); } }",
-            "let s = h(); return; fn h() -> Foo<{ 3 }> { m.to_string() }",
-            "a(); return; impl<const N: usize> Tr<{ N }, [u8; 2]> for G { fn go(&self) { m.to_string(); } }",
-        ] {
-            assert_eq!(live(body), body, "{body}");
-        }
-        let out = live("a(); return; b.to_string(); impl Foo<{ 1 }> for G {}");
-        assert!(
-            out.contains("impl Foo") && !out.contains("b.to_string"),
-            "{out}"
-        );
-    }
-
-    #[test]
-    fn rustfmt_where_clauses_with_trailing_commas_do_not_hide_the_body() {
-        for body in [
-            "a(); impl<T> Drop for G<T>\nwhere\n    T: Clone,\n{\n    fn drop(&mut self) { m.to_string(); }\n}",
-            "a(); trait Tr<T>\nwhere\n    T: Clone,\n{\n    fn go(&self) { m.to_string(); }\n}",
-            "a(); impl<F> Run for G<F>\nwhere\n    F: Fn() -> u8,\n{\n    fn run(&self) { m.to_string(); }\n}",
-            "a(); return; impl<T> Drop for G<T>\nwhere\n    T: Clone,\n{\n    fn drop(&mut self) { m.to_string(); }\n}",
-        ] {
-            assert_eq!(live(body), body, "{body}");
-        }
-        let out = live(
-            "a(); impl<T> Drop for G<T>\nwhere\n    T: Clone,\n{\n    fn drop(&mut self) {}\n}\nfn unused() { m.to_string(); }",
-        );
-        assert!(!out.contains("m.to_string"), "{out}");
-    }
-
-    #[test]
-    fn a_nested_fn_named_only_in_a_string_or_comment_stays_live() {
-        for body in [
-            "#[serde(default = \"make_default\")] struct S; fn make_default() { m.to_string(); }",
-            "a(); // keep make_default\nfn make_default() { m.to_string(); }",
-        ] {
-            assert_eq!(live(body), body, "{body}");
-        }
-        let out = live("a(); fn unmentioned() { m.to_string(); }");
-        assert!(!out.contains("m.to_string"), "{out}");
-    }
-
-    #[test]
-    fn trailing_items_after_the_test_fn_judge_no_nested_fn() {
-        let body = "#[test] fn t() { m.to_string(); } fn other() { c.to_string(); }";
-        assert_eq!(live(body), body);
-    }
-
-    #[test]
-    fn a_nested_mod_is_not_judged() {
-        let body = "a(); mod tests { #[test] fn t() { m.to_string(); } }";
-        assert_eq!(live(body), body);
-    }
-
-    #[test]
-    fn length_and_lines_are_preserved() {
-        let body = "a.to_string();\nif false {\n  é.to_string();\n}\nb.to_string();";
-        let out = live(body);
-        assert_eq!(out.len(), body.len());
-        assert_eq!(out.matches('\n').count(), body.matches('\n').count());
-    }
-}
+mod tests;

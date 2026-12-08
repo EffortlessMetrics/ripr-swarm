@@ -38,6 +38,20 @@ pub(crate) fn human_after_phase_follow_up_for_display(
     persisted_next_command: &str,
     root_display: &str,
 ) -> String {
+    // #16164: a new-test proposal attempt's after command carries the
+    // required focused-result flag, which `ripr continue` cannot pass. Keep
+    // the advanced spelling with the flag, rooted at the display root.
+    if let Some(base) =
+        persisted_next_command.strip_suffix(crate::app::focused_run::PROPOSAL_FOCUSED_RESULT_FLAG)
+        && !after_phase_requires_advanced_spelling(base)
+        && let Some(attempt) = continue_from_agent_after_attempt(base)
+    {
+        return format!(
+            "ripr agent repair --root {} --attempt {attempt} --phase after{}",
+            crate::agent::loop_commands::shell_arg(root_display),
+            crate::app::focused_run::PROPOSAL_FOCUSED_RESULT_FLAG
+        );
+    }
     if after_phase_requires_advanced_spelling(persisted_next_command) {
         return persisted_next_command.to_string();
     }
@@ -72,6 +86,10 @@ fn after_phase_requires_advanced_spelling(command: &str) -> bool {
         || command.contains("--edit-authority")
         || command.contains("--verify-authorized")
         || command.contains("--store")
+        // The proposal flag is always the command's suffix (#16164); matching
+        // the suffix keeps a checkout path that merely contains the text from
+        // switching a bounded projection to the host-local spelling.
+        || command.ends_with(crate::app::focused_run::PROPOSAL_FOCUSED_RESULT_FLAG)
 }
 
 fn continue_from_agent_after(persisted: &str) -> Option<String> {
@@ -100,32 +118,4 @@ pub(crate) fn loop_commands_cwd_read_guard() -> impl Drop {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Ordinary after-phase follow-ups teach `ripr continue`; routes the
-    /// façade cannot run keep the persisted advanced spelling (#7879).
-    #[test]
-    fn ordinary_after_phase_follow_up_names_ripr_continue() {
-        assert_eq!(
-            human_after_phase_follow_up(
-                "ripr agent repair --root /tmp/probe --attempt repair-attempt-de699662a4338840692e0700 --phase after"
-            ),
-            "ripr continue --root /tmp/probe --attempt repair-attempt-de699662a4338840692e0700"
-        );
-        assert_eq!(
-            human_after_phase_follow_up(
-                "ripr agent repair --root 'repo root' --attempt 'abc def' --phase after"
-            ),
-            "ripr continue --root 'repo root' --attempt 'abc def'"
-        );
-        let trust_bound = format!(
-            "ripr agent repair --root . --attempt repair-attempt-0123456789abcdef01234567 --phase after{PYTHON_REPAIR_AUTHORIZATION_SUFFIX}"
-        );
-        assert_eq!(human_after_phase_follow_up(&trust_bound), trust_bound);
-        let store_bound = "ripr agent repair --root . --store /tmp/store --attempt repair-attempt-aa --phase after";
-        assert_eq!(human_after_phase_follow_up(store_bound), store_bound);
-        let incomplete = "ripr agent repair --phase after";
-        assert_eq!(human_after_phase_follow_up(incomplete), incomplete);
-    }
-}
+mod tests;

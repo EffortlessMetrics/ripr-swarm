@@ -252,3 +252,105 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — owner_return_pin_json_shadowed_constructor (21)
+
+Reason:
+RIPR-SPEC-0221: inert miss wording says shape that can keep the assertion from running
+
+Command:
+`cargo xtask goldens bless owner_return_pin_json_shadowed_constructor --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+
+## Pending — owner_return_pin_json_shadowed_constructor (22)
+
+Reason:
+RIPR-SPEC-0122: the full human report keeps the assertion-not-credited evidence line the standard report shows (#14038)
+
+Command:
+`cargo xtask goldens bless owner_return_pin_json_shadowed_constructor --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+
+## Pending — owner_return_pin_json_shadowed_constructor (23)
+
+Reason:
+RIPR-SPEC-0122: the check digest states each fact once (no Why hint the Analyzer limit line repeats; no stage detail that repeats the missing-evidence line)
+
+Command:
+`cargo xtask goldens bless owner_return_pin_json_shadowed_constructor --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+
+## Pending — owner_return_pin_json_shadowed_constructor (24)
+
+Reason:
+RIPR-SPEC-0122: the top-gap Safe next action points at the Next step the digest prints (#14173)
+
+Command:
+`cargo xtask goldens bless owner_return_pin_json_shadowed_constructor --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — owner_return_pin_json_shadowed_constructor (25)
+
+Reason:
+RIPR-SPEC-0122: #15313 Summary names shared candidate lines and says No test gap when State reads no test gap found
+
+Command:
+`cargo xtask goldens bless owner_return_pin_json_shadowed_constructor --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — owner_return_pin_json_shadowed_constructor (26)
+
+Reason:
+RIPR-SPEC-0122: #15336 unconfirmed-reach note severity, possible-gap State line, legend and Terms glosses
+
+Command:
+`cargo xtask goldens bless owner_return_pin_json_shadowed_constructor --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — owner_return_pin_json_shadowed_constructor (27)
+
+Reason:
+RIPR-SPEC-0122: describe the Hidden and removed-code test evidence without assuming owner reach (#16456)
+
+Command:
+`cargo xtask goldens bless owner_return_pin_json_shadowed_constructor --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — owner_return_pin_json_shadowed_constructor (28)
+
+Reason:
+RIPR-SPEC-0151: a finding on removed code carries base_line, the old-file line (#15335)
+
+Command:
+`cargo xtask goldens bless owner_return_pin_json_shadowed_constructor --reason "..."`
+
+Updated:
+- `expected/check.json`
+
+## Pending — owner_return_pin_json_shadowed_constructor (29)
+
+Reason:
+RIPR-SPEC-0197: hosted formatting-only re-bless (renderer prose drift; PR #17185 merge 775a7772cd68208d06e36ba827c2d16b89e3dcd1; run https://github.com/EffortlessMetrics/ripr-swarm/actions/runs/47878954238); note: Evidence legend prints once after the top finding (DX default-output layout); re-bless after main merge 775a7772
+
+Command:
+`cargo xtask goldens bless owner_return_pin_json_shadowed_constructor --reason "..."`
+
+Updated:
+- `expected/human.txt`

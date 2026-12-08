@@ -10,26 +10,50 @@ use std::time::{Duration, Instant};
 
 const IDS: usize = 32;
 const ID_BYTES: usize = 128;
-const HEADER_BYTES: usize = 128;
+const RAW_V10_HEADER_BYTES: usize = 128;
+const RAW_V11_HEADER_BYTES: usize = 152;
 const ID_BLOCK_BYTES: usize = 8192;
 const JSON_BYTES: usize = 32768;
 const ROOTS: [&str; 4] = ["debug", "debug/deps", "release", "release/deps"];
+const UNIT_ROOTS: [&str; 2] = ["debug/build", "release/build"];
+const SCOPE: [&str; 6] = [
+    ROOTS[0],
+    ROOTS[1],
+    ROOTS[2],
+    ROOTS[3],
+    "debug/build/<package>/<16-hex-unit>/out",
+    "release/build/<package>/<16-hex-unit>/out",
+];
 
-// LLVM 22 raw64 version 10: 16 u64 header fields, followed by length-prefixed
-// binary IDs padded to eight bytes. Unknown layouts stay explicitly unavailable.
+fn raw_layout(version: u64) -> std::result::Result<(usize, &'static str), &'static str> {
+    match version {
+        10 => Ok((RAW_V10_HEADER_BYTES, "llvm_raw64_le_v10")),
+        11 => Ok((RAW_V11_HEADER_BYTES, "llvm_raw64_le_v11")),
+        _ => Err("unsupported_raw_version"),
+    }
+}
+
+// Raw64 v10 has 16 u64 header fields; v11 has 19 after uniform-counter additions
+// (LLVM ab95a8e7bb519a91abdfa5722ec40c0e0909f8f4). Both place length-prefixed
+// binary IDs padded to eight bytes immediately after the complete header.
+// Unknown versions and variant flags stay explicitly unavailable.
 // compiler-rt's Linux writer emits GNU NT_GNU_BUILD_ID descriptors from PT_NOTE.
 pub(super) fn profile_ids(prefix: &[u8]) -> Value {
     let mut ids = Vec::new();
+    let mut layout = None;
     let mut parse = || -> std::result::Result<(), &'static str> {
-        if prefix.len() < HEADER_BYTES {
+        if prefix.len() < RAW_V10_HEADER_BYTES {
             return Err("truncated_header");
         }
         if prefix[..8] != [0x81, 0x72, 0x66, 0x6f, 0x72, 0x70, 0x6c, 0xff] {
             return Err("unsupported_magic");
         }
-        // Keep the full version visible; only the known layout is admitted.
-        if u64le(prefix, 8).map_err(|_error| "truncated_field")? != 10 {
-            return Err("unsupported_raw_version");
+        // Match the full version, including any unsupported variant flags.
+        let (header_bytes, name) =
+            raw_layout(u64le(prefix, 8).map_err(|_error| "truncated_field")?)?;
+        layout = Some(name);
+        if prefix.len() < header_bytes {
+            return Err("truncated_header");
         }
         let size = usize::try_from(u64le(prefix, 16).map_err(|_error| "truncated_field")?)
             .map_err(|_error| "id_block_limit")?;
@@ -37,7 +61,7 @@ pub(super) fn profile_ids(prefix: &[u8]) -> Value {
             return Err("id_block_limit");
         }
         let block = prefix
-            .get(HEADER_BYTES..HEADER_BYTES.checked_add(size).ok_or("id_block_limit")?)
+            .get(header_bytes..header_bytes.checked_add(size).ok_or("id_block_limit")?)
             .ok_or("truncated_id_block")?;
         let mut at = 0;
         while at < block.len() {
@@ -61,7 +85,7 @@ pub(super) fn profile_ids(prefix: &[u8]) -> Value {
     };
     match parse() {
         Ok(()) => {
-            json!({"status": "available", "ids": ids, "layout": "llvm_raw64_le_v10"})
+            json!({"status": "available", "ids": ids, "layout": layout})
         }
         Err(reason) if ids.is_empty() => json!({
             "status": "unavailable",
@@ -74,7 +98,7 @@ pub(super) fn profile_ids(prefix: &[u8]) -> Value {
             "truncated": reason.contains("limit") || reason.contains("truncated"),
             "reason": reason,
             "ids": ids,
-            "layout": "llvm_raw64_le_v10"
+            "layout": layout
         }),
     }
 }
@@ -123,7 +147,7 @@ const LIMITS: Limits = Limits {
 };
 
 fn base_report(ids: &[String]) -> Value {
-    json!({"status": "unavailable", "scope": ROOTS,
+    json!({"status": "unavailable", "scope": SCOPE,
         "association": "exact GNU build ID plus LLVM profile sections; no test or cause attribution",
         "ids": ids.iter().map(|id| json!({"id": id, "status": "unavailable", "matches": []})).collect::<Vec<_>>(),
         "candidates": [], "non_candidates": 0, "truncated": false,
@@ -260,6 +284,22 @@ mod elf {
         Ok(directory)
     }
 
+    pub(super) fn relative_directory(parent: &File, path: &Path) -> std::io::Result<File> {
+        let mut directory = parent.try_clone()?;
+        for component in path.components() {
+            let Component::Normal(name) = component else {
+                return Err(std::io::ErrorKind::InvalidInput.into());
+            };
+            directory = OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .open(
+                    PathBuf::from(format!("/proc/self/fd/{}", directory.as_raw_fd())).join(name),
+                )?;
+        }
+        Ok(directory)
+    }
+
     pub(super) struct Budget {
         pub bytes: usize,
         pub deadline: Instant,
@@ -364,7 +404,7 @@ mod elf {
         let mut data = false;
         let mut counters = false;
         let mut note = None;
-        for section in table.chunks_exact(64) {
+        for section in table.as_chunks::<64>().0 {
             let at =
                 usize::try_from(u32le(section, 0)?).map_err(|_error| "invalid_section_name")?;
             let tail = names.get(at..).ok_or("invalid_section_name")?;
@@ -396,7 +436,7 @@ mod elf {
             return Err("not_profile_instrumented".into());
         }
         let (offset, length) = note.ok_or("build_id_unavailable")?;
-        if !programs.chunks_exact(56).any(|segment| {
+        if !programs.as_chunks::<56>().0.iter().any(|segment| {
             u32le(segment, 0).ok() == Some(4)
                 && u64le(segment, 8).ok().is_some_and(|start| start <= offset)
                 && u64le(segment, 8)
@@ -451,8 +491,16 @@ mod elf {
 }
 
 #[cfg(target_os = "linux")]
+#[derive(Clone, Copy)]
+enum ScanLevel {
+    Executables,
+    Packages,
+    UnitHashes,
+}
+
+#[cfg(target_os = "linux")]
 fn scan(build: &Path, ids: &[String], limits: Limits, deadline: Instant) -> Value {
-    use std::{fs, os::fd::AsRawFd};
+    use std::{collections::VecDeque, fs, os::fd::AsRawFd};
     let mut report = base_report(ids);
     let build_directory = match elf::directory(build) {
         Ok(directory) => directory,
@@ -471,30 +519,37 @@ fn scan(build: &Path, ids: &[String], limits: Limits, deadline: Instant) -> Valu
     let mut unavailable = 0;
     let mut non_candidates = 0;
     let mut root_errors = Vec::new();
+    let mut roots_unavailable = 0;
     let mut errors = Vec::new();
     let mut matches = Vec::new();
     let mut matched_identities: Vec<(u64, u64)> = Vec::new();
     let mut truncated = false;
-    'roots: for root in ROOTS {
+    // Cargo's intermediate layout is private. This finite adapter covers the
+    // 1.100 package/unit/out layout as well as the previous direct roots; it
+    // never searches arbitrary descendants or separately configured build dirs.
+    // Every discovery entry shares the original entry and elapsed-time limits.
+    let mut pending: VecDeque<_> = ROOTS
+        .into_iter()
+        .map(|root| (PathBuf::from(root), ScanLevel::Executables, false))
+        .chain(
+            UNIT_ROOTS
+                .into_iter()
+                .map(|root| (PathBuf::from(root), ScanLevel::Packages, true)),
+        )
+        .collect();
+    'roots: while let Some((root, level, optional)) = pending.pop_front() {
         if Instant::now() >= deadline || entries >= limits.entries || inspected >= limits.files {
             truncated = true;
             break;
         }
-        let mut current = build_directory.try_clone().ok();
-        for part in root.split('/') {
-            current = current.and_then(|parent| {
-                use std::os::unix::fs::OpenOptionsExt;
-                fs::OpenOptions::new()
-                    .read(true)
-                    .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_NONBLOCK)
-                    .open(PathBuf::from(format!("/proc/self/fd/{}", parent.as_raw_fd())).join(part))
-                    .ok()
-            });
-        }
-        let directory = match current {
-            Some(directory) => directory,
-            None => {
-                root_errors.push(root);
+        let directory = match elf::relative_directory(&build_directory, &root) {
+            Ok(directory) => directory,
+            Err(error) if optional && error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => {
+                roots_unavailable += 1;
+                if root_errors.len() < 8 {
+                    root_errors.push(display_bytes(elf::relative_bytes(&root)));
+                }
                 continue;
             }
         };
@@ -502,13 +557,16 @@ fn scan(build: &Path, ids: &[String], limits: Limits, deadline: Instant) -> Valu
         let listing = match fs::read_dir(&anchor) {
             Ok(listing) => listing,
             Err(_) => {
-                root_errors.push(root);
+                roots_unavailable += 1;
+                if root_errors.len() < 8 {
+                    root_errors.push(display_bytes(elf::relative_bytes(&root)));
+                }
                 continue;
             }
         };
         let mut names = Vec::new();
         for item in listing {
-            if entries == limits.entries {
+            if entries == limits.entries || Instant::now() >= deadline {
                 truncated = true;
                 break;
             }
@@ -525,8 +583,14 @@ fn scan(build: &Path, ids: &[String], limits: Limits, deadline: Instant) -> Valu
                 break 'roots;
             }
             let path = anchor.join(&name);
-            let relative = Path::new(root).join(&name);
+            let relative = root.join(&name);
             let raw = elf::relative_bytes(&relative);
+            if matches!(level, ScanLevel::UnitHashes)
+                && (name.as_encoded_bytes().len() != 16
+                    || !name.as_encoded_bytes().iter().all(u8::is_ascii_hexdigit))
+            {
+                continue;
+            }
             let metadata = match fs::symlink_metadata(&path) {
                 Ok(metadata) => metadata,
                 Err(_) => {
@@ -535,13 +599,23 @@ fn scan(build: &Path, ids: &[String], limits: Limits, deadline: Instant) -> Valu
                 }
             };
             if metadata.is_dir() {
+                match level {
+                    ScanLevel::Executables => (),
+                    _ if raw.len() > 160 => unavailable += 1,
+                    ScanLevel::Packages => {
+                        pending.push_back((relative, ScanLevel::UnitHashes, false));
+                    }
+                    ScanLevel::UnitHashes => {
+                        pending.push_back((relative.join("out"), ScanLevel::Executables, false));
+                    }
+                }
                 continue;
             }
             if metadata.is_symlink() || !metadata.is_file() {
                 unavailable += 1;
                 continue;
             }
-            if !elf::executable(&metadata) {
+            if !matches!(level, ScanLevel::Executables) || !elf::executable(&metadata) {
                 continue;
             }
             if raw.len() > 160 {
@@ -552,9 +626,8 @@ fn scan(build: &Path, ids: &[String], limits: Limits, deadline: Instant) -> Valu
             match elf::inspect(&path, &metadata, &mut budget) {
                 Ok((found, machine)) if found.iter().any(|id| ids.contains(id)) => {
                     let identity = file_identity(&metadata);
-                    // Cargo hard-links debug/<name> to debug/deps/<name>-<hash>
-                    // (likewise under release), so one executable can appear as
-                    // direct entries in two scanned roots. One distinct
+                    // Cargo hard-links final outputs to intermediate artifacts,
+                    // so one executable can appear in multiple roots. One distinct
                     // executable is one candidate; only genuinely different
                     // files with the same ID stay ambiguous.
                     if matched_identities.contains(&(identity.device, identity.inode)) {
@@ -591,7 +664,7 @@ fn scan(build: &Path, ids: &[String], limits: Limits, deadline: Instant) -> Valu
             break;
         }
     }
-    let partial = truncated || unavailable > 0 || !root_errors.is_empty();
+    let partial = truncated || unavailable > 0 || roots_unavailable > 0;
     report["status"] = json!(if partial {
         "partial"
     } else {
@@ -599,6 +672,7 @@ fn scan(build: &Path, ids: &[String], limits: Limits, deadline: Instant) -> Valu
     });
     report["truncated"] = json!(truncated);
     report["roots_unavailable"] = json!(root_errors);
+    report["roots_unavailable_count"] = json!(roots_unavailable);
     report["entries_seen"] = json!(entries);
     report["files_inspected"] = json!(inspected);
     report["read_bytes"] = json!(budget.bytes);

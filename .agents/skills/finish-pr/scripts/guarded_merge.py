@@ -1,7 +1,8 @@
-"""One necessary exact-head check before an ordinary protected squash.
+"""Historical direct-merge helper; this route is refused for ordinary PRs.
 
-The caller must first complete substantive review and all other applicable gates.
-This is not an approval, an all-check inventory, or an atomic check-and-merge.
+Use the native queue under docs/MERGE_FLOW.md after current exact-head review and
+required qualification. This retained helper is not an alternative after a
+rejection and must not be invoked for landing; see finish-pr and #14247.
 """
 
 import argparse
@@ -202,7 +203,9 @@ class Gh:
 
     def api(self, args):
         try:
-            result = subprocess.run(["gh", "api", *args], capture_output=True, text=True, timeout=45, check=False)
+            result = subprocess.run(["gh", "api", *args], capture_output=True, text=True, encoding="utf-8", timeout=45, check=False)
+        except UnicodeError as error:
+            raise Refusal("GitHub response is not valid UTF-8") from error
         except (OSError, subprocess.TimeoutExpired) as error:
             raise Refusal(f"GitHub request unavailable: {error}") from error
         if result.returncode:

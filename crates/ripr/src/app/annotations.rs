@@ -10,23 +10,23 @@ use serde_json::Value;
 use std::fs;
 use std::path::Path;
 
-use crate::cli::unknown_argument;
 use crate::output::workflow_escape::{
     escape_data, escape_property, path_is_unplaceable, unplaced_location_prefix,
 };
 
-use super::subcommand::{
-    NonEmptyPlaceholder, invocation_repo_root_with_directory_hint, non_empty_arg,
-};
+use super::subcommand::invocation_repo_root_with_directory_hint;
 
 const DEFAULT_COMMENTS_JSON: &str = "target/ripr/review/comments.json";
 const DEFAULT_ANNOTATIONS_TXT: &str = "target/ripr/review/annotations.txt";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-struct AnnotationOptions {
-    comments: String,
-    out: String,
-    check: bool,
+pub(crate) struct AnnotationOptions {
+    pub(crate) comments: String,
+    pub(crate) out: String,
+    pub(crate) check: bool,
+    /// `--comments` was passed: a missing file is then a typo, not the
+    /// optional default-path skip.
+    pub(crate) comments_explicit: bool,
 }
 
 impl Default for AnnotationOptions {
@@ -35,16 +35,14 @@ impl Default for AnnotationOptions {
             comments: DEFAULT_COMMENTS_JSON.to_string(),
             out: DEFAULT_ANNOTATIONS_TXT.to_string(),
             check: false,
+            comments_explicit: false,
         }
     }
 }
 
-pub(crate) fn run_annotations(args: &[String]) -> Result<(), String> {
-    if args.iter().any(|arg| arg == "--help" || arg == "-h") {
-        print_help();
-        return Ok(());
-    }
-    let options = parse_options(args)?;
+/// Run `ripr annotations` for parsed options. Argv parsing and `--help` live in
+/// the CLI adapter (`cli::commands::annotations`).
+pub(crate) fn execute_annotations(options: AnnotationOptions) -> Result<(), String> {
     let repo = invocation_repo_root_with_directory_hint()?;
     let generated = render_annotations(&repo, &options)?;
     let out = repo.join(&options.out);
@@ -53,43 +51,6 @@ pub(crate) fn run_annotations(args: &[String]) -> Result<(), String> {
     } else {
         write_annotations(&out, &generated, &options)
     }
-}
-
-fn parse_options(args: &[String]) -> Result<AnnotationOptions, String> {
-    let mut options = AnnotationOptions::default();
-    let mut i = 0usize;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--comments" => {
-                i += 1;
-                options.comments = non_empty_arg(
-                    "annotations",
-                    args,
-                    i,
-                    "--comments",
-                    NonEmptyPlaceholder::Path,
-                )?
-                .to_string();
-            }
-            "--out" => {
-                i += 1;
-                options.out =
-                    non_empty_arg("annotations", args, i, "--out", NonEmptyPlaceholder::Path)?
-                        .to_string();
-            }
-            "--check" => options.check = true,
-            other => return Err(unknown_argument("annotations", other)),
-        }
-        i += 1;
-    }
-    Ok(options)
-}
-
-fn print_help() {
-    println!(
-        "{}",
-        crate::cli::help::render_command_help(ANNOTATIONS_HELP, &[])
-    );
 }
 
 /// Help body for `ripr annotations`. Also the flag source for unknown-argument
@@ -113,8 +74,14 @@ fn render_annotations(
     // One direct read determines presence: `NotFound` is the intended
     // optional-comments-file state; every other I/O failure (permission
     // denied, directory input, invalid UTF-8) stays an explicit error.
-    let text = match fs::read_to_string(&comments_path) {
+    let text = match crate::bounded_input::read_artifact_text(&comments_path) {
         Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound && options.comments_explicit => {
+            return Err(format!(
+                "annotations --comments {} does not exist; pass --comments naming a comments.json written by `ripr review-comments`, or omit it to use {DEFAULT_COMMENTS_JSON}",
+                options.comments
+            ));
+        }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             return Ok(AnnotationOutput {
                 text: String::new(),
@@ -188,7 +155,11 @@ fn annotation_from_comment(item: &Value) -> Result<String, String> {
         .get("suggested_test")
         .and_then(|test| test.get("intent"))
         .and_then(Value::as_str);
-    let mut message = reason.to_string();
+    // A card on another changed line of its function names the gap's own
+    // line first (#14303).
+    let mut message =
+        crate::output::review_comments::displaced_seam_prefix(item).unwrap_or_default();
+    message.push_str(reason);
     if let Some(intent) = intent {
         message.push_str(" Suggested test: ");
         message.push_str(intent);
@@ -234,10 +205,11 @@ fn check_annotations(
         println!("RIPR annotations skipped: {} is missing", options.comments);
         return Ok(());
     }
-    let actual = fs::read_to_string(path).map_err(|err| {
+    let actual = crate::bounded_input::read_to_string(path).map_err(|err| {
         format!(
-            "missing or unreadable {}: {err}; run `ripr annotations` to write it",
-            options.out
+            "missing or unreadable {}: {}; run `ripr annotations` to write it",
+            options.out,
+            crate::bounded_input::read_failure_detail(&err)
         )
     })?;
     if actual == generated.text {
@@ -278,236 +250,4 @@ fn write_annotations(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::path::PathBuf;
-
-    #[test]
-    fn parse_supports_paths_and_check() -> Result<(), String> {
-        let parsed = parse_options(&[
-            "--comments".to_string(),
-            "comments.json".to_string(),
-            "--out".to_string(),
-            "annotations.txt".to_string(),
-            "--check".to_string(),
-        ])?;
-        assert_eq!(parsed.comments, "comments.json");
-        assert_eq!(parsed.out, "annotations.txt");
-        assert!(parsed.check);
-        match parse_options(&["--comments".to_string(), "".to_string()]) {
-            Err(msg) if msg.contains("non-empty") => Ok(()),
-            other => Err(format!("expected non-empty error, got {other:?}")),
-        }
-    }
-
-    #[test]
-    fn parse_rejects_unknown_arg() -> Result<(), String> {
-        match parse_options(&["--bogus".to_string()]) {
-            Err(msg) if msg.contains("--bogus") => Ok(()),
-            other => Err(format!("expected unknown-arg error, got {other:?}")),
-        }
-    }
-
-    fn unique_temp_dir(label: &str) -> Result<PathBuf, String> {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(|err| format!("clock failed: {err}"))?
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "ripr-annotations-test-{label}-{}-{nanos}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&dir).map_err(|err| format!("mkdir {}: {err}", dir.display()))?;
-        Ok(dir)
-    }
-
-    fn options() -> AnnotationOptions {
-        AnnotationOptions {
-            comments: "comments.json".to_string(),
-            out: "annotations.txt".to_string(),
-            check: false,
-        }
-    }
-
-    #[test]
-    fn annotation_escapes_data_and_property_contracts() -> Result<(), String> {
-        // Shared wire authority (#4065): the message keeps comma/colon
-        // literal (data decoding), while the raw comments.json path takes
-        // the full property encoding — including `%`, which unlike the
-        // raw-check renderer is NOT pre-encoded here.
-        let item: Value = serde_json::from_str(
-            r#"{
-                "placement": {"path": "src/a,b:c%d.rs", "line": 7, "mode": "exact_seam_line"},
-                "severity": "warning",
-                "kind": "focused_test",
-                "reason": "Check Result::Err from assert_eq!(actual, expected)",
-                "suggested_test": {"intent": "cover 100%"}
-            }"#,
-        )
-        .map_err(|err| format!("fixture must parse: {err}"))?;
-        let annotation = annotation_from_comment(&item)?;
-        if annotation
-            != "::warning file=src/a%2Cb%3Ac%25d.rs,line=7,title=ripr warning focused_test::Check Result::Err from assert_eq!(actual, expected) Suggested test: cover 100%25"
-        {
-            return Err(format!("wire encoding mismatch: {annotation}"));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn render_missing_comments_file_is_optional_state() -> Result<(), String> {
-        let dir = unique_temp_dir("missing")?;
-        let rendered = render_annotations(&dir, &options())?;
-        assert!(rendered.comments_missing);
-        assert!(rendered.text.is_empty());
-        Ok(())
-    }
-
-    #[test]
-    fn render_valid_comments_file_emits_annotations() -> Result<(), String> {
-        let dir = unique_temp_dir("valid")?;
-        std::fs::write(
-            dir.join("comments.json"),
-            r#"{"comments":[{"placement":{"path":"src/lib.rs","line":3,"mode":"exact_seam_line"},"severity":"advisory","kind":"focused_test","reason":"Pin: Result::Err, not Ok(100%).","suggested_test":{"intent":"assert_eq!(actual, expected)"}}]}"#,
-        )
-        .map_err(|err| format!("write comments.json: {err}"))?;
-        let rendered = render_annotations(&dir, &options())?;
-        assert!(!rendered.comments_missing);
-        assert_eq!(
-            rendered.text,
-            concat!(
-                "::warning file=src/lib.rs,line=3,title=ripr advisory focused_test::",
-                "Pin: Result::Err, not Ok(100%25).",
-                " Suggested test: assert_eq!(actual, expected)\n"
-            )
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn render_directory_as_comments_path_is_an_explicit_error() -> Result<(), String> {
-        // Portable non-NotFound read failure (EISDIR): must not collapse into
-        // the optional-missing state or an empty comment set.
-        let dir = unique_temp_dir("directory")?;
-        std::fs::create_dir_all(dir.join("comments.json"))
-            .map_err(|err| format!("mkdir comments.json: {err}"))?;
-        match render_annotations(&dir, &options()) {
-            Err(msg) if msg.contains("failed to read") => Ok(()),
-            other => Err(format!("expected explicit read error, got {other:?}")),
-        }
-    }
-
-    #[test]
-    fn render_invalid_utf8_is_an_explicit_error() -> Result<(), String> {
-        let dir = unique_temp_dir("utf8")?;
-        std::fs::write(dir.join("comments.json"), [0xff, 0xfe, 0x00, 0x01])
-            .map_err(|err| format!("write comments.json: {err}"))?;
-        match render_annotations(&dir, &options()) {
-            Err(msg) if msg.contains("failed to read") => Ok(()),
-            other => Err(format!("expected explicit read error, got {other:?}")),
-        }
-    }
-
-    #[test]
-    fn production_loader_has_no_exists_pre_check() -> Result<(), String> {
-        // issue #1958: one direct read determines file presence — a separate
-        // existence decision is the removed TOCTOU-shaped pattern. This is a
-        // source scan, not a behavioral proof (behavior is identical by
-        // design for every portable input class): it covers the realistic
-        // re-introduction spellings, and the behavioral pins are the
-        // directory-as-path and invalid-UTF-8 tests above.
-        let source = include_str!("annotations.rs");
-        // Needles split so this test's own source does not satisfy the search.
-        let needles = [
-            ["comments_path.", "exists()"].concat(),
-            ["comments_path.", "try_exists()"].concat(),
-            ["metadata(&comments", "_path)"].concat(),
-        ];
-        for needle in needles {
-            if source.contains(&needle) {
-                return Err(format!(
-                    "render_annotations must not re-introduce an existence pre-check (`{needle}`)"
-                ));
-            }
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn annotation_uses_distinct_property_and_message_encoding() -> Result<(), String> {
-        let item = serde_json::json!({
-            "placement": {
-                "path": "src/pricing,edge:100%.rs",
-                "line": 42,
-                "mode": "exact_seam_line"
-            },
-            "severity": "medium",
-            "kind": "focused:test,case",
-            "reason": "Pin: Result::Err, not Ok(100%).",
-            "suggested_test": { "intent": "assert_eq!(actual, expected)" }
-        });
-        let annotation = annotation_from_comment(&item)?;
-        assert_eq!(
-            annotation,
-            concat!(
-                "::warning file=src/pricing%2Cedge%3A100%25.rs,line=42,",
-                "title=ripr medium focused%3Atest%2Ccase::",
-                "Pin: Result::Err, not Ok(100%25).",
-                " Suggested test: assert_eq!(actual, expected)"
-            )
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn annotation_omits_placement_for_control_character_paths() -> Result<(), String> {
-        // #6309: a property cannot carry ESC/bidi, so the placement is dropped
-        // and the escaped location leads the message.
-        let item = serde_json::json!({
-            "placement": {
-                "path": "src/a\u{1b}[2Jb\u{202e}.rs",
-                "line": 7,
-                "mode": "same_file_changed_line"
-            },
-            "kind": "focused_test",
-            "reason": "Pin the value"
-        });
-        let annotation = annotation_from_comment(&item)?;
-        assert_eq!(
-            annotation,
-            concat!(
-                "::warning title=ripr advisory focused_test::",
-                "Location (file name has control characters, so not placed): ",
-                "src/a\\u{1b}[2Jb\\u{202e}.rs:7. Pin the value"
-            )
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn annotation_preserves_literal_escapes_and_encodes_line_breaks() -> Result<(), String> {
-        let item = serde_json::json!({
-            "placement": {
-                "path": "src/é,%0A\r\n.rs",
-                "line": 7,
-                "mode": "same_file_changed_line"
-            },
-            "kind": "focused\r\ntest",
-            "reason": "literal %0A %0D %2C %3A %25\r\nnext: é, ok",
-            "suggested_test": { "intent": "assert_eq!(a,\nb)" }
-        });
-        let annotation = annotation_from_comment(&item)?;
-        assert_eq!(
-            annotation,
-            concat!(
-                "::warning file=src/é%2C%250A%0D%0A.rs,line=7,",
-                "title=ripr advisory focused%0D%0Atest::",
-                "literal %250A %250D %252C %253A %2525%0D%0Anext: é, ok",
-                " Suggested test: assert_eq!(a,%0Ab)"
-            )
-        );
-        assert_eq!(annotation.lines().count(), 1);
-        assert!(!annotation.contains('\r'));
-        Ok(())
-    }
-}
+mod tests;
