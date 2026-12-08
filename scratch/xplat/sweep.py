@@ -198,6 +198,25 @@ def main_run(ns):
                 manifest.append(j.result())
         print(f"variant {v}: {len(jobs)} runs in {time.monotonic() - t0:.0f}s", flush=True)
 
+    # Drill-in commands (explain/context) on each fixture's first finding.
+    if not ns.variants or "drill" in ns.variants.split(","):
+        t0 = time.monotonic()
+        with cf.ThreadPoolExecutor(max_workers=workers) as ex:
+            jobs = []
+            for n in names:
+                fid = first_finding(out / "base" / n / "json.out")
+                if not fid:
+                    continue
+                env = dict(base_env, RAYON_NUM_THREADS="1", RIPR_CACHE_DIR=str(cache / "base" / n))
+                common = ["--root", rel(n, "input"), "--diff", rel(n, "diff.patch"), "--mode", "fast"]
+                for fmt, args in (("explain", ["explain", *common, fid]),
+                                  ("explain-agent", ["explain", *common, "--format", "agent", fid]),
+                                  ("context", ["context", *common, "--at", fid])):
+                    jobs.append(ex.submit(one, "drill", n, fmt, args, ws, env, out / "drill" / n / f"{fmt}.out"))
+            for j in jobs:
+                manifest.append(j.result())
+        print(f"variant drill: {len(jobs)} runs in {time.monotonic() - t0:.0f}s", flush=True)
+
     # Repo-scoped formats and receipts on a sample.
     sample = names[:: max(1, len(names) // ns.sample)] if ns.sample else []
     if not ns.variants or "repo" in ns.variants.split(","):
@@ -262,6 +281,17 @@ def main_run(ns):
     with open(out / "manifest.jsonl", "w", encoding="utf-8") as f:
         for m in manifest:
             f.write(json.dumps(m) + "\n")
+
+
+def first_finding(path):
+    try:
+        doc = json.loads(path.read_bytes())
+    except (OSError, ValueError):
+        return None
+    for f in doc.get("findings") or []:
+        if isinstance(f, dict) and isinstance(f.get("id"), str):
+            return f["id"]
+    return None
 
 
 def find_gap(doc):
@@ -330,7 +360,7 @@ def main_compare(ns):
     for o, meta, man, label in zip(outs, metas, mans, labels):
         for k in man:
             v, n, f = k
-            if v in ("base", "repo", "receipt"):
+            if v in ("base", "repo", "receipt", "drill"):
                 continue
             b = ("base", n, f)
             if b not in man:
