@@ -106,5 +106,49 @@ pub(crate) fn unresolved_edge_guidance(finding: &Finding) -> Option<String> {
     ))
 }
 
+/// The route a static limitation leaves for its reader (#17336).
+///
+/// One owner decides whether a test can close the limitation on a finding, so
+/// the agent `stop=` line and the human closing `Note:` say the same thing as
+/// the finding's own next step ([`reconcile_next_step`]). A named unresolved
+/// edge ([`unresolved_edge_guidance`]) is an analyzer limitation: its next step
+/// says tests cannot close it, so no other surface may prescribe a test for it.
+/// Every other static limit keeps the co-located-test route.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum StaticLimitRoute {
+    /// ripr cannot trace a named edge; a test cannot close that limitation.
+    AnalyzerLimitation,
+    /// No test is shown to reach or observe the change; a test may close it.
+    CoLocatedTest,
+}
+
+impl StaticLimitRoute {
+    pub(crate) fn for_finding(finding: &Finding) -> Self {
+        if !finding.source_currentness.is_base_side() && unresolved_edge_guidance(finding).is_some()
+        {
+            Self::AnalyzerLimitation
+        } else {
+            Self::CoLocatedTest
+        }
+    }
+
+    /// The route clause the agent `stop=` lines print after their lead.
+    pub(crate) fn agent_route(self) -> &'static str {
+        match self {
+            Self::AnalyzerLimitation => {
+                "a test cannot close this analyzer limitation; confirm independently that an existing test observes the changed behavior (for example run the real tests) and add a test only for an independently confirmed gap"
+            }
+            Self::CoLocatedTest => {
+                "the documented route is a co-located test that reaches and observes the changed behavior"
+            }
+        }
+    }
+}
+
+/// The closing clause of the human no-path `Note:` when every finding is an
+/// analyzer limitation a test cannot close (#17336): it agrees with each
+/// finding's next step instead of telling the reader to add tests.
+pub(crate) const ANALYZER_LIMITATION_NOTE_TAIL: &str = "tests cannot close ripr's tracing limitation, so add a test only if an independent check (for example running the real tests) confirms none does";
+
 #[cfg(test)]
 mod tests;

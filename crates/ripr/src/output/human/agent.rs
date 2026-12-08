@@ -34,6 +34,7 @@ use crate::app::{CheckDiffProvenance, CheckOutput, FindingDrillIn};
 use crate::config::RiprConfig;
 use crate::domain::{ExposureClass, Finding, NextActionCheckCase, ProbeFamily, RelatedTest};
 use crate::output::next_action::render_next_action_plain_at_root;
+use crate::output::next_step::StaticLimitRoute;
 use crate::output::path::repository_display_path;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -465,6 +466,13 @@ pub(super) fn render_finding(
     let mut out = explain_header(finding);
     let weak_row = triage::weak_assertion_row(finding);
     let currentness = finding.source_currentness_disclosure();
+    // #17336: the static-limit route comes from the next-step owner, so this
+    // line never prescribes a test the finding's own next step says cannot
+    // close its limitation.
+    let limited_stop = format!(
+        "stop=no test-side gap is offered for this finding from static evidence; {}; static advisory, not runtime proof",
+        StaticLimitRoute::for_finding(finding).agent_route()
+    );
     let (terminal, test) = if suppressed {
         // A policy-suppressed finding is never an actionable gap or a
         // `done=` claim; `check` drops it from triage the same way.
@@ -519,9 +527,9 @@ pub(super) fn render_finding(
     } else {
         (
             // #13238: same vocabulary as the check surface's terminal line —
-            // a static limit is not "nothing more is fixable"; the human
-            // surface names the co-located-test route for this finding.
-            "stop=no test-side gap is offered for this finding from static evidence; the documented route is a co-located test that reaches and observes the changed behavior; static advisory, not runtime proof",
+            // a static limit is not "nothing more is fixable"; the route is
+            // the one the finding's own next step names (#17336).
+            limited_stop.as_str(),
             finding.headline_related_test(),
         )
     };
@@ -1030,12 +1038,18 @@ fn terminal_line(
             }
         }
         NextActionCheckCase::StaticLimited => {
-            // #13238: the human surface's own Next step for this finding
-            // recommends adding a co-located test, so the terminal line must
-            // not claim nothing more is fixable; it names the documented
-            // route. The bounded records above carry the locations.
-            "stop=ripr cannot tell from reading the code whether tests would notice; the documented route is a co-located test that reaches and observes the changed behavior; static advisory, not runtime proof\n"
-                .to_string()
+            // #13238: the terminal line must not claim nothing more is
+            // fixable. #17336: it names the route the selected finding's own
+            // next step names, from the shared next-step owner, so an analyzer
+            // limitation a test cannot close is never sent to write a test.
+            // The bounded records above carry the locations.
+            let route = triage
+                .selected
+                .map_or(StaticLimitRoute::CoLocatedTest, StaticLimitRoute::for_finding);
+            format!(
+                "stop=ripr cannot tell from reading the code whether tests would notice; {}; static advisory, not runtime proof\n",
+                route.agent_route()
+            )
         }
         NextActionCheckCase::PreviewAdvisory => {
             // #13277/#13599: whether a guided repair can start is the shared

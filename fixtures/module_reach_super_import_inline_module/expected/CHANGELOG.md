@@ -233,3 +233,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — module_reach_super_import_inline_module (19)
+
+Reason:
+RIPR-SPEC-0122: the no-path Note gives the analyzer-limitation route the findings' next step names instead of adding co-located tests (#17336); human text only
+
+Command:
+`cargo xtask goldens bless module_reach_super_import_inline_module --reason "..."`
+
+Updated:
+- `expected/human.txt`

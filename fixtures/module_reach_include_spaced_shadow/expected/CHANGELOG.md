@@ -257,3 +257,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — module_reach_include_spaced_shadow (21)
+
+Reason:
+RIPR-SPEC-0122: the no-path Note gives the analyzer-limitation route the findings' next step names instead of adding co-located tests (#17336); human text only
+
+Command:
+`cargo xtask goldens bless module_reach_include_spaced_shadow --reason "..."`
+
+Updated:
+- `expected/human.txt`
