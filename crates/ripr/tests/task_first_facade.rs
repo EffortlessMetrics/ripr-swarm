@@ -1652,7 +1652,6 @@ fn member_directory_root_resolution_failure_keeps_the_json_refusal_envelope() ->
     Ok(())
 }
 
-#[cfg(unix)]
 fn tree_snapshot(dir: &Path) -> Result<Vec<(PathBuf, Vec<u8>)>, String> {
     let mut files = Vec::new();
     let mut pending = vec![dir.to_path_buf()];
@@ -2199,6 +2198,62 @@ fn static_unknown_range_id_routes_to_inspection() -> Result<(), String> {
                 && !message.contains("ripr pilot"),
             "{message}"
         );
+    }
+    // #17156: the canonical gap ID `ripr check` prints for the same finding
+    // carries the static_unknown family too. Every surface names the
+    // terminal state and the inspection route instead of calling the
+    // current ID stale and pointing at the pilot listing.
+    let json = run_ripr(
+        root,
+        &["check", "--quiet", "--base", "HEAD~1", "--format", "json"],
+    )?;
+    assert_exit(&json, 0, "check the committed range change as JSON");
+    let json: serde_json::Value =
+        serde_json::from_str(&stdout_text(&json)).map_err(|e| e.to_string())?;
+    let gap = json["findings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|finding| finding["id"] == id)
+        .and_then(|finding| finding["canonical_gap_id"].as_str())
+        .ok_or_else(|| format!("missing canonical gap ID: {json}"))?
+        .to_string();
+    assert!(
+        gap.starts_with("gap:rust:src/lib.rs:sum_to:static_unknown:static_unknown:"),
+        "{gap}"
+    );
+    for args in [
+        vec!["repair", gap.as_str()],
+        vec!["agent", "repair", "--seam-id", &gap, "--phase", "before"],
+        vec!["agent", "card", "--seam-id", &gap, "--json"],
+        vec!["agent", "packet", "--seam-id", &gap, "--json"],
+    ] {
+        let refused = run_ripr(root, &args)?;
+        let message = stderr_text(&refused);
+        assert!(
+            !refused.status.success()
+                && message.contains("static_unknown gap ID has no repair seam")
+                && message.contains("ripr explain")
+                && !message.contains("stale")
+                && !message.contains("ripr pilot"),
+            "{args:?}: {message}"
+        );
+        // The structured remedy on the JSON surfaces is the inspection
+        // command, not the pilot listing.
+        if args.contains(&"--json") {
+            let document: serde_json::Value =
+                serde_json::from_str(&stdout_text(&refused)).map_err(|e| e.to_string())?;
+            let remedy = document["error"]["remedy"]
+                .as_object()
+                .or_else(|| document["run_limitations"][0]["remedy"].as_object())
+                .ok_or_else(|| format!("{args:?}: missing remedy: {document}"))?;
+            assert_eq!(remedy["command"], "ripr explain", "{args:?}: {document}");
+            assert_eq!(
+                remedy["alternatives"],
+                serde_json::json!([]),
+                "{args:?}: {document}"
+            );
+        }
     }
     assert!(
         attempt_ids(root).is_empty(),
@@ -3758,6 +3813,130 @@ fn pilot_and_brief_withhold_the_should_panic_limitation() -> Result<(), String> 
             );
         }
     }
+    Ok(())
+}
+
+#[test]
+fn unchanged_continue_restarts_only_the_selected_seam_and_preserves_the_attempt()
+-> Result<(), String> {
+    let fixture = Fixture::two_seam("unchanged continue")?;
+    let root = &fixture.root;
+    let lib = root.join("src/lib.rs");
+    let changed = std::fs::read_to_string(&lib).map_err(|e| e.to_string())?;
+    assert_eq!(changed.matches(">=").count(), 2);
+    std::fs::write(&lib, changed.replace(">=", ">")).map_err(|e| e.to_string())?;
+    run_git(root, &["add", "src/lib.rs"])?;
+    git_commit(root, "baseline before both boundary changes")?;
+    std::fs::write(&lib, changed).map_err(|e| e.to_string())?;
+    run_git(root, &["add", "src/lib.rs"])?;
+    git_commit(root, "include equality at both boundaries")?;
+
+    let start = run_ripr(root, &["repair", FIXTURE_SEAM, "--root", "."])?;
+    assert_exit(&start, 0, "start selected seam");
+    let old_id = attempt_id_from_before(&start)?;
+    let tests = root.join("tests/pricing.rs");
+    let original = std::fs::read_to_string(&tests).map_err(|e| e.to_string())?;
+    let weak = FIXTURE_BOUNDARY_TEST.replace(
+        "assert_eq!(discounted_total(100, 100), 90)",
+        "assert_eq!(discounted_total(200, 100), 190)",
+    );
+    std::fs::write(&tests, format!("{original}{weak}")).map_err(|e| e.to_string())?;
+    let first = run_ripr(root, &["continue", "--root", "."])?;
+    assert_exit(&first, 0, "finish weak edit");
+    let text = stdout_text(&first);
+    assert!(
+        text.contains("weak -> weak") && text.contains("unchanged"),
+        "{text}"
+    );
+    let retained = root.join("target/ripr/repair-attempts").join(&old_id);
+    let old_files = tree_snapshot(&retained)?;
+    assert!(!old_files.is_empty());
+    let next = text
+        .lines()
+        .find_map(|line| line.strip_prefix("Restart: "))
+        .ok_or_else(|| format!("missing restart command for the terminal attempt:\n{text}"))?;
+    assert!(
+        text.contains("stash")
+            && text.contains("tests/pricing.rs")
+            && !text.contains("rerun agent verify"),
+        "{text}"
+    );
+    let words = printed_words::printed_words(next)?;
+    let (program, args) = words.split_first().ok_or("empty restart command")?;
+    assert_eq!(program, "ripr");
+
+    run_git(root, &["stash", "push", "--", "tests/pricing.rs"])?;
+    let restart = run_ripr(
+        root.parent().ok_or("fixture has no parent")?,
+        &args.iter().map(String::as_str).collect::<Vec<_>>(),
+    )?;
+    assert_exit(
+        &restart,
+        0,
+        "follow printed restart from outside the repository",
+    );
+    let new_id = attempt_id_from_before(&restart)?;
+    assert_ne!(new_id, old_id);
+    assert_eq!(read_manifest(root, &new_id)?["seam_id"], FIXTURE_SEAM);
+    run_git(root, &["stash", "apply"])?;
+    assert_eq!(
+        std::fs::read_to_string(&tests).map_err(|e| e.to_string())?,
+        format!("{original}{weak}")
+    );
+    std::fs::write(&tests, format!("{original}{FIXTURE_BOUNDARY_TEST}"))
+        .map_err(|e| e.to_string())?;
+    let strong = run_ripr(root, &["continue", "--attempt", &new_id, "--root", "."])?;
+    assert_exit(&strong, 0, "finish strengthened test");
+    let improved = stdout_text(&strong);
+    assert!(
+        improved.contains("weak -> exposed") && !improved.contains("Restart: "),
+        "{improved}"
+    );
+    assert_eq!(
+        tree_snapshot(&retained)?,
+        old_files,
+        "the completed attempt must remain byte-identical"
+    );
+    Ok(())
+}
+
+/// Control for the restart above: a weak edit at the changed boundary leaves
+/// a related weakly asserting test, so the repair gate refuses a new attempt
+/// for the seam and status withholds its restart. The finish must not print a
+/// start the same build refuses.
+#[test]
+fn unchanged_continue_withholds_the_restart_the_gate_refuses() -> Result<(), String> {
+    let fixture = Fixture::two_seam("unchanged continue withheld")?;
+    let root = &fixture.root;
+    let lib = root.join("src/lib.rs");
+    let changed = std::fs::read_to_string(&lib).map_err(|e| e.to_string())?;
+    std::fs::write(&lib, changed.replace(">=", ">")).map_err(|e| e.to_string())?;
+    run_git(root, &["add", "src/lib.rs"])?;
+    git_commit(root, "baseline before both boundary changes")?;
+    std::fs::write(&lib, changed).map_err(|e| e.to_string())?;
+    run_git(root, &["add", "src/lib.rs"])?;
+    git_commit(root, "include equality at both boundaries")?;
+
+    let start = run_ripr(root, &["repair", FIXTURE_SEAM, "--root", "."])?;
+    assert_exit(&start, 0, "start selected seam");
+    let tests = root.join("tests/pricing.rs");
+    let original = std::fs::read_to_string(&tests).map_err(|e| e.to_string())?;
+    let weak = FIXTURE_BOUNDARY_TEST.replace(
+        "assert_eq!(discounted_total(100, 100), 90)",
+        "assert!(discounted_total(100, 100) > 0)",
+    );
+    std::fs::write(&tests, format!("{original}{weak}")).map_err(|e| e.to_string())?;
+    let finish = run_ripr(root, &["continue", "--root", "."])?;
+    assert_exit(&finish, 0, "finish weak boundary edit");
+    let text = stdout_text(&finish);
+    assert!(
+        text.contains("weak -> weak") && text.contains("unchanged"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("Restart: ") && !text.contains("--phase before"),
+        "the finish printed a start the repair gate refuses:\n{text}"
+    );
     Ok(())
 }
 

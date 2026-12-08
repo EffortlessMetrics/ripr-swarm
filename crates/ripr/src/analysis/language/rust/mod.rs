@@ -712,7 +712,14 @@ fn may_be_unreached(
                 ("autoexamples", "example"),
             ]
             .iter()
-            .any(|(key, section)| !workspace::discovers_targets(&manifest, key, section))
+            .any(|(key, section)| {
+                !workspace::discovers_targets(
+                    &manifest,
+                    || committed_inherited_edition(root, &manifest, package_dir),
+                    key,
+                    section,
+                )
+            })
         });
     }
     // A binary root: `src/main.rs`, `src/bin/x.rs` or `src/bin/x/main.rs`.
@@ -740,9 +747,14 @@ fn may_be_unreached(
         // With bin discovery off only declared binaries build; the walk
         // roots every declared one, so a suspect costs a parse and never
         // drops a built binary (#15877).
-        return manifest_at(package_dir)
-            .flatten()
-            .is_some_and(|manifest| !workspace::discovers_targets(&manifest, "autobins", "bin"));
+        return manifest_at(package_dir).flatten().is_some_and(|manifest| {
+            !workspace::discovers_targets(
+                &manifest,
+                || committed_inherited_edition(root, &manifest, package_dir),
+                "autobins",
+                "bin",
+            )
+        });
     }
     let module_name = match file_name {
         "lib.rs" | "main.rs" | "build.rs" => return false,
@@ -750,6 +762,20 @@ fn may_be_unreached(
         _ => file_name.trim_end_matches(".rs"),
     };
     !mentioned.mentions(&owning_manifest_dir(root, path, manifests), module_name)
+}
+
+/// The `[workspace.package] edition` a target manifest inherits, read
+/// through the committed-source overlay the suspect check uses (#17260).
+fn committed_inherited_edition(
+    root: &Path,
+    manifest: &toml::Value,
+    package_dir: &Path,
+) -> Option<u32> {
+    let package = manifest.get("package")?.as_table()?;
+    workspace::inherited_workspace_edition(package_dir, package, |dir| {
+        let bytes = committed_source::read_source_bytes(root, &dir.join("Cargo.toml")).ok()??;
+        String::from_utf8(bytes).ok()?.parse::<toml::Table>().ok()
+    })
 }
 
 pub(crate) fn diff_changed_rust_line_limit() -> Result<usize, String> {
@@ -2426,6 +2452,20 @@ fn unsearched_reach_next_step(finding: &mut Finding) {
     );
 }
 
+/// Plain-language index-scope disclosure for #5316 reach abstention.
+fn partial_index_reach_scope_note(
+    mode: AnalysisMode,
+    include_unchanged_tests: bool,
+) -> &'static str {
+    if matches!(mode, AnalysisMode::Instant) {
+        "instant mode indexes the changed diff's Rust files (plus module context), not unchanged test files"
+    } else if !include_unchanged_tests {
+        "unchanged test files are excluded from the index (--no-unchanged-tests or [analysis] include_unchanged_tests = false)"
+    } else {
+        "the diff-scoped index did not include every analyzable Rust file"
+    }
+}
+
 fn replace_unresolved_reach_advice(finding: &mut Finding, next_step: String) {
     finding.recommended_next_step = Some(next_step);
     if let Some(limit) = finding.static_limit_kind {
@@ -2775,6 +2815,7 @@ impl RustAdapter {
             options,
             oracle_policy,
             changed_files,
+            false,
             enabled_languages,
             &crate::config::RustLanguageConfig::default(),
             &crate::config::LanguagesConfig::default(),
@@ -2784,11 +2825,16 @@ impl RustAdapter {
     /// `language_config` carries the preview adapters' generated-name and
     /// excluded-directory authorities, so the partition never budgets, selects
     /// or names over-limit a preview file no adapter would count (#13641).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "policy:11550: the complete patch is known before language filtering"
+    )]
     pub(crate) fn analyze_diff_for_languages_with_rust_config(
         &self,
         options: &AnalysisOptions,
         oracle_policy: &OraclePolicy,
         changed_files: &[ChangedFile],
+        single_file_patch: bool,
         enabled_languages: &[LanguageId],
         rust_config: &crate::config::RustLanguageConfig,
         language_config: &crate::config::LanguagesConfig,
@@ -3301,6 +3347,23 @@ impl RustAdapter {
             analyzable_rust_files.len(),
             !unreadable_unchanged_paths.is_empty(),
         );
+        let index_file_set: std::collections::BTreeSet<&PathBuf> = index_files.iter().collect();
+        // #5316: instant (and any run with unchanged tests excluded) must not
+        // emit definite `no_static_path` without searching omitted test files.
+        // #5320 name-admitted dependent scope also leaves files unindexed on
+        // purpose; withholding there would break narrowed/full parity.
+        let partial_index_from_selection =
+            matches!(options.mode, AnalysisMode::Instant) || !options.include_unchanged_tests;
+        let unindexed_test_reach_possible =
+            dependent_scope.is_none() && partial_index_from_selection && !workspace_index_complete;
+        // An unchanged source file with an inline `#[cfg(test)]` module is the
+        // common Rust layout, so names alone cannot decide. Unindexed files
+        // are read for test attributes only when a finding would otherwise
+        // read a definite no-path. A default example or bench root whose
+        // tests `cargo test` never runs is no such file (#14972, #15262).
+        let mut unindexed_tests_present: Option<bool> = None;
+        let partial_index_reach_scope_note =
+            partial_index_reach_scope_note(options.mode, options.include_unchanged_tests);
 
         // #2972: one path-dependency edge context per classification pass,
         // consumed by the cross-crate owner-call admit in
@@ -3341,6 +3404,7 @@ impl RustAdapter {
                 .as_ref()
                 .map(|adjacency| classify::DependencyEdgeContext {
                     test_host_manifests: Default::default(),
+                    functions_by_name: Default::default(),
                     adjacency,
                     manifest_dir_prefixes: &manifest_dir_prefixes,
                     index: &index,
@@ -3434,6 +3498,11 @@ impl RustAdapter {
                     changed.path.to_string_lossy().replace('\\', "/"),
                     verification_lines,
                 ));
+            }
+            if single_file_patch
+                && classify::reversed_integer_guard(&options.root, changed, &index).is_some()
+            {
+                continue;
             }
             let probes = analysis_probes::probes_for_file_with_relations(
                 &options.root,
@@ -3821,6 +3890,29 @@ impl RustAdapter {
                 // #8999: after the witness searches, so a concrete pointer
                 // they found stays; proc-macro `no_static_path` is unknown.
                 classifier::withhold_proc_macro_no_path_as_unknown(&mut finding, &index);
+                if unindexed_test_reach_possible
+                    && finding.class == ExposureClass::NoStaticPath
+                    && finding.static_limit_kind.is_none()
+                    && *unindexed_tests_present.get_or_insert_with(|| {
+                        let holders: Vec<&PathBuf> = analyzable_rust_files
+                            .iter()
+                            .filter(|path| !index_file_set.contains(path))
+                            .filter(|path| {
+                                rust_index::unindexed_file_may_hold_rust_tests(&options.root, path)
+                            })
+                            .collect();
+                        let skipped = crate::analysis::facts::unindexed_files_in_skipped_targets(
+                            &options.root,
+                            holders.iter().copied(),
+                        );
+                        holders.iter().any(|path| !skipped.contains(*path))
+                    })
+                {
+                    classifier::withhold_unindexed_test_reach_as_unknown(
+                        &mut finding,
+                        partial_index_reach_scope_note,
+                    );
+                }
                 // Name unresolved custom assertion macros only after reach has
                 // already been established and no recognized oracle observes
                 // the seam. This is an oracle limitation, not macro expansion

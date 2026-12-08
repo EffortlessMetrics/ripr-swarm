@@ -3,14 +3,19 @@ use std::collections::BTreeSet;
 use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 struct TempRepo(PathBuf);
 
 impl TempRepo {
     fn new(label: &str) -> Result<Self, Box<dyn Error>> {
-        let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-        let path = std::env::temp_dir().join(format!("ripr-{label}-{stamp}"));
+        // A clock stamp is not unique across concurrent nextest processes
+        // (#17292); `tempfile` creates the root exclusively.
+        let parent = std::env::temp_dir();
+        fs::create_dir_all(&parent)?;
+        let path = tempfile::Builder::new()
+            .prefix(&format!("ripr-{label}-"))
+            .tempdir_in(&parent)?
+            .keep();
         fs::create_dir_all(path.join("src"))?;
         fs::write(
             path.join("Cargo.toml"),

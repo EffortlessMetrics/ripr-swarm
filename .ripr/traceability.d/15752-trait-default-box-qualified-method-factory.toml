@@ -1,0 +1,18 @@
+# A changed trait default gets no direct owner credit from a call on a plain
+# `Box<Override>`, a trait-qualified `Trait::method(&*s)` on a boxed override,
+# or a method-call factory returning `dyn Trait`; the same shapes on a type
+# that keeps the default keep their credit (#15752).
+[[extend]]
+id = "RIPR-SPEC-0001"
+tests = [
+  "crates/ripr/tests/rust_trait_default_override_receivers.rs::a_box_without_dyn_runs_the_boxed_override",
+  "crates/ripr/tests/rust_trait_default_override_receivers.rs::a_trait_qualified_call_on_a_boxed_override_runs_it",
+  "crates/ripr/tests/rust_trait_default_override_receivers.rs::a_method_call_factory_returning_a_trait_object_may_run_the_override",
+  "crates/ripr/tests/rust_trait_default_override_receivers.rs::a_box_without_dyn_of_a_default_type_keeps_credit",
+  "crates/ripr/tests/rust_trait_default_override_receivers.rs::a_trait_qualified_call_on_a_boxed_default_type_keeps_credit",
+  "crates/ripr/tests/rust_trait_default_override_receivers.rs::a_method_call_factory_returning_a_default_type_keeps_credit",
+]
+code = [
+  "crates/ripr/src/analysis/classify/related_tests/dispatch_target.rs",
+  "crates/ripr/src/analysis/classify/owner_pin/dyn_box.rs",
+]

@@ -148,11 +148,8 @@ fn input_for_root(root: &Path) -> ReportPacketIndexInput {
 }
 
 fn temp_root(name: &str) -> Result<PathBuf, String> {
-    let millis = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|err| format!("system clock before unix epoch: {err}"))?
-        .as_millis();
-    let root = std::env::temp_dir().join(format!("ripr-report-packet-index-{name}-{millis}"));
+    let suffix = crate::testing::unique_temp_suffix();
+    let root = std::env::temp_dir().join(format!("ripr-report-packet-index-{name}-{suffix}"));
     std::fs::create_dir_all(&root).map_err(|err| {
         format!(
             "create temp report-packet index root {} failed: {err}",

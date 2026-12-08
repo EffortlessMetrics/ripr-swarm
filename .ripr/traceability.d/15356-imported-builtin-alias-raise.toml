@@ -1,0 +1,24 @@
+# An exact `match=` context on an imported raised class credits the swap only
+# when the defining module binds the class by a class statement of its own
+# (#15356 residual).
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/imported_raise_class_tests.rs::an_imported_class_not_known_to_be_its_own_class_credits_nothing",
+  "crates/ripr/src/analysis/language/python/imported_raise_class_tests.rs::distinct_fact_reads_a_class_statement_and_never_a_builtin_alias",
+  "crates/ripr/tests/python_imported_raise_class_sole_site.rs::a_match_context_on_an_imported_alias_of_a_builtin_stays_a_gap",
+  "crates/ripr/tests/python_imported_raise_class_sole_site.rs::a_match_context_on_an_imported_class_of_its_own_is_exposed",
+]
+fixtures = [
+  "fixtures/python_imported_builtin_alias_raise_match",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/message_pin.rs",
+  "crates/ripr/src/analysis/language/python/exception_variant.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/python_imported_builtin_alias_raise_match",
+]

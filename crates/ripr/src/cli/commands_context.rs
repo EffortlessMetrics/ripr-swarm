@@ -304,6 +304,28 @@ pub(super) fn write_stdout_chunked(text: &str) -> Result<(), String> {
     }
 }
 
+/// Error-message markers produced when the reading end of a stdout pipe has
+/// closed: `EPIPE` on Unix, `ERROR_NO_DATA` (232) or `ERROR_BROKEN_PIPE`
+/// (109) on Windows.
+pub const CLOSED_PIPE_MARKERS: [&str; 3] = ["Broken pipe", "(os error 232)", "(os error 109)"];
+
+const CLOSED_STDOUT_WRITE_PREFIXES: [&str; 3] = [
+    "write to stdout failed",
+    "flush stdout failed",
+    "write repo exposure JSON failed",
+];
+
+/// A typed stdout write error whose cause is a closed pipe, as produced by
+/// the chunked stdout writers and the streamed repo-exposure JSON writer.
+pub fn is_closed_stdout_error(message: &str) -> bool {
+    CLOSED_STDOUT_WRITE_PREFIXES
+        .iter()
+        .any(|prefix| message.starts_with(prefix))
+        && CLOSED_PIPE_MARKERS
+            .iter()
+            .any(|marker| message.contains(marker))
+}
+
 /// Typed refusal for a [`load_for_root`] failure (#6834, shared #7331).
 ///
 /// A present-but-unloadable config entry is `config_invalid`. No config
@@ -397,12 +419,7 @@ fn refuse_json_envelope_checked_with_format(
         },
         &error,
     );
-    match rendered {
-        Ok(document) => {
-            write_stdout_refusal_json(crate::output::compact_json::finish(document, &format))?
-        }
-        Err(render) => return Err(render),
-    }
+    write_stdout_refusal_json(crate::output::compact_json::finish(rendered?, &format))?;
     Ok(error.to_string())
 }
 

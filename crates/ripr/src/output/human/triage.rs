@@ -266,7 +266,7 @@ pub(crate) fn select_human_triage<'a>(
     }
     let state = selected.map_or_else(
         || {
-            if output.no_scope_provided {
+            if output.no_scope_provided || explicit_range_is_empty(output) {
                 HumanTriageState::MissingScope
             } else if !output.findings.is_empty() && visible_findings == 0 {
                 HumanTriageState::NoActionableGap
@@ -296,6 +296,30 @@ pub(crate) fn select_human_triage<'a>(
             .filter(|finding| selected.is_none_or(|chosen| chosen.id != finding.id))
             .collect(),
     }
+}
+
+/// #17012: an explicit `--base` whose Git range holds no analyzable changed
+/// file is the same empty range the default base reports as missing scope
+/// (`no_scope_provided` is set only for a default-scope run, RIPR-SPEC-0083).
+/// Without this, the explicit range fell through to `StaticLimited`, so the
+/// human render printed no `Safe next action` and the canonical next action
+/// named a static limitation for a run that analyzed nothing. The predicate
+/// needs a loaded Git range (`analyzed_revisions`), so an empty `--diff FILE`
+/// keeps its own disclosure, and no preview-language or per-language run, so
+/// a diff that changed only non-Rust source is not reported as empty.
+pub(crate) fn explicit_range_is_empty(output: &CheckOutput) -> bool {
+    !output.no_scope_provided
+        && output.findings.is_empty()
+        && output.base.is_some()
+        && output.analyzed_revisions.is_some()
+        && output.preview_language_advisories.is_empty()
+        && output.language_runs.is_empty()
+        && output.analysis_outcome.as_ref().is_some_and(|outcome| {
+            matches!(
+                outcome.kind,
+                crate::analysis_outcome::AnalysisOutcomeKind::NoScope
+            ) && outcome.counts.changed_file_count == 0
+        })
 }
 
 /// #15313: the one all-clear decision behind `State: no test gap found`. The
@@ -874,6 +898,16 @@ pub(crate) fn render_human_triage(
             }
         }
     }
+    // First run only: the full Evidence legend once, after the top finding
+    // and its routes, never between the finding and its next step (#10481).
+    // Only a run that printed a finding digest gets it; empty, base-side and
+    // suppressed runs have no evidence line for it to explain.
+    if triage.selected.is_some()
+        && let Some(legend) = super::sections::evidence_legend_block(config)
+    {
+        out.push_str("  Evidence terms:\n");
+        out.push_str(legend);
+    }
     // #2567: the default human render is the release-facing surface, so it must
     // not claim a hidden remainder that does not exist. `Hidden:` plus a literal
     // `0 lower-priority finding(s) omitted` reads as suppressed evidence and was
@@ -1450,7 +1484,8 @@ fn repair_already_noticed(navigation: &crate::app::FindingNavigation) -> bool {
 /// start for this finding. Refusals that name a route or a recovery
 /// (`SeveralBindingSeams`, `SeveralSpotsOnChangedLine`, `Ineligible`, `SeamLimit`, `ClassificationFailed`,
 /// `LookupBudgetSpent`,
-/// `GapRouteUnavailable`, `SeamRouteUnavailable`, `PathCommitUnsafe`, `ConfigUnreadable`, and `NoBindingSeam` with seams
+/// `GapRouteUnavailable`, `SeamRouteUnavailable`, `PathCommitUnsafe`, `ConfigUnreadable`,
+/// `SubdirectoryRoot` (the start runs from the Git top-level it names, #16428), and `NoBindingSeam` with seams
 /// in the file, which points at `ripr pilot`) must not sit beside "ripr has no
 /// repair route".
 fn names_no_route(navigation: &crate::app::FindingNavigation) -> bool {
@@ -1468,6 +1503,8 @@ fn names_no_route(navigation: &crate::app::FindingNavigation) -> bool {
                 | RepairRouteRefusal::PathCommitUnsafe(_)
                 | RepairRouteRefusal::ConfigUnreadable
                 | RepairRouteRefusal::UnbornHead { .. }
+                | RepairRouteRefusal::SubdirectoryRoot { .. }
+                | RepairRouteRefusal::PatchHasNoRevisions
         )
     ) && !matches!(
         navigation.repair_route_refusal(),
@@ -2252,34 +2289,25 @@ fn typescript_named_limitation_why(finding: &Finding) -> Option<String> {
         .map(str::to_string)
 }
 
-/// #4216 row 1: Python has no structured preview packet, so the generic
-/// "complete the missing repair-packet fields" line told the operator to do
-/// something they cannot, and pilot, first-pr and status each routed back to
-/// another command. The Python repair card (`python_repair_card`) is the one
-/// authority on whether a Python finding carries a repair route: with a card,
-/// its suggested test and verify command are the route; without one, no ripr
-/// command will route the finding, so the line says why and names the only
-/// step left, a manual test or check. An exposed finding has nothing to repair.
-fn python_preview_safe_action(finding: &Finding, recommend_repair_start: bool) -> String {
-    if finding.class == ExposureClass::Exposed {
-        return EXPOSED_PREVIEW_SAFE_ACTION.to_string();
-    }
-    if python_repair_card(finding).is_some() {
-        if recommend_repair_start {
-            // #10709: one recommended route, the by-hand edit named once.
-            return format!(
-                "  Safe next action: preview-language evidence is advisory. Recommended: {GAP_REPAIR_START_RECOMMENDATION}; alternative, by hand: apply the next step below to the suggested test and run its verify command before relying on it\n"
-            );
-        }
-        return "  Safe next action: preview-language evidence is advisory; apply the next step below to the suggested test and run its verify command before relying on it\n".to_string();
+/// Shared reason a Python preview finding has no complete repair packet
+/// (#17046). Reused by `python_preview_safe_action` and the check repair-route
+/// refusal so both surfaces name the same packet state instead of claiming the
+/// finding has no gap ID.
+pub(crate) fn python_no_repair_packet_reason(finding: &Finding) -> Option<String> {
+    if finding.language != Some(LanguageId::Python)
+        || finding.class == ExposureClass::Exposed
+        || python_repair_card(finding).is_some()
+    {
+        return None;
     }
     if let Some(kind) = finding.static_limit_kind.as_ref() {
-        return format!(
-            "  Safe next action: static limitation `{}` keeps this Python preview finding from a repair card, so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; check by hand whether a test observes this change, then rerun `ripr check`\n",
-            kind.as_str()
-        );
+        return Some(format!("static limitation `{}`", kind.as_str()));
     }
-    let (reason, manual_step) = if finding.class == ExposureClass::NoStaticPath {
+    Some(python_no_repair_card_reason_and_step(finding).0)
+}
+
+fn python_no_repair_card_reason_and_step(finding: &Finding) -> (String, &'static str) {
+    if finding.class == ExposureClass::NoStaticPath {
         (
             "no Python test reaches this code".to_string(),
             "add a test that calls it by hand",
@@ -2326,7 +2354,37 @@ fn python_preview_safe_action(finding: &Finding, recommend_repair_start: bool) -
             "its test placement or related-test evidence is incomplete".to_string(),
             "add or strengthen a test by hand",
         )
-    };
+    }
+}
+
+/// #4216 row 1: Python has no structured preview packet, so the generic
+/// "complete the missing repair-packet fields" line told the operator to do
+/// something they cannot, and pilot, first-pr and status each routed back to
+/// another command. The Python repair card (`python_repair_card`) is the one
+/// authority on whether a Python finding carries a repair route: with a card,
+/// its suggested test and verify command are the route; without one, no ripr
+/// command will route the finding, so the line says why and names the only
+/// step left, a manual test or check. An exposed finding has nothing to repair.
+fn python_preview_safe_action(finding: &Finding, recommend_repair_start: bool) -> String {
+    if finding.class == ExposureClass::Exposed {
+        return EXPOSED_PREVIEW_SAFE_ACTION.to_string();
+    }
+    if python_repair_card(finding).is_some() {
+        if recommend_repair_start {
+            // #10709: one recommended route, the by-hand edit named once.
+            return format!(
+                "  Safe next action: preview-language evidence is advisory. Recommended: {GAP_REPAIR_START_RECOMMENDATION}; alternative, by hand: apply the next step below to the suggested test and run its verify command before relying on it\n"
+            );
+        }
+        return "  Safe next action: preview-language evidence is advisory; apply the next step below to the suggested test and run its verify command before relying on it\n".to_string();
+    }
+    if let Some(kind) = finding.static_limit_kind.as_ref() {
+        return format!(
+            "  Safe next action: static limitation `{}` keeps this Python preview finding from a repair card, so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; check by hand whether a test observes this change, then rerun `ripr check`\n",
+            kind.as_str()
+        );
+    }
+    let (reason, manual_step) = python_no_repair_card_reason_and_step(finding);
     format!(
         "  Safe next action: this Python preview finding has no repair card ({reason}), so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; {manual_step}, then rerun `ripr check`\n"
     )
