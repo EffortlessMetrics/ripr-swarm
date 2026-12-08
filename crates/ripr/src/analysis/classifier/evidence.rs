@@ -1113,7 +1113,18 @@ impl ClassifiedProbeEvidence {
             // with only the changed line swapped back, which holds only when
             // the diff changes no other line of the owner.
             .filter(|pin| pin.closed_guard_old_line_matches(context.owner_sole_change.as_deref()))
-            .filter(|pin| pin.err_variant_old_owner_established(context.owner_removes_unpaired));
+            .filter(|pin| {
+                // #17305: the new text of the owner's only changed line.
+                let sole_change = context
+                    .owner_sole_change
+                    .as_deref()
+                    .zip(context.owner_fn)
+                    .and_then(|(old, owner)| {
+                        let line = context.probe.location.line.checked_sub(owner.start_line)?;
+                        Some((old, owner.body.lines().nth(line)?))
+                    });
+                pin.err_variant_old_owner_established(context.owner_removes_unpaired, sole_change)
+            });
         // RIPR-SPEC-0229: which owner-call input selects a changed arm.
         // A same-named function elsewhere (a trait method on another enum
         // with the same variant names) makes a direct call ambiguous; a
