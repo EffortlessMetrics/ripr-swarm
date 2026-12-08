@@ -411,6 +411,19 @@ mock expectations, and custom `assert_*` helpers.
   a leading limitation, and names no missing discriminator, repair placement
   or repair card. The assertion is not credited; the test may already catch
   the edit, so a card asking for that boundary assertion is not established.
+  Computed inputs on the changed comparison (#17344): the comparison may
+  also read `len(<parameter>)`, whose input is read from a string or bytes
+  literal, that literal repeated by an integer literal (`"a" * 63`) or a
+  list/tuple display. When such an assertion's owner call instead passes a
+  parameter the changed comparison reads an argument static evidence cannot
+  evaluate (`make_label(63)`, `hebrew + geresh`), and every other operand is
+  readable, the finding is withheld the same way with an
+  `unread_bool_boundary_call:` evidence line and a leading limitation naming
+  that parameter. A call whose readable inputs give both comparisons the same
+  value, a parameter the call does not pass, and an assertion on an owner the
+  changed comparison does not read keep the repair card. A parameter counts
+  as unrebound when the owner's parsed body never binds it, so a docstring
+  line such as `:param pos: ...` is not read as a rebinding.
 - `mock.assert_called*` family (`assert_called_once_with`,
   `assert_called_with`, `assert_called`, `assert_not_called`) â†’
   side-effect/call oracle
