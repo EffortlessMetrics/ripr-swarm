@@ -149,6 +149,7 @@ pub(in crate::analysis) use witness::{
 };
 
 mod guard_entry;
+mod let_bound_input;
 mod literal_payload;
 mod tuple_scrutinee;
 pub(in crate::analysis) use guard_entry::{GuardEntry, GuardEntryEvidence, named_integer_bound};
