@@ -22297,7 +22297,8 @@ of the command rows, the workflow rows and `catalog_contract_version`, so a
 release that only changes `product_version` keeps the digest.
 Each command's `workflows` lists the IDs of workflows that use it as a required
 or optional step. Gate flag rows use the check or evaluate section of the
-shared help page. Bare `gate` with flags selects evaluate.
+shared help page. Bare `gate` with no arguments prints help. Evaluator flags can write both decision
+reports, so the row lists them as optional outputs and includes the blocked exit (3).
 A flag's `required` is true only when every usage form of that command names
 it outside `[...]` and outside a `(A|B)` choice; a branch of a choice, or a
 flag only one form uses, reads `false`.

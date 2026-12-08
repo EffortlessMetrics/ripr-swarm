@@ -8,7 +8,12 @@ use std::process::Command;
 
 /// Run the real binary with no stdin, so a command that reads it sees EOF.
 fn run_ripr(args: &[&str]) -> Result<std::process::Output, String> {
+    run_ripr_in(std::path::Path::new("."), args)
+}
+
+fn run_ripr_in(dir: &std::path::Path, args: &[&str]) -> Result<std::process::Output, String> {
     Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .current_dir(dir)
         .args(args)
         .stdin(std::process::Stdio::null())
         .output()
@@ -451,6 +456,79 @@ fn gate_rows_match_the_gate_parsers() -> Result<(), String> {
                 "{args:?}: {stderr}"
             );
         }
+    }
+    Ok(())
+}
+
+/// The bare command has two forms. Its catalog metadata must cover every
+/// status and file the evaluator can produce, while help alone writes nothing.
+#[test]
+fn bare_gate_row_covers_help_and_evaluation() -> Result<(), Box<dyn std::error::Error>> {
+    let document = catalog()?;
+    let gate = document["commands"]
+        .as_array()
+        .ok_or("commands missing")?
+        .iter()
+        .find(|row| row["path"] == "gate")
+        .ok_or("gate missing")?;
+    let empty = tempfile::tempdir()?;
+    let help = run_ripr_in(empty.path(), &["gate"])?;
+    assert_eq!(help.status.code(), Some(0));
+    assert!(String::from_utf8(help.stdout)?.contains("Usage: ripr gate evaluate"));
+    assert_eq!(std::fs::read_dir(empty.path())?.count(), 0);
+
+    let guidance = include_bytes!(
+        "../../../fixtures/boundary_gap/expected/pr-guidance/exact-line/comments.json"
+    );
+    for (input, mode, code, status) in [
+        (guidance.as_slice(), None, 0, "advisory"),
+        (guidance.as_slice(), Some("acknowledgeable"), 3, "blocked"),
+        (b"{broken".as_slice(), None, 2, "config_error"),
+    ] {
+        let dir = tempfile::tempdir()?;
+        std::fs::write(dir.path().join("input.json"), input)?;
+        let mut args = vec!["gate", "--pr-guidance", "input.json"];
+        if let Some(mode) = mode {
+            args.extend(["--mode", mode]);
+        }
+        let run = run_ripr_in(dir.path(), &args)?;
+        assert_eq!(
+            run.status.code(),
+            Some(code),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        let report = dir.path().join("target/ripr/reports");
+        let decision: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(report.join("gate-decision.json"))?)?;
+        assert_eq!(decision["status"], status);
+        assert_eq!(decision["mode"], mode.unwrap_or("visible-only"));
+        assert!(!std::fs::read_to_string(report.join("gate-decision.md"))?.is_empty());
+    }
+    let malformed = run_ripr_in(empty.path(), &["gate", "--pr-guidance"])?;
+    assert_eq!(malformed.status.code(), Some(2));
+    assert_eq!(std::fs::read_dir(empty.path())?.count(), 0);
+
+    assert_eq!(gate["operation"], "writes-artifacts");
+    assert_eq!(gate["writes_json_artifacts"], true);
+    assert_eq!(
+        gate["exit"],
+        serde_json::json!({"kind":"gate_evaluate","completed":0,"config_error":2,"blocked":3})
+    );
+    assert!(gate["outputs"]["default"].is_null());
+    let outputs = gate["outputs"]["optional"]
+        .as_array()
+        .ok_or("optional outputs missing")?;
+    for path in [
+        "target/ripr/reports/gate-decision.json",
+        "target/ripr/reports/gate-decision.md",
+    ] {
+        assert!(
+            outputs
+                .iter()
+                .any(|role| role.as_str().is_some_and(|s| s.contains(path))),
+            "{path}"
+        );
     }
     Ok(())
 }
