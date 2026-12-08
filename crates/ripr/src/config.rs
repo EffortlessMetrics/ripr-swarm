@@ -17,6 +17,7 @@ use std::path::{Component, Path, PathBuf};
 
 mod deprecation;
 mod diagnostic;
+mod inert_sections;
 pub(crate) mod language_detection;
 mod model;
 #[cfg(test)]
@@ -952,9 +953,20 @@ fn parse_config_diagnostic_with(
             crate::bounded_input::MAX_METADATA_TOML_BYTES / (1024 * 1024)
         ))));
     }
-    let (raw, warnings) = keys.deserialize(text)?;
+    let (raw, mut warnings) = keys.deserialize(text)?;
+    let sections = inert_sections::LanguageSections::of(&raw);
     let mut config = RiprConfig::from_raw(raw, text, uncompiled)?;
-    config.deprecation_warnings = warnings;
+    if config.languages_enabled_explicit {
+        let languages = &config.languages;
+        let listed: Vec<LanguageId> = languages
+            .enabled
+            .iter()
+            .chain(&languages.uncompiled_configured)
+            .copied()
+            .collect();
+        warnings.extend(sections.warnings(&listed));
+    }
+    config.load_warnings = warnings;
     Ok(config)
 }
 
