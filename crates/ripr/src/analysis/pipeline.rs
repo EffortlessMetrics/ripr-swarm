@@ -424,16 +424,19 @@ pub(crate) fn run_diff_pipeline_with_oracle_policy_and_rust_config(
                 })
             })
         });
+        let from_head = loaded.effective_base.is_some();
         let result = committed_source::with_overlay(overlay.clone(), || {
-            run_pipeline_for_diff_text_with_language_config(
-                options,
-                oracle_policy,
-                languages,
-                rust_config,
-                language_config,
-                intake,
-                &loaded.text,
-            )
+            super::linguist_attributes::with_attributes_from_head(from_head, || {
+                run_pipeline_for_diff_text_with_language_config(
+                    options,
+                    oracle_policy,
+                    languages,
+                    rust_config,
+                    language_config,
+                    intake,
+                    &loaded.text,
+                )
+            })
         });
         let analyzed_revisions = match probes {
             Some(handle) => handle.join().ok(),
@@ -1614,6 +1617,15 @@ fn run_pipeline_for_diff_text_with_language_config(
     if out_of_scope.count > 0 && changed_files.is_empty() && !refused_in_scope {
         return Err(scope_matched_nothing_error(diff_scope, &out_of_scope));
     }
+    // Files the repository marks `linguist-generated`/`linguist-vendored`
+    // in .gitattributes are requested scope, like `--exclude`: named in a
+    // scope note, never analyzed, never counted as skipped coverage.
+    let linguist = super::linguist_attributes::partition_linguist_marked(
+        &options.root,
+        changed_files,
+        options.git_timeout,
+    )?;
+    let changed_files = linguist.kept;
     // #10796: the scoped intake completed — publish the adapter-facing scoped
     // file count and the out-of-scope count. These are intake quantities, not
     // raw Git path counts and not adapter result counts.
@@ -1638,6 +1650,8 @@ fn run_pipeline_for_diff_text_with_language_config(
     if out_of_scope.count > 0 {
         limitations.push(out_of_scope_limitation(diff_scope, &out_of_scope)?);
     }
+    limitations.extend(linguist.note);
+    configured_exclusions.extend(linguist.exclusions);
     let mut harness_projections: Vec<crate::analysis::harness_projection::TestHarnessProjection> =
         Vec::new();
     let deleted_file_count = parsed_diff.deleted_file_count;

@@ -22138,11 +22138,20 @@ tests = [
   "crates/ripr/src/analysis/language/rust/partial_scope_narrow/tests.rs::a_diff_no_budget_can_select_whole_is_told_to_narrow",
   "crates/ripr/src/analysis/language/rust/partial_scope_narrow/tests.rs::a_diff_a_raise_can_complete_keeps_only_the_raise",
   "crates/ripr/tests/hostile_repos.rs::partial_scope_over_the_analysis_limit_names_the_narrowing_route",
+  "crates/ripr/tests/linguist_attributes_scope.rs::a_linguist_generated_file_has_no_finding_and_is_named_as_requested_scope",
+  "crates/ripr/tests/linguist_attributes_scope.rs::linguist_vendored_and_value_true_also_exclude",
+  "crates/ripr/tests/linguist_attributes_scope.rs::an_unset_or_false_mark_keeps_the_file_analyzed",
+  "crates/ripr/tests/linguist_attributes_scope.rs::an_uncommitted_gitattributes_edit_cannot_hide_a_committed_change",
+  "crates/ripr/src/analysis/linguist_attributes_tests.rs::set_and_true_mark_a_path_and_everything_else_leaves_it_analyzed",
+  "crates/ripr/src/analysis/linguist_attributes_tests.rs::a_path_with_both_marks_reports_generated_once",
+  "crates/ripr/src/analysis/linguist_attributes_tests.rs::other_attributes_and_truncated_records_mark_nothing",
+  "crates/ripr/src/analysis/linguist_attributes_tests.rs::attribute_names_are_the_linguist_spellings",
 ]
 fixtures = []
 code = [
   "crates/ripr/src/analysis/language/rust/partial_scope_narrow.rs",
   "crates/ripr/src/analysis/diff_scope_filter.rs",
+  "crates/ripr/src/analysis/linguist_attributes.rs",
   "crates/ripr/src/analysis/pipeline.rs",
   "crates/ripr-contract/src/analysis_outcome.rs",
   "crates/ripr/src/cli/commands/check.rs",
