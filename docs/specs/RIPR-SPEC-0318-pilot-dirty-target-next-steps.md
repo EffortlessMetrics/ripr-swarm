@@ -116,8 +116,8 @@ files only, relative to the analyzed root (`../...` outside it).
    refuses ("attempt root ... is not the exact Git top-level") whatever is
    committed, so no commit step and no start are shown. This includes a
    nested Cargo project the enclosing package does not claim, whose dirty
-   files all sit inside the root: check's top-level gate keeps that root
-   (#15488), but the attempt does not, so an in-root commit cannot clear it. Both surfaces print `ripr check`'s
+   files all sit inside the root: an in-root commit cannot clear it. Both
+   surfaces print `ripr check`'s
    subdirectory advisory: `no repair start offered: this root is not the
    exact Git top-level (<top>), and a repair attempt starts only there; ...`.
    The terminal prints it as `repair this gap: <advisory>` and as the only
@@ -144,19 +144,19 @@ files only, relative to the analyzed root (`../...` outside it).
    named once. It replaces the Rule 1 line when both apply.
 4. **Dirty premise naming a file outside the root.** Such a path (`../...`)
    exists only below the Git top-level, where the attempt refuses. This
-   includes a nested Cargo project the enclosing package does not claim:
-   check's top-level gate keeps that root (#15488), but the attempt does not.
+   includes a nested Cargo project the enclosing package does not claim.
    Pilot prints no copyable command naming a path outside the analyzed root,
    and no in-root-only commit as if it cleared the premise. It withholds the
    start with check's subdirectory advisory, naming the exact Git top-level,
    as in case 2.
 
-A clean premise prints no commit step and takes check's own subdirectory
-gate (`enclosing_git_top_level_above`). A plain subdirectory root withholds
-the start with check's subdirectory advisory, as check does. A standalone
-nested Cargo project keeps the start, as check does, although the attempt
-still refuses it there; that check-side policy is tracked separately
-(#16428).
+A clean premise prints no commit step and takes the same gate
+(`exact_git_top_level_above`) that check, the repair route's subdirectory
+refusal and the attempt share. Every root below the exact Git top-level,
+including a workspace member and a standalone nested Cargo project, withholds
+the start with check's subdirectory advisory naming the top-level, because the
+attempt refuses there (#16428, #16498). Rerunning at the named top-level
+prints a start that runs.
 
 A committed change adds no step. The preflight defers a dirty test-surface
 file to the start's exact surface check, and pilot then asks that check
@@ -503,8 +503,7 @@ stop with no `REBASE_HEAD`, unreadable heads).
 - `crates/ripr/src/app/agent_status.rs`: `pilot_withheld_repair_start`
   (the withheld-premise warning; `pilot_repair_command` reads only
   `next.repair_command`).
-- `crates/ripr/src/edit_cage/mod.rs`: `enclosing_git_top_level_above`,
-  `exact_git_top_level_above`.
+- `crates/ripr/src/edit_cage/mod.rs`: `exact_git_top_level_above`.
 
 ## Metrics
 

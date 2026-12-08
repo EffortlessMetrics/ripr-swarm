@@ -408,7 +408,8 @@ pub(crate) fn render_bounded_with_config_and_navigation(
     if output.findings.is_empty() {
         out.push_str(no_findings_line(output));
         out.push_str(&no_behavior_base_hint(output));
-        if output.no_scope_provided {
+        let empty_range = output.no_scope_provided || triage::explicit_range_is_empty(output);
+        if empty_range {
             // The headline (and its base hint, when one prints) is its own
             // paragraph: `Start here:` opens after a blank line here, as it
             // does after the analysis-outcome block on a run with findings.
@@ -420,6 +421,8 @@ pub(crate) fn render_bounded_with_config_and_navigation(
             // #9922: the triage block above already states the empty range
             // and names the compared base in its `Safe next action`, so the
             // note keeps only the caveat it adds instead of saying it twice.
+            // #17012: an explicit base keeps the range note (#9033), which
+            // names the exact `base...HEAD` range the triage line does not.
             if output.no_scope_provided && output.base.is_some() {
                 tail.push_str(EMPTY_RANGE_CAVEAT_NOTE);
             } else {
@@ -745,8 +748,25 @@ pub(super) fn render_header_summary(
                     format!(" ({count} through a test link ripr could not confirm)")
                 }
             };
+            // The same for "no test path": a finding whose producer named a
+            // test entry it could not trace to the change does not claim that
+            // no test reaches it.
+            let untraced = output
+                .findings
+                .iter()
+                .filter(|finding| {
+                    !withheld.contains(finding.id.as_str())
+                        && sections::untraced_reach_no_path_finding(finding)
+                })
+                .count()
+                .min(s.no_static_path);
+            let untraced = if untraced == 0 {
+                String::new()
+            } else {
+                format!(" ({untraced} through a call path ripr could not trace)")
+            };
             let mut classes = format!(
-                "{} appear noticed by tests, {} partly noticed{}, {} reached but not noticed{}, {} no test path",
+                "{} appear noticed by tests, {} partly noticed{}, {} reached but not noticed{}, {} no test path{untraced}",
                 s.exposed,
                 s.weakly_exposed,
                 unconfirmed(
@@ -2051,6 +2071,7 @@ mod no_path_note;
 mod sections;
 mod shared;
 mod triage;
+pub(crate) use triage::python_no_repair_packet_reason;
 
 /// The agent-format refusal record for a refused check run (#14452).
 /// `retry` is a timed run's bounded replay command, when one exists.

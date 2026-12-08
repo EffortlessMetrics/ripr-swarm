@@ -243,8 +243,12 @@ fn fixed_zip(local_zip64: bool) -> Result<Vec<u8>, String> {
     } else {
         "504b030414000000000000002100156a2c42070000000700000005000000612e62696e7061796c6f6164504b0102140314000000000000002100156a2c420700000007000000050000000000000000000000a48100000000612e62696e504b05060000000001000100330000002a0000000000"
     };
-    hex.as_bytes()
-        .chunks_exact(2)
+    let (pairs, rest) = hex.as_bytes().as_chunks::<2>();
+    if !rest.is_empty() {
+        return Err("odd-length hex fixture".to_string());
+    }
+    pairs
+        .iter()
         .map(|pair| {
             let pair = std::str::from_utf8(pair).map_err(|error| error.to_string())?;
             u8::from_str_radix(pair, 16).map_err(|error| error.to_string())

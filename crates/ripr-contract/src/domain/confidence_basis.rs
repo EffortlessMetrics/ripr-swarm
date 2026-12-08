@@ -22,6 +22,9 @@ pub enum ConfidenceCap {
     SyntaxFirstNoTypeResolution,
     /// No related test reaches the owner, so no oracle was inspected.
     NoRelatedTest,
+    /// Related tests exist, but only through heuristic links that are not
+    /// trusted as confirmed reach to the changed owner (#16963).
+    HeuristicRelatedTestOnly,
     /// Related tests exist but none holds a strong (exact-value) oracle.
     OracleBelowStrong,
     /// A strong oracle exists, but no observed call supplies the changed
@@ -45,6 +48,11 @@ pub enum ConfidenceCap {
 pub struct ConfidenceBasisInputs {
     /// Some related test reaches the owner with an oracle-eligible relation.
     pub has_related_test: bool,
+    /// Some related test was linked to the owner, even if only heuristically
+    /// (#16963). When `has_related_test` is `false` and this is `true`, the
+    /// cap is [`ConfidenceCap::HeuristicRelatedTestOnly`] instead of
+    /// [`ConfidenceCap::NoRelatedTest`].
+    pub has_heuristic_related_test: bool,
     /// The strongest oracle matching the changed behavior family is strong
     /// (exact value or exact error variant).
     pub strong_oracle_present: bool,
@@ -60,6 +68,7 @@ impl ConfidenceCap {
             Self::PreviewStagesNotModeled => "preview_stages_not_modeled",
             Self::SyntaxFirstNoTypeResolution => "syntax_first_no_type_resolution",
             Self::NoRelatedTest => "no_related_test",
+            Self::HeuristicRelatedTestOnly => "heuristic_related_test_only",
             Self::OracleBelowStrong => "oracle_below_strong",
             Self::BoundaryInputNotMatched => "boundary_input_not_matched",
             Self::ObservationNotConfirmed => "observation_not_confirmed",
@@ -81,6 +90,7 @@ impl ConfidenceCap {
                 "syntax-first, no type or import resolution".to_string()
             }
             Self::NoRelatedTest => "no related test reaches the changed owner".to_string(),
+            Self::HeuristicRelatedTestOnly => "the related-test link is heuristic only".to_string(),
             Self::OracleBelowStrong => {
                 "related tests hold no exact-value oracle (weak or smoke assertion)".to_string()
             }
@@ -113,7 +123,7 @@ impl ConfidenceCap {
     /// nothing and never changes classification or the score.
     pub fn capped_stage(self) -> Option<&'static str> {
         match self {
-            Self::NoRelatedTest => Some("reach"),
+            Self::NoRelatedTest | Self::HeuristicRelatedTestOnly => Some("reach"),
             Self::InfectionNotEstablished => Some("infect"),
             Self::PropagationNotEstablished => Some("propagate"),
             Self::ObservationNotConfirmed => Some("observe"),
@@ -138,6 +148,9 @@ impl ConfidenceCap {
             ExposureClass::StaticUnknown => caps.push(Self::DiscriminatorNotEstablished),
             ExposureClass::InfectionUnknown => caps.push(Self::InfectionNotEstablished),
             ExposureClass::PropagationUnknown => caps.push(Self::PropagationNotEstablished),
+            _ if !inputs.has_related_test && inputs.has_heuristic_related_test => {
+                caps.push(Self::HeuristicRelatedTestOnly)
+            }
             _ if !inputs.has_related_test => caps.push(Self::NoRelatedTest),
             _ if !inputs.strong_oracle_present => caps.push(Self::OracleBelowStrong),
             ExposureClass::Exposed => {}

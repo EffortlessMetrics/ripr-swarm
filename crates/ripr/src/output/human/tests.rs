@@ -7859,7 +7859,15 @@ fn bounded_evidence_legend_collapses_to_one_pointer_line() {
             .any(|line| Some(line) == evidence.as_deref()),
         "{pointer}"
     );
-    assert_eq!(full.lines().count() - 10, pointer.lines().count());
+    // Full keeps the digest pointer line plus the `Evidence terms:` header
+    // and the ten legend lines after the finding; pointer keeps only the
+    // pointer line. (One further line is the legend block's trailing split.)
+    assert_eq!(full.lines().count() - 12, pointer.lines().count());
+    assert_eq!(
+        full.matches("    Terms: rerun with `--legend`").count(),
+        1,
+        "{full}"
+    );
 }
 
 /// #9373 item 1: stage names and conservative state words are explained
@@ -7894,7 +7902,11 @@ fn bounded_evidence_legend_explains_stages_and_states_once() {
 
     assert_eq!(rendered.matches("  Evidence: reach ").count(), 1);
     assert_eq!(rendered.matches("    Stages (static evidence):").count(), 1);
-    assert!(rendered.contains("· assertion no\n    Stages (static evidence):"));
+    // The glossary no longer sits between the evidence line and the finding's
+    // next step: the pointer line follows the evidence, and the full legend
+    // prints once after the finding under its own header.
+    assert!(rendered.contains("· assertion no\n    Terms: rerun with `--legend`"));
+    assert!(rendered.contains("  Evidence terms:\n    Stages (static evidence):"));
     for meaning in [
         "reach = test path to changed owner",
         "infection = inputs can activate change",
@@ -8012,8 +8024,12 @@ fn bounded_evidence_legend_observation_does_not_claim_changed_arm_execution() ->
     assert!(digest.contains(
         "  Evidence: reach yes · infection weak · propagation yes · observation yes · assertion weak\n"
     ));
-    assert!(digest.contains("observation = related test/assertion evidence"));
-    assert!(!digest.contains("observation = assertion observes changed effect"));
+    // The definition lives in the once-per-report legend block, not the digest.
+    let legend = super::sections::evidence_legend_block(&RiprConfig::default())
+        .ok_or("first-run legend block must render")?;
+    assert!(legend.contains("observation = related test/assertion evidence"));
+    assert!(!legend.contains("observation = assertion observes changed effect"));
+    assert!(digest.contains("Terms: rerun with `--legend`"));
     Ok(())
 }
 
@@ -8049,8 +8065,10 @@ fn bounded_evidence_legend_observation_allows_relation_only_preview() -> Result<
         Path::new("."),
     );
     assert!(digest.contains("observation yes"));
-    assert!(digest.contains("observation = related test/assertion evidence"));
-    assert!(!digest.contains("observation = assertion observes changed effect"));
+    let legend = super::sections::evidence_legend_block(&RiprConfig::default())
+        .ok_or("first-run legend block must render")?;
+    assert!(legend.contains("observation = related test/assertion evidence"));
+    assert!(!legend.contains("observation = assertion observes changed effect"));
     Ok(())
 }
 
@@ -8105,7 +8123,7 @@ fn bounded_evidence_legend_keeps_empty_full_and_json_surfaces() -> Result<(), St
 /// compact token keeps the full evidence line's semantic and must not
 /// read `discriminator yes` in that case.
 #[test]
-fn digest_compact_discriminator_token_mirrors_the_full_evidence_line() {
+fn digest_compact_discriminator_token_mirrors_the_full_evidence_line() -> Result<(), String> {
     let mut finding = sample_finding();
     finding.ripr.reveal.discriminate =
         stage(StageState::Yes, Confidence::High, "strong oracle grade");
@@ -8134,13 +8152,15 @@ fn digest_compact_discriminator_token_mirrors_the_full_evidence_line() {
         "the compact line must not contradict the missing-discriminator wording; got:\n{digest}"
     );
 
+    let legend = super::sections::evidence_legend_block(&crate::config::RiprConfig::default())
+        .ok_or("the default config is a first run, so the legend block must render")?;
     assert!(
-        digest.contains("missing = a needed test input or assertion is absent"),
-        "{digest}"
+        legend.contains("missing = a needed test input or assertion is absent"),
+        "{legend}"
     );
     assert!(
-        !digest.contains("missing = no matching assertion in tests"),
-        "{digest}"
+        !legend.contains("missing = no matching assertion in tests"),
+        "{legend}"
     );
 
     // Missing facts also come from assertion gaps, even when the test
@@ -8159,10 +8179,10 @@ fn digest_compact_discriminator_token_mirrors_the_full_evidence_line() {
     );
     assert!(digest.contains("· assertion missing\n"), "{digest}");
     assert!(
-        digest.contains("missing = a needed test input or assertion is absent"),
-        "{digest}"
+        legend.contains("missing = a needed test input or assertion is absent"),
+        "{legend}"
     );
-    assert!(!digest.contains("missing = no matching assertion in tests"));
+    assert!(!legend.contains("missing = no matching assertion in tests"));
 
     let missing = finding.activation.missing_discriminators.clone();
     finding.activation.missing_discriminators = Vec::new();
@@ -8193,6 +8213,7 @@ fn digest_compact_discriminator_token_mirrors_the_full_evidence_line() {
         Path::new("."),
     );
     assert!(digest.contains("· assertion weak\n"), "{digest}");
+    Ok(())
 }
 
 // RIPR-SPEC-0115: a transitive-reach witness line in `evidence` (recognized
@@ -10574,9 +10595,10 @@ fn typescript_advisory_names_javascript_and_mixed_files() {
     }
 }
 
-/// #5510: the human digest names the first related test with the shared
-/// sentence when that row owns a miss, and with no reason when the first
-/// row is the packet-backed finding's advisory row.
+/// #5510, #15347: the human digest names the selected related test with its
+/// shared sentence. A Perl miss is evidence only, so the unconfirmed direct row
+/// stays selected over the oracle-free advisory row in either order, and the
+/// advisory row never borrows its reason.
 #[cfg(feature = "lang-perl")]
 #[test]
 fn perl_packet_backed_digest_reason_follows_the_named_row() -> Result<(), String> {
@@ -10606,16 +10628,18 @@ fn perl_packet_backed_digest_reason_follows_the_named_row() -> Result<(), String
         Path::new("."),
     );
     assert!(
-        digest.contains(&format!(" {}\n", advisory.name)),
+        digest.contains(&format!(" {} ({why})\n", direct.name)),
         "{digest}"
     );
-    assert!(!digest.contains(&why), "{digest}");
+    assert!(
+        !digest.contains(&format!(" {}\n", advisory.name)),
+        "{digest}"
+    );
     Ok(())
 }
 
-/// #5496: the human digest names a related test with the shared sentence
-/// when that row owns a miss, and with no reason when the first row is the
-/// withheld mock-oracle row.
+/// #5496, #15347: the digest uses only the selected row's miss. Reordering
+/// the weak sibling must not transfer its explanation to the mock row.
 #[cfg(feature = "lang-python")]
 #[test]
 fn python_production_digest_reason_follows_the_named_row() -> Result<(), String> {
@@ -10645,19 +10669,106 @@ fn python_production_digest_reason_follows_the_named_row() -> Result<(), String>
         "{digest}"
     );
     assert!(!digest.contains(&why), "{digest}");
-    let mut explained_first = finding.clone();
-    explained_first
+    let mut reordered = finding.clone();
+    reordered
         .related_tests
-        .retain(|row| row.name != explained.name);
-    explained_first.related_tests.insert(0, explained.clone());
-    let digest = super::sections::render_finding_digest_with_config(
-        &explained_first,
-        &config,
-        Path::new("."),
-    );
+        .sort_by_key(|row| row.name != explained.name);
+    let reordered_digest =
+        super::sections::render_finding_digest_with_config(&reordered, &config, Path::new("."));
     assert!(
-        digest.contains(&format!(" {} ({why})\n", explained.name)),
-        "{digest}"
+        reordered_digest.contains(&format!(" {}\n", withheld.name)),
+        "{reordered_digest}"
+    );
+    assert!(!reordered_digest.contains(&why), "{reordered_digest}");
+
+    // When the weak row alone is selected, its actual reason must survive.
+    reordered
+        .related_tests
+        .retain(|row| row.name == explained.name);
+    let single_digest =
+        super::sections::render_finding_digest_with_config(&reordered, &config, Path::new("."));
+    assert!(
+        single_digest.contains(&format!(" {} ({why})\n", explained.name)),
+        "{single_digest}"
     );
     Ok(())
+}
+
+// Replay 2026-12-05: a `no_static_path` finding whose producer names a test
+// entry it could not trace to the change (RIPR-SPEC-0114) must not say that
+// no test reaches the change, in its Why line or in the Summary count. The
+// same class without the reach stop reason keeps both plain readings.
+#[test]
+fn untraced_reach_no_path_finding_does_not_claim_no_test_reaches_it() {
+    let render_with = |finding: &Finding| {
+        let output = CheckOutput {
+            value_origins: Default::default(),
+            harness_projections: Vec::new(),
+            schema_version: "0.1".to_string(),
+            tool: "ripr".to_string(),
+            mode: Mode::Draft,
+            root: PathBuf::from("repo"),
+            base: None,
+            summary: Summary {
+                probes: 1,
+                findings: 1,
+                no_static_path: 1,
+                ..Summary::default()
+            },
+            findings: vec![finding.clone()],
+            preview_language_advisories: Vec::new(),
+            language_runs: Vec::new(),
+            no_scope_provided: false,
+            unanalyzed_working_tree: false,
+            untracked_working_tree_source_paths: Vec::new(),
+            ignored_working_tree_source_paths: Vec::new(),
+            unlinked_python_tests: None,
+            outside_root_changes: None,
+            owner_opt_outs: Vec::new(),
+            suppression: None,
+            analysis_outcome: None,
+            partial_scope: None,
+            file_fact_cache: None,
+
+            analyzed_revisions: None,
+        };
+        render(&output)
+    };
+    let mut finding = sample_finding();
+    finding.class = ExposureClass::NoStaticPath;
+    finding.ripr.reach = stage(
+        StageState::No,
+        Confidence::Medium,
+        "No static test path found for the changed owner",
+    );
+    finding.stop_reasons = vec![crate::domain::StopReason::TransitiveReachUnresolved];
+    finding.static_limit_kind =
+        Some(crate::domain::StaticLimitKind::RustIntegrationPublicApiPathUnresolved);
+    let untraced = render_with(&finding);
+    assert!(
+        untraced.contains("1 no test path (1 through a call path ripr could not trace)"),
+        "{untraced}"
+    );
+    assert!(
+        untraced.contains(&format!(
+            "Why no path: {}",
+            super::sections::UNTRACED_REACH_NO_PATH_HINT
+        )),
+        "{untraced}"
+    );
+    assert!(
+        !untraced.contains("no related test was found that reaches this change"),
+        "{untraced}"
+    );
+    // Control: without the producer's reach stop reason the plain reading
+    // stands.
+    finding.stop_reasons.clear();
+    finding.static_limit_kind = None;
+    let plain = render_with(&finding);
+    assert!(plain.contains(", 1 no test path. "), "{plain}");
+    assert!(!plain.contains("could not trace"), "{plain}");
+    assert!(
+        plain.contains("Why no path: no related test was found that reaches this change"),
+        "{plain}"
+    );
 }

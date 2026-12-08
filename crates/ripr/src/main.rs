@@ -2,7 +2,7 @@
 
 mod startup;
 
-use ripr::cli::CommandError;
+use ripr::cli::{CLOSED_PIPE_MARKERS, CommandError, is_closed_stdout_error};
 
 fn main() {
     // #9564: on Windows, end every descendant if this process is force-terminated.
@@ -132,25 +132,6 @@ fn write_stderr_report(report: std::fmt::Arguments<'_>) {
     use std::io::Write;
     let _ = writeln!(std::io::stderr().lock(), "{report}");
 }
-
-/// A typed stdout write error whose cause is a closed pipe, as produced by
-/// the chunked stdout writers and the streamed repo-exposure JSON writer.
-fn is_closed_stdout_error(message: &str) -> bool {
-    CLOSED_STDOUT_WRITE_PREFIXES
-        .iter()
-        .any(|prefix| message.starts_with(prefix))
-        && CLOSED_PIPE_MARKERS
-            .iter()
-            .any(|marker| message.contains(marker))
-}
-
-const CLOSED_STDOUT_WRITE_PREFIXES: [&str; 3] = [
-    "write to stdout failed",
-    "flush stdout failed",
-    "write repo exposure JSON failed",
-];
-
-const CLOSED_PIPE_MARKERS: [&str; 3] = ["Broken pipe", "(os error 232)", "(os error 109)"];
 
 /// The panic-boundary exit code. A main-thread panic is an internal error,
 /// indistinguishable operationally from any other "could not complete"

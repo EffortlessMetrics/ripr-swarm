@@ -1,0 +1,13 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index 0000000..1111111 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -8,7 +8,7 @@ pub fn check(count: u32) -> Result<u32, OrderError> {
+     if count > 9 {
+         Err(OrderError::TooMany(2))
+     } else if count > 3 {
+-        Err(OrderError::TooMany(1))
++        Err(OrderError::TooMany(2))
+     } else {
+         Ok(count)
+     }

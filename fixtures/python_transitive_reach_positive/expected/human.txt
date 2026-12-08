@@ -3,7 +3,7 @@ mode: fast
 root: fixtures/python_transitive_reach_positive/input
 config: <cwd>/fixtures/python_transitive_reach_positive/input/ripr.toml
 
-Summary: 1 changed behavior checked: 0 appear noticed by tests, 0 partly noticed, 0 reached but not noticed, 1 no test path. 1 found, 0 suppressed by your settings
+Summary: 1 changed behavior checked: 0 appear noticed by tests, 0 partly noticed, 0 reached but not noticed, 1 no test path (1 through a call path ripr could not trace). 1 found, 0 suppressed by your settings
 
 Changed file(s) by language: python = 1
 
@@ -18,11 +18,22 @@ Start here:
   Language status: preview
   Static exposure: no path (severity: warning, confidence 0.40)
   Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; no related test reaches the changed owner. Preview score, not on the same scale as Rust confidence.
-  Why no path: no related test was found that reaches this change
+  Why no path: a test may reach this change through a call path ripr does not trace; this does not show that the tests miss it
   Gap ID (for scripts): gap:python:src/table.py:Table._get_padding_width:predicate_boundary:predicate:column_index>=len_self.columns-1
   Changed behavior: if column_index >= len(self.columns) - 1:
   Missing check: No statically reachable Python test path was found; a test may construct or call into the owner's class through a method path ripr does not fully trace
   Evidence: reach no · infection yes · propagation weak · observation no · assertion no
+    Terms: rerun with `--legend` for the stage, state and summary definitions
+    - reach no: 0 related Python test(s) found for owner `_get_padding_width`
+    - infection yes: Changed Python predicate can alter branch selection: `if column_index >= len(self.columns) - 1:`
+    - 4 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/python_transitive_reach_positive/input --diff <cwd>/fixtures/python_transitive_reach_positive/diff.patch --mode fast probe:src_table.py:python_preview:6c6d80d7
+  ripr context --root <cwd>/fixtures/python_transitive_reach_positive/input --diff <cwd>/fixtures/python_transitive_reach_positive/diff.patch --mode fast --at probe:src_table.py:python_preview:6c6d80d7
+  no repair start offered: the spot list behind `ripr repair` and `ripr agent repair --phase before` covers Rust files only, so this Python finding in `src/table.py` has no spot to start a repair from; this is a terminal state of the delegated loop, not a stale id. The gap, test node and verify command that `ripr check` prints are the manual route: add the missing check to that test by hand and run the printed verify command
+  Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
       assertion = a test assertion tells intended from wrong behavior
@@ -34,15 +45,6 @@ Start here:
       no test path = no test path found; unclear = analysis limited, not a verdict;
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
-    - reach no: 0 related Python test(s) found for owner `_get_padding_width`
-    - infection yes: Changed Python predicate can alter branch selection: `if column_index >= len(self.columns) - 1:`
-    - 4 more detail line(s) in --format human-full
-
-Next: drill into the top finding:
-  (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/python_transitive_reach_positive/input --diff <cwd>/fixtures/python_transitive_reach_positive/diff.patch --mode fast probe:src_table.py:python_preview:6c6d80d7
-  ripr context --root <cwd>/fixtures/python_transitive_reach_positive/input --diff <cwd>/fixtures/python_transitive_reach_positive/diff.patch --mode fast --at probe:src_table.py:python_preview:6c6d80d7
-  no repair start offered: the spot list behind `ripr repair` and `ripr agent repair --phase before` covers Rust files only, so this Python finding in `src/table.py` has no spot to start a repair from; this is a terminal state of the delegated loop, not a stale id. The gap, test node and verify command that `ripr check` prints are the manual route: add the missing check to that test by hand and run the printed verify command
 
 More:
   Full evidence: rerun with --format human-full
