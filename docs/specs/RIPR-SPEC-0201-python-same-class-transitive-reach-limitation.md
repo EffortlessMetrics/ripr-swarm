@@ -56,8 +56,10 @@ After the Python classifier returns `ExposureClass::NoStaticPath` with empty
 
 1. The owner is a class `Method` or `ClassMethod`.
 2. Another method on the same class has a bounded same-class path to the owner
-   through `self.` / `cls.` calls or bound-method aliases (`fn = self.x` then
-   `fn(`), depth 1..=5.
+   through `self.` / `cls.` calls, bound-method aliases (`fn = self.x` then
+   `fn(`), or calls on a top-level local bound to the receiver's class
+   (`cls = type(self)` or `cls = self.__class__`, then `cls.x(`; #17472),
+   depth 1..=5. A local bound to the class of any other value is not an edge.
 3. A test import-provenances that class from the owner's module (full dotted
    module path, not a coincidental file stem) and either:
    - constructs it (`Class(` / alias / `module.Class(`), or
