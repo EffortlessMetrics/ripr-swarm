@@ -50,13 +50,26 @@ pub(super) fn uncredited_bool_assertion_at_boundary(
         .iter()
         .filter(|candidate| candidate.relation.uses_oracle())
         .filter_map(|candidate| {
+            // Read each assertion once, and clone only a test that has one:
+            // the substring check skips the parse for unrelated assertions.
+            let reads: Vec<Option<(String, bool)>> = candidate
+                .test
+                .assertions
+                .iter()
+                .map(|assertion| {
+                    (assertion.oracle_strength.rank() < OracleStrength::Strong.rank()
+                        && assertion.text.contains(owner.name.as_str()))
+                    .then(|| truthiness_call_on(&assertion.text, &owner.name))
+                    .flatten()
+                })
+                .collect();
+            if reads.iter().all(Option::is_none) {
+                return None;
+            }
             let mut test = candidate.test.clone();
+            let mut reads = reads.into_iter();
             test.assertions.retain_mut(|assertion| {
-                if assertion.oracle_strength.rank() >= OracleStrength::Strong.rank() {
-                    return false;
-                }
-                let Some((call, expected)) = truthiness_call_on(&assertion.text, &owner.name)
-                else {
+                let Some((call, expected)) = reads.next().flatten() else {
                     return false;
                 };
                 assertion.gate_text = format!(
@@ -68,7 +81,7 @@ pub(super) fn uncredited_bool_assertion_at_boundary(
                 assertion.oracle_shape = PythonOracleShape::ExactAssertion;
                 true
             });
-            (!test.assertions.is_empty()).then_some((test, candidate.relation))
+            Some((test, candidate.relation))
         })
         .collect();
     if promoted.is_empty() {

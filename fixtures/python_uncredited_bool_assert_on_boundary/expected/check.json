@@ -61,7 +61,7 @@
         {"kind":"unknown","text":"if n < -1:","line":4}
       ],
       "evidence": ["owner: exactly_n", "owner_kind: function", "uncredited_boundary_assertion: self.assertFalse(exactly_n([True], -1)) (test_false)", "test_framework: unittest (test_empty)", "test_verify_command: python -m unittest tests.test_sequences.ExactlyNTests.test_empty (test_empty)", "related_test_relation: syntactic_call (test_empty)", "test_oracle: smoke_only smoke (test_empty)", "test_oracle_shape: broad_smoke_assertion (test_empty)", "test_framework: unittest (test_false)", "test_verify_command: python -m unittest tests.test_sequences.ExactlyNTests.test_false (test_false)", "related_test_relation: syntactic_call (test_false)", "test_oracle: smoke_only smoke (test_false)", "test_oracle_shape: broad_smoke_assertion (test_false)"],
-      "missing": ["`test_false` already calls `exactly_n` on the changed boundary in `self.assertFalse(exactly_n([True], -1))`, but that assertion is not read as an exact check because `exactly_n` is not shown to return a bool. Run that test against the change before adding another one."],
+      "missing": ["`test_false` already calls `exactly_n` on the changed boundary in `self.assertFalse(exactly_n([True], -1))`, but static evidence does not read that assertion as an exact check. Run that test against the change before adding another one."],
       "assertion_texts": {
       },
       "activation": {

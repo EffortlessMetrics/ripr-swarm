@@ -2599,8 +2599,8 @@ fn classify_change_for_owner_inner<'a>(
         // suite may already hold that assertion.
         missing.clear();
         missing.push(format!(
-            "`{test_name}` already calls `{}` on the changed boundary in `{assertion}`, but that assertion is not read as an exact check because `{}` is not shown to return a bool. Run that test against the change before adding another one.",
-            owner.name, owner.name
+            "`{test_name}` already calls `{}` on the changed boundary in `{assertion}`, but static evidence does not read that assertion as an exact check. Run that test against the change before adding another one.",
+            owner.name
         ));
     }
     let missing_discriminators = if static_limit.is_none()
