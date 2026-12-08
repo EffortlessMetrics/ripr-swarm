@@ -5,7 +5,7 @@ build-backend = "maturin"
 [project]
 name = "ripr-rs"
 dynamic = ["version"]
-description = "Static check for Rust changes: does your test suite notice if the behavior in this diff were wrong?"
+description = "Alpha, Linux x86-64 only: static check that your tests notice if the behavior in a diff were wrong (Rust; Python and TypeScript preview)."
 readme = { file = "README.md", content-type = "text/markdown" }
 requires-python = ">=3.10"
 license = "MIT OR Apache-2.0"
@@ -16,8 +16,6 @@ classifiers = [
   "Development Status :: 3 - Alpha",
   "Environment :: Console",
   "Intended Audience :: Developers",
-  "Operating System :: MacOS",
-  "Operating System :: Microsoft :: Windows",
   "Operating System :: POSIX :: Linux",
   "Programming Language :: Python :: 3",
   "Programming Language :: Rust",
