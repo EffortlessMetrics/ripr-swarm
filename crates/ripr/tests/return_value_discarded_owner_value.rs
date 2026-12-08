@@ -131,6 +131,12 @@ fn a_shared_name_that_carries_the_owner_value_stays_exposed() -> Result<(), Stri
         "let major = v.bumped();\n        assert!(matches!(major, 2));",
         // A loop binding is not followed, so it keeps the token reading.
         "for major in [v.bumped()] {\n            assert_eq!(major, 2);\n        }",
+        // A method call stores the value in its receiver (review on #17386).
+        "let mut major = Vec::new();\n        major.push(v.bumped());\n        assert_eq!(major, vec![2]);",
+        // A `&mut` argument receives the value through a helper.
+        "fn record(out: &mut Vec<u64>, x: u64) {\n            out.push(x);\n        }\n        let mut major = Vec::new();\n        record(&mut major, v.bumped());\n        assert_eq!(major, vec![2]);",
+        // A field assignment stores the value in the record.
+        "let mut r = Version { major: 0, minor: 0 };\n        r.major = v.bumped();\n        assert_eq!(r.major, 2);",
         // A dropped call beside an assertion that carries a later call.
         "let _ = v.bumped();\n        assert_eq!(v.major, 1);\n        let major = v.bumped();\n        assert_eq!(major, 2);",
     ];

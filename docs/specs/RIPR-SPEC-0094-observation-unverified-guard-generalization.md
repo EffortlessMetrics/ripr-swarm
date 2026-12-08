@@ -893,8 +893,11 @@ Rule, for `ProbeFamily::ReturnValue` in a test related by `direct_owner_call`
 whose body spells a call of the owner (`owner(`, `.owner(`, `owner::<`): a
 token match confirms observation only when the assertion's compared operands
 name the owner or a local that may hold its value. A local may hold it when a
-`let` initializer or later assignment feeding it mentions an owner call,
-directly or through another such local; a name bound by any other pattern (a
+`let` initializer or any assignment to it (order is not read) mentions an
+owner call, directly or through another such local; when it is the root of a
+method call's receiver or of a `&mut` argument and another argument of that
+call names an owner call or such a local (`seen.push(v.is_stable())`,
+`record(&mut r, v.is_stable())`); a name bound by any other pattern (a
 parameter, `for`, closure, `if let` or `match` binding) is not followed and
 counts too. A body the parser cannot read keeps today's reading. An assertion
 with no such connection keeps its strength, but its shared name no longer

@@ -20,6 +20,10 @@
 //! - a local counts when any `let` initializer or later assignment that
 //!   feeds it mentions an owner call, directly or through another such local
 //!   (`locals_that_may_hold_owner_value`);
+//! - a local counts when a call stores into it: the root of a method call's
+//!   receiver or of a `&mut` argument, when another argument of that call
+//!   names an owner call or such a local (`seen.push(v.is_stable())`,
+//!   `record(&mut r, v.is_stable())`);
 //! - a name a parameter, `for`, closure, `if let` or `match` pattern binds
 //!   counts, because those bindings are not followed;
 //! - a body the parser cannot read keeps today's reading.
@@ -38,7 +42,10 @@
 use super::super::rust_index::TestSummary;
 use super::owner_value_sink::locals_that_may_hold_owner_value;
 use crate::analysis::extract::{assertion_oracle_text, mask_comments_and_strings};
+use crate::analysis::syntax::parse_clean_source_file_memoized;
 use crate::domain::{ProbeFamily, RelationReason};
+use ra_ap_syntax::{AstNode, ast, ast::HasArgList};
+use std::collections::BTreeSet;
 
 /// Whether a token match from `assertion_text` must be withdrawn because the
 /// assertion has no visible connection to the owner call `test` makes
@@ -67,19 +74,96 @@ pub(super) fn token_match_misses_owner_value(
     if identifiers(&operands).any(|word| word == owner) {
         return false;
     }
-    let Some(holders) = locals_that_may_hold_owner_value(test, owner) else {
+    let Some(mut holders) = locals_that_may_hold_owner_value(test, owner) else {
         return false;
     };
+    add_call_argument_holders(&test.body, owner, &mut holders);
     !identifiers(&operands).any(|word| holders.contains(word))
+}
+
+/// Adds the locals a call may store an owner value into: the root of a
+/// method call's receiver (`seen.push(v.is_stable())`,
+/// `r.set_major(v.is_stable())`) and the root of every `&mut` argument
+/// (`record(&mut r, v.is_stable())`), when an argument of that call names an
+/// owner call or a known holder. Repeats until nothing new is added.
+fn add_call_argument_holders(body: &str, owner: &str, holders: &mut BTreeSet<String>) {
+    let Some(parse) = parse_clean_source_file_memoized(body)
+        .or_else(|| parse_clean_source_file_memoized(&format!("fn ripr_body() {{\n{body}\n}}")))
+    else {
+        return;
+    };
+    let root = parse.tree();
+    let calls: Vec<(Option<ast::Expr>, Vec<ast::Expr>)> = root
+        .syntax()
+        .descendants()
+        .filter_map(|node| {
+            if let Some(call) = ast::MethodCallExpr::cast(node.clone()) {
+                let args = call.arg_list()?.args().collect();
+                return Some((call.receiver(), args));
+            }
+            let call = ast::CallExpr::cast(node)?;
+            Some((None, call.arg_list()?.args().collect()))
+        })
+        .collect();
+    loop {
+        let before = holders.len();
+        for (receiver, args) in &calls {
+            let feeds = args.iter().any(|arg| {
+                let text = mask_comments_and_strings(&arg.syntax().text().to_string());
+                spells_owner_call(&text, owner)
+                    || identifiers(&text).any(|word| holders.contains(word))
+            });
+            if !feeds {
+                continue;
+            }
+            if let Some(name) = receiver.as_ref().and_then(root_local) {
+                holders.insert(name);
+            }
+            for arg in args {
+                if let ast::Expr::RefExpr(reference) = arg
+                    && reference.mut_token().is_some()
+                    && let Some(name) = reference.expr().as_ref().and_then(root_local)
+                {
+                    holders.insert(name);
+                }
+            }
+        }
+        if holders.len() == before {
+            return;
+        }
+    }
+}
+
+/// The local a place expression starts from: `r` for `r`, `r.pre`,
+/// `r.items[0]` or `r.inner().log`.
+fn root_local(expr: &ast::Expr) -> Option<String> {
+    let mut expr = expr.clone();
+    loop {
+        expr = match expr {
+            ast::Expr::FieldExpr(field) => field.expr()?,
+            ast::Expr::IndexExpr(index) => index.base()?,
+            ast::Expr::MethodCallExpr(call) => call.receiver()?,
+            ast::Expr::ParenExpr(paren) => paren.expr()?,
+            ast::Expr::PrefixExpr(prefix) => prefix.expr()?,
+            ast::Expr::RefExpr(reference) => reference.expr()?,
+            ast::Expr::PathExpr(path) => {
+                let path = path.path().filter(|path| path.qualifier().is_none())?;
+                let name = path.segment()?.name_ref()?;
+                return Some(name.text().to_string());
+            }
+            _ => return None,
+        };
+    }
 }
 
 fn is_ident(ch: char) -> bool {
     ch.is_alphanumeric() || ch == '_'
 }
 
+/// The identifier words of `text`. A raw identifier's `r#` prefix is split
+/// off by the separator, leaving the bare name.
 fn identifiers(text: &str) -> impl Iterator<Item = &str> {
     text.split(|ch: char| !is_ident(ch))
-        .map(|word| word.trim_start_matches("r#"))
         .filter(|word| !word.is_empty())
 }
 
