@@ -64,6 +64,9 @@ pub(super) enum NoEvidenceState {
     AnalyzedNoScope {
         kind: crate::analysis_outcome::AnalysisOutcomeKind,
         requested_base: Option<String>,
+        /// The whole disclosure when the saved diff only deleted files
+        /// (#16992): it names the deletion and drops the base retry.
+        deletion_only: Option<String>,
     },
     /// A snapshot committed; this position simply has no evidence.
     Analyzed,
@@ -166,8 +169,13 @@ pub(super) fn hover_response_without_evidence(
         // `empty_scope_hint` carries; only the surface wrapper differs, so a
         // no-scope session never dead-ends in the generic analyzed advice.
         NoEvidenceState::AnalyzedNoScope {
+            deletion_only: Some(disclosure),
+            ..
+        } => format!("**ripr** {disclosure}"),
+        NoEvidenceState::AnalyzedNoScope {
             kind,
             requested_base,
+            deletion_only: None,
         } => {
             let cause = kind.empty_scope_cause_sentence(
                 requested_base.as_deref(),
@@ -1483,6 +1491,9 @@ fn push_editor_commands(
             super::actions::SeamStartStep::Withheld => lines.push(
                 "- repair: no start offered while a dirty file whose name holds a line break is uncommitted"
                     .to_string(),
+            ),
+            super::actions::SeamStartStep::Unreadable => lines.push(
+                "- repair: could not validate the prerequisites for the repair start".to_string(),
             ),
             super::actions::SeamStartStep::Runnable => {
                 lines.push(format!("- repair (start here): `{repair}`"));

@@ -42,6 +42,7 @@ use crate::output::ci_summary::annotations::render_workflow_annotations;
 use crate::output::ci_summary::effective_comment_mode;
 use crate::output::ci_summary::gate_verdict::GateVerdict;
 use crate::output::first_pr::base_fetch_refspec;
+use crate::output::gap_decision_ledger::DEFAULT_GAP_DECISION_LEDGER_OUT as GAP_LEDGER;
 use crate::process_owner::OwnedProcess;
 use serde::Serialize;
 use serde_json::Value;
@@ -649,7 +650,7 @@ impl PacketRun {
             self.exists(REPO_EXPOSURE),
             |run| {
                 run.mkdir(REPORTS)?;
-                run.ripr(&args(&[
+                run.first_run_child(&args(&[
                     "reports",
                     "gap-ledger",
                     "--root",
@@ -657,7 +658,7 @@ impl PacketRun {
                     "--repo-exposure",
                     REPO_EXPOSURE,
                     "--out",
-                    "target/ripr/reports/gap-decision-ledger.json",
+                    GAP_LEDGER,
                     "--out-md",
                     "target/ripr/reports/gap-decision-ledger.md",
                 ]))
@@ -1130,7 +1131,7 @@ impl PacketRun {
             When::Always,
             Role::Advisory,
             true,
-            Self::first_useful_action,
+            |run| run.first_useful_action(GAP_LEDGER),
         );
 
         self.stage(
@@ -1152,11 +1153,6 @@ impl PacketRun {
             true,
             |run| {
                 run.mkdir(REPORTS)?;
-                let base = if run.settings.base_ref.is_empty() {
-                    run.settings.default_branch.clone()
-                } else {
-                    run.settings.base_ref.clone()
-                };
                 // Fail closed before composing (#7368): when neither
                 // base_ref nor default_branch is present in the event
                 // payload, `origin/{base}` would be the literal `origin/`,
@@ -1164,7 +1160,7 @@ impl PacketRun {
                 // refspec (`+refs/heads/:refs/remotes/origin/`) that git
                 // rejects outright. Skip with an explicit note instead of
                 // writing a start-here whose next action cannot succeed.
-                if base.is_empty() {
+                let Some(base) = run.first_run_base() else {
                     // A reused target/ripr/reports can still hold a
                     // start-here packet from an earlier run whose base was
                     // derivable; leaving it in place would let the index and
@@ -1177,17 +1173,17 @@ impl PacketRun {
                         "RIPR step \"Render RIPR first-pr start-here\" skipped: no base derivable from the event payload (base_ref and default_branch are both empty); re-run with an event JSON that names the repository's default branch."
                     );
                     return Ok(());
-                }
-                run.ripr(&args(&[
+                };
+                run.first_run_child(&args(&[
                     "first-pr",
                     "--root",
                     ".",
                     "--base",
-                    &format!("origin/{base}"),
+                    &base,
                     "--head",
                     "HEAD",
                     "--gap-ledger",
-                    "target/ripr/reports/gap-decision-ledger.json",
+                    GAP_LEDGER,
                     "--first-action",
                     "target/ripr/reports/first-useful-action.json",
                     "--review-comments",
@@ -1667,7 +1663,25 @@ impl PacketRun {
         Ok(())
     }
 
-    fn first_useful_action(&mut self) -> StageResult {
+    fn first_run_child(&self, argv: &[String]) -> StageResult {
+        self.spawn_env(
+            argv,
+            None,
+            &[(
+                crate::output::first_run_ledger::PACKET_BASE,
+                self.first_run_base().as_deref().unwrap_or(""),
+            )],
+        )
+    }
+
+    fn first_run_base(&self) -> Option<String> {
+        [&self.settings.base_ref, &self.settings.default_branch]
+            .into_iter()
+            .find(|name| !name.is_empty())
+            .map(|name| format!("origin/{name}"))
+    }
+
+    fn first_useful_action(&mut self, gap_ledger: &str) -> StageResult {
         self.mkdir(REPORTS)?;
         let mut argv = args(&[
             "first-action",
@@ -1683,6 +1697,7 @@ impl PacketRun {
             &[
                 ("--pr-guidance", COMMENTS_JSON),
                 ("--assistant-proof", ASSISTANT_PROOF),
+                ("--gap-ledger", gap_ledger),
                 ("--ledger", PR_LEDGER),
                 ("--baseline-delta", BASELINE_DELTA),
                 ("--receipt", WORKFLOW_AGENT_RECEIPT_ARTIFACT),
@@ -1694,8 +1709,13 @@ impl PacketRun {
                 ),
             ],
         );
+        if self.exists(gap_ledger)
+            && let Some(base) = self.first_run_base()
+        {
+            argv.extend(["--gap-base".to_string(), base]);
+        }
         if has_input {
-            self.ripr(&argv)
+            self.first_run_child(&argv)
         } else {
             println!("No RIPR first-useful-action inputs were available.");
             println!(
@@ -2073,6 +2093,7 @@ pub(super) fn stage_table() -> Vec<(String, When, Role)> {
 /// every optional flag.
 #[cfg(test)]
 pub(super) const EVERY_OPTIONAL_INPUT: &[&str] = &[
+    GAP_LEDGER,
     PILOT_BEFORE_SNAPSHOT_ARTIFACT,
     "target/ripr/pilot/agent-seam-packets.json",
     WORKFLOW_AGENT_BRIEF_ARTIFACT,

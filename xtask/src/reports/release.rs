@@ -4250,29 +4250,35 @@ mod tests {
         }
     }
 
-    /// Builds the real `ripr` binary next to the running test executable
-    /// (`target/<profile>/deps/xtask-*` -> `target/<profile>/ripr`).
+    /// Builds the real `ripr` binary and consumes Cargo's artifact identity.
+    /// Cargo 1.100's test image no longer sits two parents below the profile.
     fn built_ripr_binary() -> Result<String, String> {
-        let exe = std::env::current_exe().map_err(|err| format!("resolve test binary: {err}"))?;
-        let profile_dir = exe
-            .parent()
-            .and_then(Path::parent)
-            .ok_or_else(|| "test binary has no profile directory".to_string())?
-            .to_path_buf();
-        let mut build_args = vec!["build", "-q", "-p", "ripr", "--bin", "ripr"];
-        if profile_dir
-            .file_name()
-            .is_some_and(|name| name == "release")
-        {
+        let mut build_args = vec![
+            "build",
+            "--locked",
+            "-q",
+            "-p",
+            "ripr",
+            "--bin",
+            "ripr",
+            "--message-format=json-render-diagnostics",
+        ];
+        if !cfg!(debug_assertions) {
             build_args.push("--release");
         }
         let build = super::run_command("cargo", &build_args)
             .map_err(|err| format!("build ripr for the pilot gate test: {err}"))?;
         if !build.success {
-            return Err("cargo build -p ripr --bin ripr failed (instrument failure)".to_string());
+            return Err(format!(
+                "cargo build -p ripr --bin ripr failed (instrument failure): {}",
+                build.stderr
+            ));
         }
-        let name = if cfg!(windows) { "ripr.exe" } else { "ripr" };
-        let path = profile_dir.join(name);
+        let manifest = crate::repo_root()?
+            .join("crates/ripr/Cargo.toml")
+            .canonicalize()
+            .map_err(|err| format!("resolve ripr manifest: {err}"))?;
+        let path = crate::reports::dx_scoreboard::cargo_build_executable(&build.stdout, &manifest)?;
         if !path.is_file() {
             return Err(format!("built ripr binary not found at {}", path.display()));
         }

@@ -11,7 +11,10 @@
 //! This first slice adds the owner and the agreement checks. Moving each
 //! surface onto the view directly is tracked on #6475.
 
-use super::{DiffCompleteness, LanguageAggregate, LanguageOutcomeStatus, OutcomeMode};
+use super::{
+    DiffCompleteness, LanguageAggregate, LanguageAnalysisOutcomeV1, LanguageOutcomeStatus,
+    OutcomeMode,
+};
 use crate::analysis::language_run::LanguageRun;
 
 /// Where a row must be visible on the existing public surfaces.
@@ -42,6 +45,30 @@ pub struct LanguageCompletenessRow {
     pub limitations: Vec<String>,
     /// Where this row must appear on the existing public surfaces.
     pub disclosure: LanguageDisclosure,
+}
+
+impl LanguageCompletenessRow {
+    /// Project one producer-owned language outcome.
+    pub fn from_outcome(mode: OutcomeMode, child: &LanguageAnalysisOutcomeV1) -> Self {
+        Self {
+            label: child.language.clone(),
+            status: child.status,
+            findings: child.finding_count(),
+            limitations: child.limitations.clone(),
+            disclosure: LanguageDisclosure::of(mode, child.status),
+        }
+    }
+
+    /// The public per-language wire row shared with diff review guidance.
+    pub fn to_json_value(&self) -> serde_json::Value {
+        serde_json::json!({
+            "language": self.label,
+            "status": self.status.as_str(),
+            "findings": self.findings,
+            "limitations": self.limitations,
+            "disclosure": self.disclosure.wire(),
+        })
+    }
 }
 
 impl LanguageDisclosure {
@@ -109,13 +136,7 @@ impl LanguageCompletenessView {
             "mode": self.mode.as_str(),
             "completeness": self.completeness.as_str(),
             "total_findings": self.total_findings,
-            "languages": self.rows.iter().map(|row| serde_json::json!({
-                "language": row.label,
-                "status": row.status.as_str(),
-                "findings": row.findings,
-                "limitations": row.limitations,
-                "disclosure": row.disclosure.wire(),
-            })).collect::<Vec<_>>(),
+            "languages": self.rows.iter().map(LanguageCompletenessRow::to_json_value).collect::<Vec<_>>(),
         })
     }
 
@@ -124,13 +145,7 @@ impl LanguageCompletenessView {
         let rows: Vec<LanguageCompletenessRow> = aggregate
             .outcomes
             .values()
-            .map(|child| LanguageCompletenessRow {
-                label: child.language.clone(),
-                status: child.status,
-                findings: child.finding_count(),
-                limitations: child.limitations.clone(),
-                disclosure: LanguageDisclosure::of(aggregate.mode, child.status),
-            })
+            .map(|child| LanguageCompletenessRow::from_outcome(aggregate.mode, child))
             .collect();
         Self {
             mode: aggregate.mode,

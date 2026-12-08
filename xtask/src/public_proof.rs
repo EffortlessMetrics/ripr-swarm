@@ -939,6 +939,9 @@ fn scoreboard_trend(metric: &Value, baseline_rev: &str) -> String {
     if comparable {
         return match (before, delta) {
             (Some(before), Some(delta)) => comparable_trend(delta, before, &unit, baseline_rev),
+            // A regression too small to show in rounded rates carries only its
+            // exact counts; it is still a comparison, not a first measurement.
+            _ if !reason.is_empty() => format!("{reason} since {baseline_rev}"),
             _ => "no earlier measurement".to_string(),
         };
     }
@@ -3366,6 +3369,18 @@ mod tests {
         assert_eq!(
             scoreboard_trend(&comparable, "c6ccf9d"),
             "-767 lines since c6ccf9d (was 1154 lines)"
+        );
+        let exact_counts_only = serde_json::json!({
+            "unit": "ratio",
+            "baseline": {
+                "comparable": true,
+                "regressed": true,
+                "reason": "common cases regressed from 1/100000 to 2/100000 (allowed worsening 0)"
+            }
+        });
+        assert_eq!(
+            scoreboard_trend(&exact_counts_only, "c6ccf9d"),
+            "common cases regressed from 1/100000 to 2/100000 (allowed worsening 0) since c6ccf9d"
         );
     }
 

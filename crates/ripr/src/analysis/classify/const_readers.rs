@@ -181,7 +181,7 @@ const SCAN_MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 /// directory, a regular file, nor a symlink that cannot carry Rust source
 /// ([`symlink_carries_no_rust`]; `file_type` does not follow links), on an
 /// unreadable or non-UTF-8 Rust file, or past the bounds.
-fn read_workspace_rust(root: &Path) -> Option<Vec<(PathBuf, String)>> {
+pub(super) fn read_workspace_rust(root: &Path) -> Option<Vec<(PathBuf, String)>> {
     let mut pending = vec![PathBuf::new()];
     let mut files = Vec::new();
     let mut manifests = Vec::new();
@@ -330,7 +330,7 @@ pub(in crate::analysis) fn name_confined(
 /// `paste` anywhere (so a renaming `use std::include as inc;` refuses too),
 /// any other `include`-prefixed macro, a `path` attribute in any spacing
 /// (`# [ path = ..]`), or any `cfg_attr` in a file that also says `mod`.
-fn pulls_in_unscanned_text(text: &str) -> bool {
+pub(super) fn pulls_in_unscanned_text(text: &str) -> bool {
     let bytes = text.as_bytes();
     let mut at = 0;
     while at < bytes.len() {

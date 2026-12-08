@@ -791,3 +791,38 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending
+
+Reason:
+RIPR-SPEC-0028 / #15618: describe unresolved imported names, including those
+used in annotations.
+
+Operation:
+Manually update the import-limit prose in the JSON and human expectations.
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+
+## Pending — python_missing_import_graph_limit (37)
+
+Reason:
+RIPR-SPEC-0311: Python preview findings without a canonical gap name the packet state and Safe next action instead of claiming no gap ID (#17046)
+
+Command:
+`cargo xtask goldens bless python_missing_import_graph_limit --reason "RIPR-SPEC-0311: Python preview findings without a canonical gap name the packet state and Safe next action instead of claiming no gap ID (#17046)"`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — python_missing_import_graph_limit (38)
+
+Reason:
+RIPR-SPEC-0028: hosted formatting-only re-bless (renderer prose drift; PR #17185 merge 775a7772cd68208d06e36ba827c2d16b89e3dcd1; run https://github.com/EffortlessMetrics/ripr-swarm/actions/runs/47878954238); note: Evidence legend prints once after the top finding (DX default-output layout); re-bless after main merge 775a7772
+
+Command:
+`cargo xtask goldens bless python_missing_import_graph_limit --reason "..."`
+
+Updated:
+- `expected/human.txt`

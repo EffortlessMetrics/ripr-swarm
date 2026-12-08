@@ -48,7 +48,7 @@
       "evidence_path": ["reach yes: 1 related test(s) found for owner `discount`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation weak: Strongest extracted oracle kind: `exact_value` (rank 5)", "discriminator weak: TypeScript preview adapter: strong oracle found but no strong assertion observes an owner call at the changed predicate boundary; missing proof: `total == 100`.", "related test test/price.test.ts:5 discount discounts an order of 200 uses strong exact value oracle: expect(...).toBe(...)", "missing discriminator total == 100: changed TypeScript equality-boundary at line 2 lacks a concrete preview discriminator"],
       "flow_sinks": [
       ],
-      "evidence": ["owner: discount", "missing_discriminator: total == 100", "typescript_boundary_input: parameter=total;index=0;operand=100;value=100", "typescript_oracle_observed: applyDiscount(200)", "typescript_oracle_expected: 180", "typescript_oracle_confidence: high", "typescript_oracle_evidence_ref: test/price.test.ts:6", "gap_state: actionable", "actionability_category: complete_repair_packet", "why_actionable: complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)", "repair_action: add a focused assertion for the missing check `total == 100` in the related test, shaped like `expect(applyDiscount(200)).toBe(expected)`", "raw_evidence_ref: file=src/price.ts;line=2;kind=typescript_preview_probe;source_id=probe:src_price.ts:typescript_preview:9795f3c2;owner=discount", "typescript_package_root: .", "typescript_workspace_root: .", "typescript_framework_hint: vitest", "typescript_test_runner: vitest", "typescript_package_confidence: medium", "typescript_package_limitation: typescript_package_manager_unresolved", "typescript_verify_command: npx --no-install vitest run test/price.test.ts"],
+      "evidence": ["owner: discount", "missing_discriminator: total == 100", "typescript_boundary_input: parameter=total;index=0;operand=100;value=100", "typescript_oracle_observed: applyDiscount(200)", "typescript_oracle_expected: 180", "typescript_oracle_confidence: high", "typescript_oracle_evidence_ref: test/price.test.ts:6", "typescript_repair_callable: applyDiscount", "gap_state: actionable", "actionability_category: complete_repair_packet", "why_actionable: complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)", "repair_action: add a focused assertion for the missing check `total == 100` in the related test, shaped like `expect(applyDiscount(100)).toBe(expected)`", "raw_evidence_ref: file=src/price.ts;line=2;kind=typescript_preview_probe;source_id=probe:src_price.ts:typescript_preview:9795f3c2;owner=discount", "typescript_package_root: .", "typescript_workspace_root: .", "typescript_framework_hint: vitest", "typescript_test_runner: vitest", "typescript_package_confidence: medium", "typescript_package_limitation: typescript_package_manager_unresolved", "typescript_verify_command: npx --no-install vitest run test/price.test.ts"],
       "missing": ["Related tests reach `discount` with a strong oracle, but no strong assertion observes a `discount(...)` call at the changed predicate boundary `total == 100`; inputs on one side of the boundary do not discriminate the changed comparison."],
       "assertion_texts": {
       },
@@ -111,7 +111,7 @@
           "name": "discount discounts an order of 200"
         },
         "repair_packet_ready": true,
-        "repair_route": "add a focused assertion for the missing check `total == 100` in the related test, shaped like `expect(applyDiscount(200)).toBe(expected)`",
+        "repair_route": "add a focused assertion for the missing check `total == 100` in the related test, shaped like `expect(applyDiscount(100)).toBe(expected)`",
         "source": "check_typescript_preview",
         "static_limits": [],
         "suggested_assertion_shape": "Exact-value evidence is present; verify it targets the changed discriminator.",
@@ -124,7 +124,7 @@
         "allowed_edit_surface": [
           "test/price.test.ts"
         ],
-        "assertion_shape": "expect(applyDiscount(200)).toBe(expected)",
+        "assertion_shape": "expect(applyDiscount(100)).toBe(expected)",
         "authority_boundary": "preview_advisory_only",
         "canonical_gap_id": "gap:typescript:typescript_preview:9795f3c2",
         "file": "src/price.ts",
@@ -171,7 +171,7 @@
           }
         ],
         "repair_packet_ready": true,
-        "repair_route": "add a focused assertion for the missing check `total == 100` in the related test, shaped like `expect(applyDiscount(200)).toBe(expected)`",
+        "repair_route": "add a focused assertion for the missing check `total == 100` in the related test, shaped like `expect(applyDiscount(100)).toBe(expected)`",
         "unlock_condition": null,
         "why_not_actionable": "complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)"
       },

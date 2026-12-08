@@ -1,0 +1,3 @@
+id = "RIPR-SPEC-0458"
+scope = "out"
+reason = "CLI argument contract: agent repair --gap-id accepts the printed Rust gap id and routes it to the seam repair start; not an exposure-verdict example a TypeScript corpus case labels."

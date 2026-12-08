@@ -1164,6 +1164,7 @@ fn render_adds_presentation_text_finding_alignment_when_supported() -> Result<()
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -1300,6 +1301,7 @@ fn render_projects_presentation_text_visibility_and_observer_states() -> Result<
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -1482,6 +1484,7 @@ fn render_projects_config_policy_alignment_states() -> Result<(), String> {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -2191,12 +2194,27 @@ fn finding_json_states_typescript_preview_canonical_gap_id() -> Result<(), Strin
         serde_json::from_str(&out).map_err(|err| format!("finding JSON parse failed: {err}"))?;
     assert!(value.get("canonical_gap_id").is_none());
 
-    // JavaScript shares the preview card and probe family but has no
-    // TypeScript gap identity (#10709 review).
+    // JavaScript shares the preview card and probe family, and its repair
+    // route already uses the same `gap:typescript:` id, so the finding
+    // states it too; without it `ripr continue` cannot match the gap (#17343).
     let mut js = finding.clone();
     js.language = Some(LanguageId::JavaScript);
+    js.id = "probe:src_lib.mjs:typescript_preview:1a2b3c4d".to_string();
     let mut out = String::new();
     finding_json(&mut out, &js, 0);
+    let value: serde_json::Value =
+        serde_json::from_str(&out).map_err(|err| format!("finding JSON parse failed: {err}"))?;
+    assert_eq!(
+        value["canonical_gap_id"],
+        "gap:typescript:typescript_preview:1a2b3c4d"
+    );
+
+    // Negative: a JavaScript finding whose id is not a preview probe id
+    // states none.
+    let mut js_other_id = js.clone();
+    js_other_id.id = "probe:src_lib.mjs:other:1a2b3c4d".to_string();
+    let mut out = String::new();
+    finding_json(&mut out, &js_other_id, 0);
     let value: serde_json::Value =
         serde_json::from_str(&out).map_err(|err| format!("finding JSON parse failed: {err}"))?;
     assert!(value.get("canonical_gap_id").is_none());
@@ -2398,6 +2416,7 @@ fn unknown_finding() -> Finding {
         observed_sink: None,
         oracle_alignment: None,
         alignment_reason: None,
+        superseded_alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
         base_line: None,
     }
@@ -2425,6 +2444,7 @@ fn sample_output(base: Option<String>) -> CheckOutput {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -2568,6 +2588,7 @@ fn json_size_budget_for_many_shared_line_text_value_facts() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -2688,6 +2709,7 @@ fn single_finding_output(finding: Finding) -> CheckOutput {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -2721,6 +2743,7 @@ fn json_render_emits_scope_disclosures_when_no_scope_provided() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -2790,6 +2813,7 @@ fn json_render_omits_scope_disclosures_when_scope_provided() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -2835,6 +2859,7 @@ fn json_guidance_recommends_pilot_not_mode_fast() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,

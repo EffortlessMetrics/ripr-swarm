@@ -1,2 +1,0 @@
-<!-- section: Fixed -->
-- A seam inside a `match` arm (a `return` value, for one) no longer reads strongly gripped from a direct call of its owner alone: activation holds only when a related test's input is read as selecting that arm, and reads unknown otherwise. The arm a test enters stays credited, including a `match (a.is_empty(), b.is_empty())` over string parameters read from the tests' literal arguments (#15401).

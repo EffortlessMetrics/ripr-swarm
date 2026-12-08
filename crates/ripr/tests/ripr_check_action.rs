@@ -494,6 +494,25 @@ mod zip_route {
         ])
     }
 
+    /// Whether the `unzip`-backed tar double extracted the symlink entry at
+    /// `path` as a symlink. When it did not, the installer's link refusal was
+    /// never exercised: that is an error under GitHub Actions and a printed
+    /// NOT OBSERVED line elsewhere, never a silent pass.
+    fn symlink_materialized(path: &Path) -> TestResult<bool> {
+        if fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+            return Ok(true);
+        }
+        let why = format!(
+            "this host's unzip did not extract the symlink entry as a symlink ({}), so the installer's link refusal was not exercised",
+            path.display()
+        );
+        if std::env::var_os("GITHUB_ACTIONS").is_some() {
+            return Err(why.into());
+        }
+        eprintln!("NOT OBSERVED zip symlink refusal: {why}");
+        Ok(false)
+    }
+
     /// Fail-closed: exit 1, nothing extracted, no cargo, no ambient ripr.
     fn assert_rejected(fake: &Fake, run: &Run, label: &str, message: &str) {
         let text = run.text();
@@ -679,23 +698,33 @@ mod zip_route {
         }
 
         // A symlink entry named ripr.exe passes the listing but is not a
-        // regular file once extracted.
+        // regular file once extracted. The link points at a regular file
+        // inside the archive root: the installer refuses any link (`-L`)
+        // whatever its target, and some hosts' `unzip` saves a link that
+        // leads outside the folder as a plain file holding its target, which
+        // would test nothing.
         let link = Fake::new("zip-symlink")?;
+        let exe = good_exe();
         link.serve_verified(
             &zip_asset(),
-            &zip_bytes(&[Entry {
-                name: "ripr.exe",
-                data: b"/bin/sh",
-                mode: 0o120_777,
-            }])?,
+            &zip_bytes(&[
+                file("ripr-real", exe.as_bytes()),
+                Entry {
+                    name: "ripr.exe",
+                    data: b"ripr-real",
+                    mode: 0o120_777,
+                },
+            ])?,
         )?;
         let run = link.run("Windows", "X64")?;
         let text = run.text();
-        assert_eq!(run.output.status.code(), Some(1), "{text}");
-        assert!(
-            text.contains("did not extract a regular file named ripr.exe"),
-            "{text}"
-        );
+        if symlink_materialized(&link.root.join("runner-temp/ripr-bin/ripr.exe"))? {
+            assert_eq!(run.output.status.code(), Some(1), "{text}");
+            assert!(
+                text.contains("did not extract a regular file named ripr.exe"),
+                "{text}"
+            );
+        }
         assert!(link.cargo_calls().is_empty() && !text.contains("AMBIENT"));
         Ok(())
     }

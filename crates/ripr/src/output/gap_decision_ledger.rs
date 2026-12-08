@@ -2048,26 +2048,22 @@ fn python_agent_packet_eligibility(
     }
 }
 
-/// ADR-0019 §83-86 bespoke builder (Campaign 31 item 6 formal scope-down).
-///
-/// This is a parallel/bespoke GapRecord builder that bypasses the shared
-/// `validate_agent_gap_record_packet` authority — a structural violation of
-/// ADR-0019 §83-86. It remains because the shared path returns `None` for real
-/// Perl findings until perl-lsp-swarm Phase B. It is hard-pinned to
-/// advisory-only: every `projection_eligibility` authority surface is `false`
-/// (agent_packet, pr_comment, gate_candidate, ripr_zero_count, ripr_plus_count)
-/// and `receipt_command: None`; only `markdown_advisory` is eligible. It can
-/// never produce a `repair_packet_ready = true` gap record. The regression test
-/// `check_output_perl_preview_card_becomes_markdown_advisory_gap_record`
-/// (below) pins this. Full decommissioning is the post-Phase-B PR (route
-/// through `perl_gap_record_for` → shared validator).
+/// Reconstruct an actionable TypeScript-family preview gap record from a
+/// check-output repair packet. The packet is already the shared-contract
+/// projection; this reader preserves its producer language and fails closed
+/// when packet and finding identity disagree rather than re-deciding readiness.
 fn gap_record_from_typescript_repair_finding(finding: &Value, index: usize) -> Option<GapRecord> {
     let packet = finding.get("typescript_repair_packet")?;
     if string_at(packet, &["source"]) != Some("typescript_preview_projection") {
         return None;
     }
     let language = string_at(packet, &["language"])?;
-    if language != "typescript" {
+    if !matches!(language, "typescript" | "javascript") {
+        return None;
+    }
+    if let Some(finding_language) = string_at(finding, &["language"])
+        && finding_language != language
+    {
         return None;
     }
 
@@ -2171,7 +2167,7 @@ fn gap_record_from_typescript_repair_finding(finding: &Value, index: usize) -> O
         canonical_gap_id,
         seam_id: None,
         kind: typescript_gap_kind(repair_kind, behavior_kind).to_string(),
-        language: "typescript".to_string(),
+        language: language.to_string(),
         language_status: string_at(packet, &["language_status"])
             .unwrap_or("preview")
             .to_string(),
@@ -2375,7 +2371,8 @@ fn gap_record_from_typescript_no_action_finding(
     finding: &Value,
     index: usize,
 ) -> Option<GapRecord> {
-    if string_at(finding, &["language"]) != Some("typescript")
+    let language = string_at(finding, &["language"])?;
+    if !matches!(language, "typescript" | "javascript")
         || finding.get("typescript_repair_packet").is_some()
         || string_at(finding, &["static_limit_kind"]).is_some()
     {
@@ -2433,7 +2430,7 @@ fn gap_record_from_typescript_no_action_finding(
         seam_id: None,
         source_currentness: None,
         kind: kind.to_string(),
-        language: "typescript".to_string(),
+        language: language.to_string(),
         language_status: string_at(finding, &["language_status"])
             .unwrap_or("preview")
             .to_string(),
@@ -3043,8 +3040,10 @@ fn attach_check_output_preview_receipt_routes(records: &mut [GapRecord], root: &
     );
 
     for record in records {
-        if !matches!(record.language.as_str(), "python" | "typescript")
-            || record.language_status != "preview"
+        if !matches!(
+            record.language.as_str(),
+            "python" | "typescript" | "javascript"
+        ) || record.language_status != "preview"
             || record.repairability != "repairable"
             || (record.language == "python" && !projection_eligible(record, "agent_packet"))
         {
@@ -3082,10 +3081,10 @@ fn attach_check_output_preview_receipt_routes(records: &mut [GapRecord], root: &
 /// same gap: the record's canonical gap id, its first verification command,
 /// and the ledger's default preview receipt path.
 pub(crate) fn preview_receipt_write_command(record: &GapRecord) -> String {
-    let fallback_id = if record.language == "typescript" {
-        "typescript-gap"
-    } else {
-        "python-gap"
+    let fallback_id = match record.language.as_str() {
+        "typescript" => "typescript-gap",
+        "javascript" => "javascript-gap",
+        _ => "python-gap",
     };
     let gap_id_for_receipt = non_empty(&record.canonical_gap_id)
         .or_else(|| non_empty(&record.gap_id))
@@ -3394,6 +3393,11 @@ fn repair_route_from_evidence(
             .map(ToString::to_string),
         missing_discriminator: string_at(canonical_item, &["missing_discriminator"])
             .or_else(|| string_at(evidence, &["recommendation", "missing_discriminator"]))
+            .or_else(|| {
+                (seam_kind == "predicate_boundary")
+                    .then(|| unique_drafted_boundary_discriminator(evidence))
+                    .flatten()
+            })
             .map(ToString::to_string),
         changed_behavior: first_raw_finding_expression(evidence).map(ToString::to_string),
         inspection_command: string_at(canonical_item, &["inspection_command"])
@@ -3406,6 +3410,35 @@ fn repair_route_from_evidence(
                 .to_string(),
         ],
     })
+}
+
+// Repo exposure renders Rust discriminator facts as a typed array, not
+// the legacy singular fields. Only carry an unambiguous, fully drafted
+// predicate boundary here; do not use assertion prose or choose a first row.
+fn unique_drafted_boundary_discriminator(evidence: &Value) -> Option<&str> {
+    let [entry] = evidence
+        .get("missing_discriminators")?
+        .as_array()?
+        .as_slice()
+    else {
+        return None;
+    };
+    if entry.get("reason")?.as_str()?.trim().is_empty() {
+        return None;
+    }
+    let drafted = entry.get("drafted_boundary")?;
+    let expected = drafted.get("expected")?.as_str()?.trim();
+    let arguments = drafted.get("arguments")?.as_array()?;
+    if expected.is_empty()
+        || arguments.is_empty()
+        || arguments
+            .iter()
+            .any(|value| value.as_str().is_none_or(|text| text.trim().is_empty()))
+    {
+        return None;
+    }
+    let value = entry.get("value")?.as_str()?.trim();
+    (!value.is_empty()).then_some(value)
 }
 
 fn first_raw_finding_expression(evidence: &Value) -> Option<&str> {

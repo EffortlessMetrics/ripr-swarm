@@ -689,6 +689,11 @@ fn record_commonjs_exports<'a>(
             continue;
         }
         let whole = export.property.is_none();
+        // A named export references a module binding, while this key belongs
+        // to the inline whole-export expression.
+        if !whole && inline_key == Some(export.local) {
+            continue;
+        }
         if whole && inline.is_some() && inline_key != Some(export.local) {
             continue;
         }
@@ -753,12 +758,18 @@ fn collect_function_as<'a>(
     source: &'a str,
     nodes: &mut BTreeMap<&'a str, ModuleNode<'a>>,
 ) -> bool {
+    // Calling a generator runs none of its body; its body starts only when
+    // the returned iterator is advanced, which this entry graph does not model.
+    if func.generator {
+        return false;
+    }
     let Some(body) = func.body.as_ref() else {
         return false;
     };
     let returned = returned_functions(&body.statements);
-    add_function_node(name, func.span, &returned, source, nodes);
-    add_function_references(name, &func.params, body, &returned, nodes);
+    let dormant = returned_generators(&body.statements);
+    add_function_node(name, func.span, &returned, &dormant, source, nodes);
+    add_function_references(name, &func.params, body, &returned, &dormant, nodes);
     // A named function expression binds its own name inside its body
     // (`const label = function helper() { return helper.name; }`): a
     // reference to that name is the function itself, never a top-level
@@ -779,17 +790,21 @@ fn collect_arrow_as<'a>(
     source: &'a str,
     nodes: &mut BTreeMap<&'a str, ModuleNode<'a>>,
 ) {
-    let returned = if arrow.expression {
+    let (returned, dormant) = if arrow.expression {
         // `(m) => (...args) => ...`: the expression body is the returned value.
-        arrow_expression_body(arrow)
-            .and_then(function_span)
-            .into_iter()
-            .collect()
+        let body = arrow_expression_body(arrow);
+        (
+            body.and_then(function_span).into_iter().collect(),
+            body.and_then(generator_span).into_iter().collect(),
+        )
     } else {
-        returned_functions(&arrow.body.statements)
+        (
+            returned_functions(&arrow.body.statements),
+            returned_generators(&arrow.body.statements),
+        )
     };
-    add_function_node(name, arrow.span, &returned, source, nodes);
-    add_function_references(name, &arrow.params, &arrow.body, &returned, nodes);
+    add_function_node(name, arrow.span, &returned, &dormant, source, nodes);
+    add_function_references(name, &arrow.params, &arrow.body, &returned, &dormant, nodes);
 }
 
 /// A function node: its own calls exclude the functions it returns, which
@@ -798,6 +813,7 @@ fn add_function_node<'a>(
     name: &'a str,
     span: oxc_span::Span,
     returned: &[oxc_span::Span],
+    dormant: &[oxc_span::Span],
     source: &'a str,
     nodes: &mut BTreeMap<&'a str, ModuleNode<'a>>,
 ) {
@@ -809,8 +825,11 @@ fn add_function_node<'a>(
     // allocating a throwaway blank string per returned function (#10087).
     // Functions with no directly returned functions (the common case) borrow
     // the scope instead of copying it at all (#10096 review).
+    // A returned generator (#16249) is blanked too: neither the factory nor
+    // its product runs that body.
     let mut blanks: Vec<(usize, usize)> = returned
         .iter()
+        .chain(dormant)
         .map(|inner| {
             (
                 inner.start.saturating_sub(span.start) as usize,
@@ -957,11 +976,27 @@ fn add_function_references<'a>(
     params: &'a FormalParameters<'a>,
     body: &'a oxc_ast::ast::FunctionBody<'a>,
     returned: &[oxc_span::Span],
+    dormant: &[oxc_span::Span],
     nodes: &mut BTreeMap<&'a str, ModuleNode<'a>>,
 ) {
     let mut all = References::default();
     all.visit_formal_parameters(params);
-    all.visit_function_body(body);
+    if dormant.is_empty() {
+        all.visit_function_body(body);
+    } else {
+        // A returned generator's body runs for neither the factory nor its
+        // product (#16249): skip its references but keep its bindings, which
+        // stay fail-closed shadows.
+        for statement in &body.statements {
+            if returns_one_of(statement, generator_span, dormant) {
+                let mut skipped = References::default();
+                skipped.visit_statement(statement);
+                all.bound.extend(skipped.bound);
+            } else {
+                all.visit_statement(statement);
+            }
+        }
+    }
     if returned.is_empty() {
         let node = nodes.entry(name).or_default();
         push_unbound(&mut node.references, all.referenced, &all.bound);
@@ -972,14 +1007,9 @@ fn add_function_references<'a>(
     let mut own = References::default();
     own.visit_formal_parameters(params);
     for statement in &body.statements {
-        let returns_function = match statement {
-            Statement::ReturnStatement(ret) => ret.argument.as_ref(),
-            Statement::ExpressionStatement(expression) => Some(&expression.expression),
-            _ => None,
-        }
-        .and_then(function_span)
-        .is_some_and(|span| returned.contains(&span));
-        if !returns_function {
+        if !returns_one_of(statement, function_span, returned)
+            && !returns_one_of(statement, generator_span, dormant)
+        {
             own.visit_statement(statement);
         }
     }
@@ -1345,10 +1375,49 @@ fn returned_functions(statements: &[Statement<'_>]) -> Vec<oxc_span::Span> {
         .collect()
 }
 
+/// Spans of the generator function expressions the body returns from its own
+/// top-level `return` statements. Calling the product runs none of their
+/// bodies (#16249), so they belong to neither the factory nor the product.
+fn returned_generators(statements: &[Statement<'_>]) -> Vec<oxc_span::Span> {
+    statements
+        .iter()
+        .filter_map(|statement| match statement {
+            Statement::ReturnStatement(ret) => ret.argument.as_ref(),
+            _ => None,
+        })
+        .filter_map(generator_span)
+        .collect()
+}
+
+fn generator_span(expression: &Expression<'_>) -> Option<oxc_span::Span> {
+    match unwrap_type_wrappers(expression) {
+        Expression::FunctionExpression(func) if func.generator => Some(func.span),
+        _ => None,
+    }
+}
+
+/// Whether the statement returns (or, for an arrow's expression body, is) a
+/// function whose span `span_of` finds in `spans`.
+fn returns_one_of(
+    statement: &Statement<'_>,
+    span_of: fn(&Expression<'_>) -> Option<oxc_span::Span>,
+    spans: &[oxc_span::Span],
+) -> bool {
+    match statement {
+        Statement::ReturnStatement(ret) => ret.argument.as_ref(),
+        Statement::ExpressionStatement(expression) => Some(&expression.expression),
+        _ => None,
+    }
+    .and_then(span_of)
+    .is_some_and(|span| spans.contains(&span))
+}
+
 fn function_span(expression: &Expression<'_>) -> Option<oxc_span::Span> {
     match unwrap_type_wrappers(expression) {
         Expression::ArrowFunctionExpression(arrow) => Some(arrow.span),
-        Expression::FunctionExpression(func) => Some(func.span),
+        // A returned generator runs none of its body when the product is
+        // called (#16249).
+        Expression::FunctionExpression(func) if !func.generator => Some(func.span),
         _ => None,
     }
 }
