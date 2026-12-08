@@ -765,7 +765,7 @@ fn initializer_returns(binding: &str, index: &RustIndex) -> Vec<String> {
         .functions()
         .iter()
         .filter(|function| function.name == name && function.item.has_self_param == method)
-        .filter_map(|function| self_resolved_return(function))
+        .filter_map(self_resolved_return)
         .collect()
 }
 
@@ -802,7 +802,7 @@ pub(in crate::analysis::classify) fn method_call_receiver_returns(
         .functions()
         .iter()
         .filter(|function| function.name == name && function.item.has_self_param)
-        .filter_map(|function| self_resolved_return(function))
+        .filter_map(self_resolved_return)
         .collect()
 }
 
