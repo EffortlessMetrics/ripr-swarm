@@ -3402,8 +3402,9 @@ fn limited_changed_line_card_hands_over_the_check_command() -> Result<(), String
     settled["gap_state"] = json!("already_observed");
     let mut unplaced = limited_card();
     unplaced["placement"] = Value::Null;
-    // Placement kept, so only the navigation-only guard can hold this.
+    // The native navigation-only producer explicitly omits the placement.
     let mut navigation_only = limited_card();
+    navigation_only["placement"] = Value::Null;
     navigation_only["summary_reason"] = json!(SUMMARY_REASON_NAVIGATION_ONLY_CROSS_LANGUAGE);
     for (name, card, options) in [
         (
@@ -3432,6 +3433,11 @@ fn limited_changed_line_card_hands_over_the_check_command() -> Result<(), String
         ),
     ] {
         let control = no_action_for(name, card, &options)?;
+        if name == "first-pr-limited-navigation" {
+            assert_eq!(control["status"], "no_action");
+        } else if name == "first-pr-limited-unplaced" {
+            assert_eq!(control["status"], "blocked");
+        }
         assert_ne!(
             control["selected"]["reason_code"], "changed_gaps_without_repair_start",
             "{name}: {control}"

@@ -2177,6 +2177,9 @@ fn review_card_repair_start(
             }
             continue;
         }
+        if card["summary_reason"] == SUMMARY_REASON_NAVIGATION_ONLY_CROSS_LANGUAGE {
+            continue;
+        }
         if !cards_from_gap_ledger && !digest::exact_changed_line(card) {
             unplaced_card = true;
             continue;
@@ -2187,11 +2190,7 @@ fn review_card_repair_start(
         // Only a card with a real changed-line placement counts. A
         // navigation-only cross-language card names a test target, not a
         // changed line; a placed card past the inline cap still counts.
-        if !cards_from_gap_ledger
-            && string_path(card, &["summary_reason"]).as_deref()
-                != Some(SUMMARY_REASON_NAVIGATION_ONLY_CROSS_LANGUAGE)
-            && card_is_unrepaired_changed_line_gap(card)
-        {
+        if !cards_from_gap_ledger && card_is_unrepaired_changed_line_gap(card) {
             let placement = card.get("placement");
             if let (Some(file), Some(line)) = (
                 placement
