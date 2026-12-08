@@ -16,6 +16,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+pub(crate) mod digest;
 mod placement;
 mod publish_plan;
 mod render;
