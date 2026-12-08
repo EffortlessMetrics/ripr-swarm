@@ -2588,6 +2588,64 @@ fn missing_ref_repair_names_the_add_remote_step_when_no_remote_exists() -> std::
     Ok(())
 }
 
+/// A first run often passes the wrong default branch name (`--base main`
+/// in a `master` repository) or mistypes a local branch. The repair leads
+/// with the local branch it meant; a name with no close local branch keeps
+/// the spelling and remote advice.
+#[test]
+fn missing_ref_repair_suggests_the_local_branch_it_meant() -> std::io::Result<()> {
+    let dir = unique_fixture_root("missing-ref-local-near-miss")?;
+    ignore_remove_dir_all(&dir);
+    init_git_repo(&dir, "master")?;
+    run_git_checked(&dir, &["branch", "feature"])?;
+
+    let repair = missing_ref_repair(&dir, "main", "--base", None);
+    assert_eq!(
+        repair, "No ref named `main` exists here; did you mean `master` (`--base master`)",
+        "the default-branch swap leads, and a remote-less repo gets no add-remote step"
+    );
+    let repair = missing_ref_repair(&dir, "featrue", "--base", None);
+    assert!(
+        repair.starts_with("No ref named `featrue` exists here; did you mean `feature`"),
+        "a close local branch is the did-you-mean, got: {repair}"
+    );
+    let repair = missing_ref_repair(&dir, "nope", "--base", None);
+    assert!(
+        repair.contains("Check the spelling of `nope`") && !repair.contains("did you mean"),
+        "no close local branch keeps the spelling advice, got: {repair}"
+    );
+
+    // With a remote, the branch may still live there: the fetch stays as
+    // the conditional alternative after the did-you-mean.
+    run_git_checked(
+        &dir,
+        &["remote", "add", "origin", "https://example.invalid/r.git"],
+    )?;
+    let repair = missing_ref_repair(&dir, "main", "--base", None);
+    let mean_at = repair.find("did you mean `master` (`--base master`)");
+    let fetch_at = repair.find(
+        "If `main` is a branch on a remote instead: Fetch the ref (for example `git fetch origin`)",
+    );
+    assert!(
+        matches!((mean_at, fetch_at), (Some(m), Some(f)) if m < f),
+        "the did-you-mean leads and the fetch follows as the alternative, got: {repair}"
+    );
+
+    // `main` in a repository that has neither `master` nor a near name.
+    let bare = unique_fixture_root("missing-ref-no-counterpart")?;
+    ignore_remove_dir_all(&bare);
+    init_git_repo(&bare, "trunk")?;
+    let repair = missing_ref_repair(&bare, "main", "--base", None);
+    assert!(
+        !repair.contains("did you mean"),
+        "no counterpart branch means no suggestion, got: {repair}"
+    );
+
+    ignore_remove_dir_all(&dir);
+    ignore_remove_dir_all(&bare);
+    Ok(())
+}
+
 #[test]
 fn missing_ref_repair_names_the_remote_tracking_form_it_can_resolve() -> std::io::Result<()> {
     // #8652: a fetch creates `origin/topic`, never a local `topic`.

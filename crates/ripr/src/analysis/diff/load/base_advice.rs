@@ -253,5 +253,27 @@ pub(super) fn near_miss_ref(
     crate::config::did_you_mean(missing_ref, &names).map(str::to_string)
 }
 
+/// The conventional other name of a default branch (`main` for `master`
+/// and back) when this repository has it as a local branch that names a
+/// commit. Edit distance alone never links the two names.
+pub(super) fn default_branch_counterpart(
+    root: &Path,
+    missing_ref: &str,
+    git_timeout: Option<Duration>,
+) -> Option<String> {
+    let counterpart = match missing_ref {
+        "main" => "master",
+        "master" => "main",
+        _ => return None,
+    };
+    super::git_ref_output(
+        root,
+        &format!("refs/heads/{counterpart}^{{commit}}"),
+        git_timeout,
+    )
+    .filter(|output| output.status.success())
+    .map(|_| counterpart.to_string())
+}
+
 #[cfg(test)]
 mod tests;

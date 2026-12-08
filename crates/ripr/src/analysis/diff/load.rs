@@ -2562,7 +2562,36 @@ fn missing_ref_repair(
         return advice;
     }
     let plain_branch = branch_like && !missing_ref.contains('/');
-    match remotes.as_deref() {
+    // A first run often guesses the wrong default branch name (`main` in a
+    // `master` repository) or mistypes a branch. A close local name leads as
+    // the did-you-mean; a remote branch stays the conditional alternative.
+    if plain_branch
+        && base_advice::is_plain_ref_name(missing_ref)
+        && let Some(near) = base_advice::near_miss_ref(root, missing_ref, git_timeout)
+            .or_else(|| base_advice::default_branch_counterpart(root, missing_ref, git_timeout))
+    {
+        let did_you_mean = format!(
+            "No ref named `{missing_ref}` exists here; did you mean `{near}` (`{flag} {near}`)"
+        );
+        return match remotes.as_deref() {
+            Some([]) => did_you_mean,
+            remotes => format!(
+                "{did_you_mean}. If `{missing_ref}` is a branch on a remote instead: {}",
+                remote_fetch_advice(missing_ref, remotes, plain_branch)
+            ),
+        };
+    }
+    remote_fetch_advice(missing_ref, remotes.as_deref(), plain_branch)
+}
+
+/// The fetch or add-remote repair for a missing ref, by the configured
+/// remotes (`None` when the probe could not answer).
+fn remote_fetch_advice(
+    missing_ref: &str,
+    remotes: Option<&[String]>,
+    plain_branch: bool,
+) -> String {
+    match remotes {
         Some([]) if !plain_branch => format!(
             "Check the spelling of `{missing_ref}` (`git branch --list` shows this repository's local branches). No git remote is configured: if it lives on a remote, add that remote (for example `git remote add <name> <url>`), then fetch it"
         ),
