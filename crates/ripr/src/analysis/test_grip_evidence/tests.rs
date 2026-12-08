@@ -160,10 +160,7 @@ impl std::ops::DerefMut for FixtureIndex {
 }
 
 fn authority_fixture_root(label: &str) -> Result<AuthorityFixtureRoot, String> {
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|error| error.to_string())?
-        .as_nanos();
+    let stamp = crate::testing::unique_temp_suffix();
     let root = std::env::temp_dir().join(format!("ripr-3410-{label}-{stamp}"));
     fs::create_dir_all(root.join("src")).map_err(|error| error.to_string())?;
     fs::write(

@@ -250,7 +250,7 @@ fn preview_blocks_verify_from_the_same_compact_report() {
             "{block}"
         );
         assert!(
-            block.contains("commit it, or pass `--worktree` to both FIND and VERIFY"),
+            block.contains("same root, `--base` and `--worktree` on the saved source"),
             "{block}"
         );
         assert!(
@@ -332,7 +332,7 @@ fn python_block_names_pytest_and_does_not_promise_guided_repair() {
         "verify is refused and the top finding says \"Analyzer limit\"",
         "after 3 exact-assert tests",
         "exits 2 or 3",
-        "commit it, or pass `--worktree` to both FIND and VERIFY",
+        "same root, `--base` and `--worktree` on the saved source",
     ] {
         assert!(block.contains(needle), "python block lost {needle:?}");
         assert!(

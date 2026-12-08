@@ -25,6 +25,10 @@ use ra_ap_syntax::{
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 
+/// Stack of the workers that read declaring files in parallel; the same
+/// headroom the probe-classification pool gets.
+const DECLARING_READ_STACK_BYTES: usize = 16 * 1024 * 1024;
+
 /// A function whose base-side item is verified to be the same item.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct BaseOwner {
@@ -740,6 +744,154 @@ impl ModuleDeclarations {
             || has_word(source, "extern")
     }
 
+    /// Read each declaring file into its own partial reading. Every field is a
+    /// set or a flag, merged by union or `||`, so the parts merge in any
+    /// order to the same reading; they are still returned in input order.
+    /// Files are read on a worker pool with the classification stack size
+    /// (a parse and tree walk recurse over source nesting) when `parallel`
+    /// and more than one file is given.
+    fn read_declaring_parts(declaring: &[(&Path, &str)], parallel: bool) -> Vec<Self> {
+        if parallel && declaring.len() > 1 {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .stack_size(DECLARING_READ_STACK_BYTES)
+                .thread_name(|worker| format!("ripr-modread-{worker}"))
+                .build();
+            if let Ok(pool) = pool {
+                use rayon::prelude::*;
+                return pool.install(|| {
+                    declaring
+                        .par_iter()
+                        .map(|(file, source)| Self::read_declaring_file(file, source))
+                        .collect()
+                });
+            }
+        }
+        declaring
+            .iter()
+            .map(|(file, source)| Self::read_declaring_file(file, source))
+            .collect()
+    }
+
+    /// The reading of one declaring file alone.
+    fn read_declaring_file(file: &Path, source: &str) -> Self {
+        let mut reading = Self::default();
+        let Some(parse) = crate::analysis::syntax::parse_clean_source_file(source) else {
+            reading.unreadable = true;
+            return reading;
+        };
+        let root = parse.tree().syntax().clone();
+        // An inline module's `#[path]` moves its children's directory;
+        // which files that reaches is not read, so it gates every owner.
+        if inline_retargets(&root) {
+            reading.retargeted = true;
+            reading.retarget_opaque = true;
+        }
+        for module in root.descendants().filter_map(ast::Module::cast) {
+            let Some(name) = module.name() else {
+                reading.unreadable = true;
+                continue;
+            };
+            let name = unraw(name.text()).to_string();
+            reading.modules.insert(name.clone());
+            if module.item_list().is_some() {
+                continue;
+            }
+            reading.declared.insert(name.clone());
+            if module_retargets(&module) {
+                reading.retargeted = true;
+                reading.note_retarget_targets(file, &module);
+            }
+            if cfg_gated_node(module.syntax()) {
+                reading.gated.insert(name);
+            }
+        }
+        let gates = OutsideGates::read(&root, file, |_| true);
+        reading.macro_scopes.extend(gates.macro_scopes);
+        reading.gated.extend(gates.modules);
+        reading.gated_names.extend(gates.names);
+        reading.gated_files.extend(gates.files);
+        reading.sysroot_gated.extend(gates.sysroot);
+        // An `include!` naming a file its tokens do not spell may
+        // compile any owner's file, so it reaches every owner.
+        reading.retargeted |= gates.opaque_include;
+        reading.retarget_opaque |= gates.opaque_include;
+        reading.sysroot_shadowed |= gates.shadows_sysroot;
+        if gates.defines_concat {
+            reading.concat_shadowed.insert(concat_scope(file, source));
+        }
+        if gates.bare_concat {
+            reading
+                .bare_concat_include
+                .insert(concat_package(file, false));
+        }
+        reading.qualified_concat_include |= gates.qualified_concat;
+        reading.binds_sysroot |= gates.binds_sysroot;
+        reading
+    }
+
+    /// Fold the reading of one declaring file into this one.
+    fn merge_declaring(&mut self, part: Self) {
+        let Self {
+            gated,
+            gated_names,
+            gated_files,
+            declared,
+            modules,
+            macro_scopes,
+            retargeted,
+            sysroot_gated,
+            sysroot_shadowed,
+            retarget_targets,
+            retarget_names,
+            retarget_opaque,
+            changed,
+            changed_names,
+            changed_files,
+            changed_macro_scopes,
+            changed_retarget,
+            changed_sysroot,
+            changed_sysroot_shadow,
+            concat_shadowed,
+            changed_concat_shadow,
+            bare_concat_include,
+            changed_bare_concat_include,
+            qualified_concat_include,
+            changed_qualified_concat_include,
+            binds_sysroot,
+            changed_binds_sysroot,
+            unreadable,
+        } = part;
+        self.gated.extend(gated);
+        self.gated_names.extend(gated_names);
+        self.gated_files.extend(gated_files);
+        self.declared.extend(declared);
+        self.modules.extend(modules);
+        self.macro_scopes.extend(macro_scopes);
+        self.retargeted |= retargeted;
+        self.sysroot_gated.extend(sysroot_gated);
+        self.sysroot_shadowed |= sysroot_shadowed;
+        self.retarget_targets.extend(retarget_targets);
+        self.retarget_names.extend(retarget_names);
+        self.retarget_opaque |= retarget_opaque;
+        self.changed.extend(changed);
+        self.changed_names.extend(changed_names);
+        self.changed_files.extend(changed_files);
+        self.changed_macro_scopes.extend(changed_macro_scopes);
+        self.changed_retarget |= changed_retarget;
+        self.changed_sysroot.extend(changed_sysroot);
+        self.changed_sysroot_shadow |= changed_sysroot_shadow;
+        self.concat_shadowed.extend(concat_shadowed);
+        self.changed_concat_shadow.extend(changed_concat_shadow);
+        self.bare_concat_include.extend(bare_concat_include);
+        self.changed_bare_concat_include
+            .extend(changed_bare_concat_include);
+        self.qualified_concat_include |= qualified_concat_include;
+        self.changed_qualified_concat_include |= changed_qualified_concat_include;
+        self.binds_sysroot |= binds_sysroot;
+        self.changed_binds_sysroot |= changed_binds_sysroot;
+        self.unreadable |= unreadable;
+    }
+
     /// Read `declaring_files` (each workspace file that may declare a module
     /// or hold a gate, as its path and new-side text; a superset is fine)
     /// and `changed_files` (each changed file with its new-side text, `None`
@@ -748,59 +900,20 @@ impl ModuleDeclarations {
         declaring_files: impl IntoIterator<Item = (&'a Path, &'a str)>,
         changed_files: impl IntoIterator<Item = (&'a ChangedFile, Option<&'a str>)>,
     ) -> Self {
+        Self::read_with(declaring_files, changed_files, true)
+    }
+
+    /// [`Self::read`], with the declaring files read on a worker pool only
+    /// when `parallel`. The reading is the same either way.
+    fn read_with<'a>(
+        declaring_files: impl IntoIterator<Item = (&'a Path, &'a str)>,
+        changed_files: impl IntoIterator<Item = (&'a ChangedFile, Option<&'a str>)>,
+        parallel: bool,
+    ) -> Self {
+        let declaring: Vec<(&Path, &str)> = declaring_files.into_iter().collect();
         let mut reading = Self::default();
-        for (file, source) in declaring_files {
-            let Some(parse) = crate::analysis::syntax::parse_clean_source_file(source) else {
-                reading.unreadable = true;
-                continue;
-            };
-            let root = parse.tree().syntax().clone();
-            // An inline module's `#[path]` moves its children's directory;
-            // which files that reaches is not read, so it gates every owner.
-            if inline_retargets(&root) {
-                reading.retargeted = true;
-                reading.retarget_opaque = true;
-            }
-            for module in root.descendants().filter_map(ast::Module::cast) {
-                let Some(name) = module.name() else {
-                    reading.unreadable = true;
-                    continue;
-                };
-                let name = unraw(name.text()).to_string();
-                reading.modules.insert(name.clone());
-                if module.item_list().is_some() {
-                    continue;
-                }
-                reading.declared.insert(name.clone());
-                if module_retargets(&module) {
-                    reading.retargeted = true;
-                    reading.note_retarget_targets(file, &module);
-                }
-                if cfg_gated_node(module.syntax()) {
-                    reading.gated.insert(name);
-                }
-            }
-            let gates = OutsideGates::read(&root, file, |_| true);
-            reading.macro_scopes.extend(gates.macro_scopes);
-            reading.gated.extend(gates.modules);
-            reading.gated_names.extend(gates.names);
-            reading.gated_files.extend(gates.files);
-            reading.sysroot_gated.extend(gates.sysroot);
-            // An `include!` naming a file its tokens do not spell may
-            // compile any owner's file, so it reaches every owner.
-            reading.retargeted |= gates.opaque_include;
-            reading.retarget_opaque |= gates.opaque_include;
-            reading.sysroot_shadowed |= gates.shadows_sysroot;
-            if gates.defines_concat {
-                reading.concat_shadowed.insert(concat_scope(file, source));
-            }
-            if gates.bare_concat {
-                reading
-                    .bare_concat_include
-                    .insert(concat_package(file, false));
-            }
-            reading.qualified_concat_include |= gates.qualified_concat;
-            reading.binds_sysroot |= gates.binds_sysroot;
+        for part in Self::read_declaring_parts(&declaring, parallel) {
+            reading.merge_declaring(part);
         }
         for (changed, new_source) in changed_files {
             if changed
@@ -1418,8 +1531,11 @@ impl OutsideGates {
             }
         }
         gates.shadows_sysroot = renames_to_sysroot(root, &select);
-        gates.defines_concat = defines_concat_macro(root, &select);
-        gates.binds_sysroot = binds_sysroot_name(root, &select);
+        // Both token checks read the same non-trivia tokens: collected at
+        // most once, and only when an item-level check did not decide.
+        let tokens = std::cell::OnceCell::new();
+        gates.defines_concat = defines_concat_macro(root, &select, &tokens);
+        gates.binds_sysroot = binds_sysroot_name(root, &select, &tokens);
         gates
     }
 
@@ -1618,7 +1734,11 @@ fn trailing_literal_path(arguments: &[ra_ap_syntax::SyntaxElement]) -> Option<(S
 /// Whether something `select` keeps may bind a macro named `concat` and
 /// shadow the built-in (#15035): a definition, a rename `as concat`, a
 /// `use` leaf `concat`, or any `#[macro_use] extern crate`.
-fn defines_concat_macro(root: &SyntaxNode, select: &impl Fn(&SyntaxNode) -> bool) -> bool {
+fn defines_concat_macro(
+    root: &SyntaxNode,
+    select: &impl Fn(&SyntaxNode) -> bool,
+    tokens: &std::cell::OnceCell<Vec<SyntaxToken>>,
+) -> bool {
     let imported = root.descendants().any(|node| {
         if ast::Use::can_cast(node.kind()) {
             select(&node) && use_leaf_binds(&node, &["concat"])
@@ -1634,7 +1754,7 @@ fn defines_concat_macro(root: &SyntaxNode, select: &impl Fn(&SyntaxNode) -> bool
             false
         }
     });
-    imported || defines_concat_by_tokens(root, select)
+    imported || defines_concat_by_tokens(root, select, tokens)
 }
 
 /// Whether a leaf of the `use` item `node` binds one of `names`, by its
@@ -1663,7 +1783,11 @@ fn use_leaf_binds(node: &SyntaxNode, names: &[&str]) -> bool {
 /// core;`; inside macro tokens, any `as core`) or a `mod core`/`mod std`,
 /// which a qualified `core::concat!` may then name. A cast `x as core`
 /// outside macro tokens is no binding.
-fn binds_sysroot_name(root: &SyntaxNode, select: &impl Fn(&SyntaxNode) -> bool) -> bool {
+fn binds_sysroot_name(
+    root: &SyntaxNode,
+    select: &impl Fn(&SyntaxNode) -> bool,
+    tokens: &std::cell::OnceCell<Vec<SyntaxToken>>,
+) -> bool {
     const NAMES: [&str; 2] = ["core", "std"];
     let items = root.descendants().any(|node| {
         select(&node)
@@ -1672,13 +1796,8 @@ fn binds_sysroot_name(root: &SyntaxNode, select: &impl Fn(&SyntaxNode) -> bool) 
                     .and_then(|module| module.name())
                     .is_some_and(|name| NAMES.contains(&unraw(name.text()))))
     });
-    let tokens: Vec<_> = root
-        .descendants_with_tokens()
-        .filter_map(|element| element.into_token())
-        .filter(|token| !token.kind().is_trivia())
-        .collect();
     items
-        || tokens.windows(2).any(|pair| {
+        || non_trivia_tokens(root, tokens).windows(2).any(|pair| {
             matches!(pair, [keyword, name] if macro_token_as(keyword)
                 && NAMES.contains(&unraw(name.text()))
                 && name.parent().is_none_or(|parent| select(&parent)))
@@ -1687,12 +1806,12 @@ fn binds_sysroot_name(root: &SyntaxNode, select: &impl Fn(&SyntaxNode) -> bool) 
 
 /// The token half of [`defines_concat_macro`]: a `concat` after `macro`,
 /// `macro_rules !` or (inside macro tokens) `as`.
-fn defines_concat_by_tokens(root: &SyntaxNode, select: &impl Fn(&SyntaxNode) -> bool) -> bool {
-    let tokens: Vec<_> = root
-        .descendants_with_tokens()
-        .filter_map(|element| element.into_token())
-        .filter(|token| !token.kind().is_trivia())
-        .collect();
+fn defines_concat_by_tokens(
+    root: &SyntaxNode,
+    select: &impl Fn(&SyntaxNode) -> bool,
+    tokens: &std::cell::OnceCell<Vec<SyntaxToken>>,
+) -> bool {
+    let tokens = non_trivia_tokens(root, tokens);
     tokens.iter().enumerate().any(|(index, token)| {
         if unraw(token.text()) != "concat" {
             return false;
@@ -1709,6 +1828,19 @@ fn defines_concat_by_tokens(root: &SyntaxNode, select: &impl Fn(&SyntaxNode) -> 
                 .is_some_and(|at| macro_token_as(&tokens[at]))
             || (before(1) == Some("!") && before(2) == Some("macro_rules"));
         defined && token.parent().is_none_or(|parent| select(&parent))
+    })
+}
+
+/// Every non-trivia token of `root`, collected on first use.
+fn non_trivia_tokens<'a>(
+    root: &SyntaxNode,
+    tokens: &'a std::cell::OnceCell<Vec<SyntaxToken>>,
+) -> &'a [SyntaxToken] {
+    tokens.get_or_init(|| {
+        root.descendants_with_tokens()
+            .filter_map(|element| element.into_token())
+            .filter(|token| !token.kind().is_trivia())
+            .collect()
     })
 }
 

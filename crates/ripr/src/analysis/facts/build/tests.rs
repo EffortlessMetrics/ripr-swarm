@@ -41,7 +41,7 @@ use std::fs;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn temp_dir(name: &str) -> Result<PathBuf, Box<dyn Error>> {
-    let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+    let stamp = crate::testing::unique_temp_suffix();
     let dir = std::env::temp_dir().join(format!("ripr-{name}-{stamp}"));
     fs::create_dir_all(&dir)?;
     Ok(dir)
@@ -739,6 +739,20 @@ fn rust_source_text_strips_only_a_leading_bom() {
     let inner = rust_source_text(b"fn a() {}\n// \xEF\xBB\xBF\n");
     assert_eq!(inner.text, "fn a() {}\n// \u{feff}\n");
     let invalid = rust_source_text(b"// \xFF\n");
+    assert!(invalid.not_utf8);
+    assert_eq!(invalid.text, "// \u{fffd}\n");
+}
+
+/// #14230: a CRLF checkout (Windows `core.autocrlf`) reads as the LF file
+/// rustc and `git diff` see; a lone `\r` and the UTF-8 flag are untouched.
+#[test]
+fn rust_source_text_reads_crlf_as_lf() {
+    let crlf = rust_source_text(b"\xEF\xBB\xBFfn a() {\r\n    1\r\n}\r\n");
+    assert_eq!(crlf.text, "fn a() {\n    1\n}\n");
+    assert!(!crlf.not_utf8);
+    let lone = rust_source_text(b"// a\rb\n");
+    assert_eq!(lone.text, "// a\rb\n");
+    let invalid = rust_source_text(b"// \xFF\r\n");
     assert!(invalid.not_utf8);
     assert_eq!(invalid.text, "// \u{fffd}\n");
 }

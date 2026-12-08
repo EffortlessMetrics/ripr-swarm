@@ -12,6 +12,7 @@
   "findings": [
     {
       "id": "probe:src_log.js:typescript_preview:ec961cf0",
+      "canonical_gap_id": "gap:typescript:typescript_preview:ec961cf0",
       "classification": "weakly_exposed",
       "severity": "warning",
       "confidence": 0.40,

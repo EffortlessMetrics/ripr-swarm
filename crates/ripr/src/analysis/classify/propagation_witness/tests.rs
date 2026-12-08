@@ -121,11 +121,14 @@ fn qualified_and_unqualified_err_turbofish_complete_the_error_witness() -> Resul
 /// payload (`E::V(idx + 1)`) completes like a struct payload.
 #[test]
 fn a_payload_carrying_err_on_its_own_line_completes_the_error_witness() {
+    // The owner is taken to give integer evidence for every operand here;
+    // `an_operator_payload_needs_integer_operands` covers its absence.
     let complete_if = |expression: &str, sink_text: &str, sink_line: usize, declared: bool| {
-        current_path_witness_with(
+        current_path_witness_with_operators(
             &probe(ProbeFamily::ErrorPath, expression),
             &[sink(FlowSinkKind::ErrorVariant, sink_text, sink_line)],
             &|_| declared,
+            &|_| true,
         )
         .is_some_and(|witness| {
             witness.completeness == PathCompleteness::Complete
@@ -194,6 +197,93 @@ fn a_payload_carrying_err_on_its_own_line_completes_the_error_witness() {
             "{expression}"
         );
     }
+}
+
+/// #17227: a call-free payload value that applies an operator completes the
+/// on-line error witness only when the owner gives integer evidence for it,
+/// since `n: Count` (`type Count = Score`) or a `let n = Score(n);` rebinding
+/// may route `+` through a capping `Add`. Values with no operator need none.
+#[test]
+fn an_operator_payload_needs_integer_operands() {
+    let complete = |expression: &str, integer: &dyn Fn(&str) -> bool| {
+        current_path_witness_with_operators(
+            &probe(ProbeFamily::ErrorPath, expression),
+            &[sink(
+                FlowSinkKind::ErrorVariant,
+                "Result::Err(CartError::Full)",
+                10,
+            )],
+            &|_| true,
+            integer,
+        )
+        .is_some_and(|witness| witness.completeness == PathCompleteness::Complete)
+    };
+    let none = |_: &str| false;
+    for expression in [
+        "return Err(CartError::Full(n));",
+        "return Err(CartError::Full(2));",
+        "return Err(CartError::Full(-2));",
+        "return Err(CartError::Full(0x2));",
+        "return Err(CartError::Full(-0x2_i32));",
+        "return Err(CartError::Full(-2.5));",
+        "return Err(CartError::Full(-2e-5));",
+        "return Err(CartError::Full(1.5E+3_f64));",
+        "return Err(CartError::Full { values: [-2] });",
+        "return Err(CartError::Full { values: [1, -2], at: 3 });",
+        "return Err(CartError::Full(n, col));",
+        "return Err(CartError::Full { line });",
+        "return Err(CartError::Full { line: line_no });",
+        "return Err(CartError::Full { line: Lim::MAX });",
+        "return Err(CartError::Full(Limits::<u8>::MAX));",
+        "return Err(CartError::Full { r#type: -2 });",
+        "return Err(CartError::Full { línea: -2 });",
+        "return Err(CartError::Full { x\u{301}: -2 });",
+        "return Err(CartError::Full { 0: -2 });",
+        "return Err(CartError::Full(Limits::<u8, u16>::MAX));",
+        "return Err(CartError::Full(Limits::<u8, u16>::MAX, 3));",
+        "return Err(CartError::Full(Limits::<Vec<u8>>::MAX));",
+    ] {
+        assert!(complete(expression, &none), "{expression}");
+    }
+    for expression in [
+        "return Err(CartError::Full(n + 1));",
+        "return Err(CartError::Full(Limits::<u8>::MAX + n));",
+        "return Err(CartError::Full(n < Limits::<u8>::MAX));",
+        "return Err(CartError::Full { r#type: n & Mask::M });",
+        "return Err(CartError::Full(Limits::<u8, u16>::MAX + n));",
+        "return Err(CartError::Full(a < b, c > d));",
+        "return Err(CartError::Full(-n));",
+        "return Err(CartError::Full(n * 2));",
+        "return Err(CartError::Full(col, n - 1));",
+        "return Err(CartError::Full { line: idx + 1 });",
+        "return Err(CartError::Full(n % 3));",
+        "return Err(CartError::Full(0x2e-n));",
+        "return Err(CartError::Full(2usize-n));",
+        "return Err(CartError::Full(2e-n));",
+        "return Err(CartError::Full(1e5-n));",
+        "return Err(CartError::Full { values: [-n] });",
+        "return Err(CartError::Full { values: [1, n + 1] });",
+        "return Err(CartError::Full(n & Mask::M));",
+        "return Err(CartError::Full(a ^ B::C));",
+        "return Err(CartError::Full(x << Lim::MAX));",
+        "return Err(CartError::Full { line: n & Mask::M });",
+    ] {
+        assert!(!complete(expression, &none), "{expression}");
+    }
+    // Each operator value is asked about on its own.
+    let only_n_plus_one = |value: &str| value == "n + 1";
+    assert!(complete(
+        "return Err(CartError::Full(n + 1));",
+        &only_n_plus_one
+    ));
+    assert!(complete(
+        "return Err(CartError::Full { line: n + 1 });",
+        &only_n_plus_one
+    ));
+    assert!(!complete(
+        "return Err(CartError::Full(n + 1, m + 1));",
+        &only_n_plus_one
+    ));
 }
 
 /// RIPR-SPEC-0175: a `Box<dyn Error>` owner returns `Err(Box::new(E::V))`;
@@ -2305,4 +2395,122 @@ fn self_field_event_and_helper_effects_stay_partial() {
                 Some(&witness),
             )
     }));
+}
+
+/// #15274: a tuple payload whose diff moves only a trailing `+ <lit>` /
+/// `- <lit>` around the same core completes the witness even when the core
+/// calls; an offset a call or method may absorb does not.
+#[test]
+fn an_outermost_literal_offset_payload_change_completes_the_witness() {
+    for (after, before) in [
+        (
+            "CartError::Full(self.items.len())",
+            "return Err(CartError::Full(self.items.len() + 1));",
+        ),
+        (
+            "CartError::Full(self.items.len() + 2)",
+            "return Err(CartError::Full(self.items.len() + 1));",
+        ),
+        (
+            "CartError::Full(len(x) - 1)",
+            "Err(CartError::Full(len(x) + 1))",
+        ),
+        (
+            "CartError::Full(self.items.len() * 2)",
+            "return Err(CartError::Full(self.items.len() * 2 + 1));",
+        ),
+        (
+            "CartError::Full(-x + 1)",
+            "return Err(CartError::Full(-x));",
+        ),
+    ] {
+        assert!(
+            offset_payload_change(after, Some(before)).is_some(),
+            "{after} <- {before}"
+        );
+    }
+    for (after, before) in [
+        // Inside a call or a method receiver.
+        (
+            "CartError::Full(cap(self.items.len()))",
+            "return Err(CartError::Full(cap(self.items.len() + 1)));",
+        ),
+        (
+            "CartError::Full((self.items.len()).min(9))",
+            "return Err(CartError::Full((self.items.len() + 1).min(9)));",
+        ),
+        // The same offset spelled differently, a changed core, another
+        // variant, a looser-binding operator, a second argument.
+        (
+            "CartError::Full(n + 1000)",
+            "return Err(CartError::Full(n + 1_000));",
+        ),
+        (
+            "CartError::Full(m + 1)",
+            "return Err(CartError::Full(n + 1));",
+        ),
+        ("CartError::Over(n)", "return Err(CartError::Full(n + 1));"),
+        (
+            "CartError::Full(n << 1 + 1)",
+            "return Err(CartError::Full(n << 1));",
+        ),
+        (
+            "CartError::Full(n, 1)",
+            "return Err(CartError::Full(n, 2));",
+        ),
+        ("CartError::Full(n + x)", "return Err(CartError::Full(n));"),
+        // A float exponent's sign is part of its literal, not an offset.
+        (
+            "CartError::Full(value() + 1e-21)",
+            "return Err(CartError::Full(value() + 1e-20));",
+        ),
+        (
+            "CartError::Full(value() + 2.5E-3)",
+            "return Err(CartError::Full(value() + 2.5E-4));",
+        ),
+        // An offset whose negation does not fit is refused, not overflowed.
+        (
+            "CartError::Full(value())",
+            "return Err(CartError::Full(value() - -170141183460469231731687303715884105728i128));",
+        ),
+    ] {
+        assert!(
+            offset_payload_change(after, Some(before)).is_none(),
+            "{after} <- {before}"
+        );
+    }
+    assert!(offset_payload_change("CartError::Full(n)", None).is_none());
+    // A hex literal ending in `e` is a whole literal; its `-` is subtraction.
+    assert_eq!(
+        offset_payload_change(
+            "CartError::Full(0x1e - 2)",
+            Some("return Err(CartError::Full(0x1e - 1));")
+        )
+        .as_deref(),
+        Some("0x1e")
+    );
+    // The witness completes an offset only when the caller establishes the
+    // core is a primitive integer: the default reading keeps it a candidate.
+    let mut changed = probe(
+        ProbeFamily::ErrorPath,
+        "return Err(CartError::Full(self.items.len()));",
+    );
+    changed.before = Some("return Err(CartError::Full(self.items.len() + 1));".to_string());
+    let sinks = [sink(
+        FlowSinkKind::ErrorVariant,
+        "Result::Err(CartError::Full)",
+        10,
+    )];
+    let completes = |integer: bool| {
+        current_path_witness_with_operators(&changed, &sinks, &|_| true, &|core| {
+            core == "self.items.len()" && integer
+        })
+        .is_some_and(|witness| witness.completeness == PathCompleteness::Complete)
+    };
+    assert!(completes(true));
+    assert!(!completes(false));
+    assert!(
+        !current_path_witness_with(&changed, &sinks, &|_| true)
+            .is_some_and(|witness| witness.completeness == PathCompleteness::Complete)
+    );
 }

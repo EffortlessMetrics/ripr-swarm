@@ -4601,6 +4601,11 @@ fn doctor_reports_a_missing_root_value_when_a_known_flag_follows() {
     }
 }
 
+/// Doctor on the default root reads this repository's own `ripr.toml`, which
+/// enables TypeScript and Python. A `--no-default-features` build refuses that
+/// config as its own (only an inherited config degrades), so the pass these
+/// tests assert needs both adapters compiled.
+#[cfg(all(feature = "lang-typescript", feature = "lang-python"))]
 #[test]
 fn doctor_accepts_default_root() {
     assert_eq!(doctor(&args(&[])), Ok(()));
@@ -4910,6 +4915,7 @@ fn doctor_json_flag_accepts_explicit_root() -> Result<(), String> {
 /// accepts flags: alongside `--json` it opts into the volatile timing
 /// fields, and alone it leaves the human output (which already prints
 /// its run-time summary) unchanged.
+#[cfg(all(feature = "lang-typescript", feature = "lang-python"))]
 #[test]
 fn doctor_timings_flag_is_accepted_with_and_without_json() -> Result<(), String> {
     doctor(&args(&["--json", "--timings", "--root", "."]))

@@ -35,7 +35,7 @@ Evidence
   - infection yes: Detected related test input at the changed boundary
   - propagation yes: Changed behavior appears to influence returned value: 2
   - observation no: Related tests were found, but no assertion appears to observe the changed value, error, field, or effect
-  - discriminator no: No assertion found on related tests
+  - discriminator no: Related tests contain assertions, but none is established as observing the changed behavior
   - local flow reaches returned value: 2 (line 4)
   - related test tests/t.rs:2 rng_digit uses strong exact value oracle: assert_eq!(rng.digit(10), 2); misses: no established call path to the changed code; linked by name only
   - related test tests/t.rs:2 rng_digit uses strong exact value oracle: assert_eq!(rng.digit(9), 1); misses

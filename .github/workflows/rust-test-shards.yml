@@ -64,9 +64,9 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # 1.95
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
-          toolchain: 1.95.0
+          toolchain: 1.100.0
           components: llvm-tools-preview
         id: rust_toolchain
 
@@ -358,6 +358,27 @@ jobs:
             target/ripr/reports/blind-journey-execute.md
           if-no-files-found: warn
           retention-days: 5
+
+      # #17207: the Perl adapter is behind the non-default `lang-perl` feature,
+      # which no required test command enables, so its library tests went
+      # unexecuted until a full-feature Coverage run found four digest controls
+      # failing. Shard 1 runs every library test whose path names `perl` (the
+      # adapter module plus the Perl output, config, doctor and check controls,
+      # about 310 tests) after its results are uploaded, because shard 1
+      # finishes well before the gates job. The whole library is not run here:
+      # its process-sensitive tests belong to nextest in the shards above. The
+      # feature build is separate from the shard's own; a failure still fails
+      # this job and the caller's result.
+      - name: Check native queue group before Perl library tests
+        id: queue-perl-current
+        if: ${{ matrix.shard == 1 && !cancelled() && steps.queue-build-current.outcome != 'failure' && steps.queue-test-current.outcome != 'failure' }}
+        uses: ./.github/actions/queue-group-current
+
+      - name: Perl adapter library tests (lang-perl)
+        id: perl-lib-tests
+        if: ${{ matrix.shard == 1 && !cancelled() && steps.queue-build-current.outcome != 'failure' && steps.queue-test-current.outcome != 'failure' && steps.queue-perl-current.outcome == 'success' }}
+        timeout-minutes: 20
+        run: cargo test -p ripr --lib --locked --features lang-perl -- perl
 
       # #14263: the Rust-only library lint that rust-gates.yml runs itself when
       # it owns the tests. Shard 2 carries it here because the gates job is the

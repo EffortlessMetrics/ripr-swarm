@@ -1,0 +1,704 @@
+//! Token-level reading of the Python modules a pytest run loads, for the
+//! `src/`-layout verify-confidence cap (#15619, #17314).
+//!
+//! The Python lexer, not a line scan, decides what is code: strings,
+//! comments, bracket and backslash continuations and one-line compound
+//! statements (`try: import acme`) are all handled by the tokenizer, so text
+//! inside a string never hides or invents an import. A module the lexer
+//! rejects yields no facts, and the caller treats that as a need.
+
+use rustpython_parser::{Mode, Parse, StringKind, Tok, ast, lexer::lex};
+
+/// What one module's code says about imports and `sys.path`.
+#[derive(Debug, Default)]
+pub(super) struct ImportFacts {
+    /// The first dotted segment of every absolute module an `import` or
+    /// `from ... import` statement names.
+    pub(super) heads: Vec<String>,
+    /// A relative import (`from . import x`, `from .helper import x`).
+    pub(super) relative: bool,
+    /// One entry per `import_module(` / `__import__(` call: the head of a
+    /// complete plain string-literal argument, or `None` for anything else.
+    pub(super) dynamic: Vec<Option<String>>,
+    /// The plugin name appears in code or is a literal key written on this module.
+    pub(super) pytest_plugins: bool,
+    /// Every `sys.path.insert`/`append`/`extend` entry whose path the scan
+    /// can rebuild from its literals, `__file__` and module-level path names
+    /// (see [`PathEdit`]).
+    pub(super) path_edits: Vec<PathEdit>,
+}
+
+/// The directory a `sys.path` edit adds, rebuilt lexically from the call.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct PathEdit {
+    /// `Some(n)` when the path starts at the module's own directory, `n`
+    /// levels up (`dirname(__file__)` or `Path(__file__).parent` is 0); `None`
+    /// when it is relative to the working directory pytest runs in.
+    pub(super) from_module_dir: Option<usize>,
+    /// The plain string literals of the call, in order (`"..", "src"`).
+    pub(super) parts: Vec<String>,
+}
+
+/// Scan `source`, or `None` when the lexer rejects it.
+pub(super) fn scan(source: &str) -> Option<ImportFacts> {
+    let mut tokens = Vec::new();
+    let mut possible_keys = Vec::new();
+    for token in lex(source, Mode::Module) {
+        let (token, span) = token.ok()?;
+        if matches!(tokens.last(), Some(Tok::Lsqb | Tok::Comma))
+            && matches!(
+                &token,
+                Tok::String {
+                    kind: StringKind::String | StringKind::RawString | StringKind::Unicode,
+                    ..
+                }
+            )
+        {
+            possible_keys.push((tokens.len(), span));
+        }
+        tokens.push(token);
+    }
+    // Parse only a single text literal at a recognized write position. Its
+    // source span retains the prefix and quotes, so Python string decoding
+    // distinguishes an escaped underscore from a raw backslash.
+    let mut facts = ImportFacts::default();
+    for (at, span) in possible_keys {
+        if writes_plugin_key(&tokens[..at], &tokens[at + 1..]) {
+            let ast::Expr::Constant(literal) =
+                ast::Expr::parse(&source[span], "<plugin key>").ok()?
+            else {
+                return None;
+            };
+            facts.pytest_plugins |=
+                matches!(literal.value, ast::Constant::Str(key) if key == "pytest_plugins");
+        }
+    }
+    let vars = read_path_vars(&tokens);
+    let mut at = 0;
+    while at < tokens.len() {
+        at = match &tokens[at] {
+            // `yield from <expr>` is not an import; scan its expression.
+            Tok::From if at > 0 && matches!(tokens[at - 1], Tok::Yield) => at + 1,
+            Tok::From => read_from(&tokens, at + 1, &mut facts),
+            // The lexer keeps an f-string whole, so a dynamic import inside
+            // a replacement field is not tokenized: count it as unresolved.
+            Tok::String {
+                value,
+                kind: StringKind::FString | StringKind::RawFString,
+                ..
+            } => {
+                if value.contains("__import__") || value.contains("import_module") {
+                    facts.dynamic.push(None);
+                }
+                at + 1
+            }
+            Tok::Import => read_import(&tokens, at + 1, &mut facts),
+            Tok::Name { name } => {
+                match name.as_str() {
+                    "pytest_plugins" => facts.pytest_plugins = true,
+                    "import_module" | "__import__" => {
+                        if matches!(tokens.get(at + 1), Some(Tok::Lpar)) {
+                            facts.dynamic.push(literal_argument_head(&tokens, at + 2));
+                        }
+                    }
+                    "sys" => facts
+                        .path_edits
+                        .extend(read_path_edits(&tokens, at + 1, &vars)),
+                    _ => {}
+                }
+                at + 1
+            }
+            _ => at + 1,
+        };
+    }
+    Some(facts)
+}
+
+/// Recognize literal writes to the current module's plugin attribute. Aliased
+/// receivers and computed keys would require name or value resolution.
+fn writes_plugin_key(before: &[Tok], after: &[Tok]) -> bool {
+    match after {
+        [Tok::Rsqb, Tok::Equal, ..] => match before {
+            [
+                prefix @ ..,
+                Tok::Name { name },
+                Tok::Lpar,
+                Tok::Rpar,
+                Tok::Lsqb,
+            ] if name == "globals" => !matches!(prefix.last(), Some(Tok::Dot)),
+            [module @ .., Tok::Dot, Tok::Name { name }, Tok::Lsqb] if name == "__dict__" => {
+                before_current_module(module)
+                    .is_some_and(|prefix| !matches!(prefix.last(), Some(Tok::Dot)))
+            }
+            _ => false,
+        },
+        [Tok::Comma, ..] => {
+            let Some((Tok::Comma, module)) = before.split_last() else {
+                return false;
+            };
+            matches!(before_current_module(module),
+                Some([prefix @ .., Tok::Name { name }, Tok::Lpar])
+                    if name == "setattr" && !matches!(prefix.last(), Some(Tok::Dot)))
+        }
+        _ => false,
+    }
+}
+
+/// Return the tokens before an exact `sys.modules[__name__]` receiver.
+fn before_current_module(tokens: &[Tok]) -> Option<&[Tok]> {
+    match tokens {
+        [
+            prefix @ ..,
+            Tok::Name { name: sys },
+            Tok::Dot,
+            Tok::Name { name: modules },
+            Tok::Lsqb,
+            Tok::Name { name: key },
+            Tok::Rsqb,
+        ] if sys == "sys" && modules == "modules" && key == "__name__" => Some(prefix),
+        _ => None,
+    }
+}
+
+/// `from <module> import ...`: record the module head (or a relative import)
+/// and return the index after the matching `import` keyword.
+fn read_from(tokens: &[Tok], mut at: usize, facts: &mut ImportFacts) -> usize {
+    let mut dots = false;
+    while matches!(tokens.get(at), Some(Tok::Dot | Tok::Ellipsis)) {
+        dots = true;
+        at += 1;
+    }
+    if dots {
+        facts.relative = true;
+    } else if let Some(Tok::Name { name }) = tokens.get(at) {
+        facts.heads.push(name.clone());
+    }
+    while let Some(token) = tokens.get(at) {
+        at += 1;
+        if matches!(token, Tok::Import | Tok::Newline | Tok::Semi) {
+            break;
+        }
+    }
+    at
+}
+
+/// `import a.b, c as d`: record each module head and return the index after
+/// the statement's last name.
+fn read_import(tokens: &[Tok], mut at: usize, facts: &mut ImportFacts) -> usize {
+    let mut expect_module = true;
+    while let Some(token) = tokens.get(at) {
+        match token {
+            Tok::Name { name } if expect_module => {
+                facts.heads.push(name.clone());
+                expect_module = false;
+            }
+            Tok::Comma => expect_module = true,
+            Tok::Name { .. } | Tok::Dot | Tok::As => {}
+            _ => break,
+        }
+        at += 1;
+    }
+    at
+}
+
+/// The module head of a call argument starting at `at` when it is one
+/// complete plain string literal (`"json"` followed by `)` or `,`).
+/// Concatenation, prefixes, escapes or any expression yield `None`.
+fn literal_argument_head(tokens: &[Tok], at: usize) -> Option<String> {
+    let Some(Tok::String {
+        value,
+        kind: StringKind::String,
+        ..
+    }) = tokens.get(at)
+    else {
+        return None;
+    };
+    if !matches!(tokens.get(at + 1), Some(Tok::Rpar | Tok::Comma)) || value.contains('\\') {
+        return None;
+    }
+    value
+        .split('.')
+        .next()
+        .filter(|head| !head.is_empty())
+        .map(str::to_string)
+}
+
+/// After a `sys` name at `at - 1`: when `.path.insert(`, `.path.append(` or
+/// `.path.extend(` follows, the directories the call adds, each rebuilt by
+/// [`read_entry`]. `print(sys.path)` and an entry the reading does not follow
+/// add nothing.
+fn read_path_edits(tokens: &[Tok], at: usize, vars: &PathVars) -> Vec<PathEdit> {
+    let is_name = |index: usize, wanted: &[&str]| matches!(tokens.get(index), Some(Tok::Name { name }) if wanted.contains(&name.as_str()));
+    let edits = matches!(tokens.get(at), Some(Tok::Dot))
+        && is_name(at + 1, &["path"])
+        && matches!(tokens.get(at + 2), Some(Tok::Dot))
+        && is_name(at + 3, &["insert", "append", "extend"])
+        && matches!(tokens.get(at + 4), Some(Tok::Lpar));
+    if !edits {
+        return Vec::new();
+    }
+    // `extend` adds each item of its argument: `extend("src")` adds `s`, `r`
+    // and `c`. Only a list or tuple literal is read, each item an entry;
+    // `('src')` without a comma is a plain string.
+    let extend = is_name(at + 3, &["extend"]);
+    if extend && !matches!(tokens.get(at + 5), Some(Tok::Lsqb | Tok::Lpar)) {
+        return Vec::new();
+    }
+    // The bracket whose top-level commas separate entries: the call's own
+    // parenthesis for `insert`/`append` (the index of `insert` carries no
+    // path and is dropped), the list or tuple for `extend`.
+    let open = if extend { at + 5 } else { at + 4 };
+    let mut depth = 0_usize;
+    let mut start = open + 1;
+    let mut slices = Vec::new();
+    let mut comma = false;
+    for (index, token) in tokens.iter().enumerate().skip(open) {
+        match token {
+            Tok::Lpar | Tok::Lsqb | Tok::Lbrace => depth += 1,
+            Tok::Rpar | Tok::Rsqb | Tok::Rbrace => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    slices.push(&tokens[start..index]);
+                    break;
+                }
+            }
+            Tok::Comma if depth == 1 => {
+                comma = true;
+                slices.push(&tokens[start..index]);
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    if extend && matches!(tokens.get(open), Some(Tok::Lpar)) && !comma {
+        return Vec::new();
+    }
+    slices
+        .into_iter()
+        .filter_map(|slice| read_entry(slice, vars, at))
+        // The path-based finder ignores a non-string `sys.path` entry, so a
+        // `Path` object not wrapped in `str(...)` adds nothing.
+        .filter(|value| !value.path_object)
+        .map(|value| value.edit)
+        .collect()
+}
+
+/// A path expression this reading follows, and whether it is a `Path`
+/// object rather than a `str`.
+#[derive(Clone, Debug)]
+struct PathValue {
+    edit: PathEdit,
+    path_object: bool,
+}
+
+/// Module-level names bound once to a path expression
+/// (`ROOT = Path(__file__).resolve().parent.parent`), with the token position
+/// of the binding. A name bound more than once, inside a block, or to
+/// anything else maps to `None`.
+type PathVars = std::collections::HashMap<String, (usize, Option<PathValue>)>;
+
+/// Read the module's simple top-level path assignments, in order, so a later
+/// one may build on an earlier one (`SRC = ROOT / 'src'`).
+fn read_path_vars(tokens: &[Tok]) -> PathVars {
+    let trusted = trusted_path_names(tokens);
+    let mut vars = PathVars::new();
+    let mut indent = 0_usize;
+    let mut depth = 0_usize;
+    let mut at = 0;
+    while at < tokens.len() {
+        match &tokens[at] {
+            Tok::Indent => indent += 1,
+            Tok::Dedent => indent = indent.saturating_sub(1),
+            Tok::Lpar | Tok::Lsqb | Tok::Lbrace => depth += 1,
+            Tok::Rpar | Tok::Rsqb | Tok::Rbrace => depth = depth.saturating_sub(1),
+            Tok::Name { name }
+                if depth == 0
+                    && matches!(tokens.get(at + 1), Some(Tok::Equal))
+                    && (at == 0
+                        || matches!(
+                            tokens[at - 1],
+                            Tok::Newline | Tok::Indent | Tok::Dedent | Tok::Semi
+                        )) =>
+            {
+                let end = (at + 2..tokens.len())
+                    .find(|&index| matches!(tokens[index], Tok::Newline | Tok::Semi))
+                    .unwrap_or(tokens.len());
+                // Trusted only when this is the name's one binding and every
+                // other appearance is a read (see `trusted_path_names`).
+                let value = if indent == 0 && !vars.contains_key(name) && trusted.contains(name) {
+                    read_entry(&tokens[at + 2..end], &vars, at)
+                } else {
+                    None
+                };
+                vars.insert(name.clone(), (at, value));
+                at = end;
+                continue;
+            }
+            _ => {}
+        }
+        at += 1;
+    }
+    vars
+}
+
+/// Names that reflection can rebind without naming them as a token:
+/// `globals()['ROOT'] = ...`, `vars().update(ROOT=...)`,
+/// `setattr(sys.modules[__name__], 'ROOT', ...)`, `exec('ROOT = ...')`.
+/// Frame and builtins access (`sys._getframe().f_globals`,
+/// `getattr(builtins, 'glob' + 'als')`) reaches the same namespace.
+const REFLECTION: &[&str] = &[
+    "globals",
+    "vars",
+    "locals",
+    "setattr",
+    "delattr",
+    "getattr",
+    "exec",
+    "eval",
+    "__dict__",
+    "modules",
+    "_getframe",
+    "f_globals",
+    "f_locals",
+    "builtins",
+    "__builtins__",
+    "__import__",
+    "import_module",
+];
+
+/// The names whose one binding is a module-level `NAME = expr` and whose
+/// every other appearance is classified as a read. The classification fails
+/// closed: a name appearing anywhere this reading does not recognise as a
+/// read (an import list, a `case` pattern, a `for` or `with` target, a tuple
+/// or annotated target, an augmented assignment, a parameter, `global`,
+/// `del`, a keyword argument, a walrus, a comprehension, a lambda, ...) is
+/// not trusted, nor is a name spelled inside any string literal. A module
+/// that reflects on its own namespace or star-imports trusts no name.
+///
+/// Recognised reads lie in: the right side of a `NAME = expr` statement, a
+/// `sys.path` edit's arguments, an `if`/`elif`/`while` condition, an
+/// `assert` or `return` expression, or an expression statement; and only
+/// when that span holds no `=`, `:=`, `for`, `lambda` or `yield`.
+fn trusted_path_names(tokens: &[Tok]) -> std::collections::HashSet<String> {
+    let mut trusted = std::collections::HashSet::new();
+    let reflects = tokens.iter().enumerate().any(|(index, token)| match token {
+        Tok::Name { name } => REFLECTION.contains(&name.as_str()),
+        Tok::Star => index > 0 && matches!(tokens[index - 1], Tok::Import),
+        _ => false,
+    });
+    if reflects {
+        return trusted;
+    }
+    let mut readable = vec![false; tokens.len()];
+    let mut mark = |range: std::ops::Range<usize>| {
+        let pure = tokens[range.clone()].iter().all(|token| {
+            !matches!(
+                token,
+                Tok::Equal | Tok::ColonEqual | Tok::For | Tok::Lambda | Tok::Yield
+            )
+        });
+        if pure {
+            for flag in &mut readable[range] {
+                *flag = true;
+            }
+        }
+    };
+    // Simple assignment targets, by token index, with their indentation.
+    let mut targets = std::collections::HashMap::<usize, usize>::new();
+    let mut indent = 0_usize;
+    let mut at_start = true;
+    let mut index = 0;
+    while index < tokens.len() {
+        match &tokens[index] {
+            Tok::Indent => {
+                indent += 1;
+                index += 1;
+                continue;
+            }
+            Tok::Dedent => {
+                indent = indent.saturating_sub(1);
+                index += 1;
+                continue;
+            }
+            Tok::Newline | Tok::Semi => {
+                at_start = true;
+                index += 1;
+                continue;
+            }
+            _ => {}
+        }
+        if !at_start {
+            index += 1;
+            continue;
+        }
+        at_start = false;
+        let start = index;
+        // The statement's end, and its top-level `=`, `:` and augmented
+        // assignment tokens.
+        let mut depth = 0_usize;
+        let mut end = tokens.len();
+        let mut top_level_assign = false;
+        let mut first_colon = None;
+        for (offset, token) in tokens.iter().enumerate().skip(start) {
+            match token {
+                Tok::Lpar | Tok::Lsqb | Tok::Lbrace => depth += 1,
+                Tok::Rpar | Tok::Rsqb | Tok::Rbrace => depth = depth.saturating_sub(1),
+                Tok::Newline | Tok::Semi if depth == 0 => {
+                    end = offset;
+                    break;
+                }
+                Tok::Colon if depth == 0 => {
+                    first_colon.get_or_insert(offset);
+                }
+                Tok::Equal
+                | Tok::ColonEqual
+                | Tok::PlusEqual
+                | Tok::MinusEqual
+                | Tok::StarEqual
+                | Tok::SlashEqual
+                | Tok::DoubleSlashEqual
+                | Tok::PercentEqual
+                | Tok::DoubleStarEqual
+                | Tok::AmperEqual
+                | Tok::VbarEqual
+                | Tok::CircumflexEqual
+                | Tok::LeftShiftEqual
+                | Tok::RightShiftEqual
+                | Tok::AtEqual
+                    if depth == 0 =>
+                {
+                    top_level_assign = true;
+                }
+                _ => {}
+            }
+        }
+        match &tokens[start] {
+            Tok::Name { .. } if matches!(tokens.get(start + 1), Some(Tok::Equal)) => {
+                targets.insert(start, indent);
+                mark(start + 2..end);
+            }
+            Tok::If | Tok::Elif | Tok::While => {
+                if let Some(colon) = first_colon {
+                    mark(start + 1..colon);
+                }
+            }
+            Tok::Assert | Tok::Return => mark(start + 1..end),
+            Tok::Name { .. } | Tok::Lpar | Tok::String { .. }
+                if !top_level_assign && first_colon.is_none() =>
+            {
+                mark(start..end);
+            }
+            _ => {}
+        }
+        index = end;
+    }
+    // `sys.path` edit arguments.
+    for (index, token) in tokens.iter().enumerate() {
+        let is_name = |at: usize, wanted: &[&str]| matches!(tokens.get(at), Some(Tok::Name { name }) if wanted.contains(&name.as_str()));
+        if !matches!(token, Tok::Name { name } if name == "sys")
+            || !matches!(tokens.get(index + 1), Some(Tok::Dot))
+            || !is_name(index + 2, &["path"])
+            || !matches!(tokens.get(index + 3), Some(Tok::Dot))
+            || !is_name(index + 4, &["insert", "append", "extend"])
+            || !matches!(tokens.get(index + 5), Some(Tok::Lpar))
+        {
+            continue;
+        }
+        let mut depth = 0_usize;
+        for (close, token) in tokens.iter().enumerate().skip(index + 5) {
+            match token {
+                Tok::Lpar | Tok::Lsqb | Tok::Lbrace => depth += 1,
+                Tok::Rpar | Tok::Rsqb | Tok::Rbrace => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        mark(index + 6..close);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    // Classify every appearance; an attribute after `.` is not the name.
+    let mut bindings = std::collections::HashMap::<&str, Vec<usize>>::new();
+    let mut unread = std::collections::HashSet::<&str>::new();
+    for (index, token) in tokens.iter().enumerate() {
+        let Tok::Name { name } = token else {
+            continue;
+        };
+        if index > 0 && matches!(tokens[index - 1], Tok::Dot) {
+            continue;
+        }
+        if let Some(&indent) = targets.get(&index) {
+            bindings.entry(name).or_default().push(indent);
+        } else if !readable[index] {
+            unread.insert(name);
+        }
+    }
+    // A name spelled inside any string may be written by reflection this
+    // reading does not see (`ns['ROOT'] = ...`), so it is not trusted.
+    let strings: Vec<&str> = tokens
+        .iter()
+        .filter_map(|token| match token {
+            Tok::String { value, .. } => Some(value.as_str()),
+            _ => None,
+        })
+        .collect();
+    for (name, indents) in bindings {
+        if indents == [0]
+            && !unread.contains(name)
+            && !strings.iter().any(|text| text.contains(name))
+        {
+            trusted.insert(name.to_string());
+        }
+    }
+    trusted
+}
+
+/// Rebuild one path expression from its tokens: plain string literals as
+/// components, a `__file__` base with `dirname`/`parent`/`parents[n]` steps,
+/// known path helpers, and names from `vars`. Anything else (another name,
+/// an operator other than `/`, an f-string, adjacent literals, a parent step
+/// after a literal or without `__file__`, a list, tuple, set or dict, a name
+/// bound at or after `use_at`) yields `None`.
+fn read_entry(tokens: &[Tok], vars: &PathVars, use_at: usize) -> Option<PathValue> {
+    let mut parts: Vec<String> = Vec::new();
+    let mut from_file = false;
+    let mut based = false;
+    let mut ups = 0_usize;
+    let mut stringified = false;
+    let mut path_object = false;
+    // `parents[n]` is read only as exactly `parents`, `[`, an integer, `]`:
+    // the number of those tokens still expected.
+    let mut parents_pending = 0_u8;
+    let mut last_was_literal = false;
+    // For each open bracket, whether it groups (a tuple or parenthesized
+    // expression) rather than calls or subscripts.
+    let mut groups: Vec<bool> = Vec::new();
+    for (index, token) in tokens.iter().enumerate() {
+        let previous = index.checked_sub(1).and_then(|at| tokens.get(at));
+        let call = matches!(tokens.get(index + 1), Some(Tok::Lpar));
+        let attribute = matches!(previous, Some(Tok::Dot));
+        let module = matches!(tokens.get(index + 1), Some(Tok::Dot));
+        let applies = matches!(
+            previous,
+            Some(Tok::Name { .. } | Tok::Rpar | Tok::Rsqb | Tok::String { .. })
+        );
+        if parents_pending > 0 {
+            let expected = match parents_pending {
+                3 => matches!(token, Tok::Lsqb),
+                2 => matches!(token, Tok::Int { .. }),
+                _ => matches!(token, Tok::Rsqb),
+            };
+            if !expected {
+                return None;
+            }
+            parents_pending -= 1;
+        }
+        let literal = matches!(
+            token,
+            Tok::String {
+                kind: StringKind::String | StringKind::RawString,
+                ..
+            }
+        );
+        match token {
+            Tok::String {
+                value,
+                kind: StringKind::String | StringKind::RawString,
+                ..
+            } => {
+                // `'.' 'src'` is one implicitly concatenated literal (`.src`),
+                // not two path components.
+                if last_was_literal {
+                    return None;
+                }
+                parts.push(value.clone());
+            }
+            // An f-string or bytes path is not rebuilt.
+            Tok::String { .. } => return None,
+            // `"src" + "/x"`, `"%s" % x` and the like build a path this
+            // reading does not evaluate.
+            Tok::Plus | Tok::Percent | Tok::Star | Tok::Colon | Tok::If => return None,
+            // A list, set or dict is not a path; `[` after a value subscripts.
+            Tok::Lsqb if !applies => return None,
+            Tok::Lbrace => return None,
+            Tok::Lpar | Tok::Lsqb => groups.push(matches!(token, Tok::Lpar) && !applies),
+            Tok::Rpar | Tok::Rsqb => {
+                groups.pop();
+            }
+            // A comma outside any call (`SRC = 'src', 'lib'`) or inside a
+            // grouping parenthesis (`('src',)`) builds a tuple.
+            Tok::Comma if groups.last().copied().unwrap_or(true) => return None,
+            // `parents[n]` is `n + 1` steps up from the file.
+            Tok::Int { value } if parents_pending == 1 => {
+                let n = value.to_string().parse::<usize>().ok()?;
+                ups = ups.checked_add(n)?.checked_add(1)?;
+            }
+            // A helper is read only in its own role: a function when called,
+            // an attribute after `.`, a module before `.`. Anything else with
+            // that spelling (`path = 'vendor'`, `os.path.join(path, 'src')`)
+            // is a variable.
+            Tok::Name { name } => match name.as_str() {
+                "__file__" if !based => from_file = true,
+                // A parent step applies to what precedes it; after a literal
+                // (`dirname('alias')`, `Path('src').parent`) it is not read.
+                "dirname" if call && parts.is_empty() => ups = ups.checked_add(1)?,
+                "parent" if attribute && parts.is_empty() => ups = ups.checked_add(1)?,
+                "parents" if attribute && parts.is_empty() => parents_pending = 3,
+                // These return a `str` path, so a `Path` inside them is fine.
+                "join" | "abspath" | "realpath" | "normpath" | "fspath" | "str" if call => {
+                    stringified = true;
+                }
+                "Path" | "PurePath" | "PosixPath" | "WindowsPath" if call => {
+                    path_object |= !stringified;
+                }
+                "os" | "path" | "pathlib" | "posixpath" | "ntpath" if module => {}
+                "resolve" | "absolute" if attribute && call => {}
+                other => {
+                    // A bound name is a base, so it must come first.
+                    // Only a binding that runs before this use counts.
+                    let Some((bound_at, Some(value))) = vars.get(other) else {
+                        return None;
+                    };
+                    if *bound_at >= use_at {
+                        return None;
+                    }
+                    if based || from_file || ups > 0 || !parts.is_empty() {
+                        return None;
+                    }
+                    based = true;
+                    path_object |= value.path_object && !stringified;
+                    parts.clone_from(&value.edit.parts);
+                    if let Some(up) = value.edit.from_module_dir {
+                        from_file = true;
+                        ups = up.checked_add(1)?;
+                    }
+                }
+            },
+            _ => {}
+        }
+        last_was_literal = literal;
+    }
+    if parents_pending > 0 {
+        return None;
+    }
+    let from_module_dir = if from_file {
+        // `dirname(__file__)` / `Path(__file__).parent` is the module's own
+        // directory; each further step goes one level up. A bare `__file__`
+        // with no step names the file, not a directory.
+        Some(ups.checked_sub(1)?)
+    } else if ups > 0 || parts.is_empty() {
+        // A parent step without a `__file__` base, or no path at all.
+        return None;
+    } else {
+        None
+    };
+    Some(PathValue {
+        edit: PathEdit {
+            from_module_dir,
+            parts,
+        },
+        path_object,
+    })
+}
