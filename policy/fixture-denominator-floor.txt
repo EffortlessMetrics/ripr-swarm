@@ -400,6 +400,8 @@ case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_boxed_wrapper_u
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_boxed_wrapper_wrong_sibling_no_credit
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_call_chain_literal_input_predicate
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_changed_try_error_variant_stays_error_path
+case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_clamped_argument_discriminating_input
+case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_clamped_argument_invisible_input
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_closing_propagation_cannot_borrow_a_sibling_error
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_closure_callback_benign_macro_operand_credited
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_closure_callback_macro_operand_return_not_credited
@@ -1967,6 +1969,8 @@ golden fixtures/rust_bool_assert_shadow_direct/expected human-full.txt human.txt
 golden fixtures/rust_bool_assert_shadow_table/expected human-full.txt human.txt
 golden fixtures/rust_build_script_no_test_reach/expected human.txt
 golden fixtures/rust_call_chain_literal_input/expected human-full.txt human.txt
+golden fixtures/rust_clamped_argument_discriminating_input/expected human-full.txt human.txt
+golden fixtures/rust_clamped_argument_invisible_input/expected human-full.txt human.txt
 golden fixtures/rust_commented_module_orphan/expected human-full.txt human.txt
 golden fixtures/rust_committed_golden_expected_file/expected human-full.txt human.txt
 golden fixtures/rust_competing_direct_effect_oracle/expected human-full.txt human.txt

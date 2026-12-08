@@ -4303,6 +4303,40 @@ fold that fails, overflows the declared width or meets a float, an unsupported
 method or a `let` is not evaluable and changes nothing. It asks nothing of
 the oracle's strength and is not a runtime claim.
 
+#### Through the one changed operand (#17347)
+
+Condition 1 declines an owner the fold cannot evaluate as a whole, most often
+because it calls another function: `level(n)` changed to `level(n.min(4))`
+with `assert_eq!(to_level(1), Some(1))` and `assert_eq!(to_level(3), Some(3))`
+passes on both versions, yet read `exposed`. When the whole-body fold finds
+no separating input, the reading compares the owner's current and baseline
+syntax trees and takes the smallest expression pair outside which they agree
+token for token (`n.min(4)` against `n`). That operand pair stands in for the
+owner in conditions 3 and 4 when every one of these holds:
+
+- the pair sits strictly inside the owner's body, and the owner has no
+  receiver;
+- each operand folds over integer literals and the owner's own parameters
+  alone (no call, cast, path or non-parameter name), and every parameter it
+  reads is a plain, non-`mut` binding of one recognized integer type shared by
+  all of them (`usize` and `isize` are held to their 32-bit range, and the
+  saturating methods are not folded for them);
+- none of those parameters is bound a second time anywhere in the owner (a
+  `let`, a closure or match pattern, a nested function), and no macro other
+  than the standard reading-only ones (`assert!`, `println!`, `format!` and
+  similar) mentions one;
+- the operand grid of condition 4 finds an input at which the two operands
+  differ, and when the whole-body fold reads both versions it does not
+  complete there (a completed fold that found no difference is an equivalent
+  rewrite as a whole and keeps today's reading).
+
+The owner is otherwise textually identical, so at an input where the operands
+are equal it runs the same code on the same values. Only equality assertions
+over one bare, wrapped or qualified owner call are read this way; a relational
+assertion still needs the whole-body fold. `to_level(5)` passes `5` on the
+base and `4` on the change, so a test asserting it keeps `exposed`. Like the
+rest of this section, this only downgrades.
+
 #### Through one forwarding wrapper (#15034)
 
 Condition 2 declines whenever another function holds the owner, because that

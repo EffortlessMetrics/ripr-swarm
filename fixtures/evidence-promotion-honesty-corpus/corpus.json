@@ -25975,6 +25975,54 @@
           "class": "exposed"
         }
       ]
+    },
+    {
+      "id": "rust_clamped_argument_invisible_input",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_clamped_argument_invisible_input",
+      "vector": "an_input_conditional_std_clamp_on_an_argument_equal_at_every_asserted_input",
+      "probe_family": "return_value",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
+      "id": "rust_clamped_argument_discriminating_input",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_clamped_argument_discriminating_input",
+      "vector": "an_input_conditional_std_clamp_on_an_argument_asserted_where_it_differs",
+      "probe_family": "return_value",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "exposed"
+        }
+      ]
     }
   ]
 }

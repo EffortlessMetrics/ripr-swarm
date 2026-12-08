@@ -1,0 +1,4 @@
+[package]
+name = "rust_clamped_argument_invisible_input_fixture"
+version = "0.0.0"
+edition = "2024"

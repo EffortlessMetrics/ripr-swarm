@@ -502,15 +502,25 @@ pub(in crate::analysis) fn change_is_invisible_to_every_assertion(
     // grid has to find a call at which the two bodies fold to different values.
     // #15272: a method called on a record literal of its self type is read
     // through the receiver's fields, and a tuple tail per component.
-    let (current_fold, baseline_fold) =
-        OwnerFold::read(&current_value).zip(OwnerFold::read(&baseline_value))?;
-    let (current_fold, baseline_fold) = (
-        current_fold.with_operand_range(bool_operand_range),
-        baseline_fold.with_operand_range(bool_operand_range),
-    );
-    if !versions_differ_on_small_inputs(&current_fold, &baseline_fold) {
-        return None;
-    }
+    // #17347: when the whole-body fold finds no separating input (it cannot
+    // fold `level(n.min(4))`, which calls another function), the owner is
+    // read through its one changed integer operand instead.
+    let folds = OwnerFold::read(&current_value)
+        .zip(OwnerFold::read(&baseline_value))
+        .map(|(current_fold, baseline_fold)| {
+            (
+                current_fold.with_operand_range(bool_operand_range),
+                baseline_fold.with_operand_range(bool_operand_range),
+            )
+        });
+    let folds = match folds {
+        Some(folds) if versions_differ_on_small_inputs(&folds.0, &folds.1) => Ok(folds),
+        folds => Err(changed_operand::unfolded_operand(
+            current,
+            &baseline,
+            folds.as_ref(),
+        )?),
+    };
     // A related test that never names the owner exercises it through no call
     // the fold could miss (a helper that calls it makes the owner have other
     // callers, which the caller checks), so it neither blocks nor supports
@@ -593,6 +603,15 @@ pub(in crate::analysis) fn change_is_invisible_to_every_assertion(
             if count_name_tokens(actual, &owner.name) != 1 {
                 return false;
             }
+            let (current_fold, baseline_fold) = match &folds {
+                Ok((current_fold, baseline_fold)) => (current_fold, baseline_fold),
+                Err(operand) => {
+                    return owner_call_arguments(actual, &owner.name)
+                        .or_else(|| wrapped_owner_call_arguments(actual, &owner.name))
+                        .or_else(|| qualified_owner_call_arguments(actual, &owner.name))
+                        .is_some_and(|arguments| operand.agrees_at(&arguments));
+                }
+            };
             // Invisibility only: equal owner values at the literal arguments
             // give equal results through any one-argument wrapper
             // (`block_on(owner(..))`), so reading through it can only
@@ -2318,6 +2337,7 @@ impl FoldPlan {
 
 mod branch_index;
 mod branch_line;
+mod changed_operand;
 mod owner_fold;
 mod tuple_guard;
 pub(in crate::analysis) use branch_line::skipped_branch_change;
