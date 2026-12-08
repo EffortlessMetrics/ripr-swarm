@@ -1,5 +1,35 @@
-use super::{FIRST, LEDGER, ci, fixture, fs, generate, git, read, ripr};
+use super::{FIRST, LEDGER, ci, fs, generate, git, read, ripr};
 use crate::fixture_command;
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+struct ChildGuard {
+    child: std::process::Child,
+    // A packet owns a nested producer and git shim. Let the whole tree
+    // unwind on a failed assertion before reaping the packet itself.
+    abort: Option<PathBuf>,
+}
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        if self.child.try_wait().is_ok_and(|status| status.is_some()) {
+            return;
+        }
+        if let Some(path) = &self.abort {
+            let _ = fs::write(path, "");
+            let until = Instant::now() + Duration::from_secs(2);
+            while Instant::now() < until {
+                if self.child.try_wait().is_ok_and(|status| status.is_some()) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
 
 /// Pause the actual packet reader or writer at a git query inside its critical
 /// section. The git shim checks its caller's open descriptors, so queries from
@@ -8,14 +38,14 @@ use crate::fixture_command;
 fn reserved_ledger_competing_writers_and_readers() -> Result<(), Box<dyn std::error::Error>> {
     use std::os::unix::fs::PermissionsExt;
     use std::process::Stdio;
-    use std::time::{Duration, Instant};
 
     const SAVED: &str = "target/ripr/reports/first-run-gap-decision-ledger.json";
     const CHOICE: &str = "target/ripr/reports/first-run-ledger-choice.sha256";
     const EXPOSE: &str = "target/ripr/reports/repo-exposure.json";
     const PRODUCE: &str = "Render RIPR gap decision ledger";
     const CONSUME: &str = "Render RIPR first useful action";
-    let root = fixture()?;
+    let fixture = crate::owned_fixture()?;
+    let root = fixture.path().to_owned();
     git(&root, &["update-ref", "refs/remotes/origin/main", "HEAD~1"])?;
     let python = generate(&root)?;
     fs::write(
@@ -54,9 +84,11 @@ for fd in /proc/$PPID/fd/*; do
             mv "$BARRIER/owner.tmp" "$BARRIER/owner"
             i=0
             while [ ! -f "$BARRIER/release" ] && [ "$i" -lt 500 ]; do
+                [ ! -f "$BARRIER/abort" ] || exit 1
                 sleep .02
                 i=$((i+1))
             done
+            [ -f "$BARRIER/release" ] || { touch "$BARRIER/timeout"; exit 1; }
             break
             ;;
     esac
@@ -76,7 +108,7 @@ exec "$REAL_GIT" "$@"
     };
     for stage in [PRODUCE, CONSUME, "Render RIPR first-pr start-here"] {
         let original = snapshot()?;
-        let mut owner = fixture_command(&root, env!("CARGO_BIN_EXE_ripr"))
+        let child = fixture_command(&root, env!("CARGO_BIN_EXE_ripr"))
             .args([
                 "reports",
                 "ci-packet",
@@ -93,10 +125,14 @@ exec "$REAL_GIT" "$@"
             .env_remove("GITHUB_BASE_REF")
             .stdout(Stdio::null())
             .spawn()?;
+        let mut owner = ChildGuard {
+            child,
+            abort: Some(shim.join("abort")),
+        };
         let deadline = Instant::now() + Duration::from_secs(8);
         while !shim.join("owner").exists() {
             assert!(
-                owner.try_wait()?.is_none() && Instant::now() < deadline,
+                owner.child.try_wait()?.is_none() && Instant::now() < deadline,
                 "{stage}: owner failed to reach locked git query"
             );
             std::thread::sleep(Duration::from_millis(10));
@@ -160,13 +196,26 @@ exec "$REAL_GIT" "$@"
             );
         }
         fs::write(shim.join("release"), "")?;
-        assert!(owner.wait()?.success());
+        assert!(owner.child.wait()?.success());
+        assert!(!shim.join("timeout").exists(), "git barrier timed out");
         fs::remove_file(shim.join("release"))?;
         fs::remove_file(shim.join("owner"))?;
         assert_eq!(read(&root, SAVED)?, python);
         assert_eq!(read(&root, FIRST)?["inputs"]["gap_ledger"], SAVED);
     }
 
+    for (command, output) in [
+        ("first-action", "post-read/action.json"),
+        ("first-pr", "post-read/start-here.json"),
+    ] {
+        let mut cmd = fixture_command(&root, env!("CARGO_BIN_EXE_ripr"));
+        cmd.env("PATH", &path)
+            .env("REAL_GIT", real_git)
+            .env("BARRIER", &shim);
+        post_read_contention(&root, cmd, &shim, command, output, SAVED)?;
+        fs::remove_file(shim.join("release"))?;
+        fs::remove_file(shim.join("owner"))?;
+    }
     let previous = fs::read(root.join(LEDGER))?;
     ripr(
         &root,
@@ -186,7 +235,7 @@ exec "$REAL_GIT" "$@"
     let saved = root.join(SAVED);
     fs::set_permissions(&saved, fs::Permissions::from_mode(0o444))?;
     step(PRODUCE)?;
-    assert_eq!(fs::read(root.join(CHOICE))?, b"pending\n");
+    assert!(fs::read_to_string(root.join(CHOICE))?.starts_with("pending\n"));
     assert!(step(CONSUME)?.contains("publication interrupted"));
     assert_eq!(read(&root, SAVED)?, python);
     fs::set_permissions(&saved, fs::Permissions::from_mode(0o644))?;
@@ -298,5 +347,86 @@ exec "$REAL_GIT" "$@"
     assert_eq!(snapshot()?, before);
     assert_eq!(fs::read(witness)?, b"untouched");
     fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+/// Stop each real consumer at its first stdout write, after the new report
+/// records the selected ledger. A guard dropped immediately after select
+/// lets the competing writer through here.
+fn post_read_contention(
+    root: &Path,
+    mut cmd: std::process::Command,
+    shim: &Path,
+    command: &str,
+    out: &str,
+    saved: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::io::{Read, Write};
+    use std::os::{fd::OwnedFd, unix::net::UnixStream};
+    use std::process::Stdio;
+
+    let (mut reader, mut writer) = UnixStream::pair()?;
+    cmd.args([command, "--root", ".", "--gap-ledger", LEDGER]);
+    if command == "first-action" {
+        cmd.args(["--out", out, "--out-md", "post-read/action.md"]);
+    } else {
+        cmd.args(["--base", "origin/main", "--output-dir", "post-read"]);
+    }
+    cmd.env("RIPR_PACKET_FIRST_RUN_LEDGER_BASE", "origin/main")
+        .stdout(Stdio::from(OwnedFd::from(writer.try_clone()?)));
+    let mut owner = ChildGuard {
+        child: cmd.spawn()?,
+        abort: Some(shim.join("abort")),
+    };
+    drop(cmd);
+    // first-pr prints its cost disclosure before reading the ledger. Let it
+    // pass, then saturate stdout at the locked Git query in either consumer.
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while !shim.join("owner").exists() {
+        assert!(
+            owner.child.try_wait()?.is_none() && Instant::now() < deadline,
+            "{command} failed to reach locked git query"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    writer.set_nonblocking(true)?;
+    let fill = [0u8; 8192];
+    loop {
+        match writer.write(&fill) {
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+            result => {
+                result?;
+            }
+        }
+    }
+    writer.set_nonblocking(false)?;
+    drop(writer);
+    fs::write(shim.join("release"), "")?;
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while !root.join(out).is_file() {
+        assert!(
+            owner.child.try_wait()?.is_none() && Instant::now() < deadline,
+            "{command} did not publish its report"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(read(root, out)?["inputs"]["gap_ledger"], saved);
+    let contender = fixture_command(root, env!("CARGO_BIN_EXE_ripr"))
+        .args([
+            "reports",
+            "gap-ledger",
+            "--check-output",
+            "target/check.json",
+        ])
+        .output()?;
+    assert_eq!(contender.status.code(), Some(2), "{command}");
+    assert!(
+        String::from_utf8_lossy(&contender.stderr).contains("cannot acquire first-run ledger lock")
+    );
+    reader.set_read_timeout(Some(Duration::from_secs(8)))?;
+    let mut drained = Vec::new();
+    reader.read_to_end(&mut drained)?;
+    assert!(owner.child.wait()?.success());
+    assert!(!shim.join("timeout").exists());
     Ok(())
 }

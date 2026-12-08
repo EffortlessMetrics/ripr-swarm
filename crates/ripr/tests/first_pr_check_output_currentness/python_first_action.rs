@@ -210,11 +210,15 @@ fn isolated_first_action_retry(prior_report: bool) -> Result<(), Box<dyn std::er
     assert_eq!(read(&root, SAVED)?, ledger);
     assert_eq!(root.join(FIRST).exists(), prior_report);
 
+    // Keep the prior-report case intact on its first attempt. Every later
+    // attempt must produce a fresh artifact despite the advisory stage exit.
+    step("Render RIPR first useful action")?;
+    let action = read(&root, FIRST)?;
     let retry = || -> Result<Value, Box<dyn std::error::Error>> {
+        fs::remove_file(root.join(FIRST))?;
         step("Render RIPR first useful action")?;
         read(&root, FIRST)
     };
-    let action = retry()?;
     assert_eq!(action["inputs"]["gap_ledger"], SAVED);
     assert_eq!(action["status"], "actionable");
     assert_eq!(
@@ -1374,3 +1378,164 @@ fn explicit_ledger_binds_to_the_producer_directory() -> Result<(), Box<dyn std::
 #[cfg(target_os = "linux")]
 #[path = "python_first_action/concurrency.rs"]
 mod concurrency;
+
+#[test]
+fn interrupted_python_selection_recovery() -> Result<(), Box<dyn std::error::Error>> {
+    const SAVED: &str = "target/ripr/reports/first-run-gap-decision-ledger.json";
+    const EXPOSE: &str = "target/ripr/reports/repo-exposure.json";
+    // Newly seeded, previously committed, and a new input replacing a
+    // byte-distinct retained input must all survive an interrupted producer.
+    for state in [
+        "seed",
+        "committed",
+        "distinct",
+        "edited",
+        "stale",
+        "before-rename",
+        "edited-canonical",
+    ] {
+        let fixture = crate::owned_fixture()?;
+        let root = fixture.path();
+        git(root, &["update-ref", "refs/remotes/origin/main", "HEAD~1"])?;
+        generate(root)?;
+        let original = fs::read_to_string(root.join(LEDGER))?;
+        let mut encoded = vec![0xff, 0xfe];
+        encoded.extend(original.encode_utf16().flat_map(u16::to_le_bytes));
+        fs::write(root.join(LEDGER), &encoded)?;
+        fs::write(
+            root.join(EXPOSE),
+            ripr(
+                root,
+                &["check", "--root", ".", "--format", "repo-exposure-json"],
+            )?,
+        )?;
+        let event = root.join("event.json");
+        fs::write(&event, br#"{"repository":{"default_branch":"main"}}"#)?;
+        let step = |name| {
+            ci(
+                root,
+                &["ci-packet", "--step", name, "--root", ".", "--quiet"],
+                Some(&event),
+            )
+        };
+        if state != "seed" {
+            step("Render RIPR gap decision ledger")?;
+            assert_eq!(fs::read(root.join(SAVED))?, encoded);
+        }
+        if state == "distinct" {
+            encoded.extend_from_slice(&[32, 0]);
+            fs::write(root.join(LEDGER), &encoded)?;
+        }
+        let dir = root.join("bad-md");
+        fs::create_dir(&dir)?;
+        let abs = root.join(LEDGER);
+        let perms = fs::metadata(&abs)?.permissions();
+        if state == "before-rename" {
+            let mut locked = perms.clone();
+            locked.set_readonly(true);
+            fs::set_permissions(&abs, locked)?;
+        }
+        let failed = crate::fixture_command(root, env!("CARGO_BIN_EXE_ripr"))
+            .env("RIPR_PACKET_FIRST_RUN_LEDGER_BASE", "origin/main")
+            .env("RIPR_GENERATED_AT", "unix_ms:17307")
+            .args([
+                "reports",
+                "gap-ledger",
+                "--repo-exposure",
+                EXPOSE,
+                "--out",
+                text(&abs)?,
+                "--out-md",
+                text(&dir)?,
+            ])
+            .output()?;
+        if state == "before-rename" {
+            fs::set_permissions(&abs, perms)?;
+        }
+        assert_eq!(failed.status.code(), Some(2));
+        assert_eq!(
+            read(root, LEDGER)?["inputs"]["source_kind"],
+            "repo_exposure"
+        );
+        assert!(step("Render RIPR first useful action")?.contains("publication interrupted"));
+        assert!(step("Render RIPR first-pr start-here")?.contains("publication interrupted"));
+        if state == "edited" {
+            let mut changed = fs::read(root.join(SAVED))?;
+            changed.extend_from_slice(&[32, 0]);
+            fs::write(root.join(SAVED), changed)?;
+        }
+        if state == "edited-canonical" {
+            let mut changed = fs::read(&abs)?;
+            changed.push(b' ');
+            fs::write(&abs, changed)?;
+        }
+        if state == "stale" {
+            fs::write(root.join("tests/test_calculator.py"), super::STRONG)?;
+        }
+        step("Render RIPR gap decision ledger")?;
+        step("Render RIPR first useful action")?;
+        step("Render RIPR first-pr start-here")?;
+        let expected = if matches!(state, "edited" | "stale" | "edited-canonical") {
+            LEDGER
+        } else {
+            SAVED
+        };
+        for artifact in [FIRST, "target/ripr/reports/start-here.json"] {
+            let doc = read(root, artifact)?;
+            assert_eq!(doc["inputs"]["gap_ledger"], expected, "{state} {artifact}");
+        }
+        if expected == SAVED {
+            assert_eq!(fs::read(root.join(SAVED))?, encoded);
+            assert_eq!(read(root, FIRST)?["status"], "actionable");
+        } else {
+            assert!(read(root, FIRST)?["commands"]["verify"].is_null());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn implicit_ledger_directory_keeps_guidance_route() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = crate::owned_fixture()?;
+    let root = fixture.path();
+    generate(root)?;
+    let guidance = "target/ripr/review/comments.json";
+    ripr(
+        root,
+        &[
+            "review-comments",
+            "--root",
+            ".",
+            "--base",
+            "HEAD~1",
+            "--head",
+            "HEAD",
+            "--gap-ledger",
+            LEDGER,
+            "--out",
+            guidance,
+        ],
+    )?;
+    ripr(root, &["first-action", "--pr-guidance", guidance])?;
+    let expected = read(root, FIRST)?;
+    fs::remove_file(root.join(FIRST))?;
+    fs::remove_file(root.join(LEDGER))?;
+    fs::create_dir(root.join(LEDGER))?;
+    ci(
+        root,
+        &[
+            "ci-packet",
+            "--step",
+            "Render RIPR first useful action",
+            "--root",
+            ".",
+            "--quiet",
+        ],
+        None,
+    )?;
+    let actual = read(root, FIRST)?;
+    assert!(actual["inputs"]["gap_ledger"].is_null());
+    assert_eq!(actual["status"], expected["status"]);
+    assert_eq!(actual["selected"], expected["selected"]);
+    Ok(())
+}

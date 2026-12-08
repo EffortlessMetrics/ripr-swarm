@@ -114,8 +114,7 @@ fn gap_decision_ledger(args: &[String]) -> Result<(), String> {
     let preview = transaction.as_ref().and_then(|owner| {
         let base = std::env::var(first_run_ledger::PACKET_BASE).ok()?;
         if !matches!(options.source, GapDecisionLedgerSource::RepoExposure(_))
-            || options.out
-                != Path::new(output::gap_decision_ledger::DEFAULT_GAP_DECISION_LEDGER_OUT)
+            || !owner.is_canonical(&options.out)
         {
             return None;
         }
@@ -163,12 +162,12 @@ fn gap_decision_ledger(args: &[String]) -> Result<(), String> {
             .is_ok_and(|ledger| first_run_ledger::repo_scoped_only(&ledger))
     });
     if let Some(owner) = &transaction {
-        owner.begin(&options.out, rendered_json.as_bytes(), selected.as_deref())?;
+        owner.begin(&options.out, rendered_json.as_bytes(), selected.as_ref())?;
     }
     write_text_file(&options.out, &rendered_json)?;
     write_text_file(&options.out_md, &rendered_md)?;
     if let Some(owner) = &transaction {
-        owner.finish(rendered_json.as_bytes(), selected.as_deref())?;
+        owner.finish(rendered_json.as_bytes(), selected.as_ref())?;
     }
     println!("Wrote {}", output::path::human_path(&options.out));
     println!("Wrote {}", output::path::human_path(&options.out_md));

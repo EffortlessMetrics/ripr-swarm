@@ -32,7 +32,7 @@ pub(in crate::cli) fn first_action(args: &[String]) -> Result<(), String> {
     };
     if let (Some(owner), Some(base)) = (&transaction, packet_base) {
         let selected = owner.select(path, root, &base)?;
-        if options.gap_ledger.is_some() || selected.exists() {
+        if options.gap_ledger.is_some() || selected.is_file() {
             options.gap_ledger = Some(selected);
             if !base.is_empty() {
                 options.gap_base = Some(base);

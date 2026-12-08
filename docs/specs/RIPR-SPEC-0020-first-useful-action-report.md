@@ -211,7 +211,10 @@ renders the canonical ledger binds its own bytes to the saved Python input.
 Each packet consumer checks that pair and the live Python subject while holding
 ownership through consumption. If publication was interrupted with a pending
 choice, the next lock owner restores any displaced saved input from its
-digest-checked rollback file. Rerun the ledger producer to commit a decision.
+digest-checked rollback file. A producer retry may recover its selected
+Python input only when the pending receipt still matches the rendered canonical
+bytes, the retained bytes and the live Python subject. Rerun the ledger
+producer to commit a decision before either packet consumer uses it.
 
 When an actionable Python ledger selection also consumed PR guidance, the
 report records the SHA-256 of the guidance bytes in `inputs.pr_guidance_sha256`

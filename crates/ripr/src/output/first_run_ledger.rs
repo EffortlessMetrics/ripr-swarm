@@ -13,7 +13,13 @@ const CANONICAL: &str = "gap-decision-ledger.json";
 const SAVED: &str = "first-run-gap-decision-ledger.json";
 const LOCK: &str = ".first-run-ledger.lock";
 const ROLLBACK: &str = ".first-run-ledger-previous.json";
+const RETRY_INPUT: &str = ".first-run-ledger-retry.json";
 const CHOICE: &str = "first-run-ledger-choice.sha256";
+
+pub(crate) struct Preview {
+    canonical_digest: String,
+    bytes: Vec<u8>,
+}
 
 pub(crate) struct Transaction {
     _lock: File,
@@ -63,6 +69,7 @@ pub(crate) fn check_output_path(path: &Path, root: &Path, data_output: bool) -> 
     if (named(path, LOCK)
         || named(path, CHOICE)
         || named(path, ROLLBACK)
+        || named(path, RETRY_INPUT)
         || !data_output && (named(path, CANONICAL) || named(path, SAVED)))
         && reports_dir(path, root).is_some()
     {
@@ -126,7 +133,7 @@ impl Transaction {
         match file_write::open_regular_read(&path) {
             Ok(file) => {
                 let mut value = String::new();
-                file.take(256)
+                file.take(512)
                     .read_to_string(&mut value)
                     .map_err(|e| format!("read {}: {e}", path.display()))?;
                 Ok(value)
@@ -149,7 +156,8 @@ impl Transaction {
 
     fn restore_interrupted_save(&self) -> Result<(), String> {
         let choice = self.choice()?;
-        let Some(digest) = choice.trim_end().strip_prefix("pending ") else {
+        let (state, retry) = choice.split_once('\n').unwrap_or((&choice, ""));
+        let Some(digest) = state.strip_prefix("pending ") else {
             return Ok(());
         };
         let old = self
@@ -161,33 +169,46 @@ impl Transaction {
         if self.read_optional(SAVED)?.as_deref() != Some(&old) {
             self.write(SAVED, &old)?;
         }
-        self.write(CHOICE, b"pending\n")
+        self.write(CHOICE, format!("pending\n{retry}").as_bytes())
     }
 
     pub(crate) fn begin(
         &self,
         destination: &Path,
         rendered: &[u8],
-        preview: Option<&[u8]>,
+        preview: Option<&Preview>,
     ) -> Result<(), String> {
         let replacement = if named(destination, SAVED) {
             Some(rendered)
         } else {
-            preview
+            preview.map(|candidate| candidate.bytes.as_slice())
         };
         let mut state = "pending\n".to_owned();
         let mut seed = None;
         if let Some(next) = replacement {
-            if let Some(old) = self.read_optional(SAVED)? {
-                if old != next {
-                    // One preimage suffices: acquire recovers a pending save
-                    // before the next writer can replace this rollback slot.
-                    self.write(ROLLBACK, &old)?;
-                    state = format!("pending {}\n", sha256_bytes(&old));
+            let old = self.read_optional(SAVED)?;
+            if let Some(bytes) = old.as_deref() {
+                if bytes != next {
+                    self.write(ROLLBACK, bytes)?;
+                    state = format!("pending {}\n", sha256_bytes(bytes));
                 }
             } else if preview.is_some() {
-                // Preserve the first Python input before replacing canonical.
                 seed = Some(next);
+            }
+            if let Some(candidate) = preview {
+                // Recovery normally uses the unchanged or seeded public saved
+                // bytes. A distinct preimage will be restored on failure, so
+                // retain the intended input separately only in that case.
+                let retained = old.as_deref().unwrap_or(next);
+                if retained != next {
+                    self.write(RETRY_INPUT, next)?;
+                }
+                state.push_str(&format!(
+                    "retry {} {} {}",
+                    sha256_bytes(retained),
+                    candidate.canonical_digest,
+                    pair(rendered, next)
+                ));
             }
         }
         self.write(CHOICE, state.as_bytes())?;
@@ -198,10 +219,10 @@ impl Transaction {
         Ok(())
     }
 
-    pub(crate) fn finish(&self, canonical: &[u8], saved: Option<&[u8]>) -> Result<(), String> {
+    pub(crate) fn finish(&self, canonical: &[u8], saved: Option<&Preview>) -> Result<(), String> {
         let choice = if let Some(saved) = saved {
-            self.write(SAVED, saved)?;
-            pair(canonical, saved)
+            self.write(SAVED, &saved.bytes)?;
+            pair(canonical, &saved.bytes)
         } else {
             "canonical\n".to_owned()
         };
@@ -210,21 +231,43 @@ impl Transaction {
         Ok(())
     }
 
-    fn candidate(&self, root: &Path, base: &str, allow_canonical: bool) -> Option<Vec<u8>> {
-        let read = |name| {
-            crate::bounded_input::read_reader(
-                file_write::open_regular_read(&self.dir.join(name)).ok()?,
-            )
-            .ok()
+    fn candidate(&self, root: &Path, base: &str, allow_canonical: bool) -> Option<Preview> {
+        let decode = |bytes: &[u8]| {
+            serde_json::from_str::<Value>(&crate::bounded_input::decode_artifact_text(bytes).ok()?)
+                .ok()
         };
-        let canonical = read(CANONICAL)?;
-        let mut doc: Value = serde_json::from_slice(&canonical).ok()?;
+        let canonical = self.read_optional(CANONICAL).ok()??;
+        let canonical_digest = sha256_bytes(&canonical);
+        let mut doc = decode(&canonical)?;
         let bytes = if repo_scoped_only(&doc) {
-            let saved = read(SAVED)?;
-            if self.choice().ok()? != pair(&canonical, &saved) {
-                return None;
+            let mut saved = self.read_optional(SAVED).ok()??;
+            let choice = self.choice().ok()?;
+            if choice != pair(&canonical, &saved) {
+                if !allow_canonical {
+                    return None;
+                }
+                let retry = choice.strip_prefix("pending\nretry ")?;
+                let fields: [&str; 4] = retry
+                    .split_ascii_whitespace()
+                    .collect::<Vec<_>>()
+                    .try_into()
+                    .ok()?;
+                let [retained, before, after, selected] = fields;
+                // An interrupted rename leaves either the originally selected
+                // canonical bytes or the producer's own rendered bytes.
+                if (canonical_digest != before && canonical_digest != after)
+                    || retained != sha256_bytes(&saved)
+                {
+                    return None;
+                }
+                if retained != selected {
+                    saved = self.read_optional(RETRY_INPUT).ok()??;
+                    if sha256_bytes(&saved) != selected {
+                        return None;
+                    }
+                }
             }
-            doc = serde_json::from_slice(&saved).ok()?;
+            doc = decode(&saved)?;
             saved
         } else if allow_canonical {
             canonical
@@ -232,15 +275,22 @@ impl Transaction {
             return None;
         };
         current_python_gap(&doc, root, (!base.is_empty()).then_some((base, "HEAD")))?;
-        Some(bytes)
+        Some(Preview {
+            canonical_digest,
+            bytes,
+        })
     }
 
-    pub(crate) fn preview(&self, root: &Path, base: &str) -> Option<Vec<u8>> {
+    pub(crate) fn is_canonical(&self, path: &Path) -> bool {
+        named(path, CANONICAL)
+    }
+
+    pub(crate) fn preview(&self, root: &Path, base: &str) -> Option<Preview> {
         self.candidate(root, base, true)
     }
 
     pub(crate) fn select(&self, path: &Path, root: &Path, base: &str) -> Result<PathBuf, String> {
-        if self.choice()? == "pending\n" {
+        if self.choice()?.starts_with("pending") {
             return Err(
                 "first-run ledger publication interrupted; rerun the ledger producer".into(),
             );
