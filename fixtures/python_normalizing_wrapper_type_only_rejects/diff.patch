@@ -1,0 +1,6 @@
+--- a/seqs.py
++++ b/seqs.py
+@@ -1,2 +1,2 @@
+ def tail(n, seq):
+-    return seq[-n:]
++    return tuple(seq[-n:])
