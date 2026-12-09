@@ -726,14 +726,24 @@ async fn predecessor_reply_preserves_the_successor_refresh_role() -> Result<(), 
 // transport against a real cancellation token placed in the shared slot.
 const REFRESH_1: &[u8] = b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"ripr_refresh\",\"arguments\":{}}}\n";
 
-fn publish_token(
+fn request_id(id: i64) -> rmcp::model::RequestId {
+    rmcp::model::RequestId::Number(id)
+}
+/// Publishes a token as the handler of refresh `id` does.
+fn publish_token_for(
     transport: &BoundedTransport<&'static [u8], Vec<u8>>,
+    id: i64,
 ) -> crate::analysis::cancellation::AnalysisCancellationToken {
     let token = crate::analysis::cancellation::AnalysisCancellationToken::new();
     if let Ok(mut state) = transport.attempt_cancel.lock() {
-        state.publish(token.clone());
+        state.publish(Some(request_id(id)), token.clone());
     }
     token
+}
+fn publish_token(
+    transport: &BoundedTransport<&'static [u8], Vec<u8>>,
+) -> crate::analysis::cancellation::AnalysisCancellationToken {
+    publish_token_for(transport, 1)
 }
 fn cancelled(token: &crate::analysis::cancellation::AnalysisCancellationToken) -> bool {
     token.abort_kind() == Some(crate::analysis::cancellation::AnalysisAbortKind::Cancelled)
@@ -742,7 +752,13 @@ fn request_recorded(transport: &BoundedTransport<&'static [u8], Vec<u8>>) -> boo
     transport
         .attempt_cancel
         .lock()
-        .is_ok_and(|state| state.requested)
+        .is_ok_and(|state| !state.requested.is_empty())
+}
+fn recorded_for(transport: &BoundedTransport<&'static [u8], Vec<u8>>, id: i64) -> bool {
+    transport
+        .attempt_cancel
+        .lock()
+        .is_ok_and(|state| state.requested.contains(&request_id(id)))
 }
 /// Reads until the transport blocks: input is exhausted and a reply is owed.
 async fn drain_until_blocked(
@@ -845,6 +861,9 @@ async fn end_of_input_before_the_handler_starts_is_sticky() -> Result<(), String
     Ok(())
 }
 
+/// A cancel recorded for refresh 1 survives the admission of refresh 2 and
+/// applies only to refresh 1's handler (#18022 review: an unconditional reset
+/// at admission lost it, and an unkeyed flag would cancel refresh 2).
 #[tokio::test]
 async fn cancel_before_the_handler_starts_is_sticky_but_not_for_the_next_refresh()
 -> Result<(), String> {
@@ -856,16 +875,72 @@ async fn cancel_before_the_handler_starts_is_sticky_but_not_for_the_next_refresh
     transport.attempt_running.store(false, Ordering::SeqCst);
     require_request(&mut transport, 1).await?;
     require_notification(&mut transport).await?;
-    if !request_recorded(&transport) {
+    if !recorded_for(&transport, 1) {
         return Err("early cancel was not recorded".into());
     }
-    // A later, unrelated refresh starts clean.
     require_request(&mut transport, 2).await?;
-    if request_recorded(&transport) {
+    if !recorded_for(&transport, 1) {
+        return Err("admitting refresh 2 dropped refresh 1's recorded cancel".into());
+    }
+    if recorded_for(&transport, 2) {
         return Err("the recorded cancel leaked into the next refresh".into());
     }
-    if cancelled(&publish_token(&transport)) {
+    if cancelled(&publish_token_for(&transport, 2)) {
         return Err("the next refresh's attempt was cancelled".into());
     }
+    if !cancelled(&publish_token_for(&transport, 1)) {
+        return Err("refresh 1's handler ignored its recorded cancel".into());
+    }
+    if request_recorded(&transport) {
+        return Err("publication left a cancel recorded".into());
+    }
     Ok(())
+}
+
+/// A cancel naming a refresh whose handler already exited (its reply not yet
+/// flushed) is recorded under that id only, so the next refresh's handler
+/// publishes an uncancelled token.
+#[test]
+fn a_late_cancel_for_a_finished_refresh_never_reaches_the_next_one() {
+    let mut state = AttemptCancelState::default();
+    let first = crate::analysis::cancellation::AnalysisCancellationToken::new();
+    state.publish(Some(request_id(1)), first.clone());
+    state.clear(Some(&request_id(1)));
+    assert!(state.token.is_none() && state.running.is_none());
+    state.request(&request_id(1));
+    assert!(
+        !cancelled(&first),
+        "a cleared attempt's token is not cancelled"
+    );
+    let second = crate::analysis::cancellation::AnalysisCancellationToken::new();
+    state.publish(Some(request_id(2)), second.clone());
+    assert!(
+        !cancelled(&second),
+        "refresh 2 inherited refresh 1's cancel"
+    );
+    state.request(&request_id(2));
+    assert!(
+        cancelled(&second),
+        "a cancel naming the running refresh stops it"
+    );
+}
+
+/// Recorded cancels whose handler never ran stay bounded, and a re-admitted
+/// id starts clean.
+#[test]
+fn recorded_cancels_are_bounded_and_forgotten_on_readmission() {
+    let attempt_cancel = AttemptCancel::default();
+    for id in 0..10 {
+        cancel_refresh(&attempt_cancel, &request_id(id));
+    }
+    forget_recorded_cancel(&attempt_cancel, &request_id(9));
+    let recorded = attempt_cancel
+        .lock()
+        .map(|state| state.requested.clone())
+        .unwrap_or_default();
+    assert_eq!(
+        recorded,
+        vec![request_id(6), request_id(7), request_id(8)],
+        "the cap keeps the newest ids and re-admission forgets its own"
+    );
 }
