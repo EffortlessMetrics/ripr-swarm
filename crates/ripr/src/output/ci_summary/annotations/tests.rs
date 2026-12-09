@@ -179,7 +179,9 @@ fn one_notice_per_placed_line_whether_or_not_the_card_is_displaced() -> Result<(
                 "placement": { "path": "src/a\u{1b}b.rs", "line": 2 }, "reason": reason })
     };
     let document = json!({ "comments": [hidden("one"), hidden("two")] });
-    assert_eq!(rendered(&document)?.lines().count(), 1);
+    let printed = rendered(&document)?;
+    assert_eq!(printed.lines().count(), 1, "{printed}");
+    assert!(printed.ends_with("src/a\\u{1b}b.rs:2. one\n"), "{printed}");
     Ok(())
 }
 

@@ -66,11 +66,12 @@ impl Entry {
     }
 }
 
-/// Two limitations on one placed line (a return value and an error path of
-/// the same statement, or a gap displaced onto a line that has its own)
-/// say the same thing, whatever their wording: one notice per (path, line)
-/// is enough (#18043). A card on its own line wins over a displaced one;
-/// otherwise the first wins. Warnings stay one per card.
+/// A notice offers no test to add, so one per placed (path, line) is
+/// enough (#18043), even when two limitations there differ in wording (a
+/// return value and an error path of the same statement, or a gap
+/// displaced onto a line that has its own). A card on its own line wins
+/// over a displaced one; otherwise the first wins. Warnings stay one per
+/// card.
 fn render(entries: &[Entry]) -> String {
     let mut winner: std::collections::BTreeMap<&(String, String), usize> =
         std::collections::BTreeMap::new();
