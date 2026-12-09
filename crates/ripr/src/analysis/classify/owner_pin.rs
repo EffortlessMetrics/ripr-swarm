@@ -18600,12 +18600,15 @@ fn same_file_root_enum_variant_import(
 }
 
 fn is_conditional_variant_attr(attr: ast::Attr) -> bool {
-    attr.path().is_some_and(|path| {
-        matches!(
-            path.syntax().text().to_string().as_str(),
-            "cfg" | "cfg_attr" | "r#cfg" | "r#cfg_attr"
-        )
-    })
+    // `#[cfg(..)]` and `#[cfg_attr(..)]` parse as their own meta kinds with
+    // no path child, so the name comes from `simple_name` (#17892 review).
+    matches!(attr.simple_name().as_deref(), Some("cfg" | "cfg_attr"))
+        || attr.path().is_some_and(|path| {
+            matches!(
+                path.syntax().text().to_string().as_str(),
+                "cfg" | "cfg_attr" | "r#cfg" | "r#cfg_attr"
+            )
+        })
 }
 
 fn enum_variant_name_is_rebound(masked: &str, name: &str) -> bool {
