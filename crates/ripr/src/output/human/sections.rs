@@ -767,7 +767,30 @@ pub(crate) fn render_finding_with_config(
     root: &Path,
     wording: JsonPointerWording,
 ) -> String {
-    render_finding_with_shared_sections(finding, config, root, wording, None, None, true, None)
+    render_finding_with_shared_sections(
+        finding,
+        config,
+        root,
+        wording,
+        None,
+        None,
+        FindingBlockStyle {
+            plain_repair_card_wording: true,
+            full_record_command: None,
+        },
+    )
+}
+
+/// Per-surface choices for one rendered finding block.
+#[derive(Clone, Copy)]
+pub(crate) struct FindingBlockStyle<'a> {
+    /// Plain wording on the Python repair card (explain and single-finding
+    /// renders) instead of check's listing wording.
+    pub(crate) plain_repair_card_wording: bool,
+    /// `explain` (#18348): the scoped `ripr check ... --format human-full`
+    /// command that prints the preview actionability record the explain
+    /// block trims. `None` renders that record in full.
+    pub(crate) full_record_command: Option<&'a str>,
 }
 
 /// #15325: the TypeScript preview adapter also analyzes JavaScript, and its
@@ -903,21 +926,11 @@ pub(super) fn render_finding_with_shared_sections(
     wording: JsonPointerWording,
     shared: Option<&super::shared::SharedSections>,
     files: Option<&[Option<std::path::PathBuf>]>,
-    plain_repair_card_wording: bool,
-    full_record_command: Option<&str>,
+    style: FindingBlockStyle<'_>,
 ) -> String {
     name_finding_language(
         finding,
-        render_finding_block(
-            finding,
-            config,
-            root,
-            wording,
-            shared,
-            files,
-            plain_repair_card_wording,
-            full_record_command,
-        ),
+        render_finding_block(finding, config, root, wording, shared, files, style),
     )
 }
 
@@ -928,9 +941,12 @@ fn render_finding_block(
     wording: JsonPointerWording,
     shared: Option<&super::shared::SharedSections>,
     files: Option<&[Option<std::path::PathBuf>]>,
-    plain_repair_card_wording: bool,
-    full_record_command: Option<&str>,
+    style: FindingBlockStyle<'_>,
 ) -> String {
+    let FindingBlockStyle {
+        plain_repair_card_wording,
+        full_record_command,
+    } = style;
     let mut out = String::new();
     let severity = display_severity(finding, config);
     out.push_str(&format!(
