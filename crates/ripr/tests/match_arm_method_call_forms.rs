@@ -65,6 +65,14 @@ struct TempRepo {
 
 impl TempRepo {
     fn create(test_prelude: &str, test_body: &str) -> Result<Self, String> {
+        Self::create_with_source(SOURCE, test_prelude, test_body)
+    }
+
+    fn create_with_source(
+        source: &str,
+        test_prelude: &str,
+        test_body: &str,
+    ) -> Result<Self, String> {
         static SEQUENCE: AtomicU64 = AtomicU64::new(0);
         let root = std::env::temp_dir().join(format!(
             "ripr-match-arm-method-forms-{}-{}",
@@ -82,7 +90,7 @@ impl TempRepo {
             &root.join("Cargo.toml"),
             "[package]\nname = \"wnd\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n",
         )?;
-        write(&root.join("src/lib.rs"), SOURCE)?;
+        write(&root.join("src/lib.rs"), source)?;
         write(
             &root.join("tests/rates.rs"),
             &format!("{test_prelude}\n#[test]\nfn rates() {{\n    {test_body}\n}}\n"),
@@ -450,4 +458,43 @@ fn a_ufcs_call_on_a_mutable_borrow_selects_the_arm() -> Result<(), String> {
         PRELUDE,
         "let mut w = Window::new(1); assert_eq!(Window::rate(&mut w, \"silver\"), \"silver-v2\");",
     )
+}
+
+/// A spaced qualifier (`other_crate:: Window::rate`) still names a path above
+/// the type, like the unspaced foreign path.
+#[test]
+fn a_spaced_foreign_qualifier_does_not_select_the_arm() -> Result<(), String> {
+    assert_pair(
+        PRELUDE,
+        NEW,
+        "Window::rate(&w, \"silver\")",
+        "other_crate:: Window::rate(&w, \"silver\")",
+    )
+}
+
+fn source_grip(extra_source: &str, body: &str) -> Result<String, String> {
+    TempRepo::create_with_source(&format!("{SOURCE}\n{extra_source}"), PRELUDE, body)?
+        .silver_arm_grip()
+}
+
+/// `Window::default()` returns `Window` through the `Default` contract, so it
+/// is a receiver of the owner's type; an inherent `default` that returns
+/// another type must not be read through that contract (#18286 review pin).
+#[test]
+fn an_inherent_default_returning_another_type_does_not_select_the_arm() -> Result<(), String> {
+    let body = "assert_eq!(Window::default().rate(\"silver\"), \"silver-v2\");";
+    let trait_default = "impl Default for Window {\n    fn default() -> Window {\n        Window { tier: 0 }\n    }\n}\n";
+    let class = source_grip(trait_default, body)?;
+    if class != "strongly_gripped" {
+        return Err(format!("trait `default` receiver should grip, got {class}"));
+    }
+    let inherent_default =
+        "impl Window {\n    pub fn default() -> Other {\n        Other { tier: 0 }\n    }\n}\n";
+    let class = source_grip(inherent_default, body)?;
+    if class == "strongly_gripped" {
+        return Err(format!(
+            "an inherent `default` returning `Other` must not grip, got {class}"
+        ));
+    }
+    Ok(())
 }
