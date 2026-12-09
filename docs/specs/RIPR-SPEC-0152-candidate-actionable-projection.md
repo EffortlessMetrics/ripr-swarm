@@ -112,7 +112,7 @@ eligibility map directly.
   whose configured severity is `warning` renders at `note`; configured `off`,
   `info`, and `note` are kept, and a `candidate_current` finding keeps its
   configured `warning`. Since #17794 the rule has one owner
-  (`effective_finding_severity` in `output/human/sections.rs`) that human,
+  (`effective_finding_severity` in `output/finding_severity.rs`) that human,
   check JSON `findings[].severity`, `ripr context` packets, GitHub annotation
   levels, SARIF `level` and LSP diagnostics all read, so one finding never
   shows `note` on one surface and `warning` on another. Counts and
@@ -127,7 +127,7 @@ tests in `output/gap_decision_ledger.rs`, `output/first_pr.rs`,
 (including `omitted_not_current` accounting), `output/github.rs`, and
 `app/pr_evidence.rs` pin each routed surface with `candidate_current`
 fixtures; `output/human.rs` pins the base-side display-severity rule
-(`effective_finding_severity` in `output/human/sections.rs`), and
+(`effective_finding_severity` in `output/finding_severity.rs`), and
 `output/render/tests.rs` pins that check JSON, GitHub and
 SARIF render the same effective severity (#17794); re-blessed goldens carry the completed preview dispositions.
 

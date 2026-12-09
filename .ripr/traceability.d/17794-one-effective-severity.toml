@@ -4,7 +4,7 @@ tests = [
   "crates/ripr/src/output/render/tests.rs::unconfirmed_reach_severity_agrees_across_human_json_github_and_sarif",
 ]
 code = [
-  "crates/ripr/src/output/human/sections.rs",
+  "crates/ripr/src/output/finding_severity.rs",
   "crates/ripr/src/output/json/report.rs",
   "crates/ripr/src/output/json/context_packet.rs",
   "crates/ripr/src/output/github.rs",
