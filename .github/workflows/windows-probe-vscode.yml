@@ -1,0 +1,66 @@
+# Scratch: packaged VSIX in a real VS Code on Windows, on seeded real repos. Never merged.
+name: windows probe vscode
+on:
+  push:
+    branches: [claude/windows-probe-scratch-p3bum8]
+    paths: ['scratch/winprobe/vsc/**']
+permissions:
+  contents: read
+  actions: read
+env:
+  EXE_RUN: "48104296616"
+  EXE_ARTIFACT: ripr-server-qualification-x86_64-pc-windows-msvc
+jobs:
+  vscode:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Package the VSIX
+        shell: pwsh
+        working-directory: editors/vscode
+        run: |
+          npm ci --ignore-scripts
+          node node_modules/typescript/bin/tsc -p .
+          node node_modules/@vscode/vsce/vsce package --out "$env:RUNNER_TEMP\ripr.vsix"
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ env.EXE_ARTIFACT }}
+          run-id: ${{ env.EXE_RUN }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/dl
+      - name: Locate ripr.exe
+        shell: pwsh
+        run: |
+          Get-ChildItem -Recurse "$env:RUNNER_TEMP\dl" | Select-Object -First 60 FullName, Length | Format-Table -AutoSize | Out-String -Width 300
+          Get-ChildItem -Recurse "$env:RUNNER_TEMP\dl" -Filter *.zip | ForEach-Object { Expand-Archive $_.FullName -DestinationPath "$env:RUNNER_TEMP\dl\x-$($_.BaseName)" -Force }
+          $exe = Get-ChildItem -Recurse "$env:RUNNER_TEMP\dl" -Filter ripr.exe | Select-Object -First 1
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\rbin" | Out-Null
+          Copy-Item $exe.FullName "$env:RUNNER_TEMP\rbin\ripr.exe"
+          & "$env:RUNNER_TEMP\rbin\ripr.exe" --version
+      - name: Seed repos
+        shell: pwsh
+        run: python scratch/winprobe/probe.py --bin "$env:RUNNER_TEMP\rbin\ripr.exe" --work "$env:RUNNER_TEMP\wp" --out "$env:RUNNER_TEMP\out" --autocrlf true --seed-only
+      - name: VS Code, explicit server path (Python)
+        continue-on-error: true
+        shell: pwsh
+        run: node scratch/winprobe/vsc/run.cjs "$PWD" "$env:RUNNER_TEMP\ripr.vsix" "$env:RUNNER_TEMP\wp\My Projects (ripr) é\humanize" src/humanize/filesize.py "$env:RUNNER_TEMP\out\vsc-humanize" "$env:RUNNER_TEMP\rbin\ripr.exe"
+      - name: VS Code, explicit server path (Rust)
+        continue-on-error: true
+        shell: pwsh
+        run: node scratch/winprobe/vsc/run.cjs "$PWD" "$env:RUNNER_TEMP\ripr.vsix" "$env:RUNNER_TEMP\wp\My Projects (ripr) é\semver" src/eval.rs "$env:RUNNER_TEMP\out\vsc-semver" "$env:RUNNER_TEMP\rbin\ripr.exe"
+      - name: VS Code, server found on PATH (TypeScript)
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:RUNNER_TEMP\rbin;$env:PATH"
+          node scratch/winprobe/vsc/run.cjs "$PWD" "$env:RUNNER_TEMP\ripr.vsix" "$env:RUNNER_TEMP\wp\My Projects (ripr) é\ms" src/index.ts "$env:RUNNER_TEMP\out\vsc-ms" PATH
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: vscode-out
+          path: ${{ runner.temp }}/out
+          retention-days: 7

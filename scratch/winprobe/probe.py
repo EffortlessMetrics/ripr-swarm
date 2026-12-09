@@ -191,6 +191,7 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--autocrlf", default="true")
     ap.add_argument("--only", default="")
+    ap.add_argument("--seed-only", action="store_true")
     a = ap.parse_args()
     ripr = os.path.abspath(a.bin)
     out = os.path.abspath(a.out)
@@ -221,6 +222,8 @@ def main():
         if old.encode() in raw:
             open(path, "wb").write(raw.replace(old.encode(), new.encode(), 1))
         note(git(["status", "--short"], repo).strip())
+        if a.seed_only:
+            continue
 
         base_proj = None
         base_text = None

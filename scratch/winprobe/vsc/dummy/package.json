@@ -1,0 +1,1 @@
+{"name":"winprobe-dummy","publisher":"scratch","version":"0.0.1","engines":{"vscode":"*"},"main":"./ext.js","activationEvents":["*"]}
