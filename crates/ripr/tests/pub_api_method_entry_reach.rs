@@ -404,6 +404,31 @@ fn a_factory_named_new_does_not_establish_the_returned_receiver() -> Result<(), 
 }
 
 #[test]
+fn a_qualified_constructor_return_must_name_the_impl_type() -> Result<(), String> {
+    let lib =
+        include_str!("../../../fixtures/rust_constructor_returns_sibling_type/input/src/lib.rs");
+    let tests =
+        include_str!("../../../fixtures/rust_constructor_returns_sibling_type/input/tests/api.rs");
+    assert_unrelated(&TempRepo::create(lib, tests)?)?;
+
+    // Only the constructor's return changes: the same assertion now calls
+    // the local method that reaches the private helper.
+    let local = lib
+        .replace("-> crate::sibling::String", "-> crate::String")
+        .replace(
+            "std::string::String::from(\"match\")",
+            "Self { comparators: vec![Comparator { major: 1 }] }",
+        );
+    let findings = TempRepo::create(&local, tests)?.findings()?;
+    assert_eq!(
+        tests_by(&findings, RelationReason::HelperOwnerCall),
+        ["from_factory"]
+    );
+    assert_no_exposed(&findings);
+    Ok(())
+}
+
+#[test]
 fn a_block_local_crate_alias_does_not_borrow_the_library_module() -> Result<(), String> {
     let lib = LIB.replace(
         "        eval::matches_req",

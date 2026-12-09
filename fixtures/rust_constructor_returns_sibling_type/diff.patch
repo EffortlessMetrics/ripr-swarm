@@ -1,0 +1,7 @@
+diff --git a/src/eval.rs b/src/eval.rs
+index 1111111..2222222 100644
+--- a/src/eval.rs
++++ b/src/eval.rs
+@@ -17,1 +17,1 @@
+-    ver.major >= cmp.major
++    ver.major >= cmp.major + 1

@@ -18644,9 +18644,8 @@ fn constructor_returns_self(
     let Some(returned) = declared_return_type(&definition.body) else {
         return false;
     };
-    // #16976: a return type spelled through another path (`other_crate::Req`)
-    // is a different type that happens to share the base name, so only `Self`,
-    // the bare name or a `crate::`/`self::`/`super::` path names this type.
+    // A qualified return must resolve to this impl type, even within the
+    // same crate: a sibling can re-export a namesake (#17150).
     let names_type = |text: &str| {
         let text = text.trim();
         let unqualified = text
@@ -18655,7 +18654,7 @@ fn constructor_returns_self(
         let own_path = ["crate::", "self::", "super::"]
             .iter()
             .any(|prefix| text.starts_with(prefix))
-            && path_base_name(text) == Some(type_name);
+            && super::call_identity::constructor_return_path_names_impl(index, definition, text);
         text == "Self" || unqualified || own_path
     };
     if unwrapped {
