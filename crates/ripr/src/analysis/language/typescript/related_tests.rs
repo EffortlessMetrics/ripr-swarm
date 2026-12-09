@@ -3835,7 +3835,7 @@ fn callback_product_passed(
                     .decorator
                     .as_ref()
                     .is_some_and(|decorator| &decorator.name == name)
-                || (factory.decorator.is_some() && name == "assign")
+                || (factory.decorator.is_some() && matches!(name.as_str(), "Object" | "assign"))
         })
     {
         return false;
@@ -3856,11 +3856,9 @@ fn callback_product_passed(
         else {
             return false;
         };
-        if test
-            .member_replacements_in_file
-            .iter()
-            .any(|replaced| replaced == key || replaced == &name)
-            || !reexport_index.symbol_exports.contains(&(module, name))
+        if test.member_replacements_in_file.iter().any(|replaced| {
+            replaced == key || replaced == &name || matches!(replaced.as_str(), "Symbol" | "for")
+        }) || !reexport_index.symbol_exports.contains(&(module, name))
         {
             return false;
         }

@@ -580,6 +580,16 @@ export const nullish = chainable(when(isNullish));
             "",
         ),
         ("computed-symbol-mocked", symbol, "vi.mock('../src/key');"),
+        (
+            "computed-symbol-spy",
+            symbol,
+            "vi.spyOn(Symbol, 'for').mockReturnValue('optional');",
+        ),
+        (
+            "computed-object-stub",
+            symbol,
+            "vi.stubGlobal('Object', { assign: () => ({}) });",
+        ),
     ] {
         assert!(
             !relates_through_entry(&observe(label, declaration, setup)?),
