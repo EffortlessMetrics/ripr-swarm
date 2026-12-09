@@ -1,0 +1,4 @@
+[[extend]]
+id = "RIPR-SPEC-0007"
+tests = ["crates/ripr/tests/cli_smoke.rs::doctor_lists_nested_python_without_enabling_or_probing_it"]
+code = ["crates/ripr/src/cli/commands/doctor.rs", "crates/ripr/src/config/language_detection.rs"]

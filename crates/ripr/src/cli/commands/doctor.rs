@@ -122,7 +122,7 @@ pub(in crate::cli) fn doctor(args: &[String]) -> Result<(), CommandError> {
     // total the human screen prints is the total the JSON document carries.
     let run_started = std::time::Instant::now();
 
-    // One marker scan per run, shared by both surfaces. `--json` used to branch
+    // Share root detection between JSON and human output. `--json` used to branch
     // away before any of the environment facts were gathered, so the machine
     // surface reported none of them (#5214).
     let detection_started = std::time::Instant::now();
@@ -262,10 +262,8 @@ fn doctor_json(
 /// The typed facts live in one owner
 /// ([`output::doctor::DoctorEnvironmentFacts`]) that both surfaces read, so a
 /// fact cannot be printed for a user and missing from the machine document.
-/// Each one reuses a probe the human screen already performs; nothing here adds
-/// a new observation, and none of it can change a check's status or the exit
-/// code. The tip's own inputs stay here because the tip is prose, not an
-/// observation.
+/// Check status and exit code come from the checks themselves. The human tip
+/// uses these environment facts to suggest configuration changes.
 struct DoctorEnvironment {
     facts: output::doctor::DoctorEnvironmentFacts,
     preview_enablement: Option<PreviewEnablement>,
@@ -279,7 +277,10 @@ impl DoctorEnvironment {
         language_detection_elapsed: std::time::Duration,
     ) -> Self {
         let loaded = config.as_ref().ok();
-        let preview_enablement = preview_languages_to_enable(root, detected, config);
+        let listing_started = std::time::Instant::now();
+        let listed = crate::config::language_detection::doctor_language_inventory(root, detected);
+        let language_detection_elapsed = language_detection_elapsed + listing_started.elapsed();
+        let preview_enablement = preview_languages_to_enable(root, &listed, config);
         // #8540 follow-up: each expensive computation is timed where it runs
         // and named after itself, so the segment list can explain the run
         // total alongside the timed checks and probes.
@@ -315,7 +316,7 @@ impl DoctorEnvironment {
         Self {
             facts: output::doctor::DoctorEnvironmentFacts {
                 detected_languages: detected_language_entries(
-                    detected,
+                    &listed,
                     loaded.map(|config| config.languages().enabled()),
                     loaded.is_some_and(|config| config.source_text().is_none()),
                 ),

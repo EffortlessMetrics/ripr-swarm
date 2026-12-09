@@ -70,6 +70,24 @@ fn nested_python_packages_if_unclaimed(
     super::python::nested_python_package_roots(root)
 }
 
+/// Doctor can report Python packages under a Rust or web root without changing
+/// that root's default configuration or requesting Python runtime probes.
+pub(crate) fn doctor_language_inventory(root: &Path, detected: &[LanguageId]) -> Vec<LanguageId> {
+    let nested_python = !detected.contains(&LanguageId::Python)
+        && (shallow_has_file(root, "jsconfig.json")
+            || detected.iter().any(|id| {
+                matches!(
+                    id,
+                    LanguageId::Rust | LanguageId::TypeScript | LanguageId::JavaScript
+                )
+            }))
+        && !super::python::nested_python_package_roots(root).is_empty();
+    LanguageId::ALL
+        .into_iter()
+        .filter(|id| detected.contains(id) || (*id == LanguageId::Python && nested_python))
+        .collect()
+}
+
 /// Detect which languages have concrete file markers in this workspace.
 /// Returns detected `LanguageId`s in a stable order (Rust first, then
 /// TypeScript, JavaScript, Python, Perl).
