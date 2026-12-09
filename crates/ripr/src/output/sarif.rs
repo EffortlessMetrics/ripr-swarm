@@ -1504,7 +1504,7 @@ fn finding_message(finding: &Finding) -> String {
         .as_ref()
         .and_then(|route| route.missing_check.as_deref())
     {
-        let missing = bounded_single_line(missing, MAX_MISSING_CHECK_CHARS);
+        let missing = bounded_single_line(missing, MAX_ROUTE_GUIDANCE_CHARS);
         parts.push(sentence(&format!("Missing check: {missing}")));
     }
     let expression = bounded_single_line(&finding.probe.expression, MAX_EXPRESSION_CHARS);
@@ -1590,6 +1590,11 @@ fn finding_class_message_predicate(finding: &Finding) -> &'static str {
 const MAX_EXPRESSION_CHARS: usize = 120;
 /// Longest missing-check reason a finding message quotes (#15374).
 const MAX_MISSING_CHECK_CHARS: usize = 160;
+/// Longest Python route guidance a finding message quotes (#17795). The
+/// producer's guidance states its context first and ends with the
+/// imperative ("Add an assertion on the changed owner's output"), so the
+/// discriminator-reason bound would cut exactly the remedy.
+const MAX_ROUTE_GUIDANCE_CHARS: usize = 320;
 
 /// Collapses every whitespace run (newlines and source indentation included)
 /// to one space, trims the ends, and cuts to `max_chars` with a trailing
