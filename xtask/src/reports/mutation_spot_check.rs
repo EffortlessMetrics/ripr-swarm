@@ -243,7 +243,7 @@ pub(crate) fn mutation_spot_check(args: &[String]) -> Result<(), String> {
     let mut repos = Vec::new();
     for (name, checkout) in &options.repos {
         let synthetic = if let Some(report_path) = options.stryker_reports.get(name) {
-            let parsed = stryker::parse_stryker_report(&read_json(report_path)?)
+            let parsed = stryker::parse_stryker_report(&read_stryker_json(report_path)?)
                 .map_err(|err| format!("`{name}`: {err}"))?;
             Some((synthetic_diff::TYPESCRIPT, parsed))
         } else if let Some(dump_path) = options.cosmic_ray_dumps.get(name) {
@@ -1125,11 +1125,159 @@ pub(crate) fn read_json(path: &Path) -> Result<Value, String> {
     serde_json::from_str(&text).map_err(|err| format!("parse {}: {err}", path.display()))
 }
 
+const STRYKER_STATUS_REASON_KEY: &str = "\"statusReason\"";
+
+fn read_stryker_json(path: &Path) -> Result<Value, String> {
+    let text = fs::read_to_string(path).map_err(|err| format!("read {}: {err}", path.display()))?;
+    let sanitized = sanitize_lone_surrogates_in_status_reasons(&text);
+    serde_json::from_str(&sanitized).map_err(|err| format!("parse {}: {err}", path.display()))
+}
+
+/// JavaScript's `JSON.stringify` can leave lone UTF-16 surrogate escapes in
+/// assertion text. Those must not reject a whole report: `statusReason` is not
+/// used for source reconstruction. Isolated surrogates in other string fields
+/// stay refused so exact Rust source reconstruction cannot see them.
+fn sanitize_lone_surrogates_in_status_reasons(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(index) = rest.find(STRYKER_STATUS_REASON_KEY) {
+        out.push_str(&rest[..index]);
+        out.push_str(STRYKER_STATUS_REASON_KEY);
+        rest = &rest[index + STRYKER_STATUS_REASON_KEY.len()..];
+        let Some((sanitized, consumed)) = sanitize_following_json_string(rest) else {
+            continue;
+        };
+        out.push_str(&sanitized);
+        rest = &rest[consumed..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn sanitize_following_json_string(text: &str) -> Option<(String, usize)> {
+    let bytes = text.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() && bytes[index].is_ascii_whitespace() {
+        index += 1;
+    }
+    if index >= bytes.len() || bytes[index] != b':' {
+        return None;
+    }
+    index += 1;
+    while index < bytes.len() && bytes[index].is_ascii_whitespace() {
+        index += 1;
+    }
+    if index >= bytes.len() || bytes[index] != b'"' {
+        return None;
+    }
+    let start = index;
+    let sanitized_value = sanitize_lone_surrogates_in_json_string(&text[start..])?;
+    let mut combined = String::new();
+    combined.push_str(&text[..start]);
+    combined.push_str(&sanitized_value);
+    let consumed = start + sanitized_value.len();
+    Some((combined, consumed))
+}
+
+fn sanitize_lone_surrogates_in_json_string(text: &str) -> Option<String> {
+    if !text.starts_with('"') {
+        return None;
+    }
+    let mut out = String::with_capacity(text.len());
+    out.push('"');
+    let mut index = 1;
+    let bytes = text.as_bytes();
+    let mut pending_high_start: Option<usize> = None;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if byte == b'"' {
+            if let Some(mark) = pending_high_start.take() {
+                out.truncate(mark);
+                out.push_str("\\uFFFD");
+            }
+            out.push('"');
+            return Some(out);
+        }
+        if byte == b'\\' {
+            if index + 1 >= bytes.len() {
+                if let Some(mark) = pending_high_start.take() {
+                    out.truncate(mark);
+                    out.push_str("\\uFFFD");
+                }
+                out.push('\\');
+                index += 1;
+                continue;
+            }
+            if bytes[index + 1] == b'u'
+                && index + 5 < bytes.len()
+                && bytes[index + 2..index + 6]
+                    .iter()
+                    .all(u8::is_ascii_hexdigit)
+            {
+                let escape = &text[index..index + 6];
+                if let Ok(value) = u16::from_str_radix(&text[index + 2..index + 6], 16) {
+                    if (0xD800..=0xDBFF).contains(&value) {
+                        if let Some(mark) = pending_high_start.take() {
+                            out.truncate(mark);
+                            out.push_str("\\uFFFD");
+                        }
+                        pending_high_start = Some(out.len());
+                        out.push_str(escape);
+                        index += 6;
+                        continue;
+                    }
+                    if (0xDC00..=0xDFFF).contains(&value) {
+                        if pending_high_start.take().is_some() {
+                            out.push_str(escape);
+                        } else {
+                            out.push_str("\\uFFFD");
+                        }
+                        index += 6;
+                        continue;
+                    }
+                    if let Some(mark) = pending_high_start.take() {
+                        out.truncate(mark);
+                        out.push_str("\\uFFFD");
+                    }
+                    out.push_str(escape);
+                    index += 6;
+                    continue;
+                }
+            }
+            if let Some(mark) = pending_high_start.take() {
+                out.truncate(mark);
+                out.push_str("\\uFFFD");
+            }
+            out.push('\\');
+            index += 1;
+            if let Some(ch) = text[index..].chars().next() {
+                out.push(ch);
+                index += ch.len_utf8();
+            }
+            continue;
+        }
+        if let Some(mark) = pending_high_start.take() {
+            out.truncate(mark);
+            out.push_str("\\uFFFD");
+        }
+        let Some(ch) = text[index..].chars().next() else {
+            break;
+        };
+        out.push(ch);
+        index += ch.len_utf8();
+    }
+    if let Some(mark) = pending_high_start.take() {
+        out.truncate(mark);
+        out.push_str("\\uFFFD");
+    }
+    None
+}
+
 /// Validate one raw Stryker report offline before selecting it for scoring.
-/// This rejects malformed JSON, including isolated UTF-16 surrogates that
-/// JavaScript's parser accepts but exact Rust source reconstruction cannot.
+/// This rejects malformed JSON and isolated UTF-16 surrogates in fields used
+/// for source reconstruction. Lone surrogates in `statusReason` are tolerated.
 fn validate_stryker_report(path: &Path) -> Result<(), String> {
-    let report = read_json(path)?;
+    let report = read_stryker_json(path)?;
     stryker::parse_stryker_report(&report).map(|_| ())
 }
 
@@ -3521,6 +3669,85 @@ mod tests {
             .err()
             .ok_or("an isolated surrogate must not reach scoring")?;
         assert!(error.contains("hex escape"), "{error}");
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn offline_stryker_validation_tolerates_lone_surrogates_in_status_reason() -> Result<(), String>
+    {
+        let dir = std::env::temp_dir().join(format!(
+            "ripr-validate-stryker-status-reason-{}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
+        let path = dir.join("ufo-punycode.json");
+        fs::write(
+            &path,
+            concat!(
+                r#"{"files":{"src/punycode.ts":{"source":"export const x = 1;\n","#,
+                r#""mutants":[{"id":"1","mutatorName":"ArithmeticOperator","replacement":"+","#,
+                r#""location":{"start":{"line":1,"column":1},"end":{"line":1,"column":2}},"#,
+                r#""status":"Killed","statusReason":"expected 'http://xn--df-\udbae珤y.ws/123' to be 'http://xn--df-other'"}]}}}"# // ripr-allow: static-language: Stryker fixture status
+            ),
+        )
+        .map_err(|err| err.to_string())?;
+        validate_stryker_report(&path)?;
+        let report = read_stryker_json(&path)?;
+        let reason = report
+            .pointer("/files/src~1punycode.ts/mutants/0/statusReason")
+            .and_then(Value::as_str)
+            .ok_or("statusReason must parse")?;
+        assert!(reason.contains('\u{FFFD}'), "{reason}");
+        assert!(!reason.contains("\\udbae"));
+        let lone_low = dir.join("lone-low.json");
+        fs::write(
+            &lone_low,
+            r#"{"files":{"src/a.ts":{"source":"x","mutants":[{"id":"1","mutatorName":"M","replacement":"y","location":{"start":{"line":1,"column":1},"end":{"line":1,"column":2}},"status":"Killed","statusReason":"bad \udc00"}]}}}"#, // ripr-allow: static-language: Stryker fixture status
+        )
+        .map_err(|err| err.to_string())?;
+        validate_stryker_report(&lone_low)?;
+        let valid_pair = dir.join("valid-pair.json");
+        fs::write(
+            &valid_pair,
+            r#"{"files":{"src/a.ts":{"source":"x","mutants":[{"id":"1","mutatorName":"M","replacement":"y","location":{"start":{"line":1,"column":1},"end":{"line":1,"column":2}},"status":"Killed","statusReason":"emoji \ud83d\ude00 ok"}]}}}"#, // ripr-allow: static-language: Stryker fixture status
+        )
+        .map_err(|err| err.to_string())?;
+        validate_stryker_report(&valid_pair)?;
+        let pair_report = read_stryker_json(&valid_pair)?;
+        let pair_reason = pair_report
+            .pointer("/files/src~1a.ts/mutants/0/statusReason")
+            .and_then(Value::as_str)
+            .ok_or("valid-pair statusReason must parse")?;
+        assert!(pair_reason.contains('\u{1F600}'), "{pair_reason}");
+        assert!(!pair_reason.contains('\u{FFFD}'), "{pair_reason}");
+        let high_then_ascii = dir.join("high-then-ascii-escape.json");
+        fs::write(
+            &high_then_ascii,
+            r#"{"files":{"src/a.ts":{"source":"x","mutants":[{"id":"1","mutatorName":"M","replacement":"y","location":{"start":{"line":1,"column":1},"end":{"line":1,"column":2}},"status":"Killed","statusReason":"x \udbae\u0041 y"}]}}}"#, // ripr-allow: static-language: Stryker fixture status
+        )
+        .map_err(|err| err.to_string())?;
+        validate_stryker_report(&high_then_ascii)?;
+        let ascii_report = read_stryker_json(&high_then_ascii)?;
+        let ascii_reason = ascii_report
+            .pointer("/files/src~1a.ts/mutants/0/statusReason")
+            .and_then(Value::as_str)
+            .ok_or("high-then-ascii statusReason must parse")?;
+        assert!(ascii_reason.contains('\u{FFFD}'), "{ascii_reason}");
+        assert!(ascii_reason.contains('A'), "{ascii_reason}");
+        let backslash_utf8 = dir.join("backslash-utf8.json");
+        fs::write(
+            &backslash_utf8,
+            r#"{"files":{"src/a.ts":{"source":"x","mutants":[{"id":"1","mutatorName":"M","replacement":"y","location":{"start":{"line":1,"column":1},"end":{"line":1,"column":2}},"status":"Killed","statusReason":"\\é"}]}}}"#, // ripr-allow: static-language: Stryker fixture status
+        )
+        .map_err(|err| err.to_string())?;
+        let _ = read_stryker_json(&backslash_utf8);
+        let not_json = dir.join("not-json.txt");
+        fs::write(&not_json, "not json").map_err(|err| err.to_string())?;
+        let error = validate_stryker_report(&not_json)
+            .err()
+            .ok_or("non-json input must fail validation")?;
+        assert!(error.contains("parse"), "{error}");
         let _ = fs::remove_dir_all(&dir);
         Ok(())
     }
