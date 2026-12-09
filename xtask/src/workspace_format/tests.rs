@@ -1473,9 +1473,20 @@ fn the_plan_lists_the_roots_cargo_fmt_lists() -> Result<(), String> {
         // path component equal to the package's name would not do: in a
         // checkout directory named `ripr`, every root has one.
         let directory = package_directory(&document, package)?;
+        // Cargo prints the target list before invoking rustfmt. Leave the
+        // formatting pass to the required workspace formatting check.
         let output = crate::run::capture_output(
             "cargo",
-            &["fmt", "-p", package, "--check", "-v"],
+            &[
+                "fmt",
+                "-p",
+                package,
+                "--check",
+                "-v",
+                "--",
+                "--config",
+                "disable_all_formatting=true",
+            ],
             "cargo fmt -v",
         )?;
         let listed = output

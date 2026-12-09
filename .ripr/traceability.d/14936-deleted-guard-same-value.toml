@@ -2,8 +2,8 @@
 [[extend]]
 id = "RIPR-SPEC-0197"
 tests = [
-  "crates/ripr/src/analysis/classify/constant_tail_change.rs::tests::deleted_guard_returning_the_remaining_tail_value_agrees",
-  "crates/ripr/src/analysis/classify/constant_tail_change.rs::tests::deleted_guard_whose_value_differs_or_is_unread_keeps_today",
+  "crates/ripr/src/analysis/classify/constant_tail_change/tests.rs::deleted_guard_returning_the_remaining_tail_value_agrees",
+  "crates/ripr/src/analysis/classify/constant_tail_change/tests.rs::deleted_guard_whose_value_differs_or_is_unread_keeps_today",
 ]
 fixtures = [
   "fixtures/rust_deleted_guard_same_value",

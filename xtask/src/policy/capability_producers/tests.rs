@@ -2,7 +2,10 @@ use std::collections::BTreeSet;
 
 use serde_json::{Value, json};
 
-use super::{Inventory, capability_violations, language_id_variants, parse_args, read_inventory};
+use super::{
+    Inventory, capability_violations, is_owner_test_dir, language_id_variants, parse_args,
+    read_inventory,
+};
 
 fn set(items: &[&str]) -> BTreeSet<String> {
     items.iter().map(|item| (*item).to_string()).collect()
@@ -478,4 +481,39 @@ fn compiled_producers_fail_closed_on_missing_or_non_boolean_availability() -> Re
         &compiled_feature_violations(&reg, &set(&[])),
         "adapter_compiled must be false",
     )
+}
+
+#[test]
+fn only_a_lone_tests_rs_directory_is_an_owner_test_dir() -> Result<(), String> {
+    let root = std::env::temp_dir().join(format!("ripr-capdirs-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let put = |rel: &str| -> Result<(), String> {
+        let path = root.join(rel);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        std::fs::write(path, "").map_err(|e| e.to_string())
+    };
+    put("router/tests.rs")?;
+    put("python/tests.rs")?;
+    put("python/boundary.rs")?;
+    put("nested/tests.rs/inner.rs")?;
+    put("other/mod.rs")?;
+    std::fs::create_dir_all(root.join("empty")).map_err(|e| e.to_string())?;
+    let mut seen = Vec::new();
+    for dir in ["router", "python", "nested", "other", "empty"] {
+        seen.push((dir, is_owner_test_dir(&root.join(dir))?));
+    }
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(
+        seen,
+        [
+            ("router", true),
+            ("python", false),
+            ("nested", false),
+            ("other", false),
+            ("empty", false),
+        ]
+    );
+    Ok(())
 }

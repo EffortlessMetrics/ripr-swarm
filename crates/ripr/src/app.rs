@@ -125,8 +125,9 @@ pub(crate) use explain::{
 pub use explain::{explain_finding, explain_finding_with_input};
 pub(crate) use navigation::{
     CheckDiffProvenance, CheckRepairRoute, FindingDrillIn, FindingNavigation, GapRepairRoute,
-    RepairRoute, RepairRouteRefusal, SeamStartPremise, commit_prerequisite_command,
-    finding_navigation, finding_navigation_with_worktree, seam_start_premise,
+    PathCommitUnsafe, RepairRoute, RepairRouteRefusal, SeamStartPremise,
+    commit_prerequisite_command, commit_step_subject, finding_navigation,
+    finding_navigation_with_worktree, path_commit_unsafe, seam_start_premise,
 };
 pub(crate) use progress::{
     AnalysisProgressEvent, AnalysisProgressScope, AnalysisProgressSink, AnalysisProgressStage,
@@ -401,6 +402,10 @@ pub struct CheckOutput {
     /// does not link Python tests to Rust changes. Never serialized; no
     /// verdict, class or gate reads it.
     pub(crate) unlinked_python_tests: Option<crate::analysis::UnlinkedPythonTests>,
+    /// Repository changes outside an empty nested analysis root (#16956),
+    /// computed once by the check use case. Human-output and stderr context
+    /// only: never serialized; no verdict, class or gate reads it.
+    pub(crate) outside_root_changes: Option<crate::git::OutsideRootChanges>,
     /// Findings withheld because their changed owner opted out (#13819):
     /// `#[mutants::skip]` on the owner function, directly or through
     /// `cfg_attr`. Like suppressed findings, they stay in `findings` (marked

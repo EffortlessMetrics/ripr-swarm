@@ -88,6 +88,8 @@ pub(crate) struct ConsumptionRecord {
     issuer_id: u64,
     issuer_login: String,
     pub(crate) authorization_id: String,
+    pub(crate) event_envelope_id: String,
+    pub(crate) run_id: u64,
     tag_object: Option<String>,
     pub(crate) state: State,
     channels: Vec<(Channel, String)>,
@@ -124,7 +126,7 @@ impl ConsumptionRecord {
         let authorization_id = root.str("authorization_id")?.to_string();
         let event_envelope_id = root.str("event_envelope_id")?.to_string();
         let tag_object = root.opt_str("tag_object")?.map(str::to_string);
-        root.id("run_id")?;
+        let run_id = root.id("run_id")?;
         let state_text = root.str("state")?;
         let state = State::recorded(state_text)
             .ok_or_else(|| format!("state: `{state_text}` cannot be recorded"))?;
@@ -191,6 +193,8 @@ impl ConsumptionRecord {
             issuer_id,
             issuer_login,
             authorization_id,
+            event_envelope_id,
+            run_id,
             tag_object,
             state,
             channels,
@@ -281,21 +285,110 @@ impl ConsumptionRecord {
         if self.issuer_id != comment.author_id || self.issuer_login != comment.author_login {
             return Err("the comment author is not the record's named issuer".to_string());
         }
-        match policy.authorizer(comment.author_id) {
-            Some(authorizer) if authorizer.login == comment.author_login => Ok(()),
+        Self::check_writer_account(policy, packet, comment)
+    }
+
+    pub(crate) fn check_writer_account(
+        policy: &AuthorizerPolicy,
+        packet: &Packet,
+        comment: &CommentObservation,
+    ) -> Result<(), String> {
+        Self::check_account(policy, packet, comment.author_id, &comment.author_login)
+    }
+
+    pub(super) fn check_account(
+        policy: &AuthorizerPolicy,
+        packet: &Packet,
+        id: u64,
+        login: &str,
+    ) -> Result<(), String> {
+        match policy.authorizer(id) {
+            Some(authorizer) if authorizer.login == login => Ok(()),
             Some(authorizer) => Err(format!(
                 "user id {} no longer has the policy login {}",
-                comment.author_id, authorizer.login
+                id, authorizer.login
             )),
             None if packet
                 .executors
                 .iter()
-                .any(|(kind, id)| kind == "user" && *id == comment.author_id) =>
+                .any(|(kind, executor)| kind == "user" && *executor == id) =>
             {
                 Ok(())
             }
             None => Err("the author is neither a policy authorizer nor a packet executor".into()),
         }
+    }
+
+    /// One semantic owner for parsing and authenticating a retained record.
+    /// Unrelated comments return None; callers retain the existing distinction
+    /// between an ignored untrusted claim and an unavailable owned record.
+    pub(crate) fn checked_comment(
+        policy: &AuthorizerPolicy,
+        packet: &Packet,
+        comment: &CommentObservation,
+    ) -> Result<Option<Self>, String> {
+        if !comment.body.contains(CONSUMPTION_MARKER) {
+            return Ok(None);
+        }
+        if let Some(kind) = secret_shaped(&comment.body) {
+            return Err(format!("credential-shaped value ({kind}); value withheld"));
+        }
+        let block = extract_marked_block(
+            &comment.body,
+            CONSUMPTION_MARKER,
+            CONSUMPTION_RECEIPT_SCHEMA,
+        )?;
+        let record = Self::parse(block.as_bytes())?;
+        if record.authorization_id != packet.authorization_id {
+            return Ok(None);
+        }
+        record.check_writer(policy, packet, comment)?;
+        record.check_against(packet)?;
+        Ok(Some(record))
+    }
+
+    fn comment(&self, canonical: &str) -> String {
+        format!(
+            "{CONSUMPTION_MARKER}\n```json\n{}\n```\n\nConsumption record for release authorization \
+         `{}`: `{}`. The marked block above is the only part that is read. Editing this comment \
+         voids the record.\n",
+            canonical,
+            self.authorization_id,
+            self.state.as_str()
+        )
+    }
+
+    /// The live journal's writer always posts the complete rendered comment.
+    /// Other consumers can still read valid marked blocks with extra context.
+    pub(super) fn check_journal_body(&self, body: &str) -> Result<(), String> {
+        let block = extract_marked_block(body, CONSUMPTION_MARKER, CONSUMPTION_RECEIPT_SCHEMA)?;
+        if self.comment(block) != body {
+            return Err("execution start differs from its canonical whole comment".into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn before_channel_execution(&self) -> bool {
+        self.state == State::ExecutionStarted
+            && !self.credentials_requested
+            && !self.credentials_used
+            && !self.publication_performed
+            && self
+                .channels
+                .iter()
+                .all(|(_, result)| result == "not_started")
+    }
+
+    pub(crate) fn belongs_to_start(
+        &self,
+        envelope_id: &str,
+        run_id: u64,
+        tag_object: Option<&str>,
+    ) -> bool {
+        self.state == State::ExecutionStarted
+            && self.event_envelope_id == envelope_id
+            && self.run_id == run_id
+            && self.tag_object.as_deref() == tag_object
     }
 }
 
@@ -311,14 +404,7 @@ pub(crate) fn render_consumption(draft: &[u8]) -> Result<(String, String), Strin
         ));
     }
     let record = ConsumptionRecord::parse(&canonical)?;
-    let comment = format!(
-        "{CONSUMPTION_MARKER}\n```json\n{}\n```\n\nConsumption record for release authorization \
-         `{}`: `{}`. The marked block above is the only part that is read. Editing this comment \
-         voids the record.\n",
-        String::from_utf8_lossy(&canonical),
-        record.authorization_id,
-        record.state.as_str()
-    );
+    let comment = record.comment(&String::from_utf8_lossy(&canonical));
     Ok((id, comment))
 }
 
@@ -401,22 +487,9 @@ pub(crate) fn state_of(
         // A record that cannot be read cannot be shown to name this packet;
         // it is reported only when it mentions this authorization id.
         let mentions = comment.body.contains(&packet.authorization_id);
-        if let Some(kind) = secret_shaped(&comment.body) {
-            if mentions {
-                let reason = format!("credential-shaped value ({kind}); value withheld");
-                out.ignored.push((comment.id, reason));
-            }
-            continue;
-        }
-        let parsed = extract_marked_block(
-            &comment.body,
-            CONSUMPTION_MARKER,
-            CONSUMPTION_RECEIPT_SCHEMA,
-        )
-        .and_then(|block| ConsumptionRecord::parse(block.as_bytes()));
-        let record = match parsed {
-            Ok(record) if record.authorization_id == packet.authorization_id => record,
-            Ok(_) => continue,
+        let record = match ConsumptionRecord::checked_comment(policy, packet, comment) {
+            Ok(Some(record)) => record,
+            Ok(None) => continue,
             Err(reason) => {
                 if mentions {
                     out.ignored.push((comment.id, reason));
@@ -424,20 +497,12 @@ pub(crate) fn state_of(
                 continue;
             }
         };
-        let verdict = record
-            .check_writer(policy, packet, comment)
-            .and_then(|()| record.check_against(packet));
-        match verdict {
-            Err(reason) => out.ignored.push((comment.id, reason)),
-            Ok(()) => {
-                other_tag |= record.tag_object.as_deref() != expected_tag_object;
-                states.push(record.state);
-                if record.aggregate != PENDING {
-                    results.push(record.aggregate);
-                }
-                out.records.push(record.consumption_id);
-            }
+        other_tag |= record.tag_object.as_deref() != expected_tag_object;
+        states.push(record.state);
+        if record.aggregate != PENDING {
+            results.push(record.aggregate);
         }
+        out.records.push(record.consumption_id);
     }
     // Enumeration order of the index must not change the result.
     out.records.sort();

@@ -869,48 +869,4 @@ fn strip_leading_modifiers(text: &str) -> &str {
 }
 
 #[cfg(test)]
-mod code_only_regex_tests {
-    use super::{code_only, paren_delta};
-
-    #[test]
-    fn regex_literal_parens_do_not_count() {
-        assert_eq!(paren_delta(&code_only(r"const re = /\(/;")), 0);
-        assert_eq!(paren_delta(&code_only("const re = /[(]/;")), 0);
-        assert!(
-            !code_only(r"const re = /\(/;").contains('('),
-            "escaped paren inside /\\\\(/ must not remain in code: {:?}",
-            code_only(r"const re = /\(/;")
-        );
-        assert!(
-            !code_only("const re = /[(]/;").contains('('),
-            "class paren inside /[(]/ must not remain in code: {:?}",
-            code_only("const re = /[(]/;")
-        );
-    }
-
-    #[test]
-    fn division_parens_stay_in_code() {
-        let code = code_only("total = (a + b) / (c);");
-        assert_eq!(code, "total = (a + b) / (c);");
-        assert_eq!(paren_delta(&code), 0);
-        let after_paren = code_only("total = (a + b) / 2;");
-        assert_eq!(after_paren, "total = (a + b) / 2;");
-    }
-
-    #[test]
-    fn regex_inside_a_string_is_not_stripped_as_a_literal() {
-        let code = code_only(r#"const msg = "/(/";"#);
-        assert_eq!(code, r#"const msg = "";"#);
-        assert_eq!(paren_delta(&code), 0);
-        assert!(
-            code.ends_with(r#"";"#),
-            "string close and semicolon must survive: {code:?}"
-        );
-    }
-
-    #[test]
-    fn keyword_before_slash_opens_a_regex() {
-        assert_eq!(paren_delta(&code_only("return /(/;")), 0);
-        assert_eq!(paren_delta(&code_only("typeof /(/;")), 0);
-    }
-}
+mod code_only_regex_tests;

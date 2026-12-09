@@ -130,6 +130,8 @@ struct PrecommitReport {
     head_sha: Option<String>,
     merge_base_ref: Option<String>,
     merge_base_sha: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    qualification_scope: Option<serde_json::Value>,
     change_set: ChangeSet,
     impact_plan: ImpactPlan,
     commands: Vec<CommandResult>,
@@ -228,6 +230,7 @@ fn run_composition_in(
         head_sha: None,
         merge_base_ref: None,
         merge_base_sha: None,
+        qualification_scope: None,
         change_set: ChangeSet::empty(),
         impact_plan: ImpactPlan::empty(),
         commands: Vec::new(),
@@ -253,7 +256,40 @@ fn run_composition_in(
     };
     report.head_sha = Some(head_sha);
 
-    let (merge_base_ref, merge_base_sha) = match resolve_merge_base(&root) {
+    let scope = match repo_policy::qualification_scope::load_from_env(&root) {
+        Ok(scope) => scope,
+        Err(error) => {
+            return fail_with_report(
+                &root,
+                &mut report,
+                PrecommitFailureKind::IncompleteEvidence,
+                "verify frozen docs qualification inventory",
+                error,
+            );
+        }
+    };
+    let resolved_base = if let Some(scope) = &scope {
+        report.qualification_scope = Some(serde_json::json!({
+            "kind": "native_docs_cohort",
+            "protected_main": scope.protected_main,
+            "accepted_base": scope.accepted_base,
+            "event_base": scope.event_base,
+            "head": scope.head,
+            "inventory_sha256": format!("{:x}", Sha256::digest(scope.bytes())),
+            "entries": scope.entries.iter().map(|entry| serde_json::json!({
+                "base": entry.base,
+                "head": entry.head,
+                "paths": entry.changes.len(),
+            })).collect::<Vec<_>>(),
+        }));
+        Ok((
+            "frozen_protected_main".to_owned(),
+            scope.accepted_base.clone(),
+        ))
+    } else {
+        resolve_merge_base(&root)
+    };
+    let (merge_base_ref, merge_base_sha) = match resolved_base {
         Ok(value) => value,
         Err(error) => {
             return fail_with_report(
@@ -268,7 +304,12 @@ fn run_composition_in(
     report.merge_base_ref = Some(merge_base_ref);
     report.merge_base_sha = Some(merge_base_sha.clone());
 
-    let change_set = match discover_change_set(&root, &merge_base_sha) {
+    let discovered = if let Some(scope) = &scope {
+        Ok(cohort_change_set(scope))
+    } else {
+        discover_change_set(&root, &merge_base_sha)
+    };
+    let change_set = match discovered {
         Ok(value) => value,
         Err(error) => {
             return fail_with_report(
@@ -575,6 +616,30 @@ fn resolve_merge_base(root: &Path) -> Result<(String, String), PrecommitError> {
         },
         merge_base_unavailable_message(&failures.join("; ")),
     ))
+}
+
+fn cohort_change_set(scope: &repo_policy::qualification_scope::Scope) -> ChangeSet {
+    let mut changes = Vec::new();
+    for entry in &scope.entries {
+        for change in &entry.changes {
+            let kind = match change.status.as_str() {
+                "A" => "added",
+                "D" => "deleted",
+                _ => "modified",
+            };
+            changes.push(ChangedPath {
+                kind: kind.to_owned(),
+                path: change.path.clone(),
+                old_path: None,
+                origins: vec![format!("native_entry:{}..{}", entry.base, entry.head)],
+            });
+        }
+    }
+    ChangeSet {
+        changes: deduplicate_changes(changes),
+        complete: true,
+        limitations: Vec::new(),
+    }
 }
 
 fn discover_change_set(root: &Path, merge_base: &str) -> Result<ChangeSet, PrecommitError> {
@@ -1454,6 +1519,7 @@ mod tests {
             head_sha: Some("0123456789012345678901234567890123456789".to_string()),
             merge_base_ref: Some("origin/main".to_string()),
             merge_base_sha: Some("0123456789012345678901234567890123456789".to_string()),
+            qualification_scope: None,
             change_set: ChangeSet::empty(),
             impact_plan: ImpactPlan::empty(),
             commands: Vec::new(),
@@ -1998,6 +2064,63 @@ mod tests {
             complete,
             limitations: Vec::new(),
         }
+    }
+
+    #[test]
+    fn cohort_changes_preserve_prefix_coverage_and_clippy_selection() {
+        use repo_policy::qualification_scope::{Change, Entry, Scope};
+        let entry = |base: &str, head: &str, status: &str, path: &str| Entry {
+            base: base.repeat(40),
+            head: head.repeat(40),
+            changes: vec![Change {
+                status: status.to_owned(),
+                path: path.to_owned(),
+            }],
+        };
+        let scope = Scope {
+            protected_main: "a".repeat(40),
+            accepted_base: "a".repeat(40),
+            event_base: "c".repeat(40),
+            head: "d".repeat(40),
+            entries: vec![
+                entry("a", "b", "A", "crates/a/src/provisional.rs"),
+                entry("b", "c", "D", "crates/a/src/provisional.rs"),
+                entry("c", "d", "A", "docs/tip.md"),
+            ],
+        };
+        let changes = cohort_change_set(&scope);
+        assert!(changes.complete);
+        assert_eq!(
+            changes.paths(),
+            ["crates/a/src/provisional.rs", "docs/tip.md"]
+        );
+        assert_eq!(
+            changes.changes.len(),
+            3,
+            "retain the removal and its entry identity"
+        );
+        let roots = [PackageRoot {
+            name: "a".to_owned(),
+            relative_root: "crates/a".to_owned(),
+            dependencies: Vec::new(),
+            proc_macro: false,
+        }];
+        let plan = build_impact_plan(&changes, &roots);
+        assert_eq!(plan.impacted_packages, ["a"]);
+        assert_eq!(
+            coverage_enumeration(false, &changes, &plan),
+            CoverageEnumeration::EnumerateResolvingLibrarySelectorsInSource
+        );
+        let mut tip_only = scope;
+        tip_only.entries = tip_only.entries.split_off(2);
+        let changed = cohort_change_set(&tip_only);
+        let plan = build_impact_plan(&changed, &roots);
+        assert!(plan.impacted_packages.is_empty());
+        assert_eq!(
+            coverage_enumeration(false, &changed, &plan),
+            CoverageEnumeration::SkipUnaffectedChangeSet,
+            "tip-only selection would incorrectly omit the provisional prefix"
+        );
     }
 
     /// #13705: the test-binary builds behind `covered_by` enumeration are

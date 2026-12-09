@@ -1655,8 +1655,11 @@ mod operator {
         [ExposureClass::WeaklyExposed]
     );
 
-    // A finding whose infection is not read has a different missing leg: the
-    // changed line sits behind a branch the test's operands never take.
+    // The changed arm sits behind a branch the test's operands never take.
+    // #15274: the edit is a value arm of a one-line tail `if`, probed on the
+    // arm itself; no branch-selection reader reads that layout, so only an
+    // owner-return pin could confirm it. None does through the operator, so
+    // the credit is withheld as the implicit-call limit, never `exposed`.
     let branch_not_driven = Case {
         label: "branch_not_driven",
         signature: "type Output = Money;\n    fn add(self, other: Money) -> Money",
@@ -1665,7 +1668,21 @@ mod operator {
         test_body: "assert_eq!(Money(2) + Money(3), Money(0));",
         ..ADD
     };
-    assert_eq!(classes(&branch_not_driven)?, [ExposureClass::WeaklyExposed]);
+    let findings = findings_of(&branch_not_driven)?;
+    let got: Vec<_> = findings
+        .iter()
+        .map(|finding| (finding.class.clone(), finding.probe.expression.clone()))
+        .collect();
+    if got
+        != [(
+            ExposureClass::StaticUnknown,
+            "Money(other.0 + self.0)".to_string(),
+        )]
+    {
+        return Err(format!("branch_not_driven: got {got:?}"));
+    }
+    let limit = findings[0].static_limit_kind.map(|kind| kind.as_str());
+    assert_eq!(limit, Some("rust_implicit_call_unresolved"));
 
     // The same impl is a gap when the test never exercises the operator.
     let unexercised = Case {

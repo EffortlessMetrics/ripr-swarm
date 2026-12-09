@@ -54,6 +54,59 @@ pub(crate) fn names_repository(url: &str, repository: &str) -> bool {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TagObservation {
+    pub(crate) oid: String,
+    pub(crate) object: String,
+    pub(crate) kind: String,
+    pub(crate) tag: String,
+    pub(crate) tagger: String,
+    pub(crate) message: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum TagRead {
+    Annotated(TagObservation),
+    /// The ref resolves to something that is not a tag object.
+    Lightweight(String),
+    Missing,
+    Unavailable(String),
+}
+
+/// Parses a raw tag object. An unknown or repeated header is refused, so the
+/// four known headers and the message are the whole object.
+pub(crate) fn parse_tag_object(oid: &str, bytes: &[u8]) -> Result<TagObservation, String> {
+    let text = std::str::from_utf8(bytes).map_err(|e| format!("tag object is not UTF-8: {e}"))?;
+    let (headers, message) = text
+        .split_once("\n\n")
+        .ok_or("tag object has no message separator")?;
+    let mut fields: [Option<&str>; 4] = [None; 4];
+    for line in headers.split('\n') {
+        let (key, value) = line.split_once(' ').ok_or("malformed tag header")?;
+        let slot = match key {
+            "object" => 0,
+            "type" => 1,
+            "tag" => 2,
+            "tagger" => 3,
+            other => return Err(format!("unexpected tag header `{other}`")),
+        };
+        if fields[slot].replace(value).is_some() {
+            return Err(format!("repeated tag header `{key}`"));
+        }
+    }
+    match fields {
+        [Some(object), Some(kind), Some(tag), Some(tagger)] => Ok(TagObservation {
+            oid: oid.to_string(),
+            object: object.to_string(),
+            kind: kind.to_string(),
+            tag: tag.to_string(),
+            tagger: tagger.to_string(),
+            message: message.to_string(),
+        }),
+        _ => Err("tag object lacks object, type, tag or tagger".to_string()),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum PushResult {
     Created,
     /// The remote already held the identical object: another controller won.
@@ -163,8 +216,9 @@ impl Git {
 
     pub(crate) fn tree_of(&self, commit: &str) -> Result<Option<String>, String> {
         // The tag declares its object a commit; a tree or tag id is not one.
-        let kind = self.text(&["cat-file", "-t", commit], None)?;
-        if !is_git_object(commit) || kind.as_deref() != Some("commit") {
+        if !is_git_object(commit)
+            || self.text(&["cat-file", "-t", commit], None)?.as_deref() != Some("commit")
+        {
             return Ok(None);
         }
         self.text(
@@ -204,10 +258,64 @@ impl Git {
         Ok(urls.iter().all(|url| names_repository(url, repository)))
     }
 
+    /// Git blob id of `path` in the tree of one commit object. Nothing is
+    /// read from the working tree, so an edited checkout cannot stand in for
+    /// the commit.
+    pub(crate) fn blob_at(&self, commit: &str, path: &str) -> Result<Option<String>, String> {
+        if !is_git_object(commit) {
+            return Ok(None);
+        }
+        Ok(self
+            .text(
+                &[
+                    "rev-parse",
+                    "--verify",
+                    "--quiet",
+                    &format!("{commit}:{path}"),
+                ],
+                None,
+            )?
+            .filter(|oid| is_git_object(oid)))
+    }
+
+    /// The bytes of `path` in the tree of one commit object.
+    pub(crate) fn file_at(&self, commit: &str, path: &str) -> Result<Option<Vec<u8>>, String> {
+        let Some(blob) = self.blob_at(commit, path)? else {
+            return Ok(None);
+        };
+        let args = ["cat-file", "blob", &blob].map(str::to_string);
+        let (ok, bytes) = self.run(&args, None)?;
+        Ok(ok.then_some(bytes))
+    }
+
     pub(crate) fn worktree_clean(&self) -> Result<bool, String> {
         Ok(self
             .text(&["status", "--porcelain", "--untracked-files=all"], None)?
             .is_some_and(|status| status.is_empty()))
+    }
+
+    /// Resolves a local ref and reads what it points at without peeling.
+    pub(crate) fn read_tag(&self, full_ref: &str) -> TagRead {
+        let oid = match self.text(&["rev-parse", "--verify", "--quiet", full_ref], None) {
+            Ok(Some(oid)) if is_git_object(&oid) => oid,
+            Ok(_) => return TagRead::Missing,
+            Err(error) => return TagRead::Unavailable(error),
+        };
+        match self.text(&["cat-file", "-t", &oid], None) {
+            Ok(Some(kind)) if kind == "tag" => {}
+            Ok(Some(kind)) => return TagRead::Lightweight(kind),
+            Ok(None) => return TagRead::Unavailable("tag object is not readable".to_string()),
+            Err(error) => return TagRead::Unavailable(error),
+        }
+        let args = ["cat-file", "tag", &oid].map(str::to_string);
+        match self.run(&args, None) {
+            Ok((true, bytes)) => match parse_tag_object(&oid, &bytes) {
+                Ok(tag) => TagRead::Annotated(tag),
+                Err(error) => TagRead::Unavailable(error),
+            },
+            Ok((false, _)) => TagRead::Unavailable("tag object is not readable".to_string()),
+            Err(error) => TagRead::Unavailable(error),
+        }
     }
 
     /// What the remote holds at exactly `full_ref`, without fetching.
@@ -499,4 +607,4 @@ fn decide(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

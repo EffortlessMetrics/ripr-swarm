@@ -78,7 +78,7 @@ fn boundary_stub_inserts_into_the_existing_inline_module_and_stops_at_the_expect
         use super::*;
         let amount: u32 = 100;
         let threshold: u32 = 100;
-        let expected: u32 = todo!(\"ripr: write the value `price` should return for amount = 100, threshold = 100\");
+        let expected: u32 = todo!(\"ripr: write the value `price` should return for amount = 100, threshold = 100 before the predicate change\");
         assert_eq!(price(amount, threshold), expected);
     }
 ";
@@ -1182,6 +1182,285 @@ fn trait_impl_method_is_called_through_its_trait_path() -> Result<(), String> {
 }
 
 #[test]
+fn trait_projection_requires_the_owning_impl_and_expected_value_precedes_the_change()
+-> Result<(), String> {
+    for (declaration, assignment, buffer_type, can_name) in [
+        ("", "", "Self::Buffer", false),
+        ("", "", "ty!(Self::Buffer)", false),
+        (
+            "",
+            "#[cfg(any())] type Buffer = u32;",
+            "Self::Buffer",
+            false,
+        ),
+        ("type Buffer;", "type Buffer = u32;", "Self::Buffer", true),
+        ("type Buffer;", "type Buffer = u32;", "Self::r#Buffer", true),
+        (
+            "type r#Buffer;",
+            "type r#Buffer = u32;",
+            "Self::Buffer",
+            true,
+        ),
+    ] {
+        for condition in ["self == 0", "self != 0"] {
+            let sealed_type = if can_name { "" } else { "type Buffer;" };
+            let sealed_impl = if can_name { "" } else { "type Buffer = u32;" };
+            let source = format!("macro_rules! ty {{ ($t:ty) => {{ $t }}; }}
+mod private {{ pub trait Sealed {{ {sealed_type} }} impl Sealed for u128 {{ {sealed_impl} }} }}
+trait Number: private::Sealed {{ {declaration} fn score(self, buf: &mut {buffer_type}) -> u32; }}
+trait Other {{ type Buffer; }} impl Other for i64 {{ type Buffer = u32; }}
+impl Number for u128 {{ {assignment}
+    fn score(self, buf: &mut {buffer_type}) -> u32 {{ if {condition} {{ *buf + 4 }} else {{ *buf }} }}
+}}");
+            let seam = seam_at(
+                "src/lib.rs",
+                &source,
+                condition,
+                SeamKind::PredicateBoundary,
+                boundary(condition),
+            )?;
+            let result = rust_test_stub(&seam, None, &source, None);
+            if can_name {
+                let stub = result.map_err(|e| e.reason().to_string())?;
+                assert!(
+                    stub.text
+                        .contains("let mut buf: <u128 as Number>::Buffer =")
+                        || stub
+                            .text
+                            .contains("let mut buf: <u128 as Number>::r#Buffer =")
+                );
+                // The inputs are not written for this boundary, so the label names
+                // the condition (#16390) and then the pre-change value contract.
+                let expected = format!(
+                    "ripr: write the value `score` should return when {condition} before the predicate change"
+                );
+                assert!(
+                    stub.fill_ins.iter().any(|line| line.as_str() == expected),
+                    "fill-ins: {:?}",
+                    stub.fill_ins
+                );
+            } else {
+                assert_eq!(result, Err(TestStubRefusal::ParameterUnsupported));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn trait_projection_resolves_members_the_implemented_trait_declares() -> Result<(), String> {
+    // `Self::N` names the implemented trait's own member whether the impl
+    // restates it or the trait supplies the default; a supertrait's member, a
+    // cfg-disabled default and a trait this file does not declare under the
+    // impl's bare name stay refused.
+    let sealed = "mod sealed { pub trait Sealed { const N: usize = 3; } impl Sealed for u128 {} }";
+    // A trait signature cannot use `Self::N` as an array length; the impl can.
+    let declared = "fn score(self, buf: [u8; 3]) -> u32";
+    let method = "fn score(self, buf: [u8; Self::N]) -> u32";
+    let body = "{ if self == 0 { u32::from(buf[0]) + 4 } else { u32::from(buf[0]) } }";
+    for (case, source, can_name) in [
+        (
+            "trait default, no impl override",
+            format!(
+                "trait Number {{ const N: usize = 3; {declared}; }}\nimpl Number for u128 {{ {method} {body} }}"
+            ),
+            true,
+        ),
+        (
+            "trait declaration without default, impl value",
+            format!(
+                "trait Number {{ const N: usize; {declared}; }}\nimpl Number for u128 {{ const N: usize = 3; {method} {body} }}"
+            ),
+            true,
+        ),
+        (
+            "explicit impl override of a trait default",
+            format!(
+                "trait Number {{ const N: usize = 3; {declared}; }}\nimpl Number for u128 {{ const N: usize = 4; {method} {body} }}"
+            ),
+            true,
+        ),
+        (
+            "raw trait name",
+            format!(
+                "trait r#Number {{ const N: usize = 3; {declared}; }}\nimpl Number for u128 {{ {method} {body} }}"
+            ),
+            true,
+        ),
+        (
+            "supertrait-only member",
+            format!(
+                "{sealed}\ntrait Number: sealed::Sealed {{ {declared}; }}\nimpl Number for u128 {{ {method} {body} }}"
+            ),
+            false,
+        ),
+        (
+            "cfg-disabled trait default",
+            format!(
+                "{sealed}\ntrait Number: sealed::Sealed {{ #[cfg(any())] const N: usize = 3; {declared}; }}\nimpl Number for u128 {{ {method} {body} }}"
+            ),
+            false,
+        ),
+        (
+            "qualified trait path",
+            format!(
+                "mod a {{ pub trait Number {{ const N: usize = 3; {declared}; }} }}\nimpl a::Number for u128 {{ {method} {body} }}"
+            ),
+            false,
+        ),
+        (
+            "imported trait beside a cfg-disabled local namesake",
+            format!(
+                "mod a {{ pub trait Number {{ const N: usize = 3; {declared}; }} }}\nuse a::Number;\n#[cfg(any())] trait Number {{ const N: usize = 3; }}\nimpl Number for u128 {{ {method} {body} }}"
+            ),
+            false,
+        ),
+        (
+            "trait declared in a sibling module",
+            format!(
+                "mod a {{ pub trait Number {{ const N: usize = 3; {declared}; }} }}\nmod b {{ use super::a::Number; impl Number for u128 {{ {method} {body} }} }}"
+            ),
+            false,
+        ),
+        (
+            "primitive inherent constant shadows the trait default",
+            format!(
+                "trait Number {{ const BITS: u32 = 3; fn score(self, buf: [u8; 128]) -> u32; }}\nimpl Number for u128 {{ fn score(self, buf: [u8; Self::BITS as usize]) -> u32 {body} }}"
+            ),
+            false,
+        ),
+        (
+            "primitive inherent constant shadows the impl's own value",
+            format!(
+                "trait Number {{ const BITS: u32; fn score(self, buf: [u8; 128]) -> u32; }}\nimpl Number for u128 {{ const BITS: u32 = 3; fn score(self, buf: [u8; Self::BITS as usize]) -> u32 {body} }}"
+            ),
+            false,
+        ),
+        (
+            "local type's inherent constant shadows the trait default",
+            format!(
+                "pub struct Meter(u8);\nimpl Meter {{ const N: usize = 9; }}\ntrait Number {{ const N: usize = 3; fn score(self, buf: [u8; 9]) -> u32; }}\nimpl Number for Meter {{ {method} {body} }}"
+            ),
+            false,
+        ),
+        (
+            "local type's inherent constant declared through a type alias",
+            format!(
+                "pub struct Meter(u8);\ntype Alias = Meter;\nimpl Alias {{ const N: usize = 9; }}\ntrait Number {{ const N: usize = 3; fn score(self, buf: [u8; 9]) -> u32; }}\nimpl Number for Meter {{ {method} {body} }}"
+            ),
+            false,
+        ),
+        (
+            "inherent impl through a use rename",
+            format!(
+                "pub struct Meter(u8);\nuse self::Meter as M;\nimpl M {{ const N: usize = 9; }}\ntrait Number {{ const N: usize = 3; fn score(self, buf: [u8; 9]) -> u32; }}\nimpl Number for Meter {{ {method} {body} }}"
+            ),
+            false,
+        ),
+        (
+            "inherent impl with a parenthesized self type",
+            format!(
+                "pub struct Meter(u8);\nimpl (Meter) {{ const N: usize = 9; }}\ntrait Number {{ const N: usize = 3; fn score(self, buf: [u8; 9]) -> u32; }}\nimpl Number for Meter {{ {method} {body} }}"
+            ),
+            false,
+        ),
+        (
+            "inherent impl from a local macro",
+            format!(
+                "pub struct Meter(u8);\nmacro_rules! inh {{ () => {{ impl Meter {{ const N: usize = 9; }} }} }}\ninh!();\ntrait Number {{ const N: usize = 3; fn score(self, buf: [u8; 9]) -> u32; }}\nimpl Number for Meter {{ {method} {body} }}"
+            ),
+            false,
+        ),
+        (
+            "macro call inside the type's inherent impl",
+            format!(
+                "pub struct Meter(u8);\nimpl Meter {{ consts!(); }}\ntrait Number {{ const N: usize = 3; fn score(self, buf: [u8; 9]) -> u32; }}\nimpl Number for Meter {{ {method} {body} }}"
+            ),
+            false,
+        ),
+        (
+            "item-level macro call in the file",
+            format!(
+                "pub struct Meter(u8);\nsome_crate::declare!();\ntrait Number {{ const N: usize = 3; fn score(self, buf: [u8; 9]) -> u32; }}\nimpl Number for Meter {{ {method} {body} }}"
+            ),
+            false,
+        ),
+        (
+            "foreign self type with unknown inherent constants",
+            format!(
+                "trait Number {{ const N: usize = 3; {declared}; }}\nimpl Number for String {{ {method} {body} }}"
+            ),
+            false,
+        ),
+    ] {
+        let seam = seam_at(
+            "src/lib.rs",
+            &source,
+            "self == 0",
+            SeamKind::PredicateBoundary,
+            boundary("self == 0"),
+        )?;
+        let result = rust_test_stub(&seam, None, &source, None);
+        if can_name {
+            let stub = result.map_err(|e| format!("{case}: {}", e.reason()))?;
+            assert!(
+                stub.text.contains("let buf: [u8; <u128 as Number>::N] =")
+                    || stub.text.contains("let buf: [u8; <u128 as r#Number>::N] ="),
+                "{case}: {}",
+                stub.text
+            );
+        } else {
+            assert_eq!(result, Err(TestStubRefusal::ParameterUnsupported), "{case}");
+        }
+    }
+    // A local type whose inherent impl declares other constants keeps the stub.
+    let source = format!(
+        "pub struct Meter(u8);\nimpl Meter {{ const M: usize = 9; }}\ntrait Number {{ const N: usize = 3; {declared}; }}\nimpl Number for Meter {{ {method} {body} }}"
+    );
+    let seam = seam_at(
+        "src/lib.rs",
+        &source,
+        "self == 0",
+        SeamKind::PredicateBoundary,
+        boundary("self == 0"),
+    )?;
+    let stub = rust_test_stub(&seam, None, &source, None).map_err(|e| e.reason().to_string())?;
+    assert!(
+        stub.text.contains("let buf: [u8; <Meter as Number>::N] ="),
+        "{}",
+        stub.text
+    );
+    Ok(())
+}
+
+#[test]
+fn inherited_result_can_still_use_the_untyped_assertion() -> Result<(), String> {
+    let source = "mod private { pub trait Sealed { type Buffer; } impl Sealed for u128 { type Buffer = u32; } }
+trait Number: private::Sealed { fn score(self) -> Self::Buffer; }
+impl Number for u128 { fn score(self) -> Self::Buffer { if self != 0 { 7 } else { 3 } } }";
+    let seam = seam_at(
+        "src/lib.rs",
+        source,
+        "self != 0",
+        SeamKind::PredicateBoundary,
+        boundary("self != 0"),
+    )?;
+    let stub = rust_test_stub(&seam, None, source, None).map_err(|e| e.reason().to_string())?;
+    assert!(
+        stub.text
+            .contains("let actual = <u128 as Number>::score(subject);")
+    );
+    assert!(!stub.text.contains(">::Buffer"));
+    // No input is written for this boundary: the label names the condition
+    // (#16390) and then the pre-change value contract.
+    assert!(
+        stub.text
+            .contains("when self != 0 before the predicate change")
+    );
+    Ok(())
+}
+
+#[test]
 fn trait_impl_method_with_a_receiver_passes_it_by_reference() -> Result<(), String> {
     let source = "pub struct Meter(u32);
 impl std::fmt::Display for Meter {
@@ -1198,18 +1477,556 @@ impl std::fmt::Display for Meter {
         boundary(""),
     )?;
     let stub = rust_test_stub(&seam, None, source, None).map_err(|r| r.reason().to_string())?;
+    // A `Formatter` cannot be built by a test, so a `Display::fmt` owner is
+    // observed by formatting the value (see the format-trait tests below).
     assert!(
         stub.text
-            .contains("let actual = <Meter as std::fmt::Display>::fmt(&subject, &mut f);"),
+            .contains("assert_eq!(std::format!(\"{subject}\"), expected);"),
+        "{}",
+        stub.text
+    );
+    assert!(!stub.text.contains("Formatter"), "{}", stub.text);
+    Ok(())
+}
+
+fn return_value(description: &str) -> RequiredDiscriminator {
+    RequiredDiscriminator::ReturnValue {
+        description: description.to_string(),
+    }
+}
+
+const MONEY: &str = "use std::fmt;
+pub struct Money { pub cents: i64 }
+impl fmt::Display for Money {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, \"${}.{:03}\", self.cents / 100, self.cents % 100)
+    }
+}
+pub struct Code(pub u8);
+impl fmt::Debug for Code {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, \"Code#{}\", self.0 + 1)
+    }
+}
+impl fmt::LowerHex for Code {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, \"{:x}\", self.0 * 2)
+    }
+}
+impl fmt::Pointer for Code {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, \"{:#x}\", self.0 as usize)
+    }
+}
+pub trait Render { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result; }
+impl Render for Code {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, \"render{}\", self.0 - 1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn money_renders() {
+        assert!(!Money { cents: 150 }.to_string().is_empty());
+    }
+}
+";
+
+#[test]
+fn format_trait_predicate_prompt_asks_for_the_text_before_the_change() -> Result<(), String> {
+    let source = "use std::fmt;
+pub struct Level(pub u8);
+impl fmt::Display for Level {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        if self.0 > 3 { write!(f, \"high\") } else { write!(f, \"low\") }
+    }
+}
+";
+    let seam = seam_at(
+        "src/lib.rs",
+        source,
+        "self.0 > 3",
+        SeamKind::PredicateBoundary,
+        boundary("self.0 == 3"),
+    )?;
+    let stub = rust_test_stub(&seam, None, source, None).map_err(|r| r.reason().to_string())?;
+    let label = stub
+        .fill_ins
+        .iter()
+        .find(|line| line.starts_with("ripr: write the exact text `"))
+        .ok_or_else(|| format!("format fill-in: {:?}", stub.fill_ins))?;
+    assert!(label.ends_with(" before the predicate change"), "{label}");
+    Ok(())
+}
+
+#[test]
+fn format_trait_fmt_owner_stub_formats_the_value_instead_of_building_a_formatter()
+-> Result<(), String> {
+    for (needle, rendered) in [
+        ("write!(f, \"${}", "std::format!(\"{subject}\")"),
+        ("self.0 + 1", "std::format!(\"{subject:?}\")"),
+        ("self.0 * 2", "std::format!(\"{subject:x}\")"),
+        ("self.0 as usize", "std::format!(\"{subject:p}\")"),
+    ] {
+        let seam = seam_at(
+            "src/lib.rs",
+            MONEY,
+            needle,
+            SeamKind::ReturnValue,
+            return_value(needle),
+        )?;
+        let stub = rust_test_stub(&seam, None, MONEY, None).map_err(|r| r.reason().to_string())?;
+        assert!(
+            stub.text
+                .contains(&format!("assert_eq!({rendered}, expected);")),
+            "{needle}: {}",
+            stub.text
+        );
+        assert!(
+            stub.text
+                .contains("let expected: &str = todo!(\"ripr: write the exact text `"),
+            "{needle}: {}",
+            stub.text
+        );
+        assert!(!stub.text.contains("Formatter"), "{needle}: {}", stub.text);
+        assert!(!stub.text.contains("::fmt("), "{needle}: {}", stub.text);
+        assert!(
+            !stub.text.contains("before the predicate change"),
+            "{needle}: {}",
+            stub.text
+        );
+        assert!(
+            stub.text.contains("extern crate std;"),
+            "{needle}: {}",
+            stub.text
+        );
+    }
+    // A `fmt` method of a trait that is not a `std::fmt` formatting trait
+    // keeps the direct call; formatting the value would not reach it.
+    let seam = seam_at(
+        "src/lib.rs",
+        MONEY,
+        "self.0 - 1",
+        SeamKind::ReturnValue,
+        return_value("self.0 - 1"),
+    )?;
+    let stub = rust_test_stub(&seam, None, MONEY, None).map_err(|r| r.reason().to_string())?;
+    assert!(
+        stub.text
+            .contains("<Code as Render>::fmt(&subject, &mut f)"),
+        "{}",
+        stub.text
+    );
+    assert!(!stub.text.contains("to_string()"), "{}", stub.text);
+    Ok(())
+}
+
+#[test]
+fn format_trait_stub_compiles_shape_in_no_std_and_past_a_shadowing_to_string() -> Result<(), String>
+{
+    // A `#![no_std]` crate has no `ToString` or `format!` in scope; the stub
+    // names `std` itself. An inherent `fn to_string(&self)` would shadow
+    // `ToString::to_string` and never reach the changed `fmt`.
+    let source = "#![no_std]
+use core::fmt;
+pub struct Unit(pub u8);
+impl Unit { pub fn to_string(&self) -> u8 { self.0 } }
+impl fmt::Display for Unit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, \"u{}\", self.0 + 7)
+    }
+}
+";
+    let seam = seam_at(
+        "src/lib.rs",
+        source,
+        "self.0 + 7",
+        SeamKind::ReturnValue,
+        return_value("self.0 + 7"),
+    )?;
+    let stub = rust_test_stub(&seam, None, source, None).map_err(|r| r.reason().to_string())?;
+    let lines: Vec<&str> = stub.text.lines().map(str::trim).collect();
+    let body_start = lines
+        .iter()
+        .position(|line| line.starts_with("fn "))
+        .ok_or("test fn")?;
+    assert_eq!(
+        lines.get(body_start + 1),
+        Some(&"extern crate std;"),
         "{}",
         stub.text
     );
     assert!(
         stub.text
-            .contains("let mut f: std::fmt::Formatter<'_> = todo!("),
+            .contains("assert_eq!(std::format!(\"{subject}\"), expected);"),
         "{}",
         stub.text
     );
+    assert!(!stub.text.contains(".to_string()"), "{}", stub.text);
+    Ok(())
+}
+
+#[test]
+fn a_bare_user_trait_named_display_keeps_the_direct_call() -> Result<(), String> {
+    for source in [
+        // Imported from a non-fmt module.
+        "mod mine { pub trait Display { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result; } }
+use mine::Display;
+pub struct Own(pub u8);
+impl Display for Own {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, \"{}\", self.0 + 9)
+    }
+}
+",
+        // Declared in the file.
+        "pub trait Display { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result; }
+pub struct Own(pub u8);
+impl Display for Own {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, \"{}\", self.0 + 9)
+    }
+}
+",
+    ] {
+        let seam = seam_at(
+            "src/lib.rs",
+            source,
+            "self.0 + 9",
+            SeamKind::ReturnValue,
+            return_value("self.0 + 9"),
+        )?;
+        let stub =
+            rust_test_stub(&seam, None, source, None).map_err(|r| r.reason().to_string())?;
+        assert!(
+            stub.text.contains("<Own as Display>::fmt(&subject, &mut f)"),
+            "{}",
+            stub.text
+        );
+        assert!(!stub.text.contains("std::format!"), "{}", stub.text);
+    }
+    // A bare `Display` imported from `std::fmt` is the formatting trait.
+    let source = "use std::fmt::{self, Display};
+pub struct Own(pub u8);
+impl Display for Own {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, \"{}\", self.0 + 9)
+    }
+}
+";
+    let seam = seam_at(
+        "src/lib.rs",
+        source,
+        "self.0 + 9",
+        SeamKind::ReturnValue,
+        return_value("self.0 + 9"),
+    )?;
+    let stub = rust_test_stub(&seam, None, source, None).map_err(|r| r.reason().to_string())?;
+    assert!(
+        stub.text
+            .contains("assert_eq!(std::format!(\"{subject}\"), expected);"),
+        "{}",
+        stub.text
+    );
+    Ok(())
+}
+
+#[test]
+fn a_user_fmt_module_trait_keeps_the_direct_call() -> Result<(), String> {
+    let user_trait =
+        "pub trait Display { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result; }";
+    let body = "pub struct Own(pub u8);
+impl fmt::Display for Own {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, \"{}\", self.0 + 9)
+    }
+}
+";
+    for source in [
+        // `fmt` is a module declared in the file.
+        format!("mod fmt {{ {user_trait} }}\n{body}"),
+        // `fmt` is imported from a non-std path (no `mod fmt` in the file).
+        format!("use mine::fmt;\n{body}"),
+        format!("use mine::bar as fmt;\n{body}"),
+        // `fmt` names an external crate.
+        format!("extern crate mine as fmt;\n{body}"),
+        // A bare `Display` imported through a user `fmt` module.
+        format!(
+            "mod fmt {{ {user_trait} }}\nuse fmt::Display;\n{}",
+            body.replace("impl fmt::Display", "impl Display")
+        ),
+    ] {
+        let seam = seam_at(
+            "src/lib.rs",
+            &source,
+            "self.0 + 9",
+            SeamKind::ReturnValue,
+            return_value("self.0 + 9"),
+        )?;
+        let stub =
+            rust_test_stub(&seam, None, &source, None).map_err(|r| r.reason().to_string())?;
+        assert!(!stub.text.contains("std::format!"), "{}", stub.text);
+        assert!(
+            stub.text.contains("::fmt(&subject, &mut f)"),
+            "{}",
+            stub.text
+        );
+    }
+    // `use std::fmt;` keeps `fmt::Display` the formatting trait, and the
+    // changed code's braces and quotes are escaped inside the `todo!` text.
+    let source = format!("use std::fmt;\n{body}").replace("self.0 + 9", "\"{\", self.0 + 9");
+    let seam = seam_at(
+        "src/lib.rs",
+        &source,
+        "self.0 + 9",
+        SeamKind::ReturnValue,
+        return_value("\"{\", self.0 + 9"),
+    )?;
+    let stub = rust_test_stub(&seam, None, &source, None).map_err(|r| r.reason().to_string())?;
+    assert!(
+        stub.text
+            .contains("assert_eq!(std::format!(\"{subject}\"), expected);"),
+        "{}",
+        stub.text
+    );
+    assert!(
+        stub.text
+            .contains("(the changed code is `\\\"{{\\\", self.0 + 9`)\");"),
+        "{}",
+        stub.text
+    );
+    Ok(())
+}
+
+#[test]
+fn a_renamed_fmt_import_or_rebound_std_root_keeps_the_direct_call() -> Result<(), String> {
+    let user_trait = "pub trait Display { fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result; }";
+    let body = |header: &str| {
+        format!(
+            "pub struct Own(pub u8);
+impl {header} for Own {{
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {{
+        write!(f, \"{{}}\", self.0 + 9)
+    }}
+}}
+"
+        )
+    };
+    for source in [
+        // No import names `Display`: a glob or another file may supply a
+        // user trait of that name.
+        format!("mod custom;\nuse custom::*;\n{}", body("Display")),
+        // An import in a sibling module does not bind the name here.
+        format!(
+            "mod custom;\nuse custom::*;\nmod unrelated {{ use std::fmt::Display; }}\n{}",
+            body("Display")
+        ),
+        // A file-level import does not reach an impl inside a module.
+        format!(
+            "use std::fmt::Display;\nmod inner {{ use super::custom::*;\n{}\n#[cfg(test)]\nmod tests {{}} }}",
+            body("Display")
+        ),
+        body("Display"),
+        // A disabled import binds nothing; the glob supplies the trait.
+        format!(
+            "#[cfg(any())]\nuse std::fmt::Display;\nmod custom;\nuse custom::*;\n{}",
+            body("Display")
+        ),
+        format!(
+            "#[cfg_attr(any(), allow(unused))]\n#[cfg(any())]\nuse std::fmt;\nmod custom;\nuse custom::*;\n{}",
+            body("fmt::Display")
+        ),
+        // `fmt` supplied only by a glob may be a user module.
+        format!("mod custom;\nuse custom::*;\n{}", body("fmt::Display")),
+        format!(
+            "mod custom;\nuse custom::*;\nmod unrelated {{ use std::fmt; }}\n{}",
+            body("fmt::Display")
+        ),
+        // `Display` is bound to `Debug`: formatting with `{subject}` would
+        // call a trait the owner need not implement.
+        format!("use std::fmt::Debug as Display;\n{}", body("Display")),
+        // A local `std` / `core` root is not the real crate.
+        format!(
+            "mod std {{ pub mod fmt {{ {user_trait} }} }}\n{}",
+            body("std::fmt::Display")
+        ),
+        format!(
+            "mod mine {{ pub mod fmt {{ {user_trait} }} }}\nuse mine as core;\n{}",
+            body("core::fmt::Display")
+        ),
+        format!("extern crate mine as core;\n{}", body("core::fmt::Display")),
+        // `fmt` imported through a rebound root.
+        format!(
+            "mod core {{ pub mod fmt {{ {user_trait} }} }}\nuse core::fmt;\n{}",
+            body("fmt::Display")
+        ),
+    ] {
+        let seam = seam_at(
+            "src/lib.rs",
+            &source,
+            "self.0 + 9",
+            SeamKind::ReturnValue,
+            return_value("self.0 + 9"),
+        )?;
+        let stub =
+            rust_test_stub(&seam, None, &source, None).map_err(|r| r.reason().to_string())?;
+        assert!(
+            !stub.text.contains("std::format!"),
+            "{source}\n{}",
+            stub.text
+        );
+    }
+    // Controls: the real trait, imported directly or reached by its path.
+    for source in [
+        format!("use std::fmt::Display;\n{}", body("Display")),
+        format!("use core::fmt::Debug;\n{}", body("Debug")),
+        body("core::fmt::Display"),
+        format!("extern crate alloc;\n{}", body("std::fmt::Display")),
+        format!("extern crate std;\n{}", body("std::fmt::Display")),
+        format!("use std::fmt::{{self, Display}};\n{}", body("Display")),
+        format!("use ::std::fmt::Display;\n{}", body("Display")),
+        // A non-cfg attribute does not gate the import.
+        format!(
+            "#[doc(hidden)]\nuse std::fmt::Display;\n{}",
+            body("Display")
+        ),
+        // The impl's own module imports the real trait.
+        format!(
+            "mod inner {{ use std::fmt::Display;\n{}\n#[cfg(test)]\nmod tests {{}} }}",
+            body("Display")
+        ),
+        format!("use std::fmt;\n{}", body("fmt::Display")),
+        // A crate's own `mod core` does not touch a trait reached through
+        // `std`.
+        format!("mod core {{}}\nuse std::fmt;\n{}", body("fmt::Display")),
+        // An unrelated `core` import does not touch a fully pathed trait.
+        format!(
+            "mod core {{ pub mod fmt {{}} }}\nuse core::fmt;\n{}",
+            body("std::fmt::Display")
+        ),
+    ] {
+        let seam = seam_at(
+            "src/lib.rs",
+            &source,
+            "self.0 + 9",
+            SeamKind::ReturnValue,
+            return_value("self.0 + 9"),
+        )?;
+        let stub =
+            rust_test_stub(&seam, None, &source, None).map_err(|r| r.reason().to_string())?;
+        assert!(
+            stub.text.contains("assert_eq!(std::format!(\"{subject"),
+            "{source}\n{}",
+            stub.text
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn return_value_guidance_leaves_mut_output_targets_out_of_the_chosen_inputs() -> Result<(), String>
+{
+    let source = "pub struct Seed(pub u8);
+impl Seed {
+    pub fn fill(&self, out: &mut Vec<u8>, step: u8) -> u8 { out.clear(); self.0 + step }
+}
+";
+    let seam = seam_at(
+        "src/lib.rs",
+        source,
+        "self.0 + step",
+        SeamKind::ReturnValue,
+        return_value("self.0 + step"),
+    )?;
+    let stub = rust_test_stub(&seam, None, source, None).map_err(|r| r.reason().to_string())?;
+    let expected = "ripr: write the value `fill` should return for `subject` and `step` (the changed code is `self.0 + step`)";
+    assert!(
+        stub.fill_ins.iter().any(|fill| fill == expected),
+        "{:?}",
+        stub.fill_ins
+    );
+    assert!(
+        !stub
+            .fill_ins
+            .iter()
+            .any(|fill| fill.contains("`out`") && fill.contains("should return")),
+        "{:?}",
+        stub.fill_ins
+    );
+    Ok(())
+}
+
+const TOTALS: &str = "pub struct Cart { pub items: Vec<i64>, pub limit: i64 }
+impl Cart {
+    pub fn over_limit(&self) -> bool { self.items.iter().sum::<i64>() >= self.limit }
+    pub fn scaled(&self, total: i64, rate: i64) -> i64 { total * rate + self.limit }
+}
+pub fn threshold() -> i64 { 43 }
+pub fn share(total: i64) -> i64 { total / 3 }
+pub fn mix(total: i64, rate: i64) -> i64 { total * rate / 100 }
+";
+
+#[test]
+fn return_value_guidance_reads_as_a_sentence_for_receivers_params_and_no_params()
+-> Result<(), String> {
+    // A constant result is named by the value note alone: the changed code
+    // is not quoted a second time.
+    let seam = seam_at(
+        "src/lib.rs",
+        TOTALS,
+        "43",
+        SeamKind::ReturnValue,
+        return_value("43"),
+    )?;
+    let stub = rust_test_stub(&seam, None, TOTALS, None).map_err(|r| r.reason().to_string())?;
+    let expected = "ripr: write the value `threshold` should return (the changed code returns 43; keep the intended one)";
+    assert!(
+        stub.fill_ins.iter().any(|fill| fill == expected),
+        "{:?}",
+        stub.fill_ins
+    );
+    for (needle, owner, inputs) in [
+        ("total / 3", "share", " for `total`"),
+        ("total * rate / 100", "mix", " for `total` and `rate`"),
+        (
+            "self.items.iter().sum::<i64>() >= self.limit",
+            "over_limit",
+            " for `subject`",
+        ),
+        (
+            "total * rate + self.limit",
+            "scaled",
+            " for `subject`, `total` and `rate`",
+        ),
+    ] {
+        let seam = seam_at(
+            "src/lib.rs",
+            TOTALS,
+            needle,
+            SeamKind::ReturnValue,
+            return_value(needle),
+        )?;
+        let stub = rust_test_stub(&seam, None, TOTALS, None).map_err(|r| r.reason().to_string())?;
+        let expected = format!(
+            "ripr: write the value `{owner}` should return{inputs} (the changed code is `{needle}`)"
+        );
+        assert!(
+            stub.fill_ins.contains(&expected),
+            "{needle}: {:?}",
+            stub.fill_ins
+        );
+        assert!(
+            !stub
+                .fill_ins
+                .iter()
+                .any(|fill| fill.contains("should return when")),
+            "{needle}: {:?}",
+            stub.fill_ins
+        );
+    }
     Ok(())
 }
 
@@ -3894,4 +4711,118 @@ fn copied_literal_must_fit_the_parameter_type() {
     for (ty, literal) in misfits {
         assert!(!literal_fits(ty, literal), "{ty} refuses {literal}");
     }
+}
+
+/// #16061 review: the `extern crate` decision for a new integration file reads
+/// the package that owns the file (a workspace member, not the virtual root)
+/// and resolves an inherited `[workspace.package]` edition.
+#[test]
+fn placed_file_edition_reads_the_owning_member_and_inherited_editions() -> Result<(), String> {
+    let base = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let root = base.path();
+    let write = |relative: &str, text: &str| -> Result<(), String> {
+        let path = root.join(relative);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        }
+        std::fs::write(path, text).map_err(|error| error.to_string())
+    };
+    let package = |name: &str, edition: &str| {
+        format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n{edition}")
+    };
+    write(
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"legacy\", \"modern\", \"bare\", \"up15\", \"up18\", \"odd\"]\n\n[workspace.package]\nedition = \"2015\"\n",
+    )?;
+    write(
+        "legacy/Cargo.toml",
+        &package("legacy", "edition = \"2015\"\n"),
+    )?;
+    write(
+        "modern/Cargo.toml",
+        &package("modern", "edition = \"2021\"\n"),
+    )?;
+    write("bare/Cargo.toml", &package("bare", ""))?;
+    write(
+        "up15/Cargo.toml",
+        &package("up15", "edition.workspace = true\n"),
+    )?;
+    write("odd/Cargo.toml", &package("odd", "edition = 2015\n"))?;
+    for (file, expected) in [
+        ("legacy/tests/new.rs", true),
+        ("modern/tests/new.rs", false),
+        ("bare/tests/new.rs", true),
+        ("up15/tests/new.rs", true),
+        ("odd/tests/new.rs", false),
+        // The virtual root owns no package, so nothing above a member's
+        // directory decides for it.
+        ("tests/new.rs", false),
+    ] {
+        assert_eq!(
+            placed_file_is_edition_2015(root, Path::new(file)),
+            expected,
+            "{file}"
+        );
+    }
+    // A second workspace whose shared edition is 2018 is not 2015 when inherited.
+    let other = tempfile::tempdir().map_err(|error| error.to_string())?;
+    std::fs::write(
+        other.path().join("Cargo.toml"),
+        "[package]\nname = \"up18\"\nversion = \"0.1.0\"\nedition.workspace = true\n\n[workspace]\n\n[workspace.package]\nedition = \"2018\"\n",
+    )
+    .map_err(|error| error.to_string())?;
+    assert!(!placed_file_is_edition_2015(
+        other.path(),
+        Path::new("tests/new.rs")
+    ));
+    // #17235: a workspace with no shared edition leaves inheritance
+    // unresolved, so no `extern crate` line is claimed.
+    let unshared = tempfile::tempdir().map_err(|error| error.to_string())?;
+    std::fs::write(
+        unshared.path().join("Cargo.toml"),
+        "[package]\nname = \"noshare\"\nversion = \"0.1.0\"\nedition.workspace = true\n\n[workspace]\n",
+    )
+    .map_err(|error| error.to_string())?;
+    assert!(!placed_file_is_edition_2015(
+        unshared.path(),
+        Path::new("tests/new.rs")
+    ));
+    // #17235: an explicit `package.workspace` pointer skips a nearer
+    // workspace, as Cargo does. The outer workspace shares 2015 and the
+    // nearer `nested` workspace shares 2021.
+    let pointed = tempfile::tempdir().map_err(|error| error.to_string())?;
+    for (relative, text) in [
+        (
+            "Cargo.toml",
+            "[workspace]\nmembers = [\"nested/pricing\"]\n\n[workspace.package]\nedition = \"2015\"\n",
+        ),
+        (
+            "nested/Cargo.toml",
+            "[workspace]\n\n[workspace.package]\nedition = \"2021\"\n",
+        ),
+        (
+            "nested/pricing/Cargo.toml",
+            "[package]\nname = \"pricing\"\nversion = \"0.1.0\"\nworkspace = \"../..\"\nedition.workspace = true\n",
+        ),
+        (
+            "nested/plain/Cargo.toml",
+            "[package]\nname = \"plain\"\nversion = \"0.1.0\"\nedition.workspace = true\n",
+        ),
+    ] {
+        let path = pointed.path().join(relative);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        }
+        std::fs::write(path, text).map_err(|error| error.to_string())?;
+    }
+    assert!(placed_file_is_edition_2015(
+        pointed.path(),
+        Path::new("nested/pricing/tests/new.rs")
+    ));
+    // Without the pointer the nearer 2021 workspace governs.
+    assert!(!placed_file_is_edition_2015(
+        pointed.path(),
+        Path::new("nested/plain/tests/new.rs")
+    ));
+    Ok(())
 }

@@ -159,6 +159,9 @@ pub(super) enum BoundaryActivation {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct PythonBoundaryEvidence {
     pub(super) activation: BoundaryActivation,
+    /// Literal owner calls at the edited boundary. Keys retain the source statement
+    /// so a separate observation in the same test cannot inherit activation.
+    pub(super) observed_calls: std::collections::BTreeSet<(std::path::PathBuf, usize, String)>,
     /// The equality discriminator that pins the changed boundary
     /// (`qty == item.on_hand`), named only when both operands are simple
     /// names or literals.
@@ -168,6 +171,55 @@ pub(super) struct PythonBoundaryEvidence {
     pub(super) observed_values: Vec<ValueFact>,
     /// Why the boundary is observed, missing, or unresolved.
     pub(super) reason: String,
+}
+
+impl PythonBoundaryEvidence {
+    fn assertion_is_witnessed(
+        &self,
+        file: &std::path::Path,
+        assertion: &super::PythonAssertion,
+    ) -> bool {
+        self.observed_calls.contains(&(
+            file.to_owned(),
+            assertion.line,
+            assertion.text.trim().to_string(),
+        ))
+    }
+
+    pub(super) fn headline_observers(
+        &self,
+        rows: &[crate::domain::RelatedTest],
+        alignments: &[super::sink_alignment::PythonRowSinkAlignment],
+        candidates: &[PythonRelatedCandidate<'_>],
+    ) -> Vec<String> {
+        let mut observers = Vec::new();
+        for ((row, state), candidate) in rows.iter().zip(alignments).zip(candidates) {
+            if state.state
+                != super::sink_alignment::PythonRowSinkAlignmentState::ConfirmedChangedSink
+                || !candidate.relation.uses_oracle()
+            {
+                continue;
+            }
+            let test = candidate.test;
+            let matched = state.credited.as_ref().is_some_and(|credit| {
+                credit.test_file == row.file
+                    && credit.test_name == row.name
+                    && test.file == row.file
+                    && test.line == row.line
+                    && test.assertions.iter().any(|assertion| {
+                        assertion.text == credit.text
+                            && self.assertion_is_witnessed(&row.file, assertion)
+                    })
+            });
+            if matched {
+                observers.push(row.headline_observer_evidence());
+            }
+        }
+        if observers.is_empty() {
+            observers.push("related_test_observer_missing: no credited assertion paired with the changed boundary".to_string());
+        }
+        observers
+    }
 }
 
 /// Boundary evidence for a changed Predicate line that contains a relational
@@ -354,6 +406,7 @@ pub(super) fn python_boundary_evidence(
                     } else {
                         BoundaryActivation::Unresolved
                     },
+                    observed_calls: Default::default(),
                     discriminator: None,
                     observed_values: Vec::new(),
                     reason: format!(
@@ -407,6 +460,7 @@ pub(super) fn python_boundary_evidence(
         if unread_inputs {
             return Some(PythonBoundaryEvidence {
                 activation: BoundaryActivation::UnreadInput,
+                observed_calls: Default::default(),
                 discriminator: None,
                 observed_values,
                 reason: format!(
@@ -417,6 +471,7 @@ pub(super) fn python_boundary_evidence(
         }
         return Some(PythonBoundaryEvidence {
             activation: BoundaryActivation::Unresolved,
+            observed_calls: Default::default(),
             discriminator,
             observed_values,
             reason: format!(
@@ -439,12 +494,23 @@ pub(super) fn python_boundary_evidence(
         };
         return Some(PythonBoundaryEvidence {
             activation: BoundaryActivation::Missing,
+            observed_calls: Default::default(),
             discriminator,
             observed_values,
             reason,
         });
     };
 
+    let mut observed_calls = std::collections::BTreeSet::new();
+    let mut call_counts = BTreeMap::new();
+    for row in &rows {
+        *call_counts.entry((&row.file, row.line)).or_insert(0usize) += 1;
+    }
+    let mut record_observed = |row: &CallRow| {
+        if call_counts.get(&(&row.file, row.line)) == Some(&1) {
+            observed_calls.insert((row.file.clone(), row.line, row.text.trim().to_string()));
+        }
+    };
     let mut observed_new = false;
     let mut observed_old = false;
     let mut left_values = Vec::new();
@@ -593,6 +659,7 @@ pub(super) fn python_boundary_evidence(
         };
         if witness && let Some((left_value, right_value)) = placed_new {
             observed_new = true;
+            record_observed(row);
             observed_values.push(ValueFact {
                 file: Some(row.file.clone()),
                 line: row.line,
@@ -617,6 +684,7 @@ pub(super) fn python_boundary_evidence(
                 (&old_equality_operands, placed_old)
         {
             observed_old = true;
+            record_observed(row);
             observed_values.push(ValueFact {
                 file: Some(row.file.clone()),
                 line: row.line,
@@ -659,6 +727,7 @@ pub(super) fn python_boundary_evidence(
             crate::analysis::classify::sort_value_facts(&mut observed_values);
             return Some(PythonBoundaryEvidence {
                 activation: BoundaryActivation::Missing,
+                observed_calls: Default::default(),
                 discriminator: None,
                 observed_values,
                 reason: format!(
@@ -678,6 +747,7 @@ pub(super) fn python_boundary_evidence(
         crate::analysis::classify::sort_value_facts(&mut observed_values);
         return Some(PythonBoundaryEvidence {
             activation: BoundaryActivation::Missing,
+            observed_calls: Default::default(),
             discriminator: Some(format!("{} == {}", step.variable, step.value)),
             observed_values,
             reason: format!(
@@ -761,6 +831,7 @@ pub(super) fn python_boundary_evidence(
         )
     };
     Some(PythonBoundaryEvidence {
+        observed_calls,
         activation: if observed {
             BoundaryActivation::Observed
         } else {
@@ -2507,6 +2578,20 @@ fn numeric_coercion_rebinding(
     })
 }
 
+struct OwnerCoercion {
+    source: String,
+    function: String,
+    binding: Option<(String, &'static str)>,
+}
+
+// Adjacent changed lines normally belong to the same owner. Keep only its
+// source-derived binding (including a refused parse), never a row decision.
+thread_local! {
+    static LAST_COERCION: std::cell::RefCell<Option<OwnerCoercion>> = const { std::cell::RefCell::new(None) };
+    #[cfg(test)]
+    static COERCION_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// `"float"` or `"int"` when the parsed module defines the function owner
 /// once, undecorated, and its body opens with `name = float(name)` (or
 /// `int`), after an optional docstring, and binds `name` nowhere else. The
@@ -2519,7 +2604,6 @@ fn leading_numeric_coercion(
     owner: &PythonOwner,
     name: &str,
 ) -> Option<&'static str> {
-    use rustpython_parser::ast::{Constant, Expr, Mod, Stmt};
     if owner.owner_kind != Some(OwnerKind::Function)
         || !owner.class_path.is_empty()
         || !owner.decorators.is_empty()
@@ -2535,14 +2619,32 @@ fn leading_numeric_coercion(
     {
         return None;
     }
+    LAST_COERCION.with_borrow_mut(|last| {
+        let entry = match last {
+            Some(entry) if entry.function == owner.name && entry.source == owner_source => entry,
+            _ => last.insert(OwnerCoercion {
+                source: owner_source.to_owned(),
+                function: owner.name.clone(),
+                binding: read_owner_coercion(owner_source, &owner.name),
+            }),
+        };
+        let (target, conversion) = entry.binding.as_ref()?;
+        (target == name).then_some(*conversion)
+    })
+}
+
+fn read_owner_coercion(owner_source: &str, function_name: &str) -> Option<(String, &'static str)> {
+    use rustpython_parser::ast::{Constant, Expr, Mod, Stmt};
+    #[cfg(test)]
+    COERCION_PARSES.with(|count| count.set(count.get() + 1));
     let Ok(Mod::Module(module)) =
         super::source_facts::parse_module_result(std::path::Path::new("<owner>"), owner_source)
     else {
         return None;
     };
     let mut definitions = module.body.iter().filter(|stmt| match stmt {
-        Stmt::FunctionDef(function) => function.name.as_str() == owner.name,
-        Stmt::AsyncFunctionDef(function) => function.name.as_str() == owner.name,
+        Stmt::FunctionDef(function) => function.name.as_str() == function_name,
+        Stmt::AsyncFunctionDef(function) => function.name.as_str() == function_name,
         _ => false,
     });
     let Some(Stmt::FunctionDef(function)) = definitions.next() else {
@@ -2580,8 +2682,8 @@ fn leading_numeric_coercion(
     let [Expr::Name(argument)] = call.args.as_slice() else {
         return None;
     };
-    if target.id.as_str() != name
-        || argument.id.as_str() != name
+    let name = target.id.as_str();
+    if argument.id.as_str() != name
         || !call.keywords.is_empty()
         || super::module_constants::body_rebinds_name(rest, name)
         || super::module_constants::body_bound_names(rest)?
@@ -2592,7 +2694,7 @@ fn leading_numeric_coercion(
     {
         return None;
     }
-    Some(conversion)
+    Some((name.to_owned(), conversion))
 }
 
 /// A comparison operand's value in one call row: its own literal, the literal
@@ -2836,161 +2938,13 @@ fn test_body_after_header(text: &str) -> Option<&str> {
 }
 
 #[cfg(test)]
-mod literals_equal_tests {
-    use super::literals_equal;
-
-    #[test]
-    fn python_bool_numeric_equality_and_inequality() {
-        assert_eq!(literals_equal("True", "1"), Some(true));
-        assert_eq!(literals_equal("1", "True"), Some(true));
-        assert_eq!(literals_equal("True", "1.0"), Some(true));
-        assert_eq!(literals_equal("False", "0"), Some(true));
-        assert_eq!(literals_equal("0", "False"), Some(true));
-        assert_eq!(literals_equal("True", "2"), Some(false));
-        assert_eq!(literals_equal("2", "True"), Some(false));
-    }
-
-    #[test]
-    fn an_int_spelling_its_float_spelling_above_two_to_the_53rd() {
-        // Python stores `9007199254740993.0` as `...992`, so the int spelling
-        // and the float spelling are unequal; `...994.0` is exact.
-        assert_eq!(
-            literals_equal("9007199254740993", "9007199254740993.0"),
-            Some(false)
-        );
-        assert_eq!(
-            literals_equal("9007199254740994", "9007199254740994.0"),
-            Some(true)
-        );
-        assert_eq!(
-            literals_equal("9007199254740992", "9007199254740992.0"),
-            Some(true)
-        );
-        assert_eq!(literals_equal("4", "4.0"), Some(true));
-    }
-
-    #[test]
-    fn a_float_spelling_is_the_nearest_double_not_its_digits() {
-        // Python: `9007199254740992 == 9007199254740993.0` is True, because
-        // the float spelling is the double `...992`, and the int is exact.
-        assert_eq!(
-            literals_equal("9007199254740992", "9007199254740993.0"),
-            Some(true)
-        );
-        assert_eq!(
-            literals_equal("9007199254740993.0", "9007199254740992"),
-            Some(true)
-        );
-        assert_eq!(
-            literals_equal("9007199254740996", "9007199254740995.0"),
-            Some(true)
-        );
-        assert_eq!(
-            literals_equal("-9007199254740992", "-9007199254740993.0"),
-            Some(true)
-        );
-        assert_eq!(
-            literals_equal("9007199254740993", "9007199254740993.0"),
-            Some(false)
-        );
-        assert_eq!(literals_equal("4", "4.5"), Some(false));
-        assert_eq!(literals_equal("0", "-0.0"), Some(true));
-        // Two float spellings of one double are equal, and two doubles are
-        // not. A float spelling past the last double is not compared, whether
-        // the two differ or are spelled alike: each names the same double,
-        // infinity.
-        let beyond = |digit: char| format!("1{}{digit}.0", "0".repeat(308));
-        assert_eq!(literals_equal(&beyond('1'), &beyond('2')), None);
-        assert_eq!(literals_equal(&beyond('1'), &beyond('1')), None);
-        assert_eq!(
-            literals_equal("0.1", "0.1000000000000000055511151231257827"),
-            Some(true)
-        );
-        assert_eq!(literals_equal("-0.0", "0.0"), Some(true));
-        assert_eq!(literals_equal("0.1", "0.2"), Some(false));
-        // Past every `u128`, the double is still compared exactly.
-        assert_eq!(
-            literals_equal(
-                "1000000000000000019884624838656",
-                "1000000000000000000000000000000.0"
-            ),
-            Some(true)
-        );
-        assert_eq!(
-            literals_equal(
-                "1000000000000000000000000000000",
-                "1000000000000000000000000000000.0"
-            ),
-            Some(false)
-        );
-    }
-}
+mod numeric_coercion_tests;
 
 #[cfg(test)]
-mod call_line_text_tests {
-    use super::{CALL_ROW_TEXT_LIMIT, call_line_text};
+mod literals_equal_tests;
 
-    #[test]
-    fn indentation_only_cut_emits_no_leading_marker() {
-        let body = format!("{}price(1) {}", " ".repeat(70), "x".repeat(250));
-        let text = call_line_text(&body, 70, "price(1)".len());
-        assert!(text.starts_with("price(1)"), "{text}");
-        assert!(text.ends_with("..."), "{text}");
-    }
-
-    #[test]
-    fn cut_content_still_emits_leading_marker() {
-        let body = format!("{} price(1) {}", "y".repeat(100), "x".repeat(250));
-        let text = call_line_text(&body, 101, "price(1)".len());
-        assert!(text.starts_with("..."), "{text}");
-    }
-
-    #[test]
-    fn multibyte_start_keeps_the_whole_call() {
-        // The lead lands inside a 3-byte char; a 238-byte call must still end
-        // with its closing parenthesis.
-        let call = format!("price({})", "a".repeat(238 - "price()".len()));
-        assert_eq!(call.len(), 238);
-        for pad in 0..4 {
-            let body = format!(
-                "{}{}{call} {}",
-                "x".repeat(pad),
-                "\u{20ac}".repeat(30),
-                "z".repeat(50)
-            );
-            let offset = body.find("price").unwrap_or(0);
-            let text = call_line_text(&body, offset, call.len());
-            assert!(text.contains(&call), "pad {pad}: {text}");
-        }
-    }
-
-    #[test]
-    fn exact_limit_line_is_whole_and_one_over_is_cut() {
-        let call = "price(1)";
-        let whole = format!("{call}{}", "x".repeat(CALL_ROW_TEXT_LIMIT - call.len()));
-        assert_eq!(whole.len(), CALL_ROW_TEXT_LIMIT);
-        assert_eq!(call_line_text(&whole, 0, call.len()), whole);
-        let over = format!("{whole}x");
-        let cut = call_line_text(&over, 0, call.len());
-        assert!(cut.starts_with(call) && cut.ends_with("..."), "{cut}");
-        assert!(!cut.contains(&over));
-    }
-
-    #[test]
-    fn exact_call_length_with_space_before_paren_keeps_the_closing_paren() {
-        let spaces = " ".repeat(30);
-        let argument = "a".repeat(200);
-        let body = format!(
-            "{}price{spaces}({argument}) tail {}",
-            "p".repeat(80),
-            "t".repeat(60)
-        );
-        let offset = body.find("price").unwrap_or(0);
-        let call_len = "price".len() + spaces.len() + argument.len() + 2;
-        let text = call_line_text(&body, offset, call_len);
-        assert!(text.contains(&format!("({argument})")), "{text}");
-    }
-}
+#[cfg(test)]
+mod call_line_text_tests;
 
 /// A deliberately narrow unresolved case: an adjacent comparison change in
 /// the first statement of a loop, observed by one direct literal-sequence or literal-tuple value

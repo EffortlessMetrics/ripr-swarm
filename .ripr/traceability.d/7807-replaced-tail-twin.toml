@@ -4,5 +4,5 @@
 [[extend]]
 id = "RIPR-SPEC-0001"
 tests = [
-  "crates/ripr/src/analysis/probes/diff.rs::tests::a_replaced_tail_expression_adds_no_base_side_static_unknown_twin",
+  "crates/ripr/src/analysis/probes/diff/tests.rs::a_replaced_tail_expression_adds_no_base_side_static_unknown_twin",
 ]

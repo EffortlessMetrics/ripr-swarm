@@ -21,7 +21,7 @@ analysis did not complete, not that it disapproved of your diff. The blocking
 decision belongs to `ripr gate evaluate`, which exits `3` when the gate blocks
 after writing its report. `ripr gate check --base REV` runs `review-comments`
 and then the same evaluation, with the same exit codes. If `review-comments`
-cannot complete, gate check exits `2` (config_error); it never passes. In `calibrated-gate` mode a changed file the parser could not read also blocks (exit `3`), since no seam was judged for it; the other modes report it as an `advisory` warning (#14485). Do not build a CI gate on `check`'s exit code; read
+cannot complete, gate check exits `2` (config_error); it never passes. In `calibrated-gate` mode a changed file the parser could not read, or one missing from the working tree the review read, also blocks (exit `3`), since no seam was judged for it; the other modes report it as an `advisory` warning (#14485, #17231). Do not build a CI gate on `check`'s exit code; read
 its output, or run the gate.
 
 ## Why codes 2 and 3?
@@ -63,6 +63,11 @@ object (RIPR-SPEC-0190). Orchestrators that discover commands from that
 document should branch on `exit`, not on free-text `stop_states`. External
 standalone interruption (130 or native signal termination) is separate from
 that completion metadata.
+
+Every catalogued command answers `--help` with exit `0` and an unknown flag
+with exit `2` and empty stdout (one `cli_refusal` document under its JSON
+spelling). `crates/ripr/tests/cli_exit_code_contract.rs` checks this for every
+`help --json` row and pins the set of commands that may exit `3`.
 
 Error and panic diagnostics on stderr are best effort. If a stderr reader
 closes after a JSON refusal has been written, the command retains that stdout
@@ -116,9 +121,10 @@ reached the caller.
   commands (#7331): `diff --json`, `rerun --json`, `context` (which emits
   JSON only), `agent brief --json`, and `agent packet --json` each write the
   shared refusal shape keyed with their own `schema_version` (rerun
-  `ripr-targeted-rerun-v1`, context `1.1`, diff and agent brief `0.1`, agent
-  packet `0.5`; an unknown or policy-withheld `agent packet --seam-id` is the one typed
-  refusal among these and exits `3`, see above), and `mode` appears only on commands that accept `--mode`.
+  `ripr-targeted-rerun-v1`, context `1.1`, diff `0.1` and agent brief
+  `0.2`, agent packet `0.5`; an unknown or policy-withheld `agent packet --seam-id`
+  is the one typed refusal among these and exits `3`, see above), and `mode`
+  appears only on commands that accept `--mode`.
   A fresh `context` run preserves the check producer's typed failure and
   recovery route for both committed and working-tree analysis; an invalid
   base therefore names `base_unresolvable`, not the generic `analysis_failed`.
@@ -217,7 +223,11 @@ reached the caller.
   behind a redirect, `ripr --version > /dev/full`). ripr prints
   `ripr: write to stdout failed: <cause>` with a next step, no backtrace and
   no internal-error wording, and exits `2` because the output is incomplete
-  (#15369).
+  (#15369). On Unix, Rust's standard library runtime reopens a closed fd 1
+  (`>&-`) onto `/dev/null` before `main` runs, so a closed stdout descriptor
+  behaves like `> /dev/null` (exit `0`) rather than a write error; a closed
+  pipe reader (`| head`) or a failing destination (`> /dev/full`, or an
+  invalid Windows stdout handle) still exits `2` as above.
 
 ## When you see exit code 3
 

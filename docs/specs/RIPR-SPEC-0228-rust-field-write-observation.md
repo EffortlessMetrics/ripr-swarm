@@ -467,6 +467,23 @@ changes `self.count += 2` to `self.count += 1`.
     The equality may ignore the changed field, and the static reading cannot
     evaluate `eq`.
 
+## Amendment (#15274 repro 6): a field write that makes a call
+
+A changed field write whose right-hand side makes a call
+(`self.balance += n;` to `self.balance += n.max(0);`) is a `call_deletion`
+probe, not a `field_construction` one: the call is the change point, and the
+operator mutates the whole statement away (`docs/MUTATION_OPERATORS.md`).
+The removed line keeps its base-side `static_unknown` twin (#7807), since no
+added probe models the replaced value.
+
+The field read rule above now confirms a `call_deletion` probe as it confirms
+a `field_construction` one, with the same direct-owner-call, import and
+cross-package refusals. Deleting the statement leaves the field at its
+seeded value, so a test that pins the field after a call whose result moves
+it (`deposit(3)` from `5`, expecting `8`) tells the written statement from
+its deletion. A test whose expected value restates the seeded field
+(`deposit(-3)` from `5`, expecting `5`) cannot, and stays `weakly_exposed`.
+
 ## Test Mapping
 
 - Existing: `fixtures/python_field_assignment_shape` (parity reference),

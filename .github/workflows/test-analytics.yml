@@ -50,7 +50,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
-          toolchain: 1.95.0
+          toolchain: 1.100.0
           components: llvm-tools-preview
 
       # One partition on main writes the cache, as in the required shards;
@@ -121,7 +121,7 @@ jobs:
           RIPR_FIXTURE_BINARY_ISOLATE: "1"
         run: |
           mkdir -p target/nextest/ci
-          rm -f target/nextest/ci/junit.xml target/nextest/ci/run-context.txt target/nextest/ci/shard-*.status target/nextest/ci/list-*.txt
+          rm -f target/nextest/ci/junit.xml target/nextest/ci/run-context.txt target/nextest/ci/shard-*.status target/nextest/ci/doctest.status target/nextest/ci/list-*.txt
           checkout_sha="$(git rev-parse HEAD)"
           {
             printf 'repository=%s\ncheckout_sha=%s\nrun_id=%s\nrun_attempt=%s\n' "$GITHUB_REPOSITORY" "$checkout_sha" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
@@ -153,7 +153,11 @@ jobs:
       # doctest owner is still `Required Rust doctests` in rust-gates.yml.
       - name: Run doc tests (shard 1 only)
         if: matrix.shard == 1
-        run: cargo test --workspace --doc
+        run: |
+          doc_exit=0
+          cargo test --workspace --doc || doc_exit=$?
+          printf '%s\n' "$doc_exit" > target/nextest/ci/doctest.status
+          exit "$doc_exit"
 
       - name: Upload shard results
         if: ${{ !cancelled() }}
@@ -164,6 +168,7 @@ jobs:
             target/nextest/ci/junit.xml
             target/nextest/ci/run-context.txt
             target/nextest/ci/shard-${{ matrix.shard }}.status
+            target/nextest/ci/doctest.status
             target/nextest/ci/list-*.txt
           if-no-files-found: warn
           retention-days: 5
@@ -198,6 +203,8 @@ jobs:
       # the combined junit.xml the unsharded job used to upload.
       - name: Check the shards are a complete, disjoint, green cover
         id: verify-shards
+        env:
+          SHARD_JOBS_RESULT: ${{ needs.rust-tests.result }}
         run: |
           xtask="$(find xtask-binary -type f -name xtask | sort -V | tail -n 1)"
           test -n "$xtask" || { echo "::error::no xtask binary artifact from shard 1"; exit 1; }
@@ -213,6 +220,11 @@ jobs:
             --all-features \
             --out target/nextest/ci
           cat target/nextest/ci/shards-summary.txt >> "$GITHUB_STEP_SUMMARY"
+          if [ "$SHARD_JOBS_RESULT" != success ]; then
+            rm -f target/nextest/ci/junit.xml target/nextest/ci/run-context.txt
+            echo "::error::shard jobs ended with $SHARD_JOBS_RESULT"
+            exit 1
+          fi
 
       # The combined JUnit is the slow-test-report input, as the unsharded
       # artifact was. The advisory budget report is published, never blocking:

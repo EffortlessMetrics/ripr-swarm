@@ -1,11 +1,7 @@
 use super::*;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 fn unique_provenance_test_dir(name: &str) -> Result<std::path::PathBuf, String> {
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|err| format!("clock before epoch: {err}"))?
-        .as_nanos();
+    let stamp = crate::testing::unique_temp_suffix();
     let dir = std::env::temp_dir().join(format!("ripr-{name}-{stamp}"));
     std::fs::create_dir_all(&dir).map_err(|err| format!("create temp dir: {err}"))?;
     Ok(dir)

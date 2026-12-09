@@ -325,8 +325,7 @@ fn analysis_artifact_metadata(
     content_sha256: &str,
 ) -> Result<Value, String> {
     let root = canonical_root(&context.root)?;
-    let head = current_git_head(&root).unwrap_or_else(|_| "unavailable".to_string());
-    let status = current_git_worktree_status(&root).unwrap_or("unavailable");
+    let (head, status) = artifact_git_identity(&root);
     Ok(json!({
         "kind": artifact_kind,
         "schema_version": ARTIFACT_IDENTITY_SCHEMA_VERSION,
@@ -1990,7 +1989,15 @@ fn display_root_for_host(root: &Path, windows: bool) -> String {
 }
 
 pub(crate) fn git_output(root: &Path, args: &[&str]) -> Result<String, String> {
-    let output = git_spawn(root, args)?;
+    git_output_with_deadline(root, args, ARTIFACT_GIT_DEADLINE)
+}
+
+fn git_output_with_deadline(
+    root: &Path,
+    args: &[&str],
+    deadline: Duration,
+) -> Result<String, String> {
+    let output = git_spawn_with_deadline(root, args, deadline)?;
     if !output.status.success() {
         return Err(format!(
             "git {:?} in {} failed with {}: {}; check that the selected root is a Git checkout and git is on PATH",
@@ -2017,15 +2024,60 @@ const ARTIFACT_GIT_DEADLINE: Duration = Duration::from_mins(1);
 /// the adapter-level `Output` contract (exit status inspected by the caller)
 /// is unchanged.
 fn git_spawn(root: &Path, args: &[&str]) -> Result<std::process::Output, String> {
-    crate::git::run_git_output_with_deadline(root, args, Some(ARTIFACT_GIT_DEADLINE)).map_err(
-        |err| {
-            format!(
-                "run git {:?} in {} failed: {err}; check that git is installed and on PATH",
-                args,
-                root.display()
-            )
-        },
-    )
+    git_spawn_with_deadline(root, args, ARTIFACT_GIT_DEADLINE)
+}
+
+fn git_spawn_with_deadline(
+    root: &Path,
+    args: &[&str],
+    deadline: Duration,
+) -> Result<std::process::Output, String> {
+    crate::git::run_git_output_with_deadline(root, args, Some(deadline)).map_err(|err| {
+        format!(
+            "run git {:?} in {} failed: {err}; check that git is installed and on PATH",
+            args,
+            root.display()
+        )
+    })
+}
+
+/// Porcelain v2 includes HEAD alongside tracked changes. Keep the two
+/// disclosures independent when an older Git, an unborn branch, or a
+/// damaged checkout cannot supply the combined answer.
+fn artifact_git_identity(root: &Path) -> (String, &'static str) {
+    let args = [
+        "status",
+        "--porcelain=v2",
+        "--branch",
+        "--no-ahead-behind",
+        "--untracked-files=no",
+    ];
+    let started = std::time::Instant::now();
+    if let Ok(output) = git_output(root, &args)
+        && let Some((head, records)) = output.split_once('\n')
+        && let Some(head) = head
+            .strip_prefix("# branch.oid ")
+            .filter(|head| is_full_sha(head))
+    {
+        let status = if records.lines().any(|line| !line.starts_with("# ")) {
+            "dirty"
+        } else {
+            dirty_label(has_untracked_rust_sources(root))
+        };
+        return (head.to_owned(), status);
+    }
+    let remaining = ARTIFACT_GIT_DEADLINE.saturating_sub(started.elapsed());
+    let head = current_git_head(root).unwrap_or_else(|_| "unavailable".to_owned());
+    let status = dirty_label(git_worktree_dirty_with_deadline(root, remaining));
+    (head, status)
+}
+
+fn dirty_label(dirty: Result<bool, String>) -> &'static str {
+    match dirty {
+        Ok(true) => "dirty",
+        Ok(false) => "clean",
+        Err(_) => "unavailable",
+    }
 }
 
 /// Resolve the commit that Git reports for a repository root.
@@ -2085,10 +2137,22 @@ pub(crate) fn current_git_worktree_status(root: &Path) -> Result<&'static str, S
 /// (#6817). Other untracked files (build output, notes) are not analyzed and
 /// stay out of this probe, so they cannot flip an artifact to dirty.
 fn git_worktree_dirty(root: &Path) -> Result<bool, String> {
-    let tracked = git_output(root, &["status", "--porcelain", "--untracked-files=no"])?;
+    git_worktree_dirty_with_deadline(root, ARTIFACT_GIT_DEADLINE)
+}
+
+fn git_worktree_dirty_with_deadline(root: &Path, deadline: Duration) -> Result<bool, String> {
+    let tracked = git_output_with_deadline(
+        root,
+        &["status", "--porcelain", "--untracked-files=no"],
+        deadline,
+    )?;
     if !tracked.trim().is_empty() {
         return Ok(true);
     }
+    has_untracked_rust_sources(root)
+}
+
+fn has_untracked_rust_sources(root: &Path) -> Result<bool, String> {
     let untracked_sources = git_output(
         root,
         &["ls-files", "--others", "--exclude-standard", "--", "*.rs"],

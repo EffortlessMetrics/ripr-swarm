@@ -33,9 +33,12 @@ pub(crate) struct PackageDiscovery {
     pub(crate) framework_hint: Option<TsFramework>,
     /// Runner detected from lockfile or `scripts.test` (evidence-backed only).
     pub(crate) runner_hint: Option<TsRunner>,
-    /// `scripts.test` is npm's `npm init` placeholder (`echo "Error: no test
-    /// specified" && exit 1`), so `<pm> test -- <file>` can never run a test.
-    pub(crate) test_script_is_placeholder: bool,
+    /// `scripts.test` cannot run one named test file through `<pm> test --
+    /// <file>`: it is missing, or npm's `npm init` placeholder (`echo "Error: no test
+    /// specified" && exit 1`), or it chains several commands or dispatches to
+    /// other scripts or a build tool (`pnpm run /^test:/`, `ng test`), which
+    /// forward the file argument to the wrong command or reject it (#15624).
+    pub(crate) test_script_rejects_file_arg: bool,
     /// How much manifest/lockfile evidence backed the resolution.
     pub(crate) confidence: TsPackageConfidence,
     /// Named limitations emitted when required evidence is absent.
@@ -234,7 +237,7 @@ pub(crate) fn resolve_package_discovery(
                 workspace_root: None,
                 framework_hint: None,
                 runner_hint: None,
-                test_script_is_placeholder: false,
+                test_script_rejects_file_arg: false,
                 confidence: TsPackageConfidence::None,
                 limitations: vec![TsPackageLimitation::PackageRootNotFound],
             };
@@ -249,7 +252,7 @@ pub(crate) fn resolve_package_discovery(
             workspace_root: None,
             framework_hint: None,
             runner_hint: None,
-            test_script_is_placeholder: false,
+            test_script_rejects_file_arg: false,
             confidence: TsPackageConfidence::None,
             limitations: vec![TsPackageLimitation::PackageRootNotFound],
         };
@@ -271,7 +274,7 @@ pub(crate) fn resolve_package_discovery(
                 workspace_root: None,
                 framework_hint: None,
                 runner_hint: None,
-                test_script_is_placeholder: false,
+                test_script_rejects_file_arg: false,
                 confidence: TsPackageConfidence::None,
                 limitations: vec![limitation],
             };
@@ -335,7 +338,8 @@ pub(crate) fn resolve_package_discovery(
         workspace_root: Some(rel_ws_root),
         framework_hint,
         runner_hint,
-        test_script_is_placeholder: manifest_test_script_is_placeholder(&pkg_json_text),
+        test_script_rejects_file_arg: manifest_test_script_is_placeholder(&pkg_json_text)
+            || manifest_test_script_cannot_forward_file(&pkg_json_text),
         confidence,
         limitations,
     }
@@ -359,6 +363,165 @@ fn manifest_test_script_is_placeholder(pkg_json: &str) -> bool {
                     | r#"echo 'error: no test specified' && exit 1"#
             )
         })
+}
+
+/// Does `scripts.test` hand a trailing file argument to something other than
+/// one test runner, or is it missing? `<pm> test -- <file>` appends the file to the end of the
+/// script string, so:
+///
+/// - a chained script (`a && b`, `a; b`, `a | b`, `a || b`) gives the file to
+///   the last command only, or to none that runs tests;
+/// - a script dispatcher (`pnpm run /^test:/`, `npm run test:unit`,
+///   `npm-run-all`, `run-s`, `concurrently`) forwards it to every matched
+///   script, which reject it (#15624 nanoid: `Unknown argument --`);
+/// - a build tool (`ng test`, `nx test`, `turbo run`, `lerna run`) wants its
+///   own option (`ng test --include`), not a positional file.
+///
+/// Only consulted when no framework resolved; a detected framework gets its
+/// own runner command and never runs `scripts.test`.
+fn manifest_test_script_cannot_forward_file(pkg_json: &str) -> bool {
+    // A manifest with no `scripts.test` has nothing for `<pm> test` to run
+    // (`npm error Missing script: "test"`). An unparseable one stays as before.
+    parse_manifest_facts(pkg_json).is_some_and(|facts| {
+        facts
+            .test_script
+            .is_none_or(|script| test_script_cannot_forward_file(&script))
+    })
+}
+
+fn test_script_cannot_forward_file(script: &str) -> bool {
+    if ["&&", "||", ";", "|"]
+        .iter()
+        .any(|sep| script.contains(sep))
+    {
+        return true;
+    }
+    let mut tokens = script.split_whitespace();
+    let Some(first) = tokens.next() else {
+        return false;
+    };
+    let second = tokens.next().unwrap_or("");
+    match first {
+        "npm-run-all" | "npm-run-all2" | "run-s" | "run-p" | "concurrently" | "ng" | "nx"
+        | "turbo" | "lerna" => true,
+        "npm" | "pnpm" | "yarn" => {
+            matches!(second, "run" | "run-script" | "-r" | "--recursive")
+                || second.starts_with("--filter")
+                || second.starts_with("--workspace")
+        }
+        _ => false,
+    }
+}
+
+/// Is the related test at `test_line` of this JavaScript file registered
+/// through Node's built-in runner (`node:test`)? A zero-dependency `node:test`
+/// suite (#15624 nanoid) has no framework in `package.json`, and its
+/// `scripts.test` may dispatch to other scripts, but `node --test <file>`
+/// runs it directly. The registering call on that line must name a binding
+/// imported from `node:test` (`test`, `it`, `describe`, `suite`, the default
+/// import, or a namespace member): a file that imports only `mock` from
+/// `node:test`, or registers through a harness global, is not a `node:test`
+/// suite. Only `.js`/`.mjs`/`.cjs` files count: a TypeScript file needs a
+/// loader (`--import tsx`) that the manifest does not name.
+fn js_test_registered_through_node_test(path: &Path, test_line: usize) -> bool {
+    let is_js = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| matches!(ext, "js" | "mjs" | "cjs"));
+    if !is_js || test_line == 0 {
+        return false;
+    }
+    let Ok(text) = read_config_capped(path) else {
+        return false;
+    };
+    let bindings = node_test_registration_bindings(&text);
+    let Some(line) = text.lines().nth(test_line - 1) else {
+        return false;
+    };
+    node_test_registration_line(line, &bindings)
+}
+
+/// Whether the call that opens `line` names one of `bindings`
+/// (`test('x', ...)`, `it.only('x', ...)`, `nt.test('x', ...)`).
+fn node_test_registration_line(line: &str, bindings: &[String]) -> bool {
+    let Some(open) = line.find('(') else {
+        return false;
+    };
+    let head = line[..open].trim_end();
+    let start = head
+        .rfind(|ch: char| !(ch.is_alphanumeric() || matches!(ch, '_' | '$' | '.')))
+        .map_or(0, |at| at + 1);
+    let mut callee = &head[start..];
+    for modifier in [".only", ".skip", ".todo"] {
+        callee = callee.strip_suffix(modifier).unwrap_or(callee);
+    }
+    !callee.is_empty() && bindings.iter().any(|binding| binding == callee)
+}
+
+/// The local names a JavaScript file binds to `node:test`'s registration
+/// functions, read from single-line `import` and `require` statements.
+fn node_test_registration_bindings(text: &str) -> Vec<String> {
+    const REGISTRATION: [&str; 4] = ["test", "it", "describe", "suite"];
+    let mut bindings = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with("//")
+            || !(line.contains("'node:test'") || line.contains("\"node:test\""))
+        {
+            continue;
+        }
+        let clause = if let Some(rest) = line.strip_prefix("import ") {
+            match rest.find(" from ") {
+                Some(at) => rest[..at].trim(),
+                None => continue,
+            }
+        } else if line.contains("require(") {
+            let Some(eq) = line.find('=') else {
+                continue;
+            };
+            let lhs = line[..eq].trim();
+            ["const ", "let ", "var "]
+                .iter()
+                .find_map(|keyword| lhs.strip_prefix(keyword))
+                .unwrap_or(lhs)
+                .trim()
+        } else {
+            continue;
+        };
+        let (default, named) = match (clause.find('{'), clause.rfind('}')) {
+            (Some(open), Some(close)) if open < close => (
+                clause[..open].trim().trim_end_matches(',').trim(),
+                Some(&clause[open + 1..close]),
+            ),
+            _ => (clause, None),
+        };
+        if let Some(namespace) = default.strip_prefix("* as ") {
+            let namespace = namespace.trim();
+            bindings.extend(
+                REGISTRATION
+                    .iter()
+                    .map(|name| format!("{namespace}.{name}")),
+            );
+        } else if !default.is_empty() {
+            // The default export is `test`; `test.it` and friends alias it.
+            bindings.push(default.to_string());
+            bindings.extend(REGISTRATION.iter().map(|name| format!("{default}.{name}")));
+        }
+        for spec in named.into_iter().flat_map(|named| named.split(',')) {
+            let spec = spec.trim();
+            // `{ test as check }` (import) or `{ test: check }` (require).
+            let (imported, local) = spec
+                .split_once(" as ")
+                .or_else(|| spec.split_once(':'))
+                .map_or((spec, spec), |(imported, local)| {
+                    (imported.trim(), local.trim())
+                });
+            if REGISTRATION.contains(&imported) && !local.is_empty() {
+                bindings.push(local.to_string());
+            }
+        }
+    }
+    bindings
 }
 
 // ─── Manifest helpers ─────────────────────────────────────────────────────────
@@ -781,7 +944,7 @@ fn json_declares_workspace(pkg_json: &str) -> bool {
 /// framework Mocha    -> <launch> mocha <file>
 /// framework NodeTest -> node --test <file>
 /// (no framework) runner Bun  -> bun test <file>
-/// (no framework) runner Npm  -> npm test -- <file>   (never when scripts.test is npm's placeholder)
+/// (no framework) runner Npm  -> npm test -- <file>   (never when scripts.test rejects a file argument)
 /// (no framework) runner Pnpm -> pnpm test -- <file>
 /// (no framework) runner Yarn -> yarn test <file>
 /// ```
@@ -812,21 +975,7 @@ pub(crate) fn verify_command_for_discovery(
     discovery: &PackageDiscovery,
     test_file: &Path,
 ) -> Option<String> {
-    // Must have a known package root; without one there is no runnable CWD.
-    let pkg_root = discovery.package_root.as_deref()?;
-
-    // Compute path relative to package_root so the command is runnable from
-    // that directory.  `test_file` may already be relative to the workspace
-    // root (which is what the diff-mode pipeline uses), and `pkg_root` is
-    // also relative to the workspace root.
-    let rel_file = test_file
-        .strip_prefix(pkg_root)
-        .map(|p| p.to_path_buf())
-        .unwrap_or_else(|_| test_file.to_path_buf());
-
-    // Normalize separators: CRITICAL for Windows-blessed goldens to pass
-    // Linux CI.
-    let file_str = shell_quote_file_arg(&normalized_path(&rel_file));
+    let file_str = package_relative_file_arg(discovery, test_file)?;
 
     // Framework takes priority over runner.
     let cmd = match discovery.framework_hint {
@@ -851,8 +1000,9 @@ pub(crate) fn verify_command_for_discovery(
         None => {
             // No framework resolved: use runner fallback. `<pm> test` runs
             // `scripts.test`, so it is only a verify command when that script
-            // is not npm's `npm init` placeholder (which always fails).
-            if discovery.test_script_is_placeholder
+            // is not npm's `npm init` placeholder (which always fails) and
+            // hands the file to one runner (#15624).
+            if discovery.test_script_rejects_file_arg
                 && !matches!(discovery.runner_hint, Some(TsRunner::Bun))
             {
                 return None;
@@ -868,6 +1018,46 @@ pub(crate) fn verify_command_for_discovery(
         }
     };
     Some(cmd)
+}
+
+/// [`verify_command_for_discovery`] for the related test registered at
+/// `test_line` of `test_file`, readable under `root`. When no framework
+/// resolved from the manifest and `scripts.test` cannot take the file
+/// (dispatcher, chain, build tool), a test registered through `node:test`
+/// verifies with `node --test <file>` (#15624). A `scripts.test` that can run
+/// the file keeps the package route: it may load a harness (`node
+/// suite.mjs`) that a bare `node --test` would skip.
+pub(crate) fn verify_command_for_test_file(
+    discovery: &PackageDiscovery,
+    test_file: &Path,
+    test_line: usize,
+    root: &Path,
+) -> Option<String> {
+    if discovery.framework_hint.is_none()
+        && discovery.test_script_rejects_file_arg
+        && js_test_registered_through_node_test(&root.join(test_file), test_line)
+    {
+        let file_str = package_relative_file_arg(discovery, test_file)?;
+        return Some(format!("node --test {file_str}"));
+    }
+    verify_command_for_discovery(discovery, test_file)
+}
+
+/// The test file's shell-quoted path relative to the package root, so the
+/// command is runnable from there. `None` without a package root: there is no
+/// runnable CWD.
+fn package_relative_file_arg(discovery: &PackageDiscovery, test_file: &Path) -> Option<String> {
+    let pkg_root = discovery.package_root.as_deref()?;
+    // `test_file` may already be relative to the workspace root (which is
+    // what the diff-mode pipeline uses), and `pkg_root` is also relative to
+    // the workspace root.
+    let rel_file = test_file
+        .strip_prefix(pkg_root)
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|_| test_file.to_path_buf());
+    // Normalize separators: CRITICAL for Windows-blessed goldens to pass
+    // Linux CI.
+    Some(shell_quote_file_arg(&normalized_path(&rel_file)))
 }
 
 /// The package runner's launcher for a binary installed in the package's
@@ -921,1274 +1111,4 @@ fn to_relative(path: &Path, base: &Path) -> PathBuf {
 // ─── Tests ────────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::fs;
-    use std::path::PathBuf;
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    // ── Helpers ────────────────────────────────────────────────────────────────
-
-    fn unique_test_dir(name: &str) -> PathBuf {
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.subsec_nanos())
-            .unwrap_or(0);
-        std::env::temp_dir().join(format!("ripr-ts-pkg-{name}-{stamp}"))
-    }
-
-    fn setup_single_package(root: &Path, pkg_json: &str, lockfile: Option<&str>) {
-        let _ = fs::create_dir_all(root.join("src"));
-        let _ = fs::create_dir_all(root.join("tests"));
-        let _ = fs::write(root.join("package.json"), pkg_json);
-        if let Some(lockfile_name) = lockfile {
-            let _ = fs::write(root.join(lockfile_name), "");
-        }
-    }
-
-    fn vitest_pkg_json() -> &'static str {
-        r#"{
-  "name": "my-pkg",
-  "devDependencies": {
-    "vitest": "^1.0.0",
-    "typescript": "^5.0.0"
-  },
-  "scripts": {
-    "test": "vitest run"
-  }
-}"#
-    }
-
-    fn jest_pkg_json() -> &'static str {
-        r#"{
-  "name": "my-pkg",
-  "devDependencies": {
-    "jest": "^29.0.0",
-    "@types/jest": "^29.0.0",
-    "typescript": "^5.0.0"
-  },
-  "scripts": {
-    "test": "jest"
-  }
-}"#
-    }
-
-    fn unique_test_root(label: &str) -> PathBuf {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|duration| duration.as_nanos())
-            .unwrap_or(0);
-        std::env::temp_dir().join(format!("ripr-ts-fw-{label}-{}-{stamp}", std::process::id()))
-    }
-
-    #[test]
-    fn detect_framework_for_root_uses_package_json_signals() -> Result<(), String> {
-        // The #2106 case: ava only visible via package.json — previously
-        // doctor reported "not detected" for this working setup.
-        let root = unique_test_root("ava");
-        std::fs::create_dir_all(&root).map_err(|err| format!("create root: {err}"))?;
-        std::fs::write(
-            root.join("package.json"),
-            r#"{"name":"ky","scripts":{"test":"xo && npm run build && ava"}}"#,
-        )
-        .map_err(|err| format!("write package.json: {err}"))?;
-
-        assert_eq!(detect_framework_for_root(&root), Some(TsFramework::Ava));
-
-        std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
-        Ok(())
-    }
-
-    #[test]
-    fn detect_framework_for_root_falls_back_to_config_markers() -> Result<(), String> {
-        let root = unique_test_root("jest-config");
-        std::fs::create_dir_all(&root).map_err(|err| format!("create root: {err}"))?;
-        std::fs::write(
-            root.join("jest.config.js"),
-            "module.exports = {};
-",
-        )
-        .map_err(|err| format!("write jest config: {err}"))?;
-
-        assert_eq!(detect_framework_for_root(&root), Some(TsFramework::Jest));
-
-        std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
-        Ok(())
-    }
-
-    #[test]
-    fn detect_framework_for_root_accepts_both_bun_lockfile_names() -> Result<(), String> {
-        for lockfile in ["bun.lockb", "bun.lock"] {
-            let root = unique_test_root(lockfile);
-            std::fs::create_dir_all(&root).map_err(|err| format!("create root: {err}"))?;
-            std::fs::write(root.join(lockfile), "").map_err(|err| format!("write lock: {err}"))?;
-            assert_eq!(detect_framework_for_root(&root), Some(TsFramework::Bun));
-            std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn detect_framework_for_root_is_fail_closed_for_empty_root() -> Result<(), String> {
-        let root = unique_test_root("empty");
-        std::fs::create_dir_all(&root).map_err(|err| format!("create root: {err}"))?;
-
-        assert_eq!(detect_framework_for_root(&root), None);
-
-        std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
-        Ok(())
-    }
-
-    fn bun_pkg_json() -> &'static str {
-        r#"{
-  "name": "my-bun-pkg",
-  "devDependencies": {
-    "bun-types": "^1.0.0"
-  },
-  "scripts": {
-    "test": "bun test"
-  }
-}"#
-    }
-
-    fn monorepo_root_pkg_json() -> &'static str {
-        r#"{
-  "name": "monorepo-root",
-  "workspaces": ["packages/*"],
-  "devDependencies": {}
-}"#
-    }
-
-    // ── Unit tests: framework detection ────────────────────────────────────────
-
-    #[test]
-    fn detect_framework_jest() {
-        let result = detect_framework(jest_pkg_json());
-        assert_eq!(result, Some(TsFramework::Jest));
-    }
-
-    #[test]
-    fn detect_framework_vitest() {
-        let result = detect_framework(vitest_pkg_json());
-        assert_eq!(result, Some(TsFramework::Vitest));
-    }
-
-    #[test]
-    fn detect_framework_bun() {
-        let result = detect_framework(bun_pkg_json());
-        assert_eq!(result, Some(TsFramework::Bun));
-    }
-
-    #[test]
-    fn detect_framework_none_for_empty_pkg_json() {
-        let result = detect_framework(r#"{"name":"empty","devDependencies":{}}"#);
-        assert_eq!(result, None);
-    }
-
-    #[test]
-    fn string_value_equal_to_framework_name_not_credited() {
-        // `"jest"` here is a string VALUE, not a dependency key; it must not
-        // be credited as framework evidence.
-        let pkg = r#"{"name":"demo","description":"jest"}"#;
-        let result = detect_framework(pkg);
-        assert_eq!(
-            result, None,
-            "a framework name appearing as a string value must not be credited"
-        );
-    }
-
-    #[test]
-    fn spaced_dependency_key_still_credited() {
-        // JSON keys may have whitespace before the colon; the quoted-key
-        // heuristic must still credit them.
-        let pkg = r#"{"devDependencies":{ "vitest" : "^1.0.0" }}"#;
-        let result = detect_framework(pkg);
-        assert_eq!(
-            result,
-            Some(TsFramework::Vitest),
-            "spaced dependency keys must still be credited"
-        );
-    }
-
-    #[test]
-    fn detect_framework_mocha() {
-        let result = detect_framework(r#"{"devDependencies":{"mocha":"^10.0.0"}}"#);
-        assert_eq!(result, Some(TsFramework::Mocha));
-    }
-
-    #[test]
-    fn detect_framework_node_test() {
-        let result = detect_framework(r#"{"devDependencies":{"@types/node":"^20.0.0"}}"#);
-        assert_eq!(result, Some(TsFramework::NodeTest));
-    }
-
-    #[test]
-    fn detect_framework_signals_types_node_beside_a_runner_is_not_a_second_signal() {
-        // zustand / date-fns shape: vitest plus the ubiquitous `@types/node`.
-        let signals = detect_framework_signals(
-            r#"{"devDependencies":{"@types/node":"^25.0.0","vitest":"^4.0.0"}}"#,
-        );
-        assert_eq!(signals, vec![TsFramework::Vitest]);
-        let signals = detect_framework_signals(
-            r#"{"devDependencies":{"@types/node":"^25.0.0","jest":"^29.0.0","vitest":"^4.0.0"}}"#,
-        );
-        assert_eq!(signals, vec![TsFramework::Jest, TsFramework::Vitest]);
-    }
-
-    #[test]
-    fn detect_framework_ava_from_dev_dep() {
-        let result =
-            detect_framework(r#"{"devDependencies":{"ava":"^6.0.0","typescript":"^5.0.0"}}"#);
-        assert_eq!(result, Some(TsFramework::Ava));
-    }
-
-    #[test]
-    fn detect_framework_ava_from_script_composite_ky_pattern() {
-        // Ky-style composite script: ava is the runner but not a dep key.
-        let pkg = r#"{"name":"ky","scripts":{"test":"xo && npm run build && ava"}}"#;
-        let result = detect_framework(pkg);
-        assert_eq!(result, Some(TsFramework::Ava));
-    }
-
-    #[test]
-    fn detect_framework_ava_from_script_only() {
-        // ava in scripts.test only (no devDep)
-        let pkg = r#"{"scripts":{"test":"ava"}}"#;
-        let result = detect_framework(pkg);
-        assert_eq!(result, Some(TsFramework::Ava));
-    }
-
-    #[test]
-    fn detect_framework_dep_wins_over_script_for_jest_with_ava_script() {
-        // jest devDep wins even if ava appears in script (dep-key priority)
-        let pkg = r#"{"devDependencies":{"jest":"^29.0.0"},"scripts":{"test":"ava"}}"#;
-        let result = detect_framework(pkg);
-        assert_eq!(result, Some(TsFramework::Jest));
-    }
-
-    #[test]
-    fn detect_framework_no_match_no_guess() {
-        // No known framework dep or script → fail-closed, no guess
-        let pkg = r#"{"scripts":{"test":"xo && npm run build"}}"#;
-        let result = detect_framework(pkg);
-        assert_eq!(result, None, "must not guess a runner that isn't there");
-    }
-
-    #[test]
-    fn detect_framework_vitest_from_script_only() {
-        let pkg = r#"{"scripts":{"test":"vitest run"}}"#;
-        let result = detect_framework(pkg);
-        assert_eq!(result, Some(TsFramework::Vitest));
-    }
-
-    #[test]
-    fn detect_framework_node_test_from_script() {
-        let pkg = r#"{"scripts":{"test":"node --test"}}"#;
-        let result = detect_framework(pkg);
-        assert_eq!(result, Some(TsFramework::NodeTest));
-    }
-
-    #[test]
-    fn detect_framework_node_test_from_direct_file_script() {
-        // Zero-dependency node:test shape (#6826): the script invokes node
-        // directly on the suite file, so neither "node --test" nor "node:test"
-        // appears anywhere. Detection must resolve from the manifest evidence
-        // instead of failing closed.
-        let pkg = r#"{"scripts":{"test":"node test/pricing.test.mjs"}}"#;
-        let result = detect_framework(pkg);
-        assert_eq!(result, Some(TsFramework::NodeTest));
-    }
-
-    #[test]
-    fn detect_framework_node_test_from_flagged_direct_file_script() {
-        // A flag between the binary and the entry file must not break the
-        // direct-invocation match (#6826).
-        let pkg = r#"{"scripts":{"test":"node --experimental-strip-types test/foo.ts"}}"#;
-        let result = detect_framework(pkg);
-        assert_eq!(result, Some(TsFramework::NodeTest));
-    }
-
-    #[test]
-    fn detect_framework_node_direct_non_test_entry_not_credited() {
-        // Fail-closed control (#6826): a node invocation whose entry argument
-        // is not test-shaped must not credit node:test.
-        let pkg = r#"{"scripts":{"test":"node server.js"}}"#;
-        assert_eq!(detect_framework(pkg), None);
-        let pkg = r#"{"scripts":{"test":"node scripts/generate-fixtures.js"}}"#;
-        assert_eq!(detect_framework(pkg), None);
-    }
-
-    #[test]
-    fn detect_framework_node_direct_file_signal_does_not_ambiguate_known_framework() {
-        // The direct `node <test-file>` form is weaker evidence than an
-        // explicit framework invocation: when a script word already matched,
-        // it must not add a second signal (that would cap confidence and
-        // disclose ambiguity for ordinary bootstrap scripts).
-        let pkg = r#"{"scripts":{"test":"node tests/setup.mjs && jest"}}"#;
-        let signals = detect_framework_signals(pkg);
-        assert_eq!(signals, vec![TsFramework::Jest]);
-        let pkg = r#"{"scripts":{"test":"mocha test/foo.spec.js"}}"#;
-        let signals = detect_framework_signals(pkg);
-        assert_eq!(signals, vec![TsFramework::Mocha]);
-    }
-
-    #[test]
-    fn detect_framework_explicit_bun_marker_beats_direct_node_bootstrap() {
-        // `node tests/setup.mjs && bun test`: the explicit `bun test` marker
-        // is the workspace's declared runner and must win over the weaker
-        // direct-node form appearing earlier in the composite script, so the
-        // verify command is a bun command, not `node --test` (#7041 review).
-        for script in [
-            "node tests/setup.mjs && bun test",
-            "bun test && node tests/setup.js",
-        ] {
-            let pkg = format!(r#"{{"scripts":{{"test":"{script}"}}}}"#);
-            let signals = detect_framework_signals(&pkg);
-            assert_eq!(
-                signals,
-                vec![TsFramework::Bun],
-                "explicit bun marker must beat the direct node bootstrap in {script:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn detect_framework_node_direct_test_file_after_non_test_invocation() {
-        // A composite script may bootstrap through node before invoking node
-        // on the suite file: every node invocation is inspected, so the second
-        // one still resolves node:test (#7041 review).
-        let pkg = r#"{"scripts":{"test":"node scripts/setup.js && node test/pricing.test.mjs"}}"#;
-        assert_eq!(detect_framework(pkg), Some(TsFramework::NodeTest));
-    }
-
-    #[test]
-    fn detect_framework_option_value_is_not_the_node_entry_point() {
-        // `node --require tests/bootstrap.js server.js`: the preload path is
-        // the option's VALUE, not the entry point, so it must not credit
-        // node:test when the real entry is not test-shaped (#7041 review).
-        let pkg = r#"{"scripts":{"test":"node --require tests/bootstrap.js server.js"}}"#;
-        assert_eq!(detect_framework(pkg), None);
-        // An option value must not mask a genuine test entry either.
-        let pkg =
-            r#"{"scripts":{"test":"node --require tests/bootstrap.js test/pricing.test.mjs"}}"#;
-        assert_eq!(detect_framework(pkg), Some(TsFramework::NodeTest));
-    }
-
-    #[test]
-    fn detect_framework_signals_single_match_has_no_ambiguity() {
-        // One distinct framework signal → no ambiguity evidence.
-        let signals = detect_framework_signals(jest_pkg_json());
-        assert_eq!(signals, vec![TsFramework::Jest]);
-    }
-
-    #[test]
-    fn detect_framework_signals_jest_vitest_collects_both_matches() {
-        // Two distinct framework signals → both collected (priority order),
-        // so the caller can disclose the ambiguity instead of silently
-        // resolving by fixed priority.
-        let pkg = r#"{"devDependencies":{"jest":"^29.0.0","vitest":"^1.0.0"}}"#;
-        let signals = detect_framework_signals(pkg);
-        assert_eq!(signals, vec![TsFramework::Jest, TsFramework::Vitest]);
-        // First-match-wins resolution is unchanged for single consumers.
-        assert_eq!(detect_framework(pkg), Some(TsFramework::Jest));
-    }
-
-    #[test]
-    fn detect_framework_jest_and_types_jest_count_as_one_signal() {
-        // `jest` + `@types/jest` are two dep names for ONE framework — they
-        // must NOT be reported as ambiguous.
-        let signals = detect_framework_signals(jest_pkg_json());
-        assert_eq!(signals, vec![TsFramework::Jest]);
-    }
-
-    #[test]
-    fn detect_framework_string_value_mentioning_jest_is_not_evidence() {
-        // A framework name inside a free-text string value ("description")
-        // must NOT be treated as a dependency. The old quoted-key substring
-        // scan false-detected jest here.
-        let pkg = r#"{"name":"x","description":"jest","private":true}"#;
-        let result = detect_framework(pkg);
-        assert_eq!(
-            result, None,
-            "a framework name inside a string value is not dependency evidence"
-        );
-    }
-
-    #[test]
-    fn test_script_key_outside_scripts_is_not_the_test_script() {
-        // A `"test"` key nested outside `scripts` must not feed framework or
-        // runner script detection; only `scripts.test` is the test script.
-        let pkg = r#"{"config":{"test":"ava"},"scripts":{"test":"echo no-op"}}"#;
-        let result = detect_framework(pkg);
-        assert_eq!(
-            result, None,
-            "\"test\" key outside scripts must not be read as the test script"
-        );
-        let runner = detect_runner_from_scripts(pkg);
-        assert_eq!(runner, None);
-    }
-
-    #[test]
-    fn workspaces_word_inside_string_value_is_not_monorepo_root() {
-        // The word "workspaces" inside a string value must NOT mark a monorepo
-        // root; only a top-level array or object `workspaces` marker counts.
-        let pkg = r#"{"name":"x","description":"uses workspaces for discovery"}"#;
-        assert!(
-            !json_declares_workspace(pkg),
-            "workspaces inside a string value must not mark a monorepo root"
-        );
-        // Positive control: a real top-level field is still detected.
-        let real = r#"{"name":"x","workspaces":["packages/*"]}"#;
-        assert!(json_declares_workspace(real));
-    }
-
-    #[test]
-    fn evidence_lines_emits_typescript_test_runner_when_framework_detected() {
-        // When framework_hint is Some, evidence_lines() must include
-        // typescript_test_runner: <name> as an additive field.
-        let discovery = PackageDiscovery {
-            package_root: Some(PathBuf::from(".")),
-            workspace_root: Some(PathBuf::from(".")),
-            framework_hint: Some(TsFramework::Ava),
-            runner_hint: None,
-            test_script_is_placeholder: false,
-            confidence: TsPackageConfidence::Medium,
-            limitations: Vec::new(),
-        };
-        let lines = discovery.evidence_lines();
-        assert!(
-            lines.iter().any(|l| l == "typescript_test_runner: ava"),
-            "expected typescript_test_runner: ava in evidence lines; got: {lines:?}"
-        );
-    }
-
-    #[test]
-    fn evidence_lines_no_typescript_test_runner_when_no_framework() {
-        // When framework_hint is None, no typescript_test_runner line is emitted.
-        let discovery = PackageDiscovery {
-            package_root: None,
-            workspace_root: None,
-            framework_hint: None,
-            runner_hint: None,
-            test_script_is_placeholder: false,
-            confidence: TsPackageConfidence::None,
-            limitations: vec![TsPackageLimitation::PackageRootNotFound],
-        };
-        let lines = discovery.evidence_lines();
-        assert!(
-            !lines
-                .iter()
-                .any(|l| l.starts_with("typescript_test_runner: ")),
-            "must not emit typescript_test_runner when no framework: {lines:?}"
-        );
-    }
-
-    // ── Unit tests: runner detection ──────────────────────────────────────────
-
-    #[test]
-    fn detect_runner_from_scripts_bun() {
-        let result = detect_runner_from_scripts(bun_pkg_json());
-        assert_eq!(result, Some(TsRunner::Bun));
-    }
-
-    #[test]
-    fn detect_runner_from_scripts_vitest_returns_none_defers_to_lockfile() {
-        // vitest in scripts.test → defer to lockfile detection, not script runner
-        let result = detect_runner_from_scripts(vitest_pkg_json());
-        assert_eq!(result, None);
-    }
-
-    #[test]
-    fn detect_runner_from_scripts_pnpm() {
-        // A script that explicitly uses pnpm but not vitest/jest as a framework
-        let pkg = r#"{"scripts":{"test":"pnpm run test:unit"}}"#;
-        let result = detect_runner_from_scripts(pkg);
-        assert_eq!(result, Some(TsRunner::Pnpm));
-    }
-
-    // ── Integration tests: resolve_package_discovery ─────────────────────────
-
-    #[test]
-    fn ts_package_discovery_single_package_vitest_pnpm() {
-        let root = unique_test_dir("single-vitest-pnpm");
-        setup_single_package(&root, vitest_pkg_json(), Some("pnpm-lock.yaml"));
-        let test_file = PathBuf::from("tests/math.test.ts");
-
-        let result = resolve_package_discovery(&test_file, &root);
-
-        assert_eq!(result.package_root, Some(PathBuf::from(".")));
-        assert_eq!(result.workspace_root, Some(PathBuf::from(".")));
-        assert_eq!(result.framework_hint, Some(TsFramework::Vitest));
-        assert_eq!(result.runner_hint, Some(TsRunner::Pnpm));
-        assert_eq!(result.confidence, TsPackageConfidence::High);
-        assert!(
-            !result
-                .limitations
-                .contains(&TsPackageLimitation::PackageRootNotFound)
-        );
-    }
-
-    #[test]
-    fn ts_package_discovery_single_package_jest_npm() {
-        let root = unique_test_dir("single-jest-npm");
-        setup_single_package(&root, jest_pkg_json(), Some("package-lock.json"));
-        let test_file = PathBuf::from("src/math.test.ts");
-
-        let result = resolve_package_discovery(&test_file, &root);
-
-        assert_eq!(result.framework_hint, Some(TsFramework::Jest));
-        assert_eq!(result.runner_hint, Some(TsRunner::Npm));
-        assert_eq!(result.confidence, TsPackageConfidence::High);
-        assert!(
-            !result
-                .limitations
-                .contains(&TsPackageLimitation::PackageRootNotFound)
-        );
-
-        let lines = result.evidence_lines();
-        assert!(
-            lines
-                .iter()
-                .any(|l| l.contains("typescript_framework_hint: jest"))
-        );
-        assert!(
-            lines
-                .iter()
-                .any(|l| l.contains("typescript_runner_hint: npm"))
-        );
-        assert!(
-            lines
-                .iter()
-                .any(|l| l.contains("typescript_package_confidence: high"))
-        );
-    }
-
-    #[test]
-    fn ts_package_discovery_direct_node_script_resolves_node_test_and_verify_command() {
-        // One-string-flip contrast from #6826: the ONLY framework evidence is
-        // `"test": "node test/pricing.test.mjs"` (no dependencies, no
-        // lockfile). Detection must resolve node_test, emit the runner
-        // evidence, and derive the runnable `node --test <file>` verify
-        // command instead of failing closed with unresolved-hint limitations.
-        let root = unique_test_dir("single-node-direct");
-        setup_single_package(
-            &root,
-            r#"{"name":"pkg","scripts":{"test":"node test/pricing.test.mjs"}}"#,
-            None,
-        );
-        let _ = fs::create_dir_all(root.join("test"));
-        let _ = fs::write(
-            root.join("test/pricing.test.mjs"),
-            "import { test } from 'node:test';\n",
-        );
-        let test_file = PathBuf::from("test/pricing.test.mjs");
-
-        let result = resolve_package_discovery(&test_file, &root);
-
-        assert_eq!(result.framework_hint, Some(TsFramework::NodeTest));
-        // No runner/lockfile evidence: the package manager stays unresolved
-        // (informational — the framework binary derives the command), which
-        // caps confidence at medium. The blocking unresolved-hint limitations
-        // must be gone.
-        assert_eq!(result.runner_hint, None);
-        assert_eq!(result.confidence, TsPackageConfidence::Medium);
-        assert_eq!(
-            result.limitations,
-            vec![TsPackageLimitation::PackageManagerUnresolved]
-        );
-
-        let lines = result.evidence_lines();
-        assert!(
-            lines
-                .iter()
-                .any(|l| l == "typescript_framework_hint: node_test")
-        );
-        assert!(
-            lines
-                .iter()
-                .any(|l| l == "typescript_test_runner: node_test")
-        );
-        assert!(
-            !lines.iter().any(|l| {
-                l == "typescript_package_limitation: typescript_framework_hint_unresolved"
-            }),
-            "framework evidence resolved; the unresolved limitation must be gone: {lines:?}"
-        );
-
-        let cmd = verify_command_for_discovery(&result, &test_file);
-        assert_eq!(cmd.as_deref(), Some("node --test test/pricing.test.mjs"));
-    }
-
-    #[test]
-    fn ts_package_discovery_direct_node_script_without_test_shape_stays_unresolved() {
-        // Fail-closed contrast for #6826: a scripts.test invoking node on a
-        // NON-test entry must keep the old unresolved detection instead of
-        // guessing node:test.
-        let root = unique_test_dir("single-node-nontest");
-        setup_single_package(
-            &root,
-            r#"{"name":"pkg","scripts":{"test":"node server.js"}}"#,
-            None,
-        );
-        let result = resolve_package_discovery(&PathBuf::from("src/lib.ts"), &root);
-
-        assert_eq!(result.framework_hint, None);
-        assert_eq!(result.confidence, TsPackageConfidence::Low);
-        assert!(
-            result
-                .limitations
-                .contains(&TsPackageLimitation::FrameworkHintMissing)
-        );
-        assert!(
-            result
-                .limitations
-                .contains(&TsPackageLimitation::RunnerHintMissing)
-        );
-        assert_eq!(
-            verify_command_for_discovery(&result, &PathBuf::from("src/lib.ts")),
-            None
-        );
-    }
-
-    #[test]
-    fn ts_package_discovery_bun_lockfile_wins_over_script() {
-        let root = unique_test_dir("bun-lockfile");
-        // bun.lockb present — runner should be bun even with vitest script
-        setup_single_package(&root, vitest_pkg_json(), Some("bun.lockb"));
-        let test_file = PathBuf::from("src/math.test.ts");
-
-        let result = resolve_package_discovery(&test_file, &root);
-
-        assert_eq!(result.runner_hint, Some(TsRunner::Bun));
-        assert_eq!(result.framework_hint, Some(TsFramework::Vitest));
-    }
-
-    #[test]
-    fn ts_package_discovery_jest_vitest_ambiguity_is_disclosed() {
-        let root = unique_test_dir("jest-vitest-ambiguous");
-        // Both jest and vitest present — two distinct framework signals.
-        let pkg = r#"{
-  "name": "multi-runner",
-  "devDependencies": {
-    "jest": "^29.0.0",
-    "vitest": "^1.0.0"
-  },
-  "scripts": {
-    "test": "vitest run"
-  }
-}"#;
-        setup_single_package(&root, pkg, Some("package-lock.json"));
-        let test_file = PathBuf::from("tests/math.test.ts");
-
-        let result = resolve_package_discovery(&test_file, &root);
-
-        // Fixed priority still picks the first signal for consumers that need
-        // a single runner name...
-        assert_eq!(result.framework_hint, Some(TsFramework::Jest));
-        // ...but the ambiguity is disclosed additively (classification-neutral).
-        assert!(
-            result
-                .limitations
-                .contains(&TsPackageLimitation::FrameworkAmbiguous),
-            "expected typescript_test_runner_ambiguous; got {:?}",
-            result.limitations
-        );
-        // Ambiguous evidence is capped at medium confidence.
-        assert_eq!(
-            result.confidence,
-            TsPackageConfidence::Medium,
-            "ambiguous runner evidence must not claim high confidence"
-        );
-        let lines = result.evidence_lines();
-        assert!(
-            lines
-                .iter()
-                .any(|l| l == "typescript_package_limitation: typescript_test_runner_ambiguous"),
-            "evidence lines missing typescript_test_runner_ambiguous: {:?}",
-            lines
-        );
-        // The resolved runner name is still emitted for consumers.
-        assert!(
-            lines.iter().any(|l| l == "typescript_test_runner: jest"),
-            "evidence lines missing typescript_test_runner: jest: {:?}",
-            lines
-        );
-    }
-
-    #[test]
-    fn ts_package_discovery_monorepo_package_local_root() {
-        let root = unique_test_dir("monorepo-pnpm");
-        // monorepo root: pnpm-workspace.yaml + root package.json (no framework)
-        let _ = fs::create_dir_all(&root);
-        let _ = fs::write(
-            root.join("pnpm-workspace.yaml"),
-            "packages:\n  - packages/*\n",
-        );
-        let _ = fs::write(root.join("package.json"), monorepo_root_pkg_json());
-        let _ = fs::write(root.join("pnpm-lock.yaml"), "");
-        // sub-package with its own package.json
-        let pkg_dir = root.join("packages").join("auth");
-        let _ = fs::create_dir_all(pkg_dir.join("src"));
-        let _ = fs::create_dir_all(pkg_dir.join("tests"));
-        let _ = fs::write(pkg_dir.join("package.json"), jest_pkg_json());
-
-        let test_file = PathBuf::from("packages/auth/tests/auth.test.ts");
-        let result = resolve_package_discovery(&test_file, &root);
-
-        // package_root is the sub-package, not the monorepo root
-        assert_eq!(
-            result.package_root,
-            Some(PathBuf::from("packages/auth")),
-            "package_root should be packages/auth, got {:?}",
-            result.package_root
-        );
-        // workspace_root is the monorepo root (has pnpm-workspace.yaml)
-        assert_eq!(
-            result.workspace_root,
-            Some(PathBuf::from(".")),
-            "workspace_root should be repo root, got {:?}",
-            result.workspace_root
-        );
-        assert_eq!(result.framework_hint, Some(TsFramework::Jest));
-        // Runner comes from pnpm-lock.yaml at workspace root
-        assert_eq!(result.runner_hint, Some(TsRunner::Pnpm));
-        assert_eq!(result.confidence, TsPackageConfidence::High);
-    }
-
-    #[test]
-    fn ts_package_discovery_monorepo_workspaces_field_in_package_json() {
-        let root = unique_test_dir("monorepo-workspaces-field");
-        // No pnpm-workspace.yaml — use "workspaces" field in root package.json
-        let _ = fs::create_dir_all(&root);
-        let _ = fs::write(root.join("package.json"), monorepo_root_pkg_json());
-        let _ = fs::write(root.join("yarn.lock"), "");
-        let pkg_dir = root.join("packages").join("ui");
-        let _ = fs::create_dir_all(pkg_dir.join("src"));
-        let _ = fs::write(pkg_dir.join("package.json"), vitest_pkg_json());
-
-        let test_file = PathBuf::from("packages/ui/src/Button.test.ts");
-        let result = resolve_package_discovery(&test_file, &root);
-
-        // workspace_root is the repo root because root package.json has "workspaces"
-        assert_eq!(result.workspace_root, Some(PathBuf::from(".")),);
-        assert_eq!(result.package_root, Some(PathBuf::from("packages/ui")));
-        assert_eq!(result.runner_hint, Some(TsRunner::Yarn));
-    }
-
-    #[test]
-    fn ts_package_discovery_no_package_json_emits_unresolved_limitation() {
-        let root = unique_test_dir("no-pkg-json");
-        let _ = fs::create_dir_all(&root);
-        // No package.json anywhere in the tree
-        let test_file = PathBuf::from("src/math.test.ts");
-
-        let result = resolve_package_discovery(&test_file, &root);
-
-        assert_eq!(result.package_root, None);
-        assert_eq!(result.workspace_root, None);
-        assert_eq!(result.framework_hint, None);
-        assert_eq!(result.runner_hint, None);
-        assert_eq!(result.confidence, TsPackageConfidence::None);
-        assert!(
-            result
-                .limitations
-                .contains(&TsPackageLimitation::PackageRootNotFound),
-            "expected typescript_package_root_unresolved limitation"
-        );
-
-        let lines = result.evidence_lines();
-        assert!(
-            lines
-                .iter()
-                .any(|l| l
-                    .contains("typescript_package_limitation: typescript_package_root_unresolved")),
-            "evidence lines missing typescript_package_root_unresolved: {:?}",
-            lines
-        );
-        // Must NOT emit a guessed package_root
-        assert!(
-            !lines
-                .iter()
-                .any(|l| l.starts_with("typescript_package_root: ")),
-            "must not emit package_root when unresolved: {:?}",
-            lines
-        );
-    }
-
-    #[test]
-    fn ts_package_discovery_package_without_framework_emits_framework_hint_unresolved() {
-        let root = unique_test_dir("no-framework");
-        let minimal = r#"{"name":"no-fw","devDependencies":{}}"#;
-        setup_single_package(&root, minimal, Some("yarn.lock"));
-        let test_file = PathBuf::from("tests/foo.test.ts");
-
-        let result = resolve_package_discovery(&test_file, &root);
-
-        assert!(result.package_root.is_some());
-        assert_eq!(result.framework_hint, None);
-        assert!(
-            result
-                .limitations
-                .contains(&TsPackageLimitation::FrameworkHintMissing)
-        );
-        assert_eq!(result.runner_hint, Some(TsRunner::Yarn));
-        // confidence is Medium (runner present, framework absent)
-        assert_eq!(result.confidence, TsPackageConfidence::Medium);
-    }
-
-    #[test]
-    fn ts_package_discovery_evidence_lines_no_package_root() {
-        let root = unique_test_dir("evidence-lines-nopkg");
-        let _ = fs::create_dir_all(&root);
-        let result = resolve_package_discovery(&PathBuf::from("test.test.ts"), &root);
-        let lines = result.evidence_lines();
-        // Must contain at least one limitation line
-        let limit_lines: Vec<_> = lines
-            .iter()
-            .filter(|l| l.contains("typescript_package_limitation:"))
-            .collect();
-        assert!(
-            !limit_lines.is_empty(),
-            "expected limitation lines: {:?}",
-            lines
-        );
-    }
-
-    // ── Unit tests: verify_command_for_discovery ───────────────────────────────
-
-    fn make_discovery(
-        package_root: Option<&str>,
-        framework_hint: Option<TsFramework>,
-        runner_hint: Option<TsRunner>,
-    ) -> PackageDiscovery {
-        PackageDiscovery {
-            package_root: package_root.map(PathBuf::from),
-            workspace_root: package_root.map(PathBuf::from),
-            framework_hint,
-            runner_hint,
-            test_script_is_placeholder: false,
-            confidence: TsPackageConfidence::High,
-            limitations: Vec::new(),
-        }
-    }
-
-    #[test]
-    fn verify_command_framework_jest_produces_jest_command() {
-        let discovery = make_discovery(Some("."), Some(TsFramework::Jest), Some(TsRunner::Npm));
-        let result = verify_command_for_discovery(&discovery, Path::new("tests/math.test.ts"));
-        assert_eq!(
-            result,
-            Some("npx --no-install jest tests/math.test.ts".to_string())
-        );
-    }
-
-    #[test]
-    fn verify_command_framework_vitest_produces_vitest_run_command() {
-        let discovery = make_discovery(Some("."), Some(TsFramework::Vitest), Some(TsRunner::Pnpm));
-        let result = verify_command_for_discovery(&discovery, Path::new("src/util.test.ts"));
-        assert_eq!(
-            result,
-            Some("pnpm exec vitest run src/util.test.ts".to_string())
-        );
-    }
-
-    #[test]
-    fn verify_command_framework_bun_produces_bun_test_command() {
-        let discovery = make_discovery(Some("."), Some(TsFramework::Bun), Some(TsRunner::Bun));
-        let result = verify_command_for_discovery(&discovery, Path::new("tests/app.test.ts"));
-        assert_eq!(result, Some("bun test tests/app.test.ts".to_string()));
-    }
-
-    #[test]
-    fn verify_command_framework_node_test_produces_node_test_command() {
-        let discovery = make_discovery(Some("."), Some(TsFramework::NodeTest), Some(TsRunner::Npm));
-        let result = verify_command_for_discovery(&discovery, Path::new("tests/core.test.mjs"));
-        assert_eq!(result, Some("node --test tests/core.test.mjs".to_string()));
-    }
-
-    #[test]
-    fn verify_command_framework_ava_produces_ava_command() {
-        let discovery = make_discovery(Some("."), Some(TsFramework::Ava), None);
-        let result = verify_command_for_discovery(&discovery, Path::new("tests/math.test.ts"));
-        assert_eq!(
-            result,
-            Some("npx --no-install ava tests/math.test.ts".to_string())
-        );
-    }
-
-    #[test]
-    fn verify_command_framework_mocha_launches_the_local_binary() {
-        for (runner, expected) in [
-            (None, "npx --no-install mocha test/age.spec.js"),
-            (
-                Some(TsRunner::Npm),
-                "npx --no-install mocha test/age.spec.js",
-            ),
-            (Some(TsRunner::Pnpm), "pnpm exec mocha test/age.spec.js"),
-            (Some(TsRunner::Yarn), "yarn mocha test/age.spec.js"),
-            (Some(TsRunner::Bun), "bun run mocha test/age.spec.js"),
-        ] {
-            let discovery = make_discovery(Some("."), Some(TsFramework::Mocha), runner);
-            let result = verify_command_for_discovery(&discovery, Path::new("test/age.spec.js"));
-            assert_eq!(result.as_deref(), Some(expected), "runner {runner:?}");
-        }
-    }
-
-    #[test]
-    fn verify_command_never_routes_through_the_npm_init_placeholder_script() {
-        for runner in [
-            Some(TsRunner::Npm),
-            Some(TsRunner::Pnpm),
-            Some(TsRunner::Yarn),
-        ] {
-            let mut discovery = make_discovery(Some("."), None, runner);
-            discovery.test_script_is_placeholder = true;
-            assert_eq!(
-                verify_command_for_discovery(&discovery, Path::new("tests/math.test.ts")),
-                None,
-                "runner {runner:?}"
-            );
-        }
-        // Bun's `bun test` does not run `scripts.test`.
-        let mut bun = make_discovery(Some("."), None, Some(TsRunner::Bun));
-        bun.test_script_is_placeholder = true;
-        assert_eq!(
-            verify_command_for_discovery(&bun, Path::new("tests/math.test.ts")),
-            Some("bun test tests/math.test.ts".to_string())
-        );
-    }
-
-    #[test]
-    fn manifest_placeholder_script_is_recognized_only_for_the_npm_init_default() {
-        assert!(manifest_test_script_is_placeholder(
-            r#"{"scripts":{"test":"echo \"Error: no test specified\" && exit 1"}}"#
-        ));
-        assert!(!manifest_test_script_is_placeholder(
-            r#"{"scripts":{"test":"mocha"}}"#
-        ));
-        assert!(!manifest_test_script_is_placeholder(r#"{"name":"x"}"#));
-        assert!(!manifest_test_script_is_placeholder(
-            r#"{"scripts":{"test":"mocha || echo 'no test specified'"}}"#
-        ));
-        assert!(!manifest_test_script_is_placeholder(
-            r#"{"scripts":{"test":"npm run test:unit || (echo \"Error: no test specified\" && exit 1)"}}"#
-        ));
-        // A working custom script whose fallback mentions the placeholder text:
-        // `npm test` runs `node test.js` and exits 0 when it passes.
-        assert!(!manifest_test_script_is_placeholder(
-            r#"{"scripts":{"test":"echo \"running tests\" && node test.js || (echo \"no test specified\" && exit 1)"}}"#
-        ));
-        assert!(manifest_test_script_is_placeholder(
-            r#"{"scripts":{"test":"  echo 'Error: no test specified' && exit 1 "}}"#
-        ));
-    }
-
-    #[test]
-    fn verify_command_no_framework_runner_npm_produces_npm_test_command() {
-        let discovery = make_discovery(Some("."), None, Some(TsRunner::Npm));
-        let result = verify_command_for_discovery(&discovery, Path::new("tests/math.test.ts"));
-        assert_eq!(result, Some("npm test -- tests/math.test.ts".to_string()));
-    }
-
-    #[test]
-    fn verify_command_no_framework_runner_pnpm_produces_pnpm_test_command() {
-        let discovery = make_discovery(Some("."), None, Some(TsRunner::Pnpm));
-        let result = verify_command_for_discovery(&discovery, Path::new("tests/math.test.ts"));
-        assert_eq!(result, Some("pnpm test -- tests/math.test.ts".to_string()));
-    }
-
-    #[test]
-    fn verify_command_no_framework_runner_yarn_produces_yarn_test_command() {
-        let discovery = make_discovery(Some("."), None, Some(TsRunner::Yarn));
-        let result = verify_command_for_discovery(&discovery, Path::new("tests/math.test.ts"));
-        assert_eq!(result, Some("yarn test tests/math.test.ts".to_string()));
-    }
-
-    #[test]
-    fn verify_command_no_framework_runner_bun_produces_bun_test_command() {
-        let discovery = make_discovery(Some("."), None, Some(TsRunner::Bun));
-        let result = verify_command_for_discovery(&discovery, Path::new("tests/math.test.ts"));
-        assert_eq!(result, Some("bun test tests/math.test.ts".to_string()));
-    }
-
-    #[test]
-    fn verify_command_no_framework_no_runner_returns_none_fail_closed() {
-        let discovery = make_discovery(Some("."), None, None);
-        let result = verify_command_for_discovery(&discovery, Path::new("tests/math.test.ts"));
-        assert_eq!(
-            result, None,
-            "fail-closed: no command when neither framework nor runner resolves"
-        );
-    }
-
-    #[test]
-    fn verify_command_no_package_root_returns_none_fail_closed() {
-        let discovery = make_discovery(None, Some(TsFramework::Jest), Some(TsRunner::Npm));
-        let result = verify_command_for_discovery(&discovery, Path::new("tests/math.test.ts"));
-        assert_eq!(
-            result, None,
-            "fail-closed: no command when package_root is None"
-        );
-    }
-
-    #[test]
-    fn verify_command_monorepo_strips_package_root_prefix() {
-        // test file is relative to workspace root: packages/auth/tests/token.test.ts
-        // package_root is packages/auth, so the command should use tests/token.test.ts
-        let discovery = make_discovery(
-            Some("packages/auth"),
-            Some(TsFramework::Jest),
-            Some(TsRunner::Pnpm),
-        );
-        let result = verify_command_for_discovery(
-            &discovery,
-            Path::new("packages/auth/tests/token.test.ts"),
-        );
-        assert_eq!(
-            result,
-            Some("pnpm exec jest tests/token.test.ts".to_string())
-        );
-    }
-
-    #[test]
-    fn verify_command_framework_takes_priority_over_runner() {
-        // Vitest framework with Bun runner → bun run vitest run (not bun test)
-        let discovery = make_discovery(Some("."), Some(TsFramework::Vitest), Some(TsRunner::Bun));
-        let result = verify_command_for_discovery(&discovery, Path::new("src/foo.test.ts"));
-        assert_eq!(
-            result,
-            Some("bun run vitest run src/foo.test.ts".to_string())
-        );
-    }
-
-    #[test]
-    fn verify_command_normalizes_backslash_separators() {
-        // On Windows, paths may use backslashes; the command must normalize them.
-        let discovery = make_discovery(Some("."), Some(TsFramework::Jest), None);
-        let result =
-            verify_command_for_discovery(&discovery, Path::new("tests\\auth\\token.test.ts"));
-        assert!(result.is_some(), "expected a command");
-        let cmd = result.unwrap_or_default();
-        assert!(!cmd.contains('\\'), "backslashes must be normalized: {cmd}");
-        assert!(
-            cmd.contains("tests/auth/token.test.ts"),
-            "expected normalized path: {cmd}"
-        );
-    }
-
-    #[test]
-    fn verify_command_hostile_filename_is_shell_quoted() {
-        // Security: a file name containing shell metacharacters is legal on
-        // Linux and must not become a code-exec vector when an agent runs the
-        // suggested command verbatim.
-        let discovery = make_discovery(Some("."), Some(TsFramework::Jest), None);
-        let result =
-            verify_command_for_discovery(&discovery, Path::new("tests/x$(evil-cmd|sh).test.ts"));
-        assert_eq!(
-            result,
-            Some("npx --no-install jest 'tests/x$(evil-cmd|sh).test.ts'".to_string()),
-            "metacharacters must be neutralized by single-quoting"
-        );
-    }
-
-    #[test]
-    fn verify_command_filename_with_space_is_shell_quoted() {
-        let discovery = make_discovery(Some("."), Some(TsFramework::Jest), None);
-        let result = verify_command_for_discovery(&discovery, Path::new("tests/my file.test.ts"));
-        assert_eq!(
-            result,
-            Some("npx --no-install jest 'tests/my file.test.ts'".to_string())
-        );
-    }
-
-    #[test]
-    fn verify_command_filename_with_single_quote_is_escaped() {
-        let discovery = make_discovery(Some("."), Some(TsFramework::Jest), None);
-        let result = verify_command_for_discovery(&discovery, Path::new("tests/o'brien.test.ts"));
-        assert_eq!(
-            result,
-            Some("npx --no-install jest 'tests/o'\\''brien.test.ts'".to_string()),
-            "embedded single quote must be escaped POSIX-style"
-        );
-    }
-
-    #[test]
-    fn verify_command_plain_filename_stays_unquoted() {
-        // Readability: the common case must not acquire quotes.
-        let discovery = make_discovery(Some("."), Some(TsFramework::Jest), None);
-        let result = verify_command_for_discovery(&discovery, Path::new("tests/math.test.ts"));
-        assert_eq!(
-            result,
-            Some("npx --no-install jest tests/math.test.ts".to_string())
-        );
-    }
-
-    #[test]
-    fn verify_command_launches_local_framework_binary_through_the_package_runner() {
-        // A devDependency binary lives in node_modules/.bin, which is not on
-        // PATH, so every runner x framework pair must launch it through the
-        // runner's local-binary launcher; bun test and node --test do not.
-        let runners = [
-            (Some(TsRunner::Npm), "npx --no-install"),
-            (None, "npx --no-install"),
-            (Some(TsRunner::Pnpm), "pnpm exec"),
-            (Some(TsRunner::Yarn), "yarn"),
-            (Some(TsRunner::Bun), "bun run"),
-        ];
-        let frameworks = [
-            (TsFramework::Vitest, "vitest run"),
-            (TsFramework::Jest, "jest"),
-            (TsFramework::Ava, "ava"),
-        ];
-        for (runner, launch) in runners {
-            for (framework, bin) in frameworks {
-                let discovery = make_discovery(Some("."), Some(framework), runner);
-                let result =
-                    verify_command_for_discovery(&discovery, Path::new("tests/math.test.ts"));
-                assert_eq!(
-                    result,
-                    Some(format!("{launch} {bin} tests/math.test.ts")),
-                    "runner {runner:?} framework {framework:?}"
-                );
-            }
-            let bun = make_discovery(Some("."), Some(TsFramework::Bun), runner);
-            assert_eq!(
-                verify_command_for_discovery(&bun, Path::new("tests/math.test.ts")),
-                Some("bun test tests/math.test.ts".to_string()),
-                "bun test stays unprefixed for runner {runner:?}"
-            );
-            let node = make_discovery(Some("."), Some(TsFramework::NodeTest), runner);
-            assert_eq!(
-                verify_command_for_discovery(&node, Path::new("tests/math.test.ts")),
-                Some("node --test tests/math.test.ts".to_string()),
-                "node --test stays unprefixed for runner {runner:?}"
-            );
-        }
-    }
-
-    // ── Gap-3 honesty-clarity controls (RIPR-SPEC-0101) ──────────────────────
-
-    /// Control 1: vitest devDep + no lockfile.
-    ///
-    /// Reproduces issue #1239: framework=Vitest, runner=None.
-    /// `typescript_package_manager_unresolved` MUST be emitted (informational).
-    /// `typescript_runner_hint_unresolved` MUST NOT be emitted (misleading).
-    /// An `npx --no-install vitest run` command MUST be available.
-    #[test]
-    fn gap3_vitest_no_lockfile_emits_package_manager_unresolved_not_runner_unresolved() {
-        let root = unique_test_dir("gap3-vitest-no-lockfile");
-        // package.json has vitest devDep; no lockfile present.
-        setup_single_package(&root, vitest_pkg_json(), None);
-        let test_file = PathBuf::from("tests/math.test.ts");
-
-        let result = resolve_package_discovery(&test_file, &root);
-
-        // Framework known, runner absent.
-        assert_eq!(
-            result.framework_hint,
-            Some(TsFramework::Vitest),
-            "framework must be detected"
-        );
-        assert_eq!(result.runner_hint, None, "runner must be absent");
-
-        // New informational limitation emitted.
-        assert!(
-            result
-                .limitations
-                .contains(&TsPackageLimitation::PackageManagerUnresolved),
-            "expected typescript_package_manager_unresolved; got {:?}",
-            result.limitations
-        );
-        // Old strong fail-closed limitation must NOT be emitted.
-        assert!(
-            !result
-                .limitations
-                .contains(&TsPackageLimitation::RunnerHintMissing),
-            "typescript_runner_hint_unresolved must not be emitted when framework is known; got {:?}",
-            result.limitations
-        );
-
-        // A verify command must be derivable from the framework alone.
-        let cmd = verify_command_for_discovery(&result, &test_file);
-        assert!(
-            cmd.is_some(),
-            "verify command must be available when framework is known; got None"
-        );
-        let cmd_str = cmd.unwrap_or_default();
-        assert!(
-            cmd_str.starts_with("npx --no-install vitest run"),
-            "expected 'npx --no-install vitest run ...' command; got: {cmd_str}"
-        );
-    }
-
-    /// Control 2: package.json present, no known framework AND no lockfile.
-    ///
-    /// Genuinely unresolvable: `typescript_runner_hint_unresolved` (strong,
-    /// fail-closed) MUST be emitted; no verify command.
-    #[test]
-    fn gap3_no_framework_no_lockfile_emits_strong_runner_unresolved() {
-        let root = unique_test_dir("gap3-no-fw-no-lock");
-        // package.json with only typescript in devDeps — no known framework.
-        let minimal = r#"{"name":"no-fw","devDependencies":{"typescript":"^5.0.0"}}"#;
-        // No lockfile.
-        setup_single_package(&root, minimal, None);
-        let test_file = PathBuf::from("tests/foo.test.ts");
-
-        let result = resolve_package_discovery(&test_file, &root);
-
-        assert_eq!(result.framework_hint, None, "framework must be absent");
-        assert_eq!(result.runner_hint, None, "runner must be absent");
-
-        // Strong fail-closed limitation must be emitted.
-        assert!(
-            result
-                .limitations
-                .contains(&TsPackageLimitation::RunnerHintMissing),
-            "expected typescript_runner_hint_unresolved; got {:?}",
-            result.limitations
-        );
-        // Informational limitation must NOT be emitted (no framework to claim it's ok).
-        assert!(
-            !result
-                .limitations
-                .contains(&TsPackageLimitation::PackageManagerUnresolved),
-            "typescript_package_manager_unresolved must not be emitted when framework is absent; got {:?}",
-            result.limitations
-        );
-
-        // No verify command — genuinely fail-closed.
-        let cmd = verify_command_for_discovery(&result, &test_file);
-        assert_eq!(
-            cmd, None,
-            "no verify command must be emitted when neither framework nor runner resolves"
-        );
-    }
-
-    /// Control 3: vitest + pnpm-lock.yaml — both resolved, no limitation emitted.
-    #[test]
-    fn gap3_vitest_pnpm_lockfile_no_limitation() {
-        let root = unique_test_dir("gap3-vitest-pnpm");
-        setup_single_package(&root, vitest_pkg_json(), Some("pnpm-lock.yaml"));
-        let test_file = PathBuf::from("tests/math.test.ts");
-
-        let result = resolve_package_discovery(&test_file, &root);
-
-        assert_eq!(result.framework_hint, Some(TsFramework::Vitest));
-        assert_eq!(result.runner_hint, Some(TsRunner::Pnpm));
-        assert!(
-            !result
-                .limitations
-                .contains(&TsPackageLimitation::PackageManagerUnresolved),
-            "must not emit typescript_package_manager_unresolved when runner resolved"
-        );
-        assert!(
-            !result
-                .limitations
-                .contains(&TsPackageLimitation::RunnerHintMissing),
-            "must not emit typescript_runner_hint_unresolved when runner resolved"
-        );
-
-        let cmd = verify_command_for_discovery(&result, &test_file);
-        assert!(cmd.is_some(), "verify command must be available");
-    }
-}
+mod tests;

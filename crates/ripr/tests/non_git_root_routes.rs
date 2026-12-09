@@ -401,38 +401,51 @@ fn the_printed_work_tree_route_runs_through_the_host_shell_on_spaced_paths() -> 
     );
     let before = worktree_list(&unrelated.0)?;
 
-    // The work tree sits in a directory whose path holds a space. Its own
-    // name is one Git can use as a branch name: the route names no branch, so
-    // `git worktree add <path>` makes one from the directory's name.
+    let explicit_branch = doctor
+        .split('`')
+        .find(|span| span.starts_with("git --git-dir=") && span.contains("-b <branch>"))
+        .ok_or_else(|| format!("no explicit branch command in the doctor output:\n{doctor}"))?;
     let work_tree = scratch("shell route work tree")?;
-    let work_tree_root = native_absolute(&work_tree.0)?.join("checkout");
-    assert!(
-        work_tree_root.to_string_lossy().contains(' '),
-        "the work-tree path holds a space: {}",
-        work_tree_root.display()
-    );
-    // `<path>` is the reader's choice, quoted for the shell when it holds a space.
-    let pasted = command.replace("<path>", &shell_word(&work_tree_root.display().to_string()));
-    let output = run_in_host_shell(&unrelated.0, &pasted)?;
-    assert!(
-        output.status.success(),
-        "the pasted route did not run: {pasted}\n{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(
-        work_tree_root.join(".git").is_file() && work_tree_root.join("pricing.ts").is_file(),
-        "the pasted route did not create the work tree at <path>: {}\n{pasted}",
-        work_tree_root.display()
-    );
-    assert_eq!(
-        git_text(&work_tree_root, &["rev-parse", "HEAD"])?,
-        git_text(&bare_root, &["rev-parse", "HEAD"])?,
-        "the work tree checks out the bare repository's commit"
-    );
-    assert_eq!(
-        git_text(&work_tree_root, &["rev-parse", "--is-bare-repository"])?,
-        "false"
-    );
+    let parent = native_absolute(&work_tree.0)?;
+    for (route, basename, branch) in [
+        (command, "checkout", "checkout"),
+        (explicit_branch, "My Repo", "my-work"),
+    ] {
+        let work_tree_root = parent.join(basename);
+        assert!(
+            work_tree_root.to_string_lossy().contains(' '),
+            "the work-tree path holds a space: {}",
+            work_tree_root.display()
+        );
+        // `<path>` is the reader's choice, quoted for the shell when it holds a space.
+        let pasted = route
+            .replace("<branch>", branch)
+            .replace("<path>", &shell_word(&work_tree_root.display().to_string()));
+        let output = run_in_host_shell(&unrelated.0, &pasted)?;
+        assert!(
+            output.status.success(),
+            "the pasted route did not run: {pasted}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            work_tree_root.join(".git").is_file() && work_tree_root.join("pricing.ts").is_file(),
+            "the pasted route did not create the work tree at <path>: {}\n{pasted}",
+            work_tree_root.display()
+        );
+        assert_eq!(
+            git_text(&work_tree_root, &["rev-parse", "HEAD"])?,
+            git_text(&bare_root, &["rev-parse", "HEAD"])?,
+            "the work tree checks out the bare repository's commit"
+        );
+        assert_eq!(
+            git_text(&work_tree_root, &["rev-parse", "--is-bare-repository"])?,
+            "false"
+        );
+        assert_eq!(
+            git_text(&work_tree_root, &["branch", "--show-current"])?,
+            branch
+        );
+    }
     assert_eq!(
         worktree_list(&unrelated.0)?,
         before,

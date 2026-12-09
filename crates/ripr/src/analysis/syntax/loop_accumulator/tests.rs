@@ -1,0 +1,146 @@
+use super::*;
+use crate::analysis::syntax::parse_clean_source_file;
+
+/// The accumulator any update in `source`'s first `fn` belongs to.
+fn accumulator(source: &str) -> Option<LoopAccumulator> {
+    let parse = parse_clean_source_file(source)?;
+    let function = parse
+        .tree()
+        .syntax()
+        .descendants()
+        .find_map(ast::Fn::cast)?;
+    function
+        .syntax()
+        .descendants()
+        .filter_map(ast::BinExpr::cast)
+        .find_map(|bin_expr| loop_accumulator(&function, &bin_expr))
+}
+
+const SUM: &str = "fn total(items: &[u32]) -> u32 {\n    let mut sum = 0;\n    for w in items {\n        sum += w;\n    }\n    sum\n}\n";
+
+#[test]
+fn a_zero_initialized_returned_local_is_an_accumulator() {
+    let found = accumulator(SUM);
+    assert_eq!(
+        found,
+        Some(LoopAccumulator {
+            local: "sum".to_string(),
+            walked_position: 0,
+            term: None,
+        })
+    );
+}
+
+#[test]
+fn plain_and_subtracting_forms_and_iter_walks_qualify() {
+    for body in [
+        "sum = sum + w;",
+        "sum = sum - w;",
+        "sum -= w;",
+        "sum += *w;",
+        "sum += 1;",
+    ] {
+        let source = SUM.replace("sum += w;", body);
+        assert!(accumulator(&source).is_some(), "{body}");
+    }
+    let walked = SUM.replace("for w in items", "for w in items.iter()");
+    assert!(accumulator(&walked).is_some());
+    let by_value = SUM.replace("for w in items", "for &w in items");
+    assert!(accumulator(&by_value).is_some());
+    let mutable = SUM.replace("&[u32]", "&mut [u32]");
+    assert!(accumulator(&mutable).is_some());
+    let second = "fn total(scale: u32, items: Vec<u32>) -> u32 {\n    let mut sum = 0u32;\n    for w in items {\n        sum += w;\n    }\n    sum\n}\n";
+    assert_eq!(
+        accumulator(second).map(|found| found.walked_position),
+        Some(1)
+    );
+}
+
+#[test]
+fn a_call_on_the_loop_variable_is_the_call_term() {
+    let call = |term: &str| accumulator(&SUM.replace("sum += w;", term)).and_then(|a| a.term);
+    assert!(
+        call("sum += weigh(w);")
+            .is_some_and(|t| t.callee == "weigh" && !t.subtracts && t.scale.is_none())
+    );
+    assert!(
+        call("sum -= weigh(*w) * 3;").is_some_and(|t| t.subtracts && t.scale == Some(('*', 3)))
+    );
+    // A plain term carries none, and the owner's own name is not a callee.
+    assert!(accumulator(SUM).is_some_and(|a| a.term.is_none()));
+    assert!(call("sum += total(w);").is_none());
+    assert!(call("sum += weigh(w) * 0x2;").is_none());
+}
+
+#[test]
+fn anything_beyond_the_one_shape_is_refused() {
+    let refused = [
+        // A nonzero start can make `*=` agree with `+=` on a pinned value.
+        SUM.replace("let mut sum = 0;", "let mut sum = 10;"),
+        SUM.replace("let mut sum = 0;", "let mut sum = 0.0;"),
+        SUM.replace("let mut sum = 0;", "let mut sum: u32 = 0;"),
+        // The returned value is not the accumulator.
+        SUM.replace("\n    sum\n}", "\n    sum + 1\n}"),
+        SUM.replace("\n    sum\n}", "\n    sum * 2\n}"),
+        // A call outside the call term can run code or exit.
+        SUM.replace("sum += w;", "sum += weigh(w, 1);"),
+        SUM.replace("sum += w;", "sum += self::weigh(w);"),
+        SUM.replace("sum += w;", "sum += w.weigh();"),
+        SUM.replace("sum += w;", "sum += weigh(w) * scale;"),
+        SUM.replace("sum += w;", "sum += weigh(w) * 2 + 1;"),
+        SUM.replace("sum += w;", "sum += w.get()?;"),
+        // An operator in the term has mutants a total pin does not separate.
+        SUM.replace("sum += w;", "sum += *w * 2;"),
+        SUM.replace("sum += w;", "sum += w + 1;"),
+        SUM.replace("sum += w;", "sum += w[0];"),
+        // A field or a second name could carry a user operator impl.
+        SUM.replace("sum += w;", "sum += w.weight;"),
+        SUM.replace("sum += w;", "sum += scale;")
+            .replace("items:", "scale: u32, items:"),
+        // Elements that are not a built-in integer type.
+        SUM.replace("&[u32]", "&[Money]"),
+        SUM.replace("&[u32]", "&[f64]"),
+        // A shadowed or rebound walked parameter, or a body in another order.
+        SUM.replace(
+            "let mut sum = 0;",
+            "let items = &[1u32][..];\n    let mut sum = 0;",
+        ),
+        SUM.replace(
+            "let mut sum = 0;",
+            "let mut sum = 0;\n    let items = &[1u32][..];",
+        ),
+        // Operators other than `+` and `-` are not the shape.
+        SUM.replace("sum += w;", "sum *= w;"),
+        SUM.replace("sum += w;", "sum = w;"),
+        SUM.replace("sum += w;", "sum = sum * w;"),
+        SUM.replace("sum += w;", "sum = sum + w - 1;"),
+        // The update must be the loop body's only statement, unconditional.
+        SUM.replace("sum += w;", "if *w > 0 { sum += w; }"),
+        SUM.replace("sum += w;", "sum += w; sum += 1;"),
+        SUM.replace("sum += w;", "continue; sum += w;"),
+        SUM.replace("sum += w;", "sum += w;\n        println!(\"{sum}\");"),
+        // The accumulator is named nowhere else.
+        SUM.replace("let mut sum = 0;", "let mut sum = 0;\n    let _copy = sum;"),
+        // The loop walks a parameter that is not slice-like.
+        SUM.replace("items: &[u32]", "items: u32"),
+        SUM.replace("for w in items", "for w in 0..3"),
+        // A second loop, an early exit or an async owner.
+        SUM.replace("    sum\n}", "    for _ in items {}\n    sum\n}"),
+        SUM.replace(
+            "let mut sum = 0;",
+            "if items.is_empty() { return 0; }\n    let mut sum = 0;",
+        ),
+        SUM.replace("fn total", "async fn total"),
+        SUM.replace("fn total", "unsafe fn total"),
+    ];
+    for source in refused {
+        assert!(accumulator(&source).is_none(), "{source}");
+    }
+}
+
+#[test]
+fn the_accumulator_at_a_line_is_found_by_its_offset_from_the_fn_line() {
+    assert!(loop_accumulator_at(SUM, 3).is_some());
+    assert!(loop_accumulator_at(SUM, 2).is_none());
+    assert!(loop_accumulator_at(SUM, 5).is_none());
+}

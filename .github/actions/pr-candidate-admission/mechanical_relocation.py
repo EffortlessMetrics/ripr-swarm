@@ -63,7 +63,10 @@ METADATA_EXACT = (
     "policy/network_allowlist.txt",
     "policy/no-panic-allowlist.toml",
     "policy/local_context_allowlist.txt",
+    "policy/architecture.txt",
+    "policy/cli_exit_literal_allowlist.toml",
 )
+ARCHITECTURE_PATH = "policy/architecture.txt"
 METADATA_PREFIXES = (
     (".ripr/traceability.d/", ".toml"),
     ("policy/process_allowlist.d/", ".txt"),
@@ -77,10 +80,12 @@ INDIRECT_OWNERS_PATH = "policy/relocation-indirect-owners.txt"
 INCLUDE_MACROS = ("include_str", "include_bytes", "include")
 REFUSED_MACROS = ("file", "line", "column", "stringify")
 # Names whose value depends on the source location (or that alias one), refused
-# anywhere in a relocated body: `Location::caller()` and `#[track_caller]`
-# report the new file and line. A macro defined elsewhere that expands to
+# anywhere in a relocated body: `#[track_caller]` reports the new file and line.
+# The location API itself is refused by shape in `refuse_location`
+# (`::caller`, `.location(`, `panic::Location`), so an unrelated type or
+# variant named `Location` moves. A macro defined elsewhere that expands to
 # `line!()` is a documented residual (MERGE_FLOW.md).
-REFUSED_NAMES = ("Location", "track_caller")
+REFUSED_NAMES = ("track_caller",)
 # Published-source `macro_rules!` definitions that shadow a COMMA_NEUTRAL_MACROS
 # name crate-wide, reviewed to stay comma-neutral, pinned by the sha256 of their
 # NUL-joined tokens so any edit fails `indirect-owners` until re-reviewed.
@@ -298,11 +303,28 @@ def _use_names(raw: list[str]) -> set[str]:
     return names
 
 
+def is_crate_root(owner: str) -> bool:
+    """A binary target under `src/bin/` or a package build script, which the
+    transform does not model. A build script sits beside its `Cargo.toml`,
+    outside `src/`; a module that happens to be named `build.rs` under `src/`
+    (`analysis/facts/build.rs`) is an ordinary module."""
+    return "/src/bin/" in owner or (posixpath.basename(owner) == "build.rs" and "/src/" not in f"/{owner}")
+
+
 def refuse_location(where: str, raw: list[str]) -> None:
     """Refuse tokens whose value depends on the source file, line or column:
     a location macro (also spelled as a raw identifier) or a location-reporting
-    API (`Location::caller()`, `#[track_caller]`)."""
+    API: `#[track_caller]`, any `::caller` path segment (`Location::caller()`,
+    also through an alias or turbofish), a `.location(` call (a panic hook's
+    `PanicHookInfo::location`) and a `panic::Location` path (an import or alias)."""
     for k, tok in enumerate(raw):
+        prev = raw[k - 1] if k > 0 else ""
+        if _bare(tok) == "caller" and prev == "::":
+            raise Refusal(f"{where} calls `::{tok}`, which reports the source location")
+        if _bare(tok) == "location" and prev == "." and k + 1 < len(raw) and raw[k + 1] == "(":
+            raise Refusal(f"{where} calls `.{tok}(`, which reports the source location")
+        if _bare(tok) == "Location" and prev == "::" and k >= 2 and _bare(raw[k - 2]) == "panic":
+            raise Refusal(f"{where} names `panic::{tok}`, which reports the source location")
         if _bare(tok) in REFUSED_MACROS and k + 1 < len(raw) and raw[k + 1] == "!":
             raise Refusal(f"{where}: `{tok}!` would change value when moved")
         if tok.startswith("r#") and _bare(tok) in INCLUDE_MACROS:
@@ -630,6 +652,142 @@ def target_for(owner: str, name: str, indirect: bool = False) -> tuple[str, str 
     return file, posixpath.relpath(file, posixpath.dirname(owner))
 
 
+def seed_file(source: str) -> str | None:
+    """Proptest's default failure persistence (`SourceParallel`) keeps the
+    seeds of tests in `<crate>/src/<rel>.rs` at
+    `<crate>/proptest-regressions/<rel>.txt`, so the path follows the file
+    that holds the test."""
+    root, sep, rest = source.partition("/src/")
+    if not sep or not rest.endswith(".rs"):
+        return None
+    return f"{root}/proptest-regressions/{rest[:-3]}.txt"
+
+
+def seed_records(text: str) -> set[str]:
+    """The persisted cases of a proptest seed file (comments dropped)."""
+    return {line.strip() for line in text.splitlines() if line.strip() and not line.lstrip().startswith("#")}
+
+
+def seed_refusal(moves: list["Move"], content: Callable[[str, str], str | None]) -> str | None:
+    """A tracked seed file of an owner whose moved body runs proptest stops
+    replaying unless the target's seed path already holds every one of its
+    records (`content` reads the base, then the head side). An empty or stale
+    destination is refused like a missing one. The copy lands first, in its
+    own PR."""
+    for m in moves:
+        old, new = seed_file(m.owner), seed_file(m.target)
+        if not (old and new and "proptest" in m.body):
+            continue
+        before = content(old, "base")
+        if before is None:
+            continue
+        after = content(new, "head")
+        if after is None or not seed_records(before) <= seed_records(after):
+            return f"{old} holds proptest seeds that stop replaying once {m.owner}'s module `{m.name}` moves; land a copy holding all of them at {new} first"
+    return None
+
+
+_INCLUDE_READ = re.compile(
+    r'\binclude_(?:str|bytes)\s*!\s*[(\[{]\s*'
+    r'(?P<manifest>concat\s*!\s*[(\[{]\s*env\s*!\s*[(\[{]\s*"CARGO_MANIFEST_DIR"\s*[)\]}]\s*,\s*)?'
+    r'r?(?P<hashes>#*)"(?P<path>[^"\\]+)"(?P=hashes)'
+)
+
+
+def include_readers(repo: Path, owners: Iterable[str]) -> list[tuple[str, str, int]]:
+    """`(owner, reader, line)` for each `include_str!`/`include_bytes!` in a
+    tracked Rust file that reads an owner's source. A reader that asserts on
+    the owner's test text breaks (or silently stops checking) once the tests
+    move, so each one needs a look; most read production text only."""
+    wanted = set(owners)
+    found = []
+    listed = subprocess.run(["git", "-C", str(repo), "ls-files", "-z", "*.rs"], capture_output=True, check=True)
+    for reader in listed.stdout.decode("utf-8").split("\0"):
+        if not reader:
+            continue
+        path = repo / reader
+        if not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8", errors="replace")
+        package = posixpath.dirname(reader)
+        while package and not (repo / package / "Cargo.toml").is_file():
+            package = posixpath.dirname(package)
+        for target, line in included_sources(reader, text, package):
+            if target in wanted and target != reader:
+                found.append((target, reader, line))
+    return sorted(found)
+
+
+_ESCAPE = re.compile(r'\\(?:x([0-9A-Fa-f]{2})|u\{([0-9A-Fa-f_]{1,6})\}|\n\s*|(.))', re.S)
+_SIMPLE_ESCAPES = {"n": "\n", "r": "\r", "t": "\t", "0": "\0", "\\": "\\", "'": "'", '"': '"'}
+
+
+def string_value(lit: str) -> str | None:
+    """The value of a Rust string token (plain, byte, C or raw), with plain
+    escapes decoded; `None` for a malformed one."""
+    body = lit.lstrip("bc")
+    raw = _RAW_STR.match(lit)
+    if raw:
+        hashes = raw.group(1)
+        start = raw.end()
+        end = len(lit) - 1 - len(hashes)
+        return lit[start:end] if end >= start else None
+    if len(body) < 2 or body[0] != '"' or body[-1] != '"':
+        return None
+
+    def decode(m: re.Match[str]) -> str:
+        if m.group(1):
+            return chr(int(m.group(1), 16))
+        if m.group(2):
+            return chr(int(m.group(2).replace("_", ""), 16))
+        if m.group(3) is None:
+            return ""  # line continuation
+        return _SIMPLE_ESCAPES.get(m.group(3), m.group(0))
+
+    return _ESCAPE.sub(decode, body[1:-1])
+
+
+def self_path_mentions(moves: Iterable["Move"]) -> list[tuple[str, str]]:
+    """`(owner, literal)` for each string literal in a moved body that ends
+    with the owner's own file name (`x.rs`, or `x/mod.rs` for a `mod.rs`
+    owner). A test that skips its own owner by path (`ends_with`, a
+    `file_name()` comparison) then misses the new test file and can flag
+    itself; one that reads its own production text still works. Advisory:
+    each one needs a look."""
+    found = []
+    for m in moves:
+        base = posixpath.basename(m.owner)
+        name = posixpath.join(posixpath.basename(posixpath.dirname(m.owner)), base) if base == "mod.rs" else base
+        for tok in lex(m.body):
+            if tok.kind != "str":
+                continue
+            literal = m.body[tok.start : tok.end]
+            text = string_value(literal)
+            if text is not None and (text == name or text.endswith("/" + name)):
+                found.append((m.owner, literal))
+    return found
+
+
+def included_sources(reader: str, text: str, package: str | None = None) -> list[tuple[str, int]]:
+    """`(path, line)` for each literal `include_str!`/`include_bytes!` in
+    `reader`: relative to the reader's directory, or with
+    `concat!(env!("CARGO_MANIFEST_DIR"), "..")` relative to its package root
+    (`package`, the nearest directory holding `Cargo.toml`, when known)."""
+    out = []
+    for m in _INCLUDE_READ.finditer(text):
+        if m.group("manifest"):
+            root = package if package is not None else posixpath.dirname(reader)
+            for marker in ("/src/", "/tests/", "/benches/", "/examples/"):
+                if package is None and marker in f"/{reader}":
+                    root = f"/{reader}".split(marker, 1)[0].lstrip("/")
+                    break
+            target = posixpath.normpath(posixpath.join(root, m.group("path").lstrip("/")))
+        else:
+            target = posixpath.normpath(posixpath.join(posixpath.dirname(reader), m.group("path")))
+        out.append((target, text.count("\n", 0, m.start()) + 1))
+    return out
+
+
 def in_scope(path: str) -> bool:
     return path.endswith(".rs") and path.startswith(SOURCE_ROOTS)
 
@@ -806,19 +964,23 @@ def baseline_after(text: str, removed: dict[str, int]) -> str:
 _FN = re.compile(r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)")
 
 
-def rewrite_metadata(text: str, moves: list[Move], owners_after: dict[str, str]) -> str:
+def rewrite_metadata(text: str, moves: list[Move], owners_after: dict[str, str], path: str = "") -> str:
     """Re-key a metadata file for `moves`, the one rewrite both `apply` and
     the verifier use: a quoted `"OWNER::NAME::rest"` reference becomes
     `"TARGET::rest"`; a quoted `"OWNER::fn"` follows a function defined only
     in the moved body (not in the owner afterwards); an `OWNER|pattern|..`
     row moves when its pattern occurs in the moved body and no longer in the
-    owner. Nothing else changes."""
+    owner. In `policy/architecture.txt` (`path`) only `!` exceptions move;
+    a deny rule keyed on the owner whose pattern moved is refused, since
+    moving it would lift the rule from the owner. Nothing else changes."""
     moved_fns = {
         id(m): sorted(set(_FN.findall(m.body)) - set(_FN.findall(owners_after[m.owner]))) for m in moves
     }
     out = []
     for line in text.splitlines(keepends=True):
         rows = _split_count_row(line, moves, owners_after)
+        if rows is None:
+            rows = _rekey_architecture_exception(line, moves, owners_after)
         if rows is not None:
             out.extend(rows)
             continue
@@ -830,32 +992,120 @@ def rewrite_metadata(text: str, moves: list[Move], owners_after: dict[str, str])
             new = new.replace(f'"{m.owner}::{m.name}::', f'"{m.target}::')
             for fn in moved_fns[id(m)]:
                 new = new.replace(f'"{m.owner}::{fn}"', f'"{m.target}::{fn}"')
-            if new.startswith(f"{m.owner}|"):
+            if new.startswith(f"{m.owner}|") and path == ARCHITECTURE_PATH:
+                parts = new.split("|")
+                if len(parts) >= 2 and parts[1] and parts[1] in m.body:
+                    raise Refusal(f"{m.owner}: the architecture deny rule for `{parts[1]}` is keyed on the owner")
+            elif new.startswith(f"{m.owner}|"):
                 parts = new.split("|")
                 if len(parts) >= 2 and parts[1] and parts[1] in m.body and parts[1] not in after:
                     new = m.target + new[len(m.owner) :]
         out.append(new)
-    return "".join(_rekey_test_intent(out, moves, moved_fns))
+    out = _rekey_test_intent(out, moves, moved_fns)
+    return "".join(_rekey_allow_blocks(out, moves, moved_fns, owners_after))
 
 
 def _split_count_row(line: str, moves: list[Move], owners_after: dict[str, str]) -> list[str] | None:
     """An exact-count allowlist row `OWNER|pattern|N|..` whose pattern now
-    occurs both in the owner and in a moved body: the count policies count
-    each tracked file, so the row splits into one row per file holding the
-    pattern, with that file's count (the total is kept). None otherwise."""
+    occurs in more than one file afterwards (the owner and a moved body, or
+    several moved bodies): the count policies count each tracked file, so the
+    row splits into one row per file holding the pattern, with that file's
+    count (the total is kept). None otherwise."""
     parts = line.rstrip("\n").split("|")
     if len(parts) < 3 or not parts[1] or not parts[2].isdigit():
         return None
     owner, pattern = parts[0], parts[1]
     holders = [m for m in moves if m.owner == owner and pattern in m.body]
-    if not holders or owner not in owners_after or pattern not in owners_after[owner]:
+    if not holders or owner not in owners_after:
         return None
-    counts = [(owner, owners_after[owner].count(pattern))] + [(m.target, m.body.count(pattern)) for m in holders]
+    left = owners_after[owner].count(pattern)
+    if not left and len(holders) < 2:
+        return None
+    counts = ([(owner, left)] if left else []) + [(m.target, m.body.count(pattern)) for m in holders]
     if sum(n for _, n in counts) != int(parts[2]):
         raise Refusal(f"{owner}: allowlist row for `{pattern}` counts {parts[2]}, not the {sum(n for _, n in counts)} occurrences it would split")
     rest = "|".join(parts[3:])
     tail = "\n" if line.endswith("\n") else ""
     return [f"{path}|{pattern}|{n}" + (f"|{rest}" if len(parts) > 3 else "") + tail for path, n in counts]
+
+
+def _rekey_architecture_exception(line: str, moves: list[Move], owners_after: dict[str, str]) -> list[str] | None:
+    """A scoped exception `!OWNER|pattern|reason` or `!cfg(test):OWNER|..`
+    (`policy/architecture.txt`) whose pattern occurs in a moved body.
+    check-architecture scans each tracked file, and a moved body is wholly
+    `#[cfg(test)]` content, so every target holding the pattern gets a plain
+    `!TARGET` row with the same reason. The owner row stays while the owner
+    still holds the pattern. A cfg(test)-scoped row whose pattern also stays
+    in the owner is refused: the residual may be production code. None when
+    the row is not such an exception."""
+    if not line.startswith("!"):
+        return None
+    parts = line.rstrip("\n").split("|")
+    if len(parts) < 3 or not parts[1]:
+        return None
+    key, pattern = parts[0][1:], parts[1]
+    scoped = key.startswith("cfg(test):")
+    owner = key[len("cfg(test):") :] if scoped else key
+    holders = [m for m in moves if m.owner == owner and pattern in m.body]
+    if not holders or owner not in owners_after:
+        return None
+    tail = "\n" if line.endswith("\n") else ""
+    rest = "|".join(parts[1:])
+    rows = []
+    if pattern in owners_after[owner]:
+        if scoped:
+            raise Refusal(f"{owner}: the cfg(test) architecture exception for `{pattern}` would both stay and move")
+        rows.append(line)
+    return rows + [f"!{m.target}|{rest}{tail}" for m in holders]
+
+
+_ALLOW_PATH = re.compile(r'(\s*path\s*=\s*)"([^"\\]+)"(\s*)')
+_ALLOW_CONTAINER = re.compile(r'\s*container\s*=\s*"([^"\\]+)"\s*')
+_ALLOW_LITERAL = re.compile(r"\s*literal\s*=\s*(-?\d+)\s*")
+
+
+def _rekey_allow_blocks(lines: list[str], moves: list[Move], moved_fns: dict[int, list[str]], owners_after: dict[str, str]) -> list[str]:
+    """An `[[allow]]` block (with its `[allow.*]` subtables) keyed by
+    `path = "OWNER"` follows the move when its subject moved:
+    `policy/no-panic-allowlist.toml` names the containing function
+    (`container = "fn"`), which must be defined in exactly one moved module and
+    no longer in the owner; `policy/cli_exit_literal_allowlist.toml` names a
+    `process::exit(literal)`, whose sites must all have left the owner for one
+    moved module. A block whose subject would split is refused; others are
+    unchanged."""
+    out = list(lines)
+    starts = [k for k, line in enumerate(out) if line.strip() == "[[allow]]"] + [len(out)]
+    for a, b in zip(starts, starts[1:]):
+        paths = [k for k in range(a, b) if _ALLOW_PATH.fullmatch(out[k].rstrip("\n"))]
+        if len(paths) != 1:
+            continue
+        k = paths[0]
+        pm = _ALLOW_PATH.fullmatch(out[k].rstrip("\n"))
+        assert pm is not None
+        owner = pm.group(2)
+        if owner not in owners_after or not any(m.owner == owner for m in moves):
+            continue
+        containers = [c.group(1) for line in out[a:b] if (c := _ALLOW_CONTAINER.fullmatch(line.rstrip("\n")))]
+        literals = [c.group(1) for line in out[a:b] if (c := _ALLOW_LITERAL.fullmatch(line.rstrip("\n")))]
+        if len(containers) == 1:
+            hits = [m for m in moves if m.owner == owner and containers[0] in moved_fns[id(m)]]
+            subject = f"`fn {containers[0]}`"
+        elif len(literals) == 1:
+            site = re.compile(rf"\bexit\(\s*{re.escape(literals[0])}\s*\)")
+            hits = [m for m in moves if m.owner == owner and site.search(m.body)]
+            # Any exit call left in the owner (another spelling of the literal
+            # such as `0x0` counts for the checker) keeps the pin in place.
+            if hits and re.search(r"\bexit\s*\(", owners_after[owner]):
+                raise Refusal(f"{owner}: `exit({literals[0]})` sites would stay in the owner and also move")
+            subject = f"`exit({literals[0]})`"
+        else:
+            continue
+        if len(hits) > 1:
+            raise Refusal(f"{owner}: the [[allow]] subject {subject} moves in more than one module")
+        if hits:
+            eol = out[k][len(out[k].rstrip("\n")) :]
+            out[k] = f'{pm.group(1)}"{hits[0].target}"{pm.group(3)}{eol}'
+    return out
 
 
 _INTENT_TEST = re.compile(r'\s*test\s*=\s*"([^"\\]+)"\s*')
@@ -979,7 +1229,7 @@ def _verify(changed: list[dict[str, str]], read: Callable[[str, str], str | None
         head = read(owner, "head")
         if base is None or head is None:
             raise Refusal(f"{owner} is missing on one side")
-        if "/src/bin/" in owner or posixpath.basename(owner) == "build.rs":
+        if is_crate_root(owner):
             raise Refusal(f"{owner} is a crate root the transform does not model")
         base_names = {m.name for m in top_level_test_modules(base)}
         head_names = {m.name for m in top_level_test_modules(head)}
@@ -997,6 +1247,9 @@ def _verify(changed: list[dict[str, str]], read: Callable[[str, str], str | None
     targets = {m.target for m in moves}
     if len(targets) != len(moves):
         raise Refusal("two relocated modules resolve to the same file")
+    seeds = seed_refusal(moves, read)
+    if seeds:
+        raise Refusal(seeds)
     if targets != added:
         raise Refusal(
             f"new files {sorted(added - targets)} are not relocation targets; targets {sorted(targets - added)} were not added"
@@ -1035,8 +1288,15 @@ def _verify(changed: list[dict[str, str]], read: Callable[[str, str], str | None
         head = read(path, "head")
         if base is None or head is None:
             raise Refusal(f"{path} is missing on one side")
-        if head != rewrite_metadata(base, moves, owners_after):
+        if head != rewrite_metadata(base, moves, owners_after, path):
             raise Refusal(f"{path} is not the base re-keyed for the relocated tests")
+    # A metadata file the diff leaves alone must need no re-keying either.
+    for path in METADATA_EXACT:
+        if path in metadata:
+            continue
+        base = read(path, "base")
+        if base is not None and rewrite_metadata(base, moves, owners_after, path) != base:
+            raise Refusal(f"{path} must be re-keyed for the relocated tests")
 
     if require_blob_sha:
         for entry in changed:
@@ -1097,7 +1357,7 @@ def apply(repo: Path, owners: list[str], rustfmt: bool = True, formatter: list[s
     indirect_file = repo / INDIRECT_OWNERS_PATH
     indirect = set(indirect_file.read_text(encoding="utf-8").split()) if indirect_file.exists() else set()
     for owner in owners:
-        if "/src/bin/" in owner or posixpath.basename(owner) == "build.rs":
+        if is_crate_root(owner):
             raise Refusal(f"{owner} is a crate root the transform does not model")
         path = repo / owner
         text = path.read_text(encoding="utf-8")
@@ -1113,6 +1373,9 @@ def apply(repo: Path, owners: list[str], rustfmt: bool = True, formatter: list[s
         moves.extend(planned)
     if len({m.target for m in moves}) != len(moves):
         raise Refusal("two relocated modules resolve to the same file")
+    seeds = seed_refusal(moves, lambda path, side: (repo / path).read_text(encoding="utf-8") if (repo / path).is_file() else None)
+    if seeds:
+        raise Refusal(seeds)
     originals: dict[Path, str | None] = {}
     created_dirs: list[Path] = []
 
@@ -1137,6 +1400,12 @@ def apply(repo: Path, owners: list[str], rustfmt: bool = True, formatter: list[s
                 text = (repo / m.target).read_text(encoding="utf-8")
                 if significant(text) != expected_body_tokens(m) or comment_texts(text) != comment_texts(m.body):
                     raise Refusal(f"{m.target}: rustfmt output is not the token-identical body of {m.owner}::{m.name}")
+            # The owner must already be rustfmt-clean: a new `mod x;` that
+            # joins a run of `mod` declarations is re-sorted by rustfmt, which
+            # `cargo fmt --check` would fail and `verify` would refuse.
+            for owner in dict.fromkeys(m.owner for m in moves):
+                if subprocess.run([*command, "--check", str(repo / owner)], capture_output=True).returncode != 0:
+                    raise Refusal(f"{owner}: rustfmt would reformat the owner after the move (often by reordering its `mod` declarations); move it by hand")
         removed: dict[str, int] = {}
         for m in moves:
             removed[m.owner] = removed.get(m.owner, 0) + 1
@@ -1155,7 +1424,7 @@ def apply(repo: Path, owners: list[str], rustfmt: bool = True, formatter: list[s
         for meta in meta_files:
             if meta.exists():
                 before = meta.read_text(encoding="utf-8")
-                after = rewrite_metadata(before, moves, owners_after)
+                after = rewrite_metadata(before, moves, owners_after, meta.relative_to(repo).as_posix())
                 if after != before:
                     write(meta, after)
     except BaseException:
@@ -1383,8 +1652,9 @@ def _self_test_apply() -> None:
         assert (repo / owner).read_text(encoding="utf-8") == text, "owner restored after a metadata failure"
         assert not (repo / "crates/ripr/src/output/deep").exists(), "target removed after a metadata failure"
     for formatter, needle in (
-        ([sys.executable, "-I", "-c", "import sys\nfor p in sys.argv[1:]: open(p, 'a').write('fn extra() {}\\n')"], "rustfmt output"),
+        ([sys.executable, "-I", "-c", "import sys\nfor p in sys.argv[1:]:\n    if not p.startswith('--'): open(p, 'a').write('fn extra() {}\\n')"], "rustfmt output"),
         ([sys.executable, "-I", "-c", "raise SystemExit(3)"], "returned non-zero"),
+        ([sys.executable, "-I", "-c", "import sys\nraise SystemExit(1 if '--check' in sys.argv else 0)"], "rustfmt would reformat the owner"),
     ):
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
@@ -1543,7 +1813,135 @@ def self_test() -> None:
     kept_good = {**good, owner: (kept_owner, kept_head), "policy/process_allowlist.txt": (allow2, split)}
     assert run(kept_good).status == "validated", run(kept_good).detail
     refused({**kept_good, "policy/process_allowlist.txt": (allow2, allow2)}, "not the base re-keyed")
-    refused({**good, "policy/architecture.txt": ("a\n", "b\n")}, "not an owner, a new test file or relocation metadata")
+    refused({**good, "policy/architecture.txt": ("a\n", "b\n")}, "not the base re-keyed")
+    refused({**good, "policy/clippy-exceptions.toml": ("a\n", "b\n")}, "not an owner, a new test file or relocation metadata")
+    # A count row whose pattern leaves the owner for two moved modules splits
+    # across the two targets; a whole move to one target is refused.
+    two_owner = base_owner + "\n#[cfg(test)]\nmod more_tests {\n    // include_str\n}\n"
+    two_moves = plan_moves(owner, two_owner)
+    two_after = owner_after(two_owner, owner, {m.name for m in two_moves})
+    assert [m.name for m in two_moves] == ["tests", "more_tests"], two_moves
+    two_split = "".join(f"{m.target}|include_str|1|fixture read\n" for m in two_moves)
+    assert rewrite_metadata(allow2, two_moves, {owner: two_after}) == two_split
+    try:
+        rewrite_metadata(f"{owner}|include_str|3|fixture read\n", two_moves, {owner: two_after})
+    except Refusal as why:
+        assert "not the 2 occurrences" in str(why), why
+    else:
+        raise AssertionError("a two-target split with a wrong total was accepted")
+    # Architecture exceptions keyed on the owner: a moved pattern gets a plain
+    # `!TARGET` row; a whole-file row stays while the owner keeps the pattern;
+    # a cfg(test)-scoped row whose pattern stays is refused.
+    arch = f"crates/ripr/src/output/**|include_str|output must not\n!cfg(test):{owner}|include_str|#1: test reads a fixture\n"
+    assert rewrite_metadata(arch, [move], {owner: head_owner}) == arch.replace(f"!cfg(test):{owner}", f"!{target}")
+    assert run({**good, "policy/architecture.txt": (arch, arch.replace(f"!cfg(test):{owner}", f"!{target}"))}).status == "validated"
+    refused({**good, "policy/architecture.txt": (arch, arch)}, "not the base re-keyed")
+    whole = arch.replace("!cfg(test):", "!")
+    assert rewrite_metadata(whole, [move], {owner: kept_head}) == whole + f"!{target}|include_str|#1: test reads a fixture\n"
+    try:
+        rewrite_metadata(arch, [move], {owner: kept_head})
+    except Refusal as why:
+        assert "would both stay and move" in str(why), why
+    else:
+        raise AssertionError("a cfg(test) exception that stays in the owner was moved")
+    assert rewrite_metadata(arch.replace("include_str|#1", "serde_json|#1"), [move], {owner: head_owner}) == arch.replace("include_str|#1", "serde_json|#1")
+    # One moved module per holder; a deny rule keyed on the owner itself is
+    # refused (moving it would lift the rule from the owner), also when the
+    # diff leaves the file alone; any metadata file left alone must need no
+    # re-keying.
+    fan = rewrite_metadata(arch, two_moves, {owner: two_after}, ARCHITECTURE_PATH)
+    assert fan == arch.split("\n")[0] + "\n" + "".join(f"!{m.target}|include_str|#1: test reads a fixture\n" for m in two_moves), fan
+    deny = f"{owner}|include_str|deny\n"
+    try:
+        rewrite_metadata(deny, [move], {owner: head_owner}, ARCHITECTURE_PATH)
+    except Refusal as why:
+        assert "keyed on the owner" in str(why), why
+    else:
+        raise AssertionError("an owner-keyed deny rule was moved")
+    assert rewrite_metadata(deny, [move], {owner: head_owner}) == deny.replace(owner, target)
+    refused(good, "keyed on the owner", unchanged={ARCHITECTURE_PATH: deny})
+    refused(good, "must be re-keyed", unchanged={"policy/process_allowlist.txt": allow})
+    assert run(good, unchanged={"policy/process_allowlist.txt": f"crates/ripr/src/a.rs|include_str|1|x\n"}).status == "validated"
+    # Proptest seeds follow the source file; a moved proptest module whose
+    # owner has a tracked seed file needs the copy to land first.
+    assert seed_file(owner) == "crates/ripr/proptest-regressions/output/foo.txt"
+    assert seed_file("crates/ripr/src/output/json/mod.rs") == "crates/ripr/proptest-regressions/output/json/mod.txt"
+    assert seed_file(target) == "crates/ripr/proptest-regressions/output/foo/tests.txt"
+    prop_owner = base_owner.replace("    // keeps its comment\n", "    // keeps its comment\n    // proptest! { }\n", 1)
+    prop_files = {**good, owner: (prop_owner, owner_after(prop_owner, owner, {"tests"})), target: (None, target_text(plan_moves(owner, prop_owner)[0]))}
+    seed = seed_file(owner)
+    assert seed is not None
+    refused(prop_files, "stop replaying", unchanged={seed: "cc 1\n"})
+    assert run(prop_files, unchanged={seed: "cc 1\n", seed_file(target) or "": "cc 1\n"}).status == "validated"
+    # A destination missing one of the source's records (stale or empty copy)
+    # is refused; extra destination records are fine.
+    refused(prop_files, "stop replaying", unchanged={seed: "# header\ncc 1\ncc 2\n", seed_file(target) or "": "cc 1\n"})
+    refused(prop_files, "stop replaying", unchanged={seed: "cc 1\n", seed_file(target) or "": ""})
+    assert run(prop_files, unchanged={seed: "# a\ncc 1\n", seed_file(target) or "": "# b\ncc 1\ncc 3\n"}).status == "validated"
+    assert run(prop_files).status == "validated"
+    assert run(good, unchanged={seed: "cc 1\n"}).status == "validated"
+    # `include_str!` readers resolve against the reader's directory, or its
+    # package root for CARGO_MANIFEST_DIR.
+    reader_text = 'const A: &str = include_str!("../../crates/ripr/src/output/foo.rs");\nlet b = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/output/foo.rs"));\nlet c = include_bytes!("foo.rs");\n'
+    assert included_sources("xtask/src/a.rs", reader_text) == [("crates/ripr/src/output/foo.rs", 1), ("xtask/src/output/foo.rs", 2), ("xtask/src/foo.rs", 3)]
+    assert included_sources("crates/ripr/tests/t.rs", reader_text)[1] == ("crates/ripr/src/output/foo.rs", 2)
+    # A build script's package root is its own directory; raw strings and
+    # bracket delimiters read sources too.
+    assert included_sources("crates/ripr/build.rs", reader_text, "crates/ripr")[1] == ("crates/ripr/src/output/foo.rs", 2)
+    odd = 'let d = include_str![r#"../output/foo.rs"#];\nlet e = include_bytes!(r"foo.rs");\n'
+    assert included_sources("crates/ripr/src/x/a.rs", odd) == [("crates/ripr/src/output/foo.rs", 1), ("crates/ripr/src/x/foo.rs", 2)]
+    # A moved test naming its own file: a self-exemption by path, or a self-read.
+    exempt = Move("crates/ripr/src/output/gap.rs", "tests", "crates/ripr/src/output/gap/tests.rs", None,
+                  'if name == "gap.rs" { continue; }\nlet s = include_str!("gap.rs");\nlet f = "fixtures/other.rs";\nlet g = "biggap.rs";\n', 4)
+    assert self_path_mentions([exempt]) == [(exempt.owner, '"gap.rs"'), (exempt.owner, '"gap.rs"')], self_path_mentions([exempt])
+    nested = Move("crates/ripr/src/a/mod.rs", "tests", "crates/ripr/src/a/tests.rs", None, 'p.ends_with(r"src/a/mod.rs");\nlet m = "mod.rs";\n', 2)
+    assert self_path_mentions([nested]) == [(nested.owner, 'r"src/a/mod.rs"')], self_path_mentions([nested])
+    # Whole string tokens: a literal after an escaped one, an escaped owner
+    # name, and quoted text in a comment (ignored).
+    escaped = Move("crates/ripr/src/output/gap.rs", "tests", "crates/ripr/src/output/gap/tests.rs", None,
+                   'let s = "a\\n"; if name == "gap.rs" { }\n// "gap.rs" in a comment\nlet t = "gap\\x2ers";\n', 3)
+    assert self_path_mentions([escaped]) == [(escaped.owner, '"gap.rs"'), (escaped.owner, '"gap\\x2ers"')], self_path_mentions([escaped])
+    assert string_value('r#"a"b"#') == 'a"b' and string_value('"x\\u{41}\\\n   y"') == "xAy" and string_value('b"q"') == "q"
+    # `[[allow]]` blocks keyed by path follow their subject: the function that
+    # contains a no-panic site, or the `exit(literal)` sites of the CLI-exit pins.
+    panic_block = f'[[allow]]\nid = "p1"\npath = "{owner}"\nfamily = "unwrap"\n\n[allow.selector]\ncontainer = "reads"\n\n[[allow]]\nid = "p2"\npath = "{owner}"\n\n[allow.selector]\ncontainer = "shown"\n'
+    panic_after = rewrite_metadata(panic_block, [move], {owner: head_owner})
+    assert panic_after == panic_block.replace(f'path = "{owner}"', f'path = "{target}"', 1), panic_after
+    assert run({**good, "policy/no-panic-allowlist.toml": (panic_block, panic_after)}).status == "validated"
+    refused({**good, "policy/no-panic-allowlist.toml": (panic_block, panic_block)}, "not the base re-keyed")
+    stays = base_owner.replace("pub fn shown", "fn reads() {}\npub fn shown")
+    stays_after = owner_after(stays, owner, {"tests"})
+    assert rewrite_metadata(panic_block, plan_moves(owner, stays), {owner: stays_after}) == panic_block
+    twice = base_owner + "\n#[cfg(test)]\nmod more_tests {\n    fn reads() {}\n}\n"
+    twice_moves = plan_moves(owner, twice)
+    try:
+        rewrite_metadata(panic_block, twice_moves, {owner: owner_after(twice, owner, {m.name for m in twice_moves})})
+    except Refusal as why:
+        assert "moves in more than one module" in str(why), why
+    else:
+        raise AssertionError("a no-panic subject defined in two moved modules was re-keyed")
+    exit_owner = base_owner.replace("    // keeps its comment\n", "    // keeps its comment\n    // std::process::exit(0)\n", 1)
+    exit_moves = plan_moves(owner, exit_owner)
+    exit_after = owner_after(exit_owner, owner, {"tests"})
+    exit_block = f'schema_version = "1"\n\n[[allow]]\npath = "{owner}"\nliteral = 0\ncount = 1\n\n[[allow]]\npath = "{owner}"\nliteral = 7\ncount = 1\n'
+    exit_rekeyed = rewrite_metadata(exit_block, exit_moves, {owner: exit_after})
+    assert exit_rekeyed == exit_block.replace(f'path = "{owner}"', f'path = "{exit_moves[0].target}"', 1), exit_rekeyed
+    exit_files = {**good, owner: (exit_owner, exit_after), target: (None, target_text(exit_moves[0]))}
+    cli = "policy/cli_exit_literal_allowlist.toml"
+    assert run({**exit_files, cli: (exit_block, exit_rekeyed)}).status == "validated", run({**exit_files, cli: (exit_block, exit_rekeyed)}).detail
+    refused(exit_files, "must be re-keyed", unchanged={cli: exit_block})
+    try:
+        rewrite_metadata(exit_block, exit_moves, {owner: exit_after + "fn f() { std::process::exit(0x0) }\n"})
+    except Refusal as why:
+        assert "would stay in the owner and also move" in str(why), why
+    else:
+        raise AssertionError("an exit pin moved while another exit spelling stayed")
+    try:
+        rewrite_metadata(exit_block, exit_moves, {owner: exit_after + "fn f() { std::process::exit(0) }\n"})
+    except Refusal as why:
+        assert "would stay in the owner and also move" in str(why), why
+    else:
+        raise AssertionError("split exit(literal) sites were re-keyed")
 
     # Owners another file loads, and crate roots the transform does not model.
     loaded = "crates/ripr/src/output/loaded.rs"
@@ -1694,6 +2092,10 @@ def self_test() -> None:
         ("use std::{column, vec};", "imports ['column', 'vec']"),
         ("let _ = std::panic::Location::caller();", "reports the source location"),
         ("#[track_caller]\n    fn h() {}", "reports the source location"),
+        ("use std::panic::Location as Here;", "reports the source location"),
+        ("let _ = Here::caller();", "reports the source location"),
+        ("let _ = Location::<'_>::caller();", "reports the source location"),
+        ("std::panic::set_hook(Box::new(|info| { let _ = info.location(); }));", "reports the source location"),
         ("let _ = stringify!(a + b);", "`stringify!`"),
         ('let _ = r#include_str!("x");', "does not re-base"),
         ("macro_rules! vec { () => {} }", "shadowing a macro"),
@@ -1707,6 +2109,19 @@ def self_test() -> None:
             assert needle in str(why), (needle, why)
         else:
             raise AssertionError(f"{construct} was not refused")
+    # Crate roots refuse; a module merely named `build.rs` under `src/` does not.
+    assert is_crate_root("crates/ripr/build.rs") and is_crate_root("build.rs")
+    assert is_crate_root("crates/ripr/src/bin/tool.rs")
+    assert not is_crate_root("crates/ripr/src/analysis/facts/build.rs")
+    assert not is_crate_root("src/build.rs")
+    # A type, variant or field that is merely named `Location` is not the
+    # location API and moves.
+    for construct in (
+        "enum Choice { Location }\n    let _ = Choice::Location;",
+        "struct Location { line: u32 }\n    let _ = Location { line: 1 }.line;",
+    ):
+        text = base_owner.replace("use super::*;", "use super::*;\n    " + construct)
+        expected_body_tokens(plan_moves(owner, text)[0])
 
     # The owner: a shadowing import anywhere, or a location macro after the first
     # relocated module (every later line moves up), refuses; one before it does not.
@@ -1790,6 +2205,9 @@ def main() -> int:
     p_indirect.add_argument("--repo", type=Path, default=Path("."))
     p_indirect.add_argument("--check", action="store_true")
     p_indirect.add_argument("--write", action="store_true")
+    p_readers = sub.add_parser("include-readers", help="list tracked files that include_str! an owner's source (advisory)")
+    p_readers.add_argument("--repo", type=Path, default=Path("."))
+    p_readers.add_argument("owners", nargs="+")
     p_verify = sub.add_parser("verify", help="verify base..head (head may be WORKTREE)")
     p_verify.add_argument("--repo", type=Path, default=Path("."))
     p_verify.add_argument("--base", required=True)
@@ -1818,13 +2236,27 @@ def main() -> int:
         else:
             sys.stdout.write(expected)
         return 0
+    if args.command == "include-readers":
+        for owner, reader, line in include_readers(args.repo, args.owners):
+            print(f"{owner}\t{reader}:{line}")
+        return 0
     if args.command == "apply":
         try:
+            # Scanned before writing: a reader inside a module that moves in
+            # this same run is no longer in a tracked file afterwards.
+            before = include_readers(args.repo, args.owners)
             moves = apply(args.repo, args.owners, rustfmt=not args.no_rustfmt)
         except Refusal as why:
             print(json.dumps({"status": "refused", "detail": str(why)}))
             return 1
         print(json.dumps([{"owner": m.owner, "module": m.name, "target": m.target, "lines": m.body_lines} for m in moves]))
+        moved = {m.owner for m in moves}
+        for owner, reader, line in before:
+            if owner not in moved:
+                continue
+            print(f"apply: check {reader}:{line}, which reads {owner} with include_str!/include_bytes!", file=sys.stderr)
+        for owner, literal in self_path_mentions(moves):
+            print(f"apply: check {owner}: a moved test names its own file ({literal}); a path exemption no longer covers the new test file", file=sys.stderr)
         return 0
     verdict = verify(git_changed(args.repo, args.base, args.head), git_reader(args.repo, args.base, args.head))
     print(json.dumps(verdict.record(), sort_keys=True))

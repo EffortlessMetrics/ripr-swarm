@@ -576,10 +576,76 @@ fn release_authorization_packet_rc_cannot_carry_stable_or_registry_authority() -
 }
 
 #[test]
+fn release_authorization_packet_stable_cohort_is_optional_and_identity_bound() -> Result<(), String>
+{
+    for kind in [
+        Kind::StableGithub,
+        Kind::StableCrates,
+        Kind::VsMarketplace,
+        Kind::OpenVsx,
+    ] {
+        let mut draft = draft(kind);
+        let with_cohort = parsed(&draft)?;
+        draft["evidence"]["cohort"] = Json::Null;
+        let without_cohort = parsed(&draft)?;
+        if without_cohort.evidence.get(&EvidenceKind::Cohort) != Some(&None) {
+            return Err(format!("{kind:?}: absent cohort was not retained as null"));
+        }
+        if with_cohort.authorization_id == without_cohort.authorization_id {
+            return Err(format!(
+                "{kind:?}: removing the cohort kept the authorization id"
+            ));
+        }
+        let rendered = render_from_draft(draft.to_string().as_bytes())?;
+        if rendered.canonical != seal(&draft)? || !rendered.comment.starts_with(RECORD_MARKER) {
+            return Err(format!("{kind:?}: the rendered record changed the packet"));
+        }
+        draft["evidence"]["cohort"] = json!(sha('f'));
+        let changed_cohort = parsed(&draft)?;
+        if changed_cohort.authorization_id == with_cohort.authorization_id
+            || changed_cohort.authorization_id == without_cohort.authorization_id
+        {
+            return Err(format!(
+                "{kind:?}: a supplied cohort digest was not identity-bound"
+            ));
+        }
+        draft["evidence"]["cohort"] = json!("not-a-digest");
+        expect_rejected("malformed optional cohort", &draft, "cohort")?;
+        let evidence = draft["evidence"]
+            .as_object_mut()
+            .ok_or("missing evidence object")?;
+        evidence.remove("cohort");
+        expect_rejected(
+            "omitted optional cohort field",
+            &draft,
+            "required field is missing",
+        )?;
+    }
+    for kind in [Kind::Probe, Kind::PublicRc] {
+        let mut draft = draft(kind);
+        draft["evidence"]["cohort"] = json!(sha('f'));
+        expect_rejected("cohort outside stable profiles", &draft, "forbids it")?;
+    }
+    Ok(())
+}
+
+#[test]
 fn release_authorization_packet_stable_requires_exact_decision_evidence() -> Result<(), String> {
-    for kind in [Kind::StableGithub, Kind::StableCrates, Kind::VsMarketplace] {
-        for missing in ["stable_decision", "public_rc_verification", "ship_packet"] {
+    for kind in [
+        Kind::StableGithub,
+        Kind::StableCrates,
+        Kind::VsMarketplace,
+        Kind::OpenVsx,
+    ] {
+        for missing in [
+            "stable_decision",
+            "public_rc_verification",
+            "ship_packet",
+            "readiness",
+            "qualification",
+        ] {
             let mut draft = draft(kind);
+            draft["evidence"]["cohort"] = Json::Null;
             draft["evidence"][missing] = Json::Null;
             expect_rejected(
                 &format!("{kind:?} without {missing}"),
@@ -592,6 +658,7 @@ fn release_authorization_packet_stable_requires_exact_decision_evidence() -> Res
         expect_rejected(&format!("{kind:?} rc version"), &candidate, "version")?;
     }
     let mut unpreceded = draft(Kind::OpenVsx);
+    unpreceded["evidence"]["cohort"] = Json::Null;
     unpreceded["evidence"]["predecessor_receipt"] = Json::Null;
     expect_rejected(
         "continuation without predecessor",

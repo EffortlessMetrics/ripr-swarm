@@ -772,20 +772,31 @@ fn large_test_module_regression_finishes_within_the_deadline() -> Result<(), Str
 }
 
 /// A generated lookup the structure fuzz found: an owner whose body is one
-/// `match` of thousands of literal arms, with one arm changed. The analysis
-/// finishes in well under a second, but the repair-start lookup that follows
-/// it classifies every arm of the file. It ran outside `--timeout` and reread
-/// the match per arm, so 8,000 arms held a release `ripr check --timeout 5`
-/// for 135 seconds, and 20,000 arms for longer than anyone waited.
+/// `match` of thousands of literal arms, with one arm changed. In the original
+/// release-build reproducer, analysis finished in well under a second, but
+/// the repair-start lookup that followed it classified every arm of the file.
+/// It ran outside `--timeout` and reread the match per arm, so 8,000 arms held
+/// a release `ripr check --timeout 5` for 135 seconds, and 20,000 arms for
+/// longer than anyone waited.
 ///
 /// The lookup now spends only what the analysis left of the budget. The case
 /// must end within the budget plus a grace for the last checkpoint, whether
 /// the lookup finished or was stopped, and with the answer the analysis
 /// exists to give: a finding on the changed arm. A refusal, or a run that
 /// skipped the owner, would end in time without that finding.
+///
+/// Use 2,000 arms here: the former 6,000-arm input exhausted the analysis
+/// budget on hosted debug runners before lookup began (#16613). Scaling is
+/// checked separately at 5,000 arms by
+/// `every_arm_of_a_long_match_is_answered_in_linear_time`; deadline enforcement
+/// and withheld routes are checked by
+/// `route_lookup_is_stopped_when_the_remaining_budget_runs_out` and
+/// `routes_are_withheld_when_the_check_budget_stopped_their_lookup`.
+/// `check_route_lookup_uses_the_remaining_budget` checks the CLI wrapper
+/// directly with deterministic elapsed time and a smaller fixture.
 #[test]
 fn large_literal_match_ends_inside_the_check_budget() -> Result<(), String> {
-    const ARMS: usize = 6_000;
+    const ARMS: usize = 2_000;
     const CHANGED_ARM: usize = 7;
     const BUDGET: Duration = Duration::from_secs(25);
     const GRACE: Duration = Duration::from_secs(30);

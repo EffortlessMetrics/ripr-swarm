@@ -10,6 +10,7 @@ rust-version.workspace = true
 bigdecimal = { version = "0.4", optional = true }
 home = { version = "=0.5.12", optional = true }
 num-bigint = { version = "0.4", optional = true }
+pulldown-cmark = { version = "0.13.6", default-features = false, optional = true }
 repo-policy = { path = "../tools/repo-policy", optional = true }
 ripr = { path = "../crates/ripr", optional = true }
 ra_ap_syntax = { version = "0.0.349", optional = true }
@@ -31,13 +32,14 @@ proptest = "1"
 # Ordinary xtask commands and workspace tests retain their complete graph.
 # The UB receipt reporter can disable it without changing its source or tests.
 default = ["automation"]
-automation = ["policy", "product"]
+automation = ["policy", "product", "resident-session"]
 # Policy commands (`xtask/src/policy/**`, `check-policy-all`,
 # `check-changelog-fragments`): repository policy without the RIPR product.
 # Shared parsers/serializers (`serde`, `sha2`, `toml`, `ra_ap_syntax`,
 # `rustix`) are also required by product code, so they appear in both.
 policy = [
     "dep:repo-policy",
+    "dep:pulldown-cmark",
     "dep:serde",
     "dep:sha2",
     "dep:toml",
@@ -59,17 +61,25 @@ product = [
     "dep:tar",
     "dep:zip",
     "dep:roxmltree",
+    "dep:signal-hook",
     "dep:rustix",
 ]
 # Producer-to-policy SARIF identity controls need the Perl adapter. They run in
 # the dedicated Perl lane (`--features perl-identity`) so the shared workspace
 # test graph keeps the shipped `ripr` feature set.
 perl-identity = ["automation", "ripr/lang-perl"]
+# Standalone opt-in resident-session instrument; never builds the analyzer.
+resident-session = ["dep:sha2", "dep:rustix"]
 
 [[bin]]
 name = "xtask"
 path = "src/main.rs"
 required-features = ["automation"]
+
+[[example]]
+name = "resident_session"
+test = true
+required-features = ["resident-session"]
 
 [[example]]
 name = "contabo_product_proof"
@@ -85,6 +95,8 @@ required-features = ["automation"]
 # Safe session, wait-without-reap and PID-handle operations for the isolated
 # policy-facade test. Other capture callers keep their existing ownership.
 rustix = { version = "1.1.5", features = ["process"], optional = true }
+# Listing supervision is a short-lived Linux subprocess; test execution is unchanged.
+signal-hook = { version = "0.3", default-features = false, optional = true }
 
 [lints]
 workspace = true

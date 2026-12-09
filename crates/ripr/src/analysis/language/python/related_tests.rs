@@ -93,6 +93,8 @@ pub(super) enum PythonRelationKind {
     /// The test passes the owner, a click command, to `CliRunner.invoke`
     /// (#9226). Reach evidence only; the command's output is not credited.
     CliRunnerInvoke,
+    /// A direct owner call has an explicit sibling argument the reader cannot establish.
+    UnreadCallArguments,
     ActivationLimited,
 }
 
@@ -119,7 +121,7 @@ impl PythonRelationKind {
             Self::RouteHelperCall => 2,
             Self::CrossModuleCallerCall => 2,
             Self::CliRunnerInvoke => 2,
-            Self::ActivationLimited => 0,
+            Self::UnreadCallArguments | Self::ActivationLimited => 0,
         }
     }
 
@@ -165,6 +167,7 @@ impl PythonRelationKind {
             Self::RouteHelperCall => "route_helper_call",
             Self::CrossModuleCallerCall => "cross_module_caller_call",
             Self::CliRunnerInvoke => "cli_runner_invoke",
+            Self::UnreadCallArguments => "call_arguments_unestablished",
             Self::ActivationLimited => "test_activation_unestablished",
         }
     }
@@ -348,6 +351,111 @@ pub(super) fn sort_related_candidates(candidates: &mut [PythonRelatedCandidate<'
             .then_with(|| left.test.file.cmp(&right.test.file))
             .then_with(|| left.test.name.cmp(&right.test.name))
     });
+}
+
+/// Order candidates for one changed line (#15292). Inside a run of
+/// candidates that share relation and strongest-assertion rank, a test that
+/// passes a keyword argument named like an owner parameter the changed line
+/// reads (`max_age=10` for `if age > max_age:`) leads: first one that passes
+/// it on a call spelled like the owner, then one that passes it on any other
+/// call (a caller that forwards it). The incoming order is kept otherwise, so
+/// the first row and the repair placement name a test that supplies the
+/// changed input when one exists. Order only: no relation, oracle or class is
+/// read from it.
+pub(super) fn prefer_candidates_passing_changed_parameters(
+    candidates: &mut [PythonRelatedCandidate<'_>],
+    owner: &PythonOwner,
+    line_text: &str,
+    old_line_text: Option<&str>,
+) {
+    let names: Vec<&str> = owner
+        .parameters
+        .iter()
+        .filter(|parameter| !parameter.positional_only)
+        .map(|parameter| parameter.name.as_str())
+        .filter(|name| !matches!(*name, "self" | "cls"))
+        .filter(|name| {
+            reads_python_name(line_text, name)
+                || old_line_text.is_some_and(|old| reads_python_name(old, name))
+        })
+        .collect();
+    if names.is_empty() || candidates.len() < 2 {
+        return;
+    }
+    let owner_name = owner.name.rsplit('.').next().unwrap_or(&owner.name);
+    // Only adjacent candidates of equal rank are reordered, so a rank that
+    // moved after the owner-level sort does not move its row here.
+    let rank = |candidate: &PythonRelatedCandidate<'_>| {
+        (candidate.relation.rank(), strongest_rank(candidate.test))
+    };
+    for tie in candidates.chunk_by_mut(|left, right| rank(left) == rank(right)) {
+        if tie.len() > 1 {
+            tie.sort_by_cached_key(|candidate| {
+                keyword_pass_order(&candidate.test.body_text, &names, owner_name)
+            });
+        }
+    }
+}
+
+/// Whether `text` mentions `name` as a bare name. An attribute of the same
+/// spelling (`policy.max_age`) is another value, not the parameter.
+fn reads_python_name(text: &str, name: &str) -> bool {
+    let is_ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    !name.is_empty()
+        && text.match_indices(name).any(|(start, _)| {
+            let before = &text.as_bytes()[..start];
+            let attribute = before
+                .iter()
+                .rev()
+                .find(|byte| !byte.is_ascii_whitespace())
+                .is_some_and(|byte| *byte == b'.');
+            !attribute
+                && !before.last().is_some_and(|byte| is_ident(*byte))
+                && !text
+                    .as_bytes()
+                    .get(start + name.len())
+                    .is_some_and(|byte| is_ident(*byte))
+        })
+}
+
+/// 0 when a call spelled like the owner (`unsign(...)`, `signer.unsign(...)`)
+/// passes a keyword argument named one of `names`, 1 when only another call
+/// does, 2 when none does. An unparseable body passes none.
+fn keyword_pass_order(body_text: &str, names: &[&str], owner_name: &str) -> u8 {
+    use rustpython_parser::ast::Expr;
+    if !names
+        .iter()
+        .any(|name| super::mentions_python_name(body_text, name))
+    {
+        return 2;
+    }
+    let Ok(rustpython_parser::ast::Mod::Module(module)) =
+        super::source_facts::parse_module_result(Path::new("<related-keywords>"), body_text)
+    else {
+        return 2;
+    };
+    let mut order = 2;
+    super::module_constants::visit_exprs_in_statements(&module.body, &mut |expr| {
+        let Expr::Call(call) = expr else {
+            return;
+        };
+        let passes = call.keywords.iter().any(|keyword| {
+            keyword
+                .arg
+                .as_ref()
+                .is_some_and(|arg| names.contains(&arg.as_str()))
+        });
+        if !passes {
+            return;
+        }
+        let on_owner = match call.func.as_ref() {
+            Expr::Name(name) => name.id.as_str() == owner_name,
+            Expr::Attribute(attribute) => attribute.attr.as_str() == owner_name,
+            _ => false,
+        };
+        order = order.min(if on_owner { 0 } else { 1 });
+    });
+    order
 }
 
 /// Most caller hops followed from a changed helper (#4568, #12955).
@@ -5138,150 +5246,7 @@ pub(super) fn similarity_key_contains(haystack: &str, needle: &str) -> bool {
 }
 
 #[cfg(test)]
-mod oracle_operand_tests {
-    use super::{exception_body_calls, oracle_operand_calls, oracle_operand_names};
-
-    #[test]
-    fn exception_body_call_is_read_after_the_assertion_item() {
-        let item = "pytest.raises(ValueError, match=\"blank\")";
-        for (body, expected) in [
-            ("\nutils.sign(0)", true),
-            ("\nvalue = 1\n        utils.sign(value)", true),
-            ("\nwrap(utils.sign(0))", true),
-            (
-                "\nutils.sign(0)\nassert str(excinfo.value) == \"blank\"",
-                true,
-            ),
-            ("\nutils.sign(\n            0\n        )", true),
-            ("\nnote = \"lambda\"\n        utils.sign(0)", true),
-            ("\nnote = 1  # lambda\n        utils.sign(0)", true),
-            ("", false),
-            // The rule 14 comparison runs after the error was raised.
-            (
-                "\nother(0)\nassert str(excinfo.value) == utils.sign(1)",
-                false,
-            ),
-            (
-                "\nother(0)\n        more(0)\nassert utils.sign(1) == str(excinfo.value)",
-                false,
-            ),
-            // A triple-quoted string opened on an earlier line.
-            (
-                "\nnote = \"\"\"\n        utils.sign(0)\n        \"\"\"\n        other(0)",
-                false,
-            ),
-            ("\nmyutils.sign(0)", false),
-            ("\nother.utils.sign(0)", false),
-            ("\nutils.signed(0)", false),
-            ("\n# utils.sign(0)\nother(0)", false),
-            ("\nother(\"utils.sign(0)\")", false),
-            ("\ncheck = lambda: utils.sign(0)", false),
-            ("\ndef check():\n    utils.sign(0)", false),
-            ("\nasync def check():\n    utils.sign(0)", false),
-            ("\nclass Check:\n    value = utils.sign(0)", false),
-        ] {
-            let gate = format!("{item}{body}");
-            assert_eq!(
-                exception_body_calls(&gate, item, None, "utils.sign"),
-                expected,
-                "{gate}"
-            );
-        }
-        // The item's own arguments are not its body, and a gate text that
-        // does not start with the item is not read.
-        assert!(!exception_body_calls(
-            "pytest.raises(ValueError, utils.sign(0))",
-            "pytest.raises(ValueError, utils.sign(0))",
-            None,
-            "utils.sign"
-        ));
-        assert!(!exception_body_calls(
-            "assert utils.sign(0) == 0",
-            "assert utils.sign(0) == 0, \"message\"",
-            None,
-            "utils.sign"
-        ));
-    }
-
-    #[test]
-    fn owner_call_or_local_must_be_an_asserted_operand() {
-        for (text, expected) in [
-            ("assert utils.sign(0) == 0", true),
-            ("assert utils.sign(0)[\"k\"] == 0", true),
-            ("self.assertEqual(utils.sign(0), 0)", true),
-            ("assert always_true(utils.sign(0)) == True", false),
-            ("self.assertTrue(always_true(utils.sign(0)))", false),
-            ("assert myutils.sign(0) == 0", false),
-            ("assert list(utils.sign(0)) == []", true),
-            ("self.assertEqual(list(utils.sign(0)), [])", true),
-            ("self.assertEqual(sorted(list(utils.sign(0))), [])", true),
-            ("assert always_true(list(utils.sign(0))) == True", false),
-            ("assert list(always_true(utils.sign(0))) == []", false),
-            ("assert list(utils.sign(0), 1) == []", false),
-            ("assert x.list(utils.sign(0)) == []", false),
-            ("assert list(utils.sign(0),) == []", false),
-            ("assert list(*utils.sign(0)) == []", false),
-            ("assert sorted(utils.sign(0), reverse=True) == []", false),
-            ("assert tuple(utils.sign(0), 1) == ()", false),
-            ("assert set(utils.sign(0))", true),
-            ("assert frozenset(utils.sign(0)) == frozenset()", true),
-            ("assert list(utils.sign(0))[0] == 1", true),
-        ] {
-            assert_eq!(oracle_operand_calls(text, "utils.sign"), expected, "{text}");
-        }
-        for (text, expected) in [
-            ("assert rate == 0.15", true),
-            ("self.assertEqual(rate, 0.15)", true),
-            ("assert always_true(rate)", false),
-            ("assert self.rate == 0.15", false),
-            ("assert rated == 0.15", false),
-        ] {
-            assert_eq!(oracle_operand_names(text, "rate"), expected, "{text}");
-        }
-    }
-}
+mod oracle_operand_tests;
 
 #[cfg(test)]
-mod route_template_tests {
-    use super::python_route_matches_call_path;
-
-    #[test]
-    fn path_parameter_segments_match_one_concrete_segment() {
-        for (route, call, expected) in [
-            ("/items", "/items", true),
-            ("/items/{id}", "/items/1", true),
-            ("/items/{id:int}", "/items/1", true),
-            ("/items/<id>", "/items/1", true),
-            ("/items/<int:id>", "/items/1?verbose=1", true),
-            ("/items/<int:id>", "/items/nope", false),
-            ("/items/{id:int}", "/items/-1", false),
-            ("/items/{id:int}", "/items/1.5", false),
-            ("/items/<float:x>", "/items/1.5", true),
-            ("/items/<float:x>", "/items/abc", false),
-            (
-                "/items/{id:uuid}",
-                "/items/123e4567-e89b-12d3-a456-426614174000",
-                true,
-            ),
-            ("/items/{id:uuid}", "/items/1", false),
-            ("/items/<slug:s>", "/items/a", false),
-            ("/items/{id:int:x}", "/items/1", false),
-            ("/checkout", "/checkout?verbose=1", true),
-            ("/users/{uid}/posts/{pid}", "/users/3/posts/9", true),
-            ("/items/{id}", "/items/", false),
-            ("/items/{id}", "/items", false),
-            ("/items/{id}", "/items/1/extra", false),
-            ("/items/{id}", "/orders/1", false),
-            ("/items/{rest:path}", "/items/a/b", false),
-            ("/items/<path:rest>", "/items/a", false),
-            ("/items/x{id}", "/items/x1", false),
-            ("/items/{}", "/items/1", false),
-        ] {
-            assert_eq!(
-                python_route_matches_call_path(route, call),
-                expected,
-                "{route} vs {call}"
-            );
-        }
-    }
-}
+mod route_template_tests;

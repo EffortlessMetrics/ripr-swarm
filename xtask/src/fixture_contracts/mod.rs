@@ -2080,6 +2080,53 @@ pub(crate) const TYPESCRIPT_PREVIEW_FALSE_ACTIONABLE_AUDIT_REQUIRED_CASES: &[(&s
     ("mocked_module_limit", "named_static_limitation"),
     ("decorator_indirection_limit", "named_static_limitation"),
     ("dynamic_dispatch_limit", "named_static_limitation"),
+    (
+        "repair_packet_boundary_constant_unresolved",
+        "candidate_future_support",
+    ),
+    (
+        "repair_packet_boundary_literal_guarded",
+        "candidate_future_support",
+    ),
+    (
+        "repair_packet_boundary_parameter_written",
+        "candidate_future_support",
+    ),
+    (
+        "repair_packet_boundary_unreachable",
+        "candidate_future_support",
+    ),
+    (
+        "repair_packet_wrong_family_target_shape",
+        "candidate_future_support",
+    ),
+    (
+        "repair_packet_wrong_family_oracle",
+        "candidate_future_support",
+    ),
+    ("private_member_reach_unknown", "candidate_future_support"),
+    ("custom_matcher_unresolved", "candidate_future_support"),
+    ("spy_fabricated_observer", "must_remain_non_actionable"),
+    (
+        "table_case_unresolved_row_binding",
+        "candidate_future_support",
+    ),
+    (
+        "javascript_exact_oracle_incomplete_packet",
+        "candidate_future_support",
+    ),
+    (
+        "javascript_push_argument_unconfirmed_effect",
+        "candidate_future_support",
+    ),
+    (
+        "javascript_missing_import_graph_limit",
+        "named_static_limitation",
+    ),
+    (
+        "javascript_metaprogramming_limit",
+        "named_static_limitation",
+    ),
 ];
 
 pub(crate) const USER_SURFACE_PROJECTION_REQUIRED_SURFACES: &[&str] =

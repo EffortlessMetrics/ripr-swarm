@@ -209,6 +209,19 @@ and `partial_with_limitations` retain advisory exit `0`. Neither incomplete
 analysis generally nor zero findings owns this decision. Repo-only formats do
 not consume this diff outcome and keep their own status contract.
 
+### Amendment (#15274 repro 6): a removed line's twin beside an exposed replacement
+
+One base-side finding also counts as a test-unclosable limit: the
+`static_unknown` twin of a removed line (`source_currentness =
+base_deleted`) whose replacement, at the same owner, file and line, has a
+non-withheld, candidate-current, non-preview `exposed` finding in the same
+run. No test edit can reach the deleted text. The reach rule and the
+exact-pin rule above still apply to it. Its own contributing row, which the
+twin's probe cannot grade (`unknown`), may count only through the same-owner
+exact voucher. Every other finding's rows keep the ordinary rule. A twin
+without an `exposed` replacement at that line, a moved or renamed one, and
+any other class keep the refusal.
+
 ## PR boundary
 
 PR A of #2829 owns parser-to-pipeline, human, JSON, and status projection plus
@@ -419,7 +432,7 @@ surface carry the same envelope without changing the legacy gap-ledger route.
 ## Implementation Mapping
 
 The producer contract is implemented in
-`crates/ripr/src/analysis_outcome.rs`; parser-to-pipeline projection is in
+`crates/ripr-contract/src/analysis_outcome.rs`; parser-to-pipeline projection is in
 `crates/ripr/src/analysis/` and `crates/ripr/src/analysis/pipeline.rs`.
 Human rendering is in `crates/ripr/src/output/human.rs`, while JSON/status
 projection is in `crates/ripr/src/output/json/` and the related output

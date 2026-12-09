@@ -15,6 +15,4 @@ No findings reported: the analysis was incomplete, so this is not a clean result
 
 Note: this diff contains 1 TypeScript file. The TypeScript adapter is preview and not enabled, so these files were not analyzed — this is NOT a clean Rust-grade result. Enable it in ripr.toml [languages] to analyze them.
 
-To enable, set this line under `[languages]` in ripr.toml:
-
-enabled = ["rust", "typescript"]
+To enable, append "typescript" to the existing `languages.enabled` array in the configuration listed above.
