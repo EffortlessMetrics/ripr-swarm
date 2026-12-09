@@ -1986,3 +1986,84 @@ fn called_unreached_proposal_cannot_prepare_a_repair_over_stdio() -> Result<(), 
     }
     Ok(())
 }
+
+/// #18039: a changed arm whose only test reaches it through a helper the
+/// analysis does not trace resolves to a seam the shared repair gate refuses,
+/// and the card read binds no seam for it. The card refusal must say what
+/// `ripr_list_gaps` (`seam_gate_refused`), `ripr_prepare_repair` and
+/// `ripr agent card` say for the same item: it names the refused seam and the
+/// gate's reason, and routes to the manual `ripr_get_gap` route without a
+/// retry. Before, it said "no classified seam owner-discriminated binds", which
+/// agents read as a contradiction of the list and of the prepare refusal.
+#[test]
+fn gate_refused_unbound_item_card_names_the_refused_seam() -> Result<(), String> {
+    let lib = |arm: &str| {
+        format!(
+            "pub fn matches(version: u32, minor: Option<u32>) -> bool {{\n    greater(version, minor)\n}}\n\nfn greater(version: u32, minor: Option<u32>) -> bool {{\n    match minor {{\n        None => return {arm},\n        Some(m) => version > m,\n    }}\n}}\n"
+        )
+    };
+    let test = "fn assert_all(cases: &[(u32, Option<u32>)]) {\n    for (v, m) in cases {\n        assert!(fx::matches(*v, *m));\n    }\n}\n\n#[test]\nfn basic() {\n    assert_all(&[(3, Some(2))]);\n}\n";
+    let fixture = Fixture::create(
+        "gate-refused-card",
+        &[
+            ("Cargo.toml", CARGO_TOML.to_string()),
+            ("src/lib.rs", lib("false")),
+            ("tests/req.rs", test.to_string()),
+            (".gitignore", "target/\n.ripr/\n".to_string()),
+        ],
+        &[("src/lib.rs", lib("true"))],
+    )?;
+    let mut mcp = Mcp::spawn(&fixture.0)?;
+    let refresh = mcp.tool("ripr_refresh", json!({}))?;
+    if refresh["attempt"]["state"] != "completed" {
+        return Err(format!("refresh did not complete: {refresh}"));
+    }
+    let gaps = mcp.tool("ripr_list_gaps", json!({}))?;
+    let items = gaps["items"].as_array().ok_or("gap list omitted items")?;
+    assert!(
+        !items.is_empty(),
+        "fixture must list the changed arm: {gaps}"
+    );
+    for item in items {
+        let canonical_id = item["canonical_id"].as_str().ok_or("item omitted id")?;
+        // Precondition: the list reports the gate's refusal for this item.
+        assert_eq!(
+            item["repair_ineligibility"], "seam_gate_refused",
+            "precondition: {item}"
+        );
+        let prepare = mcp.tool(
+            "ripr_prepare_repair",
+            json!({ "canonical_id": canonical_id }),
+        )?;
+        let prepare_detail = prepare["ineligibility"]["detail"]
+            .as_str()
+            .unwrap_or_default();
+        let seam = prepare_detail
+            .split("names seam `")
+            .nth(1)
+            .and_then(|rest| rest.split('`').next())
+            .ok_or_else(|| format!("prepare must name the refused seam: {prepare}"))?;
+        let card = mcp.tool(
+            "ripr_get_repair_card",
+            json!({ "canonical_id": canonical_id }),
+        )?;
+        let failure = &card["failure"];
+        let detail = failure["detail"].as_str().unwrap_or_default();
+        assert_eq!(failure["code"], "seam_not_found", "{card}");
+        assert!(
+            !detail.contains("no classified seam"),
+            "the card must not deny the seam the list and prepare name: {detail}"
+        );
+        assert!(
+            detail.contains(&format!("seam `{seam}`")) && detail.contains("not repair-eligible"),
+            "the card must name the same refused seam as prepare ({seam}): {detail}"
+        );
+        assert!(
+            detail.contains("could not establish which test runs this code"),
+            "the card must carry the gate's own reason: {detail}"
+        );
+        assert_eq!(failure["remedy"]["tool"], "ripr_get_gap", "{card}");
+        assert_eq!(failure["remedy"]["retry_stated"], false, "{card}");
+    }
+    Ok(())
+}

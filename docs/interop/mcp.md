@@ -1075,7 +1075,12 @@ id is never stale there (an id the snapshot does not hold refuses earlier with
 non-Rust item or a `static_unknown` finding keeps the CLI's terminal cause; a
 listed Rust id the seam inventory resolves to no seam (for example a compound
 `while`/`if` condition whose inventory seams name only its sub-expressions,
-#16996) is described as current rather than stale. Every such
+#16996) is described as current rather than stale. An item the resolver maps
+to one seam that the shared repair gate refuses, or to several seams, but that
+no seam owner-discriminated binds, keeps `seam_not_found` with the detail
+`ripr agent card` gives: the refused seam and the gate's reason (the item's
+list row reads `seam_gate_refused`), or the candidate seams (`seam_ambiguous`),
+never a bare "no seam binds" (#18039). Every such
 `seam_not_found` routes to `ripr_get_gap` and a test written by hand, the same
 route `ripr_prepare_repair` gives as `write_test_by_hand`, and states that
 re-listing or calling the card again changes nothing
