@@ -3109,9 +3109,9 @@ fn warn_if_git_operation_in_progress(root: &Path, git_timeout: Option<Duration>)
 /// directories under both ref backends. The pseudorefs (`MERGE_HEAD`,
 /// `CHERRY_PICK_HEAD`, `REVERT_HEAD`) are files only under the files backend;
 /// under reftable `CHERRY_PICK_HEAD` and `REVERT_HEAD` live inside the ref
-/// table (#18030, #16653). They are therefore resolved as refs with
-/// `rev-parse --verify`, with the marker file kept as a fallback for a file
-/// that exists but does not name a commit.
+/// table (#18030, #16653). In a reftable repository they are therefore also
+/// resolved as refs with `rev-parse --verify`; the marker file is read under
+/// both backends.
 fn git_operation_in_progress(root: &Path, git_timeout: Option<Duration>) -> Option<GitOperation> {
     let output = crate::git::run_git_output_with_deadline(
         root,
@@ -3127,6 +3127,8 @@ fn git_operation_in_progress(root: &Path, git_timeout: Option<Duration>) -> Opti
             "CHERRY_PICK_HEAD",
             "--git-path",
             "REVERT_HEAD",
+            "--git-path",
+            "reftable",
         ],
         git_timeout,
     )
@@ -3142,14 +3144,24 @@ fn git_operation_in_progress(root: &Path, git_timeout: Option<Duration>) -> Opti
         (GitOperation::CherryPick, Some("CHERRY_PICK_HEAD")),
         (GitOperation::Revert, Some("REVERT_HEAD")),
     ];
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let paths: Vec<&str> = stdout.lines().map(str::trim).collect();
+    // The last row is the reftable stack directory (as in the edit cage's
+    // marker probe). Only a reftable repository pays for the ref probes, so
+    // the common files-backend run spawns no extra Git process.
+    let reftable = paths
+        .get(operations.len())
+        .is_some_and(|path| !path.is_empty() && root.join(path).is_dir());
+    paths
+        .iter()
         .zip(operations)
         .find_map(|(path, (operation, pseudoref))| {
-            let path = path.trim();
             let as_file = !path.is_empty() && root.join(path).exists();
-            let as_ref = pseudoref.is_some_and(|name| pseudoref_resolves(root, name, git_timeout));
-            (as_file || as_ref).then_some(operation)
+            let as_ref = || {
+                reftable
+                    && pseudoref.is_some_and(|name| pseudoref_resolves(root, name, git_timeout))
+            };
+            (as_file || as_ref()).then_some(operation)
         })
 }
 
