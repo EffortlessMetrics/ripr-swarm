@@ -258,7 +258,7 @@ fn a_test_reaching_the_owner_another_way_keeps_the_exposed_verdict() -> Result<(
 #[test]
 fn a_line_some_calls_skip_names_no_input() -> Result<(), String> {
     let finding = classify_edit(
-        "def f(s):\n    if not s:\n        return s\n    return s.replace(\"_\", \"-\")\n",
+        "def f(s):\n    if len(s) == 0:\n        return s\n    return s.replace(\"_\", \"-\")\n",
         4,
         "    return s.replace(\"_\", \"+\")",
         "from src.lib import f\n\n\ndef test_it():\n    assert f(\"ab\") == \"ab\"\n",

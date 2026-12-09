@@ -1,0 +1,87 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/python_string_transform_far_input_no_exposed_credit/input
+config: <cwd>/fixtures/python_string_transform_far_input_no_exposed_credit/input/ripr.toml
+
+Summary: 1 changed behavior(s) checked: 0 exposed, 1 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 1 of 1 finding(s) unsuppressed
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
+
+Changed file(s) by language: python = 1
+
+Analysis outcome: findings below (analysis complete; complete_with_findings)
+  Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
+
+WARNING src/lib.py:2
+  id: probe:src_lib.py:python_preview:3dcc1f29
+
+Changed
+  after:      value = name.lower().replace("_", "+").replace(".", "-")
+
+Change type
+  a side effect changed
+  family: side_effect
+  delta:  effect (changes a side effect)
+  owner:  python:src/lib.py::canonicalize
+  gap id (for scripts): gap:python:src/lib.py:canonicalize:call_or_output_effect:side_effect:value=name.lower_.replace__+.replace_.-
+
+Language
+  language: python
+  status: preview
+  owner kind: function
+
+Static exposure
+  weakly_exposed (warning, confidence 0.40)
+  Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.
+
+Evidence
+  - reach yes: 1 related Python test(s) found for owner `canonicalize`
+  - infection weak: Related tests reach the changed call, but no strong related test call is seen to pass `name` with a value that `name.lower().replace("_", "-").replace(".", "-")` and `name.lower().replace("_", "+").replace(".", "-")` evaluate differently, such as `"_"`, so whether `name.lower().replace("_", "-").replace(".", "-")` and `name.lower().replace("_", "+").replace(".", "-")` return different values there is not established
+  - propagation weak: Changed Python call/output behavior can propagate through side effects; runtime target resolution is not inferred
+  - observation weak: Strongest extracted Python oracle kind: `exact_value` (rank 5)
+  - discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior
+  - local flow reaches call effect: value = name.lower().replace("_", "+").replace(".", "-") (line 2)
+  - related test tests/test_lib.py:4 test_canonicalize uses strong exact value oracle: assert canonicalize("Foo.Bar") == "foo-bar"
+
+Weakness
+  - A strong Python oracle reaches `canonicalize`, but the edit only changes `name.lower().replace("_", "-").replace(".", "-")` to `name.lower().replace("_", "+").replace(".", "-")`, and no strong related call is seen to pass `name` with a value that `name.lower().replace("_", "-").replace(".", "-")` and `name.lower().replace("_", "+").replace(".", "-")` evaluate differently, such as `"_"`; whether these tests would notice the change is not established, so static evidence cannot confirm the change is discriminated. Add a test that calls `canonicalize` with `name` with a value that `name.lower().replace("_", "-").replace(".", "-")` and `name.lower().replace("_", "+").replace(".", "-")` evaluate differently, such as `"_"`
+  - missing discriminator call `canonicalize` with `name` with a value that `name.lower().replace("_", "-").replace(".", "-")` and `name.lower().replace("_", "+").replace(".", "-")` evaluate differently, such as `"_"`: the change at line 2 only changes `name.lower().replace("_", "-").replace(".", "-")` to `name.lower().replace("_", "+").replace(".", "-")`, and no related call is seen to pass `name` with a value that `name.lower().replace("_", "-").replace(".", "-")` and `name.lower().replace("_", "+").replace(".", "-")` evaluate differently, such as `"_"`; whether the current tests would notice the change is not established
+
+Next step
+  Python preview: strengthen the existing related test with an output/log/call-effect assertion for the missing check `call `canonicalize` with `name` with a value that `name.lower().replace("_", "-").replace(".", "-")` and `name.lower().replace("_", "+").replace(".", "-")` evaluate differently, such as `"_"``
+
+Python repair card (preview/advisory)
+  card version: python_repair_card.v1
+  canonical gap: gap:python:src/lib.py:canonicalize:call_or_output_effect:side_effect:value=name.lower_.replace__+.replace_.-
+  authority: preview_advisory_only (python/preview)
+  repair action: strengthen_existing_test
+  changed owner: canonicalize
+  changed behavior: call_or_output_effect changed at src/lib.py:2: `value = name.lower().replace("_", "+").replace(".", "-")`
+  current test evidence: tests/test_lib.py:4 test_canonicalize currently has oracle_strength=strong, oracle_kind=exact_value: assert canonicalize("Foo.Bar") == "foo-bar"
+  missing discriminator: call `canonicalize` with `name` with a value that `name.lower().replace("_", "-").replace(".", "-")` and `name.lower().replace("_", "+").replace(".", "-")` evaluate differently, such as `"_"`
+  recommended test shape: Strengthen the existing pytest output/log/call-effect assertion for `call `canonicalize` with `name` with a value that `name.lower().replace("_", "-").replace(".", "-")` and `name.lower().replace("_", "+").replace(".", "-")` evaluate differently, such as `"_"``.
+  suggested assertion: Assert the changed output, log text, or call effect for `call `canonicalize` with `name` with a value that `name.lower().replace("_", "-").replace(".", "-")` and `name.lower().replace("_", "+").replace(".", "-")` evaluate differently, such as `"_"``.
+  suggested file: tests/test_lib.py
+  suggested test: test_canonicalize
+  pytest node: tests/test_lib.py::test_canonicalize
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_string_transform_far_input_no_exposed_credit/input && python -m pytest tests/test_lib.py::test_canonicalize) (high)
+  receipt: unavailable_until_python_gap_ledger
+  receipt guidance: Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command.
+  stop conditions:
+    - Stop if imports, fixtures, or test setup cannot call the changed owner.
+    - Stop if the expected value for the missing discriminator is ambiguous.
+    - Stop if adding the test appears to require a production-code edit.
+  limits:
+    - Syntax-first Python preview evidence only.
+    - No source edits, generated tests, mutation execution, provider calls, or gate authority.
+    - Verify success alone is not a gap-closure receipt.
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/python_string_transform_far_input_no_exposed_credit/input --diff <cwd>/fixtures/python_string_transform_far_input_no_exposed_credit/diff.patch --mode fast probe:src_lib.py:python_preview:3dcc1f29
+  ripr context --root <cwd>/fixtures/python_string_transform_far_input_no_exposed_credit/input --diff <cwd>/fixtures/python_string_transform_far_input_no_exposed_credit/diff.patch --mode fast --at probe:src_lib.py:python_preview:3dcc1f29
+
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

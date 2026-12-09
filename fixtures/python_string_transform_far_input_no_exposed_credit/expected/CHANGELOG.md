@@ -11,3 +11,14 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — python_string_transform_far_input_no_exposed_credit (2)
+
+Reason:
+RIPR-SPEC-0028: #17798 add the human-full surface the honesty corpus reads
+
+Command:
+`cargo xtask goldens bless python_string_transform_far_input_no_exposed_credit --reason "..."`
+
+Updated:
+- `expected/human-full.txt`
