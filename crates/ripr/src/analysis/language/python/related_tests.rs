@@ -2800,6 +2800,7 @@ pub(super) fn owner_method_result_locals(
             && bracket_depth_at(body, start) == 0
             && assignment_count(body, target) == 1
             && !binds_other_than_assignment(test, target)
+            && !super::method_result_local::result_local_mutated(body, target)
             && !test.fixtures.iter().any(|fixture| fixture == target)
             && !locals.iter().any(|local| local == target)
         {

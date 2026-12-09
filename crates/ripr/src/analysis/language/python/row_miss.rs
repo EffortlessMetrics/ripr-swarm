@@ -63,7 +63,7 @@ use super::related_tests::{PythonRelatedCandidate, PythonRelationKind};
 use super::row_discriminator_coverage::evaluate_row_discriminator_coverage;
 use super::row_reach::row_cannot_reach_owner;
 use super::sink_alignment::{
-    AlignmentPrep, PythonRowSinkAlignmentState, classify_sink_alignment_prepared,
+    AlignmentPrep, AlignmentSite, PythonRowSinkAlignmentState, classify_sink_alignment_prepared,
     row_sink_alignments_prepared,
 };
 use super::{PythonOracleShape, PythonOwner, PythonTest};
@@ -83,6 +83,7 @@ pub(super) struct RowMissChange<'a> {
     /// The joined enclosing literal (new, old) of a multi-line literal element
     /// change, so a row is rechecked against the same element gate as the finding.
     pub(super) literal_pair: Option<&'a (String, String)>,
+    pub(super) result_selectors: Option<&'a [String]>,
     pub(super) focus: &'a PythonAssertionFocus,
     /// The finding's changed-boundary fact. It describes the change, not a
     /// row: a row may carry it as `miss_support` only after that row's own
@@ -223,7 +224,10 @@ fn strong_row_miss(
         std::slice::from_ref(row),
         prep,
         change.guard_entered,
-        change.literal_pair,
+        AlignmentSite {
+            literal_pair: change.literal_pair,
+            result_selectors: change.result_selectors,
+        },
     );
     if alignment.observes() {
         let oracle_shape = selected_assertion_shape(row, candidate);
@@ -247,7 +251,10 @@ fn strong_row_miss(
         std::slice::from_ref(row),
         prep,
         change.guard_entered,
-        change.literal_pair,
+        AlignmentSite {
+            literal_pair: change.literal_pair,
+            result_selectors: change.result_selectors,
+        },
     );
     match row_states.first().map(|state| state.state) {
         Some(PythonRowSinkAlignmentState::AffirmativelyOtherSink) => None,

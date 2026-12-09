@@ -44,8 +44,8 @@ use super::related_tests::{
 use super::row_miss::{RowMissChange, annotate_row_misses};
 use super::self_container_reader;
 use super::sink_alignment::{
-    AlignmentPrep, CreditedAssertion, SinkAlignment, classify_sink_alignment_prepared,
-    enclosing_literal_pair, sink_alignment_and_rows,
+    AlignmentPrep, AlignmentSite, CreditedAssertion, SinkAlignment,
+    classify_sink_alignment_prepared, enclosing_literal_pair, sink_alignment_and_rows,
 };
 use super::static_limits::{
     IMPORTED_NAME_LIMIT_EVIDENCE, LAMBDA_LIMIT_EVIDENCE, PythonStaticLimit,
@@ -960,6 +960,13 @@ fn classify_change_for_owner_inner<'a>(
     });
     let literal_pair = owner_source
         .and_then(|source| enclosing_literal_pair(source, line, line_text, old_line_text));
+    let result_selectors = super::method_result_local::changed_result_selectors(
+        owner_source,
+        owner,
+        line,
+        line_text,
+        old_line_text,
+    );
     // The alignment index depends only on the owner and the run's tests, so a
     // run's memo builds it once per owner (#10914).
     let built_prep;
@@ -977,7 +984,10 @@ fn classify_change_for_owner_inner<'a>(
         &related,
         alignment_prep,
         guard_entered,
-        literal_pair.as_ref(),
+        AlignmentSite {
+            literal_pair: literal_pair.as_ref(),
+            result_selectors: result_selectors.as_deref(),
+        },
     );
     // The credit retains the original assertion and its parsed context;
     // another strong assertion in the same test cannot donate or erase it.
@@ -2387,7 +2397,10 @@ fn classify_change_for_owner_inner<'a>(
             &strength_only_related,
             alignment_prep,
             guard_entered,
-            literal_pair.as_ref(),
+            AlignmentSite {
+                literal_pair: literal_pair.as_ref(),
+                result_selectors: result_selectors.as_deref(),
+            },
         );
         let reason = strength_only.alignment_reason;
         if reason == "no_strong_oracle"
@@ -2991,6 +3004,7 @@ fn classify_change_for_owner_inner<'a>(
             old_line_text,
             guard_entered,
             literal_pair: literal_pair.as_ref(),
+            result_selectors: result_selectors.as_deref(),
             focus: &focus,
             boundary_fact: crate::domain::input_boundary_fact(
                 &missing_discriminators,
