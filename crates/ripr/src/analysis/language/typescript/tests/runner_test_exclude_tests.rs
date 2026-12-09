@@ -284,7 +284,7 @@ fn widening_only_grows_the_match() {
 #[test]
 fn absolute_spellings_are_matched_for_double_star_patterns() {
     // A literal segment can name a directory above the workspace.
-    let roots = vec!["/home/me/repo".to_string()];
+    let roots = vec!["/srv/checkouts/repo".to_string()];
     assert!(pattern_may_match_for_test(
         "**/repo/src/**/*.js",
         "",
