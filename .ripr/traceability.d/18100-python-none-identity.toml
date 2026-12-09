@@ -11,3 +11,7 @@ tests = [
   "crates/ripr/src/analysis/language/python/classify/tests.rs::direct_none_identity_uses_the_actual_return_or_raise",
   "crates/ripr/src/analysis/language/python/classify/tests.rs::direct_none_identity_never_confuses_a_side_effect_with_the_return",
 ]
+fixtures = [
+  "fixtures/python_none_identity_validator_raises",
+  "fixtures/python_none_identity_validator_returns",
+]
