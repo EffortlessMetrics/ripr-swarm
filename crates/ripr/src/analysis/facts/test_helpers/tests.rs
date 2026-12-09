@@ -96,6 +96,48 @@ fn helper_called_twice_is_credited_once() -> Result<(), Box<dyn Error>> {
 }
 
 #[test]
+fn cfg_gated_statement_in_a_helper_does_not_hide_its_ungated_call() -> Result<(), Box<dyn Error>> {
+    // #17761: the unconditional first statement is credited; the gated
+    // statement's own call and assertion are not.
+    let index = index_for(&format!(
+        "{GATE}#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    fn check(x: u32, want: bool) {{\n        assert_eq!(gate(x), want);\n        #[cfg(feature = \"x\")]\n        assert_eq!(gate(x + 1), want);\n    }}\n\n    #[test]\n    fn boundary() {{\n        check(10, false);\n    }}\n}}\n"
+    ))?;
+
+    let test = test_named(&index, "boundary")?;
+
+    assert!(calls(test).contains(&"gate"), "{:?}", calls(test));
+    assert_eq!(assertion_texts(test), vec!["assert_eq!(gate(x), want);"]);
+    assert!(
+        test.calls
+            .iter()
+            .filter(|call| call.name == "gate")
+            .all(|call| call.line == 10),
+        "only the ungated call is credited: {:?}",
+        test.calls
+    );
+    Ok(())
+}
+
+#[test]
+fn helper_whose_only_owner_call_is_cfg_gated_grants_nothing() -> Result<(), Box<dyn Error>> {
+    // #17761 negative control: the gated statement may not run, so it gains
+    // no more credit than it had before.
+    let index = index_for(&format!(
+        "{GATE}#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    fn check(x: u32, want: bool) {{\n        #[cfg(feature = \"x\")]\n        assert_eq!(gate(x), want);\n    }}\n\n    #[test]\n    fn boundary() {{\n        check(10, false);\n    }}\n}}\n"
+    ))?;
+
+    let test = test_named(&index, "boundary")?;
+
+    assert!(!calls(test).contains(&"gate"), "{:?}", calls(test));
+    assert!(
+        assertion_texts(test).is_empty(),
+        "{:?}",
+        assertion_texts(test)
+    );
+    Ok(())
+}
+
+#[test]
 fn helpers_that_cannot_be_resolved_to_one_cfg_test_function_grant_nothing()
 -> Result<(), Box<dyn Error>> {
     for (shape, helpers, body) in [

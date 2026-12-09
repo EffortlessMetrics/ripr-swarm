@@ -1,0 +1,7 @@
+# A cfg-gated statement in a helper keeps its other calls credited (#17761).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/src/analysis/facts/test_helpers/tests.rs::cfg_gated_statement_in_a_helper_does_not_hide_its_ungated_call",
+  "crates/ripr/src/analysis/facts/test_helpers/tests.rs::helper_whose_only_owner_call_is_cfg_gated_grants_nothing",
+]
