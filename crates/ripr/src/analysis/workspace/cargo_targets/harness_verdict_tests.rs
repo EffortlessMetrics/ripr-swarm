@@ -1215,10 +1215,10 @@ name='smoke'
             ("pkg/tests/smoke/main.rs", None),
         ],
     );
-    let committed = crate::analysis::committed_source::with_overlay(
-        Some(std::sync::Arc::new(overlay)),
-        || cargo_test_target_harness_verdict(&dir, Path::new("pkg/tests/smoke.rs")),
-    );
+    let committed =
+        crate::analysis::committed_source::with_overlay(Some(std::sync::Arc::new(overlay)), || {
+            cargo_test_target_harness_verdict(&dir, Path::new("pkg/tests/smoke.rs"))
+        });
     assert_eq!(
         committed,
         CargoHarnessVerdict::HarnessEnabled,

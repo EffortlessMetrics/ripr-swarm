@@ -418,6 +418,7 @@ fn schema_versions_pin_the_role_composition_generation() {
     // 1.68 -> 1.69: item macros naming `serde_json` (#16388).
     // 1.69 -> 1.70: property macro binding-only identifiers (#10864).
     // 1.70 -> 1.71: expect-test fallback assertions require their receiver (#7878).
+    // 1.71 -> 1.72: same committed name-only test-target recovery as full 1.248 (#16054).
     assert_eq!(FILE_FACT_CACHE_SCHEMA_VERSION, "1.72");
     // 1.4 -> 1.5: metadata-sourced harness validation (#3634) flips
     // verdicts for workspaces the manifest emulation approximated.
@@ -677,8 +678,8 @@ fn schema_versions_pin_the_role_composition_generation() {
     // 1.239 -> 1.240: the fold reads casts and record-parameter fields (#14840).
     // 1.240 -> 1.241: a seam takes only the arm its column sits in (#16945).
     // 1.241 -> 1.243: a selected enum-variant arm starts a repair (#11111).
-    // 1.243 -> 1.244: committed name-only test targets recover from worktree layouts (#16054).
-    assert_eq!(CACHE_SCHEMA_VERSION, "1.244");
+    // 1.247 -> 1.248: committed name-only test targets recover from worktree layouts (#16054).
+    assert_eq!(CACHE_SCHEMA_VERSION, "1.248");
     // 1.168 -> 1.169: plain `assert_eq!` literal withhold in the audit (#13005).
     // 0.12 -> 0.13 through 0.14 / 0.15 / 0.16 / 0.17 / 0.18: same
     // #3731 semantic transition as the outer classified-seam cache,
@@ -889,8 +890,9 @@ fn schema_versions_pin_the_role_composition_generation() {
     // 0.241 -> 0.242: same cast and record-field fold as full 1.240 (#14840).
     // 0.242 -> 0.243: same seam-column arm reading as full 1.241 (#16945).
     // 0.243 -> 0.245: same variant-arm repair start as full 1.243 (#11111).
-    assert_eq!(SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION, "0.246");
-    assert_eq!(COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION, "0.246");
+    // 0.249 -> 0.250: same committed name-only test-target recovery as full 1.248 (#16054).
+    assert_eq!(SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION, "0.250");
+    assert_eq!(COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION, "0.250");
     // 0.170 -> 0.171: same plain `assert_eq!` literal withhold as full 1.169 (#13005).
 }
 

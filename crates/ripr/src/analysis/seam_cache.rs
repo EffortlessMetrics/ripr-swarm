@@ -872,10 +872,11 @@ pub(crate) struct CachedSeamLimitInfo {
 /// `1.243`: a test whose one owner call the shared arm reading reads as
 /// selecting an enum-variant arm starts a match-arm repair (#11111); 1.242
 /// is claimed in flight (#17103).
-/// `1.244`: a committed-history run keeps a name-only `[[test]]` target when
+/// `1.244`–`1.247` are claimed in flight (#14147, #12529, #18380, #18411).
+/// `1.248`: a committed-history run keeps a name-only `[[test]]` target when
 /// `cargo metadata` dropped it because a worktree-only alternate layout exists
 /// (#16054).
-pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.244";
+pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.248";
 /// `0.2` → `0.3`: same semantic transition as the outer cache (#3273 /
 /// #3286) — sharded entries derive from the same facts and cannot bypass
 /// the outer generation bump.
@@ -1148,7 +1149,9 @@ pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.244";
 /// `0.242`: same cast and record-field fold as full `1.240` (#14840).
 /// `0.243`: same seam-column arm reading as full `1.241` (#16945).
 /// `0.245`: same variant-arm repair start as full `1.243` (#11111).
-const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.246";
+/// `0.246`–`0.249` are claimed in flight (#14147, #12529, #18380, #18411).
+/// `0.250`: same committed name-only test-target recovery as full `1.248` (#16054).
+const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.250";
 
 /// Compact-classified seam cache schema. This cache stores the same
 /// `ClassifiedSeam` envelope shape as the full repo exposure cache, but
@@ -1423,7 +1426,9 @@ const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.246";
 /// `0.242`: same cast and record-field fold as full `1.240` (#14840).
 /// `0.243`: same seam-column arm reading as full `1.241` (#16945).
 /// `0.245`: same variant-arm repair start as full `1.243` (#11111).
-pub(crate) const COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.246";
+/// `0.246`–`0.249` are claimed in flight (#14147, #12529, #18380, #18411).
+/// `0.250`: same committed name-only test-target recovery as full `1.248` (#16054).
+pub(crate) const COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.250";
 
 /// Compact class-count cache used by repo badge rendering. It keys off
 /// the same workspace state as the full fact cache, but stores only
@@ -1670,7 +1675,7 @@ pub(crate) const COUNT_CACHE_SCHEMA_VERSION: &str = "0.2";
 /// `1.71`: stored test assertions admit single-bracket and spaced expect-test
 /// comparisons only with their parsed macro receiver, outside closures (#7878);
 /// `1.70` facts keep the old snapshot oracle kinds.
-/// `1.72`: same committed name-only test-target recovery as full `1.244`
+/// `1.72`: same committed name-only test-target recovery as full `1.248`
 /// (#16054).
 pub(crate) const FILE_FACT_CACHE_SCHEMA_VERSION: &str = "1.72";
 
