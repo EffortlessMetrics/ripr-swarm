@@ -648,3 +648,28 @@ fn ordered_handler_classification_distinguishes_reraise_swallow_and_unknown() ->
     }
     Ok(())
 }
+
+#[test]
+fn decorators_use_imports_that_reached_the_definition() {
+    let extract = |imports: &str| {
+        first(&format!(
+            "{imports}\n@guarded_mark.skip(reason='blocked')\ndef test_fee():\n    assert fee(10) == 30\n"
+        ))
+    };
+    for imports in [
+        "if True:\n    from pytest import mark as guarded_mark",
+        "if False:\n    pass\nelse:\n    from pytest import mark as guarded_mark",
+        "try:\n    from pytest import mark as guarded_mark\nexcept ImportError:\n    raise",
+    ] {
+        assert!(activation_control(&extract(imports)).is_some(), "{imports}");
+    }
+    for imports in [
+        "from custom import marks as guarded_mark\nif False:\n    from pytest import mark as guarded_mark",
+        "from custom import marks as guarded_mark\nif enabled:\n    from pytest import mark as guarded_mark",
+        "try:\n    from pytest import mark as guarded_mark\nexcept ImportError:\n    from custom import marks as guarded_mark",
+        "if True:\n    from pytest import mark as guarded_mark\n    guarded_mark = custom_mark",
+        "if True:\n    from pytest import mark as guarded_mark\nfrom custom import marks as guarded_mark",
+    ] {
+        assert!(activation_control(&extract(imports)).is_none(), "{imports}");
+    }
+}

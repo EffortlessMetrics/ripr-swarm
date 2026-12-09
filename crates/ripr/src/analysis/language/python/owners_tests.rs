@@ -1648,22 +1648,42 @@ pub(super) fn test_imports(
 /// Decorators execute when a declaration is reached. Later imports in its
 /// module/class must not retroactively change the decorator's identity.
 fn apply_definition_import(file: &Path, stmt: &Stmt, imports: &mut Vec<PythonImport>) {
-    if matches!(stmt, Stmt::Import(_) | Stmt::ImportFrom(_)) {
-        for mut import in collect_imports_from_statements(file, std::slice::from_ref(stmt)) {
-            // `import unittest.mock` binds `unittest`, unlike
-            // `import unittest.mock as helper`. Keep this declaration-only
-            // binding model separate from owner/module path identities.
-            if import.source_module.is_empty()
-                && import.alias == import.imported
-                && let Some((root, _)) = import.imported.split_once('.')
-            {
-                let root = root.to_string();
-                import.alias.clone_from(&root);
-                import.imported = root;
-            }
-            imports.retain(|earlier| earlier.alias != import.alias);
-            imports.push(import);
+    // An import in a literal branch runs before the following decorator.
+    // A try body also necessarily completed if every handler re-raises and
+    // execution reached the next declaration. Only read import-only suites.
+    let suite = match stmt {
+        Stmt::Import(_) | Stmt::ImportFrom(_) => std::slice::from_ref(stmt),
+        Stmt::If(branch) => {
+            let Expr::Constant(test) = branch.test.as_ref() else { return };
+            let Constant::Bool(taken) = test.value else { return };
+            if taken { &branch.body } else { &branch.orelse }
         }
+        Stmt::Try(block) if block.orelse.is_empty() && block.finalbody.is_empty()
+            && block.handlers.iter().all(|ast::ExceptHandler::ExceptHandler(handler)| {
+                matches!(handler.body.as_slice(), [Stmt::Raise(raise)] if raise.exc.is_none() && raise.cause.is_none())
+            }) => &block.body,
+        _ => return,
+    };
+    if !suite
+        .iter()
+        .all(|s| matches!(s, Stmt::Import(_) | Stmt::ImportFrom(_)))
+    {
+        return;
+    }
+    for mut import in collect_imports_from_statements(file, suite) {
+        // `import unittest.mock` binds `unittest`, unlike
+        // `import unittest.mock as helper`. Keep this declaration-only
+        // binding model separate from owner/module path identities.
+        if import.source_module.is_empty()
+            && import.alias == import.imported
+            && let Some((root, _)) = import.imported.split_once('.')
+        {
+            let root = root.to_string();
+            import.alias.clone_from(&root);
+            import.imported = root;
+        }
+        imports.retain(|earlier| earlier.alias != import.alias);
+        imports.push(import);
     }
 }
 
