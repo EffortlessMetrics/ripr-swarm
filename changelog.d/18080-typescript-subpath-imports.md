@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript/JavaScript: a test that imports the changed owner through a `package.json` `imports` subpath (`import { clamp } from "#internal/math"`) is now related to it, through the `imports` field of the importer's nearest `package.json`, instead of reading `no_static_path` with "0 related test(s)". Targets that name another package, `null` targets, ambiguous candidates and a nearer manifest without `imports` stay unresolved, and a `tsconfig` `paths` key that claims the specifier still wins (#18080).

@@ -9769,12 +9769,17 @@ tests = [
   "crates/ripr/src/analysis/language/typescript/gap_reach/tests.rs::a_self_import_a_paths_key_claims_but_cannot_resolve_may_reach",
   "crates/ripr/tests/typescript_paths_directory_target.rs::a_directory_target_relates_the_sibling_package_test",
   "crates/ripr/tests/typescript_paths_directory_target.rs::a_resolution_without_directory_lookup_stays_unresolved",
+  "crates/ripr/tests/typescript_subpath_imports.rs::subpath_import_forms_relate_the_importing_test",
+  "crates/ripr/tests/typescript_subpath_imports.rs::unpinnable_subpath_imports_stay_unresolved",
+  "crates/ripr/tests/typescript_subpath_imports.rs::the_nearest_manifest_owns_the_imports_map",
+  "crates/ripr/tests/typescript_subpath_imports.rs::a_tsconfig_paths_key_takes_precedence_over_imports",
 ]
 code = [
   "crates/ripr/src/analysis/language/typescript/tsconfig.rs",
   "crates/ripr/src/analysis/language/typescript/gap_reach.rs",
   "crates/ripr/src/analysis/language/typescript/related_tests.rs",
   "crates/ripr/src/analysis/language/typescript/static_limit.rs",
+  "crates/ripr/src/analysis/language/typescript/workspace_packages.rs",
   "crates/ripr/src/analysis/language/typescript/classifier.rs",
   "crates/ripr/src/analysis/language/typescript/mod.rs",
   "crates/ripr/src/config.rs",

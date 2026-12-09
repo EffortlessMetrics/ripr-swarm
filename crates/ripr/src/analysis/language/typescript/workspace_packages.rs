@@ -26,6 +26,15 @@
 //! The package's own tests importing it by name (#4769, zustand) resolve the
 //! same way: the root `package.json` is one of the manifests.
 //!
+//! Subpath imports (`import { clamp } from '#internal/math'`) resolve through
+//! the `imports` field of the importer's NEAREST `package.json`, as Node and
+//! `tsc` (`node16`/`nodenext`/`bundler`) do: an exact `#` key or the longest
+//! single-`*` pattern key, every string target under any condition a
+//! candidate, the same one-indexed-source rule and `src/` mirror as `exports`.
+//! A target that is not `./`-relative (a package name) is not a workspace
+//! file, so any such target fails the specifier closed. A `tsconfig` `paths`
+//! key that claims the specifier keeps precedence (the caller checks that).
+//!
 //! Anything else fails closed, so the import keeps no relation, as before.
 
 use super::bounded_read::read_config_capped;
@@ -60,6 +69,9 @@ pub(crate) struct WorkspacePackages {
     build_entries: BTreeMap<PathBuf, BuildEntry>,
     /// Normalized workspace-relative paths of the indexed source files.
     sources: BTreeSet<String>,
+    /// Each package directory's `package.json` `imports` object, for `#`
+    /// subpath imports (no `name` needed).
+    imports_by_dir: BTreeMap<PathBuf, serde_json::Map<String, serde_json::Value>>,
 }
 
 impl WorkspacePackages {
@@ -94,6 +106,12 @@ impl WorkspacePackages {
                         source,
                     },
                 );
+            }
+            if let Some(imports) = manifest
+                .get("imports")
+                .and_then(serde_json::Value::as_object)
+            {
+                packages.imports_by_dir.insert(dir.clone(), imports.clone());
             }
             let Some(name) = manifest.get("name").and_then(serde_json::Value::as_str) else {
                 continue;
@@ -150,7 +168,7 @@ impl WorkspacePackages {
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.by_name.is_empty() && self.build_entries.is_empty()
+        self.by_name.is_empty() && self.build_entries.is_empty() && self.imports_by_dir.is_empty()
     }
 
     pub(crate) fn build_source_in(&self, package: &Path) -> Option<&str> {
@@ -240,9 +258,58 @@ impl WorkspacePackages {
             None if subpath == "." => package.entry_fields.clone(),
             None => vec![subpath.clone()],
         };
+        self.unique_source(&package.dir, candidates)
+    }
+
+    /// Resolves a `#` subpath import through the `imports` field of the
+    /// `package.json` nearest to `importer` (workspace-relative or absolute
+    /// under `root`) to one workspace-relative source file. Node stops at
+    /// the nearest manifest, so a nearer `package.json` without `imports`
+    /// resolves nothing rather than consulting an outer one.
+    pub(crate) fn resolve_subpath_import(
+        &self,
+        root: &Path,
+        importer: &Path,
+        specifier: &str,
+    ) -> Option<PathBuf> {
+        if !specifier.starts_with('#') {
+            return None;
+        }
+        let dir = package_root_for_file_path(importer, root)?;
+        let imports = self.imports_by_dir.get(&dir)?;
+        let candidates = pattern_targets(imports, specifier)?;
+        // A bare target is another package, never a file of this one; with
+        // several conditions the loaded one is unknown, so fail closed.
+        if candidates.is_empty() || !candidates.iter().all(|target| target.starts_with("./")) {
+            return None;
+        }
+        // `tsc` reads a `.js`/`.mjs`/`.cjs` target's TypeScript source
+        // beside it (`./src/x.js` -> `./src/x.ts`); both present stays
+        // ambiguous and fails closed.
+        let candidates = candidates
+            .into_iter()
+            .flat_map(|target| {
+                let substituted = [
+                    (".js", ".ts"),
+                    (".js", ".tsx"),
+                    (".mjs", ".mts"),
+                    (".cjs", ".cts"),
+                ]
+                .iter()
+                .filter_map(|(js, ts)| target.strip_suffix(js).map(|stem| format!("{stem}{ts}")))
+                .collect::<Vec<_>>();
+                std::iter::once(target).chain(substituted)
+            })
+            .collect();
+        self.unique_source(&dir, candidates)
+    }
+
+    /// The one indexed source the candidates name below `dir`, else the one
+    /// their `src/` mirrors name when every candidate is build output.
+    fn unique_source(&self, dir: &Path, candidates: Vec<String>) -> Option<PathBuf> {
         let unique = |targets: &mut dyn Iterator<Item = String>| {
             let found: BTreeSet<String> = targets
-                .filter_map(|target| self.source_file_for(&package.dir, &target))
+                .filter_map(|target| self.source_file_for(dir, &target))
                 .collect();
             let mut found = found.into_iter();
             match (found.next(), found.next()) {
@@ -252,7 +319,7 @@ impl WorkspacePackages {
         };
         let any_source = candidates
             .iter()
-            .any(|target| self.source_file_for(&package.dir, target).is_some());
+            .any(|target| self.source_file_for(dir, target).is_some());
         if any_source {
             return unique(&mut candidates.into_iter());
         }
@@ -392,10 +459,19 @@ fn export_targets(exports: &serde_json::Value, subpath: &str) -> Option<Vec<Stri
         // A conditions object for the root entry.
         return (subpath == ".").then(|| string_leaves(exports));
     }
+    pattern_targets(object, subpath)
+}
+
+/// Every string target the `exports`/`imports` key matching `subpath` gives:
+/// an exact key, else the single-`*` pattern key with the longest prefix
+/// (Node's ordering), its capture substituted. `None` when no key matches.
+fn pattern_targets(
+    object: &serde_json::Map<String, serde_json::Value>,
+    subpath: &str,
+) -> Option<Vec<String>> {
     if let Some(value) = object.get(subpath) {
         return Some(string_leaves(value));
     }
-    // Single-`*` pattern keys, longest prefix first (Node's ordering).
     let mut best: Option<(&str, String, &serde_json::Value)> = None;
     for (key, value) in object {
         let Some((prefix, suffix)) = key.split_once('*') else {
