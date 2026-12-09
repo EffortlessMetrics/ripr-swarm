@@ -1,0 +1,3092 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.effortlessmetrics.dev/ripr/repo-exposure.schema.json",
+  "title": "ripr repo exposure report",
+  "description": "The classified repository seam inventory written by `ripr check --format repo-exposure-json` and by `ripr pilot` (`repo-exposure.json`), including the analysis refusal the format renders (`run_status: \"refused\"`, #7332). A `ripr check` document carries the `artifact` envelope; a `ripr pilot` document has none and may be cut by the pilot seam or byte budget. Read `run_status` before treating counts as complete-repo totals. A conforming document says nothing about whether a grip class or evidence record is right. Argv parse errors print the shared CLI refusal envelope instead (schemas/ripr/cli-refusal.schema.json).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "scope",
+    "run_status",
+    "metrics",
+    "seams"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "0.5"
+    },
+    "artifact": {
+      "$ref": "#/$defs/artifact"
+    },
+    "source_subject": {
+      "$ref": "#/$defs/source_subject"
+    },
+    "analysis_inputs": {
+      "$ref": "#/$defs/analysis_inputs"
+    },
+    "scope": {
+      "const": "repo"
+    },
+    "run_status": {
+      "enum": [
+        "complete",
+        "seam_limit_applied",
+        "limited_declined_files",
+        "limited_seam_evidence",
+        "limited_repo_exposure_bytes",
+        "refused"
+      ]
+    },
+    "limitations": {
+      "type": "array",
+      "minItems": 1
+    },
+    "owner_opt_outs": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "withheld",
+        "reason",
+        "seam_ids",
+        "owners"
+      ],
+      "properties": {
+        "withheld": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "reason": {
+          "enum": [
+            "owner_mutants_skip"
+          ]
+        },
+        "seam_ids": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{16}$"
+          }
+        },
+        "owners": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "metrics": {
+      "$ref": "#/$defs/metrics"
+    },
+    "seams": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/seam"
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "run_status": {
+            "const": "refused"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "limitations"
+        ],
+        "properties": {
+          "artifact": false,
+          "source_subject": false,
+          "analysis_inputs": false,
+          "owner_opt_outs": false,
+          "limitations": {
+            "maxItems": 1,
+            "items": {
+              "$ref": "#/$defs/refusal_limitation"
+            }
+          },
+          "metrics": {
+            "properties": {
+              "seams_total": {
+                "const": 0
+              },
+              "headline_eligible": {
+                "const": 0
+              },
+              "strongly_gripped": {
+                "const": 0
+              },
+              "weakly_gripped": {
+                "const": 0
+              },
+              "ungripped": {
+                "const": 0
+              },
+              "reachable_unrevealed": {
+                "const": 0
+              },
+              "activation_unknown": {
+                "const": 0
+              },
+              "propagation_unknown": {
+                "const": 0
+              },
+              "observation_unknown": {
+                "const": 0
+              },
+              "discrimination_unknown": {
+                "const": 0
+              },
+              "opaque": {
+                "const": 0
+              },
+              "intentional": {
+                "const": 0
+              },
+              "suppressed": {
+                "const": 0
+              }
+            }
+          },
+          "seams": {
+            "maxItems": 0
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "limitations": {
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/limitation_seam_limit"
+                },
+                {
+                  "$ref": "#/$defs/limitation_pilot_budget"
+                },
+                {
+                  "$ref": "#/$defs/limitation_byte_bound"
+                },
+                {
+                  "$ref": "#/$defs/limitation_evidence_limitation"
+                },
+                {
+                  "$ref": "#/$defs/limitation_typescript"
+                },
+                {
+                  "$ref": "#/$defs/limitation_python"
+                },
+                {
+                  "$ref": "#/$defs/limitation_generated_skip"
+                },
+                {
+                  "$ref": "#/$defs/limitation_declined"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "run_status": {
+            "const": "seam_limit_applied"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "limitations"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "run_status": {
+            "const": "limited_declined_files"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "limitations"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "run_status": {
+            "const": "limited_seam_evidence"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "limitations"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "run_status": {
+            "const": "limited_repo_exposure_bytes"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "limitations"
+        ]
+      }
+    }
+  ],
+  "$defs": {
+    "artifact": {
+      "description": "Producer identity and content-commitment envelope (#6609, ADR 0019) that `ripr check --format repo-exposure-json` writes; `ripr agent verify` binds to it. `repository.head` and `analysis.worktree` read `unavailable` when the producer cannot resolve Git. `content_sha256` commits the emitted bytes with the digest replaced by a fixed placeholder; it is a commitment, not a proof of correctness.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "schema_version",
+        "canonicalization",
+        "generated_at",
+        "producer",
+        "repository",
+        "analysis",
+        "snapshot_identity",
+        "content_sha256"
+      ],
+      "properties": {
+        "kind": {
+          "const": "repo_exposure"
+        },
+        "schema_version": {
+          "const": "1"
+        },
+        "canonicalization": {
+          "const": "raw_json_placeholder_v1"
+        },
+        "generated_at": {
+          "type": "string",
+          "pattern": "^(unix_ms:[0-9]+|unavailable)$"
+        },
+        "producer": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "tool",
+            "version"
+          ],
+          "properties": {
+            "tool": {
+              "const": "ripr"
+            },
+            "version": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "repository": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "root",
+            "head"
+          ],
+          "properties": {
+            "root": {
+              "type": "string",
+              "minLength": 1
+            },
+            "head": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "analysis": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "format",
+            "mode",
+            "base_revision",
+            "input_identity",
+            "command",
+            "profile",
+            "worktree"
+          ],
+          "properties": {
+            "format": {
+              "const": "repo-exposure-json"
+            },
+            "mode": {
+              "enum": [
+                "instant",
+                "draft",
+                "fast",
+                "deep",
+                "ready"
+              ]
+            },
+            "base_revision": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "minLength": 1
+            },
+            "input_identity": {
+              "type": "string",
+              "minLength": 1
+            },
+            "command": {
+              "const": "ripr check --format repo-exposure-json"
+            },
+            "profile": {
+              "enum": [
+                "instant",
+                "draft",
+                "fast",
+                "deep",
+                "ready"
+              ]
+            },
+            "worktree": {
+              "enum": [
+                "clean",
+                "dirty",
+                "unavailable"
+              ]
+            }
+          }
+        },
+        "snapshot_identity": {
+          "type": "string",
+          "pattern": "^snapshot:"
+        },
+        "content_sha256": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        }
+      }
+    },
+    "source_subject": {
+      "description": "Content digests, read in this analysis run, of every workspace file a seam entry names (#4544), and, when the run captured a Rust corpus key, the `corpus` identity a gap ledger's coverage disclosure carries. `files` may be empty only beside a `corpus`. A `digest` is null when the named file does not exist.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "digest_algorithm",
+        "files"
+      ],
+      "properties": {
+        "digest_algorithm": {
+          "const": "sha256"
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "path",
+              "digest"
+            ],
+            "properties": {
+              "path": {
+                "type": "string",
+                "minLength": 1
+              },
+              "digest": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              }
+            }
+          }
+        },
+        "corpus": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "scope",
+            "cache_schema_version",
+            "files_content_hash"
+          ],
+          "properties": {
+            "scope": {
+              "const": "rust_workspace"
+            },
+            "cache_schema_version": {
+              "type": "string",
+              "minLength": 1
+            },
+            "files_content_hash": {
+              "type": "string",
+              "minLength": 1
+            },
+            "analyzed_production_files": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        }
+      },
+      "if": {
+        "not": {
+          "required": [
+            "corpus"
+          ]
+        }
+      },
+      "then": {
+        "properties": {
+          "files": {
+            "minItems": 1
+          }
+        }
+      }
+    },
+    "analysis_inputs": {
+      "description": "The non-Rust-source analysis input identity of the producer cache key (#9599): 64-bit FNV hashes of the classified config, test-intent file, suppressions file, `RIPR_CFG_FEATURES`, Cargo workspace manifests, lockfile and toolchain label, plus the analyzer build identity.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "cfg_features_hash",
+        "config_hash",
+        "test_intent_hash",
+        "suppressions_hash",
+        "workspace_manifests_hash",
+        "lockfile_hash",
+        "toolchain_hash",
+        "analyzer_version"
+      ],
+      "properties": {
+        "cfg_features_hash": {
+          "type": "string",
+          "minLength": 1
+        },
+        "config_hash": {
+          "type": "string",
+          "minLength": 1
+        },
+        "test_intent_hash": {
+          "type": "string",
+          "minLength": 1
+        },
+        "suppressions_hash": {
+          "type": "string",
+          "minLength": 1
+        },
+        "workspace_manifests_hash": {
+          "type": "string",
+          "minLength": 1
+        },
+        "lockfile_hash": {
+          "type": "string",
+          "minLength": 1
+        },
+        "toolchain_hash": {
+          "type": "string",
+          "minLength": 1
+        },
+        "analyzer_version": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "metrics": {
+      "description": "Totals over the rendered seams plus one count per grip class; every class is present even when zero. A pilot document cut by its byte budget also names that population and the true total.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "seams_total",
+        "headline_eligible",
+        "strongly_gripped",
+        "weakly_gripped",
+        "ungripped",
+        "reachable_unrevealed",
+        "activation_unknown",
+        "propagation_unknown",
+        "observation_unknown",
+        "discrimination_unknown",
+        "opaque",
+        "intentional",
+        "suppressed"
+      ],
+      "dependentRequired": {
+        "population": [
+          "population_seams_total"
+        ],
+        "population_seams_total": [
+          "population"
+        ]
+      },
+      "properties": {
+        "seams_total": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "headline_eligible": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "population": {
+          "const": "byte_bound_kept_seams"
+        },
+        "population_seams_total": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "strongly_gripped": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "weakly_gripped": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "ungripped": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "reachable_unrevealed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "activation_unknown": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "propagation_unknown": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "observation_unknown": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "discrimination_unknown": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "opaque": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "intentional": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "suppressed": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "seam": {
+      "description": "One classified seam. The location fields follow the repo seam inventory (`repo-seams.schema.json`): `column`, `end_line` and `end_column` appear together or not at all. `headline_eligible` follows `grip_class`. `related_tests` is capped at 8 entries; `related_tests_total` is the uncapped count. `evidence_record` is the Lane 1 projection shared with the agent packet documents.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "seam_id",
+        "kind",
+        "file",
+        "line",
+        "owner",
+        "expression",
+        "grip_class",
+        "headline_eligible",
+        "evidence",
+        "related_tests_total",
+        "related_tests",
+        "observed_values",
+        "missing_discriminators",
+        "evidence_record"
+      ],
+      "dependentRequired": {
+        "column": [
+          "end_line",
+          "end_column"
+        ],
+        "end_line": [
+          "column",
+          "end_column"
+        ],
+        "end_column": [
+          "column",
+          "end_line"
+        ]
+      },
+      "properties": {
+        "seam_id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{16}$"
+        },
+        "kind": {
+          "enum": [
+            "predicate_boundary",
+            "error_variant",
+            "return_value",
+            "field_construction",
+            "side_effect",
+            "match_arm",
+            "call_presence"
+          ]
+        },
+        "file": {
+          "type": "string",
+          "minLength": 1
+        },
+        "line": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "column": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "end_line": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "end_column": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "owner": {
+          "type": "string",
+          "minLength": 1
+        },
+        "expression": {
+          "type": "string"
+        },
+        "grip_class": {
+          "enum": [
+            "strongly_gripped",
+            "weakly_gripped",
+            "ungripped",
+            "reachable_unrevealed",
+            "activation_unknown",
+            "propagation_unknown",
+            "observation_unknown",
+            "discrimination_unknown",
+            "opaque",
+            "intentional",
+            "suppressed"
+          ]
+        },
+        "headline_eligible": {
+          "type": "boolean"
+        },
+        "evidence": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "reach",
+            "activate",
+            "propagate",
+            "observe",
+            "discriminate"
+          ],
+          "properties": {
+            "reach": {
+              "enum": [
+                "yes",
+                "weak",
+                "no",
+                "unknown",
+                "opaque",
+                "not_applicable"
+              ]
+            },
+            "activate": {
+              "enum": [
+                "yes",
+                "weak",
+                "no",
+                "unknown",
+                "opaque",
+                "not_applicable"
+              ]
+            },
+            "propagate": {
+              "enum": [
+                "yes",
+                "weak",
+                "no",
+                "unknown",
+                "opaque",
+                "not_applicable"
+              ]
+            },
+            "observe": {
+              "enum": [
+                "yes",
+                "weak",
+                "no",
+                "unknown",
+                "opaque",
+                "not_applicable"
+              ]
+            },
+            "discriminate": {
+              "enum": [
+                "yes",
+                "weak",
+                "no",
+                "unknown",
+                "opaque",
+                "not_applicable"
+              ]
+            }
+          }
+        },
+        "related_tests_total": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "related_tests": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "$ref": "#/$defs/related_test"
+          }
+        },
+        "observed_values": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "missing_discriminators": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "value",
+              "reason"
+            ],
+            "properties": {
+              "value": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "evidence_record": {
+          "$ref": "#/$defs/evidence_record"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "grip_class": {
+                "enum": [
+                  "weakly_gripped",
+                  "ungripped",
+                  "reachable_unrevealed",
+                  "activation_unknown",
+                  "propagation_unknown",
+                  "observation_unknown",
+                  "discrimination_unknown"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "headline_eligible": {
+                "const": true
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "headline_eligible": {
+                "const": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    "related_test": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "file",
+        "line",
+        "oracle_kind",
+        "oracle_strength",
+        "evidence_summary",
+        "relation_reason",
+        "relation_confidence"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "file": {
+          "type": "string",
+          "minLength": 1
+        },
+        "line": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "oracle_kind": {
+          "enum": [
+            "exact_value",
+            "exact_error_variant",
+            "whole_object_equality",
+            "snapshot",
+            "relational_check",
+            "broad_error",
+            "smoke_only",
+            "mock_expectation",
+            "guarded_result_match",
+            "unknown"
+          ]
+        },
+        "oracle_strength": {
+          "enum": [
+            "strong",
+            "medium",
+            "weak",
+            "smoke",
+            "none",
+            "unknown"
+          ]
+        },
+        "evidence_summary": {
+          "type": "string"
+        },
+        "relation_reason": {
+          "enum": [
+            "direct_owner_call",
+            "helper_owner_call",
+            "assertion_target_affinity",
+            "same_test_file",
+            "same_module",
+            "owner_named_test",
+            "import_path_affinity",
+            "fixture_owner_affinity",
+            "weak_token_substring",
+            "re_export_chain_followed",
+            "seam_callee_call"
+          ]
+        },
+        "relation_confidence": {
+          "enum": [
+            "high",
+            "medium",
+            "low",
+            "opaque"
+          ]
+        }
+      }
+    },
+    "refusal_limitation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "category",
+        "repair_route",
+        "message"
+      ],
+      "properties": {
+        "category": {
+          "type": "string",
+          "minLength": 1
+        },
+        "repair_route": {
+          "type": "string",
+          "minLength": 1
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "limitation_seam_limit": {
+      "description": "The inventory cap cut the reported seams.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "category",
+        "seams_analyzed",
+        "seams_total",
+        "limit_source",
+        "control",
+        "repair_route"
+      ],
+      "properties": {
+        "category": {
+          "const": "repo_seam_limit_applied"
+        },
+        "seams_analyzed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "seams_total": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "limit_source": {
+          "enum": [
+            "default",
+            "configured"
+          ]
+        },
+        "control": {
+          "const": "RIPR_REPO_EXPOSURE_SEAM_LIMIT"
+        },
+        "repair_route": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "limitation_pilot_budget": {
+      "description": "The `ripr pilot` seam budget cut the reported seams.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "category",
+        "seams_analyzed",
+        "seams_total",
+        "limit_source",
+        "control",
+        "repair_route"
+      ],
+      "properties": {
+        "category": {
+          "const": "pilot_seam_budget_applied"
+        },
+        "seams_analyzed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "seams_total": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "limit_source": {
+          "enum": [
+            "default",
+            "configured"
+          ]
+        },
+        "control": {
+          "const": "RIPR_PILOT_SEAM_BUDGET"
+        },
+        "repair_route": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "limitation_byte_bound": {
+      "description": "The `ripr pilot` byte budget cut `seams[]`.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "category",
+        "seams_rendered",
+        "seams_total",
+        "seams_skipped_over_budget",
+        "selection_order",
+        "seam_bytes_rendered",
+        "byte_budget",
+        "limit_source",
+        "control",
+        "repair_route"
+      ],
+      "properties": {
+        "category": {
+          "const": "pilot_repo_exposure_byte_bound_applied"
+        },
+        "seams_rendered": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "seams_total": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "seams_skipped_over_budget": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "selection_order": {
+          "const": "current_change_then_pilot_rank_then_inventory"
+        },
+        "seam_bytes_rendered": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "byte_budget": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "limit_source": {
+          "enum": [
+            "default",
+            "configured"
+          ]
+        },
+        "control": {
+          "const": "RIPR_PILOT_REPO_EXPOSURE_BYTES"
+        },
+        "repair_route": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "limitation_evidence_limitation": {
+      "description": "A seam-evidence pass limitation (#13340): `producer_failure` is pass-wide and names no path; a skipped unreadable path (`language_scope_unsupported`, #13624) carries `scope: \"path\"` and the `path`.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "category",
+        "producer_stage",
+        "scope",
+        "repair_route"
+      ],
+      "properties": {
+        "category": {
+          "not": {
+            "enum": [
+              "repo_seam_limit_applied",
+              "pilot_seam_budget_applied",
+              "pilot_repo_exposure_byte_bound_applied",
+              "typescript_diff_first",
+              "python_diff_first",
+              "generated_rust_source_skipped",
+              "rust_files_declined"
+            ]
+          },
+          "type": "string",
+          "minLength": 1
+        },
+        "producer_stage": {
+          "type": "string",
+          "minLength": 1
+        },
+        "scope": {
+          "enum": [
+            "path",
+            "pass_wide"
+          ]
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "detail": {
+          "type": "string"
+        },
+        "repair_route": {
+          "type": "string"
+        }
+      },
+      "if": {
+        "properties": {
+          "scope": {
+            "const": "path"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "path"
+        ]
+      },
+      "else": {
+        "properties": {
+          "path": false
+        }
+      }
+    },
+    "limitation_typescript": {
+      "description": "Guidance for a TypeScript-predominant workspace with no Rust seams; `run_status` stays `complete`.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "category",
+        "ts_file_count",
+        "typescript_readiness",
+        "repair_route"
+      ],
+      "properties": {
+        "category": {
+          "const": "typescript_diff_first"
+        },
+        "ts_file_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "typescript_readiness": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "source",
+            "authority_boundary",
+            "analysis_model",
+            "source_file_count",
+            "test_file_count",
+            "package_root_count",
+            "package_confidence",
+            "runner_status",
+            "verify_command_count",
+            "top_blocker",
+            "non_claims"
+          ],
+          "properties": {
+            "source": {
+              "const": "repo_exposure_typescript_readiness.v1"
+            },
+            "authority_boundary": {
+              "const": "preview_advisory_only"
+            },
+            "analysis_model": {
+              "const": "diff_first"
+            },
+            "source_file_count": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "test_file_count": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "package_root_count": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "package_confidence": {
+              "enum": [
+                "none",
+                "low",
+                "medium",
+                "high"
+              ]
+            },
+            "runner_status": {
+              "enum": [
+                "no_tests_detected",
+                "resolved",
+                "partial",
+                "unresolved"
+              ]
+            },
+            "verify_command_count": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "top_blocker": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "minLength": 1
+            },
+            "non_claims": {
+              "const": [
+                "no full-repo TypeScript seam model",
+                "no runtime TypeScript execution",
+                "no gate or badge authority"
+              ]
+            }
+          }
+        },
+        "repair_route": {
+          "const": "TypeScript is analyzed diff-first; run 'ripr check' or '--diff <file>' to evaluate changed TypeScript behavior. Full-repo TypeScript exposure is not yet modeled (named limitation)."
+        }
+      }
+    },
+    "limitation_python": {
+      "description": "Guidance for a Python workspace with no Rust seams; `run_status` stays `complete`.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "category",
+        "python_file_count",
+        "authority_boundary",
+        "analysis_model",
+        "non_claims",
+        "repair_route"
+      ],
+      "properties": {
+        "category": {
+          "const": "python_diff_first"
+        },
+        "python_file_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "authority_boundary": {
+          "const": "preview_advisory_only"
+        },
+        "analysis_model": {
+          "const": "diff_first"
+        },
+        "non_claims": {
+          "const": [
+            "no Python seams in this inventory",
+            "no Python test execution",
+            "no gate or badge authority"
+          ]
+        },
+        "repair_route": {
+          "const": "Python changed behavior is reviewed diff-first on this seam report; run 'ripr check' or '--diff <file>' to evaluate it. This report counts Rust and Perl seams only and does not render Python findings, so a zero-seam result is not a clean Python result (named limitation)."
+        }
+      }
+    },
+    "limitation_generated_skip": {
+      "description": "Generated Rust that `ripr check` also skips; `run_status` stays `complete`. At most three paths are listed; `skipped_files_omitted` counts the rest.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "category",
+        "skipped_file_count",
+        "skipped_files",
+        "repair_route",
+        "detail"
+      ],
+      "properties": {
+        "category": {
+          "const": "generated_rust_source_skipped"
+        },
+        "skipped_file_count": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "skipped_files": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 3,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "skipped_files_omitted": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "repair_route": {
+          "type": "string",
+          "minLength": 1
+        },
+        "detail": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "limitation_declined": {
+      "description": "Rust files a parse limit declined (#9308); their seams are under-credited.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "category",
+        "declined_file_count",
+        "declined_files",
+        "repair_route",
+        "detail"
+      ],
+      "properties": {
+        "category": {
+          "const": "rust_files_declined"
+        },
+        "declined_file_count": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "declined_files": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 3,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "path",
+              "reason"
+            ],
+            "properties": {
+              "path": {
+                "type": "string",
+                "minLength": 1
+              },
+              "reason": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        },
+        "declined_files_omitted": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "repair_route": {
+          "type": "string",
+          "minLength": 1
+        },
+        "detail": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "evidence_record": {
+      "description": "The seam's Lane 1 evidence record (its own `schema_version` `0.1`).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "seam_id",
+        "canonical_gap_id",
+        "canonical_gap_group_size",
+        "canonical_gap_reason",
+        "raw_findings",
+        "canonical_item",
+        "owner",
+        "location",
+        "seam_kind",
+        "grip_class",
+        "headline_eligible",
+        "evidence_path",
+        "observed_values",
+        "missing_discriminators",
+        "related_tests_total",
+        "related_tests",
+        "recommendation",
+        "actionability",
+        "calibration",
+        "static_limitations",
+        "presentation_text"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": "0.1"
+        },
+        "seam_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "canonical_gap_id": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        },
+        "canonical_gap_group_size": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "integer",
+              "minimum": 1
+            }
+          ]
+        },
+        "canonical_gap_reason": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        },
+        "raw_findings": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "language",
+              "language_status",
+              "file",
+              "line",
+              "kind",
+              "expression",
+              "probe_kind",
+              "source_id",
+              "evidence_record_ref"
+            ],
+            "properties": {
+              "language": {
+                "const": "rust"
+              },
+              "language_status": {
+                "const": "stable"
+              },
+              "file": {
+                "type": "string",
+                "minLength": 1
+              },
+              "line": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "kind": {
+                "type": "string",
+                "minLength": 1
+              },
+              "expression": {
+                "type": "string",
+                "minLength": 1
+              },
+              "probe_kind": {
+                "type": "string",
+                "minLength": 1
+              },
+              "source_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "evidence_record_ref": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        },
+        "canonical_item": {
+          "$ref": "#/$defs/canonical_item"
+        },
+        "owner": {
+          "type": "string",
+          "minLength": 1
+        },
+        "location": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "file",
+            "line"
+          ],
+          "properties": {
+            "file": {
+              "type": "string",
+              "minLength": 1
+            },
+            "line": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
+        "seam_kind": {
+          "type": "string",
+          "minLength": 1
+        },
+        "grip_class": {
+          "type": "string",
+          "minLength": 1
+        },
+        "headline_eligible": {
+          "type": "boolean"
+        },
+        "evidence_path": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "reach",
+            "activate",
+            "propagate",
+            "observe",
+            "discriminate"
+          ],
+          "properties": {
+            "reach": {
+              "$ref": "#/$defs/stage"
+            },
+            "activate": {
+              "$ref": "#/$defs/stage"
+            },
+            "propagate": {
+              "$ref": "#/$defs/stage"
+            },
+            "observe": {
+              "$ref": "#/$defs/stage"
+            },
+            "discriminate": {
+              "$ref": "#/$defs/stage"
+            }
+          }
+        },
+        "observed_values": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "value",
+              "line",
+              "text",
+              "context"
+            ],
+            "properties": {
+              "value": {
+                "type": "string",
+                "minLength": 1
+              },
+              "line": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "text": {
+                "type": "string",
+                "minLength": 1
+              },
+              "context": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        },
+        "missing_discriminators": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "value",
+              "reason",
+              "flow_sink"
+            ],
+            "properties": {
+              "value": {
+                "type": "string",
+                "minLength": 1
+              },
+              "reason": {
+                "type": "string",
+                "minLength": 1
+              },
+              "flow_sink": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "kind",
+                      "text",
+                      "line",
+                      "owner"
+                    ],
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "text": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "line": {
+                        "type": "integer",
+                        "minimum": 1
+                      },
+                      "owner": {
+                        "oneOf": [
+                          {
+                            "type": "null"
+                          },
+                          {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        ]
+                      }
+                    }
+                  }
+                ]
+              },
+              "drafted_boundary": {
+                "$ref": "#/$defs/drafted_boundary"
+              }
+            }
+          }
+        },
+        "related_tests_total": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "related_tests": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/record_related_test"
+          }
+        },
+        "recommendation": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "action",
+            "reason",
+            "recommended_test",
+            "nearest_test_to_imitate",
+            "candidate_values",
+            "assertion_shape",
+            "verify_command"
+          ],
+          "properties": {
+            "action": {
+              "enum": [
+                "write_targeted_test",
+                "inspect_static_limitation",
+                "no_action"
+              ]
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1
+            },
+            "recommended_test": {
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "name",
+                    "file",
+                    "reason"
+                  ],
+                  "properties": {
+                    "name": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "file": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "reason": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                }
+              ]
+            },
+            "nearest_test_to_imitate": {
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "#/$defs/record_related_test"
+                }
+              ]
+            },
+            "candidate_values": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/value_reason"
+              }
+            },
+            "assertion_shape": {
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "kind",
+                    "example"
+                  ],
+                  "properties": {
+                    "kind": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "example": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                }
+              ]
+            },
+            "verify_command": {
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "string",
+                  "minLength": 1
+                }
+              ]
+            }
+          }
+        },
+        "actionability": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "class",
+            "reason",
+            "has_concrete_guidance",
+            "signals"
+          ],
+          "properties": {
+            "class": {
+              "enum": [
+                "static_limitation",
+                "not_policy_relevant",
+                "actionable_assertion_upgrade",
+                "actionable_related_test_extension",
+                "actionable_focused_test",
+                "needs_human_design"
+              ]
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1
+            },
+            "has_concrete_guidance": {
+              "type": "boolean"
+            },
+            "signals": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "missing_discriminator",
+                "candidate_value",
+                "assertion_shape",
+                "related_test",
+                "recommended_test_target",
+                "verification_command"
+              ],
+              "properties": {
+                "missing_discriminator": {
+                  "type": "boolean"
+                },
+                "candidate_value": {
+                  "type": "boolean"
+                },
+                "assertion_shape": {
+                  "type": "boolean"
+                },
+                "related_test": {
+                  "type": "boolean"
+                },
+                "recommended_test_target": {
+                  "type": "boolean"
+                },
+                "verification_command": {
+                  "type": "boolean"
+                }
+              }
+            }
+          }
+        },
+        "calibration": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "availability",
+            "confidence",
+            "agreement"
+          ],
+          "properties": {
+            "availability": {
+              "const": "not_imported"
+            },
+            "confidence": {
+              "const": "unknown"
+            },
+            "agreement": {
+              "const": "no_runtime_data"
+            }
+          }
+        },
+        "static_limitations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/static_limitation"
+          }
+        },
+        "presentation_text": {
+          "description": "The packet's evidence record carries no presentation text.",
+          "type": "null"
+        },
+        "statically_contradicted_related_tests": {
+          "description": "Present only while related tests statically contradict the seam; counts the full related set, not the capped `related_tests` list.",
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "actionability": {
+                "properties": {
+                  "has_concrete_guidance": {
+                    "const": true
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "actionability": {
+                "properties": {
+                  "class": {
+                    "enum": [
+                      "actionable_assertion_upgrade",
+                      "actionable_related_test_extension",
+                      "actionable_focused_test"
+                    ]
+                  }
+                }
+              },
+              "recommendation": {
+                "properties": {
+                  "action": {
+                    "const": "write_targeted_test"
+                  },
+                  "recommended_test": {
+                    "type": "object"
+                  }
+                }
+              },
+              "canonical_item": {
+                "properties": {
+                  "gap_state": {
+                    "const": "actionable"
+                  }
+                }
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "recommendation": {
+                "properties": {
+                  "action": {
+                    "enum": [
+                      "inspect_static_limitation",
+                      "no_action"
+                    ]
+                  },
+                  "recommended_test": {
+                    "type": "null"
+                  },
+                  "assertion_shape": {
+                    "type": "null"
+                  }
+                }
+              },
+              "canonical_item": {
+                "properties": {
+                  "gap_state": {
+                    "enum": [
+                      "already_observed",
+                      "internal_only",
+                      "static_limitation",
+                      "unknown"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "actionability": {
+                "properties": {
+                  "class": {
+                    "const": "static_limitation"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "recommendation": {
+                "properties": {
+                  "action": {
+                    "const": "inspect_static_limitation"
+                  }
+                }
+              },
+              "canonical_item": {
+                "properties": {
+                  "gap_state": {
+                    "const": "static_limitation"
+                  }
+                }
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "recommendation": {
+                "properties": {
+                  "action": {
+                    "enum": [
+                      "write_targeted_test",
+                      "no_action"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "actionability": {
+                "properties": {
+                  "class": {
+                    "const": "actionable_focused_test"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "canonical_item": {
+                "properties": {
+                  "actionability": {
+                    "enum": [
+                      "add_focused_test"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "actionability": {
+                "properties": {
+                  "class": {
+                    "const": "actionable_assertion_upgrade"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "canonical_item": {
+                "properties": {
+                  "actionability": {
+                    "enum": [
+                      "upgrade_assertion"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "actionability": {
+                "properties": {
+                  "class": {
+                    "const": "actionable_related_test_extension"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "canonical_item": {
+                "properties": {
+                  "actionability": {
+                    "enum": [
+                      "extend_related_test"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "actionability": {
+                "properties": {
+                  "class": {
+                    "const": "static_limitation"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "canonical_item": {
+                "properties": {
+                  "actionability": {
+                    "enum": [
+                      "static_limitation"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "actionability": {
+                "properties": {
+                  "class": {
+                    "const": "not_policy_relevant"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "canonical_item": {
+                "properties": {
+                  "actionability": {
+                    "enum": [
+                      "already_observed",
+                      "no_action",
+                      "unknown"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "actionability": {
+                "properties": {
+                  "class": {
+                    "const": "needs_human_design"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "canonical_item": {
+                "properties": {
+                  "actionability": {
+                    "enum": [
+                      "unknown"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "canonical_gap_id": {
+                "type": "null"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "canonical_gap_group_size": {
+                "type": "null"
+              },
+              "canonical_gap_reason": {
+                "type": "null"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "canonical_gap_group_size": {
+                "type": "integer"
+              },
+              "canonical_gap_reason": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "canonical_item": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "canonical_gap_id",
+        "raw_group_size",
+        "canonical_item_kind",
+        "evidence_class",
+        "gap_state",
+        "actionability",
+        "group_reason",
+        "primary_anchor",
+        "raw_spans",
+        "static_limitations",
+        "why",
+        "recommended_repair",
+        "repair_route",
+        "related_test",
+        "verify_command",
+        "receipt_command",
+        "repair_command",
+        "command_specs",
+        "confidence"
+      ],
+      "properties": {
+        "canonical_gap_id": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        },
+        "raw_group_size": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "canonical_item_kind": {
+          "enum": [
+            "gap",
+            "observed",
+            "no_action",
+            "limitation",
+            "evidence"
+          ]
+        },
+        "evidence_class": {
+          "type": "string",
+          "minLength": 1
+        },
+        "gap_state": {
+          "enum": [
+            "actionable",
+            "already_observed",
+            "internal_only",
+            "static_limitation",
+            "unknown"
+          ]
+        },
+        "actionability": {
+          "enum": [
+            "add_focused_test",
+            "upgrade_assertion",
+            "extend_related_test",
+            "static_limitation",
+            "already_observed",
+            "no_action",
+            "unknown"
+          ]
+        },
+        "group_reason": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        },
+        "primary_anchor": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "file",
+                "line",
+                "kind",
+                "source_id",
+                "reason"
+              ],
+              "properties": {
+                "file": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "line": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "kind": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "source_id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "reason": {
+                  "enum": [
+                    "canonical_group_primary_raw_finding",
+                    "record_location"
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        "raw_spans": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "file",
+              "start_line",
+              "end_line",
+              "kind",
+              "source_id"
+            ],
+            "properties": {
+              "file": {
+                "type": "string",
+                "minLength": 1
+              },
+              "start_line": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "end_line": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "kind": {
+                "type": "string",
+                "minLength": 1
+              },
+              "source_id": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        },
+        "static_limitations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/static_limitation"
+          }
+        },
+        "why": {
+          "type": "string",
+          "minLength": 1
+        },
+        "recommended_repair": {
+          "type": "string",
+          "minLength": 1
+        },
+        "repair_route": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "repair_kind",
+                "target_test_type",
+                "suggested_assertion"
+              ],
+              "properties": {
+                "repair_kind": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "target_test_type": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "suggested_assertion": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          ]
+        },
+        "related_test": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "name",
+                "file",
+                "line",
+                "reason"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "file": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "line": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "reason": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          ]
+        },
+        "verify_command": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        },
+        "receipt_command": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        },
+        "repair_command": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        },
+        "command_specs": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "verify",
+            "receipt"
+          ],
+          "properties": {
+            "verify": {
+              "if": {
+                "type": "null"
+              },
+              "else": {
+                "allOf": [
+                  {
+                    "$ref": "#/$defs/command_spec"
+                  },
+                  {
+                    "properties": {
+                      "role": {
+                        "const": "verify"
+                      },
+                      "authority_boundary": {
+                        "const": "verification_route_only"
+                      }
+                    }
+                  }
+                ]
+              }
+            },
+            "receipt": {
+              "if": {
+                "type": "null"
+              },
+              "else": {
+                "allOf": [
+                  {
+                    "$ref": "#/$defs/command_spec"
+                  },
+                  {
+                    "properties": {
+                      "role": {
+                        "const": "receipt"
+                      },
+                      "authority_boundary": {
+                        "const": "receipt_route_only"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "confidence": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "basis",
+            "notes"
+          ],
+          "properties": {
+            "basis": {
+              "enum": [
+                "static_only",
+                "unknown"
+              ]
+            },
+            "notes": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "gap_state": {
+                "const": "actionable"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "canonical_item_kind": {
+                "const": "gap"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "gap_state": {
+                "const": "already_observed"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "canonical_item_kind": {
+                "const": "observed"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "gap_state": {
+                "const": "internal_only"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "canonical_item_kind": {
+                "const": "no_action"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "gap_state": {
+                "const": "static_limitation"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "canonical_item_kind": {
+                "const": "limitation"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "gap_state": {
+                "const": "unknown"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "canonical_item_kind": {
+                "const": "evidence"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "gap_state": {
+                "const": "actionable"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "command_specs": {
+                "properties": {
+                  "receipt": {
+                    "type": "object"
+                  }
+                }
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "command_specs": {
+                "properties": {
+                  "receipt": {
+                    "type": "null"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "gap_state": {
+                "const": "unknown"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "confidence": {
+                "properties": {
+                  "basis": {
+                    "const": "unknown"
+                  }
+                }
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "confidence": {
+                "properties": {
+                  "basis": {
+                    "const": "static_only"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "group_reason": {
+                "type": "null"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "primary_anchor": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "properties": {
+                      "reason": {
+                        "const": "record_location"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "primary_anchor": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "properties": {
+                      "reason": {
+                        "const": "canonical_group_primary_raw_finding"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      ]
+    },
+    "static_limitation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "stage",
+        "state",
+        "reason",
+        "category",
+        "repair_route"
+      ],
+      "properties": {
+        "stage": {
+          "type": "string",
+          "minLength": 1
+        },
+        "state": {
+          "type": "string",
+          "minLength": 1
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1
+        },
+        "repair_route": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "command_spec": {
+      "description": "A typed command route, the shape `repair-assurance.schema.json` publishes as `command_spec`.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "command_id",
+        "role",
+        "execution_mode",
+        "program",
+        "args",
+        "working_directory",
+        "env_set",
+        "env_passthrough",
+        "timeout_ms",
+        "stdin",
+        "cancellation",
+        "network",
+        "environment",
+        "expected_result_parser",
+        "expected_exit_codes",
+        "expected_writes",
+        "cost_class",
+        "platforms",
+        "authority_boundary",
+        "human_display"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": "1"
+        },
+        "command_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "role": {
+          "enum": [
+            "verify",
+            "receipt",
+            "regeneration",
+            "inspection",
+            "targeted_rerun"
+          ]
+        },
+        "execution_mode": {
+          "enum": [
+            "direct",
+            "shell_required",
+            "manual"
+          ]
+        },
+        "program": {
+          "type": "string",
+          "minLength": 1
+        },
+        "args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "working_directory": {
+          "description": "Relative to the workspace root: no drive or scheme prefix, no leading separator and no `..` segment (the same constraint as `repair-assurance.schema.json`).",
+          "type": "string",
+          "pattern": "^(?![^\\\\/]+:)(?![\\\\/])(?!.*(?:^|[\\\\/])\\.\\.(?:[\\\\/]|$)).+$"
+        },
+        "env_set": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "value"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "value": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "env_passthrough": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "timeout_ms": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3600000
+        },
+        "stdin": {
+          "enum": [
+            "null",
+            "declared"
+          ]
+        },
+        "cancellation": {
+          "enum": [
+            "allowed",
+            "not_allowed"
+          ]
+        },
+        "network": {
+          "enum": [
+            "forbidden",
+            "not_required",
+            "declared",
+            "unrestricted"
+          ]
+        },
+        "environment": {
+          "enum": [
+            "clean",
+            "declared",
+            "inherited"
+          ]
+        },
+        "expected_result_parser": {
+          "enum": [
+            "exit_code",
+            "declared_json",
+            "declared_text"
+          ]
+        },
+        "expected_exit_codes": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          },
+          "minItems": 1
+        },
+        "expected_writes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "cost_class": {
+          "enum": [
+            "unknown",
+            "pilot",
+            "check",
+            "projection_only",
+            "bounded_static_analysis",
+            "full_repo_analysis",
+            "compile_or_test",
+            "runtime_mutation_or_import"
+          ]
+        },
+        "platforms": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "linux",
+              "macos",
+              "windows"
+            ]
+          },
+          "minItems": 1
+        },
+        "authority_boundary": {
+          "enum": [
+            "verification_route_only",
+            "receipt_route_only",
+            "regeneration_route_only",
+            "inspection_route_only",
+            "targeted_rerun_route_only"
+          ]
+        },
+        "human_display": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        }
+      }
+    },
+    "stage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "state",
+        "confidence",
+        "summary"
+      ],
+      "properties": {
+        "state": {
+          "type": "string",
+          "minLength": 1
+        },
+        "confidence": {
+          "type": "string",
+          "minLength": 1
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "drafted_boundary": {
+      "description": "The concrete equality-boundary call behind a missing discriminator.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "arguments"
+      ],
+      "properties": {
+        "arguments": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "expected": {
+          "description": "Omitted when the static fold could not name the expected value.",
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "record_related_test": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "file",
+        "line",
+        "oracle_kind",
+        "oracle_strength",
+        "evidence_summary",
+        "oracle_semantics",
+        "relation_reason",
+        "relation_confidence"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "file": {
+          "type": "string",
+          "minLength": 1
+        },
+        "line": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "oracle_kind": {
+          "type": "string",
+          "minLength": 1
+        },
+        "oracle_strength": {
+          "type": "string",
+          "minLength": 1
+        },
+        "evidence_summary": {
+          "type": "string",
+          "minLength": 1
+        },
+        "oracle_semantics": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "observes",
+            "missing",
+            "upgrade_suggestion"
+          ],
+          "properties": {
+            "observes": {
+              "type": "string",
+              "minLength": 1
+            },
+            "missing": {
+              "type": "string",
+              "minLength": 1
+            },
+            "upgrade_suggestion": {
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "string",
+                  "minLength": 1
+                }
+              ]
+            }
+          }
+        },
+        "relation_reason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "relation_confidence": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "value_reason": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "value",
+        "reason"
+      ],
+      "properties": {
+        "value": {
+          "type": "string",
+          "minLength": 1
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    }
+  }
+}
