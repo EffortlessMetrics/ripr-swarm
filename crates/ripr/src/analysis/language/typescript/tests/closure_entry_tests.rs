@@ -368,11 +368,12 @@ fn an_imported_predicate_passed_to_a_call_reaches_its_private_callback() -> Resu
             observed.related_tests
         );
     }
+    // A module that reassigns the owner can omit the owner entirely.
+    // Check the graph directly so a missing finding is a valid refusal.
+    assert_eq!(closure_entry_names(SOURCE, "isNullish"), ["nullish"]);
+    let replaced_owner = format!("{SOURCE}isNullish = () => true;\n");
+    assert!(entries(&replaced_owner, "isNullish").is_empty());
     for (label, source) in [
-        (
-            "callback-product-rebound-owner",
-            format!("{SOURCE}isNullish = () => true;\n"),
-        ),
         (
             "callback-product-rebound-factory",
             format!("{SOURCE}when = () => () => true;\n"),
