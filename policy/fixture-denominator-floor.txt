@@ -973,7 +973,6 @@ case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_push_esca
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_reexport_unparsed_star
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_sinon_spy_arguments
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_sinon_spy_count
-case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_tsc_outdir_committed_emit_control
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_untaken_arm_reachable_unrevealed
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_vitest_unpinned_literal_arm_return
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_vitest_unused_default_parameter
