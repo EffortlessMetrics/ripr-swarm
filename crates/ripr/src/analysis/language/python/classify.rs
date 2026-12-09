@@ -2339,6 +2339,18 @@ fn classify_change_for_owner_inner<'a>(
                 owner.name, gap.reason,
             )],
         )
+    } else if strongest_strength >= OracleStrength::Strong.rank()
+        && let Some(reason) = none_pins
+            .as_ref()
+            .and_then(|pins| pins.same_result.as_ref())
+    {
+        (
+            ExposureClass::WeaklyExposed,
+            StageState::Yes,
+            StageState::Yes,
+            StageState::Weak,
+            vec![reason.clone()],
+        )
     } else if strongest_strength >= OracleStrength::Strong.rank() {
         // A strong oracle reaches the owner, but its assertion observes a value
         // other than the changed owner's output, so static evidence cannot

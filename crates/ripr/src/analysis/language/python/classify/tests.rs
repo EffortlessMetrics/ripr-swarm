@@ -8053,6 +8053,68 @@ fn direct_none_identity_uses_the_actual_return_or_raise() -> Result<(), String> 
         assert_eq!(finding.class, expected, "{pin}: {finding:?}");
         assert_eq!(finding.related_tests[0].oracle_strength, strength, "{pin}");
     }
+    for pin in [
+        "assert validate('') is None  # normal return",
+        "assert (\n        validate('')\n        is None\n    )",
+        "assert validate(\n        ''\n    ) is None",
+    ] {
+        let defaulted = source.replace("def validate(code):", "def validate(code='US'):");
+        let finding = none_identity_case(&defaulted, 2, "    if code == '':", pin)?;
+        assert_eq!(finding.class, ExposureClass::Exposed, "{pin}: {finding:?}");
+    }
+    for pin in [
+        "try:\n        assert validate('') is None\n    except ValueError:\n        pass",
+        "with silence(ValueError):\n        assert validate('') is None",
+    ] {
+        let finding = none_identity_case(source, 2, "    if code == '':", pin)?;
+        assert_ne!(finding.class, ExposureClass::Exposed, "{pin}: {finding:?}");
+    }
+    let same = none_identity_case(
+        source,
+        2,
+        "    if code == '':",
+        "assert validate('US') is None",
+    )?;
+    assert!(
+        same.missing.iter().any(|reason| {
+            reason.contains("same assertion result")
+                && reason.contains("assert validate('') is None")
+                && reason.contains("passes before the edit")
+        }),
+        "{}",
+        same.missing.join("\n")
+    );
+    let wider = "def validate(code):\n    if code in ('US', 'DE'):\n        return None\n    raise ValueError('invalid')\n";
+    let now_accepted = none_identity_case(
+        wider,
+        2,
+        "    if code in ('US',):",
+        "assert validate('US') is None",
+    )?;
+    assert!(
+        now_accepted.missing.iter().any(|reason| {
+            reason.contains("assert validate('DE') is None")
+                && reason.contains("passes after the edit")
+        }),
+        "{}",
+        now_accepted.missing.join("\n")
+    );
+    let equivalent =
+        "def validate(code):\n    if code == 'x':\n        return None\n    return None\n";
+    let unchanged = none_identity_case(
+        equivalent,
+        2,
+        "    if code == '':",
+        "assert validate('US') is None",
+    )?;
+    assert!(
+        unchanged
+            .missing
+            .iter()
+            .any(|reason| reason.ends_with("same assertion result on both versions.")),
+        "{}",
+        unchanged.missing.join("\n")
+    );
     // CTFd's full validator uses an imported lookup after the first guard.
     // The direct return pin already exists even when that path is unreadable.
     let opaque = "from countries import lookup\n\ndef validate(code):\n    if code.strip() == 'x':\n        return\n    if lookup(code) is None:\n        raise ValueError('invalid')\n";

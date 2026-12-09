@@ -3,14 +3,14 @@
 //! and raises or returns a different literal on the other (#18100 J2).
 
 use super::PythonOwner;
-use super::boundary::{CallRow, owner_call_rows_for_candidate};
+use super::boundary::{Binding, CallRow, literal_value};
 use super::guard_atoms::guard_condition_holds;
 use super::module_constants::ModuleBindingFacts;
 use super::module_value::{assertion_text_expression, keep_unshadowed, with_line_replaced};
 use super::oracles::direct_none_call;
 use super::related_tests::{PythonRelatedCandidate, owner_module_callees};
 use super::source_facts::parse_module_result;
-use super::source_utils::SourceText;
+use super::source_utils::{SourceText, test_body};
 use rustpython_parser::ast::{self, Constant, Expr, Mod, Ranged, Stmt};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -19,13 +19,17 @@ use std::path::{Path, PathBuf};
 pub(super) struct Witnesses {
     observed: BTreeSet<(PathBuf, usize, String)>,
     pub(super) unresolved: bool,
+    pub(super) same_result: Option<String>,
 }
 
 fn pin(text: &str) -> Option<Expr> {
     if !text.contains("None") || !text.contains("is") {
         return None;
     }
-    let expression = assertion_text_expression(text)?;
+    // Extracted gate text omits the outer parentheses of a multiline assert.
+    let expression = assertion_text_expression(text).or_else(|| {
+        assertion_text_expression(&format!("assert ({})", text.strip_prefix("assert ")?))
+    })?;
     direct_none_call(&expression)?;
     Some(expression)
 }
@@ -50,7 +54,8 @@ pub(super) fn witnesses(
     source: &str,
     candidates: &[PythonRelatedCandidate<'_>],
 ) -> Option<Witnesses> {
-    if owner.term_facts.may_yield()
+    if owner.owner_kind != Some(crate::domain::OwnerKind::Function)
+        || owner.term_facts.may_yield()
         || !owner.decorators.is_empty()
         || !candidates.iter().any(|candidate| {
             candidate.relation.uses_oracle()
@@ -72,8 +77,8 @@ pub(super) fn witnesses(
     };
     let old_source = SourceText::new(&old);
     let new_source = SourceText::new(source);
-    let before = owner_function(owner, &old_source, &before.body)?;
-    let after = owner_function(owner, &new_source, &after.body)?;
+    let before = owner_function(owner, &old_source, &before.body);
+    let after = owner_function(owner, &new_source, &after.body);
     if line == owner.start_line {
         return None;
     }
@@ -84,9 +89,7 @@ pub(super) fn witnesses(
         if callees.is_empty() || test.constant_rebinding.assigns_attribute(&owner.name) {
             continue;
         }
-        let Some(rows) = owner_call_rows_for_candidate(owner, &[], candidate) else {
-            continue;
-        };
+        let test_statements = test_body(test);
         for assertion in &test.assertions {
             let Some(expr) = pin(&assertion.gate_text) else {
                 continue;
@@ -96,20 +99,63 @@ pub(super) fn witnesses(
             };
             if !callees.contains(&name)
                 || !call.keywords.is_empty()
-                || call.args.len() != after.args.args.len()
                 || !call.args.iter().all(|arg| matches!(arg, Expr::Constant(_)))
             {
                 continue;
             }
-            let mut matches = rows
-                .iter()
-                .filter(|r| r.line == assertion.line && r.text.trim() == assertion.text.trim());
-            let Some(row) = matches.next() else { continue };
-            if matches.next().is_some() {
+            let Some((before, after)) = before.zip(after) else {
+                pins.unresolved = true;
+                continue;
+            };
+            // Use the parsed statement at this assertion's exact byte span.
+            // A surrounding handler or context manager can absorb the raise,
+            // and a conditional or loop can prevent the assertion from running.
+            let direct = test_statements.as_deref().and_then(|body| {
+                body.iter().find_map(|stmt| match stmt {
+                    Stmt::Assert(a) if Some(a.range) == assertion.source_range => Some(a),
+                    _ => None,
+                })
+            });
+            let Some((_, call)) = direct.and_then(|a| direct_none_call(&a.test)) else {
+                pins.unresolved = true;
+                continue;
+            };
+            if call.args.len() != after.args.args.len() {
+                pins.unresolved = true;
                 continue;
             }
-            let old_outcome = outcome(owner, &old_source, row, &before.body, 0);
-            let new_outcome = outcome(owner, &new_source, row, &after.body, 0);
+            let bindings = after
+                .args
+                .args
+                .iter()
+                .zip(&call.args)
+                .map(|(parameter, arg)| {
+                    let raw = test
+                        .body_text
+                        .get(std::ops::Range::<usize>::from(arg.range()))?;
+                    Some((
+                        parameter.def.arg.to_string(),
+                        Binding {
+                            value: literal_value(raw)?,
+                            from_default: false,
+                        },
+                    ))
+                })
+                .collect::<Option<_>>();
+            let Some(bindings) = bindings else {
+                pins.unresolved = true;
+                continue;
+            };
+            let row = CallRow {
+                file: test.file.clone(),
+                line: assertion.line,
+                text: assertion.text.clone(),
+                bindings,
+                elements: Default::default(),
+                dict_keys: Default::default(),
+            };
+            let old_outcome = outcome(owner, &old_source, &row, &before.body, 0);
+            let new_outcome = outcome(owner, &new_source, &row, &after.body, 0);
             let Some((old, new)) = old_outcome.zip(new_outcome) else {
                 pins.unresolved = true;
                 continue;
@@ -120,10 +166,102 @@ pub(super) fn witnesses(
                     assertion.line,
                     assertion.gate_text.clone(),
                 ));
+            } else if pins.same_result.is_none() {
+                let mut note = format!(
+                    "An existing assertion checks whether `{}` returns None, and its input gives the same assertion result on both versions.",
+                    owner.name
+                );
+                if let Some(example) = alternate_none_check(
+                    owner,
+                    line,
+                    &name,
+                    [(before, &old_source), (after, &new_source)],
+                    row,
+                ) {
+                    note.push(' ');
+                    note.push_str(&example);
+                }
+                pins.same_result = Some(note);
             }
         }
     }
     Some(pins)
+}
+
+/// Try the changed guard's own literals, before then after. Only name an input
+/// when evaluating the whole function on it flips the exact None check.
+fn alternate_none_check(
+    owner: &PythonOwner,
+    line: usize,
+    callee: &str,
+    versions: [(&ast::StmtFunctionDef, &SourceText<'_>); 2],
+    mut row: CallRow,
+) -> Option<String> {
+    if row.bindings.len() != 1 {
+        return None;
+    }
+    let [(before, old_source), (after, new_source)] = versions;
+    for (function, source) in versions {
+        let literals = function.body.iter().find_map(|stmt| {
+            let Stmt::If(guard) = stmt else { return None };
+            let Expr::Compare(compare) = guard.test.as_ref() else {
+                return None;
+            };
+            let Expr::Name(arg) = compare.left.as_ref() else {
+                return None;
+            };
+            if source.line_for_offset(usize::from(guard.range.start())) != line
+                || !row.bindings.contains_key(arg.id.as_str())
+            {
+                return None;
+            }
+            match (compare.ops.as_slice(), compare.comparators.as_slice()) {
+                ([ast::CmpOp::Eq | ast::CmpOp::NotEq], [value]) => {
+                    Some(std::slice::from_ref(value))
+                }
+                ([ast::CmpOp::In | ast::CmpOp::NotIn], [Expr::List(list)]) => {
+                    Some(list.elts.as_slice())
+                }
+                ([ast::CmpOp::In | ast::CmpOp::NotIn], [Expr::Tuple(tuple)]) => {
+                    Some(tuple.elts.as_slice())
+                }
+                _ => None,
+            }
+        });
+        // Bound both the model work and the displayed source literal.
+        for expr in literals.unwrap_or_default().iter().take(8) {
+            let Expr::Constant(value) = expr else {
+                continue;
+            };
+            let Constant::Str(value) = &value.value else {
+                continue;
+            };
+            let raw = source.get(std::ops::Range::<usize>::from(expr.range()))?;
+            if raw.len() > 80
+                || raw.contains(['\\', '`'])
+                || raw.chars().any(char::is_control)
+                || super::discriminators::python_string_literal_value(raw).as_ref() != Some(value)
+            {
+                continue;
+            }
+            row.bindings.values_mut().next()?.value = raw.to_owned();
+            let old = outcome(owner, old_source, &row, &before.body, 0);
+            let new = outcome(owner, new_source, &row, &after.body, 0);
+            if let Some((old, new)) = old.zip(new)
+                && old.accepted() != new.accepted()
+            {
+                let (passes, fails) = if old.accepted() {
+                    ("before", "after")
+                } else {
+                    ("after", "before")
+                };
+                return Some(format!(
+                    "The additional check `assert {callee}({raw}) is None` passes {passes} the edit and fails {fails} it."
+                ));
+            }
+        }
+    }
+    None
 }
 
 fn owner_function<'a>(
@@ -143,7 +281,11 @@ fn owner_function<'a>(
                 && f.args.kwarg.is_none()
                 && f.args.posonlyargs.is_empty()
                 && f.args.kwonlyargs.is_empty()
-                && f.args.args.iter().all(|arg| arg.default.is_none()) =>
+                && f.args.args.iter().all(|arg| {
+                    arg.default
+                        .as_deref()
+                        .is_none_or(|default| matches!(default, Expr::Constant(_)))
+                }) =>
         {
             Some(f)
         }

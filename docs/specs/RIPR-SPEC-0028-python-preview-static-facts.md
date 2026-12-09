@@ -414,12 +414,19 @@ mock expectations, and custom `assert_*` helpers.
   exact result pin (#18100 J2). For a single-line replacement, an assertion
   on a direct imported free-function call with literal positional inputs
   establishes discrimination when the call returns None on one side and
-  raises or returns another literal on the other. The reader follows string
-  equality and literal string membership guards, including a bare return
+  raises or returns another literal on the other. The assertion must be a
+  direct statement of the test. A surrounding exception handler or context
+  manager can absorb a raise. Inline comments and multiline formatting do
+  not change its parsed call, and a fully supplied argument supersedes a
+  literal default. The reader follows string equality and literal string
+  membership guards, including a bare return
   and falling off the end of the function. When the direct call's predicate
   path is unreadable, a named static limit records the existing return pin.
-  The exact assertion alone cannot
-  establish exposure to a side effect or to two equal None outcomes.
+  When the existing input gives the same result on both versions, the
+  finding names the existing pin. It suggests a concrete alternative input
+  only when a literal from the changed guard demonstrably distinguishes
+  the two versions. The assertion alone cannot establish exposure to a side
+  effect or to two equal None outcomes.
   Bool-owner exception (#13620): `self.assertTrue(f(lit, ..))`,
   `self.assertFalse(f(lit, ..))` and `self.assertIs(f(lit, ..), True|False)`
   are re-read as `f(lit, ..) == True|False` exact pins only when `f` is a
