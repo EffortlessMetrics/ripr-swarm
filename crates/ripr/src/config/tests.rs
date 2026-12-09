@@ -1567,7 +1567,7 @@ fn check_artifact_identity_fields_classify_every_config_field() -> Result<(), St
         "source_path",
         "source_text",
         "languages_enabled_explicit",
-        "deprecation_warnings",
+        "load_warnings",
         "workspace_crates",
         "verification_contract_decision",
     ] {

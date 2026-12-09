@@ -708,7 +708,7 @@ fn render_doctor_human_screen(screen: DoctorHumanScreen<'_>) -> Vec<String> {
         }
     }
     if let Ok(loaded) = config {
-        for warning in &loaded.deprecation_warnings {
+        for warning in &loaded.load_warnings {
             lines.push(compact_tilde_line(warning));
         }
     }
