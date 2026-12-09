@@ -8507,16 +8507,15 @@ fn a_macro_or_receiver_named_with_a_multibyte_mark_fails_closed() {
     ));
 }
 
-/// #18046: only the value a changed expression spells may confirm through a
-/// digit token; an operand literal of a compound expression may not.
+/// #18046: only the folded value of a literal-only arithmetic expression
+/// spells its result through a digit token; any other digit token of an
+/// arithmetic value is an operand.
 #[test]
 fn literal_value_tokens_name_the_expression_value_not_its_operands() {
     let tokens = literal_value_tokens;
-    assert_eq!(tokens("100"), vec!["100".to_string()]);
-    assert_eq!(tokens("return 100;"), vec!["100".to_string()]);
-    assert_eq!(tokens("total: 100,"), vec!["100".to_string()]);
-    assert_eq!(tokens("-(100)"), vec!["100".to_string()]);
     assert_eq!(tokens("8 * 100"), vec!["800".to_string()]);
+    assert_eq!(tokens("return 8 * 100;"), vec!["800".to_string()]);
+    assert_eq!(tokens("total: 8 * 100,"), vec!["800".to_string()]);
     assert!(tokens("100 - dist(a, b) * 90 / len").is_empty());
     assert!(tokens("return 100 - n;").is_empty());
     assert!(tokens("total: qty * 100,").is_empty());
@@ -8527,10 +8526,57 @@ fn literal_value_tokens_name_the_expression_value_not_its_operands() {
 fn only_arithmetic_values_withhold_their_operand_literals() {
     assert!(is_arithmetic_value("100 - dist(a, b) * 90 / len"));
     assert!(is_arithmetic_value("return qty * 100;"));
+    // A continuation line of a multi-line expression.
+    assert!(is_arithmetic_value("* 100 / len"));
     assert!(!is_arithmetic_value("x > 101"));
     assert!(!is_arithmetic_value("n + 1 == 100"));
     assert!(!is_arithmetic_value("Some(100)"));
     assert!(!is_arithmetic_value("Ok(100)"));
     assert!(!is_arithmetic_value("(100, 200)"));
     assert!(!is_arithmetic_value("x => 100,"));
+    assert!(!is_arithmetic_value("y: 100,"));
+    assert!(!is_arithmetic_value("-100"));
+    // Operators inside strings and comments do not compute the value.
+    assert!(!is_arithmetic_value("format!(\"{} - {}\", a, 100)"));
+    assert!(!is_arithmetic_value("100 // a - b"));
+}
+
+/// #18046 end to end: an owner-bound assertion whose expected value equals
+/// an operand literal of a changed arithmetic value does not confirm; the
+/// value a literal-only expression folds to, a bare or wrapped literal, a
+/// comparison's boundary literal and an input passed to the owner still do.
+#[test]
+fn an_operand_literal_confirms_only_as_an_owner_input_never_as_the_expected_value() {
+    let state = |expression: &str, assertion: &str| {
+        let test = test_with_assertions("owner_pin", vec![exact(assertion)]);
+        let (discriminate, _) = tax_reveal(expression, &test, &[], &|_, _| false);
+        discriminate.state
+    };
+    let tail = "100 - amount * 90 / len";
+    assert_eq!(state(tail, "assert_eq!(100, tax(0));"), StageState::Weak);
+    assert_eq!(state(tail, "assert_eq!(tax(0), 100);"), StageState::Weak);
+    // The changed value spells `100` itself.
+    assert_eq!(state("100", "assert_eq!(100, tax(0));"), StageState::Yes);
+    assert_eq!(
+        state("Some(100)", "assert_eq!(tax(0), Some(100));"),
+        StageState::Yes
+    );
+    assert_eq!(
+        state("amount > 101", "assert!(!tax(101));"),
+        StageState::Yes
+    );
+    // The fold's value confirms; its operand does not.
+    assert_eq!(
+        state("8 * 100", "assert_eq!(tax(1), 800);"),
+        StageState::Yes
+    );
+    assert_eq!(
+        state("8 * 100", "assert_eq!(tax(1), 100);"),
+        StageState::Weak
+    );
+    // #5830: an operand passed as the owner's input keeps its credit.
+    assert_eq!(
+        state("amount * 8 / 100", "assert_eq!(tax(100), 8);"),
+        StageState::Yes
+    );
 }
