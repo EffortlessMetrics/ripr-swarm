@@ -37,6 +37,31 @@ fn write_file(root: &Path, relative: &str, contents: &str) -> Result<(), String>
 /// decoy (`src/other/util.ts`) and a one-test `test/util.test.ts` whose body
 /// is `body`; the workspace is checked against a diff of the owner.
 fn classify(files: &[(&str, &str)], body: &str, label: &str) -> Result<Value, String> {
+    let owner = Owner {
+        path: "src/core/util.ts",
+        source: OWNER,
+        decoy_path: "src/other/util.ts",
+        decoy: OTHER,
+        diff: DIFF,
+    };
+    classify_owner(&owner, files, body, label)
+}
+
+/// The owner module, its same-named decoy and the diff that changes the owner.
+struct Owner<'a> {
+    path: &'a str,
+    source: &'a str,
+    decoy_path: &'a str,
+    decoy: &'a str,
+    diff: &'a str,
+}
+
+fn classify_owner(
+    owner: &Owner,
+    files: &[(&str, &str)],
+    body: &str,
+    label: &str,
+) -> Result<Value, String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let root = std::env::temp_dir().join(format!(
         "ripr-ts-ns-chain-{}-{}",
@@ -52,8 +77,8 @@ fn classify(files: &[(&str, &str)], body: &str, label: &str) -> Result<Value, St
         "package.json",
         r#"{"devDependencies":{"vitest":"*"}}"#,
     )?;
-    write_file(root, "src/core/util.ts", OWNER)?;
-    write_file(root, "src/other/util.ts", OTHER)?;
+    write_file(root, owner.path, owner.source)?;
+    write_file(root, owner.decoy_path, owner.decoy)?;
     for (path, contents) in files {
         write_file(root, path, contents)?;
     }
@@ -64,7 +89,7 @@ fn classify(files: &[(&str, &str)], body: &str, label: &str) -> Result<Value, St
             "import * as z from '../src/index';\nimport {{ it, expect, vi }} from 'vitest';\n\nit('plain', () => {{\n  {body}\n}});\n"
         ),
     )?;
-    write_file(root, "change.diff", DIFF)?;
+    write_file(root, "change.diff", owner.diff)?;
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
         .current_dir(root)
         .args(["check", "--quiet", "--format", "json", "--root"])
@@ -88,7 +113,7 @@ fn classify(files: &[(&str, &str)], body: &str, label: &str) -> Result<Value, St
     assert_eq!(findings.len(), 1, "{label}: {report}");
     let finding = findings.first().ok_or("missing finding")?;
     assert_eq!(
-        finding["probe"]["file"], "src/core/util.ts",
+        finding["probe"]["file"], owner.path,
         "{label}: {finding}"
     );
     Ok(finding.clone())
@@ -214,4 +239,73 @@ fn rebound_replaced_or_unreal_chain_calls_stay_unrelated() -> Result<(), String>
         assert_unrelated(&ONE_LEVEL, body, label)?;
     }
     Ok(())
+}
+
+const CART: &str = "export class Cart {\n  total(): number {\n    return 1 + 1;\n  }\n}\n";
+const DECOY_CART: &str = "export class Cart {\n  total(): number {\n    return 9;\n  }\n}\n";
+const CART_DIFF: &str = "diff --git a/src/core/cart.ts b/src/core/cart.ts\n--- a/src/core/cart.ts\n+++ b/src/core/cart.ts\n@@ -1,5 +1,5 @@\n export class Cart {\n   total(): number {\n-    return 1 + 1;\n+    return 1 + 2;\n   }\n }\n";
+
+fn cart(files: &[(&str, &str)], body: &str, label: &str) -> Result<Value, String> {
+    let owner = Owner {
+        path: "src/core/cart.ts",
+        source: CART,
+        decoy_path: "src/other/cart.ts",
+        decoy: DECOY_CART,
+        diff: CART_DIFF,
+    };
+    classify_owner(&owner, files, body, label)
+}
+
+/// #18086 review: a class reached through the chain (`new z.util.Cart()`) is
+/// the owner's own constructed instance, so the direct owner call earns
+/// `exposed`; only function calls through the chain stay `weakly_exposed`.
+/// The same-named decoy class in another module stays unrelated.
+#[test]
+fn class_constructed_through_a_namespace_chain_is_exposed_and_a_decoy_is_not() -> Result<(), String> {
+    let body = "expect(new z.util.Cart().total()).toEqual(2);";
+    let finding = cart(
+        &[("src/index.ts", "export * as util from './core/cart';\n")],
+        body,
+        "class through chain",
+    )?;
+    assert_eq!(finding["classification"], "exposed", "{finding}");
+    assert_eq!(
+        finding["related_tests"][0]["relation_reason"], "direct_owner_call",
+        "{finding}"
+    );
+    let finding = cart(
+        &[("src/index.ts", "export * as util from './other/cart';\n")],
+        body,
+        "decoy class",
+    )?;
+    assert_eq!(finding["classification"], "no_static_path", "{finding}");
+    Ok(())
+}
+
+/// A same-named export from `export * from './b'` collides with the namespace
+/// link, so the chain is not followed to the owner, in either order.
+#[test]
+fn namespace_link_colliding_with_a_star_export_stays_weak() -> Result<(), String> {
+    let b = ("src/b.ts", "export const util = { isPlainObject: (o: unknown) => true };\n");
+    for index in [
+        "export * as util from './core/util';\nexport * from './b';\n",
+        "export * from './b';\nexport * as util from './core/util';\n",
+    ] {
+        let finding = classify(
+            &[("src/index.ts", index), b],
+            "expect(z.util.isPlainObject({})).toEqual(true);",
+            "collision",
+        )?;
+        assert_eq!(finding["classification"], "weakly_exposed", "{index}: {finding}");
+    }
+    Ok(())
+}
+
+#[test]
+fn non_null_assertion_link_stays_unrelated() -> Result<(), String> {
+    assert_unrelated(
+        &ONE_LEVEL,
+        "expect(z.util!.isPlainObject({})).toEqual(true);",
+        "non-null assertion on the link",
+    )
 }
