@@ -346,6 +346,20 @@ fn a_loose_literal_still_pins_an_edit_that_keeps_the_type() -> Result<(), String
 }
 
 #[test]
+fn a_loose_number_literal_still_pins_a_count() -> Result<(), String> {
+    // `.length` is a number whatever the owner returns.
+    assert_exposed(
+        "length of the result",
+        &Case {
+            head: "function names(list) {",
+            old_return: "return list.filter((name) => name);",
+            new_return: "return list;",
+            assertion: "assert.equal(names(['ann', '', 'bob']).length, 2);",
+        },
+    )
+}
+
+#[test]
 fn an_edit_outside_the_type_keeping_forms_reads_weak() -> Result<(), String> {
     // `+` also concatenates strings, an index selects another element and a
     // `BigInt` literal is another type.

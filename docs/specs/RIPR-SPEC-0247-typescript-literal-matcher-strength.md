@@ -217,7 +217,10 @@ edit keeps the value's type:
   apart from one operator among `-`, `*`, `/`, `%`, `**` swapped for
   another of them, or one comparison operator among `<`, `<=`, `>`, `>=`,
   `==`, `!=`, `===`, `!==` swapped for another of them. `+` does not
-  qualify: it also concatenates strings.
+  qualify: it also concatenates strings; or
+- the literal is a number and the observed expression ends in `.length`,
+  `.size`, `.callCount()` or `.callCount`, a count that is a number
+  whatever the edit does.
 
 For any other edit, including an added line with no old counterpart, the
 assertion reads `relational_check` / weak for that change, and the
@@ -684,6 +687,11 @@ gap.
 
 ## Test Mapping
 
+- `crates/ripr/tests/javascript_loose_literal_type_change.rs` and the
+  fixtures `javascript_loose_equal_type_changing_edit`,
+  `javascript_strict_equal_type_changing_edit` and
+  `javascript_loose_equal_number_edit` pin the 2026-12-09 type-change
+  amendment of rule 2 (#17991).
 - `crates/ripr/src/analysis/language/typescript/tests/literal_matcher_tests.rs`
   pins examples 1 to 9 at the rule level;
   `mock_payload_on_a_test_file_factory_mock_is_credited` pins the amended
@@ -728,6 +736,10 @@ gap.
 
 ## Implementation Mapping
 
+- `crates/ripr/src/analysis/language/typescript/loose_literal_guard.rs`:
+  `ts_loose_literal_demotions` and `ts_edit_keeps_value_types` (rule 2,
+  amended 2026-12-09 for #17991), reading the `loose_literal_pin` mark that
+  `oracle.rs::assert_call_assertion` sets where rule 2 fires.
 - `crates/ripr/src/analysis/language/typescript/mock_payload_guard.rs`:
   `MockCallFacts` (rule 1); `credits_with_factories`,
   `factory_call_is_initializer` and `keys_mock_once` (decision 8),

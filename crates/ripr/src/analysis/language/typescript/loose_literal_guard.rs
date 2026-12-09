@@ -12,7 +12,9 @@
 //!   assertion observes the whole result of one owner call, or
 //! - the old and new changed lines differ only in number literals, or only
 //!   in one arithmetic or comparison operator swapped for another, which
-//!   leaves every expression's type as it was.
+//!   leaves every expression's type as it was, or
+//! - the literal is a number and the assertion reads a count that is always
+//!   a number (`x.length`, `x.size`, a mock's call count).
 //!
 //! Otherwise the assertion reads `relational_check` / weak for this change.
 
@@ -37,10 +39,13 @@ pub(crate) fn ts_loose_literal_demotions(
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
 ) -> Vec<(usize, TypeScriptTest)> {
-    if !candidates
-        .iter()
-        .any(|candidate| candidate.test.assertions.iter().any(|a| a.loose_literal_pin))
-    {
+    if !candidates.iter().any(|candidate| {
+        candidate
+            .test
+            .assertions
+            .iter()
+            .any(|a| a.loose_literal_pin)
+    }) {
         return Vec::new();
     }
     if old_line_text.is_some_and(|old| ts_edit_keeps_value_types(old, line_text)) {
@@ -69,6 +74,9 @@ pub(crate) fn ts_loose_literal_demotions(
             .as_deref()
             .and_then(|_| ImportedOwnerView::read(candidate, owner, alias_map, workspace_root));
         let keeps = |assertion: &TypeScriptAssertion| {
+            if observes_a_count(assertion) {
+                return true;
+            }
             declared.as_deref().is_some_and(|declared| {
                 literal_type(assertion.expected_value_or_variant.as_deref()) == Some(declared)
             }) && view
@@ -138,6 +146,21 @@ pub(crate) fn ts_loose_literal_demotion_missing(
          change keeps the value's type, so the assertion reads `relational_check` for it. A \
          strict comparison (`strictEqual` / `deepStrictEqual`) compares the type as well."
     ))
+}
+
+/// `true` when `assertion` compares a number literal with a count the
+/// language or the mock library always reports as a number: `x.length`,
+/// `x.size`, `fn.mock.callCount()` or sinon's `spy.callCount`.
+fn observes_a_count(assertion: &TypeScriptAssertion) -> bool {
+    literal_type(assertion.expected_value_or_variant.as_deref()) == Some("number")
+        && assertion
+            .observed_expression
+            .as_deref()
+            .is_some_and(|observed| {
+                [".length", ".size", ".callCount()", ".callCount"]
+                    .iter()
+                    .any(|suffix| observed.trim().ends_with(suffix))
+            })
 }
 
 /// `"number"` or `"string"` for the source text of a number or string

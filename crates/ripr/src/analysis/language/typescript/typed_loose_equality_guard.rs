@@ -134,7 +134,8 @@ impl<'t> ImportedOwnerView<'t> {
         if local_identifier_declared_in_test_body(&test.body_text, &owner.name) {
             return None;
         }
-        let receivers = unshadowed_owner_namespace_receivers(test, owner, alias_map, workspace_root);
+        let receivers =
+            unshadowed_owner_namespace_receivers(test, owner, alias_map, workspace_root);
         // A bare `f(...)` is the owner only when this file imports `f` by
         // name from the owner's module: a namespace import relates the test
         // without vouching for a bare `f` imported from elsewhere.

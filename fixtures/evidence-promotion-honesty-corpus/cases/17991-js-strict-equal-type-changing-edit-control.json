@@ -1,6 +1,6 @@
 {
   "id": "js_strict_equal_type_changing_edit_control",
-  "language": "typescript",
+  "language": "javascript",
   "tier": "pure",
   "source_fixture": "fixtures/javascript_strict_equal_type_changing_edit",
   "vector": "strict_assertion_on_a_type_changing_edit_keeps_credit",
