@@ -2013,6 +2013,38 @@ mutant calibrates the rule; ripr reports only the static shape.
     not follow that mentions the owner counts as a direct read: the demotion
     needs proof that every owner call is coarse, so an unknown shape never
     invents one.
+    A value-collapsing wrapper is coarse only for the edit it provably hides
+    (#17968): `sorted(f(x))` (no `key=` or `reverse=`) when the edit permutes
+    the top-level elements of one list, tuple or set display and changes
+    nothing else on the line, `set(f(x))`/`frozenset(f(x))` when it also
+    repeats or drops elements of that display, a case folder (`.lower()`,
+    `.upper()`, `.title()`) when the edit changes only the case of
+    string-literal text, and `.strip()`, `.lstrip()`, `.rstrip()` (no
+    argument) when the edit changes only the whitespace at the matching edge
+    of a returned string literal that is the whole value or the first or
+    last operand of its top-level `+` concatenation (`s + ' '` to
+    `s + '  '`). The display must be the whole returned or yielded value
+    (optionally under `sorted`, `list`, `tuple`, `set` or `frozenset`); a
+    display inside a slice, call, method call or assignment (`[a, b][:1]`,
+    `list(zip([a, b], xs))`, `[a, b].pop()`) is only part of the value. An
+    operand swap (`a - b` to `b - a`), a call-argument or dict-value swap, a
+    nested reorder, interior whitespace and an identifier's case are value
+    edits, so the wrapper keeps `exposed`; a dict display is never a
+    reorder. A dict read through a method such as `sorted(f(x).items())`,
+    and `sorted(.., key=..)`, stay `weakly_exposed` under the older
+    opaque-wrapper rule for every edit, not because of this one. Known
+    gaps, unchanged from before and still read `exposed` for an edit the
+    wrapper hides: an unparenthesised tuple return (`return a, b` to `return
+    b, a`), a character reorder inside one string under `set(..)`, and a
+    conditional permutation (`return [a, b] if c else [b, a]`); and, for
+    whitespace, an edge literal that is parenthesised, followed by a
+    comment, repeated, inside an f-string, `%` format, implicit
+    concatenation or conditional, or under `.strip(..)` with an argument. Wrappers whose effect depends on
+    values the static read cannot see fail closed for every edit, including
+    ordinary value edits (a known false gap, accepted over a false
+    `exposed`): `min`/`max` with a numeric literal, a literal slice
+    (`f(x)[:3]`, `f(x)[1:]`), a `%` format with a precision (`"%.1f" %
+    f(x)`) and a bool-returning method (`.startswith(..)`, `.isdigit()`).
 
 31. **A nested def is reached through its enclosing call only when the enclosing
     body calls it.** A def nested in a function is its own owner
