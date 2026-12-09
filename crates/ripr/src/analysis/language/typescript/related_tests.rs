@@ -7203,6 +7203,43 @@ pub(crate) fn default_object_call_keys<'a>(
     })
 }
 
+/// An exported key is an alias for the owner only on the same default binding.
+/// Keep the receiver with the key so another object's member cannot witness it.
+pub(crate) fn renamed_default_member_calls(
+    test: &TypeScriptTest,
+    owner: &TypeScriptOwner,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> Vec<String> {
+    let mut default_member_calls = Vec::new();
+    if owner
+        .default_object_keys
+        .iter()
+        .any(|key| key != &owner.name)
+    {
+        for import in &test.imports_in_file {
+            if enclosing_scope_shadows(test, &import.local)
+                || !import_source_matches_owner(
+                    import,
+                    &test.file,
+                    owner,
+                    alias_map,
+                    workspace_root,
+                )
+                || default_object_second_binding(import, test, owner, alias_map, workspace_root)
+            {
+                continue;
+            }
+            for key in default_object_call_keys(import, test, owner) {
+                if key != owner.name {
+                    default_member_calls.push(format!("{}.{key}", import.local));
+                }
+            }
+        }
+    }
+    default_member_calls
+}
+
 pub(crate) fn import_source_matches_owner(
     import: &TypeScriptImport,
     test_file: &Path,

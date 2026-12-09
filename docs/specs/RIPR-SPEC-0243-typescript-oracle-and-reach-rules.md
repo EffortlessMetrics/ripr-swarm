@@ -1417,7 +1417,10 @@ explicit `__proto__` initializer or duplicate key leaves every owner unmarked, a
 top-level name declared more than once. If a test calls a renamed key bound
 to the changed owner but also uses the object elsewhere, the call supplies a
 possible import path only. Its assertions cannot establish exposure. Erased
-type references have no effect on runtime member stability.
+type references have no effect on runtime member stability. For a compound
+returned comparison, a strict assertion on the whole renamed call witnesses
+a one-line replacement when its literal inputs produce different old and new
+results and its expected value equals exactly one of them (#17493).
 A sibling member called as `local.other()` could replace the owner before
 the asserted call (#13694 review), so each owner records the siblings whose
 declaration is unsafe: it contains `this`, `import(...)`, `import.meta`, a

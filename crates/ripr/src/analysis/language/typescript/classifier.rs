@@ -4652,35 +4652,8 @@ pub(crate) fn ts_predicate_boundary_row_activation(
             }
         }
     }
-    // A renamed key is an alias only together with its authenticated default
-    // import. A bare call of the key, or its use on another receiver, can be
-    // unrelated even in a test which also calls the real owner.
-    let mut default_member_calls = Vec::new();
-    if owner
-        .default_object_keys
-        .iter()
-        .any(|key| key != &owner.name)
-    {
-        let test = candidate.test;
-        for import in &test.imports_in_file {
-            if !import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
-                || super::related_tests::default_object_second_binding(
-                    import,
-                    test,
-                    owner,
-                    alias_map,
-                    workspace_root,
-                )
-            {
-                continue;
-            }
-            for key in super::related_tests::default_object_call_keys(import, test, owner) {
-                if key != owner.name {
-                    default_member_calls.push(format!("{}.{key}", import.local));
-                }
-            }
-        }
-    }
+    let default_member_calls =
+        renamed_default_member_calls(candidate.test, owner, alias_map, workspace_root);
     alias_locals.extend(default_member_calls.iter().map(String::as_str));
     // #16482: a method is called through a receiver the relation resolved:
     // a local bound to `new C()`, the class itself for a static, or an inline
@@ -10818,6 +10791,24 @@ pub(crate) fn classify_resolved_owner(
         alias_map,
         workspace_root,
     ));
+    if probe_shape.family == ProbeFamily::ReturnValue
+        && owner
+            .default_object_keys
+            .iter()
+            .any(|key| key != &owner.name)
+    {
+        pin_facts.extend(ts_changed_return_separating_pins(
+            &probe_shape.family,
+            line,
+            line_text,
+            old_line_text,
+            context.single_line_replacement,
+            owner,
+            related_candidates,
+            alias_map,
+            workspace_root,
+        ));
+    }
     pin_facts.extend(ts_close_to_pin_facts(
         &probe_shape.family,
         line,
@@ -10955,7 +10946,8 @@ pub(crate) fn classify_resolved_owner(
             && probe_shape.family == ProbeFamily::Predicate
             && matches!(predicate_boundary, TsPredicateBoundary::Unparsed)
             && lookup_change.is_none()
-            && ts_changed_return_separated_by_exact_assertion(
+            && !ts_changed_return_separating_pins(
+                &probe_shape.family,
                 line,
                 line_text,
                 old_line_text,
@@ -10964,7 +10956,8 @@ pub(crate) fn classify_resolved_owner(
                 related_candidates,
                 alias_map,
                 workspace_root,
-            ));
+            )
+            .is_empty());
     // RIPR-SPEC-0254 rule 2: some strong assertion calls the owner with a
     // changed key.
     let lookup_witnessed = lookup_change.as_ref().is_none_or(|change| {

@@ -128,6 +128,76 @@ fn default_export_object_key_ties_boundary_credit_to_the_called_member() -> Resu
 }
 
 #[test]
+fn renamed_default_member_compound_return_requires_a_separating_assertion() -> Result<(), String> {
+    const OLD: &str = "  return value >= 0 && value <= max;";
+    const NEW: &str = "  return value > 0 && value <= max;";
+    let source = format!(
+        "export function isInRange(value: number, max: number): boolean {{\n{NEW}\n}}\nexport default {{ inRange: isInRange }};\n"
+    );
+    for (label, observed, expected, class) in [
+        (
+            "at-boundary",
+            "utils.inRange(0, 5)",
+            "true",
+            ExposureClass::Exposed,
+        ),
+        (
+            "away",
+            "utils.inRange(3, 5)",
+            "true",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "wrong-receiver",
+            "other.inRange(0, 5)",
+            "true",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "wrong-expected",
+            "utils.inRange(0, 5)",
+            "99",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "wrapped",
+            "Boolean(utils.inRange(0, 5))",
+            "true",
+            ExposureClass::WeaklyExposed,
+        ),
+    ] {
+        let root = ts_unique_tempdir(label)?;
+        ts_write_file(&root.join("src/utils.ts"), &source)?;
+        ts_write_file(
+            &root.join("test/utils.test.ts"),
+            &test_with(&format!(
+                "  expect({observed}).toBe({expected});\n  expect(utils.inRange(6, 5)).toBe(false);"
+            )),
+        )?;
+        let mut change = changed_with_lines("src/utils.ts", &[(2, NEW)]);
+        change.removed_lines = changed_with_lines("src/utils.ts", &[(2, OLD)]).added_lines;
+        let result = TypeScriptAdapter.analyze_diff(
+            &ts_analysis_options(root.clone()),
+            &OraclePolicy::default(),
+            &[change],
+        )?;
+        let _ = std::fs::remove_dir_all(&root);
+        let found = result
+            .findings
+            .iter()
+            .find(|f| {
+                f.probe
+                    .owner
+                    .as_ref()
+                    .is_some_and(|o| o.0.ends_with("::isInRange"))
+            })
+            .ok_or_else(|| format!("missing returned value: {label}"))?;
+        assert_eq!(found.class, class, "{label}");
+    }
+    Ok(())
+}
+
+#[test]
 fn another_use_of_the_default_object_retains_only_the_possible_member_path() -> Result<(), String> {
     let source = format!(
         "type Constructor = typeof globalThis;\n{}",
