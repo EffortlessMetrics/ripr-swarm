@@ -81,7 +81,11 @@ Other `RIPR_GATE_MODE` values are `acknowledgeable`, `baseline-check` and
 [blocking readiness](BLOCKING_READINESS.md).
 
 Optional: `RIPR_COMMENT_MODE` is `off` (default), `plan` or `inline` and only
-controls PR review comments; it does not change gate behavior.
+controls ripr's own PR review comments; it does not change gate behavior. The
+workflow also uploads SARIF (`RIPR_UPLOAD_SARIF: "true"` in the file), and
+GitHub code scanning then shows each diff finding on a changed line as a review
+comment from `github-advanced-security[bot]` whatever `RIPR_COMMENT_MODE` says.
+Set `RIPR_UPLOAD_SARIF` to `"false"` in the workflow to stop those.
 
 ## 3. Create a baseline
 
