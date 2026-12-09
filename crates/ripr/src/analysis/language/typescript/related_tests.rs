@@ -7454,7 +7454,29 @@ fn normalized_relative_import_module_uncached(
     // `typescript_path_alias_unresolved` gap discloses the miss) when it
     // cannot be compiled exactly. Root fallback is unchanged when no nearer
     // config declares `paths`.
-    match importer_alias_map(alias_map, root, test_file) {
+    let importer_map = importer_alias_map(alias_map, root, test_file);
+    // A `#` subpath import resolves through the importer's nearest
+    // `package.json` `imports` field unless a `paths` key of the governing
+    // config claims it (`tsc` applies `paths` first).
+    if source.starts_with('#') {
+        let claimed = match &importer_map {
+            ImporterAliasMap::Nested(nested) => {
+                nested.has_tsconfig() && nested.paths_key_matches(source)
+            }
+            ImporterAliasMap::NestedUnavailable(config_dir) => {
+                unavailable_config_claims(alias_map, config_dir, source)
+            }
+            ImporterAliasMap::Root => {
+                alias_map.has_tsconfig() && alias_map.paths_key_matches(source)
+            }
+        };
+        if !claimed {
+            let resolved_path = alias_map.resolve_subpath_import(test_file, source)?;
+            let normalized = normalized_path(&resolved_path);
+            return Some(strip_typescript_module_extension(&normalized));
+        }
+    }
+    match importer_map {
         ImporterAliasMap::Nested(nested) => {
             let resolved_path = run_cached_alias_resolution(&nested, source)?;
             let normalized = normalized_path(&resolved_path);
