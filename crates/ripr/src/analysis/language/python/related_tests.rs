@@ -206,7 +206,7 @@ pub(super) struct RelatedCandidateMemo<'a> {
     alignment_lookup: Option<Rc<TestLookup<'a>>>,
     /// [`test_mention_text`] of every test, built on the first owner scan
     /// and shared by the rest (#12515).
-    mention_texts: Option<Rc<Vec<String>>>,
+    mention_texts: Option<Vec<String>>,
 }
 
 type OwnerKey = (PathBuf, usize, usize, String);
@@ -234,8 +234,7 @@ impl<'a> RelatedCandidateMemo<'a> {
         by_owner
             .entry(owner_key(owner))
             .or_insert_with(|| {
-                let texts =
-                    mention_texts.get_or_insert_with(|| Rc::new(mention_texts_of(all_tests)));
+                let texts = mention_texts.get_or_insert_with(|| mention_texts_of(all_tests));
                 related_test_candidates_with(owner, all_tests, Some(texts))
             })
             .clone()
@@ -1423,7 +1422,7 @@ fn text_contains(text: &str, needle: &str) -> bool {
 /// would need a newline in the name, and only sends the test on to the full
 /// scan, which decides alone.
 pub(super) fn test_mention_text(test: &PythonTest) -> String {
-    let mut text = String::new();
+    let mut text = String::with_capacity(test.body_text.len() + 128);
     let mut push = |part: &str| {
         text.push_str(part);
         text.push('\n');

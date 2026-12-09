@@ -108,13 +108,15 @@ fn prebuilt_mention_text_relates_the_same_tests_as_the_field_scan() -> Result<()
             }
         }
     }
+    // One memo for every owner, as in a run: the mention texts built for the
+    // first owner serve the rest.
+    let mut memo = RelatedCandidateMemo::default();
     let mut related_somewhere = 0;
     for owner in &owners {
         let direct: Vec<_> = related_test_candidates(owner, &tests)
             .iter()
             .map(|candidate| (candidate.test.name.clone(), candidate.relation))
             .collect();
-        let mut memo = RelatedCandidateMemo::default();
         let memoized: Vec<_> = memo
             .candidates(owner, &tests)
             .iter()
