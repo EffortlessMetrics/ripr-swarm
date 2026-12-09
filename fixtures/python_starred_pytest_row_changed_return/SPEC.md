@@ -1,6 +1,7 @@
 # Fixture: python_starred_pytest_row_changed_return
 
 Spec: RIPR-SPEC-0028
+Spec: RIPR-SPEC-0108
 
 ## Given
 
