@@ -3656,8 +3656,9 @@ fn lexical_file_module_count(source: &str) -> usize {
             masked.get(offset + "mod".len()..).is_some_and(|rest| {
                 let rest = rest.trim_start();
                 // A macro metavariable may put trivia between `$` and its
-                // name (`mod $ module;`), which Rust accepts.
-                let rest = rest.strip_prefix('$').map_or(rest, str::trim_start);
+                // name (`mod $ module;`), which Rust accepts; a nested
+                // macro's `$$` escape counts too.
+                let rest = rest.trim_start_matches(|ch: char| ch == '$' || ch.is_whitespace());
                 rest.trim_start_matches(|ch: char| ch.is_alphanumeric() || ch == '_' || ch == '#')
                     .trim_start()
                     .starts_with(';')
