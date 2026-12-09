@@ -1,6 +1,7 @@
 use crate::agent::command_specs::report_regeneration_command_spec_from_display;
 use crate::agent::loop_commands::{
     PILOT_BEFORE_SNAPSHOT_ARTIFACT, check_repo_exposure_command, display_path, shell_arg,
+    tokenize_command_words,
 };
 use crate::app::agent_status::pilot_select_command;
 use crate::config::{TYPESCRIPT_PROJECT_MARKERS, detect_python_project, detect_typescript_project};
@@ -3251,7 +3252,7 @@ fn why_for_gap_inner(kind: &str, language: Option<&str>) -> String {
 /// unbalanced quotes, a trailing escape, another program, or an unquoted
 /// shell operator (a redirect or a chained command writes elsewhere).
 fn ripr_command_words(command: &str) -> Option<Vec<(String, bool)>> {
-    let words = crate::agent::loop_commands::tokenize_command_words(command, |_, _| false)?;
+    let words = tokenize_command_words(command, |_, _| false)?;
     if words.first().map(|(word, _)| word.as_str()) != Some("ripr") {
         return None;
     }
