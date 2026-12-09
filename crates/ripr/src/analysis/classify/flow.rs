@@ -507,6 +507,7 @@ fn predicate_operand_tokens(expression: &str) -> Vec<String> {
                 .is_some_and(|ch| ch == '_' || ch.is_ascii_alphabetic())
         })
         .filter(|token| !token.chars().all(|ch| ch == '_'))
+        .filter(|token| !matches!(*token, "self" | "true" | "false"))
         .map(str::to_string)
         .collect()
 }

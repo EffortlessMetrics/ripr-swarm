@@ -45,3 +45,14 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — rust_ident_metavariable_flags_vec_contains (5)
+
+Reason:
+RIPR-SPEC-0001: history-sync join of public ripr 17006048 with swarm main cbf02183 (#17103)
+
+Command:
+`cargo xtask goldens bless rust_ident_metavariable_flags_vec_contains --reason "..."`
+
+Updated:
+- `expected/check.json`

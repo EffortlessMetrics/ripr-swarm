@@ -91,3 +91,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_predicate_appended_char_arm_old_input (9)
+
+Reason:
+RIPR-SPEC-0001: history-sync join of public ripr 17006048 with swarm main cbf02183 (#17103)
+
+Command:
+`cargo xtask goldens bless rust_predicate_appended_char_arm_old_input --reason "..."`
+
+Updated:
+- `expected/human.txt`

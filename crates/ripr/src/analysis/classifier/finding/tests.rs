@@ -2,7 +2,8 @@ use super::{
     ActivationEvidence, Unconfirmed, annotate_related_test_misses,
     bound_identifiers_from_owner_calls, exact_oracle_aligns_with_sink,
     mark_ok_only_pins_not_observing, oracle_binds_sink_identity, oracle_text_aligns_with_sink,
-    sink_kind_corresponds, swaps_one_error_variant_for_another,
+    sink_kind_corresponds, strong_assertion_observes_owner_result,
+    swaps_one_error_variant_for_another,
 };
 use crate::analysis::classifier::evidence::ClassifiedProbeEvidence;
 use crate::analysis::rust_index::TestSummary;
@@ -761,6 +762,7 @@ fn evidence(sinks: Vec<FlowSinkFact>, related_tests: Vec<RelatedTest>) -> Classi
         implicit_dispatch_tests: Default::default(),
         debug_assert_eq_pins: Vec::new(),
         related_call_budget_saturated: false,
+        observer_dispatch_refusals: Vec::new(),
     }
 }
 
@@ -1112,6 +1114,71 @@ fn owner_binding_scan_handles_mut_and_fails_closed_on_patterns() {
         "assert_eq!(other, Ok(amount))",
         "let other = recalculate(5);",
         Some("calculate")
+    ));
+}
+
+// #1726 review T2: the guard limitation needs a strong assertion
+// observing an owner-bound result, not just any strong assertion
+// in an owner-calling test.
+#[test]
+fn owner_result_observation_requires_bound_strong_assertion() {
+    use crate::analysis::rust_index::OracleFact;
+
+    fn summary(body: &str, assertions: Vec<OracleFact>) -> TestSummary {
+        let mut test = test_summary("case", body);
+        test.assertions = assertions;
+        test
+    }
+
+    fn strong(text: &str) -> OracleFact {
+        OracleFact {
+            kind: OracleKind::ExactValue,
+            strength: OracleStrength::Strong,
+            line: 2,
+            text: text.to_string(),
+            observed_tokens: Vec::new(),
+            ok_value_observed: None,
+        }
+    }
+
+    fn paired(test: &TestSummary) -> Vec<(&TestSummary, RelationReason)> {
+        vec![(test, RelationReason::DirectOwnerCall)]
+    }
+
+    // A strong assertion on the owner-bound result observes it.
+    let bound = summary(
+        "let err = calculate(true).expect_err(\"x\");",
+        vec![strong("assert_eq!(err, cancelled_error());")],
+    );
+    assert!(strong_assertion_observes_owner_result(
+        &paired(&bound),
+        Some("calculate")
+    ));
+    // A strong assertion on an unrelated value does not, even
+    // when the test calls the owner.
+    let unbound = summary(
+        "calculate(true);\nassert_eq!(other, 42);",
+        vec![strong("assert_eq!(other, 42);")],
+    );
+    assert!(!strong_assertion_observes_owner_result(
+        &paired(&unbound),
+        Some("calculate")
+    ));
+    // A weak assertion on the bound result does not qualify.
+    let mut weak_assertion = strong("assert_eq!(err, cancelled_error());");
+    weak_assertion.strength = OracleStrength::Weak;
+    let weak = summary(
+        "let err = calculate(true).expect_err(\"x\");",
+        vec![weak_assertion],
+    );
+    assert!(!strong_assertion_observes_owner_result(
+        &paired(&weak),
+        Some("calculate")
+    ));
+    // No owner means no binding to observe through.
+    assert!(!strong_assertion_observes_owner_result(
+        &paired(&bound),
+        None
     ));
 }
 

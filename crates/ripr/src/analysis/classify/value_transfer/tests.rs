@@ -314,6 +314,85 @@ fn the_3215_equality_chain_resolves_exactly() {
 }
 
 #[test]
+fn try_operator_reports_the_complete_operation() {
+    // #1724 review: `rest.rfind(close)?` reported the malformed edge
+    // `close)?`. A `?` try operator is never evaluated, so the outcome
+    // stays Unsupported — but the edge must name the complete operation.
+    let table = &[("rest", "\"ab\""), ("close", "'b'")];
+    assert_eq!(
+        unsupported_edge("rest.rfind(close)?", table),
+        "expression `rest.rfind(close)?` is not a supported operation chain"
+    );
+}
+
+#[test]
+fn option_defaults_compose_with_length_and_preserve_both_arms() -> Result<(), String> {
+    for (argument, length) in [("\"--ab\"", 2), ("\"--a\"", 1), ("\"ab\"", 0)] {
+        for (consumer, operation) in [
+            ("map_or(\"\", |rest| rest)", "map_or"),
+            ("unwrap_or(\"\")", "unwrap_or"),
+        ] {
+            let expression = format!("arg.strip_prefix(\"--\").{consumer}.len()");
+            let outcome = evaluate_initializer(&expression, &inputs(&[("arg", argument)]));
+            let EvalOutcome::Exact { value, provenance } = outcome else {
+                return Err(format!("expected exact chain: {outcome:?}"));
+            };
+            assert_eq!(value, TypedValue::Index(length));
+            assert_eq!(
+                provenance
+                    .iter()
+                    .map(|step| step.operation.as_str())
+                    .collect::<Vec<_>>(),
+                ["strip_prefix", operation, "len"]
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn option_chains_preserve_byte_lengths_and_the_work_limit() {
+    assert_eq!(
+        exact(
+            "input.strip_prefix(\"--\").map_or(\"\", |rest| rest).len()",
+            &[("input", "\"--é\"")]
+        ),
+        TypedValue::Index(2)
+    );
+    let long_chain = format!(
+        "input.strip_prefix(\"--\").unwrap_or(\"\"){}.len()",
+        ".trim()".repeat(8)
+    );
+    assert!(matches!(
+        evaluate_initializer(&long_chain, &inputs(&[("input", "\"--ab\"")])),
+        EvalOutcome::Unsupported { .. }
+    ));
+}
+
+#[test]
+fn option_defaults_refuse_wrong_element_types_and_opaque_defaults() {
+    for argument in ["\"--ab\"", "\"ab\""] {
+        let table = &[("arg", argument)];
+        for expression in [
+            "arg.strip_prefix(\"--\").map_or(0, |rest| rest).len()",
+            "arg.strip_prefix(\"--\").unwrap_or(0).len()",
+            "arg.strip_prefix(\"--\").unwrap_or(lookup()).len()",
+            "arg.strip_prefix(\"--\").map_or(lookup(), |rest| rest).len()",
+            "arg.strip_prefix(\"--\").map_or(\"\", |rest| other).len()",
+            "arg.strip_prefix(\"--\").unwrap_or_else(|| \"\").len()",
+        ] {
+            assert!(
+                matches!(
+                    evaluate_initializer(expression, &inputs(table)),
+                    EvalOutcome::Unsupported { .. }
+                ),
+                "{expression}"
+            );
+        }
+    }
+}
+
+#[test]
 fn map_or_fails_closed_on_non_identity_closures() {
     let table = &[("input", "\"ab\""), ("delim", "'x'")];
     assert_eq!(

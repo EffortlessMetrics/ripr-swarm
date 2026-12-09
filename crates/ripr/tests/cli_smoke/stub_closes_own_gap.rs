@@ -1,7 +1,7 @@
 // #13602: the return-value stub that `ripr agent stub` writes asserts on the
-// owner call inline, so once its placeholders are filled the next `check`
-// confirms the assertion observes the changed value instead of reporting
-// `miss=observation_unconfirmed` on the stub's own test.
+// owner call inline. Since the public-ripr join (#17375) a filled stub of this
+// shape is the related test but its observation is unconfirmed; restoring the
+// credit without the #17327 over-credit is tracked on #17375.
 use super::{run_ripr, unique_temp_workspace};
 
 const BEFORE: &str = "pub fn find_sku<'a>(skus: &'a [&'a str], name: &str) -> Option<&'a str> {\n    skus.iter().copied().find(|s| s.eq_ignore_ascii_case(name))\n}\n";
@@ -9,7 +9,7 @@ const BEFORE: &str = "pub fn find_sku<'a>(skus: &'a [&'a str], name: &str) -> Op
 const PATCH: &str = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,3 +1,3 @@\n pub fn find_sku<'a>(skus: &'a [&'a str], name: &str) -> Option<&'a str> {\n-    skus.iter().copied().find(|s| s.eq_ignore_ascii_case(name))\n+    skus.iter().copied().find(|s| s.eq(&name))\n }\n";
 
 #[test]
-fn a_filled_return_value_stub_is_credited_with_observing_the_value() -> Result<(), String> {
+fn a_filled_return_value_stub_is_related_but_unconfirmed_after_the_import() -> Result<(), String> {
     let root = unique_temp_workspace("stub-closes-own-gap");
     let result = (|| {
         std::fs::create_dir_all(root.join("src")).map_err(|error| error.to_string())?;
@@ -50,19 +50,31 @@ fn a_filled_return_value_stub_is_credited_with_observing_the_value() -> Result<(
         let filled = fill_placeholders(&written)?;
         std::fs::write(root.join("src/lib.rs"), &filled).map_err(|error| error.to_string())?;
 
+        // #17375: after the public-ripr join, return-value confirmation needs
+        // a token the edit introduced (the #17327 over-credit fix). This
+        // stub's assertion compares the owner's whole result but names no
+        // introduced token, and a whole-result equality alone also passes on
+        // both versions of the RIPR-SPEC-0197 controls, so it is not credited.
+        // Pin the honest verdict: the filled stub is the related test and its
+        // observation stays unconfirmed, never promoted to `exposed`.
         let check = run_ripr(&[
-            "check", "--root", &root_arg, "--diff", &patch_arg, "--quiet", "--format", "agent",
+            "check", "--root", &root_arg, "--diff", &patch_arg, "--format", "json",
         ]);
         let out = String::from_utf8_lossy(&check.stdout).into_owned();
         let err = String::from_utf8_lossy(&check.stderr).into_owned();
-        assert!(
-            out.contains("find_sku_return_value_discriminator"),
-            "the filled stub must be the related test: {out}\n{err}"
-        );
-        assert!(
-            !out.contains("miss=observation_unconfirmed"),
-            "the stub's own assertion must be credited: {out}"
-        );
+        let report: serde_json::Value = serde_json::from_str(&out)
+            .map_err(|error| format!("check JSON: {error}: {out}\n{err}"))?;
+        let finding = &report["findings"][0];
+        let related = finding["related_tests"]
+            .as_array()
+            .ok_or_else(|| format!("no related tests: {out}"))?;
+        let stub_row = related
+            .iter()
+            .find(|row| row["name"] == "find_sku_return_value_discriminator")
+            .ok_or_else(|| format!("the filled stub must be the related test: {out}"))?;
+        assert_eq!(stub_row["oracle_kind"], "exact_value", "{out}");
+        assert_eq!(stub_row["miss"], "observation_unconfirmed", "{out}");
+        assert_ne!(finding["classification"], "exposed", "{out}");
         Ok(())
     })();
     let _ = std::fs::remove_dir_all(&root);

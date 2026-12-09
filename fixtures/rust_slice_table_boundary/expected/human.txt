@@ -11,14 +11,14 @@ Start here:
   State: a test gap to inspect or repair
   Safe next action: follow the Next step below; this is static advisory evidence only
   File: ./src/lib.rs:18
-  Static exposure: weak (severity: warning, confidence 0.92)
-  Why weak: a related test reaches this change, but no assertion tells the old and new behavior apart
+  Static exposure: weak (severity: warning, confidence 0.84)
+  Why weak: a related test reaches this change but does not observe the exact changed value
   Gap ID (for scripts): gap:rust:src/lib.rs:mean_latency:predicate_boundary:predicate:samples.len==0
   Changed behavior: samples.len() == 0
-  Missing check: samples.len() == 0
+  Missing check (1 of 2): samples.len() == 0
   No discriminating test identified: the retained rows do not identify an observer (7 matched before the display limit).
   Next step: Add boundary tests for below, equal, and above the changed threshold with exact assertions
-  Evidence: reach yes · infection weak · propagation yes · observation yes · assertion missing
+  Evidence: reach yes · infection weak · propagation yes · observation yes · assertion weak
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach mean_latency: mean_latency_smoke, mean_lies_between_min_and_max
     - infection weak: Related tests contain input values, but the equality-boundary check is missing

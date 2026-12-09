@@ -190,6 +190,48 @@ pub(in crate::analysis) fn owner_field_value_flow(
     test_index: Option<&RustIndex>,
     helper_ignores_argument: &dyn Fn(&str) -> bool,
 ) -> OwnerValueFlow {
+    field_value_flow(
+        test,
+        assertion_text,
+        owner,
+        kept_field,
+        test_index,
+        helper_ignores_argument,
+        false,
+    )
+}
+
+/// [`owner_field_value_flow`] read as a credit, not only a masking
+/// downgrade: a followed binding must be immutable and never written through
+/// (`let mut o = opts(10); o.big = true;` no longer holds the owner's value),
+/// and the owner call must be the unqualified free call.
+pub(in crate::analysis) fn owner_field_value_credit_flow(
+    test: &TestSummary,
+    assertion_text: &str,
+    owner: &str,
+    kept_field: Option<&str>,
+    helper_ignores_argument: &dyn Fn(&str) -> bool,
+) -> OwnerValueFlow {
+    field_value_flow(
+        test,
+        assertion_text,
+        owner,
+        kept_field,
+        None,
+        helper_ignores_argument,
+        true,
+    )
+}
+
+fn field_value_flow(
+    test: &TestSummary,
+    assertion_text: &str,
+    owner: &str,
+    kept_field: Option<&str>,
+    test_index: Option<&RustIndex>,
+    helper_ignores_argument: &dyn Fn(&str) -> bool,
+    credit: bool,
+) -> OwnerValueFlow {
     if owner.is_empty() {
         return OwnerValueFlow::Absent;
     }
@@ -211,7 +253,7 @@ pub(in crate::analysis) fn owner_field_value_flow(
         test,
         owner,
         kept_field,
-        credit: false,
+        credit,
         strict: false,
         test_index,
         helper_ignores_argument,
@@ -290,13 +332,19 @@ pub(in crate::analysis) fn owner_record_read_masked_anywhere(
 /// kept (directly, through a once-bound `let`, or through a method that hands
 /// the record back). `assert!` takes a `bool`, so the assertion is
 /// `assert_eq!(owner(..).field, true)` (or `false`) spelled another way.
+/// A plain equality or inequality against a boolean literal reads the same
+/// field, including when the literal is on the left.
 pub(in crate::analysis) fn bool_field_assertion(
     test: &TestSummary,
     assertion_text: &str,
     owner: &str,
     field: &str,
 ) -> bool {
-    if owner.is_empty() || !super::owner_pin::is_plain_macro(assertion_text, "assert") {
+    let plain_assert = super::owner_pin::is_plain_macro(assertion_text, "assert");
+    let comparison = ["assert_eq", "assert_ne"]
+        .iter()
+        .any(|name| super::owner_pin::is_plain_macro(assertion_text, name));
+    if owner.is_empty() || !(plain_assert || comparison) {
         return false;
     }
     let Some(operands) = assertion_oracle_text(assertion_text) else {
@@ -311,8 +359,11 @@ pub(in crate::analysis) fn bool_field_assertion(
     else {
         return false;
     };
-    let [operand] = operands.as_slice() else {
-        return false;
+    let operand = match operands.as_slice() {
+        [operand] if plain_assert => operand,
+        [left, right] if comparison && matches!(right.trim(), "true" | "false") => left,
+        [left, right] if comparison && matches!(left.trim(), "true" | "false") => right,
+        _ => return false,
     };
     let Some(mut expr) = parse_expression(operand) else {
         return false;
@@ -1182,8 +1233,10 @@ impl Reader<'_> {
         }
         // A function may ignore an argument when it has another input to
         // answer from (`first(true, over(10))`). A one-argument call is read
-        // as forwarding; so are the conversion spellings.
-        if arguments.len() == 1 || FORWARDING_CALLEES.contains(&name.as_str()) {
+        // as forwarding; so are the conversion spellings. A credit reading
+        // keeps only the conversions: an unread helper body
+        // (`with_tax(quote(3))`) may transform the record before the read.
+        if (arguments.len() == 1 && !self.credit) || FORWARDING_CALLEES.contains(&name.as_str()) {
             return self.any_value(parts);
         }
         self.unfollowed(expr.syntax())

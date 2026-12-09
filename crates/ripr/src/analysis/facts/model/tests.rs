@@ -146,6 +146,11 @@ fn source_text_shares_exact_spans_and_owns_the_rest() {
     let owned = SourceText::shared_or_owned(&source, 11, "fn b(x: i32) {}");
     assert_eq!(owned.as_str(), "fn b(x: i32) {}");
     assert_eq!(owned.shared_source(), None);
+    assert_eq!(shared.range_in(&source), Some(10..25));
+    assert_eq!(owned.range_in(&source), None);
+    let foreign = Arc::from(source.as_ref());
+    assert_eq!(shared.range_in(&foreign), None);
+
     // Text that is not a substring at all stays owned.
     let synthetic = SourceText::shared_or_owned(&source, 0, "fn c() {}");
     assert_eq!(synthetic.as_str(), "fn c() {}");

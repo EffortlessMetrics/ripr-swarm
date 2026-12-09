@@ -2603,6 +2603,7 @@ fn known_static_limit_kind(kind: &str) -> bool {
         StaticLimitKind::RustPinnedShapeUnresolved,
         StaticLimitKind::RustImplicitCallUnresolved,
         StaticLimitKind::RustIndirectOwnerCallUnresolved,
+        StaticLimitKind::RustObserverDispatchUnresolved,
         StaticLimitKind::RustCallerLoopSelectorUnresolved,
         StaticLimitKind::ProofHarnessNotEvaluated,
         StaticLimitKind::RustInherentReceiverUnestablished,

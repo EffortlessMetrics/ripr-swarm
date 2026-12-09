@@ -418,6 +418,10 @@ fn static_limit_kind_wire_strings_are_stable() {
         "rust_indirect_owner_call_unresolved"
     );
     assert_eq!(
+        StaticLimitKind::RustObserverDispatchUnresolved.as_str(),
+        "rust_observer_dispatch_unresolved"
+    );
+    assert_eq!(
         StaticLimitKind::ProofHarnessNotEvaluated.as_str(),
         "proof_harness_not_evaluated"
     );
@@ -484,6 +488,7 @@ fn static_limit_kind_describe_is_present_and_distinct() {
         StaticLimitKind::RustPinnedShapeUnresolved,
         StaticLimitKind::RustImplicitCallUnresolved,
         StaticLimitKind::RustIndirectOwnerCallUnresolved,
+        StaticLimitKind::RustObserverDispatchUnresolved,
         StaticLimitKind::RustCallerLoopSelectorUnresolved,
         StaticLimitKind::ProofHarnessNotEvaluated,
         StaticLimitKind::RustInherentReceiverUnestablished,

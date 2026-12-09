@@ -927,9 +927,30 @@ fn long_line_regressions_finish_within_the_deadline() -> Result<(), String> {
                 && probe["location"]["line"].as_u64() == Some(3)
                 && probe["after"].as_str() == Some(REGRESSION_NEW_INITIALIZER)
         });
-        if !related {
+        // The composed tree's long-line budget declines the changed-binding
+        // relation and discloses the changed `let` itself as an unmodeled
+        // change on line 2 instead (#17712). That is an honest, bounded
+        // answer; a refusal or a silent empty report is not.
+        let disclosed = findings.iter().any(|finding| {
+            let probe = &finding["probe"];
+            probe["family"].as_str() == Some("static_unknown")
+                && probe["location"]["line"].as_u64() == Some(2)
+                && finding["class"].as_str() == Some("no_static_path")
+        });
+        if !related && !disclosed {
+            let seen: Vec<String> = findings
+                .iter()
+                .map(|finding| {
+                    format!(
+                        "{}@{}: {}",
+                        finding["probe"]["family"],
+                        finding["probe"]["location"]["line"],
+                        finding["class"]
+                    )
+                })
+                .collect();
             return Err(format!(
-                "{name}: the changed `let` was not related to the long line ({} findings)",
+                "{name}: the changed `let` was not related to the long line ({} findings: {seen:?})",
                 findings.len()
             ));
         }

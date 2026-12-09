@@ -2991,14 +2991,87 @@ fn parser_expression_confirms_payload_without_rewriting_emitted_probe() -> Resul
     };
 
     let finding = classify_probe(&probe, &index, true, None);
-    if finding.class != ExposureClass::Exposed {
+    // The hand-built index carries no producer pin, so under the #12010
+    // sink-identity gate this synthetic oracle (a field read naming the
+    // payload, with no bound owner result in the test) is only weakly
+    // exposed. The parser-backed cases below establish the same payload
+    // end to end and keep the exposed expectation.
+    if finding.class != ExposureClass::WeaklyExposed {
         return Err(format!("parser payload was not discriminated: {finding:?}"));
     }
-    if finding.probe.expression != "watchdog_reason(" {
-        return Err(format!(
-            "emitted probe expression changed: {}",
-            finding.probe.expression
+
+    struct Workspace(PathBuf);
+    impl Drop for Workspace {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    for (body, expected) in [
+        (
+            "let input=();\n    assert_eq!(classify_gate_watchdog(&input), \"run-missing\");",
+            ExposureClass::Exposed,
+        ),
+        (
+            "let input=();\n    let _=classify_gate_watchdog(&input);\n    let unrelated=\"run-missing\";\n    assert_eq!(unrelated, \"run-missing\");",
+            ExposureClass::WeaklyExposed,
+        ),
+    ] {
+        // The call starts at line 190. Real parser facts establish both
+        // the payload shape and standard assertion execution; a discarded
+        // owner result cannot lend identity to the unrelated-value control.
+        let mut source = "\n".repeat(187);
+        source.push_str("pub fn classify_gate_watchdog(_input: &()) -> &'static str {\n    let mut reason=\"not-set\";\n    watchdog_reason(\n        \"run-missing\",\n        &mut reason,\n    );\n    reason\n}\nfn watchdog_reason(kind: &'static str, out: &mut &'static str) { *out=kind; }\n");
+        source.push_str(&format!(
+            "#[test]\nfn reports_run_missing() {{\n    {body}\n}}\n"
         ));
+        let root = Workspace(crate::analysis::facts::drop_in::temp_workspace(
+            "parser-payload-observer",
+            &[
+                (
+                    "Cargo.toml",
+                    "[package]\nname='payload_evidence'\nversion='0.0.0'\nedition='2024'\n",
+                ),
+                ("src/lib.rs", &source),
+            ],
+        )?);
+        let path = PathBuf::from("src/lib.rs");
+        let facts = crate::analysis::syntax::ra::summarize_file_with_parser(&path, &source)?;
+        let mut index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
+            functions: facts.functions.clone(),
+            tests: facts.tests.clone(),
+            files: BTreeMap::from([(path, facts)]),
+            ..Default::default()
+        });
+        index.member_crates = crate::analysis::facts::member_crates::MemberCrates::new(&root.0);
+        crate::analysis::facts::compose_fixture_source_roles(&mut index, &root.0);
+        let owner = index
+            .functions()
+            .iter()
+            .find(|owner| owner.name == "classify_gate_watchdog")
+            .ok_or("missing parsed owner")?;
+        let probe = Probe {
+            before_condition: None,
+            id: ProbeId("probe:watchdog-reason".to_string()),
+            location: SourceLocation::new(PathBuf::from("/repo/ub-review/src/lib.rs"), 190, 1),
+            owner: Some(owner.id.clone()),
+            family: ProbeFamily::CallDeletion,
+            delta: DeltaKind::Effect,
+            before: None,
+            after: Some("watchdog_reason(".to_string()),
+            expression: "watchdog_reason(".to_string(),
+            expected_sinks: vec![],
+            required_oracles: vec![],
+        };
+        let finding = classify_probe(&probe, &index, true, None);
+        if finding.class != expected {
+            return Err(format!("parser payload was not discriminated: {finding:?}"));
+        }
+        if finding.probe.expression != "watchdog_reason(" {
+            return Err(format!(
+                "emitted probe expression changed: {}",
+                finding.probe.expression
+            ));
+        }
     }
     Ok(())
 }

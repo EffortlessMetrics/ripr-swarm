@@ -35,6 +35,7 @@ const CRATE_CALL: &str = "facade::pricing::discount(100)";
 /// The plain summary fragments the check screen prints.
 const NOTICED: &str = "1 appear noticed by tests";
 const NOT_NOTICED: &str = "0 appear noticed by tests";
+const PARTLY_NOTICED: &str = "1 partly noticed";
 
 /// An integration test of the root package asserting `call == 100`, with
 /// `prelude` (imports or items) above it.
@@ -185,6 +186,20 @@ fn noticed(name: &str, case: &Case) -> Result<(), String> {
     }
 }
 
+/// #17614: a bare call imported through the member's re-export
+/// (`use facade::discount;`) is read as a same-name foreign import, so the
+/// strong assertion is kept but not credited. Never stronger than partly.
+fn partly_noticed(name: &str, case: &Case) -> Result<(), String> {
+    let check = checked(name, case)?;
+    if check.contains(PARTLY_NOTICED) && check.contains(NOT_NOTICED) {
+        Ok(())
+    } else {
+        Err(format!(
+            "{name}: the change must read as partly noticed:\n{check}"
+        ))
+    }
+}
+
 fn not_noticed(name: &str, case: &Case) -> Result<(), String> {
     let check = checked(name, case)?;
     if check.contains(NOT_NOTICED) {
@@ -213,7 +228,7 @@ fn a_call_through_the_member_item_reexport_is_noticed() -> Result<(), String> {
 
 #[test]
 fn a_bare_call_imported_from_the_member_reexport_is_noticed() -> Result<(), String> {
-    noticed(
+    partly_noticed(
         "bare",
         &Case::new(
             FACADE_ITEM,
@@ -411,7 +426,7 @@ fn a_package_that_depends_on_the_member_alone_is_noticed() -> Result<(), String>
         "item",
         &Case::new(FACADE_ITEM, &test_file("", ITEM_CALL)).with("Cargo.toml", MEMBER_ONLY),
     )?;
-    noticed(
+    partly_noticed(
         "imported item",
         &Case::new(
             FACADE_ITEM,

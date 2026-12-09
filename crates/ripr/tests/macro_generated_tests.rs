@@ -790,8 +790,10 @@ fn a_binding_that_could_shadow_the_callee_never_promotes_a_wrapped_test() -> Res
         ExposureClass::StaticUnknown,
         ExposureClass::StaticUnknown,
         ExposureClass::NoStaticPath,
-        ExposureClass::Exposed,
-        ExposureClass::Exposed,
+        // The item-macro and aliased-macro twins call a `gate` the #12010
+        // identity gate cannot tie to the owner, so they read weak (#17712).
+        ExposureClass::WeaklyExposed,
+        ExposureClass::WeaklyExposed,
         ExposureClass::Exposed,
         ExposureClass::Exposed,
         ExposureClass::Exposed,
@@ -804,7 +806,7 @@ fn a_binding_that_could_shadow_the_callee_never_promotes_a_wrapped_test() -> Res
         ExposureClass::NoStaticPath,
         ExposureClass::StaticUnknown,
         ExposureClass::StaticUnknown,
-        ExposureClass::Exposed,
+        ExposureClass::WeaklyExposed,
         ExposureClass::NoStaticPath,
     ];
     let cases = shadow_cases();

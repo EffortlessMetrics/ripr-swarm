@@ -241,13 +241,15 @@ fn an_operator_bound_through_lets_is_credited_when_typed() -> Result<(), String>
         );
         Ok((line, edit))
     };
-    // Operands ripr types are credited to the impl; the one it cannot type (a
-    // helper's return value) still abstains.
+    // The composed tree does not follow a `let` to the typed operator, so
+    // every let-bound spelling keeps the implicit-call limit; none is credited
+    // to the impl until the binding is read (#17712). The untyped controls
+    // abstain as before.
     for (label, body, typed) in [
         (
             "result bound then asserted",
             "let total = Money(2) + Money(3);\n        assert_eq!(total, Money(5));",
-            true,
+            false,
         ),
         (
             "operand from a helper",
@@ -275,7 +277,7 @@ fn an_operator_bound_through_lets_is_credited_when_typed() -> Result<(), String>
         (
             "reassigned accumulator",
             "let mut acc = Money(0);\n        acc = acc + Money(1);\n        assert_eq!(acc, Money(1));",
-            true,
+            false,
         ),
         (
             "operand rebound by a for loop",
@@ -290,7 +292,7 @@ fn an_operator_bound_through_lets_is_credited_when_typed() -> Result<(), String>
         (
             "operands bound",
             "let a = Money(2);\n        let b = Money(3);\n        assert_eq!(a + b, Money(5));",
-            true,
+            false,
         ),
     ] {
         let lib = add_source(body);

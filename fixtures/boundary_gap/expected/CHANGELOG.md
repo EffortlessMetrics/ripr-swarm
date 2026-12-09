@@ -1,5 +1,19 @@
 # Golden Output Changes
 
+## Pending — corpus cache generation 1.244 for the history-sync join (#17103)
+
+The joined public-import tree takes analyzer cache schema 1.244 over main's
+1.243. The portable unchanged-attempt snapshots now carry generation 1.244.
+Their content commitments, verify bindings and receipt hashes were recomputed.
+The test evidence and unchanged movement are identical to the prior fixture.
+
+## Pending — corpus cache generation 1.242 for the history-sync join (#16016)
+
+The joined public-import tree takes analyzer cache schema 1.242. The portable
+unchanged-attempt snapshots now carry generation 1.242. Their content
+commitments, verify bindings and receipt hashes were recomputed. The test
+evidence and unchanged movement are identical to the prior fixture.
+
 ## Pending — corpus cache generation 1.243 for the variant-arm repair start (#11111)
 
 A test whose one owner call the shared arm reading reads as selecting an
@@ -662,6 +676,7 @@ record, changing its gap state or replacing its commitment each exited 2 at
 the mutated after artifact's content-commitment check. These are results from
 the named frozen producer; the current-head CLI-smoke test was not executed
 during this bounded regeneration.
+
 ## Pending — suffixed integer activation cache generation (#10839)
 
 The portable unchanged-attempt snapshots follow corpus cache generation 1.116
@@ -1476,6 +1491,7 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
 ## Pending — boundary_gap (9)
 
 Reason:
@@ -1501,6 +1517,7 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
 ## Pending — boundary_gap (12)
 
 Reason:
@@ -1513,6 +1530,7 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
 ## Pending — boundary_gap (13)
 
 Reason:
@@ -2193,3 +2211,100 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — boundary_gap (44)
+
+Reason:
+RIPR-SPEC-0108: cache generation 1.222/0.224 joins history-sync import with receiver-kind reading after generics (#16016)
+
+Command:
+`cargo xtask goldens bless boundary_gap --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — boundary_gap (45)
+
+Reason:
+RIPR-SPEC-0108: cache generation 1.222/0.224 joins history-sync import with receiver-kind reading after generics (#16016)
+
+Command:
+`cargo xtask goldens bless boundary_gap --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — boundary_gap (46)
+
+Reason:
+RIPR-SPEC-0186 #16016: the history-preserving public import amended this
+fixture's expected LSP diagnostic to record the narrower pairing authority's
+weaker reading of the discriminate stage. The restored same-test pairing
+authority reads the owner's boundary call as paired, so the diagnostic's
+discriminate stage reads `yes` again. The expected output is restored to the
+value production renders; no other field changes.
+
+Command:
+`cargo xtask goldens bless boundary_gap --reason "..."`
+
+Updated:
+- `expected/lsp-diagnostics.json`
+
+## Pending — boundary_gap (47)
+
+Reason:
+RIPR-SPEC-0068 #16016: the public import carried this fixture's PR-guidance
+expectation from a tree whose evidence serialization predates the domain
+types' move into `ripr-contract`, so its pinned `evidence_digest` and
+`projection_sha256` no longer matched the projection the imported code
+renders. Re-pinning moves those two derived digests only; every projected
+field (class, severity, file, line, related test, summary) and every rendered
+comment is byte-identical to the previous expectation.
+
+Command:
+`cargo xtask goldens bless boundary_gap --reason "..."`
+
+Updated:
+- `expected/pr-guidance/capped/comments.json`
+- `expected/pr-guidance/changed-test-skip/comments.json`
+- `expected/pr-guidance/exact-line/comments.json`
+- `expected/pr-guidance/owner-function-line/comments.json`
+- `expected/pr-guidance/same-file-line/comments.json`
+- `expected/pr-guidance/summary-only/comments.json`
+
+## Pending — boundary_gap (48)
+
+Reason:
+RIPR-SPEC-0068 #16016: the PR-guidance expectation's re-pinned evidence
+digest moved the content hash the gate decision records for that input. The
+five calibrated-gate expectations re-pin that hash; every gate decision,
+count and status is unchanged.
+
+Command:
+`cargo xtask goldens bless boundary_gap --reason "..."`
+
+Updated:
+- `expected/calibrated-gate/acknowledged-waiver/gate-decision.json`
+- `expected/calibrated-gate/baseline-check-existing/gate-decision.json`
+- `expected/calibrated-gate/calibrated-high-confidence-new-gap/gate-decision.json`
+- `expected/calibrated-gate/calibration-disagreement/gate-decision.json`
+- `expected/calibrated-gate/visible-only-advisory/gate-decision.json`
+
+## Pending — boundary_gap (49)
+
+Reason:
+RIPR-SPEC-0068 #16016: the gate adoption expectations record a content hash
+of the PR-guidance input, and the re-pinned PR-guidance digest moved it. The
+six expectations re-pin that hash; every gate decision, count and status is
+unchanged, and the rendered Markdown is byte-identical.
+
+Command:
+`cargo xtask goldens bless boundary_gap --reason "..."`
+
+Updated:
+- `expected/gate-adoption/acknowledged/gate-decision.json`
+- `expected/gate-adoption/baseline-aware/gate-decision.json`
+- `expected/gate-adoption/baseline-new-gap/gate-decision.json`
+- `expected/gate-adoption/calibrated-gate/gate-decision.json`
+- `expected/gate-adoption/missing-baseline-config/gate-decision.json`
+- `expected/gate-adoption/visible-only/gate-decision.json`

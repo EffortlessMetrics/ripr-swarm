@@ -229,7 +229,12 @@ fn a_string_literal_parsed_into_the_type_reads_as_the_named_from_str_call() -> R
                 case.label
             ));
         }
-        if case.label == PARSED.label && classes(&findings) != named_classes {
+        // The parse still relates directly, but the #12010 identity gate
+        // reads no sink identity through `parse::<T>()`, so it reads weak
+        // where the named call reads exposed (#17712). Never stronger.
+        if case.label == PARSED.label
+            && classes(&findings) != [ExposureClass::WeaklyExposed, ExposureClass::WeaklyExposed]
+        {
             failures.push(format!(
                 "{}: got {:?}, the named call reads {named_classes:?}",
                 case.label,

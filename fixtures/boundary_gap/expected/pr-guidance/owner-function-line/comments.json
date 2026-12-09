@@ -101,6 +101,28 @@
     "max_inline_comments": 3,
     "max_summary_items": 10
   },
+  "review_input": {
+    "findings": [
+      {
+        "evidence_digest": "sha256:a568c32644376be3ec62e582aa229868d788db421a3dd14d677b87714a5a337c",
+        "file": "src/pricing.rs",
+        "finding_class": "weakly_gripped",
+        "line": 88,
+        "related_test": {
+          "file": "tests/pricing.rs",
+          "line": 12,
+          "name": "above_threshold_gets_discount"
+        },
+        "severity": "warning",
+        "stable_id": "8f7fa8644fd12280",
+        "summary": "changed seam line"
+      }
+    ],
+    "projection_sha256": "sha256:7dd9f8fbba2a14e11d5e2740026cddc1870a6158b1d6eb11de38fdf891a7c276",
+    "reviewed_count": 1,
+    "root": ".",
+    "schema_version": "ripr.review_input.v1"
+  },
   "root": ".",
   "schema_version": "0.1",
   "status": "advisory",

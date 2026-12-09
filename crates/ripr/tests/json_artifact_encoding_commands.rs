@@ -214,7 +214,30 @@ fn respace_once(text: &str) -> Result<String, String> {
 /// wall-clock second it ran), so two runs over the same input compare even when
 /// they straddle a second boundary.
 fn scrub(text: &str) -> String {
-    zero_generated_at_digits(&scrub_stamps(text))
+    zero_duration_ms(&zero_generated_at_digits(&scrub_stamps(text)))
+}
+
+/// Replace the number after every `"duration_ms":` with `0`: a run
+/// receipt's phase timings are wall-clock and differ between two runs of the
+/// same input. A non-number value (`null`) is left as it is.
+fn zero_duration_ms(text: &str) -> String {
+    const KEY: &str = "\"duration_ms\":";
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(index) = rest.find(KEY) {
+        out.push_str(&rest[..index + KEY.len()]);
+        rest = &rest[index + KEY.len()..];
+        let spaces = rest.len() - rest.trim_start_matches(' ').len();
+        out.push_str(&rest[..spaces]);
+        rest = &rest[spaces..];
+        let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+        if digits > 0 {
+            out.push('0');
+            rest = &rest[digits..];
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 fn scrub_stamps(text: &str) -> String {
@@ -286,6 +309,11 @@ fn scrub_zeroes_generated_at_digits_only() {
     );
     assert_eq!(scrub("{\"generated_at\":null}"), "{\"generated_at\":null}");
     assert_ne!(scrub("{\"other\": \"a\"}"), scrub("{\"other\": \"b\"}"));
+    assert_eq!(
+        scrub("{\"duration_ms\": 17, \"x\": 1}"),
+        "{\"duration_ms\": 0, \"x\": 1}"
+    );
+    assert_eq!(scrub("{\"duration_ms\":null}"), "{\"duration_ms\":null}");
 }
 
 /// One command reading one artifact by path.

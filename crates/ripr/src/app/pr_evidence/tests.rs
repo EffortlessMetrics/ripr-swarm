@@ -633,7 +633,6 @@ fn write_pr_evidence_writes_error_packet_when_check_fails() -> Result<(), String
         Err(error) => error,
     };
     assert!(check_error.contains("producer failed"));
-
     let packet_text = fs::read_to_string(repo.join(PR_EVIDENCE_JSON))
         .map_err(|err| format!("read packet: {err}"))?;
     let packet: Value =
@@ -769,13 +768,27 @@ fn write_and_check_packet_in_git_repo() -> Result<(), String> {
         head: "HEAD".to_string(),
         ..options()
     };
+    // Candidate-currentness contract: the packet recomputes severe-gap
+    // counts from candidate_current findings, not from the check summary.
     let check_json = r#"{
-          "summary": {
-            "weakly_exposed": 1,
-            "reachable_unrevealed": 0,
-            "no_static_path": 0
-          }
-        }"#;
+      "schema_version": "ripr.check.v1",
+      "mode": "draft",
+      "analysis_outcome": {"analysis_complete": true},
+      "findings": [
+        {
+          "id": "probe:src_lib_rs:value:00000000",
+          "classification": "weakly_exposed",
+          "severity": "medium",
+          "source_currentness": "candidate_current",
+          "probe": {"family": "predicate", "file": "src/lib.rs", "line": 1}
+        }
+      ],
+      "summary": {
+        "weakly_exposed": 1,
+        "reachable_unrevealed": 0,
+        "no_static_path": 0
+      }
+    }"#;
     write_pr_evidence_from_check_json(&repo, &options, check_json)?;
     check_pr_evidence(&repo, &options)?;
 
@@ -789,8 +802,115 @@ fn write_and_check_packet_in_git_repo() -> Result<(), String> {
     assert!(repo.join(PR_DIFF).exists());
     assert!(repo.join(PR_EVIDENCE_MD).exists());
 
+    let subject_path = repo.join(PR_CHECK_SUBJECT_JSON);
+    let review_input_path = repo.join(PR_REVIEW_INPUT_JSON);
+    let subject_bytes = fs::read(&subject_path).map_err(|err| format!("read subject: {err}"))?;
+    let review_input_bytes =
+        fs::read(&review_input_path).map_err(|err| format!("read review input: {err}"))?;
+    let review_input = serde_json::from_slice::<Value>(&review_input_bytes)
+        .map_err(|err| format!("parse review input: {err}"))?;
+
+    for (field, mutation) in [
+        ("check_sha256", json!("sha256:wrong")),
+        ("check_byte_count", json!(0)),
+        ("schema_version", json!("ripr.pr_check_subject.v0")),
+        ("root_identity", json!("/another/repository")),
+        ("base_sha", json!("sha256:other")),
+        ("head_sha", json!("sha256:other")),
+        ("head_tree", json!("sha256:other")),
+        ("canonical_finding_index", json!("invalid")),
+        ("review_input_sha256", json!("sha256:wrong")),
+        ("canonical_finding_index_entry_count", json!(2)),
+        ("canonical_finding_index_byte_count", json!(1)),
+        ("review_input_byte_count", json!(0)),
+    ] {
+        reject_subject_mutation(
+            &repo,
+            &options,
+            &subject_path,
+            &subject_bytes,
+            field,
+            mutation,
+        )?;
+    }
+
+    let mut substituted = review_input.clone();
+    substituted["findings"] = json!([{
+        "stable_id": "substituted", "file": "src/lib.rs", "line": 1,
+        "severity": "warning", "finding_class": "exposed", "summary": "substituted",
+        "evidence_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+        "related_test": null
+    }]);
+    substituted["reviewed_count"] = json!(1);
+    substituted["projected_finding_count"] = json!(1);
+    reject_review_mutation(
+        &repo,
+        &options,
+        &review_input_path,
+        &review_input_bytes,
+        substituted,
+        "projection",
+    )?;
+
+    let mut mode = review_input.clone();
+    mode["mode"] = json!("fast");
+    reject_review_mutation(
+        &repo,
+        &options,
+        &review_input_path,
+        &review_input_bytes,
+        mode,
+        "mode",
+    )?;
+
     fs::remove_dir_all(&repo).map_err(|err| format!("cleanup {}: {err}", repo.display()))?;
     Ok(())
+}
+
+fn reject_subject_mutation(
+    repo: &Path,
+    options: &PrEvidenceOptions,
+    path: &Path,
+    original: &[u8],
+    field: &str,
+    mutation: Value,
+) -> Result<(), String> {
+    let mut value: Value = serde_json::from_slice(original).map_err(|err| err.to_string())?;
+    value[field] = mutation;
+    fs::write(
+        path,
+        serde_json::to_vec(&value).map_err(|err| err.to_string())?,
+    )
+    .map_err(|err| format!("write subject {field} mutation: {err}"))?;
+    let rejected = check_pr_evidence(repo, options).is_err();
+    fs::write(path, original).map_err(|err| format!("restore subject: {err}"))?;
+    if rejected {
+        Ok(())
+    } else {
+        Err(format!("subject {field} mutation must fail"))
+    }
+}
+
+fn reject_review_mutation(
+    repo: &Path,
+    options: &PrEvidenceOptions,
+    path: &Path,
+    original: &[u8],
+    value: Value,
+    label: &str,
+) -> Result<(), String> {
+    fs::write(
+        path,
+        serde_json::to_vec(&value).map_err(|err| err.to_string())?,
+    )
+    .map_err(|err| format!("write review {label} mutation: {err}"))?;
+    let rejected = check_pr_evidence(repo, options).is_err();
+    fs::write(path, original).map_err(|err| format!("restore review input: {err}"))?;
+    if rejected {
+        Ok(())
+    } else {
+        Err(format!("review {label} mutation must fail"))
+    }
 }
 
 #[test]

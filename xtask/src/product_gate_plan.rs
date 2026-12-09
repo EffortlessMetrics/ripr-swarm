@@ -314,23 +314,61 @@ mod tests {
                 })
     }
 
-    /// Keys that change which tests nextest selects or how it retries them,
-    /// wherever they appear in the parsed config, quoted or inline. The single
-    /// exact native-activation JUnit output row is the only override exception.
+    /// #17352: the public source-promotion production control runs every
+    /// governance command in a freshly materialized tree, a cold nested
+    /// compile of every covered_by test target that cannot fit the shards'
+    /// hang window. The required `ci` profile may leave out exactly this one
+    /// test; `rust-test-shards.yml` runs it in its own required job, which
+    /// `rust_gate_workflow_contract` binds. Any other filter value is refused.
+    const SOURCE_PROMOTION_CONTROL_EXCLUSION: &str = concat!(
+        "not (binary(=source_promotion_workflow_contract) & ",
+        "test(=green_historical_diagnostics_are_rejected_by_the_real_final_gate))"
+    );
+
+    fn source_promotion_control_exclusion(path: &[&str], value: &toml::Value) -> bool {
+        path == ["profile", "ci", "default-filter"]
+            && value.as_str() == Some(SOURCE_PROMOTION_CONTROL_EXCLUSION)
+    }
+
+    /// Reserve runner slots without changing test selection or retry policy.
+    fn is_scheduling_only_overrides(value: &toml::Value) -> bool {
+        let Some(items) = value.as_array() else {
+            return false;
+        };
+        !items.is_empty()
+            && items.iter().all(|item| {
+                item.as_table().is_some_and(|table| {
+                    table
+                        .keys()
+                        .all(|key| key == "filter" || key == "threads-required")
+                        && table.get("threads-required").and_then(toml::Value::as_str)
+                            == Some("num-test-threads")
+                })
+            })
+    }
+
+    /// Keys that change test selection or retries, wherever they appear in
+    /// the parsed config, quoted or inline.
+    /// Closed output-only and scheduling-only rows preserve test selection.
     fn collect_selection_keys(value: &toml::Value, path: &[&str], violations: &mut Vec<String>) {
         match value {
             toml::Value::Table(table) => {
                 for (key, child) in table {
                     let mut child_path = path.to_vec();
                     child_path.push(key.as_str());
-                    if key == "default-filter"
+                    if (key == "default-filter"
+                        && !source_promotion_control_exclusion(&child_path, child))
                         || (key == "overrides"
-                            && !native_activation_output_override(&child_path, child))
+                            && !native_activation_output_override(&child_path, child)
+                            && !is_scheduling_only_overrides(child))
                     {
                         violations.push(format!(
                             "nextest config declares `{}`, which narrows or re-policies the selected tests",
                             child_path.join(".")
                         ));
+                    }
+                    if key == "overrides" && is_scheduling_only_overrides(child) {
+                        continue;
                     }
                     collect_selection_keys(child, &child_path, violations);
                 }
@@ -660,6 +698,42 @@ mod tests {
         }
     }
 
+    /// #17352: only the exact closed exclusion of the source-promotion
+    /// production control may filter the required profile.
+    #[test]
+    fn required_profile_accepts_only_the_closed_source_promotion_exclusion() {
+        let exclusion = format!("default-filter = {SOURCE_PROMOTION_CONTROL_EXCLUSION:?}\n");
+        assert!(
+            NEXTEST_CONFIG.contains(&exclusion.replace('"', "'")),
+            "the committed ci profile carries the closed exclusion"
+        );
+        let base = NEXTEST_CONFIG.replace(&exclusion.replace('"', "'"), "");
+        assert!(nextest_config_violations(&base).is_empty());
+        let with = |row: &str| base.replace("[profile.ci]\n", &format!("[profile.ci]\n{row}"));
+        assert!(nextest_config_violations(&with(&exclusion)).is_empty());
+        for widened in [
+            "default-filter = 'not binary(=source_promotion_workflow_contract)'\n".to_string(),
+            exclusion.replace("green_historical", "green_hist"),
+            exclusion.replace("not (", "not (kind(test) | "),
+        ] {
+            assert!(
+                nextest_config_violations(&with(&widened))
+                    .iter()
+                    .any(|violation| violation.contains("profile.ci.default-filter")),
+                "{widened}"
+            );
+        }
+        let elsewhere = base.replace(
+            "[profile.default]\n",
+            &format!("[profile.default]\n{exclusion}"),
+        );
+        assert!(
+            nextest_config_violations(&elsewhere)
+                .iter()
+                .any(|violation| violation.contains("profile.default.default-filter"))
+        );
+    }
+
     #[test]
     fn required_nextest_profile_cannot_filter_retry_or_drop_junit() -> Result<(), String> {
         assert_eq!(
@@ -696,10 +770,17 @@ mod tests {
         assert!(!nextest_config_violations(&no_junit).is_empty());
 
         // Quoted and inline spellings parse to the same keys nextest reads.
-        let quoted = NEXTEST_CONFIG.replace(
-            "[profile.ci]\n",
-            "[profile.ci]\n\"default-filter\" = \"not test(framed_lsp_)\"\n",
-        );
+        // Drop the committed closed exclusion first so the quoted key is the
+        // profile's only filter rather than a duplicate-key parse error.
+        let quoted = NEXTEST_CONFIG
+            .replace(
+                &format!("default-filter = '{SOURCE_PROMOTION_CONTROL_EXCLUSION}'\n"),
+                "",
+            )
+            .replace(
+                "[profile.ci]\n",
+                "[profile.ci]\n\"default-filter\" = \"not test(framed_lsp_)\"\n",
+            );
         assert_ne!(quoted, NEXTEST_CONFIG, "fixture must add a quoted filter");
         assert!(
             nextest_config_violations(&quoted)

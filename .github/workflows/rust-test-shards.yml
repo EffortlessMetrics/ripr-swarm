@@ -417,6 +417,70 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
+  source-promotion-control:
+    # The public source-promotion production control runs all thirteen
+    # governance commands in a freshly materialized tree; check-file-policy
+    # alone recompiles every covered_by test target cold. That exceeds the
+    # shards' 20-minute hang window, so `.config/nextest.toml` leaves exactly
+    # this test out of the `ci` profile and this job runs it in parallel with
+    # the shards (#17352); the step timeout names a hang. Its failure fails the caller's
+    # result exactly like a shard failure.
+    name: Source promotion production control
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - name: Isolate hosted Rust toolchain
+        run: |
+          rustup_home="${RUNNER_TEMP:?}/ripr-rustup"
+          mkdir -- "$rustup_home"
+          printf 'RUSTUP_HOME=%s\n' "$rustup_home" >> "$GITHUB_ENV"
+
+      # The control reads the repository's own history to bind its request.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: 1.100.0
+        id: rust_toolchain
+
+      - name: Verify hosted Rust toolchain
+        uses: ./.github/actions/verify-hosted-rustup
+        with:
+          toolchain: ${{ steps.rust_toolchain.outputs.name }}
+
+      # No dependency cache: the nested governance compile is cold by design,
+      # and the shards remain the only cache domain of this workflow.
+
+      # The nested check-file-policy build compiles the ripr lib test, the same
+      # 13-14 GB rustc peak the shards give swap headroom for.
+      - name: Add swap headroom for the nested governance build
+        run: |
+          swapfile=/mnt/ci-swapfile-8g
+          if [ ! -d /mnt ]; then swapfile=/ci-swapfile-8g; fi
+          if sudo fallocate -l 8G "$swapfile" && sudo chmod 600 "$swapfile" && sudo mkswap "$swapfile" > /dev/null && sudo swapon "$swapfile"; then
+            echo "swap enabled:"; swapon --show
+          else
+            echo "::warning::could not enable swap; the build runs without extra headroom (#12719)"
+          fi
+          free -m
+
+      - name: Check native queue group before the source promotion control
+        id: queue-promotion-current
+        uses: ./.github/actions/queue-group-current
+
+      - name: Source promotion production control test
+        timeout-minutes: 75
+        env:
+          CARGO_BUILD_JOBS: "3"
+        run: cargo test --locked -p xtask --test source_promotion_workflow_contract -- --exact green_historical_diagnostics_are_rejected_by_the_real_final_gate
+
   rust-test-shards-verify:
     # Only this unprivileged consumer needs API artifact metadata. No App token,
     # writes or secrets; the caller already permits actions: read.

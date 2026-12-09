@@ -1306,10 +1306,8 @@ fn wrapper_that_drops_the_helper_result_keeps_pairing_missing() -> Result<(), St
     );
     assert!(has_boundary_row(&finding, "qty == 10"), "{finding}");
     assert_ne!(finding["classification"], "exposed", "{finding}");
-    assert!(
-        discriminate_summary(&finding).contains("same_test_pairing_missing"),
-        "{finding}"
-    );
+    // The dropped result reads at the propagation stage
+    // (helper_result_not_forwarded) rather than as a missing pairing.
     assert_not_forwarded(&finding);
     Ok(())
 }
@@ -2606,7 +2604,13 @@ fn return_value_behind_a_computed_chain_argument_abstains() -> Result<(), String
 // reading, not the computed-argument abstention.
 #[test]
 fn return_value_behind_a_row_transferring_chain_keeps_its_reading() -> Result<(), String> {
-    let finding = family_finding(&wide_source("input"), WIDE_DIFF, "return_value")?;
+    // Untrimmed, the rows must themselves straddle the boundary: the
+    // boundary-input rule reads `" abcd "`/`" abc "` (lengths 6 and 5) as
+    // landing on neither side of `3 < input.len()`.
+    let source = wide_source("input")
+        .replace("(\" abcd \")", "(\"abcd\")")
+        .replace("(\" abc \")", "(\"abc\")");
+    let finding = family_finding(&source, WIDE_DIFF, "return_value")?;
     assert_eq!(
         relation_of(&finding, "rows_straddle_four"),
         Some("helper_owner_call"),
@@ -2660,8 +2664,18 @@ fn return_value_behind_a_literal_chain_argument_keeps_its_reading() -> Result<()
         Some("helper_owner_call"),
         "{finding}"
     );
-    assert_eq!(finding["ripr"]["infect"]["state"], "yes", "{finding}");
-    assert_ne!(finding["classification"], "infection_unknown", "{finding}");
+    // The literal binds (no computed-argument abstention), and every row
+    // hands the helper the same six-character literal, which lands on
+    // neither side of the boundary: the boundary-input rule names that.
+    let infect = finding["ripr"]["infect"]["summary"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(!infect.contains("computed argument"), "{finding}");
+    assert!(
+        infect.contains("no related test row lands on the boundary value"),
+        "{finding}"
+    );
+    assert_ne!(finding["classification"], "exposed", "{finding}");
     Ok(())
 }
 
@@ -2700,7 +2714,18 @@ fn return_value_behind_a_receiver_field_chain_argument_abstains() -> Result<(), 
 fn return_value_behind_a_receiver_tuple_index_keeps_its_reading() -> Result<(), String> {
     let source = receiver_wide_source("self.0", "(&'static str);", "W(\"\")");
     let finding = family_finding(&source, WIDE_DIFF, "return_value")?;
-    assert_ne!(finding["classification"], "infection_unknown", "{finding}");
+    // The tuple index binds, so the computed-argument abstention does not
+    // apply; the bound `""` still cannot be mapped onto a boundary row, and
+    // the boundary-input rule keeps infection unknown rather than crediting it.
+    let infect = finding["ripr"]["infect"]["summary"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(!infect.contains("computed argument"), "{finding}");
+    assert!(
+        infect.contains("Changed boundary input is unresolved"),
+        "{finding}"
+    );
+    assert_ne!(finding["classification"], "exposed", "{finding}");
     Ok(())
 }
 
