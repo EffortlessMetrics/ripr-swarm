@@ -101,11 +101,18 @@ its literal arguments, some condition of every such exit is provably
 unmet (the RIPR-SPEC-0263 / #8569 guard evaluator, which reads stable
 parameters and literals). An exit that is provably or possibly taken, an
 unreadable condition, an exit with no condition (a loop body, dead code), two
-exits on one line, an `else` chain, CRLF or non-ASCII owner text that holds an
+exits on one line, an `else` chain, non-ASCII owner text that holds an
 exit, or a changed line that cannot be located exactly, withdraws that
 call's credit. When every call that folds the term non-zero is withdrawn the
 finding reads `weakly_exposed` and its missing line says the calls may leave
-through a `return` or `throw` before the changed line. The clause sits on the
+through a `return` or `throw` before the changed line. CRLF line ends
+are read as LF. A `x.exit(` / `x.abort(` call (`process.exit`, `Deno.exit`)
+is an exit like `return`. A `break` or `continue` (labeled or not) before the
+changed line, and a call to `assert(`, `invariant(` or `expect(` (also
+`assert.ok(`), may leave the owner or the enclosing block, so each withdraws
+the call's credit without a guard reading. A callee that throws for another
+reason (`validate(n)`, any helper) is not seen: an accepted limitation of this
+static reader. The clause sits on the
 fold's per-call loop, so any later extension of the fold to other term kinds
 (a string term) inherits it.
 
