@@ -15,6 +15,9 @@ pub(super) struct ImportFacts {
     /// The first dotted segment of every absolute module an `import` or
     /// `from ... import` statement names.
     pub(super) heads: Vec<String>,
+    /// The full dotted module path of each absolute `from ... import` and each
+    /// `import a.b` clause (not `import a as b` with only `a` captured).
+    pub(super) module_paths: Vec<String>,
     /// A relative import (`from . import x`, `from .helper import x`).
     pub(super) relative: bool,
     /// One entry per `import_module(` / `__import__(` call: the head of a
@@ -189,8 +192,15 @@ fn read_from(tokens: &[Tok], mut at: usize, facts: &mut ImportFacts) -> usize {
     }
     if dots {
         facts.relative = true;
-    } else if let Some(Tok::Name { name }) = tokens.get(at) {
-        facts.heads.push(name.clone());
+    } else {
+        let (next, module) = read_dotted_module(tokens, at);
+        at = next;
+        if let Some(module) = module {
+            if let Some(head) = module.split('.').next().filter(|head| !head.is_empty()) {
+                facts.heads.push(head.to_string());
+            }
+            facts.module_paths.push(module);
+        }
     }
     while let Some(token) = tokens.get(at) {
         at += 1;
@@ -207,9 +217,17 @@ fn read_import(tokens: &[Tok], mut at: usize, facts: &mut ImportFacts) -> usize 
     let mut expect_module = true;
     while let Some(token) = tokens.get(at) {
         match token {
-            Tok::Name { name } if expect_module => {
-                facts.heads.push(name.clone());
+            Tok::Name { .. } if expect_module => {
+                let (next, module) = read_dotted_module(tokens, at);
+                at = next;
+                if let Some(module) = module {
+                    if let Some(head) = module.split('.').next().filter(|head| !head.is_empty()) {
+                        facts.heads.push(head.to_string());
+                    }
+                    facts.module_paths.push(module);
+                }
                 expect_module = false;
+                continue;
             }
             Tok::Comma => expect_module = true,
             Tok::Name { .. } | Tok::Dot | Tok::As => {}
@@ -218,6 +236,25 @@ fn read_import(tokens: &[Tok], mut at: usize, facts: &mut ImportFacts) -> usize 
         at += 1;
     }
     at
+}
+
+/// Read a dotted absolute module name starting at `at` and return the index
+/// after the last segment plus the path (`tests.helpers`), or `None` when
+/// nothing names a module.
+fn read_dotted_module(tokens: &[Tok], mut at: usize) -> (usize, Option<String>) {
+    let Some(Tok::Name { name }) = tokens.get(at) else {
+        return (at, None);
+    };
+    let mut module = name.clone();
+    at += 1;
+    while matches!(tokens.get(at), Some(Tok::Dot))
+        && let Some(Tok::Name { name }) = tokens.get(at + 1)
+    {
+        module.push('.');
+        module.push_str(name);
+        at += 2;
+    }
+    (at, Some(module))
 }
 
 /// The module head of a call argument starting at `at` when it is one

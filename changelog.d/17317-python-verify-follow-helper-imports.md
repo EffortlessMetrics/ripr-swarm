@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: the `src/`-layout verify-confidence check now follows local helper modules one or more levels, with a bound, when deciding whether a bare package import is still needed; helpers that import only through `src.`, the standard library or installed packages no longer cap a correct `high`, while unreadable helpers, cycles and depth overflow still fail closed (#17317).
