@@ -1833,11 +1833,16 @@ fn ts_observed_local_aliases_owner_with_mutation(
                 // credit only method owners; a bare-call owner needs a
                 // bare occurrence or an owner-module namespace call.
                 let rhs_code = ts_mask_literals_and_comments(rhs);
+                // #18185: a local initialized from a lossy projection of the
+                // owner (`const ok = f(1) > 0`) does not hold the value.
                 if ts_masked_observes_owner(
                     &rhs_code,
                     owner_names,
                     owner_is_method,
                     namespace_receivers,
+                ) && !super::exact_actual_guard::initializer_is_lossy_around_owner(
+                    rhs,
+                    owner_names,
                 ) || changed_tokens
                     .iter()
                     .any(|tok| ts_references_identifier(rhs, tok))

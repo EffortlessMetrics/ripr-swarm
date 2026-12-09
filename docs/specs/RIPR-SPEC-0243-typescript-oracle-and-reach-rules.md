@@ -1932,7 +1932,9 @@ arithmetic operator, ternary, `Math.*`, `String()` / `Number()`, a `.length`
 of a converted value, indexing, `.includes` or any other call around the owner reads
 `weakly_exposed` (`assert.strictEqual(score(1) > 0, true)` passes on `n + 1` and
 `n + 2`). `assert.strictEqual(score(1), 2)` stays `exposed`. The rule fails
-closed: an expression the whitelist does not recognise is no witness. Property
+closed: an expression the whitelist does not recognise is no witness. A local
+initialized on one line from such a projection (`const ok = score(1) > 0`) is
+no owner alias for the one-hop credit. Property
 reads of a changed field keep the rule 17 credit.
 
 **A dropped boolean operand needs a tested input it decides (#16969).** When the

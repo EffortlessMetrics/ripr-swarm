@@ -123,6 +123,14 @@ fn a_lossy_projection_of_the_owner_call_reads_weak() -> Result<(), String> {
                 "assert.strictEqual([1, 2, 3].includes(score(1)), true);",
             ),
             (
+                "alias-gt",
+                "const ok = score(1) > 0; assert.strictEqual(ok, true);",
+            ),
+            (
+                "alias-sign",
+                "const s = Math.sign(score(1)); assert.strictEqual(s, 1);",
+            ),
+            (
                 "awaited-gt",
                 "assert.strictEqual((await score(1)) > 0, true);",
             ),
@@ -140,6 +148,10 @@ fn the_owner_value_itself_keeps_exact_credit() -> Result<(), String> {
             ("paren", "assert.strictEqual((score(1)), 2);"),
             ("non-null", "assert.strictEqual(score(1)!, 2);"),
             ("as", "assert.strictEqual(score(1) as number, 2);"),
+            (
+                "alias-value",
+                "const v = score(1); assert.strictEqual(v, 2);",
+            ),
             ("wrapped", "assert.strictEqual((score(1) as number)!, 2);"),
         ],
         "exposed",

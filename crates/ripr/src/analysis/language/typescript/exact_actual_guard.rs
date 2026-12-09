@@ -34,6 +34,24 @@ pub(super) fn exact_actual_is_lossy_around_owner(actual: &str, owner_names: &[&s
     names_owner
 }
 
+/// The same judgment for a one-line local initializer. A statement the line
+/// split cut mid-expression (unbalanced brackets) is not judged here.
+pub(super) fn initializer_is_lossy_around_owner(rhs: &str, owner_names: &[&str]) -> bool {
+    let masked = ts_mask_literals_and_comments(rhs);
+    let mut depth = 0i32;
+    for c in masked.chars() {
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth -= 1,
+            _ => {}
+        }
+        if depth < 0 {
+            return false;
+        }
+    }
+    depth == 0 && exact_actual_is_lossy_around_owner(rhs, owner_names)
+}
+
 /// Byte offsets of whole-identifier occurrences of `name` in `text`.
 fn occurrences(text: &str, name: &str) -> Vec<usize> {
     if name.is_empty() {
@@ -319,6 +337,14 @@ mod tests {
         ] {
             assert!(lossy(actual, &["score"]), "{actual}");
         }
+    }
+
+    #[test]
+    fn an_initializer_is_judged_only_when_balanced() {
+        use super::initializer_is_lossy_around_owner as init;
+        assert!(init(" score(1) > 0", &["score"]));
+        assert!(!init(" await score(1)", &["score"]));
+        assert!(!init(" score(", &["score"]));
     }
 
     #[test]
