@@ -145,6 +145,16 @@ impl Finding {
         } else {
             "the retained rows do not identify an observer"
         };
+        // #17145: an exposed class comes from aggregate related-test evidence,
+        // so claiming that no discriminating test exists would contradict the
+        // verdict printed beside it. Say what is true: the change is observed,
+        // but the retained rows do not single out which row observes it.
+        if self.class == super::ExposureClass::Exposed {
+            return format!(
+                "Observing test not singled out: related tests observe the change, but the retained rows do not say which one is the observer ({} matched before the display limit).",
+                self.related_tests_total()
+            );
+        }
         format!(
             "No discriminating test identified: {detail} ({} matched before the display limit).",
             self.related_tests_total()

@@ -904,3 +904,13 @@ change to the witness rules (such as the owner-call spellings in state 2,
 - `trust.self_contradictions` (dx-scoreboard rule R3): target 0.
 - Share of gap findings whose listed tests carry a reason: 141 of 195 on the
   fast tier at this slice.
+
+## Abstaining headline for an exposed finding (#17145)
+
+When an exposed finding's headline abstains because no single row is
+identified as the observer, the report must not say that no discriminating
+test was identified, because the exposed class comes from related-test
+evidence. It states that related tests observe the change but the retained
+rows do not single out the observer. Findings of any other class keep the
+`No discriminating test identified` wording. Class and JSON fields are
+unchanged.
