@@ -57,3 +57,16 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_field_construction_closure_operand_custom_default (6)
+
+Reason:
+RIPR-SPEC-0225: the composed record-field credit route resolves the closure-projected field read through the test-local alias default; both rows read exposed as on main (#17109, #17352)
+
+Command:
+`cargo xtask goldens bless rust_field_construction_closure_operand_custom_default --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

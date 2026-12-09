@@ -54,7 +54,7 @@ Choose a test-stub spot for probe:src_lib.rs:predicate:1ce6138c: src/lib.rs:18 h
 
 Hidden:
   All 1 omitted finding(s) are base-side evidence, not candidate edit targets.
-    - ./src/lib.rs:19 (unrevealed); kind: call_deletion; reason: No detected assertion observes the changed value, error, field, or effect
+    - ./src/lib.rs (old line 19) (unrevealed); kind: call_deletion; reason: No detected assertion observes the changed value, error, field, or effect
   Hidden classes:
     unrevealed = linked to a test, with no apparent check
   Full evidence: rerun with --format human-full

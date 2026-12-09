@@ -191,3 +191,14 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — rust_binding_status_wrong_owner_observer (17)
+
+Reason:
+RIPR-SPEC-0122: Hidden rows name the old line of removed code (#17421) on the sync fixture (#17352)
+
+Command:
+`cargo xtask goldens bless rust_binding_status_wrong_owner_observer --reason "..."`
+
+Updated:
+- `expected/human.txt`
