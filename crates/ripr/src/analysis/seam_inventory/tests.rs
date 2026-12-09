@@ -3640,7 +3640,12 @@ fn filtered_in_file_classification_matches_the_whole_file_for_kept_seams() -> Re
         &lib,
         &evidence,
         &mut None,
-        &|seam| seam.owner() == kept_owner,
+        &|seams| {
+            seams
+                .iter()
+                .map(|seam| seam.owner() == kept_owner)
+                .collect()
+        },
     )?;
     let evaluated = crate::analysis::test_grip_evidence::EVIDENCE_SEAMS_EVALUATED
         .with(std::cell::Cell::get)
