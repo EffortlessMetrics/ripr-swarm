@@ -591,6 +591,20 @@ fn an_unread_bare_approx_abstains_only_on_a_sub_tolerance_literal_nudge() -> Res
     assert_eq!(edit("int(text) + 1.0000001")?, UNREAD);
     assert_eq!(edit("int(text) + 2")?, CREDIT);
     assert_eq!(edit("int(text) - 1")?, CREDIT);
+    // A replaced literal moving by at most the absolute bound is a nudge
+    // too, even when its relative change is large (`+ 0` -> `+ 1e-9`).
+    let replaced = |before: &str, after: &str| {
+        classify(
+            &owner(after),
+            2,
+            &format!("    return {before}"),
+            &test_module("band", "", "band(\"1\") == pytest.approx(2.0)"),
+            true,
+        )
+    };
+    assert_eq!(replaced("int(text) + 0", "int(text) + 1e-9")?, UNREAD);
+    assert_eq!(replaced("int(text) + 1e-9", "int(text) + 2e-9")?, UNREAD);
+    assert_eq!(replaced("int(text) + 0", "int(text) + 1")?, CREDIT);
     Ok(())
 }
 

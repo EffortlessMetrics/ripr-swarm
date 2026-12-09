@@ -465,9 +465,9 @@ fn approx_call_has_default_band(assertion: &str) -> bool {
         })
 }
 
-/// The relative change below which a numeric literal edit may sit inside
-/// pytest's default `approx` band, and the magnitude below which an added or
-/// removed literal may. Deliberately far above `rel=1e-6`: the literal's
+/// The relative change, and the absolute change, below which a numeric
+/// literal edit may sit inside pytest's default `approx` band, and the
+/// magnitude below which an added or removed literal may. Deliberately far above `rel=1e-6`: the literal's
 /// effect on the result is not evaluated, so this only names edits that
 /// could plausibly be absorbed.
 const SUB_TOLERANCE_LITERAL: f64 = 1e-3;
@@ -482,7 +482,10 @@ fn sub_tolerance_literal_edit(old_line: &str, new_line: &str) -> bool {
         return old.iter().zip(&new).any(|(before, after)| {
             before.to_bits() != after.to_bits() && {
                 let scale = before.abs().max(after.abs());
-                scale <= 0.0 || (before - after).abs() <= SUB_TOLERANCE_LITERAL * scale
+                let delta = (before - after).abs();
+                scale <= 0.0
+                    || delta <= SUB_TOLERANCE_LITERAL * scale
+                    || delta <= SUB_TOLERANCE_LITERAL
             }
         });
     }

@@ -1507,8 +1507,9 @@ mutant calibrates the rule; ripr reports only the static shape.
     `exposed`. Where the edit is outside the read shape, the bare form
     abstains (`unsupported_syntax`) only when the changed line nudges a
     numeric literal by a margin that band could absorb: a literal whose
-    relative change is at most `1e-3`, or an added or removed literal of
-    magnitude at most `1e-3` (`+ 1e-9`, `3.14159265` to `3.14159266`).
+    relative or absolute change is at most `1e-3`, or an added or removed
+    literal of magnitude at most `1e-3` (`+ 1e-9`, `+ 0` to `+ 1e-9`,
+    `3.14159265` to `3.14159266`).
     Any other edit keeps rule 12's exact-value reading, so example 7
     (`+ 1` to `+ 2`) stays `exposed`. `python_approx_default_band_absorbs`
     pins the false exposed this replaces.
