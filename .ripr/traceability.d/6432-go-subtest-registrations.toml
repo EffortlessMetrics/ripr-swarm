@@ -2,7 +2,7 @@
 id = "RIPR-SPEC-0414"
 tests = [
   "crates/ripr/src/analysis/language/go/subtest_tests.rs",
-  "crates/ripr/src/analysis/language/go/workspace.rs::workspace_returns_bound_subtests_with_file_currentness",
+  "crates/ripr/src/analysis/language/go/workspace_tests.rs::workspace_returns_bound_subtests_with_file_currentness",
 ]
 code = [
   "crates/ripr/src/analysis/language/go/declarations.rs",
