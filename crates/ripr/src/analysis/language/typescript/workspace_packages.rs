@@ -277,6 +277,9 @@ impl WorkspacePackages {
         }
         let dir = package_root_for_file_path(importer, root)?;
         let imports = self.imports_by_dir.get(&dir)?;
+        if has_null_leaf(matched_entry(imports, specifier)?.0) {
+            return None;
+        }
         let candidates = pattern_targets(imports, specifier)?;
         // A bare target is another package, never a file of this one; with
         // several conditions the loaded one is unknown, so fail closed.
@@ -462,22 +465,41 @@ fn export_targets(exports: &serde_json::Value, subpath: &str) -> Option<Vec<Stri
     pattern_targets(object, subpath)
 }
 
-/// Every string target the `exports`/`imports` key matching `subpath` gives:
-/// an exact key, else the single-`*` pattern key with the longest prefix
-/// (Node's ordering), its capture substituted. `None` when no key matches.
+/// Every string target the `exports`/`imports` key matching `subpath` gives,
+/// its `*` capture substituted. `None` when no key matches.
 fn pattern_targets(
     object: &serde_json::Map<String, serde_json::Value>,
     subpath: &str,
 ) -> Option<Vec<String>> {
+    let (value, captured) = matched_entry(object, subpath)?;
+    Some(
+        string_leaves(value)
+            .into_iter()
+            .map(|target| match &captured {
+                Some(captured) => target.replacen('*', captured, 1),
+                None => target,
+            })
+            .collect(),
+    )
+}
+
+/// The `exports`/`imports` value whose key matches `subpath`, with the `*`
+/// capture for a pattern key: an exact key, else the single-`*` key Node's
+/// `patternKeyCompare` ranks first (longest prefix, then longest key). A
+/// pattern needs a non-empty capture, as Node's length check requires.
+fn matched_entry<'a>(
+    object: &'a serde_json::Map<String, serde_json::Value>,
+    subpath: &str,
+) -> Option<(&'a serde_json::Value, Option<String>)> {
     if let Some(value) = object.get(subpath) {
-        return Some(string_leaves(value));
+        return Some((value, None));
     }
-    let mut best: Option<(&str, String, &serde_json::Value)> = None;
+    let mut best: Option<(usize, usize, String, &serde_json::Value)> = None;
     for (key, value) in object {
         let Some((prefix, suffix)) = key.split_once('*') else {
             continue;
         };
-        if suffix.contains('*') {
+        if suffix.contains('*') || subpath.len() < key.len() {
             continue;
         }
         let Some(captured) = subpath
@@ -486,20 +508,27 @@ fn pattern_targets(
         else {
             continue;
         };
+        let rank = (prefix.len(), key.len());
         if best
             .as_ref()
-            .is_none_or(|(current, _, _)| prefix.len() > current.len())
+            .is_none_or(|(best_prefix, best_key, _, _)| rank > (*best_prefix, *best_key))
         {
-            best = Some((prefix, captured.to_string(), value));
+            best = Some((rank.0, rank.1, captured.to_string(), value));
         }
     }
-    let (_, captured, value) = best?;
-    Some(
-        string_leaves(value)
-            .into_iter()
-            .map(|target| target.replacen('*', &captured, 1))
-            .collect(),
-    )
+    best.map(|(_, _, captured, value)| (value, Some(captured)))
+}
+
+/// Whether a `null` sits anywhere in a matched value: Node stops at the
+/// first condition that applies, so a `null` under any condition may be
+/// the one that does, and the import is then not resolvable.
+fn has_null_leaf(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Null => true,
+        serde_json::Value::Array(items) => items.iter().any(has_null_leaf),
+        serde_json::Value::Object(conditions) => conditions.values().any(has_null_leaf),
+        _ => false,
+    }
 }
 
 fn string_leaves(value: &serde_json::Value) -> Vec<String> {

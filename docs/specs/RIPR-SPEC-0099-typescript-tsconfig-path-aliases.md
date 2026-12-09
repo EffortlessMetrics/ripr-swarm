@@ -539,8 +539,10 @@ result:    NO typescript_path_alias_unresolved limitation emitted
 Amendment (#18080): a `#` subpath import resolves through the `imports`
 field of the importer's NEAREST `package.json`, as Node and `tsc`
 (`node16`/`nodenext`/`bundler`) do. An exact `#` key wins, else the
-single-`*` pattern key with the longest prefix; every string target under
-any condition is a candidate, a `.js`/`.mjs`/`.cjs` target also names its
+single-`*` pattern key Node's `patternKeyCompare` ranks first (longest
+prefix, then longest key; the capture must be non-empty), the same order
+workspace `exports` keys now use; every string target under any condition
+is a candidate, a `null` under any condition leaves the key unresolved, a `.js`/`.mjs`/`.cjs` target also names its
 `.ts`/`.tsx`/`.mts`/`.cts` source, and the candidates must name exactly one
 indexed workspace source (build output mirrors to `src/` as for `exports`).
 A target that is not `./`-relative (another package), a `null` target, an

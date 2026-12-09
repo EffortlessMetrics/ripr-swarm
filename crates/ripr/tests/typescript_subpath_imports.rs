@@ -106,8 +106,20 @@ fn expect_unrelated(json: &str, label: &str) -> Result<(), String> {
     Ok(())
 }
 
+const DECOY: &str = "export function discountRate(tier: string): number {\n  return 0;\n}\n";
+
+/// A root-package [`Subject`] with `extra` files written over it.
+fn root_case(imports: &str, specifier: &str, extra: &[(&str, &str)]) -> Result<Subject, String> {
+    let subject = Subject::create(".", &manifest(imports), specifier)?;
+    for (name, body) in extra {
+        subject.write(name, body)?;
+    }
+    Ok(subject)
+}
+
 #[test]
 fn subpath_import_forms_relate_the_importing_test() -> Result<(), String> {
+    let decoy = [("src/decoy/pricing.ts", DECOY), ("src/decoy.ts", DECOY)];
     for (label, imports, specifier) in [
         (
             "exact key",
@@ -120,9 +132,19 @@ fn subpath_import_forms_relate_the_importing_test() -> Result<(), String> {
             "#lib/pricing",
         ),
         (
-            "longest pattern prefix wins",
-            r##"{"#lib/*":"./dist/*.js","#lib/pri*":"./src/pri*.ts"}"##,
+            "longest pattern prefix wins over a decoy",
+            r##"{"#lib/*":"./src/decoy/*.ts","#lib/pri*":"./src/pri*.ts"}"##,
             "#lib/pricing",
+        ),
+        (
+            "equal prefixes: the longer key wins over a decoy",
+            r##"{"#a/*":"./src/decoy/*.ts","#a/*ing":"./src/*ing.ts"}"##,
+            "#a/pricing",
+        ),
+        (
+            "exact key wins over a pattern naming a decoy",
+            r##"{"#*":"./src/decoy/*.ts","#pricing":"./src/pricing.ts"}"##,
+            "#pricing",
         ),
         (
             "js target names its ts source",
@@ -140,14 +162,24 @@ fn subpath_import_forms_relate_the_importing_test() -> Result<(), String> {
             "#pricing",
         ),
     ] {
-        let subject = Subject::create(".", &manifest(imports), specifier)?;
+        let subject = root_case(imports, specifier, &decoy)?;
         expect_related(&subject.json()?, label)?;
     }
-    Ok(())
+    // A barrel that re-exports the owner from a `#` specifier.
+    let subject = root_case(
+        r##"{"#pricing":"./src/pricing.ts"}"##,
+        "../src/index",
+        &[(
+            "src/index.ts",
+            "export { discountRate } from \"#pricing\";\n",
+        )],
+    )?;
+    expect_related(&subject.json()?, "barrel re-exporting from #pricing")
 }
 
 #[test]
 fn unpinnable_subpath_imports_stay_unresolved() -> Result<(), String> {
+    let decoy = [("src/decoy.ts", DECOY)];
     for (label, imports, specifier) in [
         (
             "no matching key",
@@ -165,15 +197,49 @@ fn unpinnable_subpath_imports_stay_unresolved() -> Result<(), String> {
             "#pricing",
         ),
         (
-            "a target escaping the package",
-            r##"{"#pricing":"./../outside/pricing.ts"}"##,
+            "a null condition may be the one that applies",
+            r##"{"#pricing":{"node":null,"default":"./src/pricing.ts"}}"##,
+            "#pricing",
+        ),
+        (
+            "conditions naming two indexed sources",
+            r##"{"#pricing":{"import":"./src/pricing.ts","require":"./src/decoy.ts"}}"##,
+            "#pricing",
+        ),
+        (
+            "a pattern needs a non-empty capture",
+            r##"{"#pricing*":"./src/pricing.ts"}"##,
             "#pricing",
         ),
     ] {
-        let subject = Subject::create(".", &manifest(imports), specifier)?;
+        let subject = root_case(imports, specifier, &decoy)?;
         expect_unrelated(&subject.json()?, label)?;
     }
     Ok(())
+}
+
+#[test]
+fn a_target_escaping_the_importers_package_stays_unresolved() -> Result<(), String> {
+    // The owner lives in `packages/b`, whose own test imports nothing that
+    // resolves; `packages/a`'s test reaches it only through `./../b/...`.
+    let subject = Subject::create(
+        "packages/b",
+        "{\"name\":\"b\",\"type\":\"module\",\"devDependencies\":{\"vitest\":\"^2.0.0\"}}",
+        "#none",
+    )?;
+    subject.write(
+        "package.json",
+        "{\"private\":true,\"workspaces\":[\"packages/*\"]}",
+    )?;
+    subject.write(
+        "packages/a/package.json",
+        &manifest(r##"{"#pricing":"./../b/src/pricing.ts"}"##),
+    )?;
+    subject.write(
+        "packages/a/test/pricing.test.ts",
+        "import { it, expect } from \"vitest\";\nimport { discountRate } from \"#pricing\";\n\nit(\"pro discount\", () => {\n  expect(discountRate(\"pro\")).toBe(0.1);\n});\n",
+    )?;
+    expect_unrelated(&subject.json()?, "target escaping the importer's package")
 }
 
 #[test]
@@ -190,6 +256,22 @@ fn the_nearest_manifest_owns_the_imports_map() -> Result<(), String> {
     )?;
     expect_related(&subject.json()?, "nested package's own imports")?;
 
+    // The nested package's own barrel re-exports through its own map.
+    let subject = Subject::create(
+        "packages/pricing",
+        &manifest(r##"{"#pricing":"./src/pricing.ts"}"##),
+        "../src/index",
+    )?;
+    subject.write(
+        "packages/pricing/src/index.ts",
+        "export { discountRate } from \"#pricing\";\n",
+    )?;
+    subject.write(
+        "package.json",
+        "{\"private\":true,\"workspaces\":[\"packages/*\"]}",
+    )?;
+    expect_related(&subject.json()?, "nested barrel, own imports")?;
+
     // Only the workspace root declares it; Node stops at the nearer manifest.
     let subject = Subject::create(
         "packages/pricing",
@@ -200,7 +282,31 @@ fn the_nearest_manifest_owns_the_imports_map() -> Result<(), String> {
         "package.json",
         "{\"private\":true,\"workspaces\":[\"packages/*\"],\"imports\":{\"#pricing\":\"./packages/pricing/src/pricing.ts\"}}",
     )?;
-    expect_unrelated(&subject.json()?, "outer manifest's imports")
+    expect_unrelated(&subject.json()?, "outer manifest's imports")?;
+
+    // Same, through the nested package's own barrel.
+    let subject = Subject::create(
+        "packages/pricing",
+        "{\"name\":\"pricing\",\"type\":\"module\",\"devDependencies\":{\"vitest\":\"^2.0.0\"}}",
+        "../src/index",
+    )?;
+    subject.write(
+        "packages/pricing/src/index.ts",
+        "export { discountRate } from \"#pricing\";\n",
+    )?;
+    subject.write(
+        "package.json",
+        "{\"private\":true,\"workspaces\":[\"packages/*\"],\"imports\":{\"#pricing\":\"./packages/pricing/src/pricing.ts\"}}",
+    )?;
+    expect_unrelated(&subject.json()?, "nested barrel, outer manifest's imports")?;
+
+    // A nearer manifest that is not valid JSON hides the outer map too.
+    let subject = Subject::create("packages/pricing", "{ not json", "#pricing")?;
+    subject.write(
+        "package.json",
+        "{\"private\":true,\"workspaces\":[\"packages/*\"],\"imports\":{\"#pricing\":\"./packages/pricing/src/pricing.ts\"}}",
+    )?;
+    expect_unrelated(&subject.json()?, "invalid nearer manifest")
 }
 
 #[test]
