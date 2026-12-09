@@ -138,9 +138,8 @@ entries below are the complete record.
   cores and stops once one file already leaves every trusted macro
   unestablished, cutting a one-line check of ripr-swarm from 7.5s to 4.2s
   (8.0s to 4.4s on two cores) with identical output (#5230).
-- The generated GitHub workflow shrinks from 1,154 to 385 lines (reduced
-  further to 150 below). Its analysis
-  and report steps now run inside one `ripr reports ci-packet` step, which
+- The generated GitHub workflow shrinks from 1,154 to 385 lines (later
+  entries take it to 150). Its analysis and report steps now run inside one `ripr reports ci-packet` step, which
   keeps each old step's semantics: a log group per step, advisory failures
   logged without stopping the rest, and the job failing only when the diff
   capture or the gate fails, or a gate input fails under a blocking
@@ -175,7 +174,7 @@ entries below are the complete record.
 - CI: the generated workflow's advisory summary step is one
   `ripr reports ci-summary` call instead of about 1,250 lines of inline
   bash and `jq`, so the generated workflow drops from about 2,400 lines to
-  about 1,150 (reduced further below). The new command prints the same Markdown from the same
+  about 1,150 (later entries take it to 150). The new command prints the same Markdown from the same
   artifacts and can be run locally against a `target/ripr` tree (#5236).
 
 - Classified seam-cache publication serializes borrowed records through a
@@ -5430,7 +5429,7 @@ entries below are the complete record.
 - The editor's disabled-action text no longer says a finding "crosses a language boundary" for same-language static limits; only the producer-confirmed cross-language target case keeps that wording (#13797).
 - Editor: real seam diagnostics now offer "Start repair: copy repair command" when `ripr agent repair` accepts the seam, and a seam whose repair route is not complete yet says so instead of blaming a language boundary (#13716, #13800).
 - Python verify command: when the project has a `.venv/bin/python` or `venv/bin/python` (POSIX), the printed `-m pytest` command now names that interpreter, and its confidence is no longer `high` when that venv statically lacks pytest (`low`) or cannot be read (`medium`); JSON, SARIF, GitHub, human, pilot, MCP and the VS Code first-PR and actionable-gap views carry the same command and confidence, and no venv keeps `python` as before (#13801)
-- Python collection config: a pytest `norecursedirs` entry written with one trailing slash (`env/`, `.pyenv/`) is read as the directory name instead of marking the whole configuration unevaluated; other `/`-bearing entries stayed unevaluated at this point; plain relative paths are evaluated too, see below (#13802).
+- Python collection config: a pytest `norecursedirs` entry written with one trailing slash (`env/`, `.pyenv/`) is read as the directory name instead of marking the whole configuration unevaluated. The later #15293 entry below covers the other `/`-bearing entries (#13802).
 - Agent loop: `ripr explain --format agent` no longer prints `ripr progress:` lines on a piped stderr (same default as `ripr check --format agent`), and a Python or TypeScript preview finding that already reads exposed now ends with `done=` instead of a `stop=` that suggested more test work (#13803).
 - The `verify=refused` record in `ripr check --format agent` now names `reason=unexposed_findings_remain` instead of `gaps_remain`, so a report whose header says `gaps=0` (only static limits remain) no longer ends with a reason that claims gaps remain. When verification is refused is unchanged (#13825).
 - Python: `ripr agent repair` now starts the field-value repair when the only related test binds the instance a self-returning builder method (or `__init__`) produced and never reads the changed field (for example `r = Req(url).timeout(10)` checked only through `r.url`), and an exact `assert r.<field> == <literal>` on that binding now reads `exposed`, so the started repair can close. A test that reads the field, a second related test, a binding passed elsewhere or rebound, an owner that returns another object, and a class with `__getattr__` or a property still get no repair start (#13827; the Python analogue of Rust #13804).
