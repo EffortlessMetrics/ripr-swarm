@@ -15,6 +15,8 @@
 
 use crate::analysis::extract::mask_comments_and_strings;
 
+mod macro_built;
+
 const PATTERN_MACROS: [&str; 3] = [
     "assert_matches!(",
     "debug_assert_matches!(",
@@ -133,7 +135,10 @@ pub(super) fn production_literal_heads(
                 })
                 .count()
         })
-        .sum()
+        .sum::<usize>()
+        // #18242: a macro that takes the variant name builds a value with no
+        // `Last {` head to count.
+        + macro_built::macro_built_heads(index, last)
 }
 
 /// The field a `name: value` initializer sets; a shorthand `name` reads a

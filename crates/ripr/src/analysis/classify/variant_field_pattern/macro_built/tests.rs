@@ -1,0 +1,51 @@
+use super::{generic_builders, passing_calls};
+
+#[test]
+fn an_identifier_parameter_builder_is_counted() {
+    for (source, expected) in [
+        ("DecodeError::$v { c: 'g' }", 1),
+        ("DecodeError::$v(1)", 1),
+        ("E::$v\n    { c: 1 }", 1),
+        ("A::$a { x: 1 }\nB::$b(2)", 2),
+        // A unit path or a plain variant is not a builder.
+        ("DecodeError::$v", 0),
+        ("DecodeError::InvalidChar { c: 'g' }", 0),
+        ("$v { c: 1 }", 0),
+    ] {
+        assert_eq!(generic_builders(source), expected, "{source}");
+    }
+}
+
+#[test]
+fn a_call_passing_the_bare_variant_name_is_counted() {
+    for (source, expected) in [
+        ("bad!(InvalidChar)", 1),
+        ("bad![InvalidChar]", 1),
+        ("bad!(DecodeError::InvalidChar, 3)", 1),
+        ("bad!(InvalidChar); bad!(InvalidChar)", 2),
+        // Another variant, a longer or embedded name, or no argument.
+        ("bad!(Empty)", 0),
+        ("bad!(InvalidCharacter)", 0),
+        ("bad!(MyInvalidChar)", 0),
+        ("bad!()", 0),
+        // Assertion macros and the macro definition itself are not builders.
+        ("assert_eq!(x, InvalidChar)", 0),
+        ("matches!(x, InvalidChar)", 0),
+        ("macro_rules! bad { (InvalidChar) => {} }", 0),
+        // A negation is not a call.
+        ("if !InvalidChar {}", 0),
+    ] {
+        assert_eq!(
+            passing_calls(source, "InvalidChar", &[]),
+            expected,
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn a_call_inside_an_executable_test_is_not_counted() {
+    let source = "fn a() {}\nfn t() { bad!(InvalidChar) }\n";
+    assert_eq!(passing_calls(source, "InvalidChar", &[(2, 2)]), 0);
+    assert_eq!(passing_calls(source, "InvalidChar", &[(1, 1)]), 1);
+}

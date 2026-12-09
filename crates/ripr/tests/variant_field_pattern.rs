@@ -169,6 +169,24 @@ fn a_variant_other_production_code_builds_stays_unconfirmed() -> Result<(), Stri
 }
 
 #[test]
+fn a_variant_a_macro_builds_from_its_name_stays_unconfirmed() -> Result<(), String> {
+    // #18242: `bad!(BadDigit)` builds a `BadDigit` value through
+    // `ParseError::$v { .. }`, so no second `BadDigit {` head is spelled.
+    let macro_items = |call: &str| {
+        format!(
+            "\nmacro_rules! bad {{\n    ($v:ident) => {{\n        ParseError::$v {{ pos: 0 }}\n    }};\n}}\n\npub fn first_bad() -> ParseError {{\n    {call}\n}}\n"
+        )
+    };
+    let assertion = "assert_matches!(parse_num(\"x1\"), Err(ParseError::BadDigit { pos: 0 }));";
+    let finding = pos_finding(assertion, &macro_items("bad!(BadDigit)"), "")?;
+    assert_ne!(finding["classification"], "exposed", "{finding}");
+    // A macro call that names another variant leaves the reading as it was.
+    let finding = pos_finding(assertion, &macro_items("bad!(Other)"), "")?;
+    assert_eq!(finding["classification"], "exposed", "{finding}");
+    Ok(())
+}
+
+#[test]
 fn a_test_side_build_or_input_stays_unconfirmed() -> Result<(), String> {
     for (assertions, test_items) in [
         // A test-module helper builds the variant and might feed the owner.

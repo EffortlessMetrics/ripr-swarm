@@ -293,9 +293,14 @@ rejected alternative. Any can be reversed later without touching the rest.
    a `const` or `static`, a `macro_rules!` body or a same-named variant of
    another enum built. A production match
    arm or `if let` spelling the head also counts and refuses (fail-closed);
+   a macro that builds `Enum::$v { .. }` or `Enum::$v(..)` from an
+   identifier parameter counts one more head for each non-test macro call
+   that passes the bare variant name (`bad!(Name)`, #18242); the reading is
+   textual, so a macro building another enum's same-named variant also
+   refuses, and a macro never called with the name changes nothing;
    code the index never reads (`include!`, derive or build-script output)
-   and a macro that takes the variant name as a fragment (`$v { .. }`) are
-   outside this rule's evidence. A literal pattern compares by value
+   and a macro that takes the variant name through a fragment other than
+   an identifier path are outside this rule's evidence. A literal pattern compares by value
    without `PartialEq`, so rules 3 and 4 do not apply. A wildcard
    (`f: _`), a binding (`f: p`), a range (`f: 0..5`), `..` without `f`, a
    guard, an alternative,

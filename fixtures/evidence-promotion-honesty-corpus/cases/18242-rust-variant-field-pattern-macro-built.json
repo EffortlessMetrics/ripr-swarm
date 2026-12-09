@@ -1,0 +1,25 @@
+{
+  "id": "rust_variant_field_pattern_macro_built_stays_weak",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/rust_variant_field_pattern_macro_built_control",
+  "vector": "literal_variant_pattern_matched_by_a_value_built_by_a_macro_taking_the_variant_name",
+  "control": "must_stay_weakly_exposed",
+  "probe_family": "field_construction",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}
