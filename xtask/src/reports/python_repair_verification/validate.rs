@@ -185,6 +185,13 @@ pub(crate) fn validate_receipt(
                 "the accepted selection manifest retained no canonical preimage for this row",
             )
         })?;
+    if repository_head != require_string(&trust_attempt_id, row_preimage, "head")? {
+        return Err(verification_fail(
+            &trust_attempt_id,
+            "repository_head",
+            "repository head differs from the accepted selection",
+        ));
+    }
     let recorded_selection_digest = require_string(display, identities, "selection_digest")?;
     let recomputed = canonical_selection_digest(row_preimage, &trust_attempt_id)?;
     if recorded_selection_digest != recomputed {

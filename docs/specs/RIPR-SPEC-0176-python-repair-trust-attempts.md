@@ -479,7 +479,8 @@ Counts cover the recorded lifecycle stages, final states, repository and
 family diversity, target states, relation, oracle, and strata. Executed
 verification, static movement, currentness of an execution, and rollback
 are separate observations. One verification receipt per selected identity
-may enter a report. Shared patch, analyzer, config, execution, or movement
+may enter a report. Its repository head must match the accepted selection head.
+Shared patch, analyzer, config, execution, or movement
 identities must agree with the lifecycle envelope where both record them.
 The output retains the selection, envelope, and receipt digests. Reports
 disclose independently adjudicated target correctness, command scope
