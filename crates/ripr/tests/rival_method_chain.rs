@@ -221,6 +221,44 @@ const DIFF_A_WITH_UNTYPED_CALLER: &str = r###"diff --git a/src/lib.rs b/src/lib.
 
 /// `P::into_q(P { .. })` has the receiver text `P::into_q(..)` but its value
 /// is a `Q`, so `.unit()` here is `Q::unit`, never `P::unit` (#18010 review).
+const LIB_UPPERCASE_FN_OTHER_TYPE: &str = r###"pub struct P {
+    s: u64,
+}
+
+pub struct Q {
+    s: u64,
+}
+
+impl P {
+    pub fn raw(&self) -> u64 {
+        self.s
+    }
+
+    fn unit(&self) -> u64 {
+        self.s * 2 + 1
+    }
+}
+
+impl Q {
+    pub fn go(&self) -> u64 {
+        self.unit()
+    }
+
+    fn unit(&self) -> u64 {
+        self.s * 3
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn P(s: u64) -> Q {
+    Q { s }
+}
+
+pub fn top(n: u64) -> u64 {
+    P(n).unit()
+}
+"###;
+
 const LIB_PATH_CALL_OTHER_TYPE: &str = r###"pub struct P {
     s: u64,
 }
@@ -482,5 +520,20 @@ fn a_path_call_returning_self_still_binds_to_the_path_type() -> Result<(), Strin
     .owner_finding()?;
     assert_ne!(finding.class, ExposureClass::NoStaticPath, "{finding:?}");
     assert!(reaches(&finding, "top_exact"), "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn an_uppercase_fn_named_like_the_type_does_not_type_its_call_as_a_constructor()
+-> Result<(), String> {
+    let finding = Fixture::with_lib(
+        LIB_UPPERCASE_FN_OTHER_TYPE,
+        TESTS_TOP,
+        DIFF_P,
+        ("* 2 + 1", "* 2 + 2"),
+    )?
+    .owner_finding()?;
+    assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    assert!(!reaches(&finding, "top_exact"), "{finding:?}");
     Ok(())
 }

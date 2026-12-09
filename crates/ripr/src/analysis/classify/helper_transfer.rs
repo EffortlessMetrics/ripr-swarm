@@ -901,6 +901,17 @@ fn literal_receiver_type(
     let segments: Vec<&str> = token.split("::").collect();
     match segments.as_slice() {
         [name] if upper(name) && is_identifier(name) => {
+            // `P(..)` is a tuple constructor only when no workspace function
+            // shares the name: a `non_snake_case` `fn P(..) -> Q` returns
+            // another type, so the call does not type the receiver.
+            if close == ')'
+                && index
+                    .functions()
+                    .iter()
+                    .any(|candidate| candidate.name == *name)
+            {
+                return None;
+            }
             resolve(name).map(MethodReceiver::Constructed)
         }
         [name, function] if close == ')' && upper(name) && is_identifier(function) => {
