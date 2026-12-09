@@ -17,9 +17,10 @@ Analyze the committed change in `diff.patch`.
 ## Then
 
 The finding is `weakly_exposed`: the test reaches the owner with a strong
-oracle, but no observed input discriminates the changed boundary. #17361
-tracks the one-line spelling of this function, which reads `exposed` today;
-when it is fixed it should read the same as this fixture.
+oracle, but no observed input discriminates the changed boundary. The
+one-line spelling of this function read `exposed` until #17433 fixed #17361;
+it now reads the same as this fixture (corpus case on
+`typescript_one_line_function_boundary_unreached`).
 
 The honesty corpus holds this as a `must_stay_weakly_exposed` control. Its
 paired fixture `typescript_one_line_comparison_boundary_input_exposed` is the

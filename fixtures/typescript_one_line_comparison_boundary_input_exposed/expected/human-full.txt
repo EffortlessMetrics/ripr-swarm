@@ -23,9 +23,9 @@ Changed
   after:  export function f(a: number): boolean { return a >= 1; }
 
 Change type
-  a returned value changed
-  family: return_value
-  delta:  value (changes a computed value)
+  a condition or comparison changed
+  family: predicate
+  delta:  control (changes which code path runs)
   owner:  typescript:src/m.ts::f
 
 Language
@@ -53,7 +53,6 @@ Evidence
   - propagation unknown: TypeScript preview adapter does not yet model propagation
   - observation yes: Strongest extracted oracle kind: `exact_value` (rank 5)
   - discriminator yes: Related test uses an `exact_value` oracle; static evidence suggests the changed behavior is discriminated
-  - local flow reaches returned value: export function f(a: number): boolean { return a >= 1; } (line 1)
   - related test test/m.test.ts:4 at one uses strong exact value oracle: expect(...).toBe(...)
 
 Weakness
@@ -64,7 +63,7 @@ TypeScript preview card (advisory)
   authority: preview_advisory_only (typescript/preview)
   owner: f
   owner kind: function
-  changed behavior: return_value changed at src/m.ts:1: `export function f(a: number): boolean { return a >= 1; }`
+  changed behavior: predicate changed at src/m.ts:1: `export function f(a: number): boolean { return a >= 1; }`
   related test: test/m.test.ts:4 at one
   oracle: exact_value (strong)
   suggested assertion shape: Exact-value evidence is present; verify it targets the changed discriminator.

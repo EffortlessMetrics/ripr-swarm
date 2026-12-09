@@ -18,8 +18,8 @@ Analyze the committed change in `diff.patch`.
 ## Then
 
 The finding is `exposed`. The test calls the owner at the changed boundary
-with an exact-value oracle, so a fix for #17361 (one-line comparisons credited
-at non-discriminating inputs) must keep this one exposed.
+with an exact-value oracle. Since #17433 (the fix for #17361) the one-line
+comparison is a `predicate` probe; this boundary-input control stays exposed.
 
 The honesty corpus holds this as a `must_stay_exposed` control. Its paired
 fixture `typescript_multi_line_comparison_agreeing_input_weak` is the other

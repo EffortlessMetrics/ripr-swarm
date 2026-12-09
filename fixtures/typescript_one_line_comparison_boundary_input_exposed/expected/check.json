@@ -23,8 +23,8 @@
       "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution. Preview score, not on the same scale as Rust confidence.",
       "probe": {
         "id": "probe:src_m.ts:typescript_preview:dfb5b149",
-        "family": "return_value",
-        "delta": "value",
+        "family": "predicate",
+        "delta": "control",
         "file": "src/m.ts",
         "line": 1,
         "expression": "export function f(a: number): boolean { return a >= 1; }",
@@ -44,9 +44,8 @@
         {"stage":"observe","state":"yes","confidence":"low"},
         {"stage":"discriminate","state":"yes","confidence":"low"}
       ],
-      "evidence_path": ["reach yes: 1 related test(s) found for owner `f`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation yes: Strongest extracted oracle kind: `exact_value` (rank 5)", "discriminator yes: Related test uses an `exact_value` oracle; static evidence suggests the changed behavior is discriminated.", "local flow reaches returned value: export function f(a: number): boolean { return a >= 1; } (line 1)", "related test test/m.test.ts:4 at one uses strong exact value oracle: expect(...).toBe(...)"],
+      "evidence_path": ["reach yes: 1 related test(s) found for owner `f`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation yes: Strongest extracted oracle kind: `exact_value` (rank 5)", "discriminator yes: Related test uses an `exact_value` oracle; static evidence suggests the changed behavior is discriminated.", "related test test/m.test.ts:4 at one uses strong exact value oracle: expect(...).toBe(...)"],
       "flow_sinks": [
-        {"kind":"return_value","text":"export function f(a: number): boolean { return a >= 1; }","line":1}
       ],
       "evidence": ["owner: f", "typescript_oracle_observed: f(1)", "typescript_oracle_expected: true", "typescript_oracle_confidence: high", "typescript_oracle_evidence_ref: test/m.test.ts:5", "gap_state: already_observed", "actionability_category: strong_oracle_observed", "why_not_actionable: related Jest/Vitest evidence already has a strong exact oracle; no repair packet should be emitted", "repair_route: keep the finding advisory preview and verify the existing assertion still targets the changed behavior", "evidence_needed_to_promote: none for a repair packet; retain strong related-test evidence as non-actionable context", "raw_evidence_ref: file=src/m.ts;line=1;kind=typescript_preview_probe;source_id=probe:src_m.ts:typescript_preview:dfb5b149;owner=f", "typescript_package_root: .", "typescript_workspace_root: .", "typescript_framework_hint: vitest", "typescript_test_runner: vitest", "typescript_package_confidence: medium", "typescript_package_limitation: typescript_package_manager_unresolved", "typescript_verify_command: npx --no-install vitest run test/m.test.ts"],
       "missing": ["Related test reaches `f` with an `exact_value` oracle. Static evidence suggests the changed behavior is observed under an exact-value or exact-error-variant check.", "TypeScript preview actionability `already_observed` / `strong_oracle_observed`: related Jest/Vitest evidence already has a strong exact oracle; no repair packet should be emitted. Repair route: keep the finding advisory preview and verify the existing assertion still targets the changed behavior"],
@@ -79,7 +78,7 @@
         "authority_boundary": "preview_advisory_only",
         "bun_cross_language_grip": null,
         "card_version": "typescript_preview_card.v1",
-        "changed_behavior": "return_value changed at src/m.ts:1: `export function f(a: number): boolean { return a >= 1; }`",
+        "changed_behavior": "predicate changed at src/m.ts:1: `export function f(a: number): boolean { return a >= 1; }`",
         "language": "typescript",
         "language_status": "preview",
         "limits": [
@@ -92,7 +91,7 @@
         "oracle_strength": "strong",
         "owner": "f",
         "owner_kind": "function",
-        "probe_family": "return_value",
+        "probe_family": "predicate",
         "related_test": {
           "file": "test/m.test.ts",
           "line": 4,
