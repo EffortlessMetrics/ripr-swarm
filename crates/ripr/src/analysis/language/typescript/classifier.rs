@@ -11647,7 +11647,7 @@ pub(crate) fn classify_resolved_owner(
             let mut candidates = all_tests.iter().filter(|t| {
                 t.file == site.file
                     && t.line == site.registration
-                    && Some(&t.name) == site.title.as_ref()
+                    && Some(&t.local_name) == site.title.as_ref()
             });
             if let (Some(test), None) = (candidates.next(), candidates.next())
                 && !related
