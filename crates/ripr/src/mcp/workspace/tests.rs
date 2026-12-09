@@ -124,6 +124,7 @@ fn session_with(kind: AnalysisOutcomeKind, findings: u64) -> Result<WorkspaceSes
         desired_source: RefreshSource::Committed,
         desired_source_defaulted: false,
         superseded_order: std::collections::VecDeque::new(),
+        previous_good: None,
     })
 }
 
@@ -341,6 +342,7 @@ fn complete_zero_and_incomplete_zero_stay_distinct() -> Result<(), String> {
         desired_source: RefreshSource::Committed,
         desired_source_defaulted: false,
         superseded_order: std::collections::VecDeque::new(),
+        previous_good: None,
     };
     let _ = complete
         .list_gaps(
@@ -588,6 +590,7 @@ fn session_with_padded_findings(count: usize, id_pad: usize) -> Result<Workspace
         desired_source: RefreshSource::Committed,
         desired_source_defaulted: false,
         superseded_order: std::collections::VecDeque::new(),
+        previous_good: None,
     })
 }
 
@@ -681,6 +684,7 @@ fn session_with_varied_findings_plus(
         desired_source: RefreshSource::Committed,
         desired_source_defaulted: false,
         superseded_order: std::collections::VecDeque::new(),
+        previous_good: None,
     })
 }
 
@@ -3138,6 +3142,7 @@ fn dirty_tree_refresh_and_status_disclose_the_committed_diff_scope() -> Result<(
         desired_source: RefreshSource::Committed,
         desired_source_defaulted: false,
         superseded_order: std::collections::VecDeque::new(),
+        previous_good: None,
     };
 
     let refresh = refresh_document(&session);
@@ -3222,6 +3227,7 @@ fn dirty_tree_refresh_and_status_disclose_the_committed_diff_scope() -> Result<(
         desired_source: RefreshSource::Committed,
         desired_source_defaulted: false,
         superseded_order: std::collections::VecDeque::new(),
+        previous_good: None,
     };
     let untracked_refresh = refresh_document(&untracked_session);
     let note = untracked_refresh
@@ -3624,6 +3630,7 @@ fn snapshot_identity_binds_same_length_evidence_with_the_original_digest() -> Re
             desired_source: RefreshSource::Committed,
             desired_source_defaulted: false,
             superseded_order: std::collections::VecDeque::new(),
+            previous_good: None,
         };
         let item = original_items
             .first()
