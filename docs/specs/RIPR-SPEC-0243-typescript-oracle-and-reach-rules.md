@@ -2660,7 +2660,9 @@ the masker.
     expression ends in `.mock.callCount()` or `.mock.calls.length`, or in the
     bounded Sinon/Jasmine spy forms `.callCount`, `.callCount()`,
     `.getCalls().length`, `.args.length` and `.calls.count()` (#13766; any receiver; no `.mock` segment exists to bind, so
-    the rule fails closed),
+    the rule fails closed; `.args.length` needs a receiver that is not a
+    one-call record such as `firstCall`, `lastCall` or `getCall(n)`, whose
+    `args.length` is that call's arity),
     including optional chains, literal computed keys, and unambiguously bound
     callback-local `const` aliases of those paths, counts calls and reads
     `mock_expectation` / weak (#10174),
