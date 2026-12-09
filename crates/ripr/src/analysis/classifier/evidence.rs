@@ -756,7 +756,7 @@ impl ClassifiedProbeEvidence {
             && !owner_has_other_callers
             && let (Some(owner), Some(before)) =
                 (context.owner_fn, context.owner_sole_change.as_deref())
-            && crate::analysis::classify::pushed_multiplier_inputs_agree(
+            && crate::analysis::classify::pushed_multiplier_lacks_separating_input(
                 before,
                 &context.probe.expression,
                 owner,
@@ -767,7 +767,7 @@ impl ClassifiedProbeEvidence {
             StageEvidence::new(
                 StageState::Weak,
                 Confidence::Medium,
-                "Every related call multiplies zero, so the changed push and its baseline store the same value",
+                "No related call supplies an established nonzero input that distinguishes the changed push from its baseline",
             )
         } else {
             infect
@@ -1883,7 +1883,12 @@ impl ClassifiedProbeEvidence {
                                     test,
                                     assertion,
                                     pin_syntax,
-                                ))
+                                )) && !(context.probe.family == ProbeFamily::SideEffect
+                                && context.owner_sole_change.as_deref().is_some_and(|before| {
+                                    crate::analysis::classify::pushed_multiplier_lacks_separating_input(
+                                        before, &context.probe.expression, owner, context.index, &[test], pin_syntax,
+                                    )
+                                }))
                         })
                 },
                 pushed_literal_observed: &|test, assertion| {

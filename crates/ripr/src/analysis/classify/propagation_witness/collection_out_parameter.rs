@@ -163,9 +163,9 @@ fn followed_by_count(
 }
 
 /// The exact old and new pushes multiply the same primitive input by different
-/// factors, but every resolved test call supplies zero. The stored payload
-/// cannot change at these calls. Deleting the push still changes the length.
-pub(in crate::analysis) fn pushed_multiplier_inputs_agree(
+/// factors. A zero or an unread input does not establish a changed payload.
+/// Deleting the push still changes the length.
+pub(in crate::analysis) fn pushed_multiplier_lacks_separating_input(
     before: &str,
     after: &str,
     owner: &FunctionSummary,
@@ -229,9 +229,62 @@ pub(in crate::analysis) fn pushed_multiplier_inputs_agree(
                 .call
                 .arg_list()
                 .and_then(|args| args.args().nth(position))
-                .is_some_and(|arg| matches!(arg, ast::Expr::Literal(lit) if matches!(lit.kind(), ast::LiteralKind::IntNumber(number) if number.value().ok() == Some(0))))
+                .is_some_and(|arg| {
+                    !pushed_integer_argument(&arg, test, index).is_some_and(|value| value > 0)
+                })
         })
     })
+}
+
+/// Read a literal, or a literal constant declared alongside this exact test.
+/// A name imported from elsewhere or shadowed by an item inside the test
+/// supplies no nonzero witness.
+fn pushed_integer_argument(arg: &ast::Expr, test: &TestSummary, index: &RustIndex) -> Option<u128> {
+    fn integer(expr: &ast::Expr) -> Option<u128> {
+        let ast::Expr::Literal(literal) = expr else {
+            return None;
+        };
+        let ast::LiteralKind::IntNumber(number) = literal.kind() else {
+            return None;
+        };
+        number.value().ok()
+    }
+    if let Some(value) = integer(arg) {
+        return Some(value);
+    }
+    let ast::Expr::PathExpr(path) = arg else {
+        return None;
+    };
+    let name = path.path()?.as_single_name_ref()?.text().to_string();
+    let tree = index.source_syntax.get(index, &test.file)?.tree()?;
+    let mut functions = tree
+        .syntax()
+        .descendants()
+        .filter_map(ast::Fn::cast)
+        .filter(|item| item.name().is_some_and(|found| found.text() == test.name));
+    let function = functions.next()?;
+    if functions.next().is_some()
+        || function
+            .body()?
+            .syntax()
+            .descendants()
+            .any(|node| ast::Item::cast(node).is_some())
+    {
+        return None;
+    }
+    let scope = function.syntax().parent()?;
+    let mut declarations = scope
+        .children()
+        .filter_map(ast::Const::cast)
+        .filter(|item| {
+            item.name()
+                .is_some_and(|found| found.text() == name.as_str())
+        });
+    let item = declarations.next()?;
+    if declarations.next().is_some() || item.attrs().next().is_some() {
+        return None;
+    }
+    integer(&item.body()?)
 }
 
 /// An exact equality on the local is also an observation of the contents.

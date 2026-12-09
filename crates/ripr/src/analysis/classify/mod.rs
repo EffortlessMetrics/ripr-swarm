@@ -236,7 +236,7 @@ pub(in crate::analysis) use propagation_witness::{
     assertion_observes_collection_argument, assertion_observes_direct_collection_for_probe,
     assertion_pins_pushed_collection_count, assigned_field_path, concat_literal_tail,
     concat_tail_witness, current_path_witness_with_operators, direct_collection_mutation_receiver,
-    field_assignment_target, owner_may_exit_before_line, pushed_multiplier_inputs_agree,
+    field_assignment_target, owner_may_exit_before_line, pushed_multiplier_lacks_separating_input,
     retain_returned_ledger, returned_ledger_witness, sole_pushed_buffer_at,
     test_count_pins_pushed_collection, test_counts_pushed_collection_argument,
 };

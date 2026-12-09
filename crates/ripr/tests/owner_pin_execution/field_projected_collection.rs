@@ -219,10 +219,17 @@ fn field_projected_collection_distinguishes_payload_infection_from_deletion() ->
         "../../../../fixtures/collection_argument_free_vector_contents/input/Cargo.toml"
     );
     let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,3 +1,3 @@\n pub fn fill(x: u32, v: &mut Vec<u32>) {\n-    v.push(x * 2);\n+    v.push(x * 3);\n }\n";
-    for (input, expected, separates) in [(0, 0, false), (4, 12, true)] {
+    for (input, declaration, expected, separates) in [
+        ("0", "", 0, false),
+        ("4", "", 12, true),
+        ("INPUT", "const INPUT: u32 = 0;", 0, false),
+        ("INPUT", "const INPUT: u32 = 4;", 12, true),
+        ("INPUT", "const INPUT: u32 = 1 - 1;", 0, false),
+    ] {
         let source = template
             .replace("    v.push(3);\n", "")
             .replace("x * 1", "x * 3")
+            .replace("    #[test]", &format!("    {declaration}\n    #[test]"))
             .replace("fill(11,", &format!("fill({input},"))
             .replace("vec![3, 11]", &format!("vec![{expected}]"));
         let scratch = Scratch::create()?;

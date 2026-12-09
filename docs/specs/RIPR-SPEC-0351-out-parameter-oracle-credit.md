@@ -94,7 +94,9 @@ push. The function, the integer vector's equality, and both assertion and
 vector macros must resolve. A replacement binding, an intervening write, or
 a count-only read supplies no contents evidence. If both versions push the same
 primitive integer parameter multiplied by different literal factors and every
-resolved test call passes literal zero, the payload has weak infection.
+resolved test call passes zero or an unread value, the payload has weak
+infection. A nonzero integer literal or same-scope literal constant supplies
+a separating input for the assertion on that call.
 Deleting the push still changes the collection.
 
 ### Free-function collection argument read by count (#11402)
