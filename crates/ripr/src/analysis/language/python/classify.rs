@@ -3412,8 +3412,6 @@ fn agreed_phrase(agreed: &[bool]) -> &'static str {
     }
 }
 
-/// The owner's source lines from the changed line (1-based) through the
-/// owner's last line (#17974).
 /// The later-raise gate (#17974) reads a function body from the changed
 /// line down. A class or module owner's later lines are not the code that
 /// runs after the changed line (a class attribute is read by its methods),
@@ -3426,6 +3424,8 @@ fn owner_is_function(source: &str, start_line: usize) -> bool {
         .is_some_and(|text| text.starts_with("def ") || text.starts_with("async def "))
 }
 
+/// The owner's source lines from the changed line (1-based) through the
+/// owner's last line (#17974).
 fn owner_text_from_change(source: &str, line: usize, end_line: usize) -> String {
     let take = end_line.saturating_sub(line).saturating_add(1);
     source
