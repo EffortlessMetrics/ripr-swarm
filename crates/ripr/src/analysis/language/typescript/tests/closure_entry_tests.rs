@@ -253,7 +253,7 @@ fn an_imported_predicate_passed_to_a_call_reaches_its_private_callback() -> Resu
         (
             "callback-product-match",
             "import { match as inspect, P } from '../src/index';",
-            "expect(inspect(null).with(P.nullish, () => true)).toBe(true);",
+            "expect(inspect<null | string>(null).with(P.nullish, () => true)).toBe(true);",
         ),
         (
             "callback-product-direct",

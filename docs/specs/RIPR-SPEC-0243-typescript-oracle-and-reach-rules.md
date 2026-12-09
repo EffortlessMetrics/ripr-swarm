@@ -1277,12 +1277,15 @@ Candidates come from the first non-empty tier:
    and callback, a test can pass the imported product by reference (#18334).
    The first argument of a supported synchronous array callback method, or the
    first pattern of `match(input).with(pattern, handler)` on an unshadowed
-   workspace import of `match`, preserves the closure path and its
+   workspace import of `match` (including its explicit type arguments),
+   preserves the closure path and its
    `static_unknown` ceiling. Named imports, aliases and resolved namespace
    members retain their import identity. Rebinding, a mocked module or a
    replaced participant withholds the path. Comparing the predicate's
    identity, using it as an array search value, or supplying a method's
-   `thisArg` supplies no callback edge.
+   `thisArg` supplies no callback edge. A factory nested inside another
+   initializer call requires separate evidence that the wrapper preserves
+   the callback product.
 3. **Heuristic relations** when tiers 1 and 2 are empty, package-filtered,
    for function, arrow and component owners, when the test body
    references the owner name and does not import that name from an

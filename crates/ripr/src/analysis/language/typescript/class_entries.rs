@@ -599,7 +599,7 @@ pub(super) fn callback_runs_synchronously(head: &str) -> bool {
 
 /// `callee` without a trailing explicit type argument list (`map<string>`),
 /// which is erased at runtime. An arrow (`=>`) or a comparison is left as is.
-fn before_type_arguments(callee: &str) -> &str {
+pub(super) fn before_type_arguments(callee: &str) -> &str {
     if !callee.ends_with('>') {
         return callee;
     }

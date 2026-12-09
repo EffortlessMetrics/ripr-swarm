@@ -3874,7 +3874,7 @@ fn match_pattern_slot(
     let Some(open) = class_entries::matching_open_paren(receiver, receiver.len() - 1) else {
         return false;
     };
-    let callee = receiver[..open].trim_end();
+    let callee = class_entries::before_type_arguments(receiver[..open].trim_end());
     test.imports_in_file.iter().any(|import| {
         if import.namespace
             || import.imported.as_deref() != Some("match")
