@@ -375,6 +375,7 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
                     &owner.name,
                     owner.start_line,
                     owner.end_line,
+                    || index.member_crates.features_possibly_enabled(&owner.file),
                 )
             })
     });
