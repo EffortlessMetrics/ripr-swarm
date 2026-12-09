@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "mcp"))]
 //! Source-preserving recovery through the real gap tool/resource owners.
 //! Payload guards establish which byte boundary each case actually reaches.
 

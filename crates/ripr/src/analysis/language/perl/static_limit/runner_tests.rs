@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::perl"))]
 //! Projection-only controls derived from the pinned real-producer packet.
 //!
 //! The in-memory variants below are synthetic, not new producer receipts. They

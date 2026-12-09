@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::seam_cache"))]
 use super::build_retention::{BUILD_USE_DIR as FILE_FACT_BUILD_USE_DIR, build_use_marker_name};
 use super::*;
 

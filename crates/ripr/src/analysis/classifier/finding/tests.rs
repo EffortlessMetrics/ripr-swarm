@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classifier"))]
 use super::{
     ActivationEvidence, Unconfirmed, annotate_related_test_misses,
     bound_identifiers_from_owner_calls, exact_oracle_aligns_with_sink,

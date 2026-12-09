@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::seam_cache"))]
 use super::super::{
     CLASSIFIED_SEAM_CACHE_ENCODED_SHARD_CEILING_BYTES, CLASSIFIED_SEAM_CACHE_STORE_IO_BUFFER_BYTES,
     CacheEnvelope, CacheLoad, SHARDED_ENVELOPE_DIGEST_DOMAIN, WorkspaceState,

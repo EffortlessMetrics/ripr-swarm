@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::seam_cache"))]
 use super::super::FileFacts;
 use super::super::ignore_remove_dir_all;
 use super::super::tests::{empty_state, isolated_dir, sample_classified};

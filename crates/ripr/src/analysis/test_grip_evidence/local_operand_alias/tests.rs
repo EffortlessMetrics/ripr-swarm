@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::test_grip_evidence"))]
 //! The memoized alias answer equals the scan for every body, parameter
 //! list and operand, including when bodies alternate on one thread, and a
 //! long owner answers all of its seams in linear time (#15189).

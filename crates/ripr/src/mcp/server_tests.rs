@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "mcp"))]
 use super::*;
 
 /// These controls exercise a healthy root before its first analysis. Bind

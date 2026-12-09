@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::seams"))]
 use super::*;
 
 #[test]

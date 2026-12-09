@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::test_grip_evidence"))]
 use super::*;
 use crate::analysis::test_grip_evidence::same_literal_value;
 use proptest::prelude::*;

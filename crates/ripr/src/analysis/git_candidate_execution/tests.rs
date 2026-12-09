@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::git_candidate_execution"))]
 use super::*;
 use crate::domain::{GitCandidateDiffSemantics, GitObjectId, GitTreeish};
 

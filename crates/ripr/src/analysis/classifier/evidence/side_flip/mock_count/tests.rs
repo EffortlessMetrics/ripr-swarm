@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classifier"))]
 use super::*;
 
 const OWNER: &str = "#[cfg_attr(test, mockall::automock)]\npub trait Mailer {\n    fn send(&self, to: &str, body: &str) -> bool;\n}\n\npub const GRACE_DAYS: u32 = 30;\n\npub fn remind(mailer: &dyn Mailer, user: &str, overdue_days: u32) -> bool {\n    if GRACE_DAYS < overdue_days {\n        let body = format!(\"{user}, your book is {overdue_days} days late\");\n        return mailer.send(user, &body);\n    }\n    false\n}\n";

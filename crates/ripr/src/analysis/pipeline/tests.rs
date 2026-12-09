@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::pipeline"))]
 use super::*;
 use crate::analysis::language_outcome::{DiffCompleteness, LanguageOutcomeStatus};
 use std::env::VarError;

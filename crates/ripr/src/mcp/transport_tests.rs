@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "mcp"))]
 use super::*;
 use rmcp::model::ErrorData;
 use serde_json::{Value, json};

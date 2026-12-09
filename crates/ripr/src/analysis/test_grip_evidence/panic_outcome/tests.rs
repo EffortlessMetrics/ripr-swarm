@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::test_grip_evidence"))]
 use super::*;
 use crate::analysis::rust_index::RustIndex;
 use crate::analysis::seams::{ExpectedSink, RequiredDiscriminator, SeamKind};

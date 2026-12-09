@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "git"))]
 use super::*;
 use crate::analysis::cancellation::{AnalysisAbortKind, AnalysisCancellationToken, with_token};
 use serial_test::serial;

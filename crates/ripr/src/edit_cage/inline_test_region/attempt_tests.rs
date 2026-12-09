@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "edit_cage"))]
 //! Repository-level controls for the inline test-module region bound to a
 //! repair attempt (#5210): the production `capture_attempt_baseline` and
 //! `evaluate_repository_edit_cage_with_head_movement` path over real Git.
