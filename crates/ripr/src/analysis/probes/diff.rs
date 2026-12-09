@@ -2734,7 +2734,16 @@ pub(crate) fn changed_lines_only_in_test_code(
         }
     }
     let in_test = |line: usize| changed_line_is_test_evidence(index, &changed.path, line, &ranges);
-    let in_test_module = |line: usize| line_in_module_ranges(&ranges, line);
+    // An unclosed module (unbalanced braces) runs to the end of the file in
+    // `line_in_module_ranges`; a removed line is never vouched for by one.
+    let in_test_module = |line: usize| {
+        ranges.iter().any(|range| {
+            range.requires_test
+                && range.close_line != usize::MAX
+                && range.open_line < line
+                && line < range.close_line
+        })
+    };
     let same_evidence_owner = |line: usize, before: usize| match (
         find_owner_function(index, &changed.path, line),
         find_owner_function(index, &changed.path, before),
