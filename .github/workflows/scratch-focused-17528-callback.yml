@@ -17,6 +17,11 @@ jobs:
         with:
           shared-key: ripr-swarm-rust-small-${{ runner.os }}
           save-if: false
+      - name: Prepare locked owner-return fixture dependencies
+        run: |
+          cargo fetch --locked --manifest-path fixtures/owner_return_pin_fallible_literal/input/Cargo.toml
+          cargo fetch --locked --manifest-path fixtures/owner_return_pin_json_real_literal/input/Cargo.toml
+          cargo fetch --locked --manifest-path crates/ripr/tests/fixtures/proptest_singleton/input/Cargo.toml
       - name: related_tests and classify lib tests
         run: |
           cargo test -p ripr --lib -- analysis::classify::related_tests analysis::classify::owner_pin analysis::classify::helper_transfer
