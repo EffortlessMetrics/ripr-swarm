@@ -508,10 +508,8 @@ impl OutputFormat {
             return None;
         }
         let warm_rerun_clause = if self.is_seam_fact_cache_backed() {
-            let compact = matches!(self, OutputFormat::RepoExposureSummaryJson);
             if crate::analysis::seam_cache::RepoSeamFactCache::seam_facts_cache_has_stored_entries(
                 workspace_root,
-                compact,
             ) {
                 "warm reruns can reuse the seam-facts cache when an entry matches this workspace state, and are much faster."
             } else {
