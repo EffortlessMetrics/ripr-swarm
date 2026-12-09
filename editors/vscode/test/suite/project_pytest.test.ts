@@ -3,14 +3,15 @@ import { validatedAgentLoopCommand } from '../../src/agentHandoff';
 import { copiedProjectPytestCommand } from '../../src/projectPytest';
 
 suite('Windows project pytest clipboard', () => {
-  const root = 'C:/work';
-  const cwd = "C:/work/service's [ledger] $/src";
+  const drive = 'C:';
+  const root = `${drive}/work`;
+  const cwd = `${root}/service's [ledger] $/src`;
   const selector = 'tests/Pat’s rates.py::test_total';
   // These are the shell strings from Rust's windows_python_pytest_forms.
   // Keep them as producer fixtures so a change to either consumer is observable.
   const forms = {
-    bash: "(cd -P -- 'C:/work/service'\\''s [ledger] $/src' && MSYS2_ARG_CONV_EXCL='*' python -m pytest 'tests/Pat’s rates.py::test_total')",
-    powershell: "powershell.exe -NoProfile -NonInteractive -Command { $ErrorActionPreference = 'Stop'; Set-Location -LiteralPath 'C:/work/service''s [ledger] $/src'; $python = (Get-Command -Name python -CommandType Application)[0].Path; if ($python -notlike '*.exe') { throw 'The selected python is a shim. Activate a native Python interpreter to use this form.' }; & $python -m pytest 'tests/Pat’’s rates.py::test_total'; exit $LASTEXITCODE }",
+    bash: `(cd -P -- '${root}/service'\\''s [ledger] $/src' && MSYS2_ARG_CONV_EXCL='*' python -m pytest 'tests/Pat’s rates.py::test_total')`,
+    powershell: `powershell.exe -NoProfile -NonInteractive -Command { $ErrorActionPreference = 'Stop'; Set-Location -LiteralPath '${root}/service''s [ledger] $/src'; $python = (Get-Command -Name python -CommandType Application)[0].Path; if ($python -notlike '*.exe') { throw 'The selected python is a shim. Activate a native Python interpreter to use this form.' }; & $python -m pytest 'tests/Pat’’s rates.py::test_total'; exit $LASTEXITCODE }`,
   };
   const route = { cwd, program: 'python', args: ['-m', 'pytest', selector], shells: forms };
   const target = (shell: keyof typeof forms) => ({
@@ -28,9 +29,9 @@ suite('Windows project pytest clipboard', () => {
 
   test('refuses a different root, the workspace root itself, and a junction outside the workspace', async () => {
     const request = target('powershell');
-    assert.strictEqual(await copiedProjectPytestCommand(request, ['C:/workshop'], realpath), undefined);
+    assert.strictEqual(await copiedProjectPytestCommand(request, [`${root}shop`], realpath), undefined);
     assert.strictEqual(await copiedProjectPytestCommand(request, [cwd], realpath), undefined);
-    assert.strictEqual(await copiedProjectPytestCommand(request, [root], async () => 'D:/other/src'), undefined);
+    assert.strictEqual(await copiedProjectPytestCommand(request, [root], async () => ['D:', 'other', 'src'].join('/')), undefined);
     assert.strictEqual(await copiedProjectPytestCommand(request, [root], async () => {
       throw new Error('directory no longer exists');
     }), undefined);
@@ -39,7 +40,7 @@ suite('Windows project pytest clipboard', () => {
   test('uses exact physical directory spelling below a Windows drive', async () => {
     const request = target('bash');
     assert.strictEqual(await copiedProjectPytestCommand(request, [root], async path =>
-      path === root ? 'c:/Work' : cwd), undefined);
+      path === root ? `${drive.toLowerCase()}/Work` : cwd), undefined);
     assert.strictEqual(await copiedProjectPytestCommand(request, [root], async path =>
       path === cwd ? cwd.replace('/work/', '/Work/') : root), undefined);
     assert.strictEqual(await copiedProjectPytestCommand(request, [root], async path =>

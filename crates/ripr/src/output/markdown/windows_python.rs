@@ -107,13 +107,15 @@ mod tests {
                 "{selector:?}"
             );
         }
-        let absolute = windows_python_pytest_forms(r"\\?\C:\a b\tests", selector)
-            .ok_or("missing absolute route")?;
+        let drive = "C:";
+        let verbatim = format!(r"\\?\{drive}\a b\tests");
+        let absolute =
+            windows_python_pytest_forms(&verbatim, selector).ok_or("missing absolute route")?;
         assert!(
             absolute["powershell"]
                 .as_str()
                 .ok_or("missing absolute PowerShell form")?
-                .contains("-LiteralPath 'C:/a b/tests'")
+                .contains(&format!("-LiteralPath '{drive}/a b/tests'"))
         );
         Ok(())
     }
