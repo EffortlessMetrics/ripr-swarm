@@ -1329,3 +1329,42 @@ fn a_missing_test_script_cannot_take_a_file() {
     ));
     assert!(!manifest_test_script_cannot_forward_file("not json"));
 }
+
+// ── Unrecognised runner (#16962) ───────────────────────────────────────────
+
+#[test]
+fn manifest_names_an_unrecognised_runner_only_without_a_recognised_one() {
+    let cases: [(&str, Option<&str>); 9] = [
+        (r#"{"devDependencies":{"uvu":"^0.5.0"}}"#, Some("uvu")),
+        (r#"{"scripts":{"test":"c8 uvu tests"}}"#, Some("uvu")),
+        (
+            r#"{"devDependencies":{"@playwright/experimental-ct-react":"1"}}"#,
+            Some("@playwright/experimental-ct-react"),
+        ),
+        (
+            r#"{"scripts":{"test":"node_modules/.bin/tape t/*.js"}}"#,
+            Some("tape"),
+        ),
+        // A recognised runner beside it may own the reaching tests.
+        (r#"{"devDependencies":{"uvu":"1","jest":"29"}}"#, None),
+        (
+            r#"{"scripts":{"test":"node --test"},"devDependencies":{"uvu":"1"}}"#,
+            None,
+        ),
+        // `@types/node` is typings, not a runner.
+        (
+            r#"{"devDependencies":{"uvu":"1","@types/node":"20"}}"#,
+            Some("uvu"),
+        ),
+        // Free text is not evidence.
+        (r#"{"description":"uvu tests"}"#, None),
+        ("not json", None),
+    ];
+    for (manifest, expected) in cases {
+        assert_eq!(
+            unrecognized_runner_in_manifest(manifest).as_deref(),
+            expected,
+            "{manifest}"
+        );
+    }
+}

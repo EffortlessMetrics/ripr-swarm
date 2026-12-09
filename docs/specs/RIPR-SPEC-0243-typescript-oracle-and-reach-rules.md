@@ -298,6 +298,21 @@ reasons, actionability and preview cards must not invent a candidate test path
 or prescribe an assertion for this unknown. Resolving the call chain from the
 tests' public entry, extracting nested private owners and disclosing a wholly deleted private member (boundaries come from candidate-side source, so removing the entire method stays a silent gap) are future work.
 
+**Rule 21b. A package whose tests run under an unrecognised runner is unknown, not unreached (#16962).**
+When the nearest `package.json` above the changed owner names a test runner
+ripr does not model (`uvu`, `tap`, `@tapjs/*`, `tape`, `zora`, `jasmine`,
+`qunit`, `cypress`, `@playwright/test`, `@playwright/experimental-ct-*`), as a
+dependency or as a `scripts.test` command word, and names no recognised one
+(Jest, Vitest, Bun, Mocha, Ava, `node --test`; `@types/node` alone is typings),
+an empty relation set says only that the suite was not read. The finding reads
+`static_unknown` with reach, observation and discrimination unknown, a missing
+line and recommendation that name the runner, and stop reason
+`transitive_reach_unresolved`, never the confident `no_static_path`. A package
+with a recognised runner, with or without an unrecognised one beside it, keeps
+`no_static_path`; a non-empty relation set is unaffected. The rule only lowers
+confidence: it never produces `exposed` or a repair packet. Reading
+unrecognised-runner test files is future work.
+
 **Rule 22. A test inside `describe.skipIf(cond)` / `describe.runIf(cond)` is reached, never credited (#10629).**
 Vitest's conditional suite factories take a runtime condition static analysis
 does not evaluate. A `describe.skipIf(cond)('name', () => { ... })` or

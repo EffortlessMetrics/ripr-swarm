@@ -619,6 +619,84 @@ pub(crate) fn detect_framework_for_root(root: &Path) -> Option<TsFramework> {
     None
 }
 
+/// Test runners ripr does not model: a related test written for one of these
+/// is not recognised as a test, so an empty relation set says nothing about
+/// whether the suite reaches the owner (#16962). Dependency names match
+/// exactly or, for the `*` entries, by prefix.
+const UNRECOGNIZED_RUNNER_DEPS: &[&str] = &[
+    "uvu",
+    "tap",
+    "@tapjs/*",
+    "tape",
+    "zora",
+    "jasmine",
+    "qunit",
+    "cypress",
+    "@playwright/test",
+    "@playwright/experimental-ct-*",
+];
+
+/// Executables of those runners as a `scripts.test` command word.
+const UNRECOGNIZED_RUNNER_COMMANDS: &[&str] = &[
+    "uvu",
+    "tap",
+    "tape",
+    "zora",
+    "jasmine",
+    "qunit",
+    "cypress",
+    "playwright",
+];
+
+/// The name of a test runner this repository's manifest declares that ripr
+/// does not recognise, or `None` when the manifest names no such runner or
+/// also names a recognised one (`jest`, `vitest`, `bun`, `mocha`, `ava`,
+/// `node --test`), whose tests may be the ones that reach the owner (#16962).
+/// Fail-closed toward silence: only manifest dependency and `scripts.test`
+/// command-word evidence counts.
+pub(crate) fn unrecognized_runner_in_manifest(pkg_json: &str) -> Option<String> {
+    let facts = parse_manifest_facts(pkg_json)?;
+    let script = facts.test_script.as_deref().unwrap_or("");
+    let node_test_script = script.contains("node --test") || script.contains("node:test");
+    let recognized = detect_framework_signals(pkg_json)
+        .into_iter()
+        .any(|framework| framework != TsFramework::NodeTest || node_test_script);
+    if recognized {
+        return None;
+    }
+    let from_deps = facts.dep_names.iter().find(|dep| {
+        UNRECOGNIZED_RUNNER_DEPS.iter().any(|known| {
+            known
+                .strip_suffix('*')
+                .map_or(dep.as_str() == *known, |prefix| dep.starts_with(prefix))
+        })
+    });
+    if let Some(dep) = from_deps {
+        return Some(dep.clone());
+    }
+    script
+        .split(|c: char| c.is_whitespace() || matches!(c, '&' | ';' | '|' | '(' | ')'))
+        .filter_map(|word| word.rsplit('/').next())
+        .find(|word| UNRECOGNIZED_RUNNER_COMMANDS.contains(word))
+        .map(str::to_string)
+}
+
+/// [`unrecognized_runner_in_manifest`] for the nearest `package.json` above
+/// `owner_file` (relative to `workspace_root` or absolute).
+pub(crate) fn unrecognized_runner_for_owner(
+    owner_file: &Path,
+    workspace_root: &Path,
+) -> Option<String> {
+    let absolute = if owner_file.is_absolute() {
+        owner_file.to_path_buf()
+    } else {
+        workspace_root.join(owner_file)
+    };
+    let pkg_root = find_nearest_package_json(absolute.parent()?, workspace_root)?;
+    let text = read_config_capped(&pkg_root.join("package.json")).ok()?;
+    unrecognized_runner_in_manifest(&text)
+}
+
 /// Parsed view of the `package.json` fields this module consumes.
 ///
 /// Built ONCE from the real manifest via `serde_json` so every downstream

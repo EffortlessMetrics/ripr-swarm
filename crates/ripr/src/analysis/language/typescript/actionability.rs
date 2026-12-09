@@ -40,6 +40,21 @@ impl TypeScriptActionability {
         evidence
     }
 
+    /// A package under a test runner ripr does not recognise (#16962): no
+    /// related test was linked, and none was read either way.
+    pub(crate) fn for_unrecognized_runner(runner: &str) -> Self {
+        Self {
+            gap_state: EvidenceState::Unknown.as_str(),
+            category: "unrecognized_test_runner",
+            why_not_actionable: format!(
+                "the package's tests run under `{runner}`, which ripr does not recognise, so no related test or missing assertion is inferred"
+            ),
+            repair_route: "inspect the suite's test files by hand, or run it; ripr cannot select an assertion shape for this runner".to_string(),
+            missing_fields: vec!["related_test_or_observer"],
+            evidence_needed: "a recognised test runner's related test or observer of the changed behavior",
+        }
+    }
+
     fn for_static_limit(kind: StaticLimitKind, repair_route: &str) -> Self {
         Self {
             gap_state: EvidenceState::StaticLimitation.as_str(),

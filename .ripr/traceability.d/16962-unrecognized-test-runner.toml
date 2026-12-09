@@ -1,0 +1,14 @@
+# A package under an unrecognised test runner reads static_unknown (#16962).
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_unrecognized_runner.rs::uvu_package_is_unknown_and_names_the_runner",
+  "crates/ripr/tests/typescript_unrecognized_runner.rs::playwright_component_package_is_unknown_and_names_the_runner",
+  "crates/ripr/tests/typescript_unrecognized_runner.rs::script_only_unrecognized_runner_is_unknown",
+  "crates/ripr/tests/typescript_unrecognized_runner.rs::recognised_runner_keeps_no_static_path",
+  "crates/ripr/tests/typescript_unrecognized_runner.rs::a_recognised_runner_beside_an_unrecognised_one_keeps_no_static_path",
+  "crates/ripr/src/analysis/language/typescript/package/tests.rs::manifest_names_an_unrecognised_runner_only_without_a_recognised_one",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/package.rs",
+]
