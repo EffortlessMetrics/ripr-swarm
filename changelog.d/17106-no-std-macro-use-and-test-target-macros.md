@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Rust: in a `no_std` crate, `#[macro_use] extern crate std;` (or `core`) no longer withholds credit from every `assert!` in the crate's tests, and a macro an integration test, bench or example file defines or expands (indexmap's `quickcheck_limit!`) no longer withholds the library's unit-test assertions. On indexmap a `PartialEq::eq` change its tests catch read as a test gap ([#17106](https://github.com/EffortlessMetrics/ripr-swarm/issues/17106)).
