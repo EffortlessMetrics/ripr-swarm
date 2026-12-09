@@ -42,7 +42,10 @@ versioned producer-owned comparison. Only `introduced_by_change`,
 blocking count. Resolved, existing, adjacent, baseline, and unknown
 attributions remain visible but non-blocking. Missing, ambiguous, or low
 coverage comparison evidence is disclosed and fails closed rather than being
-treated as a complete causal comparison.
+treated as a complete causal comparison. The artifact applies only to the
+commits it records: a delta left from another branch or an older head, or one
+that records no commit, is ignored with a warning and cannot turn a blocker
+into an advisory (#18061).
 
 Only `--pr-guidance`, `--mode`, `--out`, and `--out-md` are required for the
 smallest local run. Other inputs refine the decision when available:

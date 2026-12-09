@@ -3314,7 +3314,8 @@ fn gate_closed_gap_is_not_misreported_as_configured_off() -> Result<(), String> 
 fn gate_reads_root_planted_canonical_delta_for_causal_decisions() -> Result<(), String> {
     let dir = temp_dir("gate-root-planted-delta")?;
     let gap_ledger = write_temp_json(&dir, "gap-ledger.json", GAP_LEDGER_BLOCKING_JSON)?;
-    plant_canonical_delta(&dir, "introduced_by_change")?;
+    let head = commit_checkout(&dir)?;
+    plant_canonical_delta(&dir, "introduced_by_change", Some(&head))?;
     let input = GateEvaluateInput {
         root: dir.clone(),
         repo_exposure: None,
@@ -3354,12 +3355,90 @@ fn gate_reads_root_planted_canonical_delta_for_causal_decisions() -> Result<(), 
         "the blocker must carry the root-planted causal attribution: {rendered}"
     );
 
-    plant_canonical_delta(&dir, "baseline_existing")?;
+    plant_canonical_delta(&dir, "baseline_existing", Some(&head))?;
     let report = build_gate_decision_report(&input)?;
     assert_eq!(
         report.decisions[0].decision, "advisory",
         "a non-causal root-planted attribution must suppress blocking"
     );
+    ignore_remove_dir_all(dir);
+    Ok(())
+}
+
+/// #18061 honesty control: a canonical delta left from another head, or one
+/// that records no head at all, must not turn a blocker into an advisory.
+/// The same file applies (and flips the decision) when it records this
+/// checkout's head, so the refusal is bound to identity, not to the file's
+/// presence. The ignored file is disclosed as a warning naming both heads.
+#[test]
+fn gate_ignores_a_canonical_delta_recorded_for_another_head() -> Result<(), String> {
+    let dir = temp_dir("gate-stale-delta")?;
+    let gap_ledger = write_temp_json(&dir, "gap-ledger.json", GAP_LEDGER_BLOCKING_JSON)?;
+    let head = commit_checkout(&dir)?;
+    let input = GateEvaluateInput {
+        root: dir.clone(),
+        repo_exposure: None,
+        pr_guidance: None,
+        gap_ledger: Some(
+            gap_ledger
+                .strip_prefix(&dir)
+                .map_err(|err| err.to_string())?
+                .to_path_buf(),
+        ),
+        sarif_policy: None,
+        labels_json: None,
+        labels: Vec::new(),
+        agent_verify: None,
+        agent_receipt: None,
+        recommendation_calibration: None,
+        mutation_calibration: None,
+        baseline: None,
+        mode: GateMode::Acknowledgeable,
+        acknowledgement_labels: Vec::new(),
+        exception_policy: None,
+        acknowledgements: None,
+    };
+    let other_head = "0000000000000000000000000000000000000000";
+
+    for (label, recorded) in [("another head", Some(other_head)), ("no head", None)] {
+        plant_canonical_delta(&dir, "baseline_existing", recorded)?;
+        let report = build_gate_decision_report(&input)?;
+        assert!(
+            report.config_errors.is_empty(),
+            "{label}: a stale delta is ignored, not a config error: {:?}",
+            report.config_errors
+        );
+        assert_eq!(
+            report.decisions[0].decision, "blocking",
+            "{label}: a stale delta must not relax the blocker"
+        );
+        assert_eq!(report.status, "blocked", "{label}");
+        let rendered = render_gate_decision_json(&report)?;
+        assert!(
+            !rendered.contains("canonical delta comparison is complete"),
+            "{label}: an ignored delta must not be called complete: {rendered}"
+        );
+        let warning = report
+            .warnings
+            .iter()
+            .find(|warning| warning.contains("canonical delta"))
+            .ok_or_else(|| format!("{label}: the ignored delta must be disclosed"))?;
+        assert!(
+            warning.contains(&head),
+            "{label}: warning names this head: {warning}"
+        );
+        if let Some(recorded) = recorded {
+            assert!(
+                warning.contains(recorded),
+                "{label}: names the recorded head: {warning}"
+            );
+        }
+    }
+
+    // Positive control: the same attribution recorded for this head applies.
+    plant_canonical_delta(&dir, "baseline_existing", Some(&head))?;
+    let report = build_gate_decision_report(&input)?;
+    assert_eq!(report.decisions[0].decision, "advisory");
     ignore_remove_dir_all(dir);
     Ok(())
 }
@@ -5498,14 +5577,26 @@ fn write_temp_json(dir: &Path, name: &str, contents: &str) -> Result<PathBuf, St
 /// Plant a producer-shaped canonical delta at the default location under an
 /// explicit root (`<root>/target/ripr/pr/canonical-delta.json`), covering
 /// both gate readers (the blocking authority and the rendered projection).
-fn plant_canonical_delta(dir: &Path, attribution: &str) -> Result<(), String> {
+/// `head_commit` is the head the artifact records (#18061); `None` plants a
+/// delta with no recorded identity, like one written before #18061.
+fn plant_canonical_delta(
+    dir: &Path,
+    attribution: &str,
+    head_commit: Option<&str>,
+) -> Result<(), String> {
     let path = dir.join("target/ripr/pr/canonical-delta.json");
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|err| format!("create delta dir failed: {err}"))?;
     }
+    let head = match head_commit {
+        Some(commit) => format!(r#"{{"revision": "HEAD", "commit": "{commit}"}}"#),
+        None => r#"{"revision": "HEAD"}"#.to_string(),
+    };
     let contents = format!(
         r#"{{
           "schema_version": "0.1",
+          "base": {{"revision": "main", "commit": "1111111111111111111111111111111111111111"}},
+          "head": {head},
           "coverage": {{
             "base_items": 1, "head_items": 1, "matched_items": 1,
             "ambiguous_items": 0, "unknown_items": 0
@@ -5524,6 +5615,35 @@ fn plant_canonical_delta(dir: &Path, attribution: &str) -> Result<(), String> {
     );
     fs::write(&path, contents).map_err(|err| format!("write canonical delta failed: {err}"))?;
     Ok(())
+}
+
+/// Make `dir` a Git checkout with one empty commit and return its `HEAD`
+/// commit, so a gate run there has a head to bind the canonical delta to.
+fn commit_checkout(dir: &Path) -> Result<String, String> {
+    let git = |args: &[&str]| -> Result<String, String> {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_AUTHOR_NAME", "ripr")
+            .env("GIT_AUTHOR_EMAIL", "ripr@example.invalid")
+            .env("GIT_COMMITTER_NAME", "ripr")
+            .env("GIT_COMMITTER_EMAIL", "ripr@example.invalid")
+            .output()
+            .map_err(|err| format!("spawn git {args:?}: {err}"))?;
+        if !output.status.success() {
+            return Err(format!(
+                "git {args:?} failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            ));
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    };
+    git(&["init", "--quiet"])?;
+    git(&["commit", "--quiet", "--allow-empty", "-m", "fixture"])?;
+    git(&["rev-parse", "HEAD"])
 }
 
 fn read_repo_fixture(path: &Path) -> Result<String, String> {

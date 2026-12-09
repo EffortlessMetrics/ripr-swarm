@@ -501,7 +501,10 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
         _ => None,
     };
     let (causal_projection, causal_projection_warning) =
-        crate::app::causal_projection::CausalDeltaArtifact::load_optional(&input.root);
+        crate::app::causal_projection::CausalDeltaArtifact::load_optional(
+            &input.root,
+            crate::app::causal_projection::CausalDeltaSubject::checkout_head(&input.root).as_ref(),
+        );
     if let Some(warning) = causal_projection_warning {
         eprintln!("{}", terminal_safe(format!("ripr pilot: {warning}")));
     }

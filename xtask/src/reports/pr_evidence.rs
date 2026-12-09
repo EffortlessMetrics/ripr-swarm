@@ -2852,6 +2852,12 @@ mod tests {
         assert_eq!(canonical["head"]["available"], false);
         assert_eq!(canonical["coverage"]["complete"], false);
         assert_eq!(canonical["coverage"]["low_coverage_disclosed"], true);
+        // #18061: the artifact names the commits it compared, even when the
+        // snapshots were unavailable, so consumers can bind it to their run.
+        for (side, revision) in [("base", &options.base), ("head", &options.head)] {
+            let commit = run_git_output(&repo, &["rev-parse", &format!("{revision}^{{commit}}")])?;
+            assert_eq!(canonical[side]["commit"], commit.trim(), "{side} commit");
+        }
         fs::remove_dir_all(repo).map_err(|err| err.to_string())
     }
 

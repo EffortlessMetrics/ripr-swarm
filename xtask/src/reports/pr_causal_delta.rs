@@ -32,7 +32,13 @@ pub(crate) fn write_canonical_delta(
     binary: Result<&str, &str>,
     child_env: &[(&str, &str)],
 ) -> Result<(), String> {
-    let artifact = build_canonical_delta(repo, base, head, changed_files, root, binary, child_env);
+    let mut artifact =
+        build_canonical_delta(repo, base, head, changed_files, root, binary, child_env);
+    record_resolved_commits(
+        &mut artifact,
+        resolve_commit(repo, base),
+        resolve_commit(repo, head),
+    );
     let rendered = serde_json::to_string_pretty(&artifact)
         .map_err(|err| format!("serialize canonical delta: {err}"))?;
     timed_phase("canonical_write", || {
@@ -44,6 +50,42 @@ pub(crate) fn write_canonical_delta(
     })?;
     println!("Wrote {CANONICAL_DELTA_JSON}");
     Ok(())
+}
+
+/// Record the commits the comparison resolved next to the spelled revisions
+/// (#18061). Consumers apply the artifact only when these match the run
+/// reading it, so a delta left from another branch or an older head cannot
+/// serve as causal authority. An unresolved side records no commit, which
+/// every consumer treats as not applicable.
+fn record_resolved_commits(
+    artifact: &mut Value,
+    base_commit: Option<String>,
+    head_commit: Option<String>,
+) {
+    for (side, commit) in [("base", base_commit), ("head", head_commit)] {
+        if let (Some(object), Some(commit)) = (
+            artifact.get_mut(side).and_then(Value::as_object_mut),
+            commit,
+        ) {
+            object.insert("commit".to_string(), Value::String(commit));
+        }
+    }
+}
+
+/// `<rev>^{commit}` resolved the way the consuming run receipt resolves it.
+fn resolve_commit(repo: &Path, revision: &str) -> Option<String> {
+    let args = vec![
+        "-C".to_string(),
+        repo.display().to_string(),
+        "rev-parse".to_string(),
+        "--verify".to_string(),
+        "--quiet".to_string(),
+        format!("{revision}^{{commit}}"),
+    ];
+    run_output_owned("git", &args)
+        .ok()
+        .map(|stdout| stdout.trim().to_string())
+        .filter(|commit| commit.len() >= 40 && commit.bytes().all(|byte| byte.is_ascii_hexdigit()))
 }
 
 fn build_canonical_delta(
@@ -645,6 +687,37 @@ fn normalize_path(path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #18061: the artifact names the commits it compared, so a consumer can
+    /// refuse a delta written for another head. An unresolved side records
+    /// no commit rather than an invented one.
+    #[test]
+    fn records_resolved_commits_beside_the_spelled_revisions() {
+        let base = "1".repeat(40);
+        let head = "2".repeat(40);
+        let mut artifact = json!({
+            "base": {"revision": "main", "status": "ok", "available": true},
+            "head": {"revision": "HEAD", "status": "ok", "available": true},
+        });
+        record_resolved_commits(&mut artifact, Some(base.clone()), Some(head.clone()));
+        assert_eq!(artifact["base"]["commit"], json!(base));
+        assert_eq!(artifact["head"]["commit"], json!(head));
+        assert_eq!(artifact["base"]["revision"], json!("main"));
+
+        let mut unresolved = json!({"base": {"revision": "gone"}, "head": {"revision": "HEAD"}});
+        record_resolved_commits(&mut unresolved, None, Some(head));
+        assert!(unresolved["base"].get("commit").is_none());
+        assert!(unresolved["head"].get("commit").is_some());
+    }
+
+    #[test]
+    fn resolve_commit_refuses_a_revision_that_does_not_name_a_commit() {
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR"));
+        assert_eq!(
+            resolve_commit(repo, "refs/heads/ripr-18061-no-such-branch"),
+            None
+        );
+    }
 
     fn item(
         gap_id: &str,

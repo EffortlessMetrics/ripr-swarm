@@ -1,3 +1,6 @@
+use crate::app::causal_projection::{
+    CanonicalDeltaLoad, CausalDeltaSubject, canonical_delta_subject_mismatch,
+};
 use crate::domain::DeltaAttribution;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -20,11 +23,19 @@ pub(super) struct CausalDeltaAuthority {
 }
 
 impl CausalDeltaAuthority {
-    pub(super) fn load(root: &Path) -> Result<Option<Self>, String> {
+    /// Load the artifact only when it describes `subject` (#18061). A stale
+    /// artifact is `NotApplicable`: attribution then falls back to what it is
+    /// with no artifact, so a leftover file can never relax a blocker.
+    pub(super) fn load(
+        root: &Path,
+        subject: Option<&CausalDeltaSubject>,
+    ) -> Result<CanonicalDeltaLoad<Self>, String> {
         let path = root.join(DEFAULT_CANONICAL_DELTA);
         let text = match fs::read_to_string(&path) {
             Ok(text) => text,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(CanonicalDeltaLoad::Absent);
+            }
             Err(error) => {
                 return Err(format!(
                     "read canonical delta failed: {error}; check that the path exists and is readable, then rerun"
@@ -33,6 +44,9 @@ impl CausalDeltaAuthority {
         };
         let value: Value = serde_json::from_str(&text)
             .map_err(|error| format!("parse canonical delta failed: {error}; regenerate the input with the command that wrote it, then rerun"))?;
+        if let Some(reason) = canonical_delta_subject_mismatch(&value, subject) {
+            return Ok(CanonicalDeltaLoad::NotApplicable(reason));
+        }
         let schema_version = value
             .get("schema_version")
             .and_then(Value::as_str)
@@ -90,7 +104,7 @@ impl CausalDeltaAuthority {
             }
         }
         let complete = producer_claimed_complete && ambiguous_items == 0 && unknown_items == 0;
-        Ok(Some(Self {
+        Ok(CanonicalDeltaLoad::Loaded(Self {
             by_gap_id,
             complete,
             ambiguous_items,

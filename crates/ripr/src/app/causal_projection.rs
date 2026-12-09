@@ -8,9 +8,148 @@ use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
+use std::time::Duration;
 
 pub(crate) const DEFAULT_CANONICAL_DELTA: &str = "target/ripr/pr/canonical-delta.json";
 const SCHEMA_VERSION: &str = "0.1";
+/// Bound on each revision probe that names the consuming run's subject, so an
+/// editor refresh cannot hang on a wedged repository.
+const SUBJECT_REVISION_DEADLINE: Duration = Duration::from_secs(10);
+
+/// The run a canonical delta must describe before any consumer applies it
+/// (#18061).
+///
+/// The artifact is a workspace file that outlives the run that wrote it: a
+/// delta from another branch or an older head would otherwise be served as
+/// causal authority for the current change, and every gap it does not list
+/// would read as `comparison_unknown`. The head commit is always required.
+/// A consumer that analyzes a named base also binds the base commit; a
+/// consumer with no base of its own (repo inventory, editor, agent packets)
+/// binds the head only.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct CausalDeltaSubject {
+    head_commit: String,
+    base_commit: Option<String>,
+}
+
+impl CausalDeltaSubject {
+    pub(crate) fn new(head_commit: impl Into<String>, base_commit: Option<String>) -> Self {
+        Self {
+            head_commit: head_commit.into(),
+            base_commit,
+        }
+    }
+
+    /// The checkout's `HEAD` commit, with no base claim. `None` when `root`
+    /// is not in a Git checkout or `HEAD` has no commit.
+    pub(crate) fn checkout_head(root: &Path) -> Option<Self> {
+        resolve_commit(root, "HEAD").map(|head| Self::new(head, None))
+    }
+
+    /// Both revisions resolved the way the review-comments run receipt
+    /// resolves them (`<rev>^{commit}`). `None` when either does not resolve,
+    /// so no artifact is applied to a run whose identity is unknown.
+    pub(crate) fn resolve(root: &Path, base: &str, head: &str) -> Option<Self> {
+        let base = resolve_commit(root, base)?;
+        let head = resolve_commit(root, head)?;
+        Some(Self::new(head, Some(base)))
+    }
+
+    fn describe(&self) -> String {
+        match &self.base_commit {
+            Some(base) => format!("head {} (base {base})", self.head_commit),
+            None => format!("head {}", self.head_commit),
+        }
+    }
+}
+
+fn resolve_commit(root: &Path, revision: &str) -> Option<String> {
+    let object = format!("{revision}^{{commit}}");
+    crate::git::run_git_output_with_deadline(
+        root,
+        &["rev-parse", "--verify", "--quiet", &object],
+        Some(SUBJECT_REVISION_DEADLINE),
+    )
+    .ok()
+    .filter(|output| output.status.success())
+    .and_then(|output| String::from_utf8(output.stdout).ok())
+    .map(|value| value.trim().to_string())
+    .filter(|value| !value.is_empty())
+}
+
+/// What reading the workspace canonical delta found for one run.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum CanonicalDeltaLoad<T> {
+    /// No artifact exists.
+    Absent,
+    /// An artifact exists but describes another run, or this run's identity
+    /// is unknown. It is ignored; the message names both identities.
+    NotApplicable(String),
+    Loaded(T),
+}
+
+impl<T> CanonicalDeltaLoad<T> {
+    pub(crate) fn loaded(self) -> Option<T> {
+        match self {
+            Self::Loaded(value) => Some(value),
+            Self::Absent | Self::NotApplicable(_) => None,
+        }
+    }
+
+    /// The applied artifact and the ignored-artifact notice, if any.
+    pub(crate) fn into_parts(self) -> (Option<T>, Option<String>) {
+        match self {
+            Self::Loaded(value) => (Some(value), None),
+            Self::Absent => (None, None),
+            Self::NotApplicable(reason) => (None, Some(reason)),
+        }
+    }
+}
+
+/// Why the parsed artifact does not describe `subject`, or `None` when it
+/// does. Shared by every loader so the gate authority and the rendered
+/// projections cannot disagree about which file applies.
+pub(crate) fn canonical_delta_subject_mismatch(
+    value: &Value,
+    subject: Option<&CausalDeltaSubject>,
+) -> Option<String> {
+    let recorded_head = recorded_commit(value, "head");
+    let recorded_base = recorded_commit(value, "base");
+    let recorded = match (recorded_head, recorded_base) {
+        (Some(head), Some(base)) => format!("head {head} (base {base})"),
+        (Some(head), None) => format!("head {head} (no base commit)"),
+        (None, _) => "no head commit".to_string(),
+    };
+    // Identities lead: editor surfaces bound the message to 240 characters.
+    let ignored = format!("canonical delta {DEFAULT_CANONICAL_DELTA} ignored");
+    let repair = "regenerate it for this head with the command that wrote it, or delete it";
+    let Some(subject) = subject else {
+        return Some(format!(
+            "{ignored}: it records {recorded}; this run has no resolved head commit to compare; {repair}"
+        ));
+    };
+    let head_matches = recorded_head == Some(subject.head_commit.as_str());
+    let base_matches = match &subject.base_commit {
+        Some(base) => recorded_base == Some(base.as_str()),
+        None => true,
+    };
+    if head_matches && base_matches {
+        return None;
+    }
+    Some(format!(
+        "{ignored}: it records {recorded}; this run analyzes {}; {repair}",
+        subject.describe()
+    ))
+}
+
+fn recorded_commit<'a>(value: &'a Value, side: &str) -> Option<&'a str> {
+    value
+        .get(side)
+        .and_then(|side| side.get("commit"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|commit| !commit.is_empty())
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct CausalComparisonCoverage {
@@ -26,9 +165,12 @@ pub(crate) struct CausalDeltaArtifact {
 }
 
 impl CausalDeltaArtifact {
-    pub(crate) fn load_optional(root: &Path) -> (Option<Self>, Option<String>) {
-        match Self::load(root) {
-            Ok(projection) => (projection, None),
+    pub(crate) fn load_optional(
+        root: &Path,
+        subject: Option<&CausalDeltaSubject>,
+    ) -> (Option<Self>, Option<String>) {
+        match Self::load(root, subject) {
+            Ok(load) => load.into_parts(),
             Err(error) => (
                 None,
                 Some(format!(
@@ -38,11 +180,16 @@ impl CausalDeltaArtifact {
         }
     }
 
-    pub(crate) fn load(root: &Path) -> Result<Option<Self>, String> {
+    pub(crate) fn load(
+        root: &Path,
+        subject: Option<&CausalDeltaSubject>,
+    ) -> Result<CanonicalDeltaLoad<Self>, String> {
         let path = root.join(DEFAULT_CANONICAL_DELTA);
         let text = match fs::read_to_string(&path) {
             Ok(text) => text,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(CanonicalDeltaLoad::Absent);
+            }
             Err(error) => {
                 return Err(format!(
                     "read canonical delta failed: {error}; check the file is readable or delete it"
@@ -51,6 +198,9 @@ impl CausalDeltaArtifact {
         };
         let value: Value = serde_json::from_str(&text)
             .map_err(|error| format!("parse canonical delta failed: {error}; regenerate target/ripr/pr/canonical-delta.json (`cargo xtask ripr-pr` writes it) or delete it"))?;
+        if let Some(reason) = canonical_delta_subject_mismatch(&value, subject) {
+            return Ok(CanonicalDeltaLoad::NotApplicable(reason));
+        }
         let schema_version = value
             .get("schema_version")
             .and_then(Value::as_str)
@@ -101,7 +251,7 @@ impl CausalDeltaArtifact {
             }
         }
 
-        Ok(Some(Self {
+        Ok(CanonicalDeltaLoad::Loaded(Self {
             coverage: CausalComparisonCoverage {
                 counts,
                 complete,
