@@ -1,0 +1,23 @@
+# Registers the inert-neighbour test fix (#18328): a related test that never
+# names the owner cannot switch off the other-branch or unentered-guard reading.
+[[extend]]
+id = "RIPR-SPEC-0443"
+code = [
+  "crates/ripr/src/analysis/classifier/evidence.rs",
+]
+tests = [
+  "crates/ripr/tests/computed_return_tail/tuple_guard.rs::a_neighbour_test_that_never_names_the_owner_keeps_the_missed_branch_weak",
+]
+fixtures = [
+  "fixtures/rust_tuple_guard_unrelated_neighbour",
+  "fixtures/evidence-promotion-honesty-corpus/cases/rust_tuple_guard_unrelated_neighbour.json",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0263"
+code = [
+  "crates/ripr/src/analysis/classify/activation.rs",
+]
+tests = [
+  "crates/ripr/tests/guarded_side_effect_unentered.rs::a_neighbour_test_that_never_names_the_owner_keeps_the_guard_named",
+]

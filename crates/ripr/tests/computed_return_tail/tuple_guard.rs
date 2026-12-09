@@ -24,6 +24,10 @@ impl std::ops::Add for Money {
 }";
 
 fn finding(source: &str, old: &str, new: &str, body: &str) -> Result<Finding, String> {
+    finding_with_tests(source, old, new, &test_fn(body))
+}
+
+fn finding_with_tests(source: &str, old: &str, new: &str, tests: &str) -> Result<Finding, String> {
     let (at, text) = source
         .lines()
         .enumerate()
@@ -34,7 +38,7 @@ fn finding(source: &str, old: &str, new: &str, body: &str) -> Result<Finding, St
         "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -{line} +{line} @@\n-{}\n+{text}\n",
         text.replace(new, old)
     );
-    TempRepo::with_patch(source, &test_fn(body), &patch)?.return_finding(line, new)
+    TempRepo::with_patch(source, tests, &patch)?.return_finding(line, new)
 }
 
 fn free(source: &str, test: &str) -> Result<Finding, String> {
@@ -129,5 +133,27 @@ fn edited_else_and_mixed_parameter_types() -> Result<(), String> {
             class
         );
     }
+    Ok(())
+}
+
+/// #18328: a neighbour test in the same module that never names the owner
+/// cannot run it, so it must not switch the other-branch reading off (it was
+/// listed as a related test and kept the ladder's `exposed`). A neighbour
+/// that holds the owner as a value may run the edited branch: credit stays.
+#[test]
+fn a_neighbour_test_that_never_names_the_owner_keeps_the_missed_branch_weak() -> Result<(), String>
+{
+    let missed = test_fn("assert_eq!(f(Money(2), Money(3)), Money(0));");
+    let neighbour = "    #[test]\n    fn zz_unrelated() {\n        assert_eq!(1 + 1, 2);\n    }\n";
+    let free_tests =
+        |tests: String| finding_with_tests(FREE, "Money(a.0 + b.0)", "Money(b.0 + a.0)", &tests);
+    let alone = free_tests(format!("{missed}{neighbour}"))?;
+    assert_eq!(alone.class, ExposureClass::WeaklyExposed);
+    assert!(alone.ripr.infect.summary.contains("other branch"));
+    let holder = "    #[test]\n    fn via_value() {\n        let g: fn(Money, Money) -> Money = f;\n        assert_eq!(g(Money(200), Money(3)), Money(203));\n    }\n";
+    assert_eq!(
+        free_tests(format!("{missed}{holder}"))?.class,
+        ExposureClass::Exposed
+    );
     Ok(())
 }

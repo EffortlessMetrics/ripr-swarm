@@ -5218,13 +5218,33 @@ fn missing_guard_entry_discriminator(
         return None;
     }
     let mut inputs = Vec::new();
+    let mut read_a_call = false;
     for test in related_tests {
         if may_reach_owner_unread(test, &owner.name, &functions_by_name) {
             return None;
         }
+        // #18328: every mention of the owner is in a related test (checked
+        // above) and no helper this test calls reaches it, so a test linked
+        // only by file or name that never spells the owner cannot run it.
+        if !test_spells_name(test, &owner.name) {
+            continue;
+        }
         inputs.extend(guard.unentered_inputs(test)?);
+        read_a_call = true;
     }
-    Some(guard_unentered_fact(&guard, inputs, flow_sinks))
+    read_a_call.then(|| guard_unentered_fact(&guard, inputs, flow_sinks))
+}
+
+/// Whether `test`'s body or attributes spell `name` as a whole word, or the
+/// test is macro-generated. Comments and strings are not masked, so a
+/// spelling there counts and keeps the test in a reading (#18328).
+fn test_spells_name(test: &TestSummary, name: &str) -> bool {
+    test.generated.is_some()
+        || super::reveal::contains_as_whole_word(&test.body, name)
+        || test
+            .attrs
+            .iter()
+            .any(|attr| super::reveal::contains_as_whole_word(attr, name))
 }
 
 /// Whether `owner` may run again from inside its own call, so a test input
