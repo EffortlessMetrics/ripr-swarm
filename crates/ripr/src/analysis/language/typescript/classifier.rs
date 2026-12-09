@@ -1610,7 +1610,11 @@ fn ts_effect_observed_may_reach_changed_statement(
         .chars()
         .take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '$'))
         .collect();
-    let binding = if test.imports_in_file.iter().any(|import| import.local == root) {
+    let binding = if test
+        .imports_in_file
+        .iter()
+        .any(|import| import.local == root)
+    {
         effect_target::ObservedRoot::Plain
     } else {
         match single_local_initializer(&test.body_text, &root) {
@@ -1625,7 +1629,8 @@ fn ts_effect_observed_may_reach_changed_statement(
             None => effect_target::ObservedRoot::Built,
         }
     };
-    let source = workspace_root.and_then(|root| std::fs::read_to_string(root.join(&owner.file)).ok());
+    let source =
+        workspace_root.and_then(|root| std::fs::read_to_string(root.join(&owner.file)).ok());
     effect_target::observed_may_reach_changed_statement(
         observed,
         binding,

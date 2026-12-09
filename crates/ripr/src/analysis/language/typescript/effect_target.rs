@@ -84,9 +84,9 @@ fn state_path_segments(observed: &str) -> Option<Vec<String>> {
     let masked = ts_mask_literals_and_comments(observed.trim());
     if masked.contains('(')
         || masked.contains('`')
-        || masked
-            .chars()
-            .any(|c| !(ident_char(c) || matches!(c, '.' | '[' | ']' | '?' | '!' | '"' | '\'' | ' ')))
+        || masked.chars().any(|c| {
+            !(ident_char(c) || matches!(c, '.' | '[' | ']' | '?' | '!' | '"' | '\'' | ' '))
+        })
     {
         return None;
     }
@@ -122,6 +122,14 @@ fn callees(code: &str) -> Vec<(String, bool)> {
                 found.push((name.to_string(), is_method));
             }
         } else {
+            // A call through a computed or call-result callee (`handlers[key]()`,
+            // `make()()`, `f?.()`) names nothing resolvable.
+            if bytes[i] == b'(' {
+                let before = code[..i].trim_end();
+                if before.ends_with([']', ')', '`', '.']) {
+                    found.push((String::from("<dynamic>"), false));
+                }
+            }
             i += 1;
         }
     }
@@ -234,7 +242,10 @@ pub(super) fn observed_may_reach_changed_statement(
     };
     let segment_set: BTreeSet<&str> = segments.iter().map(String::as_str).collect();
     let changed = ts_mask_literals_and_comments(changed_line);
-    if identifiers(&changed).iter().any(|id| segment_set.contains(id)) {
+    if identifiers(&changed)
+        .iter()
+        .any(|id| segment_set.contains(id))
+    {
         return true;
     }
     let masked_source = ts_mask_literals_and_comments(source);

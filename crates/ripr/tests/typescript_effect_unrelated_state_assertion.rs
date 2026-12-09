@@ -176,3 +176,14 @@ fn an_unresolvable_callee_keeps_the_side_channel_reading() -> Result<(), String>
     assert_eq!(class(&old, &new, LOG_TEST)?, "exposed");
     Ok(())
 }
+
+#[test]
+fn a_computed_callee_keeps_the_side_channel_reading() -> Result<(), String> {
+    // `handlers[key]()` can run any callback the test passed in, so static
+    // reading cannot rule out that it writes the asserted state.
+    let old = "export function process(handlers: Record<string, () => void>, key: string): void {\n  handlers[key]();\n}\n";
+    let new = "export function process(handlers: Record<string, () => void>, key: string): void {\n  handlers.fallback();\n}\n";
+    let test = "import { process } from '../src/m';\ntest('p', () => {\n  let called = false;\n  process({ run: () => { called = true; } }, 'run');\n  expect(called).toBe(true);\n});";
+    assert_eq!(class(old, new, test)?, "exposed");
+    Ok(())
+}

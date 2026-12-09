@@ -1579,6 +1579,19 @@ StaticUnknown families always pass it.
   the relation kind. A same-named free export cannot stand for a method.
   Other effect confirmations and value-family rules stay unchanged (#7514).
 
+  **Effect target (#18059).** A strong assertion whose observed expression
+  is a plain state read (a name, member path or index path, optionally ending
+  in `.length`) confirms a changed side effect only when that state may be
+  written by the changed statement: a segment of the path is named by the
+  changed statement, or a callee the statement invokes names one in its body
+  (resolved in the owner's file, up to three levels). A pure string/array
+  method (`replace`, `map`, ...) is not a writer. A bare name of a test-built
+  instance (`const r = new X()`), a callee that cannot be resolved (an
+  import, an unreadable file) and any observed expression that is not a plain
+  state read keep the existing side-channel reading. Only credit is withdrawn:
+  an exact `expect(log)` cannot notice deleting `audit(..)` when `audit` never
+  touches `log`, so the finding reads `weakly_exposed`.
+
 **Rule 6. Value-family references match whole identifiers.** In the value
 branch, "references the owner" and "contains a changed token" mean a whole
 identifier occurrence: the characters on both sides are not `[A-Za-z0-9_$]`.
