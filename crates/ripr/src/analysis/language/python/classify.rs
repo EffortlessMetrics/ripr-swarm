@@ -1975,24 +1975,26 @@ fn classify_change_for_owner_inner<'a>(
                     owner.name
                 )
             }
-            // #18015: a test that calls a same-module or cross-module caller of
-            // the owner reaches it by an established call chain, not by name
-            // proximity. The chain is reach evidence only: no assertion is
-            // graded through it, so the packet says that instead of calling
-            // the link heuristic.
-            _ => match related_candidates.iter().find(|candidate| {
-                matches!(
-                    candidate.relation,
-                    PythonRelationKind::HelperOwnerCall | PythonRelationKind::CrossModuleCallerCall
-                )
-            }) {
-                Some(entry) => {
+            // #18015: every related test reaches the owner only through a
+            // same-module helper call chain. The link stays heuristic for
+            // reach (the reach stage stays `Weak`), but the generic "name
+            // proximity" text misstates it, so say what is known: no test
+            // calls the owner and no assertion is graded through the chain.
+            // A mixed set keeps the heuristic text. Cross-module-only sets
+            // never get here (`cross_module_reach_limit`), and a cross-module
+            // row beside a same-module one stays on the heuristic text.
+            _ => match related_candidates.first() {
+                Some(entry)
+                    if related_candidates.iter().all(|candidate| {
+                        candidate.relation == PythonRelationKind::HelperOwnerCall
+                    }) =>
+                {
                     format!(
-                        "No related Python test calls `{}` directly; the established link reaches it only through helper calls (for example `{}`). ripr follows that call chain for reach but does not grade assertions through it (unsupported shape), so no related test is named as an observer of the changed value; add a direct pytest or unittest call to `{}` with an exact-value assertion.",
+                        "No related Python test calls `{}` directly; the related tests reach it only through helper calls (for example `{}`), and ripr does not grade assertions through that chain (unsupported shape), so no related test is named as an observer of the changed value; add a direct pytest or unittest call to `{}` with an exact-value assertion.",
                         owner.name, entry.test.name, owner.name
                     )
                 }
-                None => format!(
+                _ => format!(
                     "Only heuristic Python test links were found for `{}`; verify the suggested test location or add a direct pytest or unittest call with an exact-value assertion.",
                     owner.name
                 ),

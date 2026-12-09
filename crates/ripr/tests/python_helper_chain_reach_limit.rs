@@ -59,6 +59,29 @@ const NO_CALL_TEST: &str = "def test_slug_name_only():
     assert 1 + 1 == 2
 ";
 
+/// A same-stem link (`tests/test_slug.py` for `src/slug.py`) that references the
+/// owner without calling it: a name-proximity row beside the chain test.
+const SAME_STEM_TEST: &str = "import src.slug
+
+
+def test_ref_name_only():
+    ref = src.slug._ref
+    assert ref is not None
+";
+
+/// A test that reaches the owner through a value helper in its own file: a
+/// `helper_owner_call` row that survives beside a name-proximity row.
+const VALUE_HELPER_TEST: &str = "from src.slug import _ref
+
+
+def _decoded():
+    return _ref(None)
+
+
+def test_decoded_value():
+    assert _decoded() == \"x\"
+";
+
 fn workspace(label: &str, test_name: &str, test_source: &str) -> Result<PathBuf, String> {
     let root = std::env::temp_dir().join(format!(
         "ripr-py-helper-chain-{label}-{}-{}",
@@ -92,8 +115,15 @@ fn workspace(label: &str, test_name: &str, test_source: &str) -> Result<PathBuf,
     Ok(root)
 }
 
-/// Every `missing` line of the finding for the changed guard, from the JSON.
-fn missing_lines(root: &Path) -> Result<Vec<String>, String> {
+/// The finding for the changed guard.
+struct Finding {
+    missing: Vec<String>,
+    reach_state: String,
+    reach_summary: String,
+    relations: Vec<String>,
+}
+
+fn finding(root: &Path) -> Result<Finding, String> {
     let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
         .current_dir(root)
         .args([
@@ -120,31 +150,107 @@ fn missing_lines(root: &Path) -> Result<Vec<String>, String> {
             findings.len()
         ));
     }
-    Ok(findings[0]
-        .get("missing")
-        .and_then(serde_json::Value::as_array)
-        .map(|lines| {
-            lines
-                .iter()
-                .filter_map(|line| line.as_str().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default())
+    let finding = &findings[0];
+    let strings = |value: Option<&serde_json::Value>| -> Vec<String> {
+        value
+            .and_then(serde_json::Value::as_array)
+            .map(|lines| {
+                lines
+                    .iter()
+                    .filter_map(|line| line.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let reach = finding.get("ripr").and_then(|ripr| ripr.get("reach"));
+    let text = |key: &str| {
+        reach
+            .and_then(|reach| reach.get(key))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_string()
+    };
+    Ok(Finding {
+        missing: strings(finding.get("missing")),
+        reach_state: text("state"),
+        reach_summary: text("summary"),
+        relations: strings(finding.get("evidence"))
+            .into_iter()
+            .filter(|line| line.starts_with("related_test_relation:"))
+            .collect(),
+    })
 }
 
 #[test]
 fn helper_chain_only_reach_states_the_unsupported_shape() -> Result<(), String> {
     let root = workspace("chain", "tests/test_decode.py", CHAIN_TEST)?;
-    let missing = missing_lines(&root)?;
-    let joined = missing.join("\n");
+    let found = finding(&root)?;
+    let joined = found.missing.join("\n");
     assert!(
-        joined.contains("only through helper calls (for example `test_invalid_entities_do_not_cancel_neighbors`)")
-            && joined.contains("does not grade assertions through it (unsupported shape)"),
-        "the helper-chain limitation must be stated: {missing:?}"
+        joined.contains("No related Python test calls `_ref` directly")
+            && joined.contains("only through helper calls (for example `test_invalid_entities_do_not_cancel_neighbors`)")
+            && joined.contains("does not grade assertions through that chain (unsupported shape)"),
+        "the helper-chain limitation must be stated: {:?}",
+        found.missing
     );
     assert!(
-        !joined.contains("Only heuristic Python test links"),
-        "an established call chain is not a heuristic link: {missing:?}"
+        !joined.contains("Only heuristic Python test links") && !joined.contains("established"),
+        "the text must neither call the link heuristic nor claim established reach: {:?}",
+        found.missing
+    );
+    // The text must not contradict the rest of the finding: reach stays weak
+    // and its summary still calls the link uncertain.
+    assert_eq!(found.reach_state, "weak", "reach stays weak");
+    assert!(
+        found
+            .reach_summary
+            .contains("heuristic Python test link(s)")
+            && found.reach_summary.contains("relation is uncertain"),
+        "reach summary: {}",
+        found.reach_summary
+    );
+    assert_eq!(
+        found.relations,
+        vec![
+            "related_test_relation: helper_owner_call (test_invalid_entities_do_not_cancel_neighbors)"
+                .to_string()
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn a_chain_test_beside_a_name_proximity_link_keeps_the_heuristic_text() -> Result<(), String> {
+    let root = workspace("mixed", "tests/test_slug.py", SAME_STEM_TEST)?;
+    fs::write(root.join("tests/test_decode.py"), VALUE_HELPER_TEST)
+        .map_err(|error| format!("write value-helper test: {error}"))?;
+    let found = finding(&root)?;
+    let joined = found.missing.join("\n");
+    assert!(
+        joined.contains("Only heuristic Python test links were found for `_ref`"),
+        "a name-proximity link keeps the heuristic wording: {:?}",
+        found.missing
+    );
+    assert!(
+        !joined.contains("only through helper calls"),
+        "the helper-chain text applies only when every related test is a chain row: {:?}",
+        found.missing
+    );
+    assert!(
+        found
+            .relations
+            .iter()
+            .any(|line| line.contains("related_test_relation: helper_owner_call")),
+        "the helper-chain row is present: {:?}",
+        found.relations
+    );
+    assert!(
+        found
+            .relations
+            .iter()
+            .any(|line| !line.contains("helper_owner_call")),
+        "a non-chain row is present: {:?}",
+        found.relations
     );
     Ok(())
 }
@@ -152,12 +258,20 @@ fn helper_chain_only_reach_states_the_unsupported_shape() -> Result<(), String> 
 #[test]
 fn a_direct_call_does_not_get_the_helper_chain_limitation() -> Result<(), String> {
     let root = workspace("direct", "tests/test_decode.py", DIRECT_TEST)?;
-    let missing = missing_lines(&root)?;
+    let found = finding(&root)?;
+    let joined = found.missing.join("\n");
     assert!(
-        !missing
+        !joined.contains("only through helper calls") && !joined.contains("Only heuristic"),
+        "a test that calls the owner directly reaches it without a helper chain: {:?}",
+        found.missing
+    );
+    assert!(
+        found
+            .relations
             .iter()
-            .any(|line| line.contains("only through helper calls")),
-        "a test that calls the owner directly reaches it without a helper chain: {missing:?}"
+            .any(|line| line.contains("related_test_relation: syntactic_call")),
+        "the direct call is a syntactic-call row: {:?}",
+        found.relations
     );
     Ok(())
 }
@@ -165,15 +279,17 @@ fn a_direct_call_does_not_get_the_helper_chain_limitation() -> Result<(), String
 #[test]
 fn a_test_with_no_call_chain_claims_no_helper_reach() -> Result<(), String> {
     let root = workspace("name-only", "tests/test_slug.py", NO_CALL_TEST)?;
-    let missing = missing_lines(&root)?;
-    let joined = missing.join("\n");
+    let found = finding(&root)?;
+    let joined = found.missing.join("\n");
     assert!(
         !joined.contains("only through helper calls"),
-        "no call chain exists, so none may be claimed: {missing:?}"
+        "no call chain exists, so none may be claimed: {:?}",
+        found.missing
     );
     assert!(
         joined.contains("found no Python test that references `_ref(`"),
-        "the existing no-reference wording is unchanged: {missing:?}"
+        "the existing no-reference wording is unchanged: {:?}",
+        found.missing
     );
     Ok(())
 }
