@@ -1166,7 +1166,7 @@ fn python_unlinked_owner_next_step(
         ProbeFamily::MatchArm | ProbeFamily::StaticUnknown => "a focused assertion",
     };
     Some(format!(
-        "Python preview: no statically linked test calls `{}(`; add a test that calls the changed owner with {action}, run the project's native Python test command, then rerun `ripr check` to refresh the finding.",
+        "Python preview: no statically linked test calls `{}(`; check the existing tests for a call ripr does not trace, and if none runs it, add a test that calls the changed owner with {action}, run the project's native Python test command, then rerun `ripr check` to refresh the finding.",
         owner.name
     ))
 }
