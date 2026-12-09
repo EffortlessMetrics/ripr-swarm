@@ -153,6 +153,7 @@ mod match_object_guard;
 mod method_receiver_witness_tests;
 mod method_replacement_guard;
 mod mock_payload_guard;
+mod mock_scope;
 mod module_class_nodes;
 mod module_entries;
 mod module_value_reads;
