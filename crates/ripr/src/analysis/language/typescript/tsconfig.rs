@@ -793,9 +793,10 @@ impl TsAliasMap {
         let joined = Path::new(&self.config_dir)
             .join(self.base_url.trim_matches('/'))
             .join(candidate_base);
-        let anchored = normalize_lexically(&joined)?;
-        // An empty path names the root directory itself, never a file.
-        (!anchored.as_os_str().is_empty()).then_some(anchored)
+        // An empty result is the workspace root itself: the fallback
+        // fingerprint lists it as a directory, and the file probes refuse it
+        // because it has no file name.
+        normalize_lexically(&joined)
     }
 
     /// `true` only when nothing `tsc` could resolve sits at `candidate_base`:
