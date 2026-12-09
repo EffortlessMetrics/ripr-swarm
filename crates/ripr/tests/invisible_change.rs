@@ -2,6 +2,7 @@
 //! input can tell apart from its baseline (#8659): an exact assertion on the
 //! owner is not a discriminator for a change its literal inputs never reach.
 
+use ripr::domain::{Confidence, StageState};
 use ripr::{CheckInput, ExposureClass, Finding, Mode, OutputFormat, check_workspace};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -1446,6 +1447,7 @@ fn zero_bound_locally_or_in_each_table_row_hides_a_multiplier_change() -> Result
         "assert_eq!(f(0), 0);",
         "let i: u32 = 0;\n    assert_eq!(f(i), 0);",
         "let i = 0; assert_eq!(invisible::f(i), 0);",
+        "let i = (0x0_u32); assert_eq!(f(i), 0);",
         "let i = 3 - 3;\n    assert_eq!(f(i), 0);",
         "for i in [0, 0] { assert_eq!(f(i), 0); }",
         "for (i, want) in [(0, 0)] { assert_eq!(f(i), want); }",
@@ -1469,6 +1471,8 @@ fn an_unread_multiplier_input_stays_weak_without_claiming_equal_values() -> Resu
         "let i = zero(); assert_eq!(invisible::f(i), 0);",
         "let i = 4;\n    { let i = zero(); assert_eq!(f(i), 0); }",
         "for i in [zero()] { assert_eq!(f(i), 0); }",
+        "for (i, want) in [(0, 0), (zero(), 0)] { assert_eq!(f(i), want); }",
+        "for (i, want) in [(zero(), 0), (0, 0)] { assert_eq!(f(i), want); }",
     ] {
         let finding = multiplier_finding(body)?;
         assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{body}");
@@ -1486,6 +1490,10 @@ fn an_unread_multiplier_input_stays_weak_without_claiming_equal_values() -> Resu
     // exposure to a range whose supplied value has not been established.
     let range = multiplier_finding("for i in 0..1 { assert_eq!(f(i), 0); }")?;
     assert_ne!(range.class, ExposureClass::Exposed, "{:?}", range.ripr);
+    let exits_before_loop =
+        multiplier_finding("for (i, want) in [(4, 8), (return, 0)] { assert_eq!(f(i), want); }")?;
+    assert_eq!(exits_before_loop.ripr.infect.state, StageState::Weak);
+    assert_eq!(exits_before_loop.ripr.infect.confidence, Confidence::Low);
     Ok(())
 }
 
@@ -1493,6 +1501,11 @@ fn an_unread_multiplier_input_stays_weak_without_claiming_equal_values() -> Resu
 fn a_known_nonzero_input_preserves_credit_for_a_multiplier_change() -> Result<(), String> {
     for body in [
         "let i = 4;\n    assert_eq!(f(i), 8);",
+        "let i = 0x4_u32; assert_eq!(f(i), 8);",
+        "let\n i = 4; assert_eq!(f(i), 8);",
+        "for (i, want) in [(4, 8), (0x0_u32, 0)] { assert_eq!(f(i), want); }",
+        "for (i, want) in [(0x0_u32, 0), (4, 8)] { assert_eq!(f(i), want); }",
+        "for (i, want) in [((0), 0), (4, 8)] { assert_eq!(f(i), want); }",
         "let i = 6 - 2;\n    assert_eq!(f(i), 8);",
         "let i = 4;\n    assert_eq!(f(i), 8);\n    assert_eq!(f(i), 8);",
         "for (i, want) in [(0, 0), (4, 8)] { assert_eq!(f(i), want); }",
@@ -1505,6 +1518,19 @@ fn a_known_nonzero_input_preserves_credit_for_a_multiplier_change() -> Result<()
             "{body}: {:?}",
             finding.ripr
         );
+    }
+    // Other stages may cap exposure. Read the separating input at infection,
+    // even beside an opaque row or a later, unrelated binding.
+    for body in [
+        "for (i, want) in [(4, 8), (zero(), 0)] { assert_eq!(f(i), want); }",
+        "for (i, want) in [(zero(), 0), (4, 8)] { assert_eq!(f(i), want); }",
+        "let row = (zero(), 0); for (i, want) in [row, (4, 8)] { assert_eq!(f(i), want); }",
+        "let i = 4; let got = f(i); for i in [0] { assert_eq!(got, 8); }",
+    ] {
+        let finding = multiplier_finding(body)?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{body}");
+        assert_eq!(finding.ripr.infect.state, StageState::Yes, "{body}");
+        assert_eq!(finding.ripr.infect.confidence, Confidence::Medium, "{body}");
     }
     Ok(())
 }

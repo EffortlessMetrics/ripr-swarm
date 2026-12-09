@@ -655,7 +655,7 @@ pub(in crate::analysis) fn change_is_invisible_to_every_assertion(
                 };
                 let inputs = match tokens.as_slice() {
                     [Token::Ident(name)] => {
-                        bound_multiplier_inputs(test, name, actual, oracle.line, ty)
+                        bound_multiplier_inputs_are_zero(test, name, actual, oracle.line, ty)
                     }
                     [Token::Ident(_), Token::Symbol("("), Token::Symbol(")")] => None,
                     // A block such as `{ return; 4 }` can skip the call
@@ -663,9 +663,9 @@ pub(in crate::analysis) fn change_is_invisible_to_every_assertion(
                     _ => return false,
                 };
                 match inputs {
-                    Some(inputs) => {
+                    Some(all_zero) => {
                         bound_inputs_zero.get_or_insert(true);
-                        return !inputs.is_empty() && inputs.iter().all(|value| *value == 0);
+                        return all_zero;
                     }
                     None => {
                         bound_inputs_zero = Some(false);
@@ -743,15 +743,15 @@ fn changed_multiplier_type(owner: &FunctionSummary, before: &str, after: &str) -
     (factor(before)? != factor(after)?).then_some(ty)
 }
 
-/// Read the named argument at the actual call site. A binding elsewhere in
-/// the test and an unread cell cannot stand in for the argument.
-fn bound_multiplier_inputs(
+/// Whether every value supplied to the named argument is zero. A single
+/// known nonzero suffices for `Some(false)`, even beside an unread row.
+fn bound_multiplier_inputs_are_zero(
     test: &TestSummary,
     name: &str,
     call: &str,
     line: usize,
     ty: &str,
-) -> Option<Vec<i128>> {
+) -> Option<bool> {
     let at = single_occurrence(&test.body, call).or_else(|| {
         // Repeated calls may sit in different scopes. Use the assertion's
         // source line only when it identifies a single occurrence.
@@ -761,21 +761,27 @@ fn bound_multiplier_inputs(
         let (position, _) = occurrences.next()?;
         occurrences.next().is_none().then_some(position)
     })?;
-    if let Some(column) =
-        crate::analysis::syntax::constant_table_column_around(&test.body, name, at)
-    {
-        return column
-            .iter()
-            .map(|cell| integer_literal_in_type(cell, ty))
-            .collect();
+    if let Some(column) = crate::analysis::syntax::table_input_column_around(&test.body, name, at) {
+        let mut all_zero = Some(true);
+        for cell in column {
+            match cell
+                .as_deref()
+                .and_then(|text| multiplier_literal(text, ty))
+            {
+                Some(0) => {}
+                Some(_) => return Some(false),
+                None => all_zero = None,
+            }
+        }
+        return all_zero;
     }
     // The let reader checks sole immutable ownership, while the anchored
     // initializer also checks source order, scope and intervening writes.
-    if !crate::analysis::value_resolution::test_has_one_immutable_let(&test.body, name) {
+    if !crate::analysis::value_resolution::test_has_one_immutable_let_before(&test.body, name, at) {
         return None;
     }
     let initializer = let_initializer_at(&test.body, name, Some(at))?;
-    let value = integer_literal_in_type(&initializer, ty).or_else(|| {
+    let value = multiplier_literal(&initializer, ty).or_else(|| {
         // Unsuffixed integer arithmetic inherits the parameter's type. Refuse
         // casts, methods, suffixes and any intermediate outside that width.
         initializer
@@ -788,7 +794,39 @@ fn bound_multiplier_inputs(
             Some(declared_integer_range(ty)?),
         )
     })?;
-    Some(vec![value])
+    Some(value == 0)
+}
+
+/// Read a single Rust integer literal with its radix, suffix and sign.
+fn multiplier_literal(text: &str, ty: &str) -> Option<i128> {
+    let parsed = ast::Expr::parse(text, ra_ap_syntax::Edition::CURRENT)
+        .ok()
+        .ok()?;
+    let (expr, negative) = match strip_parens(parsed)? {
+        ast::Expr::PrefixExpr(prefix)
+            if prefix.op_kind() == Some(ast::UnaryOp::Neg) && ty.starts_with('i') =>
+        {
+            (strip_parens(prefix.expr()?)?, true)
+        }
+        other => (other, false),
+    };
+    let ast::Expr::Literal(literal) = expr else {
+        return None;
+    };
+    let ast::LiteralKind::IntNumber(number) = literal.kind() else {
+        return None;
+    };
+    if number.suffix().is_some_and(|suffix| suffix != ty) {
+        return None;
+    }
+    let magnitude = i128::try_from(number.value().ok()?).ok()?;
+    let value = if negative {
+        magnitude.checked_neg()?
+    } else {
+        magnitude
+    };
+    let (low, high) = declared_integer_range(ty)?;
+    (low..=high).contains(&value).then_some(value)
 }
 
 /// What the related tests' asserted inputs say about a changed range bound
@@ -1618,15 +1656,8 @@ fn let_initializer_at(body: &str, name: &str, anchor: Option<usize>) -> Option<S
     // (`// let got = owner(2);`), so candidates come from the masked body;
     // the initializer text is still read from `body` at the same offsets.
     let scan = masked.as_deref().unwrap_or(body);
-    for (at, _) in scan.match_indices("let ") {
-        if body[..at]
-            .chars()
-            .next_back()
-            .is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_')
-        {
-            continue;
-        }
-        let rest = body[at + 4..].trim_start();
+    for at in crate::analysis::value_resolution::let_keyword_offsets(scan) {
+        let rest = body[at + "let".len()..].trim_start();
         let rest = rest.strip_prefix("mut ").map_or(rest, str::trim_start);
         // A non-plain pattern (`let (got,) = ..`, `if let Some(got) = ..`)
         // binds `name` to a different value, so an earlier plain initializer

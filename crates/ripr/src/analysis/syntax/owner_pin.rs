@@ -8131,7 +8131,10 @@ fn bound_rows(
 /// must be a tuple of the pattern's arity. `None` when any part is not
 /// established.
 pub(crate) fn constant_table_column(fn_text: &str, name: &str) -> Option<Vec<String>> {
-    table_column(fn_text, name, None).map(|(column, _, _)| column)
+    table_column(fn_text, name, None, constant_rows)?
+        .cells
+        .into_iter()
+        .collect()
 }
 
 /// [`constant_table_column`] for a loop that opens with one skip guard,
@@ -8145,9 +8148,9 @@ pub(crate) fn skipping_table_column(
     name: &str,
     module_source: &str,
 ) -> Option<Vec<String>> {
-    table_column(fn_text, name, Some(module_source))
-        .filter(|(_, _, guarded)| *guarded)
-        .map(|(column, _, _)| column)
+    let column = table_column(fn_text, name, Some(module_source), constant_rows)?;
+    column.guarded.then_some(())?;
+    column.cells.into_iter().collect()
 }
 
 /// [`constant_table_column`], but only when the table's loop body holds
@@ -8158,8 +8161,33 @@ pub(crate) fn constant_table_column_around(
     name: &str,
     at: usize,
 ) -> Option<Vec<String>> {
-    let (column, body, _) = table_column(fn_text, name, None)?;
-    body.contains(&at).then_some(column)
+    let column = table_column(fn_text, name, None, constant_rows)?;
+    column.body.contains(&at).then_some(())?;
+    column.cells.into_iter().collect()
+}
+
+/// Cells supplied to an input, including opaque rows alongside readable
+/// ones. An opaque tuple supplies no readable cell at the requested position.
+pub(crate) fn table_input_column_around(
+    fn_text: &str,
+    name: &str,
+    at: usize,
+) -> Option<Vec<Option<String>>> {
+    let column = table_column(fn_text, name, None, |rows| {
+        rows_reach_the_loop(rows)
+            && !rows
+                .syntax()
+                .descendants_with_tokens()
+                .filter_map(|element| element.into_token())
+                .any(|token| matches!(token.text(), "return" | "break" | "continue" | "?"))
+    })?;
+    column.body.contains(&at).then_some(column.cells)
+}
+
+struct TableColumn {
+    cells: Vec<Option<String>>,
+    body: std::ops::Range<usize>,
+    guarded: bool,
 }
 
 /// The column, the byte range of its loop body, and whether a skip guard
@@ -8170,7 +8198,8 @@ fn table_column(
     fn_text: &str,
     name: &str,
     module_source: Option<&str>,
-) -> Option<(Vec<String>, std::ops::Range<usize>, bool)> {
+    rows_hold: fn(&ast::ArrayExpr) -> bool,
+) -> Option<TableColumn> {
     // Most tests hold no `for` at all; skip the parse for them.
     if !fn_text.contains("for") || !fn_text.contains(name) {
         return None;
@@ -8293,7 +8322,7 @@ fn table_column(
     {
         return None;
     }
-    let rows = constant_row_array(&table, &function)?;
+    let rows = row_array(&table, &function, rows_hold)?;
     let range = body.syntax().text_range();
     let body_range = usize::from(range.start())..usize::from(range.end());
     let arity = row_arity(&table)?;
@@ -8320,12 +8349,15 @@ fn table_column(
             Some(found) => found.skips(&cell(&row, found.position)?)?,
             None => false,
         };
-        let value = cell(&row, position.map(|(index, _)| index))?;
         if !skipped {
-            column.push(value);
+            column.push(cell(&row, position.map(|(index, _)| index)));
         }
     }
-    Some((column, body_range, guard.is_some()))
+    Some(TableColumn {
+        cells: column,
+        body: body_range,
+        guarded: guard.is_some(),
+    })
 }
 
 /// The arity of the tuple pattern a `for` binds, 0 for a plain identifier.

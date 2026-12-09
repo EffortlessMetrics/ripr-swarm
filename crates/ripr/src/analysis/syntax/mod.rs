@@ -49,7 +49,7 @@ pub(crate) use owner_pin::{
     owner_reference_count, qualified_matches_paths, returns_leave_the_function,
     skipping_table_column, source_binds_value_name, source_declares_value_name,
     source_imported_claims_macros, standard_derive_names, supported_targeted_item_context,
-    trusted_macro_binding_site_sets, trusted_macro_binding_sites,
+    table_input_column_around, trusted_macro_binding_site_sets, trusted_macro_binding_sites,
     trusted_macro_binding_sites_in_context, use_rebinds_crate_name,
 };
 pub(crate) use owner_pin::{
@@ -98,10 +98,10 @@ pub(crate) use ra::{
     EnclosingScopeKind, ForwardedCallbackParam, GovernedCfgTestModule, InvokedCallbackParam,
     ModuleItemScopes, call_making_closure_positions, closure_argument_positions,
     closure_argument_positions_many, enclosing_scopes, fn_name_binding_count,
-    forwarded_callback_params, governed_cfg_test_modules, has_test_attribute,
-    inline_unit_module_layout, invoked_callback_params, invoked_callback_params_many,
-    macro_call_columns, module_item_scopes, module_path_targets, param_never_mentioned,
-    passes_call_making_closure, passes_call_making_closure_many,
+    fn_name_binding_count_before, forwarded_callback_params, governed_cfg_test_modules,
+    has_test_attribute, inline_unit_module_layout, invoked_callback_params,
+    invoked_callback_params_many, macro_call_columns, module_item_scopes, module_path_targets,
+    param_never_mentioned, passes_call_making_closure, passes_call_making_closure_many,
     unconditionally_invoked_param_positions,
 };
 pub(crate) use ra::{parser_oracles_for_function, parser_oracles_for_functions_many};

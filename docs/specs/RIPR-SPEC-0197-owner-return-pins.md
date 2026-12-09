@@ -4313,7 +4313,8 @@ asserted inputs are zero, both versions return zero. An unread input such as
 a call to a test helper receives weak infection credit when no other asserted
 input distinguishes the versions. Its evidence names the missing input rather
 than claiming the versions returned equal values. A known nonzero local or a
-table containing a nonzero input keeps its existing reading.
+table containing a nonzero input keeps its existing reading, including when
+another row supplies an unread input.
 
 #### Through one forwarding wrapper (#15034)
 
