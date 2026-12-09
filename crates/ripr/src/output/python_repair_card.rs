@@ -190,18 +190,24 @@ pub(crate) fn manual_python_raw(finding: &Finding) -> Option<String> {
             || Path::new(file)
                 .components()
                 .any(|c| !matches!(c, Component::Normal(_) | Component::CurDir))
-            || crate::domain::python_unittest_verify_display(
-                project_relative(cwd, file)?,
-                qualified,
-                cfg!(windows),
-            )
-            .as_deref()
-                != Some(raw)
+            || !unittest_style_display_matches(project_relative(cwd, file)?, qualified, raw)
         {
             return None;
         }
     }
     Some(rooted_verify_display(cwd, raw))
+}
+
+/// Whether `raw` is the producer's unittest display for `qualified` in
+/// `file`, or its Django `manage.py test` spelling of the same label (#18098).
+fn unittest_style_display_matches(file: &str, qualified: &str, raw: &str) -> bool {
+    let Some(unittest) =
+        crate::domain::python_unittest_verify_display(file, qualified, cfg!(windows))
+    else {
+        return false;
+    };
+    raw == unittest
+        || crate::domain::python_django_manage_test_display(&unittest).as_deref() == Some(raw)
 }
 
 /// `file` relative to the nested project `cwd`, or unchanged at the root.
@@ -652,7 +658,9 @@ fn suggested_assertion(
             "Assert the returned value equals the expected value for the changed inputs."
                 .to_string()
         }
-        ProbeFamily::ErrorPath if verify_command.starts_with("python -m unittest ") => {
+        ProbeFamily::ErrorPath
+            if crate::domain::is_python_unittest_style_verify_command(verify_command) =>
+        {
             unittest_exception_assertion(missing_discriminator)
         }
         ProbeFamily::ErrorPath => pytest_exception_assertion(missing_discriminator),
@@ -786,7 +794,7 @@ fn parse_exception_discriminator(value: &str) -> Option<(&str, String)> {
 }
 
 fn framework_label(verify_command: &str) -> &'static str {
-    if verify_command.starts_with("python -m unittest ") {
+    if crate::domain::is_python_unittest_style_verify_command(verify_command) {
         "unittest"
     } else if crate::domain::is_pytest_verify_command(verify_command) {
         "pytest"

@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: a test module that imports Django in a project whose `manage.py` sets `DJANGO_SETTINGS_MODULE` now gets the runnable `python manage.py test <label>` verify command instead of `python -m unittest <label>`, which stopped with `ImproperlyConfigured` before any test ran. The route reads `medium` confidence with `suggested_verify_django_settings: manage_py`; pytest routes are unchanged (#18098).
