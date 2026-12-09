@@ -97,3 +97,20 @@ fn a_test_that_never_calls_the_method_relates_nothing() -> Result<(), String> {
     assert_eq!(finding.class, ExposureClass::NoStaticPath);
     Ok(())
 }
+
+#[test]
+fn two_bodied_members_of_the_name_still_refuse_the_factory() -> Result<(), String> {
+    // A second implementation (legal in JavaScript, last one wins) is a real
+    // duplicate: the factory receiver stays refused, so nothing relates.
+    let duplicated = BOX.replace(
+        "  andThen<U>(f: (t: T) => Box<U>): Box<U>;\n  andThen<U>(f: (t: T) => U): Box<U>;\n",
+        "  andThen(f: any): any {\n    return f;\n  }\n",
+    );
+    let finding = and_then_finding_at("overload-duplicate", &duplicated, TEST, RETURN_LINE + 1)?;
+    assert!(
+        finding.related_tests.is_empty(),
+        "{:?}",
+        finding.related_tests
+    );
+    Ok(())
+}
