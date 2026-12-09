@@ -21,8 +21,23 @@ fn check_fixture(name: &str) -> Result<ripr::CheckOutput, String> {
 #[test]
 fn a_skipped_typescript_branch_names_the_missing_input_in_the_digest_and_card() -> Result<(), String>
 {
-    let report = check_fixture("typescript_untaken_arm_reachable_unrevealed")?;
-    let human = render_check(&report, &OutputFormat::Human)?;
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/typescript_untaken_arm_reachable_unrevealed");
+    let check = |format: &str| -> Result<String, String> {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
+            .args(["check", "--root"])
+            .arg(fixture.join("input"))
+            .arg("--diff")
+            .arg(fixture.join("diff.patch"))
+            .args(["--mode", "fast", "--format", format])
+            .output()
+            .map_err(|error| error.to_string())?;
+        if !output.status.success() {
+            return Err(String::from_utf8_lossy(&output.stderr).into_owned());
+        }
+        String::from_utf8(output.stdout).map_err(|error| error.to_string())
+    };
+    let human = check("human")?;
     assert!(
         human.contains("Why unrevealed: No related test call enters `coupon === 'HALF'`"),
         "{human}"
@@ -31,24 +46,12 @@ fn a_skipped_typescript_branch_names_the_missing_input_in_the_digest_and_card() 
         human.contains("add a test input that exercises the changed behavior"),
         "{human}"
     );
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../fixtures/typescript_untaken_arm_reachable_unrevealed");
-    let cli = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
-        .arg("check")
-        .arg("--root")
-        .arg(fixture.join("input"))
-        .arg("--diff")
-        .arg(fixture.join("diff.patch"))
-        .args(["--mode", "fast", "--format", "human"])
-        .output()
-        .map_err(|error| error.to_string())?;
-    let first_screen = String::from_utf8(cli.stdout).map_err(|error| error.to_string())?;
     assert!(
-        first_screen.contains("add the missing input described in the Next step above")
-            && !first_screen.contains("add or strengthen the test by hand"),
-        "{first_screen}"
+        human.contains("add the missing input described in the Next step above")
+            && !human.contains("add or strengthen the test by hand"),
+        "{human}"
     );
-    let json = render_check(&report, &OutputFormat::Json)?;
+    let json = check("json")?;
     let value: serde_json::Value =
         serde_json::from_str(&json).map_err(|error| error.to_string())?;
     let card = &value["findings"][0]["typescript_preview_card"];
