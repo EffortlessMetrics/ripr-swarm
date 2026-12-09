@@ -1,0 +1,81 @@
+# Scratch: real-repo Windows probe (thread "Make ripr solid on Windows").
+# Runs only on a push to its own scratch branch; never merged, no PR.
+name: windows probe scratch
+on:
+  push:
+    branches: [claude/windows-probe-scratch-p3bum8]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: windows-probe-scratch
+  cancel-in-progress: false
+env:
+  EXE_RUN: "48104296616"
+  EXE_ARTIFACT: ripr-server-qualification-x86_64-pc-windows-msvc
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: winprobe-scratch
+      - name: Build ripr (release)
+        shell: bash
+        env:
+          CARGO_PROFILE_RELEASE_DEBUG: "0"
+        run: cargo build --release -p ripr --locked
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ripr-windows-exe
+          path: target/release/ripr.exe
+          retention-days: 14
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scratch/winprobe
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ env.EXE_ARTIFACT }}
+          run-id: ${{ env.EXE_RUN }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/dl
+      - name: Locate ripr.exe
+        shell: pwsh
+        run: |
+          Get-ChildItem -Recurse "$env:RUNNER_TEMP\dl" | Select-Object -First 60 FullName, Length | Format-Table -AutoSize | Out-String -Width 300
+          Get-ChildItem -Recurse "$env:RUNNER_TEMP\dl" -Filter *.zip | ForEach-Object { Expand-Archive $_.FullName -DestinationPath "$env:RUNNER_TEMP\dl\x-$($_.BaseName)" -Force }
+          $exe = Get-ChildItem -Recurse "$env:RUNNER_TEMP\dl" -Filter ripr.exe | Select-Object -First 1
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\rbin" | Out-Null
+          Copy-Item $exe.FullName "$env:RUNNER_TEMP\rbin\ripr.exe"
+          & "$env:RUNNER_TEMP\rbin\ripr.exe" --version
+      - name: Environment
+        shell: pwsh
+        run: |
+          git --version; git config --show-origin --get-all core.autocrlf; git config --show-origin --get-all core.longpaths; git config --show-origin --get-all core.symlinks
+          python --version; node --version; $PSVersionTable.PSVersion.ToString(); chcp
+          [Console]::OutputEncoding.WebName; Get-PSDrive -PSProvider FileSystem | Format-Table -AutoSize
+          fsutil 8dot3name query D:; fsutil 8dot3name query C:
+      - name: Probe
+        continue-on-error: true
+        shell: pwsh
+        run: python scratch/winprobe/probe.py --bin "$env:RUNNER_TEMP\rbin\ripr.exe" --work "$env:RUNNER_TEMP\wp" --out "$env:RUNNER_TEMP\out" --autocrlf true
+      - name: LSP probe
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $w = "$env:RUNNER_TEMP\wp\My Projects (ripr) é"
+          python scratch/winprobe/lsp_probe.py --bin "$env:RUNNER_TEMP\rbin\ripr.exe" --repo "$w\humanize" --file src/humanize/filesize.py --out "$env:RUNNER_TEMP\out\lsp-humanize"
+          python scratch/winprobe/lsp_probe.py --bin "$env:RUNNER_TEMP\rbin\ripr.exe" --repo "$w\semver" --file src/eval.rs --out "$env:RUNNER_TEMP\out\lsp-semver"
+          python scratch/winprobe/lsp_probe.py --bin "$env:RUNNER_TEMP\rbin\ripr.exe" --repo "$w\ms" --file src/index.ts --out "$env:RUNNER_TEMP\out\lsp-ms"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: probe-out
+          path: ${{ runner.temp }}/out
+          retention-days: 7
