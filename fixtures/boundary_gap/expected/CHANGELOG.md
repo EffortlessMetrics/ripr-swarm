@@ -1,5 +1,14 @@
 # Golden Output Changes
 
+## Pending — corpus cache generation 1.249 for struct-field and table-parameter return evaluation (#17825)
+
+A changed `let` binding returned as one field of the owner's struct-literal
+tail, or through a `&[u8; N]` table parameter, is now evaluated against exact
+pins, which bumps the analyzer cache schema to 1.249. The portable
+unchanged-attempt snapshots now carry generation 1.249. Their content
+commitments, verify bindings and receipt hashes were recomputed. The test
+evidence and unchanged movement are identical to the prior fixture.
+
 ## Pending — corpus cache generation 1.248 for tuple-element return evaluation (#17430)
 
 A changed `let` binding returned as one element of the owner's tuple tail is
