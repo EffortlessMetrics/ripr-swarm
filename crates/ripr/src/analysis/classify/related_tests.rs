@@ -45,6 +45,7 @@ mod iterator_dispatch;
 mod operator_dispatch;
 mod parse_dispatch;
 mod path_arg;
+mod root_rebinding;
 mod std_receiver;
 mod std_trait_rival;
 mod trait_receiver;
@@ -7221,6 +7222,13 @@ fn inherent_receiver_call_resolves_with(
     {
         return false;
     }
+    // #17874: a `type` alias or a rename in the test file makes the bare
+    // `impl_type` spell another type there, whatever the reader below reads.
+    if let Some(index) = index
+        && root_rebinding::file_respells_type(index, &test.file, impl_type)
+    {
+        return false;
+    }
     let factory = |ty: &str, name: &str| {
         index.is_some_and(|index| {
             if let Some(element) = tuple_receiver::parse_tuple_element_request(ty) {
@@ -8139,6 +8147,10 @@ fn test_module_rebinds_free_function(index: &RustIndex, test: &TestSummary, name
                     line_of(token.text_range().start()) == Some(test.start_line)
                 })
         });
+    // #17874: the file root's own imports, which no inline `mod` holds.
+    if root_rebinding::file_root_rebinds_free_function(index, &test.file, name) {
+        return true;
+    }
     let (Some(function), None) = (candidates.next(), candidates.next()) else {
         return false;
     };
