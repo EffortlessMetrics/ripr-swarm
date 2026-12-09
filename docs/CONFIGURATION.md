@@ -25,7 +25,10 @@ workspace manifest or `.git` boundary (including a dangling or cyclic `.git`
 symlink). A config at the boundary still applies; a config above it does not.
 A package-only `Cargo.toml` does not stop
 the walk. `ripr` does not read global user config or hidden alternate config
-files. Environment variables are process-local tuning knobs and are documented
+files. `ripr.toml` is the only repository config file: a `[tool.ripr]` table in
+`pyproject.toml` or a `"ripr"` key in `package.json` is not read, and
+`ripr doctor` says so when it finds one and no `ripr.toml` exists. Move those
+settings into `ripr.toml`. Environment variables are process-local tuning knobs and are documented
 separately from repo policy.
 
 Implicit `check` and cache root selection also respect dangling or cyclic
