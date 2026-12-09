@@ -10951,18 +10951,13 @@ pub(crate) fn classify_resolved_owner(
             })
         // A related `toHaveBeenCalledWith` whose literal arguments spell the
         // changed property with its new value observes the argument itself.
-        && !related_candidates.iter().any(|candidate| {
-            candidate.test.assertions.iter().any(|assertion| {
-                assertion.mock_payload.as_ref().is_some_and(|payload| {
-                    payload.kind == TypeScriptMockPayloadKind::CalledWith
-                        && old_line_text.is_some_and(|old_line_text| {
-                            super::call_argument_field::payload_spells_changed_property(
-                                old_line_text,
-                                line_text,
-                                &payload.expected,
-                            )
-                        })
-                })
+        && !old_line_text.is_some_and(|old_line_text| {
+            related_candidates.iter().any(|candidate| {
+                super::call_argument_field::called_with_spells_changed_property(
+                    &candidate.test.body_text,
+                    old_line_text,
+                    line_text,
+                )
             })
         });
     // #15285: a change that only differs for a named input class is not

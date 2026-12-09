@@ -151,3 +151,41 @@ fn a_called_with_payload_spelling_the_new_property_observes_the_argument() {
         "{ headers: { accept: \"application/json\" } }"
     ));
 }
+
+#[test]
+fn a_literal_called_with_in_a_test_body_observes_the_argument() {
+    use super::call_argument_field::called_with_spells_changed_property as observes;
+    let old = "    headers: { accept: \"text/plain\" },";
+    let new = "    headers: { accept: \"application/json\" },";
+    let body = |assertion: &str| {
+        format!(
+            "const fetchMock = vi.fn();\nvi.stubGlobal(\"fetch\", fetchMock);\nexpect(await loadText(\"a\")).toBe(\"hi\");\n{assertion}\n"
+        )
+    };
+    // A nested literal payload across lines, and the last-call matcher.
+    assert!(observes(
+        &body(
+            "expect(fetchMock).toHaveBeenCalledWith(\"/api/a\", {\n  headers: { accept: \"application/json\" },\n});"
+        ),
+        old,
+        new
+    ));
+    assert!(observes(
+        &body(
+            "expect(fetchMock).toHaveBeenLastCalledWith(`/api/a`, { headers: { accept: 'application/json' } });"
+        ),
+        old,
+        new
+    ));
+    for assertion in [
+        // A non-literal argument, a negated matcher, the old value, no payload.
+        "expect(fetchMock).toHaveBeenCalledWith(\"/api/a\", expect.anything());",
+        "expect(fetchMock).toHaveBeenCalledWith(url, { headers: { accept: \"application/json\" } });",
+        "expect(fetchMock).not.toHaveBeenCalledWith(\"/api/a\", { headers: { accept: \"application/json\" } });",
+        "expect(fetchMock).toHaveBeenCalledWith(\"/api/a\", { headers: { accept: \"text/plain\" } });",
+        "expect(fetchMock).toHaveBeenCalled();",
+        "expect(fetchMock).toHaveBeenCalledWith(\"/api/a\", { headers: { accept: \"application/json\" }",
+    ] {
+        assert!(!observes(&body(assertion), old, new), "{assertion}");
+    }
+}

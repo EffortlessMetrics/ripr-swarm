@@ -67,6 +67,102 @@ pub(crate) fn changed_field_is_call_argument(file: &Path, source: &str, line: us
     .unwrap_or(false)
 }
 
+/// Whether a test body holds a non-negated `toHaveBeenCalledWith` /
+/// `toHaveBeenLastCalledWith` whose arguments are all literals (strings,
+/// numbers, booleans, `null`, plain template strings, and object or array
+/// literals of those) and spell the changed property with its new value
+/// (#17554 review: following the call-argument advice must clear it). Any
+/// argument that is not a literal (`expect.anything()`, a variable) makes
+/// that assertion not count.
+pub(crate) fn called_with_spells_changed_property(
+    body_text: &str,
+    old_line: &str,
+    new_line: &str,
+) -> bool {
+    const MATCHERS: [&str; 2] = [".toHaveBeenCalledWith(", ".toHaveBeenLastCalledWith("];
+    MATCHERS.iter().any(|matcher| {
+        body_text.match_indices(matcher).any(|(index, _)| {
+            let negated = body_text
+                .get(..index)
+                .is_some_and(|before| before.trim_end().ends_with(".not"));
+            let Some(arguments) = balanced_arguments(body_text, index + matcher.len()) else {
+                return false;
+            };
+            !negated
+                && literal_arguments(arguments)
+                && payload_spells_changed_property(old_line, new_line, arguments)
+        })
+    })
+}
+
+/// The text between an opening parenthesis (ending just before `start`) and
+/// its matching close, skipping quoted text; `None` when it does not close.
+fn balanced_arguments(text: &str, start: usize) -> Option<&str> {
+    let rest = text.get(start..)?;
+    let mut depth = 0usize;
+    let mut quote = None;
+    let mut previous = '\0';
+    for (index, ch) in rest.char_indices() {
+        match quote {
+            Some(open) if ch == open && previous != '\\' => quote = None,
+            Some(_) => {}
+            None if ch == '"' || ch == '\'' || ch == '`' => quote = Some(ch),
+            None if ch == '(' || ch == '{' || ch == '[' => depth += 1,
+            None if ch == ')' && depth == 0 => return rest.get(..index),
+            None if ch == ')' || ch == '}' || ch == ']' => depth = depth.checked_sub(1)?,
+            None => {}
+        }
+        previous = ch;
+    }
+    None
+}
+
+/// Whether `arguments` parses as a comma list of literal values only.
+fn literal_arguments(arguments: &str) -> bool {
+    if arguments.trim().is_empty() {
+        return false;
+    }
+    let allocator = oxc_allocator::Allocator::default();
+    let wrapped = format!("[{arguments}];");
+    let ret = Parser::new(&allocator, &wrapped, oxc_span::SourceType::ts()).parse();
+    if !ret.errors.is_empty() {
+        return false;
+    }
+    match ret.program.body.as_slice() {
+        [oxc_ast::ast::Statement::ExpressionStatement(statement)] => {
+            matches!(&statement.expression, Expression::ArrayExpression(array)
+                if literal_array(array))
+        }
+        _ => false,
+    }
+}
+
+fn literal_array(array: &ArrayExpression<'_>) -> bool {
+    array
+        .elements
+        .iter()
+        .all(|element| element.as_expression().is_some_and(literal_expression))
+}
+
+fn literal_expression(expression: &Expression<'_>) -> bool {
+    match expression {
+        Expression::StringLiteral(_)
+        | Expression::NumericLiteral(_)
+        | Expression::BooleanLiteral(_)
+        | Expression::NullLiteral(_) => true,
+        Expression::TemplateLiteral(template) => template.expressions.is_empty(),
+        Expression::ArrayExpression(array) => literal_array(array),
+        Expression::ObjectExpression(object) => object.properties.iter().all(|property| {
+            matches!(property, oxc_ast::ast::ObjectPropertyKind::ObjectProperty(property)
+                if !property.computed
+                    && !property.shorthand
+                    && !property.method
+                    && literal_expression(&property.value))
+        }),
+        _ => false,
+    }
+}
+
 /// Whether a `toHaveBeenCalledWith` payload (its literal arguments as
 /// written) spells the changed property with its new value and not its old
 /// one, so the assertion fails on the old version (#17554 review). Text is
