@@ -2136,6 +2136,11 @@ impl PythonAdapter {
                 &old_source,
                 &options.root,
             ));
+            all_tests.extend(doctest_tests::glob_doctest_tests(
+                &changed.path,
+                new_source,
+                &options.root,
+            ));
         }
         for test in &mut all_tests {
             if python_changed_files

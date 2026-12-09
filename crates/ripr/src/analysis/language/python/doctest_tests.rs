@@ -51,6 +51,12 @@ use super::source_utils::SourceText;
 use rustpython_parser::ast::{self, Constant, Expr, Mod, Ranged, Stmt};
 use std::path::{Component, Path, PathBuf};
 
+mod glob;
+pub(super) use glob::glob_doctest_tests;
+
+/// The unknown custom helper an undecided example's comparison is written as.
+pub(super) const OPAQUE_DOCTEST_HELPER: &str = "assert_doctest_output_matches(";
+
 /// The most examples read from one module, so a generated file of thousands of
 /// docstrings cannot dominate the run.
 const MAX_EXAMPLES_PER_MODULE: usize = 64;
@@ -211,6 +217,38 @@ struct PytestSection {
 
 impl PytestSection {
     fn collects(&self, file: &Path) -> bool {
+        self.addopts
+            .iter()
+            .any(|token| token == "--doctest-modules")
+            && !self.refuses("")
+            && self.under_testpaths(file)
+    }
+
+    /// The `--doctest-glob` patterns of `addopts`, when a bare `pytest` run
+    /// collects the text files they match (#17649): nothing else in the
+    /// section selects, skips or reshapes collection.
+    fn doctest_globs(&self) -> Vec<String> {
+        if self.refuses("--doctest-glob") {
+            return Vec::new();
+        }
+        let mut globs = Vec::new();
+        let mut tokens = self.addopts.iter();
+        while let Some(token) = tokens.next() {
+            if token == "--doctest-glob" {
+                match tokens.next() {
+                    Some(value) => globs.push(value.clone()),
+                    None => return Vec::new(),
+                }
+            } else if let Some(value) = token.strip_prefix("--doctest-glob=") {
+                globs.push(value.to_string());
+            }
+        }
+        globs
+    }
+
+    /// Whether an option selects, skips or reshapes what a bare run collects.
+    /// `allowed` names the one refused flag the caller reads itself.
+    fn refuses(&self, allowed: &str) -> bool {
         const REFUSED_FLAGS: [&str; 18] = [
             "--ignore",
             "--ignore-glob",
@@ -232,9 +270,16 @@ impl PytestSection {
             "-p",
         ];
         // A positional token names a collection target, so a bare `pytest` run
-        // collects that target and not the whole tree.
-        if self.reshapes
-            || self.addopts.iter().any(|token| !token.starts_with('-'))
+        // collects that target and not the whole tree. The value of an allowed
+        // flag given as a separate token is not a target.
+        let mut previous_allowed = false;
+        let positional = self.addopts.iter().any(|token| {
+            let value_of_allowed = previous_allowed;
+            previous_allowed = !allowed.is_empty() && token == allowed;
+            !token.starts_with('-') && !value_of_allowed
+        });
+        self.reshapes
+            || positional
             || self.addopts.iter().any(|token| {
                 ["-k", "-m", "-o", "-c", "-p"]
                     .iter()
@@ -251,21 +296,21 @@ impl PytestSection {
                             | "--new-first"
                     )
             })
-            || !self
-                .addopts
-                .iter()
-                .any(|token| token == "--doctest-modules")
             || self.addopts.iter().any(|token| {
-                REFUSED_FLAGS.iter().any(|flag| {
-                    token == flag
-                        || token
-                            .strip_prefix(flag)
-                            .is_some_and(|rest| rest.starts_with('='))
-                }) || token.contains("no:doctest")
+                REFUSED_FLAGS
+                    .iter()
+                    .filter(|flag| **flag != allowed)
+                    .any(|flag| {
+                        token == flag
+                            || token
+                                .strip_prefix(flag)
+                                .is_some_and(|rest| rest.starts_with('='))
+                    })
+                    || token.contains("no:doctest")
             })
-        {
-            return false;
-        }
+    }
+
+    fn under_testpaths(&self, file: &Path) -> bool {
         match &self.testpaths {
             None => true,
             Some(paths) => {

@@ -1,0 +1,292 @@
+//! Text-file doctests pytest collects through `--doctest-glob` (#17649).
+//!
+//! `addopts = "--doctest-glob=docs/*.rst"` makes pytest run the `>>>`
+//! examples of matching text files. A changed function whose only test is
+//! such an example otherwise has no test for the relation index to read and
+//! reads `no_static_path`, asking for a test that already exists.
+//!
+//! The examples of one text file share a namespace (`>>> from pkg.core import
+//! double` binds `double` for every later example), so they are not evaluated
+//! here. An example that calls a function the changed module defines, after a
+//! plain `>>> from <module> import <name>` line in the same file, is kept as
+//! an opaque comparison, the reading a docstring example the evaluator cannot
+//! run already gets (#13869): it reaches the function, earns no credit and
+//! asks for no repair.
+//!
+//! The configuration must collect the files ([`PytestSection::doctest_globs`])
+//! and a `conftest.py` above a file must not reshape its collection. The walk
+//! skips the directories pytest does not recurse into and stops at fixed
+//! bounds; a file past a bound is not read (it reads as before).
+
+use super::{
+    Example, PytestSection, conftests_allow_collection, defined_names, dotted_module_path,
+    pytest_section, undecided_example_test,
+};
+use crate::analysis::language::python::PythonTest;
+use crate::analysis::language::python::source_facts::parse_module_result;
+use crate::analysis::path_glob::segment_glob_matches;
+use rustpython_parser::ast::{Mod, Stmt};
+use std::path::{Component, Path, PathBuf};
+
+/// The most directory entries the walk visits.
+const MAX_WALK_ENTRIES: usize = 4096;
+
+/// The most text files read for one changed module.
+const MAX_TEXT_FILES: usize = 32;
+
+/// The most bytes read from one text file.
+const MAX_TEXT_BYTES: u64 = 256 * 1024;
+
+/// The most examples kept for one changed module.
+const MAX_EXAMPLES: usize = 64;
+
+/// The opaque doctest comparisons of the `--doctest-glob` text files that call
+/// a function of changed module `file`.
+pub(in crate::analysis::language::python) fn glob_doctest_tests(
+    file: &Path,
+    new_source: &str,
+    root: &Path,
+) -> Vec<PythonTest> {
+    let Some(section) = pytest_section(root) else {
+        return Vec::new();
+    };
+    let globs = section.doctest_globs();
+    if globs.is_empty() || globs.iter().any(|glob| !readable_glob(glob)) {
+        return Vec::new();
+    }
+    let Some(import_module) = dotted_module_path(file) else {
+        return Vec::new();
+    };
+    let Ok(Mod::Module(module)) = parse_module_result(file, new_source) else {
+        return Vec::new();
+    };
+    let defined = defined_names(&module.body, new_source);
+    let functions: Vec<String> = module
+        .body
+        .iter()
+        .filter_map(|statement| match statement {
+            Stmt::FunctionDef(function) => Some(function.name.to_string()),
+            _ => None,
+        })
+        .filter(|name| defined.contains(name))
+        .collect();
+    if functions.is_empty() {
+        return Vec::new();
+    }
+    let mut tests = Vec::new();
+    for text_file in text_files(root, &globs, &section) {
+        let Some(text) = read_text(&root.join(&text_file)) else {
+            continue;
+        };
+        for (name, example) in file_examples(&text, &import_module, &functions) {
+            if tests.len() >= MAX_EXAMPLES {
+                return tests;
+            }
+            tests.extend(undecided_example_test(
+                &text_file,
+                &import_module,
+                &name,
+                &example,
+            ));
+        }
+    }
+    tests
+}
+
+/// A glob this reader matches like pytest's `fnmatch_ex`: `*` and `?` only.
+/// A character class or an absolute pattern is not read.
+fn readable_glob(glob: &str) -> bool {
+    !glob.is_empty() && !glob.contains(['[', ']', '\\']) && !glob.starts_with('/')
+}
+
+/// Whether pytest's `fnmatch_ex(glob, path)` holds for root-relative `path`:
+/// a pattern without a `/` matches the file name; one with a `/` matches the
+/// end of the path, with `*` crossing directories.
+fn glob_matches(glob: &str, path: &str) -> bool {
+    match glob.contains('/') {
+        false => path
+            .rsplit('/')
+            .next()
+            .is_some_and(|name| segment_glob_matches(glob, name)),
+        true => segment_glob_matches(&format!("*/{glob}"), &format!("/{path}")),
+    }
+}
+
+/// The root-relative text files the globs match that pytest collects, in path
+/// order, bounded.
+fn text_files(root: &Path, globs: &[String], section: &PytestSection) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut pending = vec![PathBuf::new()];
+    let mut visited = 0usize;
+    while let Some(directory) = pending.pop() {
+        let Ok(entries) = std::fs::read_dir(root.join(&directory)) else {
+            continue;
+        };
+        let mut entries: Vec<_> = entries.filter_map(Result::ok).collect();
+        entries.sort_by_key(|entry| entry.file_name());
+        for entry in entries {
+            visited += 1;
+            if visited > MAX_WALK_ENTRIES {
+                return Vec::new();
+            }
+            let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+                continue;
+            };
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            let relative = directory.join(&name);
+            if kind.is_dir() {
+                if !skipped_directory(&name) {
+                    pending.push(relative);
+                }
+                continue;
+            }
+            if !kind.is_file() || name.ends_with(".py") {
+                continue;
+            }
+            let Some(path) = relative_text(&relative) else {
+                continue;
+            };
+            if globs.iter().any(|glob| glob_matches(glob, &path))
+                && section.under_testpaths(&relative)
+                && conftests_allow_collection(root, &relative)
+            {
+                found.push(relative);
+                if found.len() > MAX_TEXT_FILES {
+                    return Vec::new();
+                }
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// The directories pytest's default `norecursedirs` skips.
+fn skipped_directory(name: &str) -> bool {
+    name.starts_with('.')
+        || name.ends_with(".egg")
+        || matches!(
+            name,
+            "_darcs"
+                | "build"
+                | "CVS"
+                | "dist"
+                | "node_modules"
+                | "venv"
+                | "{arch}"
+                | "__pycache__"
+        )
+}
+
+fn relative_text(path: &Path) -> Option<String> {
+    let mut parts = Vec::new();
+    for component in path.components() {
+        let Component::Normal(part) = component else {
+            return None;
+        };
+        parts.push(part.to_str()?);
+    }
+    Some(parts.join("/"))
+}
+
+fn read_text(path: &Path) -> Option<String> {
+    use std::io::Read;
+    let metadata = std::fs::symlink_metadata(path).ok()?;
+    if !metadata.file_type().is_file() || metadata.len() > MAX_TEXT_BYTES {
+        return None;
+    }
+    let mut text = String::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(MAX_TEXT_BYTES + 1)
+        .read_to_string(&mut text)
+        .ok()?;
+    (text.len() as u64 <= MAX_TEXT_BYTES).then_some(text)
+}
+
+/// The examples of one text file that call one of `functions` by a name a
+/// plain `from <import_module> import ...` line earlier in the file bound,
+/// with the function each one calls. An import that renames (`as`), uses
+/// parentheses or a star, or a later rebinding of the name stops the name
+/// from being read; a `# doctest:` directive or a backslash anywhere in the
+/// file stops the whole file, as in the docstring reader.
+fn file_examples(text: &str, import_module: &str, functions: &[String]) -> Vec<(String, Example)> {
+    if text.contains("doctest:") || text.contains('\\') {
+        return Vec::new();
+    }
+    let lines: Vec<&str> = text.lines().collect();
+    let mut bound: Vec<String> = Vec::new();
+    let mut examples = Vec::new();
+    for (index, line) in lines.iter().enumerate() {
+        let Some(source) = line.trim_start().strip_prefix(">>> ") else {
+            continue;
+        };
+        let source = source.trim_end();
+        if let Some(names) = plain_import(source, import_module) {
+            for name in names {
+                if functions.contains(&name) && !bound.contains(&name) {
+                    bound.push(name);
+                }
+            }
+            continue;
+        }
+        // Any other statement that names a bound function may rebind it.
+        if (source.contains('=') && !source.contains("=="))
+            || source.starts_with("import ")
+            || source.starts_with("from ")
+            || source.starts_with("def ")
+            || source.starts_with("del ")
+        {
+            bound.retain(|name| !mentions(source, name));
+            continue;
+        }
+        let Some(expected) = lines.get(index + 1).map(|next| next.trim()) else {
+            continue;
+        };
+        if expected.is_empty() || expected.starts_with(">>>") || expected.starts_with("...") {
+            continue;
+        }
+        let example = Example {
+            line: index + 1,
+            call: source.to_string(),
+            expected: expected.to_string(),
+        };
+        if let Some(name) = bound.iter().find(|name| example.calls(name)) {
+            examples.push((name.clone(), example));
+        }
+    }
+    examples
+}
+
+/// The names of `from <import_module> import a, b` with no rename,
+/// parentheses or star.
+fn plain_import(source: &str, import_module: &str) -> Option<Vec<String>> {
+    let rest = source.strip_prefix("from ")?;
+    let (module, names) = rest.split_once(" import ")?;
+    if module.trim() != import_module || names.contains(['(', ')', '*', ';']) {
+        return None;
+    }
+    let mut out = Vec::new();
+    for name in names.split(',') {
+        let name = name.trim();
+        if name.is_empty()
+            || name.contains(' ')
+            || !name
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+        {
+            return None;
+        }
+        out.push(name.to_string());
+    }
+    Some(out)
+}
+
+fn mentions(source: &str, name: &str) -> bool {
+    crate::analysis::language::python::module_constants::mentions_identifier(source, name)
+}
+
+#[cfg(test)]
+mod tests;
