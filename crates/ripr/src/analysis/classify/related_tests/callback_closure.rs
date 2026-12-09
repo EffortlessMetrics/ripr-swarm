@@ -135,11 +135,24 @@ impl<'a> Callbacks<'a> {
         {
             return None;
         }
-        let summary = if let Some(call) = ast::CallExpr::cast(call.clone()) {
-            self.local_free_callee(&call, &scope)?
+        let closure_parameters = closure.param_list().map_or(0, |list| list.params().count());
+        let shaped =
+            |summary: &'a FunctionSummary| self.shaped(summary, position, closure_parameters);
+        if let Some(call) = ast::CallExpr::cast(call.clone()) {
+            shaped(self.local_free_callee(&call, &scope)?)
         } else {
-            self.typed_method_callee(&ast::MethodCallExpr::cast(call)?, &scope)?
-        };
+            self.typed_method_callee(&ast::MethodCallExpr::cast(call)?, &scope, &shaped)
+        }
+    }
+
+    /// `summary` as a callee whose parameter at `position` is a plain
+    /// identifier carrying one `Fn`-family bound of `arity` arguments.
+    fn shaped(
+        &self,
+        summary: &'a FunctionSummary,
+        position: usize,
+        arity: usize,
+    ) -> Option<Callee<'a>> {
         let declared = self.declared(&summary.file, &summary.name, summary.start_line)?;
         let parameter = declared.param_list()?.params().nth(position)?;
         let Some(ast::Pat::IdentPat(pattern)) = parameter.pat() else {
@@ -149,8 +162,7 @@ impl<'a> Callbacks<'a> {
             return None;
         }
         let arguments = callable_bound_arguments(&declared, &parameter.ty()?)?;
-        let closure_parameters = closure.param_list().map_or(0, |list| list.params().count());
-        (arguments.len() == closure_parameters).then_some(Callee {
+        (arguments.len() == arity).then_some(Callee {
             summary,
             declared,
             parameter: pattern.name()?.text().to_string(),
@@ -197,13 +209,15 @@ impl<'a> Callbacks<'a> {
         (declared.syntax().parent() == test.syntax().parent()).then_some(callee)
     }
 
-    /// A `.name(..)` call, the only spelling of `name` in the test, whose
-    /// receiver exactly one workspace inherent method of that name types.
+    /// A `.name(..)` call, the only spelling of `name` in the test and in
+    /// the calls its helpers lend it, whose receiver exactly one workspace
+    /// inherent method of that name types.
     fn typed_method_callee(
         &self,
         call: &ast::MethodCallExpr,
         scope: &ast::Fn,
-    ) -> Option<&'a FunctionSummary> {
+        shaped: &dyn Fn(&'a FunctionSummary) -> Option<Callee<'a>>,
+    ) -> Option<Callee<'a>> {
         let name = call.name_ref()?.text().to_string();
         let spellings = scope
             .syntax()
@@ -211,27 +225,44 @@ impl<'a> Callbacks<'a> {
             .filter_map(|element| element.into_token())
             .filter(|token| token.kind() == SyntaxKind::IDENT && token.text() == name)
             .count();
-        if spellings != 1 {
+        // A call copied onto the test from a same-file helper would let the
+        // receiver question below be answered by the helper's call instead.
+        let helper_borne = self.test.calls.iter().any(|call| {
+            call.name == name && !(self.test.start_line..=self.test.end_line).contains(&call.line)
+        });
+        if spellings != 1 || helper_borne {
             return None;
         }
-        let mut typed = self.named(&name).filter(|function| {
+        let inherent = |function: &&'a FunctionSummary| {
+            function.item.has_self_param
+                && function.item.has_body
+                && matches!(function.item.container, FunctionContainer::Inherent { .. })
+        };
+        // The declarations are read before any receiver: a name no workspace
+        // method declares with such a bound (`map`, `all`) costs no typing.
+        if !self
+            .named(&name)
+            .filter(inherent)
+            .any(|function| shaped(function).is_some())
+        {
+            return None;
+        }
+        let mut typed = self.named(&name).filter(inherent).filter(|function| {
             let FunctionContainer::Inherent { self_ty } = &function.item.container else {
                 return false;
             };
-            function.item.has_self_param
-                && function.item.has_body
-                && inherent_receiver_call_resolves_with(
-                    self.test,
-                    &name,
-                    base_type_name(self_ty),
-                    Some(self.index),
-                    Some(function),
-                    false,
-                    None,
-                )
+            inherent_receiver_call_resolves_with(
+                self.test,
+                &name,
+                base_type_name(self_ty),
+                Some(self.index),
+                Some(function),
+                false,
+                None,
+            )
         });
         match (typed.next(), typed.next()) {
-            (Some(callee), None) => Some(callee),
+            (Some(callee), None) => shaped(callee),
             _ => None,
         }
     }
@@ -461,7 +492,8 @@ fn callable_bound_arguments(function: &ast::Fn, ty: &ast::Type) -> Option<Vec<as
         }
         let segment = path.segment()?;
         let name = segment.name_ref()?;
-        matches!(&*name.text(), "Fn" | "FnMut" | "FnOnce")
+        let name = name.text();
+        (name == "Fn" || name == "FnMut" || name == "FnOnce")
             .then(|| segment.parenthesized_arg_list())
             .flatten()
     });

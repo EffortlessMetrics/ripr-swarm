@@ -1813,8 +1813,9 @@ fn a_method_call_in_a_closure_the_test_never_invokes_or_cannot_type_stays_name_o
 const CALLBACK_RUNNER: &str = "\npub struct Runner;\n\nimpl Runner {\n    pub fn new() -> Self {\n        Runner\n    }\n\n    pub fn check<F: Fn(&Meta) -> bool>(&self, kind: u8, f: F) -> bool {\n        f(&Meta::new(kind))\n    }\n\n    pub fn keep<F: Fn(&Meta) -> bool>(&self, _kind: u8, f: F) -> bool {\n        let _stored = f;\n        true\n    }\n}\n";
 
 /// `other` beside `mk`: a `Flag` with its own `is_event`, a `Probe` whose
-/// `probe` hands the closure a `Flag`, and a `Visit` trait doing the same.
-const CALLBACK_OTHER: &str = "pub struct Flag {\n    kind: u8,\n}\n\nimpl Flag {\n    pub fn new(kind: u8) -> Self {\n        Flag { kind }\n    }\n\n    pub fn is_event(&self) -> bool {\n        self.kind > 0\n    }\n}\n\npub struct Probe;\n\nimpl Probe {\n    pub fn new() -> Self {\n        Probe\n    }\n\n    pub fn probe<F: Fn(&Flag) -> bool>(&self, kind: u8, f: F) -> bool {\n        f(&Flag::new(kind))\n    }\n}\n\npub trait Visit {\n    fn visit<F: Fn(&Flag) -> bool>(&self, f: F) -> bool;\n}\n\nimpl Visit for Flag {\n    fn visit<F: Fn(&Flag) -> bool>(&self, f: F) -> bool {\n        f(self)\n    }\n}\n";
+/// `probe` hands the closure a `Flag`, and `Check` and `Visit` traits doing
+/// the same (`Check::check` shares its name with `mk::Runner::check`).
+const CALLBACK_OTHER: &str = "pub struct Flag {\n    kind: u8,\n}\n\nimpl Flag {\n    pub fn new(kind: u8) -> Self {\n        Flag { kind }\n    }\n\n    pub fn is_event(&self) -> bool {\n        self.kind > 0\n    }\n}\n\npub struct Probe;\n\nimpl Probe {\n    pub fn new() -> Self {\n        Probe\n    }\n\n    pub fn probe<F: Fn(&Flag) -> bool>(&self, kind: u8, f: F) -> bool {\n        f(&Flag::new(kind))\n    }\n}\n\npub trait Check {\n    fn check<F: Fn(&Flag) -> bool>(&self, kind: u8, f: F) -> bool;\n}\n\nimpl Check for Flag {\n    fn check<F: Fn(&Flag) -> bool>(&self, _kind: u8, f: F) -> bool {\n        f(self)\n    }\n}\n\npub trait Visit {\n    fn visit<F: Fn(&Flag) -> bool>(&self, f: F) -> bool;\n}\n\nimpl Visit for Flag {\n    fn visit<F: Fn(&Flag) -> bool>(&self, f: F) -> bool {\n        f(self)\n    }\n}\n";
 
 /// The helper most rows share: it hands the closure an `mk::Meta`.
 const CALLBACK_WITH: &str =
@@ -1882,6 +1883,12 @@ fn a_closure_passed_to_a_callee_that_declares_and_calls_it_reaches_the_owner() -
         (
             "",
             "    let runner = mk::Runner::new();\n    assert!(runner.check(1, |m| m.is_event()));\n",
+        ),
+        // An assertion operand that holds an unrelated closure is read in the
+        // test's own scope, so the call beside the closure is typed.
+        (
+            "",
+            "    let m = mk::Meta::new(1);\n    assert!([1u8].iter().any(|x| *x > 0) && m.is_event());\n",
         ),
     ] {
         let case = callback_case(CALLBACK_OTHER.to_string(), callback_test(items, body));
@@ -1972,6 +1979,17 @@ fn a_closure_passed_to_a_callee_stays_name_only_without_a_bound_and_a_call_of_it
         (
             CALLBACK_WITH,
             "    assert!(true, \"{}\", with(1, |m| m.is_event()));\n",
+        ),
+        // The call beside an operand's closure is on another type.
+        (
+            "",
+            "    let m = other::Flag::new(1);\n    assert!([1u8].iter().any(|x| *x > 0) && m.is_event());\n",
+        ),
+        // The test's `check` is a trait method on another type; only a
+        // helper's call is `mk::Runner::check`.
+        (
+            "use other::Check;\n\nfn helper() -> bool {\n    mk::Runner::new().check(0, |_| true)\n}\n",
+            "    assert!(helper());\n    let flag = other::Flag::new(1);\n    assert!(flag.check(1, |m| m.is_event()));\n",
         ),
         // Only the other closure argument runs.
         (
