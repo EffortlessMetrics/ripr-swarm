@@ -1345,6 +1345,9 @@ fn test_uses_property_based_inputs(test: &PythonTest) -> bool {
             || decorator == "hypothesis.given"
             || decorator == "example"
             || decorator.ends_with(".example")
+            // An aliased import (`from hypothesis import given as g`, #17846).
+            || super::hypothesis::is_hypothesis_decorator(decorator, "given", &test.imports)
+            || super::hypothesis::is_hypothesis_decorator(decorator, "example", &test.imports)
     })
 }
 
