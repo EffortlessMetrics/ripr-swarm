@@ -13,6 +13,8 @@ const ORIGINAL_CASES: &[&str] = &[
     "diff_file_trailing_text::text_after_the_last_complete_hunk_does_not_change_the_result",
     "diff_file_utf16::a_utf16_diff_with_a_byte_order_mark_gives_the_utf8_result",
     "diff_file_utf16::utf16_that_cannot_be_decoded_exactly_is_refused_by_name",
+    // Added after the baseline (#17739).
+    "diff_file_utf16::input_with_no_decodable_diff_is_refused_not_reported_complete",
 ];
 
 fn native_cases(ignored_only: bool) -> Result<Vec<String>, Box<dyn std::error::Error>> {
