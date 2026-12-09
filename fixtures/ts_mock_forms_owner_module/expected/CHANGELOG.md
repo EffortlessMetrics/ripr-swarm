@@ -476,3 +476,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — ts_mock_forms_owner_module (40)
+
+Reason:
+RIPR-SPEC-0122: the Summary's unconfirmed-link qualifier says no test is known to notice or reach the change (#18346)
+
+Command:
+`cargo xtask goldens bless ts_mock_forms_owner_module --reason "..."`
+
+Updated:
+- `expected/human.txt`

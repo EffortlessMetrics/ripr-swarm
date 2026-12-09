@@ -34,3 +34,14 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human-full.txt`
+
+## Pending — rust_deref_receiver_private_method (4)
+
+Reason:
+RIPR-SPEC-0122: the Summary's unconfirmed-link qualifier says no test is known to notice or reach the change (#18346)
+
+Command:
+`cargo xtask goldens bless rust_deref_receiver_private_method --reason "..."`
+
+Updated:
+- `expected/human.txt`

@@ -1,0 +1,2 @@
+<!-- section: Changed -->
+- The `ripr check` Summary qualifier for a finding that rests only on a test link ripr could not confirm now says what that means for its bucket: `1 partly noticed (1 only through a test link ripr could not confirm, so no test is known to notice it)`, and `... so no test is known to reach it` for "reached but not noticed". Before, "partly noticed" read as if some test noticed the change ([#18346](https://github.com/EffortlessMetrics/ripr-swarm/issues/18346)).

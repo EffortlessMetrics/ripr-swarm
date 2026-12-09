@@ -45,3 +45,14 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — rust_ident_metavariable_flags_vec_contains (5)
+
+Reason:
+RIPR-SPEC-0122: the Summary's unconfirmed-link qualifier says no test is known to notice or reach the change (#18346)
+
+Command:
+`cargo xtask goldens bless rust_ident_metavariable_flags_vec_contains --reason "..."`
+
+Updated:
+- `expected/human.txt`

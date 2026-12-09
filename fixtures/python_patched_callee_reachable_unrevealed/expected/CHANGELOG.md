@@ -80,3 +80,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_patched_callee_reachable_unrevealed (7)
+
+Reason:
+RIPR-SPEC-0122: the Summary's unconfirmed-link qualifier says no test is known to notice or reach the change (#18346)
+
+Command:
+`cargo xtask goldens bless python_patched_callee_reachable_unrevealed --reason "..."`
+
+Updated:
+- `expected/human.txt`
