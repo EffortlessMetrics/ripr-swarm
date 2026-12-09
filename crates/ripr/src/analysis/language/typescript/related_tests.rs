@@ -3472,7 +3472,8 @@ pub(crate) fn owner_call_relation(
 /// bounded re-export chain (RIPR-SPEC-0095): a barrel (`export { owner } from`,
 /// `export * from`, a directory `index`), a renamed re-export (`export { owner
 /// as alias } from`), or the owner file's own rename export. Each local is
-/// called as `local(` in the body and not shadowed. These calls give the test
+/// called as `local(` (or, in a `.tsx`/`.jsx` test, rendered as `<Local .../>`,
+/// #18082) in the body and not shadowed. These calls give the test
 /// its `ReExportChainFollowed` relation, and the predicate boundary witness
 /// reads the same locals as owner spellings (#16470): one binding rule.
 pub(crate) fn reexport_owner_call_locals<'t>(
@@ -3496,9 +3497,11 @@ pub(crate) fn reexport_owner_call_locals<'t>(
             {
                 return false;
             }
-            // The local alias in the test is what gets called; check the call site.
+            // The local alias in the test is what gets called; check the call
+            // site. A `.tsx`/`.jsx` test may render it as `<Local .../>`,
+            // the same call the direct-import arm credits (#15295, #18082).
             let local = &import.local;
-            if !contains_call_name(&test.body_text, local) {
+            if !contains_call_or_jsx_name(test, local) {
                 return false;
             }
             // Shadow guard (#4102): a test-body declaration of the local name
