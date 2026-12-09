@@ -17,9 +17,20 @@ fn test_file(import_from: &str, setup: &str, body: &str) -> String {
     )
 }
 
+/// Removes the scratch project when dropped, so a failed setup step leaves
+/// no directory behind.
+struct ScratchRoot(std::path::PathBuf);
+
+impl Drop for ScratchRoot {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// The finding for the changed `Btn` line, with the test at `test_path`.
 fn finding(label: &str, barrel: &str, test_path: &str, test: &str) -> Result<Finding, String> {
     let root = ts_unique_tempdir(label)?;
+    let _cleanup = ScratchRoot(root.clone());
     ts_write_file(&root.join("src/ui/btn.tsx"), OWNER)?;
     ts_write_file(&root.join("src/ui/index.ts"), barrel)?;
     ts_write_file(&root.join(test_path), test)?;
@@ -28,7 +39,6 @@ fn finding(label: &str, barrel: &str, test_path: &str, test: &str) -> Result<Fin
         &OraclePolicy::default(),
         &[changed_with_lines("src/ui/btn.tsx", &[(2, CHANGED)])],
     );
-    let _ = std::fs::remove_dir_all(&root);
     result?
         .findings
         .into_iter()
