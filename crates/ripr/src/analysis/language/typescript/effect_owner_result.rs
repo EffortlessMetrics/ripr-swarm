@@ -418,6 +418,44 @@ fn pattern_names(pattern: &BindingPattern<'_>, out: &mut Vec<String>) -> Option<
     Some(())
 }
 
+/// Whether a destructuring declaration only takes whole elements out of an
+/// array or object literal the test wrote in place: `const [a] = [owner()]`,
+/// `const { a } = { a: owner() }`. A nested pattern, a spread in the literal
+/// or any other initializer (`const { log } = owner()`, `const [a] = local`)
+/// reads inside a value this reader did not see being built.
+fn picks_whole_elements_of_test_literal(
+    pattern: &BindingPattern<'_>,
+    init: &Expression<'_>,
+) -> bool {
+    let plain =
+        |pattern: &BindingPattern<'_>| matches!(pattern, BindingPattern::BindingIdentifier(_));
+    match (pattern, unwrapped(init)) {
+        (BindingPattern::ArrayPattern(array), Expression::ArrayExpression(literal)) => {
+            array.elements.iter().flatten().all(plain)
+                && array.rest.as_ref().is_none_or(|rest| plain(&rest.argument))
+                && !literal
+                    .elements
+                    .iter()
+                    .any(|element| matches!(element, ArrayExpressionElement::SpreadElement(_)))
+        }
+        (BindingPattern::ObjectPattern(object), Expression::ObjectExpression(literal)) => {
+            object
+                .properties
+                .iter()
+                .all(|property| !property.computed && plain(&property.value))
+                && object
+                    .rest
+                    .as_ref()
+                    .is_none_or(|rest| plain(&rest.argument))
+                && literal
+                    .properties
+                    .iter()
+                    .all(|property| matches!(property, ObjectPropertyKind::ObjectProperty(_)))
+        }
+        _ => false,
+    }
+}
+
 /// Every name a pattern binds, defaults included: for bindings this reader
 /// refuses outright (parameters, loop heads, catch clauses).
 fn all_pattern_names(pattern: &BindingPattern<'_>, out: &mut Vec<String>) {
@@ -571,12 +609,19 @@ impl<'a> Visit<'a> for BodyFacts<'_> {
             }
             pattern => {
                 let mut names = Vec::new();
-                if pattern_names(pattern, &mut names).is_some() {
-                    // Each element is some part of the whole initializer.
+                let whole_elements = declarator
+                    .init
+                    .as_ref()
+                    .is_some_and(|init| picks_whole_elements_of_test_literal(pattern, init));
+                if whole_elements && pattern_names(pattern, &mut names).is_some() {
+                    // Each name is a whole element of a literal the test
+                    // wrote, so it is some part of that initializer.
                     for name in names {
                         self.record(name, value.clone(), None, true);
                     }
                 } else {
+                    // Any other destructuring is a member read: of the
+                    // owner's returned value it may carry the effect target.
                     let mut names = Vec::new();
                     all_pattern_names(pattern, &mut names);
                     self.refuse(names);

@@ -9,9 +9,19 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-const OWNER_OLD: &str = "export const log: string[] = [];\n\nexport function day(v: number): number {\n  log.push(\"a\");\n  return v + 1;\n}\n";
-const OWNER_NEW: &str = "export const log: string[] = [];\n\nexport function day(v: number): number {\n  log.push(\"b\");\n  return v + 1;\n}\n";
-const DIFF: &str = "diff --git a/src/day.ts b/src/day.ts\n--- a/src/day.ts\n+++ b/src/day.ts\n@@ -1,6 +1,6 @@\n export const log: string[] = [];\n \n export function day(v: number): number {\n-  log.push(\"a\");\n+  log.push(\"b\");\n   return v + 1;\n }\n";
+/// The owner module with `pushed` written to the module log, and the diff
+/// that changes that one statement from `"a"` to `"b"`.
+fn owner_source(pushed: &str, return_type: &str, returned: &str) -> String {
+    format!(
+        "export const log: string[] = [];\n\nexport function day(v: number): {return_type} {{\n  log.push(\"{pushed}\");\n  return {returned};\n}}\n"
+    )
+}
+
+fn owner_diff(return_type: &str, returned: &str) -> String {
+    format!(
+        "diff --git a/src/day.ts b/src/day.ts\n--- a/src/day.ts\n+++ b/src/day.ts\n@@ -1,6 +1,6 @@\n export const log: string[] = [];\n \n export function day(v: number): {return_type} {{\n-  log.push(\"a\");\n+  log.push(\"b\");\n   return {returned};\n }}\n"
+    )
+}
 
 struct Workspace(PathBuf);
 
@@ -32,6 +42,11 @@ fn write_file(root: &Path, relative: &str, contents: &str) -> Result<(), String>
 
 impl Workspace {
     fn new(body: &str) -> Result<Self, String> {
+        Self::with_owner("number", "v + 1", body)
+    }
+
+    /// `day` returns `returned` (of `return_type`) after the changed push.
+    fn with_owner(return_type: &str, returned: &str, body: &str) -> Result<Self, String> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let parent = std::env::temp_dir();
         fs::create_dir_all(&parent)
@@ -50,8 +65,11 @@ impl Workspace {
             "package.json",
             r#"{"type":"module","devDependencies":{"vitest":"*"}}"#,
         )?;
-        assert_ne!(OWNER_OLD, OWNER_NEW, "the seeded change must differ");
-        write_file(root, "src/day.ts", OWNER_NEW)?;
+        write_file(
+            root,
+            "src/day.ts",
+            &owner_source("b", return_type, returned),
+        )?;
         write_file(
             root,
             "test/day.test.ts",
@@ -59,7 +77,7 @@ impl Workspace {
                 "import {{ expect, it }} from 'vitest';\nimport {{ day, log }} from '../src/day';\nimport * as d from '../src/day';\nit('day', async () => {{\n{body}\n}});\n"
             ),
         )?;
-        write_file(root, "change.diff", DIFF)?;
+        write_file(root, "change.diff", &owner_diff(return_type, returned))?;
         Ok(workspace)
     }
 
@@ -106,13 +124,16 @@ impl Workspace {
     }
 }
 
-fn class_for(body: &str) -> Result<String, String> {
-    let workspace = Workspace::new(body)?;
+fn class_of(workspace: &Workspace) -> Result<String, String> {
     let finding = workspace.finding()?;
     finding["classification"]
         .as_str()
         .map(str::to_string)
         .ok_or_else(|| format!("missing class: {finding}"))
+}
+
+fn class_for(body: &str) -> Result<String, String> {
+    class_of(&Workspace::new(body)?)
 }
 
 #[test]
@@ -195,6 +216,60 @@ fn a_value_the_effect_target_also_feeds_still_observes_the_changed_effect() -> R
         "  const out = { v: day(0) };\n  Object.assign(out, { v: log[0] });\n  expect(out.v).toBe('b');",
     ] {
         assert_eq!(class_for(body)?, "exposed", "{body}");
+    }
+    Ok(())
+}
+
+#[test]
+fn destructuring_the_owner_result_still_observes_a_returned_effect_target() -> Result<(), String> {
+    // #17882 review control: the owner returns the module log it writes, so a
+    // name destructured out of its result reads the changed effect. Each of
+    // these really fails with the change.
+    const OBJECT: (&str, &str) = ("{ log: string[]; v: number }", "{ log, v }");
+    const TUPLE: (&str, &str) = ("[string[], number]", "[log, v]");
+    for ((return_type, returned), body) in [
+        (
+            OBJECT,
+            "  const { log: seen } = day(0);\n  expect(seen).toEqual(['b']);",
+        ),
+        (
+            TUPLE,
+            "  const [seen] = day(0);\n  expect(seen).toEqual(['b']);",
+        ),
+        (
+            OBJECT,
+            "  const r = day(0);\n  const { log: seen } = r;\n  expect(seen).toEqual(['b']);",
+        ),
+        // A nested pattern or a spread reads inside the owner's result even
+        // though the initializer is a literal the test wrote.
+        (
+            OBJECT,
+            "  const [{ log: seen }] = [day(0)];\n  expect(seen).toEqual(['b']);",
+        ),
+        (
+            OBJECT,
+            "  const { v: { log: seen } } = { v: day(0) };\n  expect(seen).toEqual(['b']);",
+        ),
+        (
+            TUPLE,
+            "  const [seen] = [...day(0)];\n  expect(seen).toEqual(['b']);",
+        ),
+        (
+            OBJECT,
+            "  const r = day(0);\n  expect(r.log).toEqual(['b']);",
+        ),
+    ] {
+        let workspace = Workspace::with_owner(return_type, returned, body)?;
+        assert_eq!(class_of(&workspace)?, "exposed", "{body}");
+    }
+    // A whole element of a literal the test wrote is still only the owner's
+    // return value.
+    for body in [
+        "  const [result] = [day(0)];\n  expect(result).toBe(1);",
+        "  const { v } = { v: day(0) };\n  expect(v).toBe(1);",
+        "  const [first, ...rest] = [day(0), 2];\n  expect(rest).toEqual([2]);",
+    ] {
+        assert_eq!(class_for(body)?, "weakly_exposed", "{body}");
     }
     Ok(())
 }
