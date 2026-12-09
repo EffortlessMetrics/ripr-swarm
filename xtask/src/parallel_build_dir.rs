@@ -157,11 +157,19 @@ pub(crate) fn marker_state(
     let owner = canonical(raw);
     if owner == root {
         MarkerState::Own
-    } else if owner.exists() && (worktrees.contains(&owner) || owner.join(".git").exists()) {
+    } else if owner.exists() && is_inside_checkout(&owner, worktrees) {
         MarkerState::Foreign(owner)
     } else {
         MarkerState::Stale(owner)
     }
+}
+
+/// Whether `owner` (a recorded `workspace_root`, which may be a subdirectory
+/// of its checkout) lies in a registered worktree or any Git checkout.
+fn is_inside_checkout(owner: &Path, worktrees: &[PathBuf]) -> bool {
+    owner
+        .ancestors()
+        .any(|dir| worktrees.iter().any(|worktree| worktree == dir) || dir.join(".git").exists())
 }
 
 /// What claiming one directory did.
@@ -202,7 +210,7 @@ fn claim_with(
 ) -> Result<Claim, String> {
     let mut reclaimed = None;
     for _ in 0..3 {
-        match fs::hard_link(pending, path) {
+        match link_marker(pending, path, &format!("{}", root.display())) {
             Ok(()) => {
                 return Ok(match reclaimed {
                     Some(old) => Claim::Reclaimed(old),
@@ -231,6 +239,24 @@ fn claim_with(
     ))
 }
 
+/// Put the complete marker at `path` only if none exists. Hard links make this
+/// atomic; on a filesystem without them (FAT, some network mounts) fall back to
+/// an exclusive create, whose content appears a moment after the file.
+fn link_marker(pending: &Path, path: &Path, owner: &str) -> std::io::Result<()> {
+    use std::io::Write;
+
+    match fs::hard_link(pending, path) {
+        Err(err) if err.kind() != std::io::ErrorKind::AlreadyExists => {
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(path)?;
+            writeln!(file, "{owner}")
+        }
+        other => other,
+    }
+}
+
 /// Move a marker judged stale out of the way, returning its old owner. If the
 /// moved marker is a live claim that replaced the stale one in the meantime,
 /// put it back and refuse.
@@ -250,17 +276,32 @@ fn retire_marker(
         }
     }
     let state = marker_state(&read_marker_file(&retired), root, worktrees);
-    let restore = |retired: &Path| {
-        let _ = fs::hard_link(retired, path);
+    // Put a live marker back. If a third claimant linked its own marker in
+    // the moment the live one was moved away, the moved claim cannot be put
+    // back; say so rather than report a clean refusal.
+    let restore = |retired: &Path| -> Result<(), String> {
+        let owner = read_marker_file(retired)
+            .map(|owner| owner.display().to_string())
+            .unwrap_or_default();
+        let linked = link_marker(retired, path, &owner);
         let _ = fs::remove_file(retired);
+        linked.map_err(|err| {
+            format!(
+                "build directory {} was claimed by two worktrees at once ({err}); \
+                 stop the other proofs using it and rerun",
+                dir.display()
+            )
+        })
     };
     match state {
+        // A marker this worktree wrote: if it cannot go back, the next link
+        // attempt re-judges whatever is there now.
         MarkerState::Own => {
-            restore(&retired);
+            let _ = restore(&retired);
             Ok(None)
         }
         MarkerState::Foreign(owner) => {
-            restore(&retired);
+            restore(&retired)?;
             Err(foreign_message(dir, &owner, root))
         }
         MarkerState::Stale(owner) => {

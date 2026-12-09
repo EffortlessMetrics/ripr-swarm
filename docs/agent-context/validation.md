@@ -114,13 +114,14 @@ and refuses when the effective target or build directory
 - lies inside another registered worktree, including its default `target/`;
 - contains a registered worktree, such as a shared `~/wt`; or
 - lies outside every worktree and its `.ripr-build-dir-owner` marker names a
-  different live checkout: a registered worktree, or any existing directory
-  with a `.git` entry, such as a separate clone (the message names the marker
-  file to delete if the claim is wrong). A marker naming a directory that is
-  gone or is not a Git checkout is stale: the directory is re-claimed and the
+  different live checkout: an existing directory inside a registered worktree
+  or inside any Git checkout, such as a separate clone (the message names the
+  marker file to delete if the claim is wrong). A marker naming a directory
+  that is gone or is not inside a Git checkout is stale: the directory is re-claimed and the
   command says so. A passing external directory is claimed by hard-linking a
   complete marker into place, so only one of two racing worktrees wins and a
-  later worktree pointed at it is refused.
+  later worktree pointed at it is refused. On a filesystem without hard links
+  the claim falls back to an exclusive create.
 
 Run it in the same environment as the proof, before compiling. It is an
 operator helper and is not part of `cargo xtask precommit`: it spawns
@@ -131,9 +132,11 @@ bind the refusals to their checks: the shared-directory fixture is accepted
 when the path identity check is replaced by one that never matches, and the
 marker fixture passes until the marker names a live foreign owner.
 
-Limits: the guard sees only worktrees Git has registered and only markers it
-wrote itself, so a clone that never ran the guard is not detected when it
-shares an external directory. It does not stop a build that
+Limits: outside registered worktrees the guard knows only the markers it wrote
+itself, so a clone that never ran the guard is not detected when it shares an
+external directory. Reclaiming a stale marker while three worktrees claim the
+same directory at once can leave two of them believing they own it; the losing
+reclaimer reports the collision. It does not stop a build that
 overrides the directory after the check. Native Windows (junction aliases,
 runner environment) has not had a leaf run of this procedure; that gap stays
 open on #18026 until one is recorded. Linux symlink aliasing is covered by the

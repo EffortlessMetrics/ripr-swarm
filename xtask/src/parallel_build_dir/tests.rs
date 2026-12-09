@@ -184,6 +184,18 @@ fn parallel_build_dir_stale_marker_is_reclaimed_and_live_foreign_names_marker() 
         marker_state(&Some(clone.clone()), &root, &worktrees),
         MarkerState::Foreign(canonical(&clone))
     );
+    // A recorded workspace root below a checkout's top level (a Cargo
+    // workspace in a subdirectory) is live too, for a clone and for a
+    // registered worktree.
+    mkdirs(&[&clone.join("sub"), &b.join("sub")])?;
+    assert_eq!(
+        marker_state(&Some(clone.join("sub")), &root, &worktrees),
+        MarkerState::Foreign(canonical(&clone.join("sub")))
+    );
+    assert_eq!(
+        marker_state(&Some(b.join("sub")), &root, &worktrees),
+        MarkerState::Foreign(canonical(&b.join("sub")))
+    );
     let mut with_gone = facts(&a, &tgt, &[&b, &gone]);
     with_gone.target_marker = Some(gone.clone());
     judge(&with_gone, path_contains).map_err(|err| format!("stale marker refused: {err}"))?;
@@ -297,6 +309,11 @@ fn parallel_build_dir_reclaim_restores_a_live_claim_written_after_the_stale_read
         .expect_err("a live claim must not be retired");
     assert!(message.contains("already claimed"), "{message}");
     assert_eq!(marker_text(&tgt), format!("{}\n", canonical(&b).display()));
+    assert_eq!(
+        fs::read_dir(&tgt).map_err(|err| err.to_string())?.count(),
+        1,
+        "only the restored marker may remain"
+    );
     // A genuinely stale marker is retired and reported.
     let gone = base.join("gone");
     fs::write(&marker, format!("{}\n", gone.display())).map_err(|err| err.to_string())?;
