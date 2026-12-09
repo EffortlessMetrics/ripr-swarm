@@ -1405,7 +1405,8 @@ impl TwinIndependence<'_> {
                 || (twin_macro_call(&masked, to) && !twin_std_macro(name))
                 || (!twin_path_step(masked[..from].trim_end()) && self.is_local(name))
         });
-        let value = operand.trim().strip_prefix('&').unwrap_or(operand).trim();
+        let value = masked.trim();
+        let value = value.strip_prefix('&').unwrap_or(value).trim();
         !needs_resolution || self.rhs_independent(value, 0)
     }
 

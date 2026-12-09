@@ -8629,9 +8629,10 @@ fn whole_field_compares_helpers_in_both_operand_orders() {
         ("", "unresolved(20)", false),
         ("let d = make_bag(20).items;", "d", false),
         ("", "vec![20]", true),
-        ("", "[20]", true),
+        ("", "&[20][..]", true),
         ("let d = vec![20];", "d", true),
         ("", "expected().items", true),
+        ("", r#"expected_msg("add")"#, true),
     ] {
         for (left, right) in [("c.items", other), (other, "c.items")] {
             let assertion = format!("assert_eq!({left}, {right});");
@@ -8649,6 +8650,9 @@ fn whole_field_compares_helpers_in_both_operand_orders() {
                 )
             };
             let bodies = |name: &str| {
+                if name == "expected_msg" {
+                    return vec!["vec![20]".to_owned()];
+                }
                 TWIN_LIB
                     .iter()
                     .filter(|(known, _)| *known == name)
