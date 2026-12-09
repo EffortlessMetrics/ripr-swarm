@@ -54,7 +54,9 @@ pub(crate) fn method_replaced_in_test(test: &TypeScriptTest, name: &str) -> bool
     if test
         .member_replacements_in_file
         .iter()
-        .any(|replaced| replaced == name)
+        .any(|replaced| {
+            replaced == name || replaced == super::tests_extract::MEMBER_REPLACEMENT_PROTOTYPE
+        })
     {
         return true;
     }
