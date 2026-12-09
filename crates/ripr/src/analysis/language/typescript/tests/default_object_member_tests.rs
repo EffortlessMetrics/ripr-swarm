@@ -69,6 +69,122 @@ fn default_import_member_call_credits_the_owner() -> Result<(), String> {
 }
 
 #[test]
+fn default_export_object_key_ties_boundary_credit_to_the_called_member() -> Result<(), String> {
+    const LINE: &str = "  return value >= 0;";
+    let declaration =
+        format!("function isInRange(value: number) {{\n{LINE}\n}}\nfunction detect() {{}}\n");
+    for (label, export) in [
+        ("renamed", "export default { inRange: isInRange };"),
+        (
+            "const",
+            "const api = { inRange: isInRange }; export default api;",
+        ),
+        (
+            "assigned",
+            "export default Object.assign(detect, { inRange: isInRange });",
+        ),
+        (
+            "assigned-const",
+            "const api = Object.assign(detect, { inRange: isInRange }); export default api;",
+        ),
+        (
+            "callable-api",
+            "const api = Object.assign(detect, { detect, inRange: isInRange }); function elsewhere(x) { return api(Object.keys(x)); } export default api;",
+        ),
+    ] {
+        for (argument, expected) in [
+            ("0", ExposureClass::Exposed),
+            ("3", ExposureClass::WeaklyExposed),
+        ] {
+            let root = ts_unique_tempdir(label)?;
+            ts_write_file(
+                &root.join("src/utils.ts"),
+                &format!("{declaration}{export}"),
+            )?;
+            ts_write_file(
+                &root.join("test/utils.test.ts"),
+                &test_with(&format!("expect(utils.inRange({argument})).toBe(true);")),
+            )?;
+            let result = TypeScriptAdapter.analyze_diff(
+                &ts_analysis_options(root.clone()),
+                &OraclePolicy::default(),
+                &[changed_with_lines("src/utils.ts", &[(2, LINE)])],
+            )?;
+            let _ = std::fs::remove_dir_all(&root);
+            let finding = result
+                .findings
+                .iter()
+                .find(|f| {
+                    f.probe
+                        .owner
+                        .as_ref()
+                        .is_some_and(|o| o.0.ends_with("::isInRange"))
+                })
+                .ok_or_else(|| format!("missing boundary: {label}"))?;
+            assert_eq!(finding.class, expected, "{label}, argument {argument}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_renamed_member_with_an_unresolved_binding_credits_nothing() -> Result<(), String> {
+    let call = test_with(&CALL.replace("utils.merge", "utils.combine"));
+    for (label, export) in [
+        (
+            "other-target",
+            "function other() {} export default { combine: other };",
+        ),
+        (
+            "internal-write",
+            "const api = { combine: merge }; api.combine = () => ({}); export default api;",
+        ),
+        (
+            "escaped",
+            "const api = { combine: merge }; register(api); export default api;",
+        ),
+        (
+            "mutable",
+            "let api = { combine: merge }; export default api;",
+        ),
+        (
+            "duplicate",
+            "export default { combine: merge, combine: stub };",
+        ),
+        ("setter", "export default { set combine(v) {} };"),
+        (
+            "shadowed-assign",
+            "const Object = { assign: () => ({}) }; function f() {} export default Object.assign(f, { combine: merge });",
+        ),
+        (
+            "escaped-target",
+            "function f() {} register(f); export default Object.assign(f, { combine: merge });",
+        ),
+        (
+            "later-source",
+            "function f() {} export default Object.assign(f, { combine: merge }, replacement);",
+        ),
+    ] {
+        let source = OWNER.replace("export default { merge };", export);
+        assert_ne!(
+            class_of(label, &source, &call)?,
+            ExposureClass::Exposed,
+            "{label}"
+        );
+    }
+    let source = OWNER.replace("export default { merge };", "function replace() { this.combine = () => ({}); } export default { combine: merge, reset: replace };");
+    assert_ne!(
+        class_of(
+            "renamed-sibling",
+            &source,
+            &call.replace("expect(", "utils.reset(); expect(")
+        )?,
+        ExposureClass::Exposed
+    );
+    Ok(())
+}
+
+#[test]
 fn an_object_that_could_replace_the_member_credits_nothing() -> Result<(), String> {
     for (label, object) in [
         ("spread", "{ merge, ...extras }"),

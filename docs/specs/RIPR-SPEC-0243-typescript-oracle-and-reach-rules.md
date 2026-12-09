@@ -1406,10 +1406,15 @@ Amended 2026-10-19 (decision 15): a default import is also the receiver of
 `local.name(...)` when the owner module's one `export default { ... }`
 object holds the top-level function (or `const` arrow function; a `let` or
 `var` arrow can be rebound in a nested scope and stays unreached) `name` under
-its own name (`{ name }` or
-`{ name: name }`). The object must be made only of such plain entries; a
-spread, computed key, method, getter, renamed entry or duplicate key leaves
-every owner unmarked, and so does a top-level name declared more than once.
+its own name (`{ name }` or `{ name: name }`) or a distinct, static key
+(`{ publicKey: name }`, #17493). Only the exported key names a member call
+on the default import. The object may also be a file-local `const` used
+by `export default`, or the single object literal passed to
+`Object.assign` on a local function. The resulting callable and target may be called directly. An ambiguous
+target, rebound or escaped object, shadowed `Object`, or special function
+property withholds the relation. A spread, computed key, method, getter,
+explicit `__proto__` initializer or duplicate key leaves every owner unmarked, as does a
+top-level name declared more than once.
 A sibling member called as `local.other()` could replace the owner before
 the asserted call (#13694 review), so each owner records the siblings whose
 declaration is unsafe: it contains `this`, `import(...)`, `import.meta`, a

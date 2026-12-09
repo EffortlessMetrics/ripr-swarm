@@ -1,5 +1,7 @@
 //! Owner extraction for the TypeScript preview adapter.
 
+mod default_object;
+
 use super::*;
 use oxc_ast::ast::{
     Argument, AssignmentOperator, AssignmentTarget, PropertyKind, StaticMemberExpression,
@@ -1172,31 +1174,13 @@ fn commonjs_module_reach_gate(code: &str, module_writes: usize) -> bool {
     assignments == module_writes
 }
 
-/// Mark top-level function (or const arrow) owners held by the module's `export default {
-/// name }` object (RIPR-SPEC-0243 rule 5). Only an object made entirely of
-/// plain same-name entries qualifies: a spread, computed key, method, getter,
-/// renamed entry or duplicate key could replace or rebind a member, so any
-/// of them leaves every owner unmarked. A module with more than one default
-/// object export marks nothing.
-fn mark_default_object_members(body: &[Statement<'_>], owners: &mut [TypeScriptOwner]) {
+/// Bind the default object's public keys to their actual top-level functions.
+fn mark_default_object_members<'a>(body: &'a [Statement<'a>], owners: &mut [TypeScriptOwner]) {
     use oxc_ast::ast::{ObjectPropertyKind, PropertyKey, PropertyKind};
-    let mut objects = body.iter().filter_map(|stmt| match stmt {
-        Statement::ExportDefaultDeclaration(export) => {
-            let mut expression = export.declaration.as_expression()?;
-            while let Expression::ParenthesizedExpression(paren) = expression {
-                expression = &paren.expression;
-            }
-            match expression {
-                Expression::ObjectExpression(object) => Some(object),
-                _ => None,
-            }
-        }
-        _ => None,
-    });
-    let (Some(object), None) = (objects.next(), objects.next()) else {
+    let Some(object) = default_object::exported_literal(body) else {
         return;
     };
-    let mut members: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    let mut entries = std::collections::BTreeMap::new();
     for property in &object.properties {
         let ObjectPropertyKind::ObjectProperty(property) = property else {
             return;
@@ -1211,7 +1195,11 @@ fn mark_default_object_members(body: &[Statement<'_>], owners: &mut [TypeScriptO
         else {
             return;
         };
-        if key.name != value.name || !members.insert(key.name.as_str()) {
+        if (!property.shorthand && key.name == "__proto__")
+            || entries
+                .insert(key.name.as_str(), value.name.as_str())
+                .is_some()
+        {
             return;
         }
     }
@@ -1238,6 +1226,7 @@ fn mark_default_object_members(body: &[Statement<'_>], owners: &mut [TypeScriptO
     // or a self-import), which no test-file fact can see. Each marked owner
     // carries the siblings that might do so; a test that calls any of them
     // gets no rule-5 credit for the owner (#13694 review).
+    let members = entries.values().copied().collect();
     let Some(unsafe_names) = unsafe_top_level_names(body, &members) else {
         return;
     };
@@ -1248,15 +1237,13 @@ fn mark_default_object_members(body: &[Statement<'_>], owners: &mut [TypeScriptO
             _ => false,
         };
         if owner.class_name.is_none() && callable && members.contains(owner.name.as_str()) {
-            owner.default_object_member = true;
-            let mut siblings: Vec<String> = Vec::new();
-            for name in &members {
-                if *name != owner.name.as_str() && unsafe_names.contains(*name) {
-                    siblings.push((*name).to_string());
+            for (&key, &binding) in &entries {
+                if binding == owner.name {
+                    owner.default_object_keys.push(key.to_owned());
+                } else if unsafe_names.contains(binding) {
+                    owner.default_object_unsafe_siblings.push(key.to_owned());
                 }
             }
-            siblings.sort();
-            owner.default_object_unsafe_siblings = siblings;
         }
     }
 }
@@ -1700,7 +1687,7 @@ pub(crate) fn owner_from_variable_declarator(
             imports: imports.to_vec().into(),
             method_kind: TypeScriptMethodKind::Ordinary,
             class_default_export: false,
-            default_object_member: false,
+            default_object_keys: Vec::new(),
             default_object_unsafe_siblings: Vec::new(),
             commonjs_default_export: false,
             commonjs_whole_function: false,
@@ -1817,7 +1804,7 @@ pub(crate) fn owner_from_function(
         imports: imports.to_vec().into(),
         method_kind: TypeScriptMethodKind::Ordinary,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -1851,7 +1838,7 @@ pub(crate) fn owner_from_arrow(
         imports: imports.to_vec().into(),
         method_kind: TypeScriptMethodKind::Ordinary,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -1977,7 +1964,7 @@ pub(crate) fn owner_from_method(
             oxc_ast::ast::MethodDefinitionKind::Method => TypeScriptMethodKind::Ordinary,
         },
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,

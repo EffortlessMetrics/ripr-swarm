@@ -4652,6 +4652,36 @@ pub(crate) fn ts_predicate_boundary_row_activation(
             }
         }
     }
+    // A renamed key is an alias only together with its authenticated default
+    // import. A bare call of the key, or its use on another receiver, can be
+    // unrelated even in a test which also calls the real owner.
+    let mut default_member_calls = Vec::new();
+    if owner
+        .default_object_keys
+        .iter()
+        .any(|key| key != &owner.name)
+    {
+        let test = candidate.test;
+        for import in &test.imports_in_file {
+            if !import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
+                || super::related_tests::default_object_second_binding(
+                    import,
+                    test,
+                    owner,
+                    alias_map,
+                    workspace_root,
+                )
+            {
+                continue;
+            }
+            for key in super::related_tests::default_object_call_keys(import, test, owner) {
+                if key != owner.name {
+                    default_member_calls.push(format!("{}.{key}", import.local));
+                }
+            }
+        }
+    }
+    alias_locals.extend(default_member_calls.iter().map(String::as_str));
     // #16482: a method is called through a receiver the relation resolved:
     // a local bound to `new C()`, the class itself for a static, or an inline
     // `new C(...)`, which the assertion loop rewrites to one placeholder
@@ -7586,24 +7616,13 @@ pub(crate) fn owner_namespace_receivers(
     // RIPR-SPEC-0243 rule 5: a default import of a module whose `export
     // default { owner }` object holds the owner is the receiver of
     // `local.owner(...)`, exactly as a namespace import is.
-    if owner.default_object_member {
+    if owner.default_object_keys.contains(&owner.name) {
         receivers.extend(
             test.imports_in_file
                 .iter()
                 .filter(|import| {
-                    !import.namespace
-                        && import.imported.as_deref() == Some("default")
-                        && test
-                            .default_member_only_locals_in_file
-                            .iter()
-                            .any(|(local, member)| *local == import.local && *member == owner.name)
-                        && !test
-                            .default_member_only_locals_in_file
-                            .iter()
-                            .any(|(local, member)| {
-                                *local == import.local
-                                    && owner.default_object_unsafe_siblings.contains(member)
-                            })
+                    super::related_tests::default_object_call_keys(import, test, owner)
+                        .any(|key| key == owner.name)
                         && import_source_matches_owner(
                             import,
                             &test.file,
