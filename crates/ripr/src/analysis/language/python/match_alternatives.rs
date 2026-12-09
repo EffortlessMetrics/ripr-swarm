@@ -565,10 +565,21 @@ pub(super) fn missing(
             && new.reaches(&a.value)
             && old.selects(&a.value) != new.selects(&a.value)
     });
-    Some(missing_evidence(&new.subject, discriminator))
+    Some(missing_evidence(
+        &new.subject,
+        discriminator,
+        format!(
+            "No strong related test row establishes that this edit changes the arm selected by `match {}`. Check earlier arms and pin the result for a distinguishing input",
+            new.subject
+        ),
+    ))
 }
 
-fn missing_evidence(subject: &str, missing: Option<&Alternative>) -> PythonBoundaryEvidence {
+fn missing_evidence(
+    subject: &str,
+    missing: Option<&Alternative>,
+    reason: String,
+) -> PythonBoundaryEvidence {
     let discriminator = missing.map(|a| {
         let op = if matches!(a.value, Constant::Bool(_) | Constant::None) {
             "is"
@@ -580,10 +591,7 @@ fn missing_evidence(subject: &str, missing: Option<&Alternative>) -> PythonBound
     PythonBoundaryEvidence {
         activation: BoundaryActivation::Missing,
         observed_calls: Default::default(),
-        reason: format!(
-            "No strong related test row establishes that this edit changes the arm selected by `match {}`. Check earlier arms and pin the result for a distinguishing input",
-            subject
-        ),
+        reason,
         discriminator,
         observed_values: Vec::new(),
     }

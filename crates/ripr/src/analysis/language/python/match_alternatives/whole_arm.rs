@@ -163,6 +163,13 @@ impl WholeArmEdit {
             .literals
             .iter()
             .find(|alternative| outcomes(&alternative.value).is_some());
-        Some(missing_evidence(&case.subject, missing))
+        Some(missing_evidence(
+            &case.subject,
+            missing,
+            format!(
+                "No strong related test row pins different results with and without this whole arm of `match {}`. Check which arm takes the input on each side",
+                case.subject
+            ),
+        ))
     }
 }

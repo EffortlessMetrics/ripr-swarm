@@ -13,6 +13,14 @@
     {
       "type": "expected_class",
       "class": "exposed"
+    },
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_oracle",
+      "kind": "exact_value",
+      "strength": "strong"
     }
   ]
 }

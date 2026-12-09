@@ -13,6 +13,12 @@
     {
       "type": "expected_class",
       "class": "weakly_exposed"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "must_not_report_clean"
     }
   ]
 }
