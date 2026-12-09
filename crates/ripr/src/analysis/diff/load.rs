@@ -1709,24 +1709,47 @@ fn default_base_failure_context(root: &Path, git_timeout: Option<Duration>) -> S
             .unwrap_or_default()
     };
     let current = git_lines(&["symbolic-ref", "--quiet", "--short", "HEAD"]);
-    let others = git_lines(&[
+    let refs = git_lines(&[
         "for-each-ref",
-        "--format=%(refname)",
+        "--format=%(refname) %(symref)",
         "refs/heads",
         "refs/remotes",
-    ])
-    .into_iter()
-    // Full ref names, shortened here: `%(refname:short)` abbreviates any
-    // remote's `HEAD` pointer to the bare remote name, which is no branch.
-    .filter(|name| !name.ends_with("/HEAD"))
-    .filter_map(|name| {
+    ]);
+    let short_branch = |name: &str| {
         name.strip_prefix("refs/heads/")
             .or_else(|| name.strip_prefix("refs/remotes/"))
             .map(str::to_string)
-    })
-    // The current branch cannot be its own base.
-    .filter(|name| !current.contains(name))
-    .collect::<Vec<_>>();
+    };
+    // A remote's `HEAD` names that remote's default branch (`upstream/HEAD`
+    // -> `upstream/main` when the clone's remote is not called `origin`).
+    let remote_defaults = refs
+        .iter()
+        .filter_map(|line| line.split_once(' '))
+        .filter(|(name, _)| name.ends_with("/HEAD"))
+        .filter_map(|(_, target)| short_branch(target))
+        .collect::<Vec<_>>();
+    let mut others = refs
+        .iter()
+        .map(|line| line.split_once(' ').map_or(line.as_str(), |(name, _)| name))
+        // Full ref names, shortened here: `%(refname:short)` abbreviates any
+        // remote's `HEAD` pointer to the bare remote name, which is no branch.
+        .filter(|name| !name.ends_with("/HEAD"))
+        .filter_map(short_branch)
+        // The current branch cannot be its own base.
+        .filter(|name| !current.contains(name))
+        .collect::<Vec<_>>();
+    // Offer the likeliest base first: a remote's default branch, then any
+    // `main`/`master`, then the rest in ref order. Alphabetical order alone
+    // made `upstream/base` the example ahead of `upstream/main`.
+    others.sort_by_key(|name| {
+        if remote_defaults.contains(name) {
+            0
+        } else if matches!(name.rsplit('/').next(), Some("main" | "master")) {
+            1
+        } else {
+            2
+        }
+    });
     // `base...HEAD` needs a merge base, so only a branch that shares history
     // with HEAD is offered as a working `--base`. The probe is bounded; past
     // the cap, "no branch shares history" would be unproven, so it stays
