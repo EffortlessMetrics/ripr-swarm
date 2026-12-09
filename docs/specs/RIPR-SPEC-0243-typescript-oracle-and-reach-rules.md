@@ -2769,6 +2769,19 @@ the masker.
     `delete (Cached as any).prototype.value`), and rebinds spelled through
     `eval`.
 
+### Loop-count witness among module siblings (#18313)
+
+The bounded node:test retry-loop count witness reads the exact retry owner
+inside its module, not only a file that is exactly the owner. The module holds
+that owner as one exported function; every other top-level statement must be
+an inert sibling by the same whitelist as the counted removal witness above
+(imports other than namespace imports, and function, class, variable, type
+alias and interface declarations, optionally exported). A sibling naming the
+owner or `eval`, `exports`, `module` or `require`, spelling a name with a
+unicode escape, running code at load, re-exporting, default exporting or
+failing to parse keeps the `static_unknown` abstention. Comments are not
+statements and never matter.
+
 ### Counted removal receiver witness (#10157)
 
 This bounded successor to #9667's removed-call rule 19 adds call-deletion
@@ -2784,10 +2797,18 @@ a direct exported const binding with an unshadowed named import resolved to the 
 through the existing import resolver. Parsed declarations handle legal
 whitespace. Reassignment, enclosing shadows, reset/restore, intervening calls,
 conditional execution and unresolved identity withhold this additional credit.
-The owner module contains only the direct exported function and optional
-receiver object; the test file contains only trusted imports and one direct,
-two-argument `test` registration with a literal title. Extra setup/imports,
-suites and sibling functions/tests are outside this bounded witness.
+The owner module holds the direct exported function and, when the receiver is
+a module object, that one exported const object. For #18313 comments, imports
+and other inert top-level declarations (function, class, variable, type alias
+or interface declarations, optionally exported) may sit beside them, provided
+their text names neither the owner nor the receiver and none reaches for
+`eval`, `exports`, `module` or `require`, spells a name with a unicode escape,
+or is a namespace import. Expression statements (code that runs at load),
+re-exports, export lists, default exports, enums, a second receiver
+declaration and any sibling that mentions the owner or receiver keep the
+conservative verdict. The test file contains only trusted imports and one
+direct, two-argument `test` registration with a literal title. Extra
+setup/imports, suites and sibling tests are outside this bounded witness.
 Nonreceiver arguments must be primitive literals; owner statements cannot
 replace the receiver or invoke opaque code. Removed-call identifier arguments
 must be initialized parameters or admitted earlier locals at the unique changed
