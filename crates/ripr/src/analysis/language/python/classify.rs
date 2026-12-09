@@ -664,7 +664,8 @@ fn classify_change_for_owner_inner<'a>(
     // (#5572). Every consumer below — the public rows, sink alignment, the
     // error-path / boundary / changed-default gates and the `test_oracle`
     // evidence — reads that one selection.
-    let focus = PythonAssertionFocus::for_change(family.clone(), line_text, old_line_text);
+    let focus = PythonAssertionFocus::for_change(family.clone(), line_text, old_line_text)
+        .with_owner_source(owner_source, line);
     let mut related_candidates = match related.as_deref_mut() {
         Some(memo) => memo.candidates(owner, all_tests),
         None => related_test_candidates(owner, all_tests),
