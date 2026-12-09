@@ -14,7 +14,7 @@
       "id": "probe:src_limits.ts:typescript_preview:c71c6b41",
       "canonical_gap_id": "gap:typescript:typescript_preview:c71c6b41",
       "classification": "weakly_exposed",
-      "severity": "warning",
+      "severity": "note",
       "confidence": 0.40,
       "confidence_basis": [
         {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (TypeScript)"},
@@ -165,7 +165,7 @@
       "id": "probe:src_limits.ts:typescript_preview:edfdf851",
       "canonical_gap_id": "gap:typescript:typescript_preview:edfdf851",
       "classification": "weakly_exposed",
-      "severity": "warning",
+      "severity": "note",
       "confidence": 0.40,
       "confidence_basis": [
         {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (TypeScript)"},
@@ -316,7 +316,7 @@
       "id": "probe:src_limits.ts:typescript_preview:b3ca8e4b",
       "canonical_gap_id": "gap:typescript:typescript_preview:b3ca8e4b",
       "classification": "weakly_exposed",
-      "severity": "warning",
+      "severity": "note",
       "confidence": 0.40,
       "confidence_basis": [
         {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (TypeScript)"},
@@ -467,7 +467,7 @@
       "id": "probe:src_limits.ts:typescript_preview:e73535f4",
       "canonical_gap_id": "gap:typescript:typescript_preview:e73535f4",
       "classification": "weakly_exposed",
-      "severity": "warning",
+      "severity": "note",
       "confidence": 0.40,
       "confidence_basis": [
         {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (TypeScript)"},
@@ -618,7 +618,7 @@
       "id": "probe:src_limits.ts:typescript_preview:4de4af75",
       "canonical_gap_id": "gap:typescript:typescript_preview:4de4af75",
       "classification": "weakly_exposed",
-      "severity": "warning",
+      "severity": "note",
       "confidence": 0.40,
       "confidence_basis": [
         {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (TypeScript)"},
@@ -769,7 +769,7 @@
       "id": "probe:src_limits.ts:typescript_preview:9048dd58",
       "canonical_gap_id": "gap:typescript:typescript_preview:9048dd58",
       "classification": "weakly_exposed",
-      "severity": "warning",
+      "severity": "note",
       "confidence": 0.40,
       "confidence_basis": [
         {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (TypeScript)"},
@@ -920,7 +920,7 @@
       "id": "probe:src_limits.ts:typescript_preview:963448c8",
       "canonical_gap_id": "gap:typescript:typescript_preview:963448c8",
       "classification": "weakly_exposed",
-      "severity": "warning",
+      "severity": "note",
       "confidence": 0.40,
       "confidence_basis": [
         {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (TypeScript)"},
@@ -1071,7 +1071,7 @@
       "id": "probe:src_limits.ts:typescript_preview:44074a4c",
       "canonical_gap_id": "gap:typescript:typescript_preview:44074a4c",
       "classification": "weakly_exposed",
-      "severity": "warning",
+      "severity": "note",
       "confidence": 0.40,
       "confidence_basis": [
         {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (TypeScript)"},
@@ -1222,7 +1222,7 @@
       "id": "probe:src_limits.ts:typescript_preview:b1f7586f",
       "canonical_gap_id": "gap:typescript:typescript_preview:b1f7586f",
       "classification": "weakly_exposed",
-      "severity": "warning",
+      "severity": "note",
       "confidence": 0.40,
       "confidence_basis": [
         {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (TypeScript)"},
@@ -1373,7 +1373,7 @@
       "id": "probe:src_limits.ts:typescript_preview:b4cb9ccc",
       "canonical_gap_id": "gap:typescript:typescript_preview:b4cb9ccc",
       "classification": "weakly_exposed",
-      "severity": "warning",
+      "severity": "note",
       "confidence": 0.40,
       "confidence_basis": [
         {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (TypeScript)"},
@@ -1524,7 +1524,7 @@
       "id": "probe:src_limits.ts:typescript_preview:873e8038",
       "canonical_gap_id": "gap:typescript:typescript_preview:873e8038",
       "classification": "weakly_exposed",
-      "severity": "warning",
+      "severity": "note",
       "confidence": 0.40,
       "confidence_basis": [
         {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (TypeScript)"},
@@ -1675,7 +1675,7 @@
       "id": "probe:src_limits.ts:typescript_preview:42193050",
       "canonical_gap_id": "gap:typescript:typescript_preview:42193050",
       "classification": "weakly_exposed",
-      "severity": "warning",
+      "severity": "note",
       "confidence": 0.40,
       "confidence_basis": [
         {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (TypeScript)"},

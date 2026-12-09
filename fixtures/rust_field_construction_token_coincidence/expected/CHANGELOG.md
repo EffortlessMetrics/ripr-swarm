@@ -556,3 +556,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_field_construction_token_coincidence (47)
+
+Reason:
+RIPR-SPEC-0152: #17794 check JSON severity is the effective finding severity (unconfirmed reach or base-side warning reads note)
+
+Command:
+`cargo xtask goldens bless rust_field_construction_token_coincidence --reason "..."`
+
+Updated:
+- `expected/check.json`

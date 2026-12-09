@@ -475,3 +475,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — ts_domock_relation_gate (40)
+
+Reason:
+RIPR-SPEC-0152: #17794 check JSON severity is the effective finding severity (unconfirmed reach or base-side warning reads note)
+
+Command:
+`cargo xtask goldens bless ts_domock_relation_gate --reason "..."`
+
+Updated:
+- `expected/check.json`

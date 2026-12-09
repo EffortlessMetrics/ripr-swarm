@@ -92,3 +92,14 @@ Command:
 Updated:
 - `expected/sarif.json`
 - `expected/github.txt`
+
+## Pending — python_patched_callee_reachable_unrevealed (8)
+
+Reason:
+RIPR-SPEC-0152: #17794 check JSON severity is the effective finding severity (unconfirmed reach or base-side warning reads note)
+
+Command:
+`cargo xtask goldens bless python_patched_callee_reachable_unrevealed --reason "..."`
+
+Updated:
+- `expected/check.json`

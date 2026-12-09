@@ -1038,3 +1038,14 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — typescript_probe_facts (53)
+
+Reason:
+RIPR-SPEC-0152: #17794 check JSON severity is the effective finding severity (unconfirmed reach or base-side warning reads note)
+
+Command:
+`cargo xtask goldens bless typescript_probe_facts --reason "..."`
+
+Updated:
+- `expected/check.json`

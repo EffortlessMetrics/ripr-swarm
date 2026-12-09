@@ -666,3 +666,14 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — owner_return_pin_identity_traps (56)
+
+Reason:
+RIPR-SPEC-0152: #17794 check JSON severity is the effective finding severity (unconfirmed reach or base-side warning reads note)
+
+Command:
+`cargo xtask goldens bless owner_return_pin_identity_traps --reason "..."`
+
+Updated:
+- `expected/check.json`

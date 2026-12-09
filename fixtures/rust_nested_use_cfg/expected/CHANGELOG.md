@@ -308,3 +308,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_nested_use_cfg (26)
+
+Reason:
+RIPR-SPEC-0152: #17794 check JSON severity is the effective finding severity (unconfirmed reach or base-side warning reads note)
+
+Command:
+`cargo xtask goldens bless rust_nested_use_cfg --reason "..."`
+
+Updated:
+- `expected/check.json`

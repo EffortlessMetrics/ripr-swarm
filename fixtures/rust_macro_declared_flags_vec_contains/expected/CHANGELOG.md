@@ -78,3 +78,14 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — rust_macro_declared_flags_vec_contains (8)
+
+Reason:
+RIPR-SPEC-0152: #17794 check JSON severity is the effective finding severity (unconfirmed reach or base-side warning reads note)
+
+Command:
+`cargo xtask goldens bless rust_macro_declared_flags_vec_contains --reason "..."`
+
+Updated:
+- `expected/check.json`

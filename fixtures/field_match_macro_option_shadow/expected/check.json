@@ -121,7 +121,7 @@
 
       },
       "classification": "weakly_exposed",
-      "severity": "warning",
+      "severity": "note",
       "confidence": 0.92,
       "probe": {
         "id": "probe:src_lib.rs:match_arm:26dbc5a7",
@@ -223,7 +223,7 @@
 
       },
       "classification": "reachable_unrevealed",
-      "severity": "warning",
+      "severity": "note",
       "confidence": 0.66,
       "probe": {
         "id": "probe:src_lib.rs:return_value:377f287f",

@@ -661,3 +661,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — decimal_field_observer_non_member_access (56)
+
+Reason:
+RIPR-SPEC-0152: #17794 check JSON severity is the effective finding severity (unconfirmed reach or base-side warning reads note)
+
+Command:
+`cargo xtask goldens bless decimal_field_observer_non_member_access --reason "..."`
+
+Updated:
+- `expected/check.json`

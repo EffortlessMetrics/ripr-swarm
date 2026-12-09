@@ -12,3 +12,15 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — err_else_if_inserted_arm_control (2)
+
+Reason:
+RIPR-SPEC-0152: #17794 check JSON severity is the effective finding severity (unconfirmed reach or base-side warning reads note)
+
+Command:
+`cargo xtask goldens bless err_else_if_inserted_arm_control --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

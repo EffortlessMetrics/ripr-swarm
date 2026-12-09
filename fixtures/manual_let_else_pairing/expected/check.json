@@ -24,7 +24,7 @@
 
       },
       "classification": "no_static_path",
-      "severity": "warning",
+      "severity": "note",
       "confidence": 0.48,
       "probe": {
         "id": "probe:build.rs:match_arm:31fe6477",
@@ -161,7 +161,7 @@
 
       },
       "classification": "no_static_path",
-      "severity": "warning",
+      "severity": "note",
       "confidence": 0.35,
       "probe": {
         "id": "probe:build.rs:static_unknown:fe80a74b",
@@ -218,7 +218,7 @@
     {
       "id": "probe:src_display.rs:match_arm:334ca474",
       "classification": "no_static_path",
-      "severity": "warning",
+      "severity": "note",
       "confidence": 0.48,
       "probe": {
         "id": "probe:src_display.rs:match_arm:334ca474",
@@ -416,7 +416,7 @@
     {
       "id": "probe:src_eval.rs:match_arm:25419150",
       "classification": "no_static_path",
-      "severity": "warning",
+      "severity": "note",
       "confidence": 0.48,
       "probe": {
         "id": "probe:src_eval.rs:match_arm:25419150",
@@ -614,7 +614,7 @@
     {
       "id": "probe:src_eval.rs:match_arm:9a46f85f",
       "classification": "no_static_path",
-      "severity": "warning",
+      "severity": "note",
       "confidence": 0.48,
       "probe": {
         "id": "probe:src_eval.rs:match_arm:9a46f85f",
@@ -743,7 +743,7 @@
     {
       "id": "probe:src_eval.rs:return_value:5f07a3ca",
       "classification": "no_static_path",
-      "severity": "warning",
+      "severity": "note",
       "confidence": 0.40,
       "probe": {
         "id": "probe:src_eval.rs:return_value:5f07a3ca",
@@ -1197,7 +1197,7 @@
     {
       "id": "probe:src_eval.rs:match_arm:e235e097",
       "classification": "no_static_path",
-      "severity": "warning",
+      "severity": "note",
       "confidence": 0.48,
       "probe": {
         "id": "probe:src_eval.rs:match_arm:e235e097",
@@ -1262,7 +1262,7 @@
     {
       "id": "probe:src_eval.rs:return_value:43f5327f",
       "classification": "no_static_path",
-      "severity": "warning",
+      "severity": "note",
       "confidence": 0.40,
       "probe": {
         "id": "probe:src_eval.rs:return_value:43f5327f",
@@ -1407,7 +1407,7 @@
 
       },
       "classification": "infection_unknown",
-      "severity": "warning",
+      "severity": "note",
       "confidence": 0.43,
       "probe": {
         "id": "probe:src_impls.rs:match_arm:fe7f100b",
@@ -1476,7 +1476,7 @@
 
       },
       "classification": "infection_unknown",
-      "severity": "warning",
+      "severity": "note",
       "confidence": 0.35,
       "probe": {
         "id": "probe:src_impls.rs:return_value:812ee51b",
@@ -1545,7 +1545,7 @@
 
       },
       "classification": "infection_unknown",
-      "severity": "warning",
+      "severity": "note",
       "confidence": 0.43,
       "probe": {
         "id": "probe:src_impls.rs:match_arm:6099d08e",

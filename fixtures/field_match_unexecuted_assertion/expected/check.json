@@ -139,7 +139,7 @@
 
       },
       "classification": "reachable_unrevealed",
-      "severity": "warning",
+      "severity": "note",
       "confidence": 0.79,
       "probe": {
         "id": "probe:src_lib.rs:match_arm:177cb929",
@@ -255,7 +255,7 @@
 
       },
       "classification": "reachable_unrevealed",
-      "severity": "warning",
+      "severity": "note",
       "confidence": 0.66,
       "probe": {
         "id": "probe:src_lib.rs:return_value:afaabce9",
