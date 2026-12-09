@@ -22,10 +22,11 @@
 //! The read is narrow. Only a `ModuleFunction` owner (a module-scope value
 //! whose initializer is not a function, so it runs at load) counts, and only a
 //! load whose purpose is the effect: a literal `require("..")` or
-//! `import("..")` call in the test body, or a bare `import ".."` in the test
-//! file, that resolves to the owner's module. A named import that only reads
-//! another export keeps today's reading. A test file that mocks the owner's
-//! module loads the mock, so it does not count.
+//! `import("..")` call in the test body that resolves to the owner's module.
+//! A named import that only reads another export keeps today's reading. A
+//! top-level bare `import ".."` is not read yet: the test-file import facts
+//! do not record imports without bindings. A test file that mocks the
+//! owner's module loads the mock, so it does not count.
 
 use super::*;
 
@@ -58,21 +59,10 @@ pub(crate) fn test_loading_owner_module<'t>(
         {
             return None;
         }
-        let body_load = load_call_specifiers(&test.body_text)
+        load_call_specifiers(&test.body_text)
             .into_iter()
             .find(|(_, specifier)| resolves(test, specifier))
-            .map(|(call, specifier)| format!("{call}(\"{specifier}\")"));
-        let bare_import = || {
-            test.imports_in_file
-                .iter()
-                .find(|import| {
-                    import.imported.is_none() && !import.namespace && resolves(test, &import.source)
-                })
-                .map(|import| format!("import \"{}\"", import.source))
-        };
-        body_load
-            .or_else(bare_import)
-            .map(|spelling| (test, spelling))
+            .map(|(call, specifier)| (test, format!("{call}(\"{specifier}\")")))
     })
 }
 

@@ -52,20 +52,6 @@ fn a_test_that_requires_the_module_makes_the_value_unknown() -> Result<(), Strin
 }
 
 #[test]
-fn a_bare_import_of_the_module_makes_the_value_unknown() -> Result<(), String> {
-    let test = "import \"../scripts/cli\";\ntest(\"loads\", () => {\n  expect(1).toBe(1);\n});\n";
-    let finding = watch_finding("load-bare-import", test)?;
-    assert_eq!(finding.class, ExposureClass::StaticUnknown);
-    assert!(
-        finding
-            .missing
-            .join("\n")
-            .contains("`import \"../scripts/cli\"`")
-    );
-    Ok(())
-}
-
-#[test]
 fn a_test_that_mocks_or_skips_the_module_keeps_no_static_path() -> Result<(), String> {
     for (label, test) in [
         (
