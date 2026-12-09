@@ -378,14 +378,18 @@ fn suggested_assertion_shape(
 /// (`typescript_package_root`, #5439), reused as-is. `None` for a root-level
 /// package (`.`), so root-level output stays unchanged. A root that is not a
 /// plain relative path is never rooted: it yields `None`, not a `cd` outside
-/// the selected root.
+/// the selected root. The rooted `(cd -- <dir> && ...)` form is POSIX shell
+/// syntax, so Windows keeps the root-relative route, as nested Python does.
 pub(crate) fn typescript_nested_verify_cwd(finding: &Finding) -> Option<String> {
+    if cfg!(windows) {
+        return None;
+    }
     let dir = evidence_value(finding, "typescript_package_root: ")?;
     let path = std::path::Path::new(dir);
     let plain = path
         .components()
         .all(|part| matches!(part, std::path::Component::Normal(_)));
-    (dir != "." && plain).then(|| dir.to_string())
+    (!dir.is_empty() && dir != "." && plain).then(|| dir.to_string())
 }
 
 fn evidence_value<'a>(finding: &'a Finding, prefix: &str) -> Option<&'a str> {

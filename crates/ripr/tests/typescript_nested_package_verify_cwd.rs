@@ -49,6 +49,10 @@ fn write(root: &Path, file: &str, text: &str) -> Result<(), String> {
 /// `pro` rate of `<package>/src/price.ts`. `package` is `""` for a root-level
 /// package or a nested directory such as `web/packages/a`.
 fn materialize(package: &str) -> Result<(TempDirGuard, PathBuf), String> {
+    materialize_with(package, PACKAGE)
+}
+
+fn materialize_with(package: &str, package_json: &str) -> Result<(TempDirGuard, PathBuf), String> {
     let launch = std::env::temp_dir().join(format!(
         "ripr-ts-nested-verify-cwd-{}-{}",
         std::process::id(),
@@ -66,7 +70,7 @@ fn materialize(package: &str) -> Result<(TempDirGuard, PathBuf), String> {
     std::fs::create_dir_all(&root).map_err(|error| format!("create root: {error}"))?;
     write(&root, "ripr.toml", CONFIG)?;
     write(&root, "README.md", "monorepo\n")?;
-    write(&root, &at("package.json"), PACKAGE)?;
+    write(&root, &at("package.json"), package_json)?;
     write(&root, &at("package-lock.json"), "{}")?;
     write(&root, &at("src/price.ts"), PRICE_BASE)?;
     write(&root, &at("test/price.test.ts"), TEST)?;
@@ -219,5 +223,104 @@ fn root_level_package_verify_stays_unrooted() -> Result<(), String> {
     let human = check(&root, "human")?;
     assert!(human.contains(&format!("run `{RAW}`")), "{human}");
     assert!(!human.contains("cd --"), "{human}");
+    Ok(())
+}
+
+#[test]
+fn selected_root_below_the_repository_roots_the_cwd_at_that_root() -> Result<(), String> {
+    let (_guard, root) = materialize("web/packages/a")?;
+    let json = ripr(
+        &root,
+        &[
+            "check", "--quiet", "--root", "web", "--base", "HEAD~1", "--format", "json",
+        ],
+    )?;
+    let finding = finding(&json)?;
+    // Relative to the selected root `web`, not to the repository root.
+    assert_eq!(
+        finding["typescript_preview_card"]["verify"]["cwd"], "packages/a",
+        "{json}"
+    );
+    assert_eq!(
+        finding["typescript_repair_packet"]["verify_cwd"], "packages/a",
+        "{json}"
+    );
+    assert_eq!(
+        finding["typescript_preview_card"]["verify"]["command"], RAW,
+        "{json}"
+    );
+    assert!(!json.contains("web/packages"), "{json}");
+    Ok(())
+}
+
+#[test]
+fn review_comments_root_the_command_once_and_never_double_wrap() -> Result<(), String> {
+    let (_guard, root) = materialize("web/packages/a")?;
+    let out = root.join("comments.json");
+    let json = check(&root, "json")?;
+    std::fs::write(root.join("check-output.json"), &json)
+        .map_err(|error| format!("write check JSON: {error}"))?;
+    ripr(
+        &root,
+        &[
+            "reports",
+            "gap-ledger",
+            "--check-output",
+            "check-output.json",
+            "--root",
+            ".",
+            "--out",
+            "ledger.json",
+        ],
+    )?;
+    ripr(
+        &root,
+        &[
+            "review-comments",
+            "--root",
+            ".",
+            "--gap-ledger",
+            "ledger.json",
+            "--base",
+            "HEAD~1",
+            "--head",
+            "HEAD",
+            "--out",
+            "comments.json",
+        ],
+    )?;
+    let text =
+        std::fs::read_to_string(&out).map_err(|error| format!("read review comments: {error}"))?;
+    assert!(
+        text.contains(&format!("(cd -- ./web/packages/a && {RAW})")),
+        "rooted verify in review comments:\n{text}"
+    );
+    assert!(!text.contains("cd -- web/packages/a && (cd"), "{text}");
+    assert_eq!(
+        text.matches("cd --").count(),
+        text.matches("(cd --").count()
+    );
+    assert!(!text.contains("(cd -- ./web/packages/a && (cd"), "{text}");
+    Ok(())
+}
+
+#[test]
+fn nested_package_without_a_verify_command_carries_no_cwd() -> Result<(), String> {
+    // No test runner is declared, so no verify command is evidence-backed;
+    // the package directory alone must not invent a cwd.
+    let (_guard, root) = materialize_with("web/packages/a", "{\"name\":\"pkg\"}")?;
+    let json = check(&root, "json")?;
+    let finding = finding(&json)?;
+    assert!(
+        finding["typescript_preview_card"]["verify"]["command"].is_null(),
+        "{json}"
+    );
+    assert!(!json.contains("verify_cwd"), "{json}");
+    assert!(
+        finding["typescript_preview_card"]["verify"]
+            .get("cwd")
+            .is_none(),
+        "{json}"
+    );
     Ok(())
 }

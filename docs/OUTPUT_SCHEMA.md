@@ -3174,7 +3174,9 @@ The evidence-first fields are additive in schema `0.2`:
   `typescript_repair_packet.verify_cwd` and the gap-ledger `verify_cwd` name
   that directory while the command stays package-relative, and the human
   `verify:` lines and Safe next action print `(cd -- <dir> && <command>)`.
-  A root-level package omits the field and its output is unchanged.
+  A root-level package omits the field and its output is unchanged. On
+  Windows the route stays root-relative and no TypeScript `cwd` or
+  `verify_cwd` is emitted, as for Python.
   In raw `ripr check` output, `receipt.command` may still be `null` because the
   renderer does not know where the caller will save before/after check
   snapshots. Raw check cards include `receipt.guidance`, and pilot projections
@@ -3288,6 +3290,9 @@ The evidence-first fields are additive in schema `0.2`:
     strongest related test, expressed relative to `package_root`. Emitted only
     when at least one of `framework_hint` or `runner_hint` is resolved. When
     emitted, `typescript_preview_card.verify.command` reflects the same value.
+    For a package below the root the optional `typescript_preview_card.verify.cwd`
+    and `typescript_repair_packet.verify_cwd` name that package directory
+    (#18019; not emitted on Windows).
     Command forms (RIPR-SPEC-0085 PR 3):
     `<launch> jest <file>`, `<launch> vitest run <file>`, `bun test <file>`,
     `<launch> ava <file>`, `<launch> mocha <file>`, `node --test <file>`, `npm test -- <file>`,
@@ -3573,7 +3578,8 @@ JSON fields:
   `changed_behavior`, optional `related_test`, `oracle_kind`,
   `oracle_strength`, optional `bun_cross_language_grip`, optional
   `missing_discriminator`, `suggested_assertion_shape`, `static_limits`,
-  nullable `verify.command`, `why_not_actionable`, `repair_route`,
+  nullable `verify.command` (with optional `verify.cwd` for a package below
+  the root, #18019), `why_not_actionable`, `repair_route`,
   `repair_packet_ready`, and `limits`. When `repair_packet_ready` is `true`
   the final `limits` entry reads that the card is an advisory summary and the
   complete repair packet is projected separately (#10709); only a card whose
