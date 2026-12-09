@@ -213,3 +213,60 @@ fn own_line_receiver_carries_reach_and_no_forwarding() -> Result<(), String> {
     assert!(!chain_forwards_owner_result("unit", &chain));
     Ok(())
 }
+
+/// A library whose `go` calls `unit` with the given call text, and `top`
+/// calls `go` on a constructed receiver (#18009).
+fn args_lib(go_call: &str, extra: &str) -> String {
+    format!(
+        "{TYPE}impl P {{\n    fn go(&self) -> u64 {{\n{go_call}\n    }}\n    fn unit(&self, a: u64, b: u64) -> u64 {{ self.s * a + b }}\n}}\npub fn top(n: u64) -> u64 {{\n{ONE_LINE_TOP}\n}}\n{extra}"
+    )
+}
+
+const ONE_LINE_UNIT_CALL: &str = "        self.unit(1, 2)";
+const WRAPPED_UNIT_CALL: &str = "        self.unit(\n            1,\n            2,\n        )";
+
+#[test]
+fn wrapped_method_call_arguments_link_like_the_one_line_spelling() -> Result<(), String> {
+    expect_chain(&args_lib(ONE_LINE_UNIT_CALL, ""), "one-line control")?;
+    expect_chain(&args_lib(WRAPPED_UNIT_CALL, ""), "wrapped arguments")?;
+    // One hop: the wrapped call links `go` and carries its arguments.
+    let (_, chain) = hops_above_unit(&[("src/lib.rs", &args_lib(WRAPPED_UNIT_CALL, ""))])?;
+    let go = chain
+        .hops
+        .iter()
+        .find(|hop| hop.caller.name == "go")
+        .ok_or("go hop")?;
+    assert_eq!(go.arguments, ["1", "2"]);
+    Ok(())
+}
+
+#[test]
+fn wrapped_direct_call_arguments_link_like_the_one_line_spelling() -> Result<(), String> {
+    let source = |call: &str| {
+        format!(
+            "pub fn unit(a: u64, b: u64) -> u64 {{ a + b }}\npub fn go() -> u64 {{\n{call}\n}}\npub fn top(n: u64) -> u64 {{\n    go() + n\n}}\n"
+        )
+    };
+    for (label, call) in [
+        ("one-line", "    unit(1, 2)"),
+        ("wrapped", "    unit(\n        1,\n        2,\n    )"),
+    ] {
+        let (names, chain) = hops_above_unit(&[("src/lib.rs", &source(call))])?;
+        assert_eq!(names, ["go", "top"], "{label}: {chain:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn wrapped_call_to_an_unrelated_same_named_function_stays_unlinked() -> Result<(), String> {
+    // A free `unit` of different arity makes the callee name ambiguous, so
+    // the wrapped call must not bind to the method.
+    let extra = "pub fn unit(only: u64) -> u64 { only }\n";
+    let (names, chain) = hops_above_unit(&[("src/lib.rs", &args_lib(WRAPPED_UNIT_CALL, extra))])?;
+    assert!(names.is_empty(), "{chain:?}");
+    // A wrapped call whose list never closes is not a call site.
+    let unclosed = args_lib("        self.unit(\n            1,\n            2,", "");
+    let (names, _) = hops_above_unit(&[("src/lib.rs", &unclosed)])?;
+    assert!(!names.contains(&"go".to_string()));
+    Ok(())
+}

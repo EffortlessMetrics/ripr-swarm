@@ -953,7 +953,8 @@ pub(crate) fn call_sites(
         // under the bare callee name, and name identity is not callee
         // identity. Only a direct free-function call site may bind.
         if is_direct_call_site(&call.text, callee_name) {
-            let arguments = split_call_arguments_text(&call.text, callee_name)?;
+            let arguments = direct_call_paren(&call.text, callee_name)
+                .and_then(|paren| call_arguments(caller, call, paren))?;
             sites.push((call.text.to_string(), arguments));
             continue;
         }
@@ -979,7 +980,7 @@ pub(crate) fn call_sites(
         {
             continue;
         }
-        let arguments = split_call_arguments_at_paren(&call.text, paren)?;
+        let arguments = call_arguments(caller, call, paren)?;
         sites.push((call.text.to_string(), arguments));
     }
     (!sites.is_empty()).then_some(sites)
@@ -1064,6 +1065,38 @@ pub(crate) fn split_call_arguments_text(text: &str, callee_name: &str) -> Option
     }
     None
 }
+
+/// The argument texts of `call`, whose argument list opens at byte `paren`
+/// of its recorded source line. A call fact carries only that line, so an
+/// argument list rustfmt wrapped over several lines (`self.unit(\n 1,\n)`)
+/// is completed from the caller's body, the same way the one-line spelling
+/// reads (#18009). The line must be the body's own line at `call.line`.
+pub(super) fn call_arguments(
+    caller: &FunctionSummary,
+    call: &crate::analysis::facts::CallFact,
+    paren: usize,
+) -> Option<Vec<String>> {
+    if let Some(arguments) = split_call_arguments_at_paren(&call.text, paren) {
+        return Some(arguments);
+    }
+    let index = call.line.checked_sub(caller.start_line)?;
+    let mut lines = caller.body.lines().skip(index);
+    if lines.next()?.trim() != call.text.trim() {
+        return None;
+    }
+    let mut text = call.text.to_string();
+    for line in lines.take(MAX_CALL_ARGUMENT_LINES) {
+        text.push('\n');
+        text.push_str(line);
+        if let Some(arguments) = split_call_arguments_at_paren(&text, paren) {
+            return Some(arguments);
+        }
+    }
+    None
+}
+
+/// Bound on how many following lines complete a wrapped argument list.
+const MAX_CALL_ARGUMENT_LINES: usize = 64;
 
 /// Split the argument texts of the call whose argument list opens at
 /// byte `open_paren` in `text` (the method-call form of
