@@ -1361,11 +1361,17 @@ fn manifest_names_an_unrecognised_runner_only_without_a_recognised_one() {
             None,
         ),
         (r#"{"devDependencies":{"tape":"5","zora":"1"}}"#, None),
-        (r#"{"devDependencies":{"@playwright/test":"1","qunit":"1"}}"#, None),
+        (
+            r#"{"devDependencies":{"@playwright/test":"1","qunit":"1"}}"#,
+            None,
+        ),
         (r#"{"devDependencies":{"cypress":"13","qunit":"1"}}"#, None),
         (r#"{"devDependencies":{"jasmine":"5","qunit":"1"}}"#, None),
         (r#"{"devDependencies":{"tap":"18","qunit":"1"}}"#, None),
-        (r#"{"devDependencies":{"@tapjs/core":"1","qunit":"1"}}"#, None),
+        (
+            r#"{"devDependencies":{"@tapjs/core":"1","qunit":"1"}}"#,
+            None,
+        ),
         // A recognised runner beside it may own the reaching tests.
         (r#"{"devDependencies":{"qunit":"1","jest":"29"}}"#, None),
         (
