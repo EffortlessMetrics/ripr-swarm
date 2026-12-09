@@ -32,7 +32,12 @@ pub fn normalize_receipt_lifecycle_state(raw: &str) -> String {
         | "n/a"
         | "none"
         | RECEIPT_NOT_APPLICABLE => RECEIPT_NOT_APPLICABLE.to_string(),
-        other => other.to_string(),
+        // Fail-closed (#18303, same doctrine as #2404): a blank, unrecognized
+        // or differently-spelled token (`verified`, typo, schema drift) does
+        // not confirm a receipt exists, and must never be echoed as if it were
+        // one of the seven canonical states. Known spellings stay
+        // case-insensitive via the lowercase above.
+        _ => RECEIPT_MISSING.to_string(),
     }
 }
 

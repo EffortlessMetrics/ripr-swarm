@@ -15,6 +15,37 @@ fn normalizes_legacy_presence_labels() {
 }
 
 #[test]
+fn unknown_or_blank_receipt_state_fails_closed_to_missing() {
+    // #18303: no pass-through of non-canonical tokens.
+    for raw in [
+        "Verified",
+        "verified",
+        "zz_unmapped_token",
+        "",
+        "   ",
+        "\t\n",
+    ] {
+        assert_eq!(
+            normalize_receipt_lifecycle_state(raw),
+            RECEIPT_MISSING,
+            "`{raw:?}` must fail closed to receipt_missing"
+        );
+    }
+    // Control: known spellings remain case-insensitive and trimmed.
+    assert_eq!(normalize_receipt_lifecycle_state(" Found "), RECEIPT_FOUND);
+    assert_eq!(normalize_receipt_lifecycle_state("STALE"), RECEIPT_STALE);
+    assert_eq!(
+        receipt_lifecycle_state_from_receipt_value(&json!({"receipt_state": "Verified"})),
+        RECEIPT_MISSING
+    );
+    assert_eq!(
+        receipt_lifecycle_state_from_receipt_value(&json!({"summary": {"receipt_state": "  "}})),
+        RECEIPT_MISSING
+    );
+    assert!(!receipt_lifecycle_state_is_present("zz_unmapped_token"));
+}
+
+#[test]
 fn maps_static_movement_to_lifecycle_state() {
     assert_eq!(
         receipt_lifecycle_state_from_movement(Some("improved")),
