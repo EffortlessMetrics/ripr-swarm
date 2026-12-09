@@ -772,21 +772,14 @@ Updated:
 ## Pending — python_adversarial_free_function_module_collision (45)
 
 Reason:
-RIPR-SPEC-0008: GitHub annotation segments end with a period before the next labelled segment (#17342)
+RIPR-SPEC-0028: Python no-path wording says what ripr could not find and asks to check existing tests first (#2379)
 
 Command:
 `cargo xtask goldens bless python_adversarial_free_function_module_collision --reason "..."`
 
 Updated:
-- `expected/github.txt`
-
-## Pending — python_adversarial_free_function_module_collision (46)
-
-Reason:
-RIPR-SPEC-0008: GitHub annotation canonical gap ids are quoted in backticks so the closing period is not copied with the id (#17342)
-
-Command:
-`cargo xtask goldens bless python_adversarial_free_function_module_collision --reason "..."`
-
-Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
+- `expected/sarif.json`
 - `expected/github.txt`
