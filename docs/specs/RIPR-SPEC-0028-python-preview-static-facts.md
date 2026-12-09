@@ -229,6 +229,9 @@ Test discovery:
   carry this one decision; renderers never read the filesystem, and the
   native pytest route accepts only `python`, `.venv/bin/python` or
   `venv/bin/python` as its program
+- Django's `SimpleTestCase`, `TransactionTestCase`, `LiveServerTestCase` and
+  `StaticLiveServerTestCase` are collected as unittest case bases like
+  `TestCase` (#17441)
 - a `src/`-layout project (packages under `src/`, no `src/__init__.py`)
   imports its own package only when something puts it on the import path
   (#15619). When nothing statically does, a pytest route run from that
