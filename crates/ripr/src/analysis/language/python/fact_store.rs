@@ -94,14 +94,16 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// (#12515); older entries lack them, so that pass parsed every such file again.
 /// `34`: each test records the names its file spells outside test functions
 /// (`outside_test_names`, #16973); `33` entries lack them.
-/// `35`: a class-body function records whether it is an alternate constructor
-/// of its class (`constructs_own_class`, #17883); `34` entries lack it, so a
+/// `35`: stored `constant_rebinding` facts (opaque, module_opaque, attributes)
+/// count `patch` as a namespace writer only when it can be mock's (#18112);
+/// `34` entries recorded module-local `patch` names as opaque.
+/// `36`: a class-body function records whether it is an alternate constructor
+/// of its class (`constructs_own_class`, #17883); `35` entries lack it, so a
 /// receiver built through one would stay unbound.
-/// `36`: a plain function records the one class every return constructs
-/// (`returns_only_class`) and a function owner the module's rebound names
-/// without the `patch` identifier (`source_rebound_names`, #18216); `35`
-/// entries lack both, so a module-level factory receiver would stay unbound.
-pub(crate) const PYTHON_FILE_FACT_SCHEMA_VERSION: &str = "36";
+/// `37`: a plain function records the one class every return constructs
+/// (`returns_only_class`, #18216); `36` entries lack it, so a module-level
+/// factory receiver would stay unbound.
+pub(crate) const PYTHON_FILE_FACT_SCHEMA_VERSION: &str = "37";
 
 /// Approximate per-run ceiling on newly persisted fact bytes. The parse
 /// already happened by store time, so exhausting the budget only skips the

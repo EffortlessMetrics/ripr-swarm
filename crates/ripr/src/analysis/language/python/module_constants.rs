@@ -36,6 +36,7 @@ use super::source_facts::parse_module_result;
 use super::source_utils::{SourceText, line_for_range_start, text_for_range};
 use super::{PythonImport, PythonTest, expr_full_name};
 use rustpython_parser::ast::{self, Expr, Ranged, Stmt};
+use rustpython_parser::text_size::TextRange;
 use rustpython_parser::{Mode, Tok, lexer::lex};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -106,20 +107,6 @@ pub(super) fn module_object_bindings(source: &SourceText<'_>, statements: &[Stmt
 /// name is trusted (#14150).
 pub(super) fn module_rebound_names(source: &str, statements: &[Stmt]) -> Vec<String> {
     rebound_names_of(ModuleBindingFacts::of(source, statements))
-}
-
-/// [`module_rebound_names`] for a source module whose factory function and
-/// class a test reaches by name (#18216): the bare identifier `patch` is not
-/// read as a namespace writer, because a source module spells it as an
-/// ordinary attribute or parameter (`self.patch`) and never runs
-/// `unittest.mock.patch` against its own names at import. Every other writer
-/// (`setattr`, `globals`, `exec`, `sys.modules`, ...) still makes it opaque.
-pub(super) fn module_rebound_names_in_source(source: &str, statements: &[Stmt]) -> Vec<String> {
-    let writers: Vec<&str> = DYNAMIC_NAMESPACE_WRITERS
-        .into_iter()
-        .filter(|writer| *writer != "patch")
-        .collect();
-    rebound_names_of(ModuleBindingFacts::of_among(source, statements, &writers))
 }
 
 fn rebound_names_of(facts: ModuleBindingFacts) -> Vec<String> {
@@ -482,11 +469,6 @@ pub(super) struct ModuleBindingFacts {
 impl ModuleBindingFacts {
     /// The module's binding facts over `statements`.
     pub(super) fn of(source: &str, statements: &[Stmt]) -> Self {
-        Self::of_among(source, statements, &DYNAMIC_NAMESPACE_WRITERS)
-    }
-
-    /// [`Self::of`] with the dynamic-writer scan limited to `writers`.
-    fn of_among(source: &str, statements: &[Stmt], writers: &[&str]) -> Self {
         let mut bindings = ScopeBindings::default();
         collect_scope_bindings(statements, &mut bindings);
         let mut globals = Vec::new();
@@ -502,7 +484,7 @@ impl ModuleBindingFacts {
                 .chain(walrus_target_names(source).into_iter().map(str::to_string))
                 .collect(),
             attributes: assigned_attribute_names(statements).into_iter().collect(),
-            opaque: bindings.opaque || writes_namespace_dynamically_among(source, writers),
+            opaque: bindings.opaque || writes_namespace_dynamically(source),
         }
     }
 
@@ -1430,14 +1412,10 @@ fn contains_nested_scope(statements: &[Stmt]) -> bool {
 /// code, so its text still counts, and a module the lexer rejects falls back
 /// to the whole-text scan. A false match only leaves constants unresolved.
 fn writes_namespace_dynamically(source: &str) -> bool {
-    writes_namespace_dynamically_among(source, &DYNAMIC_NAMESPACE_WRITERS)
-}
-
-/// [`writes_namespace_dynamically`] over a chosen set of writer names.
-fn writes_namespace_dynamically_among(source: &str, writers: &[&str]) -> bool {
-    let mentions = |text: &str| {
-        writers
+    let mentions = |text: &str, patch: bool| {
+        DYNAMIC_NAMESPACE_WRITERS
             .iter()
+            .filter(|identifier| patch || **identifier != "patch")
             .any(|identifier| mentions_identifier(text, identifier))
             || text.contains("sys.modules")
     };
@@ -1445,9 +1423,10 @@ fn writes_namespace_dynamically_among(source: &str, writers: &[&str]) -> bool {
     for result in lex(source, Mode::Module) {
         match result {
             Ok(pair) => tokens.push(pair),
-            Err(_) => return mentions(source),
+            Err(_) => return mentions(source, true),
         }
     }
+    let patch_reachable = patch_writer_reachable(&tokens);
     // 0: nothing pending, 1: just read `sys`, 2: just read `sys.`.
     let mut after_sys = 0;
     // An `import` statement binds a name; it writes nothing (#11102).
@@ -1468,7 +1447,10 @@ fn writes_namespace_dynamically_among(source: &str, writers: &[&str]) -> bool {
             Tok::Name { .. }
                 if in_import && !matches!(tokens.get(index + 1), Some((Tok::As, _))) => {}
             Tok::Name { name } => {
-                if writers.contains(&name.as_str()) || (after_sys == 2 && name == "modules") {
+                if (DYNAMIC_NAMESPACE_WRITERS.contains(&name.as_str())
+                    && (name != "patch" || patch_reachable))
+                    || (after_sys == 2 && name == "modules")
+                {
                     return true;
                 }
                 after_sys = usize::from(name == "sys");
@@ -1489,13 +1471,18 @@ fn writes_namespace_dynamically_among(source: &str, writers: &[&str]) -> bool {
                     && !value.trim().contains(char::is_whitespace)
                     && value
                         .split(|c: char| !(c.is_alphanumeric() || c == '_'))
-                        .any(|part| writers.contains(&part)) =>
+                        .any(|part| {
+                            DYNAMIC_NAMESPACE_WRITERS.contains(&part)
+                                && (part != "patch" || patch_reachable)
+                        }) =>
             {
                 return true;
             }
             Tok::String { kind, .. } if kind.is_any_fstring() => {
                 let text = &source[usize::from(range.start())..usize::from(range.end())];
-                if mentions(text) {
+                // `f"{self.patch}"` reads an attribute; it is a writer only
+                // where `patch` can be mock's.
+                if mentions(text, patch_reachable) {
                     return true;
                 }
             }
@@ -1505,6 +1492,53 @@ fn writes_namespace_dynamically_among(source: &str, writers: &[&str]) -> bool {
         line_start = false;
     }
     false
+}
+
+/// Whether `patch` can be `unittest.mock.patch` (or a `mock` / pytest-mock
+/// patcher) in this module (#18112): an import binds the name `patch`, a star
+/// import may, or the module names `mock`, `mocker` or a dynamic importer.
+/// Otherwise `patch` is only a module-local name (a parameter, `def`,
+/// attribute or dict key such as `version.patch`) and writes nothing.
+fn patch_writer_reachable(tokens: &[(Tok, TextRange)]) -> bool {
+    let mut in_import = false;
+    let mut line_start = true;
+    for (token, _) in tokens {
+        match token {
+            Tok::Newline | Tok::Semi => {
+                in_import = false;
+                line_start = true;
+                continue;
+            }
+            Tok::Indent | Tok::Dedent => continue,
+            Tok::Import | Tok::From if line_start => in_import = true,
+            Tok::Star if in_import => return true,
+            Tok::Name { name } => {
+                if (in_import && name == "patch")
+                    || is_mock_marker(name)
+                    || matches!(name.as_str(), "importlib" | "__import__" | "import_module")
+                {
+                    return true;
+                }
+            }
+            Tok::String { value, kind, .. }
+                if !kind.is_any_fstring()
+                    && value
+                        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                        .any(is_mock_marker) =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+        line_start = false;
+    }
+    false
+}
+
+/// `mock`, `mocker` or a pytest-mock fixture spelled `*mocker`
+/// (`class_mocker`, `session_mocker`, `module_mocker`, `package_mocker`).
+fn is_mock_marker(name: &str) -> bool {
+    name == "mock" || name.ends_with("mocker")
 }
 
 const DYNAMIC_NAMESPACE_WRITERS: [&str; 11] = [

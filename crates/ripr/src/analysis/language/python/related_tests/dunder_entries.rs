@@ -87,11 +87,6 @@ pub(in crate::analysis::language::python) struct PythonClassFacts {
     /// extraction like [`Self::module_objects`]; empty when unknown.
     #[serde(default)]
     pub(in crate::analysis::language::python) module_rebound_names: Vec<String>,
-    /// [`Self::module_rebound_names`] read for a source module whose factory
-    /// and class a test reaches by name: the identifier `patch` alone does not
-    /// make the module opaque (#18216). Filled with it; empty when unknown.
-    #[serde(default)]
-    pub(in crate::analysis::language::python) source_rebound_names: Vec<String>,
     /// For a function owner: the names its own body binds (parameters, locals,
     /// walrus targets). None when unknown, which keeps every consumer closed.
     pub(in crate::analysis::language::python) bound_names: Option<Vec<String>>,
@@ -314,7 +309,7 @@ fn module_factories_by_class(
         let rebound = |name: &str| {
             owner
                 .class_facts
-                .source_rebound_names
+                .module_rebound_names
                 .iter()
                 .any(|bound| bound == "*" || bound == name)
         };

@@ -932,7 +932,7 @@ This order is the existing behavior and is normative:
   it, and the module has no dynamic writer (`setattr`, `globals()`,
   `patch`). A writer name that only appears in an `import` statement
   (`from unittest.mock import patch`) is not a write; an aliased import, a
-  call or a decorator using it still is (#11102). A writer inside a `test*` body or an
+  call or a decorator using it still is (#11102). `patch` counts as a writer only when it can be mock's: an import binds the name, a star import may, or the module names `mock`, `mocker` or a dynamic importer; a `patch` that is only a parameter, `def`, attribute or dict key (`version.patch`) writes nothing, so it no longer makes the module opaque (#18112). A writer inside a `test*` body or an
   undecorated module-level helper does not count, because such a body runs only
   when something calls it, after the decorators were applied; a module that
   names that function outside a `test*` or helper body (a call at import, an
@@ -1126,8 +1126,10 @@ its unrebound first parameter); a local bound exactly once to either; or a
 receiver the bound-receiver branch already accepts; or a call of a
 module-level factory function of the class's own file (#18216): undecorated,
 the file's only binding of its name and not rebound or attribute-assigned
-there (a source module the namespace-writer scan reads as opaque, including
-one that spells `patch`, binds nothing), whose every `return` in its own scope
+there (a source module the namespace-writer scan reads as opaque binds
+nothing; `patch` counts only where it can be mock's, so a source module that
+imports it or `mock` and patches its own class is opaque, while `self.patch`
+or a `patch` parameter is not), whose every `return` in its own scope
 is a direct `Cls(..)` of that one top-level plain class, whose last statement
 is a `return`, and which is neither a coroutine nor a generator nor binds the
 class name itself, imported by the test through the owner's module identity
