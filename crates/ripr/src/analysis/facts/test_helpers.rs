@@ -331,6 +331,11 @@ pub(super) fn credit_same_file_assertion_helpers(index: &mut RustIndex) {
                 // parameter at that position is the closure's; other
                 // parameters the helper forwards bare (a span, a subscriber)
                 // receive no call-making closure and are ordinary values.
+                // #17761: the forwarding statement may be cfg-gated, so a
+                // helper with any cfg attribute forwards nothing creditable.
+                if scopes.fns_with_cfg.contains(&helper_key) {
+                    continue;
+                }
                 let Some(closure_position) = call_making_closure_positions(&test.body, &call.name)
                     .and_then(|positions| {
                         let mut positions = positions.into_iter();
@@ -1093,7 +1098,11 @@ fn helper_body_is_plain(
     helper: &FunctionFact,
     callbacks: &[String],
 ) -> bool {
-    (!scopes.fns_with_cfg.contains(helper_key) || cfg_is_statement_only(helper))
+    // #17761: a gated statement is excused only on the plain route; with a
+    // closure parameter the invoking or forwarding statement may be the
+    // gated one, so the callback routes keep the whole-helper refusal.
+    (!scopes.fns_with_cfg.contains(helper_key)
+        || (callbacks.is_empty() && cfg_is_statement_only(helper)))
         && !scopes.fns_with_local_use.contains(helper_key)
         && !scopes.fns_with_deferred_code.contains(helper_key)
         && helper.nested_fn_names.is_empty()

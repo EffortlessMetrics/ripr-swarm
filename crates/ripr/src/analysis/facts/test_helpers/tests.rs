@@ -1041,6 +1041,12 @@ fn closure_callback_helpers_that_may_not_observe_the_closure_grant_nothing()
             "        run_test(true, || gate(11));\n",
         ),
         (
+            // #17761: the gated statement may be the one that runs the closure.
+            "callback invoked only under a cfg-gated statement",
+            "    fn run_test(want: bool, f: impl FnOnce() -> bool) {\n        #[cfg(any())]\n        let _ = f();\n        assert_eq!(want, true);\n    }\n",
+            "        run_test(true, || gate(11));\n",
+        ),
+        (
             "callback invoked only in a loop",
             "    fn run_test(want: bool, f: impl FnOnce() -> bool) {\n        for _ in 0..0 {\n            let _ = f();\n        }\n        assert_eq!(want, true);\n    }\n",
             "        run_test(true, || gate(11));\n",
@@ -1474,6 +1480,29 @@ fn plain_helper_forwarding_a_closure_to_a_same_file_invoker_lends_its_later_asse
         calls(test)
     );
     assert_eq!(forwarded_limit(&index, "boundary")?, None);
+    Ok(())
+}
+
+#[test]
+fn plain_helper_forwarding_a_closure_under_a_cfg_gated_statement_lends_nothing()
+-> Result<(), Box<dyn Error>> {
+    // #17761: a gated statement is excused only on the plain route. Here the
+    // gated statement is the forward itself, so the closure may never run.
+    let index = index_for(&callback_source(
+        &format!(
+            "{SAME_FILE_INVOKER}    fn run_test(want: bool, f: impl FnOnce() -> bool) {{\n        #[cfg(any())]\n        let _ = with_default(f);\n        assert_eq!(want, true);\n    }}\n"
+        ),
+        "        run_test(true, || gate(11));\n",
+    ))?;
+
+    let test = test_named(&index, "boundary")?;
+
+    assert!(
+        assertion_texts(test).is_empty(),
+        "{:?}",
+        assertion_texts(test)
+    );
+    assert!(!calls(test).contains(&"with_default"), "{:?}", calls(test));
     Ok(())
 }
 
