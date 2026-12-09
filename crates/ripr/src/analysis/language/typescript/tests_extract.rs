@@ -1981,12 +1981,19 @@ fn collect_callback_call_writes(
     source: &str,
     out: &mut Vec<(String, ScopeValue)>,
 ) {
-    let textual = |span: oxc_span::Span, out: &mut Vec<(String, ScopeValue)>| {
-        let mut strings = StringLiteralSpans::default();
-        oxc_ast_visit::Visit::visit_expression(&mut strings, &call.callee);
-        for argument in &call.arguments {
+    // One string-literal walk of the call serves every textual slice of it.
+    let mut strings = StringLiteralSpans::default();
+    oxc_ast_visit::Visit::visit_expression(&mut strings, &call.callee);
+    for argument in &call.arguments {
+        if function_body_statements_from_argument(argument).is_none() {
             oxc_ast_visit::Visit::visit_argument(&mut strings, argument);
+        } else if let oxc_ast::ast::Argument::ArrowFunctionExpression(arrow) = argument {
+            oxc_ast_visit::Visit::visit_formal_parameters(&mut strings, &arrow.params);
+        } else if let oxc_ast::ast::Argument::FunctionExpression(function) = argument {
+            oxc_ast_visit::Visit::visit_formal_parameters(&mut strings, &function.params);
         }
+    }
+    let textual = |span: oxc_span::Span, out: &mut Vec<(String, ScopeValue)>| {
         for name in assigned_names_outside_strings(source, span, &strings) {
             out.push((name, ScopeValue::Other));
         }
@@ -7133,18 +7140,20 @@ pub(crate) fn member_replacement_names(source: &str) -> Vec<String> {
     names.into_iter().collect()
 }
 
-/// `true` when `after` (the text following a target) starts a plain or
-/// compound assignment rather than a comparison or an arrow.
 /// Jest/Vitest mock-function state a test reads (`fn.mock.calls[0]`): a
 /// read of the record, never a replacement.
 const MOCK_STATE_READS: [&str; 5] = ["calls", "results", "instances", "contexts", "lastCall"];
 
 /// Whether the file binds a local named `mock` itself (`const mock =
-/// td.object()`, `let mock`, `var mock`) and imports or requires nothing named
-/// `mock`, so a bare `mock` mention is that local value, not a mocking API
-/// (node:test's or bun:test's imported `mock.method(...)`). Fail closed: any
-/// line that imports or requires and mentions the word, or any `mock.`
-/// member access on the bare name, keeps every mention scanned.
+/// td.object()`, `let mock`, `var mock`) and imports nothing named `mock`, so
+/// a bare `mock` mention is that local value, not a mocking API (node:test's
+/// or bun:test's imported `mock.method(...)`). Fail closed, keeping every
+/// mention scanned, when any `import` statement (read to its `from` or `;`,
+/// so a multi-line specifier list counts) mentions the word, when the file
+/// uses `require(` (a destructuring can bind it), when the bare name is
+/// followed by a member access (`mock.method`, `mock\n  .method`), and when
+/// the file writes members through `.prototype`, `Object.assign` or
+/// `Reflect.`, which could install the local onto the owner.
 fn declares_local_mock_binding(source: &str) -> bool {
     let declares = [
         "const mock ",
@@ -7156,36 +7165,48 @@ fn declares_local_mock_binding(source: &str) -> bool {
     ]
     .iter()
     .any(|declaration| source.contains(declaration));
-    if !declares {
+    if !declares
+        || source.contains("require(")
+        || source.contains(".prototype")
+        || source.contains("Object.assign")
+        || source.contains("Reflect.")
+    {
         return false;
     }
-    let mentions_word = |line: &str| {
-        line.match_indices("mock").any(|(at, _)| {
-            line[..at]
+    let mentions_word = |text: &str| {
+        text.match_indices("mock").any(|(at, _)| {
+            text[..at]
                 .chars()
                 .next_back()
                 .is_none_or(|ch| !is_javascript_identifier_char(ch))
-                && line[at + 4..]
+                && text[at + 4..]
                     .chars()
                     .next()
                     .is_none_or(|ch| !is_javascript_identifier_char(ch))
         })
     };
-    let imports_mock = source
-        .lines()
-        .any(|line| (line.contains("import") || line.contains("require")) && mentions_word(line));
-    let bare_member = source.match_indices("mock.").any(|(at, _)| {
-        source[..at]
-            .chars()
-            .next_back()
-            .is_none_or(|ch| !is_javascript_identifier_char(ch) && ch != '.')
+    let imports_mock = source.match_indices("import").any(|(at, _)| {
+        let statement = &source[at..];
+        let end = [statement.find("from"), statement.find(';')]
+            .into_iter()
+            .flatten()
+            .min()
+            .unwrap_or(statement.len());
+        mentions_word(&statement[..end])
+    });
+    let bare_member = source.match_indices("mock").any(|(at, _)| {
+        let before = source[..at].chars().next_back();
+        let after = &source[at + 4..];
+        before.is_none_or(|ch| !is_javascript_identifier_char(ch) && ch != '.')
+            && !after.starts_with(is_javascript_identifier_char)
+            && after.trim_start().starts_with('.')
     });
     !imports_mock && !bare_member
 }
 
 /// Whether the `mock` mention at `idx` (with `rest` after it) cannot replace
-/// a member: a mock-function state read (`fn.mock.calls`), or a non-call
-/// mention of the file's own local `mock` binding
+/// a member: a mock-function state read (`fn.mock.calls`), or a non-call,
+/// non-member mention of the file's own local `mock` binding
 /// ([`declares_local_mock_binding`]). A call (`mock(...)`) is scanned as
 /// before either way.
 fn mock_mention_replaces_nothing(source: &str, idx: usize, rest: &str, local_mock: bool) -> bool {
@@ -7201,9 +7222,11 @@ fn mock_mention_replaces_nothing(source: &str, idx: usize, rest: &str, local_moc
             })
         });
     }
-    local_mock && !rest.trim_start().starts_with('(') && !rest.starts_with('.')
+    local_mock && !rest.trim_start().starts_with(['(', '.'])
 }
 
+/// `true` when `after` (the text following a target) starts a plain or
+/// compound assignment rather than a comparison or an arrow.
 fn assignment_follows(after: &str) -> bool {
     let after = after.trim_start();
     let compound = [

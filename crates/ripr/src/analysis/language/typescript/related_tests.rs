@@ -2197,6 +2197,14 @@ impl ReExportIndex {
         let _ = self.class_barrel_locals.set(locals);
     }
 
+    /// Whether [`Self::rewrite_class_barrel_imports`] followed the test file's
+    /// import bound to `local` out of a barrel.
+    fn import_local_followed_barrel(&self, test: &TypeScriptTest, local: &str) -> bool {
+        self.class_barrel_locals.get().is_some_and(|locals| {
+            locals.contains(&(normalized_path(&test.file), local.to_string()))
+        })
+    }
+
     /// Whether the test reaches the owner's class through an import that
     /// [`Self::rewrite_class_barrel_imports`] followed out of a barrel.
     fn class_import_followed_barrel(
@@ -3437,7 +3445,15 @@ pub(crate) fn owner_call_relation(
                 && import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
                 && import_references_owner_call(import, test, owner)
         });
-        return Some(if through_namespace_reexport {
+        // A factory import the barrel rewrite followed (#18349) reached the
+        // owner through the barrel too, and discloses the hop as it did
+        // before the rewrite.
+        let through_rewritten_barrel = test.imports_in_file.iter().any(|import| {
+            reexport_index.import_local_followed_barrel(test, &import.local)
+                && import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
+                && import_references_owner_call(import, test, owner)
+        });
+        return Some(if through_namespace_reexport || through_rewritten_barrel {
             TypeScriptRelationKind::ReExportChainFollowed
         } else {
             TypeScriptRelationKind::ImportedOwnerCall

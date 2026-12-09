@@ -518,6 +518,88 @@ fn barrel_or_overloaded_factory_that_may_not_build_the_class_stays_unreached() -
     )
 }
 
+/// The factory itself, as a changed function owner, still discloses the
+/// barrel hop after the barrel rewrite follows its import (#18349).
+#[test]
+fn factory_owner_called_through_a_barrel_keeps_the_reexport_relation() -> Result<(), String> {
+    let changed = "export function makeCart(): Cart { return new Cart(); }";
+    let owner = cart(FUNCTION_FACTORY);
+    let line = owner
+        .lines()
+        .position(|line| line == changed)
+        .map(|index| index + 1)
+        .ok_or("the factory line is in the owner")?;
+    let root = ts_unique_tempdir("recv-factory-owner-barrel")?;
+    ts_write_file(&root.join("src/cart.ts"), &owner)?;
+    ts_write_file(&root.join("src/index.ts"), "export * from './cart';\n")?;
+    ts_write_file(
+        &root.join("test/c.test.ts"),
+        &test_file(
+            "import { makeCart } from '../src';",
+            "",
+            "const c = makeCart();",
+        ),
+    )?;
+    let result = TypeScriptAdapter.analyze_diff(
+        &ts_analysis_options(root.clone()),
+        &OraclePolicy::default(),
+        &[changed_with_lines("src/cart.ts", &[(line, changed)])],
+    )?;
+    let _ = std::fs::remove_dir_all(&root);
+    let finding = result
+        .findings
+        .into_iter()
+        .find(|finding| {
+            finding
+                .probe
+                .owner
+                .as_ref()
+                .is_some_and(|owner| owner.0.ends_with("::makeCart"))
+        })
+        .ok_or("expected a finding for `makeCart`")?;
+    let reasons: Vec<_> = finding
+        .related_tests
+        .iter()
+        .map(|related| related.relation_reason)
+        .collect();
+    assert_eq!(
+        reasons,
+        [Some(crate::domain::RelationReason::ReExportChainFollowed)],
+        "the factory owner is reached through the barrel and says so"
+    );
+    Ok(())
+}
+
+/// A local `mock` that may still replace the method keeps refusing: an
+/// imported `mock` API in a multi-line import list (aliased, so no `mock.` or
+/// `mock(` follows the name), and a local installed with `Object.assign`.
+#[test]
+fn local_mock_that_may_replace_the_method_keeps_refusing() -> Result<(), String> {
+    let rows = [
+        (
+            "recv-neg-multiline-imported-mock-alias",
+            "import {\n  makeCart,\n} from '../src/cart';\nimport {\n  mock,\n} from 'node:test';",
+            "const m = mock;\nfunction other() { const mock = 1; return mock; }",
+            "const c = makeCart();\n    m.method(c, 'apply', () => 100);",
+        ),
+        (
+            "recv-neg-local-mock-installed-by-assign",
+            "import { makeCart } from '../src/cart';",
+            "const mock = () => 100;",
+            "const c = makeCart();\n    Object.assign(c, { apply: mock });",
+        ),
+    ];
+    let owner = cart(FUNCTION_FACTORY);
+    for (label, imports, setup, receiver) in rows {
+        assert_no_static_path(
+            label,
+            &[("src/cart.ts", &owner)],
+            &test_file(imports, setup, receiver),
+        )?;
+    }
+    Ok(())
+}
+
 /// A test file that names a local value `mock` (`const mock =
 /// td.object()`) or reads a mock function's record (`fn.mock.calls`)
 /// replaces no member, so the factory receiver still relates; a `vi.mock`
@@ -592,7 +674,34 @@ fn sibling_nested_test_locals_do_not_shadow_the_receiver() -> Result<(), String>
         "recv-neg-nested-callback-assigns-outer-receiver",
         &[("src/cart.ts", &owner)],
         assigned,
-    )
+    )?;
+    // Other ways a nested callback can still write the outer receiver: a
+    // default parameter value, a deeper callback, and `eval`.
+    for (label, write) in [
+        (
+            "recv-neg-nested-default-parameter-write",
+            "[1].forEach((x = (c = { apply: () => 100 } as any)) => x);",
+        ),
+        (
+            "recv-neg-nested-deeper-callback-write",
+            "[1].forEach(() => { [2].map(() => { c = { apply: () => 100 } as any; }); });",
+        ),
+        (
+            "recv-neg-nested-eval-write",
+            "[1].forEach(() => { eval('c = { apply: () => 100 }'); });",
+        ),
+    ] {
+        let source = assigned.replace(
+            "[1].forEach(() => { c = { apply: () => 100 } as any; });",
+            write,
+        );
+        assert!(
+            source.contains(write),
+            "{label}: the write is in the fixture"
+        );
+        assert_no_static_path(label, &[("src/cart.ts", &owner)], &source)?;
+    }
+    Ok(())
 }
 
 // ── inherited members ───────────────────────────────────────────────────────
