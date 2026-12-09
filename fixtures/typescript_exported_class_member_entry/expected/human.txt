@@ -1,0 +1,62 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/typescript_exported_class_member_entry/input
+config: <cwd>/fixtures/typescript_exported_class_member_entry/input/ripr.toml
+
+Summary: 2 changed behaviors checked: 0 appear noticed by tests, 0 partly noticed, 0 reached but not noticed, 0 no test path, 2 unclear. 2 found, 0 suppressed by your settings
+
+Changed file(s) by language: typescript = 2
+
+Analysis outcome: findings below (analysis complete)
+  Counts: 2 changed file(s), 4 changed line(s), 2 candidate line(s), 2 changed behavior(s) checked, 2 finding(s)
+
+Start here:
+  State: preview language, advisory only
+  Safe next action: this TypeScript preview finding's repair packet is not ready (TypeScript preview found related test evidence but cannot name a safe target check or observer shape); `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; check by hand whether a test observes this change, then rerun `ripr check`
+  File: src/parse.ts:7
+  Language: typescript
+  Language status: preview
+  Static exposure: unknown (severity: note, confidence 0.40)
+  Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; whether a test checks this behavior is not established. Preview score, not on the same scale as Rust confidence.
+  Why unknown: the analysis could not determine a static exposure state
+  Changed behavior: const [username, password] = input.split(';');
+  Analyzer limit: Related tests reach `parseAuth` only through cross-module callers
+    (`Url.username`); static evidence cannot confirm whether the changed behavior reaches their
+    assertions, so whether a test checks the changed behavior is not established either way
+  Related test: tests/url.test.ts:5 Url reads the user name
+  Next step — TypeScript preview advisory: the related test reaches the changed owner only through
+    an exported function of another module that imports and calls it, so that evidence cannot show
+    whether a new assertion is needed; check that path by hand. No repair packet is emitted
+  Evidence: reach yes · infection unknown · propagation unknown · observation unknown · assertion unknown
+    Terms: rerun with `--legend` for the stage, state and summary definitions
+    - reach yes: 1 related test(s) found for owner `parseAuth`
+    - infection unknown: TypeScript preview adapter does not yet model infection
+    - 4 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/typescript_exported_class_member_entry/input --diff <cwd>/fixtures/typescript_exported_class_member_entry/diff.patch --mode fast probe:src_parse.ts:typescript_preview:2a7482a0
+  ripr context --root <cwd>/fixtures/typescript_exported_class_member_entry/input --diff <cwd>/fixtures/typescript_exported_class_member_entry/diff.patch --mode fast --at probe:src_parse.ts:typescript_preview:2a7482a0
+  no repair start offered: ripr has no complete repair packet for this TypeScript finding (TypeScript preview found related test evidence but cannot name a safe target check or observer shape); add or strengthen the test by hand as the Next step above says, then rerun `ripr check`
+  Evidence terms:
+    Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
+      propagation = changed effect reaches output; observation = related test/assertion evidence;
+      assertion = a test assertion tells intended from wrong behavior
+    States: yes = evidence found; weak = partial evidence; no = evidence not found; unknown/opaque = analysis limited;
+      missing = a needed test input or assertion is absent; not established = assertion unconfirmed; not applicable = stage unused
+    Summary terms: changed behavior = one change point ripr checked; appear noticed by tests = a test appears to notice the change;
+      partly noticed = tests appear to notice it only partly; reached but not noticed = linked to a test, but nothing appears to notice;
+      both can rest on a test link ripr could not confirm; the reach stage says which;
+      no test path = no test path found; unclear = analysis limited, not a verdict;
+      found = listed for review; suppressed by your settings = hidden by your suppression policy;
+      base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
+
+Hidden:
+  1 lower-priority finding(s) omitted from default human output (TypeScript preview: 1).
+    - src/queue.ts:3 (unknown: static analysis limited); kind: error_path; reason: Related tests reach `validate` only through same-module callers (`Queue.constructor`); static evidence cannot confirm whether the changed behavior reaches their assertions, so…
+  Hidden classes:
+    unknown: static analysis limited = reading the code was not enough for ripr to judge (analysis limited, not a verdict)
+  Full evidence: rerun with --format human-full
+  Machine data: rerun with --format json
+
+Note: 2 TypeScript files analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

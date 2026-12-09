@@ -692,7 +692,9 @@ fn collect_statement<'a>(
                     }
                 }
                 Some(Declaration::ClassDeclaration(class)) => {
-                    values.exported_classes.push(ExportedClass::new(class, source, false));
+                    values
+                        .exported_classes
+                        .push(ExportedClass::new(class, source, false));
                 }
                 Some(_) => {}
                 // `export { local as exported }` without a source names local
@@ -732,7 +734,9 @@ fn collect_statement<'a>(
                 record_export(exports, ident.name.as_str(), "default");
             }
             ExportDefaultDeclarationKind::ClassDeclaration(class) => {
-                values.exported_classes.push(ExportedClass::new(class, source, true));
+                values
+                    .exported_classes
+                    .push(ExportedClass::new(class, source, true));
             }
             _ => {}
         },

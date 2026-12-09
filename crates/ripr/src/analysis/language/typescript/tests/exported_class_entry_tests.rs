@@ -145,11 +145,14 @@ fn static_method_and_setter_are_no_entries() {
 
 #[test]
 fn an_extends_class_still_gives_entries() {
-    let source = format!("class Base {{}}\n{}", SRC.replacen(
-        "export default class Queue {",
-        "export default class Queue extends Base {",
-        1,
-    ));
+    let source = format!(
+        "class Base {{}}\n{}",
+        SRC.replacen(
+            "export default class Queue {",
+            "export default class Queue extends Base {",
+            1,
+        )
+    );
     assert_eq!(
         class_entries(&source, "validate"),
         [(

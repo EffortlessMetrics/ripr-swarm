@@ -1,0 +1,247 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/typescript_exported_class_member_unreached/input
+config: <cwd>/fixtures/typescript_exported_class_member_unreached/input/ripr.toml
+
+Summary: 3 changed behavior(s) checked: 0 exposed, 0 weakly_exposed, 0 reachable_unrevealed, 3 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 3 of 3 finding(s) unsuppressed
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
+
+Changed file(s) by language: typescript = 1
+
+Analysis outcome: findings below (analysis complete; complete_with_findings)
+  Counts: 1 changed file(s), 6 changed line(s), 3 candidate line(s), 3 changed behavior(s) checked, 3 finding(s)
+
+WARNING src/queue.ts:2
+  id: probe:src_queue.ts:typescript_preview:9c02237f
+
+Changed
+  after:      return size >= 10 ? 10 : size;
+
+Change type
+  a condition or comparison changed
+  family: predicate
+  delta:  control (changes which code path runs)
+  owner:  typescript:src/queue.ts::flushLimit
+
+Language
+  language: typescript
+  status: preview
+  owner kind: arrow_function
+
+Preview actionability
+  authority: preview_advisory_only
+  gap state: unknown
+  category: missing_context
+  repair packet ready: false
+  why not actionable: no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route
+  repair route: add trusted related-test matching for this owner shape before emitting a repair packet
+  missing fields: related_test_or_observer, target_test_shape, verify_command, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs
+  evidence needed: trusted related test or observer, target shape, verify command, receipt command, and edit boundaries
+  raw evidence: src/queue.ts:2 (typescript_preview_probe) source=probe:src_queue.ts:typescript_preview:9c02237f owner=flushLimit
+
+Static exposure
+  no_static_path (warning, confidence 0.40)
+  Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; no related test reaches the changed owner. Preview score, not on the same scale as Rust confidence.
+
+Evidence
+  - reach no: 0 related test(s) found for owner `flushLimit`
+  - infection unknown: TypeScript preview adapter does not yet model infection
+  - propagation unknown: TypeScript preview adapter does not yet model propagation
+  - observation no: Strongest extracted oracle kind: `unknown` (rank 0)
+  - discriminator no: TypeScript preview adapter found no strong discriminator; use `toBe` / `toEqual` / `toStrictEqual` to escalate. TypeScript `toThrow` forms remain broad error evidence until payload inspection lands
+  - owner: flushLimit
+  - typescript_package_confidence: none
+  - typescript_package_limitation: typescript_package_root_unresolved
+  - typescript_package_limitation: typescript_test_runner_unresolved
+
+Weakness
+  - No statically linked test call to `flushLimit(` was established; inspect existing test calls and their import/export paths
+
+TypeScript preview card (advisory)
+  card version: typescript_preview_card.v1
+  authority: preview_advisory_only (typescript/preview)
+  owner: flushLimit
+  owner kind: arrow_function
+  changed behavior: predicate changed at src/queue.ts:2: `return size >= 10 ? 10 : size;`
+  oracle: unknown (none)
+  suggested assertion shape: Add an exact boundary assertion for the changed predicate.
+  repair packet ready: false
+  why not actionable: no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route
+  repair route: add trusted related-test matching for this owner shape before emitting a repair packet
+  limits:
+    - Syntax-first TypeScript/JavaScript preview evidence only.
+    - No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
+    - This card is advisory and is not a repair packet.
+
+TypeScript repair packet (advisory)
+  status: not actionable
+  limitation: no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route
+  next capability needed: trusted related test or observer, target shape, verify command, receipt command, and edit boundaries
+
+Next step
+  TypeScript preview advisory: no statically linked test calls `flushLimit(`; inspect existing test calls and their import/export paths; if no suitable test exists, add a test that calls the changed owner and asserts the changed behavior with `toBe` / `toEqual`. Then run the project's native test command and rerun `ripr check` to refresh the finding
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/typescript_exported_class_member_unreached/input --diff <cwd>/fixtures/typescript_exported_class_member_unreached/diff.patch --mode fast probe:src_queue.ts:typescript_preview:9c02237f
+  ripr context --root <cwd>/fixtures/typescript_exported_class_member_unreached/input --diff <cwd>/fixtures/typescript_exported_class_member_unreached/diff.patch --mode fast --at probe:src_queue.ts:typescript_preview:9c02237f
+
+WARNING src/queue.ts:6
+  id: probe:src_queue.ts:typescript_preview:356216a1
+
+Changed
+  after:      if (size <= 0) {
+
+Change type
+  a condition or comparison changed
+  family: predicate
+  delta:  control (changes which code path runs)
+  owner:  typescript:src/queue.ts::checkSize
+
+Language
+  language: typescript
+  status: preview
+  owner kind: function
+
+Preview actionability
+  authority: preview_advisory_only
+  gap state: unknown
+  category: missing_context
+  repair packet ready: false
+  why not actionable: no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route
+  repair route: add trusted related-test matching for this owner shape before emitting a repair packet
+  missing fields: related_test_or_observer, target_test_shape, verify_command, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs
+  evidence needed: trusted related test or observer, target shape, verify command, receipt command, and edit boundaries
+  raw evidence: src/queue.ts:6 (typescript_preview_probe) source=probe:src_queue.ts:typescript_preview:356216a1 owner=checkSize
+
+Static exposure
+  no_static_path (warning, confidence 0.40)
+  Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; no related test reaches the changed owner. Preview score, not on the same scale as Rust confidence.
+
+Evidence
+  - reach no: 0 related test(s) found for owner `checkSize`
+  - infection unknown: TypeScript preview adapter does not yet model infection
+  - propagation unknown: TypeScript preview adapter does not yet model propagation
+  - observation no: Strongest extracted oracle kind: `unknown` (rank 0)
+  - discriminator no: TypeScript preview adapter found no strong discriminator; use `toBe` / `toEqual` / `toStrictEqual` to escalate. TypeScript `toThrow` forms remain broad error evidence until payload inspection lands
+  - owner: checkSize
+  - typescript_package_confidence: none
+  - typescript_package_limitation: typescript_package_root_unresolved
+  - typescript_package_limitation: typescript_test_runner_unresolved
+
+Weakness
+  - No statically linked test call to `checkSize(` was established; inspect existing test calls and their import/export paths
+
+TypeScript preview card (advisory)
+  card version: typescript_preview_card.v1
+  authority: preview_advisory_only (typescript/preview)
+  owner: checkSize
+  owner kind: function
+  changed behavior: predicate changed at src/queue.ts:6: `if (size <= 0) {`
+  oracle: unknown (none)
+  suggested assertion shape: Add an exact boundary assertion for the changed predicate.
+  repair packet ready: false
+  why not actionable: no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route
+  repair route: add trusted related-test matching for this owner shape before emitting a repair packet
+  limits:
+    - Syntax-first TypeScript/JavaScript preview evidence only.
+    - No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
+    - This card is advisory and is not a repair packet.
+
+TypeScript repair packet (advisory)
+  status: not actionable
+  limitation: no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route
+  next capability needed: trusted related test or observer, target shape, verify command, receipt command, and edit boundaries
+
+Next step
+  TypeScript preview advisory: no statically linked test calls `checkSize(`; inspect existing test calls and their import/export paths; if no suitable test exists, add a test that calls the changed owner and asserts the changed behavior with `toBe` / `toEqual`. Then run the project's native test command and rerun `ripr check` to refresh the finding
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/typescript_exported_class_member_unreached/input --diff <cwd>/fixtures/typescript_exported_class_member_unreached/diff.patch --mode fast probe:src_queue.ts:typescript_preview:356216a1
+  ripr context --root <cwd>/fixtures/typescript_exported_class_member_unreached/input --diff <cwd>/fixtures/typescript_exported_class_member_unreached/diff.patch --mode fast --at probe:src_queue.ts:typescript_preview:356216a1
+
+WARNING src/queue.ts:12
+  id: probe:src_queue.ts:typescript_preview:bbc2b8ad
+
+Changed
+  after:      return value <= 1 ? 1 : value;
+
+Change type
+  a condition or comparison changed
+  family: predicate
+  delta:  control (changes which code path runs)
+  owner:  typescript:src/queue.ts::clamp
+
+Language
+  language: typescript
+  status: preview
+  owner kind: function
+
+Preview actionability
+  authority: preview_advisory_only
+  gap state: unknown
+  category: missing_context
+  repair packet ready: false
+  why not actionable: no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route
+  repair route: add trusted related-test matching for this owner shape before emitting a repair packet
+  missing fields: related_test_or_observer, target_test_shape, verify_command, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs
+  evidence needed: trusted related test or observer, target shape, verify command, receipt command, and edit boundaries
+  raw evidence: src/queue.ts:12 (typescript_preview_probe) source=probe:src_queue.ts:typescript_preview:bbc2b8ad owner=clamp
+
+Static exposure
+  no_static_path (warning, confidence 0.40)
+  Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; no related test reaches the changed owner. Preview score, not on the same scale as Rust confidence.
+
+Evidence
+  - reach no: 0 related test(s) found for owner `clamp`
+  - infection unknown: TypeScript preview adapter does not yet model infection
+  - propagation unknown: TypeScript preview adapter does not yet model propagation
+  - observation no: Strongest extracted oracle kind: `unknown` (rank 0)
+  - discriminator no: TypeScript preview adapter found no strong discriminator; use `toBe` / `toEqual` / `toStrictEqual` to escalate. TypeScript `toThrow` forms remain broad error evidence until payload inspection lands
+  - owner: clamp
+  - typescript_package_confidence: none
+  - typescript_package_limitation: typescript_package_root_unresolved
+  - typescript_package_limitation: typescript_test_runner_unresolved
+
+Weakness
+  - No statically linked test call to `clamp(` was established; inspect existing test calls and their import/export paths
+
+TypeScript preview card (advisory)
+  card version: typescript_preview_card.v1
+  authority: preview_advisory_only (typescript/preview)
+  owner: clamp
+  owner kind: function
+  changed behavior: predicate changed at src/queue.ts:12: `return value <= 1 ? 1 : value;`
+  oracle: unknown (none)
+  suggested assertion shape: Add an exact boundary assertion for the changed predicate.
+  repair packet ready: false
+  why not actionable: no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route
+  repair route: add trusted related-test matching for this owner shape before emitting a repair packet
+  limits:
+    - Syntax-first TypeScript/JavaScript preview evidence only.
+    - No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
+    - This card is advisory and is not a repair packet.
+
+TypeScript repair packet (advisory)
+  status: not actionable
+  limitation: no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route
+  next capability needed: trusted related test or observer, target shape, verify command, receipt command, and edit boundaries
+
+Next step
+  TypeScript preview advisory: no statically linked test calls `clamp(`; inspect existing test calls and their import/export paths; if no suitable test exists, add a test that calls the changed owner and asserts the changed behavior with `toBe` / `toEqual`. Then run the project's native test command and rerun `ripr check` to refresh the finding
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/typescript_exported_class_member_unreached/input --diff <cwd>/fixtures/typescript_exported_class_member_unreached/diff.patch --mode fast probe:src_queue.ts:typescript_preview:bbc2b8ad
+  ripr context --root <cwd>/fixtures/typescript_exported_class_member_unreached/input --diff <cwd>/fixtures/typescript_exported_class_member_unreached/diff.patch --mode fast --at probe:src_queue.ts:typescript_preview:bbc2b8ad
+
+Note: ripr found no static test path for any of the 3 changed expression(s) in this diff. Scope
+  analyzed: 3 changed expression(s) and 0 statically linked related test(s). This is not a coverage
+  assessment. A test may already exercise these changes through macros, helper-call chains, or
+  integration tests that ripr's static model does not yet trace; if none does, add co-located tests
+  that observe the changed behavior.
+
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

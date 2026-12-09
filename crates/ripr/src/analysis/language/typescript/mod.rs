@@ -108,6 +108,7 @@ mod comment_whitespace_only;
 type MultilineRanges = (Vec<(usize, usize)>, Vec<(usize, usize)>);
 #[cfg(test)]
 mod comment_whitespace_only_tests;
+mod exported_class_members;
 #[cfg(test)]
 mod fact_prefetch_tests;
 #[cfg(test)]
@@ -148,7 +149,6 @@ mod match_object_guard;
 mod method_receiver_witness_tests;
 mod method_replacement_guard;
 mod mock_payload_guard;
-mod exported_class_members;
 mod module_class_nodes;
 mod module_entries;
 mod module_value_reads;
