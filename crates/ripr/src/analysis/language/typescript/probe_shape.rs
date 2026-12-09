@@ -2034,7 +2034,11 @@ pub(crate) fn ts_object_key_change(
             (value_of(&old, key), value_of(&new, key)),
             (Some(old_value), Some(new_value)) if old_value == new_value
         );
-        let shielded = !spreads_changed || (after_spreads(&old, key) && after_spreads(&new, key));
+        // A field that moves across a spread changes which value wins even
+        // when the spread text itself is the same, so its side of the last
+        // spread must match in both literals.
+        let shielded = after_spreads(&old, key) == after_spreads(&new, key)
+            && (!spreads_changed || after_spreads(&new, key));
         if same_value && shielded {
             untouched.push(key.clone());
         } else {

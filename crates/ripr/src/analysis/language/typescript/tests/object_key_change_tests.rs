@@ -52,6 +52,16 @@ fn key_level_edits_name_the_fields_they_leave_alone() {
             "{label}"
         );
     }
+    // A field that moves in front of an unchanged spread may now be
+    // overridden by it, so it is not left alone.
+    assert_eq!(
+        key_change(
+            "  return { ...extra, retries: n, mode: \"slow\" };",
+            "  return { retries: n, ...extra, mode: \"slow\", timeout: 5 };"
+        ),
+        Some((strings(&["mode"]), strings(&["retries", "timeout"]))),
+        "moved-before-spread"
+    );
 }
 
 #[test]
