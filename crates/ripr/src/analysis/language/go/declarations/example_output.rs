@@ -95,7 +95,8 @@ fn classify(group: &[Node<'_>], source: &str) -> ExampleOutput {
         lines.push(String::new());
     }
     let joined = lines.join("\n");
-    let text = joined.trim_start_matches(|c: char| c.is_ascii_whitespace());
+    // go/doc uses the POSIX whitespace class, including vertical tab.
+    let text = joined.trim_start_matches([' ', '\t', '\n', '\u{000b}', '\u{000c}', '\r']);
     let (unordered, len) = if text
         .get(..7)
         .is_some_and(|s| s.eq_ignore_ascii_case("output:"))

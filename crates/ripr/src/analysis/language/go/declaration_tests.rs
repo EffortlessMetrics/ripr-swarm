@@ -307,19 +307,24 @@ func Example_directive() {
   //go:noinline
   // Output: x
 }
+func Example_vertical() {
+    //VTOutput: x
+}
 func Example_earlier() {
   // Output: x
   println("x")
 }
 "#;
-    let FileResult::Discovered(facts) = discover("demo_test.go", source)? else {
+    let source = source.replace("//VT", "//\u{000b}");
+    let FileResult::Discovered(facts) = discover("demo_test.go", &source)? else {
         return Err("missing examples".into());
     };
-    assert_eq!(facts.rows.len(), 5);
+    assert_eq!(facts.rows.len(), 6);
     for (row, expected) in facts.rows.iter().zip([
         Some((true, "B\nA\n")),
         Some((false, "x\n")),
         None,
+        Some((false, "x\n")),
         Some((false, "x\n")),
         Some((false, "x\n")),
     ]) {
