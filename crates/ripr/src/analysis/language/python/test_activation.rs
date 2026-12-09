@@ -735,6 +735,16 @@ pub(super) fn empty_parametrize_control(decorators: &[Expr]) -> Option<PythonAct
     })
 }
 
+/// A parametrize decorator whose every row carries an unconditional
+/// `pytest.mark.skip`: pytest reports each case skipped, so the body never
+/// runs. It reads like the same mark on the test itself (#17845).
+pub(super) fn every_row_skipped_control() -> PythonActivationControl {
+    PythonActivationControl {
+        name: "pytest.mark.skip".to_string(),
+        site: DeclarationSite::Function,
+    }
+}
+
 /// A parametrize mark pytest refuses at collection (`indirect=None`, an
 /// unknown `indirect` name, an argname parametrized twice): the test is
 /// reported as a collection error and its body never runs (#10867).

@@ -82,7 +82,7 @@ pub(super) fn parametrize_cases(
             Some((call, MarkKind::Pytest)) => call,
         };
         any = true;
-        let rows = decorator_cases(source, call, scope)?;
+        let rows = decorator_cases(source, call, scope)?.rows;
         let mut next = Vec::with_capacity(product.len().saturating_mul(rows.len()));
         for base in &product {
             for row in &rows {
@@ -437,12 +437,35 @@ fn indirect_routing(value: &Expr, name: &str) -> Routing {
     }
 }
 
+/// The rows of one `parametrize(argnames, argvalues, ...)` call that run.
+struct DecoratorCases {
+    rows: Vec<Vec<(String, String)>>,
+    /// Rows left out because an unconditional `pytest.mark.skip` on their
+    /// `pytest.param` keeps them from running.
+    skipped: usize,
+}
+
+/// Whether one of the test's own pytest parametrize decorators skips every
+/// row it lists (`pytest.param(..., marks=pytest.mark.skip)` on each), so
+/// pytest reports only skips and the body never runs (#17845).
+pub(super) fn every_row_skipped(
+    source: &str,
+    decorators: &[Expr],
+    scope: ParametrizeScope<'_>,
+) -> bool {
+    decorators.iter().any(|decorator| {
+        matches!(scope.parametrize_call(decorator), Some((call, MarkKind::Pytest))
+            if decorator_cases(source, call, scope)
+                .is_some_and(|cases| cases.rows.is_empty() && cases.skipped > 0))
+    })
+}
+
 /// The cases of one `parametrize(argnames, argvalues, ...)` call.
 fn decorator_cases(
     source: &str,
     call: &ast::ExprCall,
     scope: ParametrizeScope<'_>,
-) -> Option<Vec<Vec<(String, String)>>> {
+) -> Option<DecoratorCases> {
     // A third positional argument is `indirect`; a splat may hide one.
     if call.args.len() > 2 || call.args.iter().any(|arg| matches!(arg, Expr::Starred(_))) {
         return None;
@@ -465,10 +488,14 @@ fn decorator_cases(
         Expr::Tuple(tuple) => &tuple.elts,
         _ => return None,
     };
-    rows.iter()
-        .map(|row| {
-            let values = row_values(row, names.len(), bare_single, scope)?;
-            Some(
+    let mut cases = DecoratorCases {
+        rows: Vec::with_capacity(rows.len()),
+        skipped: 0,
+    };
+    for row in rows {
+        match row_values(row, names.len(), bare_single, scope)? {
+            RowRead::NeverRuns => cases.skipped += 1,
+            RowRead::Values(values) => cases.rows.push(
                 names
                     .iter()
                     .cloned()
@@ -478,9 +505,10 @@ fn decorator_cases(
                             .map(|value| text_for_range(source, value.range()).trim().to_string()),
                     )
                     .collect(),
-            )
-        })
-        .collect()
+            ),
+        }
+    }
+    Some(cases)
 }
 
 /// The argnames, and whether a single-name row is a bare value. pytest
@@ -599,29 +627,69 @@ fn unread_case_id(row: &ast::ExprCall, scope: ParametrizeScope<'_>) -> bool {
     })
 }
 
+/// One argvalues row as pytest generates it.
+enum RowRead<'a> {
+    /// The row runs with these values.
+    Values(Vec<&'a Expr>),
+    /// An unconditional `pytest.mark.skip` on the row's `pytest.param`
+    /// keeps the case from running, so it is not an observed input.
+    NeverRuns,
+}
+
+/// Whether a `marks=` value provably carries pytest's unconditional skip:
+/// `pytest.mark.skip`, `pytest.mark.skip(...)`, or a list or tuple holding
+/// one. `skipif` and `xfail` are not read: a condition is evaluated at
+/// collection, and an xfail row still runs.
+fn marks_skip_unconditionally(marks: &Expr, scope: ParametrizeScope<'_>) -> bool {
+    let is_skip = |mark: &Expr| {
+        let func = match mark {
+            Expr::Call(call) => call.func.as_ref(),
+            other => other,
+        };
+        scope.pytest_kind(func, "pytest.mark.skip", "mark.skip") == Some(MarkKind::Pytest)
+    };
+    match marks {
+        Expr::List(list) => list.elts.iter().any(is_skip),
+        Expr::Tuple(tuple) => tuple.elts.iter().any(is_skip),
+        mark => is_skip(mark),
+    }
+}
+
 /// The values of one argvalues row, unwrapping `pytest.param(...)`. A
-/// `pytest.param` with any keyword but `id=` (`marks=` skip or xfail) may
-/// never run as a passing case, so it records nothing.
+/// `pytest.param` whose `marks=` is an unconditional `pytest.mark.skip`
+/// never runs (#17845). Any other keyword but `id=` (`marks=` with `skipif`
+/// or `xfail`) may or may not run as a passing case, so it records nothing.
 fn row_values<'a>(
     row: &'a Expr,
     arity: usize,
     bare_single: bool,
     scope: ParametrizeScope<'_>,
-) -> Option<Vec<&'a Expr>> {
+) -> Option<RowRead<'a>> {
     if let Some(call) = param_row_call(row, scope) {
         if unread_case_id(call, scope)
             || call.args.iter().any(|arg| matches!(arg, Expr::Starred(_)))
-            || call
-                .keywords
-                .iter()
-                .any(|keyword| keyword.arg.as_ref().is_none_or(|arg| arg.as_str() != "id"))
+            || call.args.len() != arity
         {
             return None;
         }
-        return (call.args.len() == arity).then(|| call.args.iter().collect());
+        let mut skipped = false;
+        for keyword in &call.keywords {
+            match keyword.arg.as_ref().map(|arg| arg.as_str()) {
+                Some("id") => {}
+                Some("marks") if marks_skip_unconditionally(&keyword.value, scope) => {
+                    skipped = true;
+                }
+                _ => return None,
+            }
+        }
+        return Some(if skipped {
+            RowRead::NeverRuns
+        } else {
+            RowRead::Values(call.args.iter().collect())
+        });
     }
     if bare_single {
-        return (!matches!(row, Expr::Starred(_))).then(|| vec![row]);
+        return (!matches!(row, Expr::Starred(_))).then(|| RowRead::Values(vec![row]));
     }
     let elements = match row {
         Expr::Tuple(tuple) => &tuple.elts,
@@ -634,7 +702,7 @@ fn row_values<'a>(
     {
         return None;
     }
-    (elements.len() == arity).then(|| elements.iter().collect())
+    (elements.len() == arity).then(|| RowRead::Values(elements.iter().collect()))
 }
 
 #[cfg(test)]

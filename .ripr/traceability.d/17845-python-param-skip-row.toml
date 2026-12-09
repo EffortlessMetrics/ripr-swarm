@@ -1,0 +1,17 @@
+# An unconditionally skipped pytest.param row is not an observed input (#17845), RIPR-SPEC-0028.
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/parametrize/tests.rs::unconditionally_skipped_param_rows_are_left_out",
+  "crates/ripr/src/analysis/language/python/parametrize/tests.rs::every_row_skipped_needs_each_row_skipped",
+  "crates/ripr/src/analysis/language/python/parametrize/tests.rs::uncertain_shapes_record_nothing",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/parametrize.rs",
+  "crates/ripr/src/analysis/language/python/test_activation.rs",
+  "crates/ripr/src/analysis/language/python/owners_tests.rs",
+]
+fixtures = [
+  "fixtures/python_param_skip_row_not_an_observed_input",
+  "fixtures/python_param_skip_row_other_row_enters_control",
+]

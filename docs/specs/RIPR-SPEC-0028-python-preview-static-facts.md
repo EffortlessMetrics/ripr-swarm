@@ -1475,8 +1475,14 @@ single-name list/tuple argnames takes tuple rows, as pytest unpacks them.
 Another decorator named `parametrize` (a plugin or project helper) records
 no cases; the mark is read through imports and module names as
 RIPR-SPEC-0238 L8 describes, and a mark whose root that read cannot pin to
-pytest records none for the whole test (#10867). Argvalues named by a variable, `indirect=`, starred rows, a `pytest.param`
-with any keyword but `id=` (a `marks=` skip or xfail case may never run), a
+pytest records none for the whole test (#10867). A `pytest.param` row whose
+`marks=` is pytest's unconditional `pytest.mark.skip` (bare, called, or one
+element of a list or tuple, read through the same imports and module names)
+never runs: it is left out and the other rows are still recorded, and a table
+whose every row is skipped that way gives the test the `pytest.mark.skip`
+activation control (#17845). Argvalues named by a variable, `indirect=`, starred rows, a `pytest.param`
+with any other keyword but `id=` (a `marks=` `skipif` or xfail case may or may
+not run as a passing case), a
 unittest method (pytest does not parametrize it), and an argname the test
 body may rebind leave the call unresolved. A test whose first statement after
 a docstring unpacks one argname (`quantity, rate = case`, alone on its lines)
