@@ -99,7 +99,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// drop it in any file where some other class has an unseen base.
 /// `36`: a method's same-class callees follow a local bound to its class
 /// (`cls = type(self)`, #17472); `35` entries lack those callees.
-pub(crate) const PYTHON_FILE_FACT_SCHEMA_VERSION: &str = "37";
 /// `37`: each test records the plain classes its module defines with their own
 /// methods (`module_classes`, #17644); `36` entries lack them.
 pub(crate) const PYTHON_FILE_FACT_SCHEMA_VERSION: &str = "37";
