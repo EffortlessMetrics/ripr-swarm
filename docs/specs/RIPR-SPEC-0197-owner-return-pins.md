@@ -4587,7 +4587,12 @@ The skip fails closed. Every case below keeps the file a possible owner:
 placement disabled for the workspace (an unresolved or dynamic `include!`,
 a `#[path]` the index cannot resolve, a lexical-fallback file, an unindexed
 member that may mount it), a file an unindexed member mounts, an `include!`
-fragment or parent, and any file in the workspace holding an inner
+fragment or parent, any `include!` the include pass could not place (one
+nested in an inline module or fn body), any parsed `mod name;` or literal
+`#[path]` whose child file the index does not hold (a module under a directory
+discovery skips, such as `node_modules`, or a symlink, that may mount
+further files), and any file in the
+workspace holding an inner
 `#![path]`, a `cfg_attr(.., path = ..)`, or a `mod name;` the module index
 did not parse (the file holds more lexical `mod name;` than parsed module
 declarations, as inside a `cfg_if!`, an external `items!` or a `macro_rules!`

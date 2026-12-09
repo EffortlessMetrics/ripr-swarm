@@ -170,3 +170,42 @@ fn a_macro_mounted_file_that_reexports_the_owner_never_gains_credit() -> Result<
     }
     Ok(())
 }
+
+#[test]
+fn an_include_or_unindexed_parent_keeps_the_file_a_possible_owner() -> Result<(), String> {
+    // A macro call that may bind the owner's name, which only a file some
+    // crate compiles can do.
+    let binds = ("meter/src/zz.rs", "make_owner!(Gauge);\n");
+    // Premise: the same call in a file nothing mounts gains credit, so each
+    // case below withholds it only through the reach it spells.
+    assert_eq!(class_of("", &[binds])?, ExposureClass::Exposed);
+    for (label, lib, extra) in [
+        ("file-level include", "include!(\"zz.rs\");\n", None),
+        (
+            "include nested in an inline module",
+            "mod inner {\n    include!(\"zz.rs\");\n}\n",
+            None,
+        ),
+        (
+            "include in a fn body",
+            "fn hidden() {\n    include!(\"zz.rs\");\n}\n",
+            None,
+        ),
+        (
+            // Discovery skips `node_modules`, so `foo.rs` and the mount it
+            // spells are unseen, and `zz.rs` has no module edge.
+            "unindexed module parent",
+            "#[path = \"node_modules/foo.rs\"]\nmod foo;\n",
+            Some((
+                "meter/src/node_modules/foo.rs",
+                "#[path = \"../zz.rs\"]\nmod zz;\n",
+            )),
+        ),
+        ("inner path attribute", "#![path = \"x\"]\n", None),
+    ] {
+        let mut files = vec![binds];
+        files.extend(extra);
+        assert_ne!(class_of(lib, &files)?, ExposureClass::Exposed, "{label}");
+    }
+    Ok(())
+}

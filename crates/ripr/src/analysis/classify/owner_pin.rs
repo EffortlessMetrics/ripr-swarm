@@ -3699,17 +3699,23 @@ impl TargetRoots {
                         .iter()
                         .any(|declaration| declaration.path_target == ModulePathTarget::Unknown)
             });
-        let unreadable_mounts = index.files().iter().any(|(_, facts)| {
-            let masked = mask_comments_and_strings(&facts.source);
-            let compact: String = masked.chars().filter(|ch| !ch.is_whitespace()).collect();
-            compact.contains("#![path")
+        // #18314 review: an `include!` the include pass could not place (one
+        // nested in an inline module or fn body, a dynamic path) and a
+        // parsed `mod` whose child the index does not hold both reach files
+        // without a module edge, so neither lets a file read as an orphan.
+        let unreadable_mounts = !index.include_limitations.is_empty()
+            || index.unresolved_module_declaration
+            || index.files().iter().any(|(_, facts)| {
+                let masked = mask_comments_and_strings(&facts.source);
+                let compact: String = masked.chars().filter(|ch| !ch.is_whitespace()).collect();
+                compact.contains("#![path")
                 || cfg_attr_may_introduce_path(&compact)
                 // A `mod name;` the module index did not parse sits inside a
                 // macro body (`cfg_if! { .. }`, an external `items! { .. }`,
                 // `macro_rules!`): its edge is unknown, so the file it mounts
                 // looks orphaned.
                 || lexical_file_module_count(&facts.source) > facts.module_declarations.len()
-        });
+            });
         Self {
             unreadable_mounts,
             disabled: include_reaches_workspace || non_include_disabled,
