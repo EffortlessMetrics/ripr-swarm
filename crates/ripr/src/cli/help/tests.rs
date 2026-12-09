@@ -525,7 +525,9 @@ fn command_specific_help_usage_lines_are_stable() {
     assert!(RERUN_HELP.contains("Usage: ripr rerun --changed-test PATH"));
     assert!(RERUN_HELP.contains("gap selector groups"));
     assert!(RERUN_HELP.contains("current_state_only"));
-    assert!(DIFF_HELP.starts_with("Analyze the changed surface first"));
+    assert!(DIFF_HELP.starts_with("Print the same changed-code analysis as `ripr check`"));
+    assert!(DIFF_HELP.contains("For everyday use run `ripr check`"));
+    assert!(!DIFF_HELP.contains("receipt path hint"));
     assert!(DIFF_HELP.contains("--head REV"));
     assert!(EVIDENCE_HEALTH_HELP.starts_with("Summarize how strong the current static evidence"));
     assert!(EVIDENCE_HEALTH_HELP.contains("Usage: ripr evidence-health"));
