@@ -10345,6 +10345,23 @@ pub(crate) fn classify_resolved_owner(
     } else {
         &context.related_candidates
     };
+    // RIPR-SPEC-0247 rule 2 (#17991): a loose `==` literal pin reads weak
+    // for a change that may alter the value's type.
+    let loose_demoted = ts_loose_literal_demotions(
+        owner,
+        related_candidates,
+        line_text,
+        old_line_text,
+        alias_map,
+        workspace_root,
+    );
+    let loose_rebound: Vec<TypeScriptRelatedCandidate<'_>>;
+    let related_candidates = if loose_demoted.is_empty() {
+        related_candidates
+    } else {
+        loose_rebound = ts_rebind_loose_literal_demotions(related_candidates, &loose_demoted);
+        &loose_rebound
+    };
     // The changed line's probe family selects which assertion of each
     // related test the public row shows (#5525, RIPR-SPEC-0224): the same
     // `ts_oracle_kind_matches_seam` filter that `strongest_family_matching_oracle`
@@ -11515,6 +11532,9 @@ pub(crate) fn classify_resolved_owner(
         .collect();
     if let Some(limit) = &static_limit {
         missing.push(limit.missing.clone());
+    }
+    if !matches!(class, ExposureClass::Exposed) {
+        missing.extend(ts_loose_literal_demotion_missing(&loose_demoted));
     }
 
     let missing_discriminators = if matches!(class, ExposureClass::WeaklyExposed)

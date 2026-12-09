@@ -192,15 +192,43 @@ trusted: an owner whose body returns a non-number despite it (an `any`
 cast, an implicitly `any` value such as `JSON.parse(s).count`) is out
 of scope, as it is for every other TypeScript type ripr reads.
 
-Known limit: `==` still equals a value of another type that converts to
-the literal: a number's own numeric string (`20 == "20"`), a BigInt
-(`20n == 20`), a one-element array (`["bronze"] == "bronze"`) or a
-wrapper object whose `valueOf` or `toString` returns it, and the same
-for each `deepEqual` leaf (`{ count: "3" }` against `{ count: 3 }`). Each
-needs a mutant that changes the result's type while keeping its printed
-value. Runners that strip types without checking them (Vitest, esbuild,
-ts-jest `isolatedModules`) do not refuse such a mutant, so rule 2 accepts
-this residual false credit as rare rather than impossible.
+Amended 2026-12-09 (#17991, type-changing edit): `==` still equals a
+value of another type that converts to the literal: a number's own
+numeric string (`"8080" == 8080`), a BigInt (`20n == 20`), a one-element
+array (`["ann"] == "ann"`) or a wrapper object whose `valueOf` or
+`toString` returns it, and the same for each `deepEqual` leaf
+(`{ count: "3" }` against `{ count: 3 }`). An edit that changes the
+result's type and keeps its printed value (a dropped `parseInt` or
+`Number`, `names[0]` rewritten as `names.slice(0, 1)`, a value wrapped in
+`String(...)`) leaves such an assertion passing, and a JavaScript file
+has no type checker to refuse it. So the `exact_value` / strong reading
+above holds for one changed line only when static evidence shows the
+edit keeps the value's type:
+
+- the owner is a function or arrow whose own source declares a return
+  type that is exactly the literal's type (`number` for a number literal,
+  `string` for a string or template literal), and the assertion observes
+  the whole result of one owner call through a binding the test file
+  imports from the owner's module (the typed-owner conditions above); an
+  object or array literal under `deepEqual` never qualifies this way; or
+- the old and new changed lines are the same code apart from number
+  literals (`q * 3` against `q * 4`; not a `BigInt` literal, and not a
+  number alone between `[` and `]`, which selects another element), or
+  apart from one operator among `-`, `*`, `/`, `%`, `**` swapped for
+  another of them, or one comparison operator among `<`, `<=`, `>`, `>=`,
+  `==`, `!=`, `===`, `!==` swapped for another of them. `+` does not
+  qualify: it also concatenates strings.
+
+For any other edit, including an added line with no old counterpart, the
+assertion reads `relational_check` / weak for that change, and the
+finding says that the loose comparison does not show the value's type.
+`strictEqual` and `deepStrictEqual` are not affected.
+
+Known limit: the second condition reads the changed line only. A number
+literal passed to a call that returns another type for another argument,
+or a changed comparison that selects a branch returning the same printed
+value in another type, keeps the exact reading. A prototype change under
+legacy `deepEqual` is not read by this rule either.
 
 **Rule 3. A literal inline snapshot pins the value.**
 `toMatchInlineSnapshot` with exactly one argument, a string literal or an
@@ -332,6 +360,15 @@ and the rejected alternative. Recorded on #6654.
    `deepEqual` weak, which reads the most common Node assertion style as
    unable to pin `"silver"`. Rejected: treat legacy `equal` as strict,
    which credits `assert.equal(isEmpty(x), 0)` against a boolean.
+   Amended 2026-12-09 (#17991): the exact reading holds only for a
+   change shown to keep the value's type (a declared return type that is
+   the literal's type, or a changed line that differs only in number
+   literals or in one arithmetic or comparison operator). Rejected: keep
+   the exact reading for every edit, which credits
+   `assert.equal(port(env), 8080)` when the edit drops `parseInt` and the
+   test passes on both versions. Rejected: read every loose literal weak
+   again, which undoes the rule for the arithmetic edits it was adopted
+   for.
 3. **Inline snapshots (rule 3; amends RIPR-SPEC-0243 decision 1 for the
    inline form).** Adopted: strong for a literal inline snapshot only.
    Rejected: strong for every snapshot, which also credits a committed
