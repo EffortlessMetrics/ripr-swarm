@@ -1,0 +1,10 @@
+{
+  "selected": {
+    "src/example.test/legacy/calc.go": [
+      "synthetic",
+      "src/example.test/legacy",
+      "calc"
+    ]
+  },
+  "omitted": {}
+}

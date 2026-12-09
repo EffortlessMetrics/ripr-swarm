@@ -27,15 +27,26 @@ pub(crate) mod go;
 #[cfg(feature = "go-identity-preview")]
 pub(crate) fn preview_adapter(
     id: crate::domain::PreviewLanguageId,
-) -> Option<&'static dyn LanguageAdapter> {
+) -> Option<Box<dyn LanguageAdapter>> {
+    preview_adapter_in_context(id, None)
+}
+
+/// Evaluate exactly one configured Go context. The caller keeps separate
+/// results for each context in the normalized repository configuration.
+#[cfg(feature = "go-identity-preview")]
+pub(crate) fn preview_adapter_in_context(
+    id: crate::domain::PreviewLanguageId,
+    context: Option<&crate::config::GoBuildContext>,
+) -> Option<Box<dyn LanguageAdapter + '_>> {
     match id {
         crate::domain::PreviewLanguageId::Go => {
             #[cfg(feature = "lang-go")]
             {
-                Some(&go::GoAdapter)
+                Some(Box::new(go::GoAdapter(context)))
             }
             #[cfg(not(feature = "lang-go"))]
             {
+                let _ = context;
                 None
             }
         }
@@ -45,8 +56,7 @@ pub(crate) fn preview_adapter(
 
 // Keep the dormant constructor compile-checked before public activation (#6358).
 #[cfg(feature = "go-identity-preview")]
-const _: fn(crate::domain::PreviewLanguageId) -> Option<&'static dyn LanguageAdapter> =
-    preview_adapter;
+const _: fn(crate::domain::PreviewLanguageId) -> Option<Box<dyn LanguageAdapter>> = preview_adapter;
 
 mod id;
 #[cfg(feature = "lang-perl")]

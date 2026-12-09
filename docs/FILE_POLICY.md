@@ -90,6 +90,8 @@ Today, retained programming surfaces are:
   to run in Python-capable agent environments that cannot compile RIPR or
   search PATH for it. Packet staging and oracles stay in Rust/`xtask`.
 
+The seven Go admission fixtures under #6370 retain `.go` files in their `input/` directories. The package, role and build-context cases depend on literal Go source. The fixture runner and admission tests remain in Rust.
+
 The exact `tools/activate-rust.sh` and `tools/test-activate-rust.sh` paths are also
 retained for #13123. Activation must source exports into its Bash caller before
 Cargo is usable. Its Bash controls inspect caller options, positional arguments

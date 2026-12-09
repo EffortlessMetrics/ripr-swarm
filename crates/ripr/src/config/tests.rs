@@ -1510,6 +1510,7 @@ fn check_artifact_identity_fields_classify_every_config_field() -> Result<(), St
     actual.sort_by(|left, right| left.0.cmp(right.0));
 
     let finding_affecting = [
+        "languages.go.contexts",
         "languages.rust.generated_file_patterns",
         "languages.rust.handwritten_files",
         "languages.python.handwritten_files",
@@ -1766,6 +1767,7 @@ proptest! {
             }),
             languages: Some(RawLanguagesConfig {
                 enabled: Some(vec!["rust".to_string()]),
+                go: None,
                 rust: None,
                 python: None,
                 typescript: None,

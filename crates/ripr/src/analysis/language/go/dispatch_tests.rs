@@ -208,3 +208,127 @@ fn unavailable_workspace_reader_reports_unknown_discovery() -> Result<(), Box<dy
     );
     Ok(())
 }
+
+/// Replay the #6370 build-context fixture through both the repository config
+/// loader and the independent diff/repo paths of the actual dormant adapter.
+#[test]
+#[cfg(unix)]
+fn build_context_fixture_selects_exact_files_per_context() -> Result<(), Box<dyn Error>> {
+    use crate::analysis::language::preview_adapter_in_context;
+    use std::collections::BTreeSet;
+
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/go_build_context");
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(fixture.join("admission.json"))?)?;
+    let root = tempfile::tempdir()?;
+    fs::create_dir(root.path().join(".git"))?;
+    let mut files = Vec::new();
+    for entry in fs::read_dir(fixture.join("input"))? {
+        let entry = entry?;
+        fs::copy(entry.path(), root.path().join(entry.file_name()))?;
+        if let Some(name) = entry
+            .file_name()
+            .to_str()
+            .filter(|name| name.ends_with(".go"))
+        {
+            files.push(changed(name));
+        }
+    }
+    let contexts = manifest["contexts"]
+        .as_array()
+        .ok_or("missing fixture contexts")?;
+    for case in std::iter::once(&manifest["no_context"]).chain(contexts) {
+        let expected = case["selected"]
+            .as_array()
+            .ok_or("missing selected files")?
+            .iter()
+            .map(|name| name.as_str().ok_or("bad path"))
+            .collect::<Result<BTreeSet<_>, _>>()?;
+        if let Some(os) = case["goos"].as_str() {
+            let config = format!(
+                "[languages.go]\ncontexts = [{{goos={os:?}, goarch={}, tags={}}}]\n",
+                case["goarch"], case["tags"]
+            );
+            fs::write(root.path().join("ripr.toml"), config)?;
+        }
+        let config = crate::config::load_for_root(root.path())?;
+        let context = config.languages().go.contexts.first();
+        let adapter = preview_adapter_in_context(PreviewLanguageId::Go, context)
+            .ok_or("Go adapter unavailable")?;
+        let options = options(root.path());
+        let policy = OraclePolicy::default();
+        let diff = adapter.analyze_diff(&options, &policy, &files)?;
+        let repo = adapter.analyze_repo(&options, &policy)?;
+        let kind = if context.is_some() {
+            "go_excluded_by_context"
+        } else {
+            "go_build_context_unresolved"
+        };
+        for limitations in [&diff.limitations, &repo.limitations] {
+            let limited: BTreeSet<_> = limitations
+                .iter()
+                .filter_map(|lim| {
+                    lim.bounded_detail
+                        .as_deref()
+                        .is_some_and(|detail| detail.contains(kind))
+                        .then_some(lim.path.as_ref())
+                        .flatten()
+                })
+                .collect();
+            let selected: BTreeSet<_> = files
+                .iter()
+                .filter_map(|f| f.path.to_str())
+                .filter(|path| !limited.iter().any(|s| s.as_str() == *path))
+                .collect();
+            assert_eq!(selected, expected, "{case}");
+        }
+        assert_eq!(diff.changed_files - diff.skipped_files, expected.len());
+        assert_eq!(repo.file_accounting.discovered, Some(files.len()));
+        assert_eq!(repo.file_accounting.selected, Some(expected.len()));
+    }
+    Ok(())
+}
+
+#[test]
+#[cfg(unix)]
+fn mutually_exclusive_packages_do_not_conflict_in_the_same_directory() -> Result<(), Box<dyn Error>>
+{
+    use crate::analysis::language::preview_adapter_in_context;
+    let root = tempfile::tempdir()?;
+    fs::create_dir(root.path().join(".git"))?;
+    fs::write(root.path().join("go.mod"), "module example.test/p\n")?;
+    fs::write(root.path().join("a_linux.go"), "package first\n")?;
+    fs::write(root.path().join("b_windows.go"), "package second\n")?;
+    fs::write(
+        root.path().join("ripr.toml"),
+        "[languages.go]\ncontexts = [{goos='linux',goarch='amd64'}, {goos='windows',goarch='amd64'}]\n",
+    )?;
+    let config = crate::config::load_for_root(root.path())?;
+    let paths = [changed("a_linux.go"), changed("b_windows.go")];
+    assert_eq!(config.languages().go.contexts.len(), 2);
+    for context in config.languages().go.contexts() {
+        let adapter = preview_adapter_in_context(PreviewLanguageId::Go, Some(context))
+            .ok_or("no Go adapter")?;
+        let result =
+            adapter.analyze_diff(&options(root.path()), &OraclePolicy::default(), &paths)?;
+        assert_eq!((result.changed_files, result.skipped_files), (2, 1));
+        assert!(result.limitations.iter().all(|row| {
+            row.bounded_detail
+                .as_deref()
+                .is_some_and(|detail| detail.contains(&context.identity()))
+        }));
+        let excluded = if context.goos == "linux" {
+            "b_windows.go"
+        } else {
+            "a_linux.go"
+        };
+        assert!(result.limitations.iter().any(|row| {
+            row.path.as_deref() == Some(excluded)
+                && row
+                    .bounded_detail
+                    .as_deref()
+                    .is_some_and(|s| s.contains("go_excluded_by_context"))
+        }));
+    }
+    Ok(())
+}

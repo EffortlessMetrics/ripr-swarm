@@ -396,6 +396,186 @@
           },
           "description": "Enabled languages."
         },
+        "go": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "contexts": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 32,
+              "uniqueItems": true,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["goos", "goarch"],
+                "properties": {
+                  "goos": {
+                    "type": "string",
+                    "enum": [
+                      "aix",
+                      "android",
+                      "darwin",
+                      "dragonfly",
+                      "freebsd",
+                      "illumos",
+                      "ios",
+                      "js",
+                      "linux",
+                      "netbsd",
+                      "openbsd",
+                      "plan9",
+                      "solaris",
+                      "wasip1",
+                      "windows"
+                    ]
+                  },
+                  "goarch": {
+                    "type": "string",
+                    "enum": [
+                      "386",
+                      "amd64",
+                      "arm",
+                      "arm64",
+                      "loong64",
+                      "mips",
+                      "mips64",
+                      "mips64le",
+                      "mipsle",
+                      "ppc64",
+                      "ppc64le",
+                      "riscv64",
+                      "s390x",
+                      "sparc64",
+                      "wasm"
+                    ]
+                  },
+                  "tags": {
+                    "type": "array",
+                    "maxItems": 64,
+                    "uniqueItems": true,
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128,
+                      "allOf": [{"not": {"pattern": "[^A-Za-z0-9_.]"}}],
+                      "not": {
+                        "enum": [
+                          "386",
+                          "aix",
+                          "amd64",
+                          "amd64p32",
+                          "android",
+                          "arm",
+                          "arm64",
+                          "arm64be",
+                          "armbe",
+                          "darwin",
+                          "dragonfly",
+                          "freebsd",
+                          "hurd",
+                          "illumos",
+                          "ios",
+                          "js",
+                          "linux",
+                          "loong64",
+                          "mips",
+                          "mips64",
+                          "mips64le",
+                          "mips64p32",
+                          "mips64p32le",
+                          "mipsle",
+                          "nacl",
+                          "netbsd",
+                          "openbsd",
+                          "plan9",
+                          "ppc",
+                          "ppc64",
+                          "ppc64le",
+                          "riscv",
+                          "riscv64",
+                          "s390",
+                          "s390x",
+                          "solaris",
+                          "sparc",
+                          "sparc64",
+                          "unix",
+                          "wasip1",
+                          "wasm",
+                          "windows",
+                          "zos"
+                        ]
+                      }
+                    }
+                  }
+                },
+                "anyOf": [
+                  {"properties": {"goos": {"enum": ["aix"]}, "goarch": {"enum": ["ppc64"]}}},
+                  {
+                    "properties": {
+                      "goos": {"enum": ["android", "netbsd"]},
+                      "goarch": {"enum": ["386", "amd64", "arm", "arm64"]}
+                    }
+                  },
+                  {
+                    "properties": {"goos": {"enum": ["darwin", "ios"]}, "goarch": {"enum": ["amd64", "arm64"]}}
+                  },
+                  {
+                    "properties": {
+                      "goos": {"enum": ["dragonfly", "illumos", "solaris"]},
+                      "goarch": {"enum": ["amd64"]}
+                    }
+                  },
+                  {
+                    "properties": {
+                      "goos": {"enum": ["freebsd"]},
+                      "goarch": {"enum": ["386", "amd64", "arm", "arm64", "riscv64"]}
+                    }
+                  },
+                  {
+                    "properties": {"goos": {"enum": ["js", "wasip1"]}, "goarch": {"enum": ["wasm"]}}
+                  },
+                  {
+                    "properties": {
+                      "goos": {"enum": ["linux"]},
+                      "goarch": {
+                        "enum": [
+                          "386",
+                          "amd64",
+                          "arm",
+                          "arm64",
+                          "loong64",
+                          "mips",
+                          "mips64",
+                          "mips64le",
+                          "mipsle",
+                          "ppc64",
+                          "ppc64le",
+                          "riscv64",
+                          "s390x",
+                          "sparc64"
+                        ]
+                      }
+                    }
+                  },
+                  {
+                    "properties": {
+                      "goos": {"enum": ["openbsd"]},
+                      "goarch": {"enum": ["386", "amd64", "arm", "arm64", "ppc64", "riscv64"]}
+                    }
+                  },
+                  {
+                    "properties": {"goos": {"enum": ["plan9"]}, "goarch": {"enum": ["386", "amd64", "arm"]}}
+                  },
+                  {
+                    "properties": {"goos": {"enum": ["windows"]}, "goarch": {"enum": ["386", "amd64", "arm64"]}}
+                  }
+                ]
+              },
+              "description": "Explicit Go build contexts. Context and tag order have no effect."
+            }
+          }
+        },
         "rust": {
           "type": "object",
           "additionalProperties": false,

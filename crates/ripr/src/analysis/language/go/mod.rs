@@ -1,5 +1,7 @@
 //! Internal syntax-only Go adapter (ADR 0025). Public routing remains dormant.
 mod adapter;
+mod build_context;
+mod build_expression;
 #[cfg_attr(
     not(test),
     expect(
@@ -9,6 +11,7 @@ mod adapter;
 )]
 mod imports;
 pub(crate) mod parser;
+mod role;
 #[cfg_attr(
     not(test),
     expect(
@@ -17,19 +20,10 @@ pub(crate) mod parser;
     )
 )]
 pub(crate) mod scope;
-mod role;
 mod workspace;
 
-pub(super) struct GoAdapter;
-
-impl GoAdapter {
-    fn parse(source: String, cancelled: impl Fn() -> bool) -> parser::Outcome {
-        parser::parse(&source, cancelled)
-    }
-}
-
-// Retain the owned-source parser contract alongside the bounded file-header projection.
-const _: fn(String, fn() -> bool) -> parser::Outcome = GoAdapter::parse;
+mod syntax_adapter;
+pub(super) use syntax_adapter::GoAdapter;
 
 #[cfg(test)]
 mod tests;
