@@ -201,7 +201,10 @@ pub(super) fn assertion_pins_vector_contents(
     let Some(call) = fresh_collection_call(receiver, owner, index, test, syntax) else {
         return false;
     };
-    if call.local != local || call.call_at != 1 || call.parameter.string {
+    let Some(vector_type) = call.parameter.contents_type.as_deref() else {
+        return false;
+    };
+    if call.local != local || call.call_at != 1 {
         return false;
     }
     // No intervening statement can replace the local, escape the test, or
@@ -222,7 +225,7 @@ pub(super) fn assertion_pins_vector_contents(
             })
         })
         && crate::analysis::classify::owner_pin::integer_vec_compares_by_value(
-            &call.parameter.ty,
+            vector_type,
             owner,
             index,
             syntax,
@@ -366,7 +369,7 @@ struct PushedParameter {
     at: usize,
     count: usize,
     string: bool,
-    ty: String,
+    contents_type: Option<String>,
     pushes: usize,
 }
 
@@ -433,7 +436,7 @@ fn pushed_parameter_of(receiver: &str, function: &ast::Fn) -> Option<PushedParam
     };
     // Each statement is an unconditional push into this same parameter.
     let body = function.body()?.stmt_list()?;
-    if body.attrs().next().is_some() || body.tail_expr().is_some() {
+    if body.tail_expr().is_some() {
         return None;
     }
     let mut pushes = 0;
@@ -461,7 +464,7 @@ fn pushed_parameter_of(receiver: &str, function: &ast::Fn) -> Option<PushedParam
         at,
         count: parameters.len(),
         string,
-        ty: pointee,
+        contents_type: (!string && body.attrs().next().is_none()).then_some(pointee),
         pushes,
     })
 }
