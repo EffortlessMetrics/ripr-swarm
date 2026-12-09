@@ -22,3 +22,9 @@ caller `fmt` is a method of a foreign trait that a test may run through
 formatting without naming it, so reach is `weak` ("No test is seen calling
 fmt, which calls transform"). `unread`, called only from an inherent method
 nothing names, keeps `no_static_path`.
+
+## Must Not
+
+- Relate `lowers_words` (or any test) to `transform` through either of the
+  two formatting callers, or credit an oracle for it.
+- Turn `unread` into anything but `no_static_path`.

@@ -26,3 +26,10 @@ the finding is not `no_static_path` and not `exposed` either. `unread` keeps
 `no_static_path`: its only caller is an inherent method that nothing names.
 The sibling fixture `display_dispatch_ambiguous_callers` covers two
 formatting callers, where the chain stops at `fmt` and reach stays `weak`.
+
+## Must Not
+
+- Read `transform` as `exposed`: the dispatch hop forwards no value, so the
+  test's exact pin on `to_kebab` is not a pin on `transform`.
+- Relate a test to `unread`, or relate tests through a formatting caller in
+  another file, a second formatting caller, or a nested uncalled `fn`.
