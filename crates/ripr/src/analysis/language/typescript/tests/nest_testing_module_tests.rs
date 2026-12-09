@@ -88,6 +88,16 @@ fn a_testing_module_that_does_not_hand_back_the_class_stays_unrelated() -> Resul
             "module.get(AppService)",
         ),
         (
+            "nest-quoted-provide",
+            "Test.createTestingModule({ providers: [AppService, { 'provide': AppService, useValue: {} }] })",
+            "module.get(AppService)",
+        ),
+        (
+            "nest-shorthand-provide",
+            "Test.createTestingModule({ providers: [AppService, { provide, useValue: {} }] })",
+            "module.get(AppService)",
+        ),
+        (
             "nest-unlisted",
             "Test.createTestingModule({ providers: [] })",
             "module.get(AppService)",

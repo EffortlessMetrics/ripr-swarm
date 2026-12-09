@@ -126,8 +126,17 @@ fn compiled_module_classes(init: &Expression<'_>) -> Option<Vec<String>> {
                         let ObjectPropertyKind::ObjectProperty(field) = field else {
                             return None;
                         };
-                        if matches!(&field.key, PropertyKey::StaticIdentifier(key) if key.name == "provide")
-                        {
+                        // A quoted, computed or shorthand key can name the
+                        // token too, so anything but a plain key refuses.
+                        if field.computed || field.shorthand {
+                            return None;
+                        }
+                        let is_provide = match &field.key {
+                            PropertyKey::StaticIdentifier(key) => key.name == "provide",
+                            PropertyKey::StringLiteral(key) => key.value == "provide",
+                            _ => return None,
+                        };
+                        if is_provide {
                             let Expression::Identifier(token) = &field.value else {
                                 return None;
                             };
