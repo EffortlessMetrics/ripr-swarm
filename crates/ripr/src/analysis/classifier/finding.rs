@@ -1404,6 +1404,15 @@ fn is_mutating_method(method: &str) -> bool {
                 | "entry"
                 | "get_or_insert"
                 | "get_or_insert_with"
+                | "insert_str"
+                | "extend_from_within"
+                | "sort_unstable_by"
+                | "sort_unstable_by_key"
+                | "dedup_by"
+                | "dedup_by_key"
+                | "retain_mut"
+                | "rotate_left"
+                | "rotate_right"
         )
 }
 
