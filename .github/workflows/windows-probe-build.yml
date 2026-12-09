@@ -1,0 +1,27 @@
+# Scratch: builds ripr.exe for the Windows probe; rerun by touching scratch/winprobe/BUILD.
+name: windows probe build
+on:
+  push:
+    branches: [claude/windows-probe-scratch-p3bum8]
+    paths: [scratch/winprobe/BUILD]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: winprobe-scratch
+      - name: Build ripr (release)
+        shell: bash
+        env:
+          CARGO_PROFILE_RELEASE_DEBUG: "0"
+        run: cargo build --release -p ripr --locked
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ripr-windows-exe
+          path: target/release/ripr.exe
+          retention-days: 14

@@ -7,31 +7,10 @@ on:
 permissions:
   contents: read
   actions: read
-concurrency:
-  group: windows-probe-scratch
-  cancel-in-progress: false
 env:
   EXE_RUN: "48104296616"
   EXE_ARTIFACT: ripr-server-qualification-x86_64-pc-windows-msvc
 jobs:
-  build:
-    runs-on: windows-latest
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v4
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: winprobe-scratch
-      - name: Build ripr (release)
-        shell: bash
-        env:
-          CARGO_PROFILE_RELEASE_DEBUG: "0"
-        run: cargo build --release -p ripr --locked
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ripr-windows-exe
-          path: target/release/ripr.exe
-          retention-days: 14
   probe:
     runs-on: windows-latest
     timeout-minutes: 60
@@ -65,6 +44,10 @@ jobs:
         continue-on-error: true
         shell: pwsh
         run: python scratch/winprobe/probe.py --bin "$env:RUNNER_TEMP\rbin\ripr.exe" --work "$env:RUNNER_TEMP\wp" --out "$env:RUNNER_TEMP\out" --autocrlf true
+      - name: Probe round 2
+        continue-on-error: true
+        shell: pwsh
+        run: python scratch/winprobe/probe2.py --bin "$env:RUNNER_TEMP\rbin\ripr.exe" --work "$env:RUNNER_TEMP\wp" --out "$env:RUNNER_TEMP\out\r2"
       - name: LSP probe
         continue-on-error: true
         shell: pwsh

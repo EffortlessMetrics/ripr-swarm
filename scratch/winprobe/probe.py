@@ -168,13 +168,13 @@ def paste_printed(ripr, repo, work, out, name, summary):
     if WIN:
         shells = {"pwsh": ["pwsh", "-NoProfile", "-Command"],
                   "powershell51": ["powershell", "-NoProfile", "-Command"],
-                  "cmd": ["cmd", "/d", "/c"],
-                  "gitbash": ["bash", "-c"]}
+                  "cmd": None,
+                  "gitbash": [r"C:\Program Files\Git\bin\bash.exe", "-c"]}
     else:
         shells = {"bash": ["bash", "-c"]}
     for i, c in enumerate(cmds[:12]):
         for sh, pre in shells.items():
-            rc, so, se, dt = run(pre + [c], cwd=work, env=env, timeout=180)
+            rc, so, se, dt = run(pre + [c] if pre else 'cmd /d /s /c "%s"' % c, cwd=work, env=env, timeout=180)
             save(out, "%s/paste-%02d-%s" % (name, i, sh), rc, so, se, dt)
             row = {"repo": name, "paste": c[:160], "shell": sh, "rc": rc, "s": round(dt, 1),
                    "stdout_bytes": len(so), "stderr_tail": se.decode("utf-8", "replace")[-300:]}
@@ -304,7 +304,7 @@ def main():
             shells = {
                 "pwsh": ["pwsh", "-NoProfile", "-Command"],
                 "powershell51": ["powershell", "-NoProfile", "-Command"],
-                "cmd": ["cmd", "/d", "/c"],
+                "cmd": None,
             }
             for sh, pre in shells.items():
                 p = os.path.join(diff_dir, "shell-%s.diff" % sh)
@@ -314,7 +314,7 @@ def main():
                 else:
                     c1 = "git diff > '%s'" % p
                     c2 = "git diff | & '%s' check --diff - --format json" % ripr
-                rc, so, se, dt = run(pre + [c1], cwd=repo)
+                rc, so, se, dt = run(pre + [c1] if pre else 'cmd /d /s /c "%s"' % c1, cwd=repo)
                 head = open(p, "rb").read(8) if os.path.exists(p) else b""
                 rc, so, se, dt = run([ripr, "check", "--base", "HEAD", "--diff", p, "--format", "json"], cwd=repo)
                 save(out, "%s/shelldiff-%s" % (name, sh), rc, so, se, dt)
@@ -328,7 +328,7 @@ def main():
                 row["stderr_tail"] = se.decode("utf-8", "replace")[-300:]
                 note(json.dumps(row))
                 summary.append(row)
-                rc, so, se, dt = run(pre + [c2], cwd=repo)
+                rc, so, se, dt = run(pre + [c2] if pre else 'cmd /d /s /c "%s"' % c2, cwd=repo)
                 save(out, "%s/shellpipe-%s" % (name, sh), rc, so, se, dt)
                 row = {"repo": name, "shell_pipe_diff": sh, "rc": rc}
                 try:
@@ -346,7 +346,7 @@ def main():
                     c3 = '"%s" check --base HEAD > "%s" 2>&1' % (ripr, p2)
                 else:
                     c3 = "& '%s' check --base HEAD > '%s' 2>&1" % (ripr, p2)
-                rc, so, se, dt = run(pre + [c3], cwd=repo)
+                rc, so, se, dt = run(pre + [c3] if pre else 'cmd /d /s /c "%s"' % c3, cwd=repo)
                 if os.path.exists(p2):
                     shutil.copy(p2, os.path.join(out, name, "redirect-human-%s.txt" % sh))
                     note(json.dumps({"repo": name, "redirect_human": sh, "rc": rc,
