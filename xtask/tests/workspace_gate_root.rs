@@ -115,12 +115,14 @@ fn bump_version_leaves_a_resolvable_locked_pair() -> Result<(), Box<dyn std::err
         "crates/ripr/Cargo.toml",
         "editors/vscode/package.json",
         "editors/vscode/package-lock.json",
+        "editors/vscode/distribution.json",
         "packaging/npm/launcher/package.json",
     ];
     for path in [
         "policy/distribution.toml",
         "editors/vscode/package.json",
         "editors/vscode/package-lock.json",
+        "editors/vscode/distribution.json",
         "packaging/npm/launcher/package.json",
     ] {
         let destination = root.join(path);

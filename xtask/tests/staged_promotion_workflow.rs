@@ -34,9 +34,9 @@ fn identity_gate() -> Result<String, String> {
 
 /// The base-owned composition gate is installed only in the public source
 /// repository. The swarm tree omits it because swarm's workflow lifecycle
-/// policy refuses every `pull_request_target` subscriber except the labeled
-/// conflict notice. Absence is accepted only while that policy is in the tree,
-/// so a tree with neither the gate nor the refusal fails.
+/// policy refuses every `pull_request_target` subscriber. Absence is accepted
+/// only while that policy is in the tree, so a tree with neither the gate nor
+/// the refusal fails.
 fn composition_workflow(root: &Path) -> Result<Option<String>, String> {
     let path = root.join(".github/workflows/source-promotion-composition.yml");
     if path.exists() {
@@ -48,8 +48,11 @@ fn composition_workflow(root: &Path) -> Result<Option<String>, String> {
         .map_err(|e| {
             format!("composition gate is absent and the swarm lifecycle policy is unreadable: {e}")
         })?;
-    let refusal = "\"pull_request_target\" => {\n                    path == CONFLICT_NOTICE && configuration == [\"types: [labeled]\"]";
-    if !policy.contains(refusal) {
+    // Swarm retired the labeled conflict-notice exception (#16715): no arm
+    // names `pull_request_target`, so the default arm refuses every one.
+    let refuses_all = !policy.contains("\"pull_request_target\" =>")
+        && policy.contains("                _ => false,\n            };");
+    if !refuses_all {
         return Err(
             "composition gate is absent but the lifecycle policy no longer refuses pull_request_target"
                 .into(),

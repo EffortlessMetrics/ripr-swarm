@@ -45,7 +45,7 @@ const DEFAULT_ADMISSION_OUT: &str = "target/ripr/source-promotion/resolved-tree-
 const DEFAULT_CONSTRUCTION_OUT: &str = "target/ripr/source-promotion/exact-join-construction";
 const DEFAULT_PUBLICATION_OUT: &str = "target/ripr/source-promotion/candidate-ref-publication";
 
-const RUST_TOOLCHAIN: &str = "1.95.0";
+const RUST_TOOLCHAIN: &str = "1.100.0";
 const JOIN_AUTHOR_NAME: &str = "EffortlessSteven";
 const JOIN_AUTHOR_EMAIL: &str = "git@effortlesssteven.com";
 const JOIN_MESSAGE: &str = "promote: join ripr source with frozen W7 for 0.11.0\n\nConstruct the exact qualified reviewed tree with source as parent 1\nand frozen W7 as parent 2. No release publication authority.";
