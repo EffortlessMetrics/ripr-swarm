@@ -35,6 +35,7 @@ pub(crate) use input_facts::{
 };
 pub(crate) mod language;
 pub(crate) mod language_outcome;
+mod linguist_attributes;
 pub(crate) mod new_test_target;
 pub(crate) mod owner_opt_out;
 pub(crate) mod path_glob;
