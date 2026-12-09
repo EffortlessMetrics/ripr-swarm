@@ -2073,6 +2073,14 @@ mod shared;
 mod triage;
 pub(crate) use triage::python_no_repair_packet_reason;
 
+/// Whether a finding's class names a reaching test while its reach stage does
+/// not establish one (#15295, #18028). The shared owner of that question for
+/// prose outside human output, so a refusal reason cannot claim reach the
+/// per-finding hint and Summary line withhold.
+pub(crate) fn finding_reach_claim_is_unsupported(finding: &crate::domain::Finding) -> bool {
+    sections::reach_claim_is_unsupported(&finding.class, &finding.ripr)
+}
+
 /// The agent-format refusal record for a refused check run (#14452).
 /// `retry` is a timed run's bounded replay command, when one exists.
 pub(crate) fn render_agent_refusal(
