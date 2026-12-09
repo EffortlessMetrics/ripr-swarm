@@ -17,7 +17,14 @@ fn normalizes_legacy_presence_labels() {
 #[test]
 fn unknown_or_blank_receipt_state_fails_closed_to_missing() {
     // #18303: no pass-through of non-canonical tokens.
-    for raw in ["Verified", "verified", "zz_unmapped_token", "", "   ", "\t\n"] {
+    for raw in [
+        "Verified",
+        "verified",
+        "zz_unmapped_token",
+        "",
+        "   ",
+        "\t\n",
+    ] {
         assert_eq!(
             normalize_receipt_lifecycle_state(raw),
             RECEIPT_MISSING,
