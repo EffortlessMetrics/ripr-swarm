@@ -145,6 +145,38 @@ fn repo_exposure_summary_json_conforms_to_the_published_schema() -> Result<(), S
     let (document, refusal) = rendered("conforms")?;
     conforms(&document, &schema).map_err(|error| format!("summary: {error}\n{document}"))?;
     conforms(&refusal, &schema).map_err(|error| format!("refusal: {error}\n{refusal}"))?;
+    // An empty `--base` or `--root` is echoed verbatim into `metadata` by
+    // the refusal; the schema must admit both.
+    let root = fixture_repo("empty-echo")?;
+    let echoed = (|| {
+        let empty_base = summary(&root, &["--base", ""])?;
+        let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
+            .current_dir(&root)
+            .args([
+                "check",
+                "--root",
+                "",
+                "--format",
+                "repo-exposure-summary-json",
+            ])
+            .output()
+            .map_err(|error| format!("spawn ripr check --root '': {error}"))?;
+        let empty_root: Value = serde_json::from_slice(&output.stdout).map_err(|error| {
+            format!(
+                "empty --root stdout is not JSON ({error}): {}",
+                String::from_utf8_lossy(&output.stdout)
+            )
+        })?;
+        Ok::<_, String>((empty_base, empty_root))
+    })();
+    let _ = std::fs::remove_dir_all(&root);
+    let (empty_base, empty_root) = echoed?;
+    for (label, echo) in [("empty --base", &empty_base), ("empty --root", &empty_root)] {
+        conforms(echo, &schema).map_err(|error| format!("{label}: {error}\n{echo}"))?;
+        if echo["run_status"] != json!("refused") {
+            return Err(format!("{label} did not refuse: {echo}"));
+        }
+    }
     let observed = json!({
         "truncated": document["limits"]["top_files_truncated"],
         "top_files": document["top_files"].as_array().map(Vec::len),
@@ -179,7 +211,7 @@ fn published_repo_exposure_summary_schema_rejects_documents_it_forbids() -> Resu
     let (document, refusal) = rendered("negative")?;
     conforms(&document, &schema)?;
     conforms(&refusal, &schema)?;
-    let summary_cases: [Case; 8] = [
+    let summary_cases: [Case; 11] = [
         ("unknown field", "`verdict`", |doc| {
             doc["verdict"] = json!(1)
         }),
@@ -204,20 +236,53 @@ fn published_repo_exposure_summary_schema_rejects_documents_it_forbids() -> Resu
                 rows.push(first);
             }
         }),
-        ("an empty owner opt-out", "owner_opt_outs.withheld", |doc| {
+        ("a zero withheld count", "owner_opt_outs.withheld", |doc| {
             doc["owner_opt_outs"]["withheld"] = json!(0)
         }),
+        (
+            "a duplicated withheld seam id",
+            "owner_opt_outs.seam_ids",
+            |doc| {
+                if let Some(ids) = doc["owner_opt_outs"]["seam_ids"].as_array_mut()
+                    && let Some(first) = ids.first().cloned()
+                {
+                    ids.push(first);
+                }
+            },
+        ),
+        ("an unknown per-file grip class", "made_up_class", |doc| {
+            doc["top_files"][0]["reason_breakdown"]["grip_class"]["made_up_class"] = json!(1)
+        }),
+        (
+            "a zero per-file grip class count",
+            "reason_breakdown.grip_class.opaque",
+            |doc| doc["top_files"][0]["reason_breakdown"]["grip_class"]["opaque"] = json!(0),
+        ),
         ("a missing field", "`limits`", |doc| {
             if let Some(object) = doc.as_object_mut() {
                 object.remove("limits");
             }
         }),
     ];
-    let refusal_cases: [Case; 1] = [("a refusal with no limitation", "limitations", |doc| {
-        if let Some(object) = doc.as_object_mut() {
-            object.remove("limitations");
-        }
-    })];
+    let refusal_cases: [Case; 3] = [
+        ("a refusal with no limitation", "limitations", |doc| {
+            if let Some(object) = doc.as_object_mut() {
+                object.remove("limitations");
+            }
+        }),
+        ("limitations with no run_status", "run_status", |doc| {
+            if let Some(object) = doc.as_object_mut() {
+                object.remove("run_status");
+            }
+        }),
+        ("two limitations", "limitations", |doc| {
+            if let Some(rows) = doc["limitations"].as_array_mut()
+                && let Some(first) = rows.first().cloned()
+            {
+                rows.push(first);
+            }
+        }),
+    ];
     let cases = summary_cases
         .iter()
         .map(|case| (&document, case))

@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://schemas.effortlessmetrics.dev/ripr/repo-exposure-summary.schema.json",
   "title": "ripr repo-exposure summary",
-  "description": "The bounded repository exposure summary written by `ripr check --format repo-exposure-summary-json`, including its refusal form. It carries aggregate counts and at most `limits.top_files_limit` top files, never per-seam evidence.",
+  "description": "The bounded repository exposure summary written by `ripr check --format repo-exposure-summary-json`, including the analysis refusal that format renders (`run_status: \"refused\"`). It carries aggregate counts and at most `limits.top_files_limit` top files, never per-seam evidence. Argv usage errors print the shared CLI refusal envelope instead (schemas/ripr/cli-refusal.schema.json). `metadata.root` and `metadata.base` echo the invocation, so an empty `--root` or `--base` appears as an empty string.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -49,15 +49,13 @@
       ],
       "properties": {
         "root": {
-          "type": "string",
-          "minLength": 1
+          "type": "string"
         },
         "base": {
           "type": [
             "string",
             "null"
-          ],
-          "minLength": 1
+          ]
         },
         "head": {
           "const": "HEAD"

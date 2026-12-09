@@ -5955,8 +5955,10 @@ full `seams[]` array, per-seam `evidence_record`, `related_tests`,
 published as
 [`schemas/ripr/repo-exposure-summary.schema.json`](../schemas/ripr/repo-exposure-summary.schema.json)
 (#17458), and `crates/ripr/tests/repo_exposure_summary_json_schema.rs`
-validates real CLI output against it. Breakdown maps list only the tokens that
-occurred, so every value in them is at least 1. An example document:
+validates real CLI output against it. The `actionability`, `gap_state` and
+`seam_kind` maps and the per-file maps list only the tokens that occurred, so
+every value in them is at least 1; `grip_class` always lists all 11 buckets.
+An example document:
 
 ```json
 {
@@ -6067,7 +6069,7 @@ Field contract:
 - `metrics.canonical_gap_records` - unique canonical gap identities assigned to
   headline-eligible seam records.
 - `metrics.raw_actionable_seam_records` - raw seam records whose canonical item
-  is actionable and carries a repair route, verify command, and receipt command.
+  is actionable and carries a repair route and a verify command.
 - `metrics.unsuppressed_exposure_gaps` - unique actionable canonical gap count.
   This is the summary counterpart of the public repo badge basis.
 - `metrics.suppressed_exposure_gaps` - raw seam records classified as
