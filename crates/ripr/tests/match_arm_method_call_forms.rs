@@ -410,3 +410,38 @@ fn a_builder_chain_receiver_does_not_select_the_arm() -> Result<(), String> {
         "Window::new(1).with_tier(2).rate(\"silver\")",
     )
 }
+
+/// The UFCS gate counts only a bare `Type::owner(` spelling; a package-rooted
+/// path (`wnd::Window::rate`) is read by the arm selector but not counted by
+/// the receiver gate, so the line stays unproven (missed credit, never false
+/// credit). Paired with the bare spelling on the same setup.
+#[test]
+fn a_package_rooted_ufcs_call_stays_unproven() -> Result<(), String> {
+    assert_pair(
+        PRELUDE,
+        NEW,
+        "Window::rate(&w, \"silver\")",
+        "wnd::Window::rate(&w, \"silver\")",
+    )
+}
+
+/// One verified UFCS call beside an unverified same-named call on the same
+/// line: every mention must be a verified call of the owner's type.
+#[test]
+fn a_verified_ufcs_call_beside_another_types_call_does_not_select_the_arm() -> Result<(), String> {
+    assert_pair(
+        PRELUDE,
+        "let w = Window::new(1); let o = Other { tier: 1 };",
+        "Window::rate(&w, \"silver\")",
+        "Window::rate(&w, \"silver\")); assert_eq!(Other::rate(&o, \"silver\")",
+    )
+}
+
+/// A `&mut` borrow of a bound value is the same receiver as `&`.
+#[test]
+fn a_ufcs_call_on_a_mutable_borrow_selects_the_arm() -> Result<(), String> {
+    assert_gripped(
+        PRELUDE,
+        "let mut w = Window::new(1); assert_eq!(Window::rate(&mut w, \"silver\"), \"silver-v2\");",
+    )
+}
