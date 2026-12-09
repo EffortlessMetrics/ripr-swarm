@@ -11646,20 +11646,15 @@ pub(crate) fn classify_resolved_owner(
         for site in &context.named_object_sites {
             // A dynamic title can be a real registration without an indexed
             // test. Link the source evidence without inventing a runtime title.
-            let mut candidates = all_tests.iter().filter(|t| {
-                t.file == site.file
-                    && t.line == site.registration
-                    && Some(&t.local_name) == site.title.as_ref()
-            });
-            if let (Some(test), None) = (candidates.next(), candidates.next())
+            if let Some(name) = &site.title
                 && !related
                     .iter()
-                    .any(|t| t.file == test.file && t.line == test.line)
+                    .any(|t| t.file == site.file && t.line == site.registration && t.name == *name)
             {
                 related.push(RelatedTest {
-                    name: test.name.clone(),
-                    file: test.file.clone(),
-                    line: test.line,
+                    name: name.clone(),
+                    file: site.file.clone(),
+                    line: site.registration,
                     oracle: None,
                     oracle_kind: OracleKind::Unknown,
                     oracle_strength: OracleStrength::Unknown,

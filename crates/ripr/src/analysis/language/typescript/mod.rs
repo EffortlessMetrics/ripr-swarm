@@ -1672,8 +1672,11 @@ impl TypeScriptAdapter {
                                 (changed.added_lines.as_slice(), changed.removed_lines.as_slice()),
                                 ([added], [removed]) if added.line == removed.new_side_line
                             );
-                            context.named_object_sites =
-                                named_object_calls::sites_for(&named_object_sites, owner);
+                            context.named_object_sites = named_object_calls::sites_for(
+                                &named_object_sites,
+                                owner,
+                                &all_tests,
+                            );
                             context
                                 .removed_throw_candidates
                                 .clone_from(&removed_throw_candidates);
@@ -1842,7 +1845,7 @@ impl TypeScriptAdapter {
                             &cross_module_fan_in_limited,
                         );
                         context.named_object_sites =
-                            named_object_calls::sites_for(&named_object_sites, owner);
+                            named_object_calls::sites_for(&named_object_sites, owner, &all_tests);
                         context
                             .removed_throw_candidates
                             .clone_from(&removed_throw_candidates);

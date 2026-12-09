@@ -38,17 +38,35 @@ impl Site {
 type Binding = (String, String, String);
 pub(super) type Sites = BTreeMap<(PathBuf, String), Vec<Site>>;
 
-pub(super) fn sites_for(sites: &Sites, owner: &TypeScriptOwner) -> Vec<Site> {
+pub(super) fn sites_for(
+    sites: &Sites,
+    owner: &TypeScriptOwner,
+    tests: &[TypeScriptTest],
+) -> Vec<Site> {
     if owner.class_name.is_none()
         && matches!(
             owner.owner_kind,
             OwnerKind::Function | OwnerKind::ArrowFunction
         )
     {
-        sites
+        let mut sites = sites
             .get(&(owner.file.clone(), owner.name.clone()))
             .cloned()
-            .unwrap_or_default()
+            .unwrap_or_default();
+        // This runs once per owner. A changed line must not rescan the workspace
+        // for the display name of each registration.
+        for site in &mut sites {
+            let Some(local_title) = site.title.take() else {
+                continue;
+            };
+            let mut matches = tests.iter().filter(|t| {
+                t.file == site.file && t.line == site.registration && t.local_name == local_title
+            });
+            if let (Some(test), None) = (matches.next(), matches.next()) {
+                site.title = Some(test.name.clone());
+            }
+        }
+        sites
     } else {
         Vec::new()
     }
@@ -119,8 +137,16 @@ pub(super) fn collect(
         }
     }
     for entries in sites.values_mut() {
-        entries.sort_by(|a, b| (&a.file, a.line).cmp(&(&b.file, b.line)));
-        entries.dedup_by(|a, b| a.file == b.file && a.line == b.line);
+        entries.sort_by(|a, b| {
+            (&a.file, a.line, &a.title, &a.key).cmp(&(&b.file, b.line, &b.title, &b.key))
+        });
+        entries.dedup_by(|a, b| {
+            a.file == b.file
+                && a.line == b.line
+                && a.title == b.title
+                && a.registration == b.registration
+                && a.key == b.key
+        });
     }
     sites
 }
