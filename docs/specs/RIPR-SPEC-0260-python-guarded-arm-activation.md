@@ -311,6 +311,30 @@ guard predicate (a pure-expression change).
 7. The same owner with a test asserting `label(None) == 'nil'` stays
    `exposed`: the guard is provably taken.
 
+## Loop-Driven Inputs (#18201)
+
+A strong related test often drives the owner from a `for` loop over literals
+(`for i, ch in enumerate("abcde"): assert nth("abcde", i) == ch`). The gate
+reads an owner argument that names the loop target as one row per value when
+the loop is a closed literal sequence:
+
+- a list, tuple or set display of scalar literals, a string literal, or
+  `range(<ints>)`;
+- `enumerate(<such a sequence>[, <int>])` under a two-name target, where the
+  first name takes the index from the start and the second the item.
+
+The name must be stored exactly once in the whole test, by that loop target,
+and the call must sit inside the loop body; `range` and `enumerate` must be
+the builtins; a sequence that is empty or longer than 64 values, a product of
+loop arguments past 256 rows, a loop beside a parametrize pairing, or a
+`while`/comprehension target stays unread. The expanded rows are a superset of
+what the loop runs (a body may skip iterations), which is the safe direction
+for a rule that proves every input misses the guard: only this gate reads
+them, the credit-side readers keep the unexpanded rows. Example: the guard
+body `index = n` under `if index < 0:` reads `weakly_exposed` when every loop
+value is non-negative, and stays `exposed` when the loop covers `range(-2, 3)`
+or another test passes `-1`.
+
 ## Call-Row Excerpt
 
 The strong call rows the gate reads carry display text (#8777, #8788). The
@@ -327,6 +351,15 @@ text is display only and never feeds a decision:
   or trailing whitespace alone.
 
 ## Test Mapping
+
+- `test_local_literal_tests.rs::a_loop_over_a_literal_display_reads_its_values`,
+  `test_local_literal_tests.rs::enumerate_reads_the_index_from_its_start_and_the_item`
+  and
+  `test_local_literal_tests.rs::a_loop_name_that_is_rebound_or_unreadable_stays_unread`
+  (#18201) cover the loop-value reader; fixtures
+  `python_guard_body_loop_input` (`weakly_exposed`) and
+  `python_guard_body_loop_negative_input` (`exposed`) pin the verdict pair end
+  to end.
 
 - `analysis::language::python::guard_activation::tests` covers condition
   reading, the `or`/`not` fail-open, rebound-parameter detection, and

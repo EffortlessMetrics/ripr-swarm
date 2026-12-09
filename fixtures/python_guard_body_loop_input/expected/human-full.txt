@@ -1,0 +1,93 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/python_guard_body_loop_input/input
+config: <cwd>/fixtures/python_guard_body_loop_input/input/ripr.toml
+
+Summary: 1 changed behavior(s) checked: 0 exposed, 1 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 1 of 1 finding(s) unsuppressed
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
+
+Changed file(s) by language: python = 1
+
+Analysis outcome: findings below (analysis complete; complete_with_findings)
+  Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
+
+WARNING src/seq.py:4
+  id: probe:src_seq.py:python_preview:cd7174ef
+
+Changed
+  after:          index = n
+
+Change type
+  a condition or comparison changed
+  family: predicate
+  delta:  control (changes which code path runs)
+  owner:  python:src/seq.py::nth
+  gap id (for scripts): gap:python:src/seq.py:nth:predicate_boundary:predicate:index=n
+
+Language
+  language: python
+  status: preview
+  owner kind: function
+
+Static exposure
+  weakly_exposed (warning, confidence 0.40)
+  Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.
+
+Evidence
+  - reach yes: 1 related Python test(s) found for owner `nth`
+  - infection weak: Related tests reach the changed owner, but every strong related test call provably fails the guarding arm, so the changed line never executes under an observed input
+  - propagation weak: Changed Python fallback expression can propagate through selected behavior; preview evidence does not prove the concrete downstream sink
+  - observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)
+  - discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior
+  - local flow reaches unknown sink: index = n (line 4) — ripr could not classify where the changed value ends up; propagation confidence is limited
+  - related test tests/test_seq.py:4 test_nth_every_position uses strong exact value oracle: assert nth("abcde", i) == ch
+  - source function argument value index = 0 at line 6
+  - source function argument value index = 1 at line 6
+  - source function argument value index = 2 at line 6
+  - source function argument value index = 3 at line 6
+  - source function argument value index = 4 at line 6
+  - source function argument value pool = "abcde" at line 6
+
+Weakness
+  - A strong Python oracle reaches `nth`, but static evidence does not place a related test input inside the guarding arm `index < 0`; every observed input leaves the changed line unexecuted. Add a test input that satisfies the guarding condition
+  - missing discriminator index < 0: no strong related test input satisfies `index < 0`; observed index values: 0, 1, 2, 3, 4; the changed line never executes under an observed input
+
+Next step
+  Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `index < 0`
+
+Python repair card (preview/advisory)
+  card version: python_repair_card.v1
+  canonical gap: gap:python:src/seq.py:nth:predicate_boundary:predicate:index=n
+  authority: preview_advisory_only (python/preview)
+  repair action: strengthen_existing_test
+  changed owner: nth
+  changed behavior: predicate_boundary changed at src/seq.py:4: `index = n`
+  current test evidence: tests/test_seq.py:4 test_nth_every_position currently has oracle_strength=strong, oracle_kind=exact_value: assert nth("abcde", i) == ch
+  missing discriminator: index < 0
+  recommended test shape: Strengthen the existing pytest boundary assertion for `index < 0`.
+  suggested assertion: Assert the owner result or effect at the boundary `index < 0`.
+  suggested file: tests/test_seq.py
+  suggested test: test_nth_every_position
+  pytest node: tests/test_seq.py::test_nth_every_position
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_guard_body_loop_input/input && python -m pytest tests/test_seq.py::test_nth_every_position) (high)
+  receipt: unavailable_until_python_gap_ledger
+  receipt guidance: Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command.
+  stop conditions:
+    - Stop if imports, fixtures, or test setup cannot call the changed owner.
+    - Stop if the expected value for the missing discriminator is ambiguous.
+    - Stop if adding the test appears to require a production-code edit.
+  limits:
+    - Syntax-first Python preview evidence only.
+    - No source edits, generated tests, mutation execution, provider calls, or gate authority.
+    - Verify success alone is not a gap-closure receipt.
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/python_guard_body_loop_input/input --diff <cwd>/fixtures/python_guard_body_loop_input/diff.patch --mode fast probe:src_seq.py:python_preview:cd7174ef
+  ripr context --root <cwd>/fixtures/python_guard_body_loop_input/input --diff <cwd>/fixtures/python_guard_body_loop_input/diff.patch --mode fast --at probe:src_seq.py:python_preview:cd7174ef
+
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
