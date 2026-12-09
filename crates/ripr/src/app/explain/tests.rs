@@ -178,17 +178,27 @@ fn explain_finding_renders_typescript_blocked_packet_limitation() -> Result<(), 
         "probe:src_cache.ts:typescript_preview:bac50022",
     )?;
 
-    require_contains(&rendered, "TypeScript repair packet (advisory)")?;
+    // #18348: explain states the blocked packet once, in plain words, and
+    // leaves the producer's internal record to `check --format human-full`.
     require_contains(&rendered, "repair packet ready: false")?;
-    require_contains(&rendered, "status: not actionable")?;
     require_contains(
         &rendered,
-        "limitation: static limit `dynamic_dispatch` prevents bounded TypeScript repair guidance",
+        "why not actionable: static limit `dynamic_dispatch` prevents bounded TypeScript repair guidance",
     )?;
-    require_contains(
-        &rendered,
-        "next capability needed: resolve the named static limit and re-run TypeScript preview evidence extraction",
-    )?;
+    require_contains(&rendered, "full record: ripr check --format human-full")?;
+    for internal in [
+        "authority: preview_advisory_only\n",
+        "gap state:",
+        "category:",
+        "missing fields:",
+        "evidence needed:",
+        "raw evidence:",
+        "repair route:",
+        "next capability needed:",
+        "TypeScript repair packet (advisory)",
+    ] {
+        require_not_contains(&rendered, internal)?;
+    }
     require_not_contains(
         &rendered,
         "canonical gap: gap:typescript:typescript_preview:bac50022",

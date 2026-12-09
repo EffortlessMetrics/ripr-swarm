@@ -1012,7 +1012,11 @@ fn render_finding_block(
     }
 
     if let Some(actionability) = preview_actionability_for(finding) {
-        push_preview_actionability(&mut out, &actionability);
+        push_preview_actionability(
+            &mut out,
+            &actionability,
+            wording == JsonPointerWording::ExplainNamesCheck,
+        );
     }
 
     out.push_str("\nStatic exposure\n");
@@ -1149,11 +1153,12 @@ fn render_finding_block(
         next_step_pushed = true;
         push_python_repair_card(&mut out, &card, finding, root, plain_repair_card_wording);
     } else if let Some(card) = typescript_preview_card(finding) {
-        push_typescript_preview_card(&mut out, &card);
+        let explain = wording == JsonPointerWording::ExplainNamesCheck;
+        push_typescript_preview_card(&mut out, &card, explain);
         // §PR8 (RIPR-SPEC-0088): surface the full work-packet field-note when
         // actionable, or the named limitation when blocked. Emitted after the
         // preview card so it reads as a separate operator-facing section.
-        push_typescript_repair_packet_field_note(&mut out, finding);
+        push_typescript_repair_packet_field_note(&mut out, finding, explain);
         // ADR-0019 §83-86 bespoke path (Campaign 31 item 6): advisory-only,
         // hard-pinned to never flip an authority flag. See perl_preview_card.rs
         // `advisory_only_readiness()` + the invariant test. Decommissioned in
@@ -1248,8 +1253,42 @@ fn limitation_detail_lines(finding: &Finding) -> Vec<(&'static str, &str)> {
     .collect()
 }
 
-fn push_preview_actionability(out: &mut String, actionability: &PreviewActionability) {
+/// `explain` (#18348) is the user's drill-in: it keeps whether a repair
+/// packet is ready and why, and leaves the producer's internal record
+/// (authority token, gap state, category, missing field names, the analyzer's
+/// own next capability, raw evidence refs) to `--format human-full` and JSON.
+fn push_preview_actionability(
+    out: &mut String,
+    actionability: &PreviewActionability,
+    explain: bool,
+) {
     out.push_str("\nPreview actionability\n");
+    if explain {
+        out.push_str(&format!(
+            "  repair packet ready: {}\n",
+            actionability.repair_packet_ready
+        ));
+        if actionability.repair_packet_ready {
+            out.push_str(&format!(
+                "  why actionable: {}\n",
+                actionability.why_not_actionable
+            ));
+            out.push_str(&format!(
+                "  repair action: {}\n",
+                actionability.repair_route
+            ));
+        } else {
+            out.push_str(&format!(
+                "  why not actionable: {}\n",
+                actionability.why_not_actionable
+            ));
+            if let Some(unlock_condition) = &actionability.unlock_condition {
+                out.push_str(&format!("  unlock condition: {unlock_condition}\n"));
+            }
+            out.push_str(PREVIEW_ACTIONABILITY_FULL_RECORD_POINTER);
+        }
+        return;
+    }
     out.push_str(&format!(
         "  authority: {}\n",
         actionability.authority_boundary
@@ -1413,7 +1452,11 @@ fn push_python_repair_card(
     }
 }
 
-fn push_typescript_preview_card(out: &mut String, card: &TypeScriptPreviewCard) {
+/// Where `explain` points for the producer's full actionability record.
+const PREVIEW_ACTIONABILITY_FULL_RECORD_POINTER: &str =
+    "  full record: ripr check --format human-full\n";
+
+fn push_typescript_preview_card(out: &mut String, card: &TypeScriptPreviewCard, explain: bool) {
     out.push_str("\nTypeScript preview card (advisory)\n");
     out.push_str(&format!("  card version: {}\n", card.card_version));
     out.push_str(&format!(
@@ -1555,6 +1598,13 @@ fn push_typescript_preview_card(out: &mut String, card: &TypeScriptPreviewCard) 
     if let Some(command) = &card.verify_command {
         out.push_str(&format!("  verify: {command}\n"));
     }
+    // #18348: in `explain`, the Preview actionability block above already
+    // says a blocked packet is not ready and why; repeating it here (with the
+    // analyzer's own repair route) only restated internal state.
+    if explain && !card.repair_packet_ready {
+        push_card_limits(out, card);
+        return;
+    }
     out.push_str(&format!(
         "  repair packet ready: {}\n",
         card.repair_packet_ready
@@ -1572,6 +1622,10 @@ fn push_typescript_preview_card(out: &mut String, card: &TypeScriptPreviewCard) 
         ));
         out.push_str(&format!("  repair route: {}\n", card.repair_route));
     }
+    push_card_limits(out, card);
+}
+
+fn push_card_limits(out: &mut String, card: &TypeScriptPreviewCard) {
     out.push_str("  limits:\n");
     for limit in &card.limits {
         out.push_str(&format!("    - {limit}\n"));
@@ -1584,7 +1638,15 @@ fn push_typescript_preview_card(out: &mut String, card: &TypeScriptPreviewCard) 
 ///
 /// RIPR-SPEC-0088 §PR8: the full work-packet is surfaced ONLY when
 /// `repair_packet_ready: true`; blocked findings get the named limitation.
-pub(crate) fn push_typescript_repair_packet_field_note(out: &mut String, finding: &Finding) {
+///
+/// `explain` (#18348) skips the blocked note unless it carries a target shape:
+/// its limitation repeats the Preview actionability block, and its "next
+/// capability needed" names analyzer work, not a step the user can take.
+pub(crate) fn push_typescript_repair_packet_field_note(
+    out: &mut String,
+    finding: &Finding,
+    explain: bool,
+) {
     // Only emit for TypeScript/JavaScript preview findings.
     if !matches!(
         finding.language,
@@ -1664,21 +1726,28 @@ pub(crate) fn push_typescript_repair_packet_field_note(out: &mut String, finding
                     .unwrap_or_else(|| raw_why.to_string());
             let next_capability = evidence_value(finding, "evidence_needed_to_promote: ")
                 .unwrap_or("no further capability information");
-            out.push_str("\nTypeScript repair packet (advisory)\n");
-            out.push_str("  status: not actionable\n");
-            out.push_str(&format!("  limitation: {why}\n"));
             // #4105: when a record WAS projected but the shared validator kept
             // it ineligible, disclose the non-delegatable target shape so the
             // boundary stays visible without presenting a delegatable packet.
-            if let Some(shape) = maybe_record
+            let target_shape = maybe_record
                 .as_ref()
                 .and_then(|record| record.repair_route.as_ref())
                 .and_then(|route| route.assertion_shape.as_deref())
-                .filter(|shape| !shape.trim().is_empty())
-            {
+                .filter(|shape| !shape.trim().is_empty());
+            if explain && target_shape.is_none() {
+                return;
+            }
+            out.push_str("\nTypeScript repair packet (advisory)\n");
+            out.push_str("  status: not actionable\n");
+            if !explain {
+                out.push_str(&format!("  limitation: {why}\n"));
+            }
+            if let Some(shape) = target_shape {
                 out.push_str(&format!("  target shape (not delegatable): {shape}\n"));
             }
-            out.push_str(&format!("  next capability needed: {next_capability}\n"));
+            if !explain {
+                out.push_str(&format!("  next capability needed: {next_capability}\n"));
+            }
         }
     }
 }

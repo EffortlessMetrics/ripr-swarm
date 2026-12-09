@@ -6829,8 +6829,7 @@ fn explain_evidence_window_names_check_json_not_an_explain_flag() {
         "{explained}"
     );
     assert!(
-        explained
-            .contains("related tests (showing 5 of 9; more via ripr check, using its JSON format)"),
+        explained.contains("related tests (showing 5 of 9; the rest are under Why this verdict)"),
         "{explained}"
     );
     assert!(

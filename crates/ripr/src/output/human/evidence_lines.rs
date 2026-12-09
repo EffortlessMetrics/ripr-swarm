@@ -542,9 +542,9 @@ fn evidence_path<T>(
         let json_pointer = if finding.related_tests.len() > related_tests_shown {
             match wording {
                 JsonPointerWording::CheckFlag => "; more in --format json",
-                JsonPointerWording::ExplainNamesCheck => {
-                    "; more via ripr check, using its JSON format"
-                }
+                // #18348: `explain` lists every kept row under "Why this
+                // verdict" below, so point there rather than at check JSON.
+                JsonPointerWording::ExplainNamesCheck => "; the rest are under Why this verdict",
             }
         } else {
             ""
