@@ -430,23 +430,44 @@ fn plain_class_receiver(class: &oxc_ast::ast::Class<'_>) -> bool {
     {
         return false;
     }
-    constructor.body.as_ref().is_some_and(|body| body.statements.iter().all(|statement| {
-        let Statement::ExpressionStatement(write) = statement else { return false };
-        let Expression::AssignmentExpression(assign) = write.expression.get_inner_expression() else { return false };
-        let AssignmentTarget::StaticMemberExpression(member) = &assign.left else { return false };
+    let Some(body) = &constructor.body else {
+        return false;
+    };
+    for statement in &body.statements {
+        let Statement::ExpressionStatement(write) = statement else {
+            return false;
+        };
+        let Expression::AssignmentExpression(assign) = write.expression.get_inner_expression()
+        else {
+            return false;
+        };
+        let AssignmentTarget::StaticMemberExpression(member) = &assign.left else {
+            return false;
+        };
         let key = member.property.name.as_str();
-        assign.operator == AssignmentOperator::Assign
-            && matches!(member.object.get_inner_expression(), Expression::ThisExpression(_))
-            && key != "__proto__"
-            && !class.body.body.iter().any(|element| matches!(element,
-                ClassElement::MethodDefinition(method) if !method.r#static && method.key.static_name().as_deref() == Some(key)))
-            && match assign.right.get_inner_expression() {
-                Expression::Identifier(rhs) => params.items.iter().any(|param|
-                    matches!(&param.pattern, BindingPattern::BindingIdentifier(id) if id.name == rhs.name)),
-                Expression::StringLiteral(_) | Expression::NumericLiteral(_) | Expression::BooleanLiteral(_) | Expression::NullLiteral(_) => true,
-                _ => false,
-            }
-    }))
+        if assign.operator != AssignmentOperator::Assign
+            || !matches!(
+                member.object.get_inner_expression(),
+                Expression::ThisExpression(_)
+            )
+            || key == "__proto__"
+            || class.body.body.iter().any(|element| {
+                matches!(element, ClassElement::MethodDefinition(method)
+                    if !method.r#static && method.key.static_name().as_deref() == Some(key))
+            })
+        {
+            return false;
+        }
+        match assign.right.get_inner_expression() {
+            Expression::Identifier(rhs) if params.items.iter().any(|param| {
+                matches!(&param.pattern, BindingPattern::BindingIdentifier(id) if id.name == rhs.name)
+            }) => {}
+            Expression::StringLiteral(_) | Expression::NumericLiteral(_) |
+            Expression::BooleanLiteral(_) | Expression::NullLiteral(_) => {}
+            _ => return false,
+        }
+    }
+    true
 }
 
 /// Whether a top-level statement reads `this` outside any function or class
