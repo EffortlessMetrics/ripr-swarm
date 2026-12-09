@@ -183,7 +183,7 @@ fn linked_leaf_and_linked_parent_count_as_missing() -> Result<(), String> {
 
 /// #16396: on a case-sensitive host a wrong-case entry stays missing (not a
 /// case-only match) and the refusal names the real spelling. The
-/// case-insensitive branch is proven only by the injected-listing tests in
+/// case-insensitive branch is demonstrated only by the injected-listing tests in
 /// `spelling_tests.rs`.
 #[test]
 fn wrong_case_entries_are_refused_with_the_real_spelling() -> Result<(), String> {
