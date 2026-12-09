@@ -92,8 +92,12 @@ fn classification_importing(
         .arg(root.join("change.diff"))
         .output()
         .map_err(|error| format!("{label}: run ripr: {error}"))?;
-    let report: Value = serde_json::from_slice(&output.stdout)
-        .map_err(|error| format!("{label}: check output is not JSON: {error}"))?;
+    let report: Value = serde_json::from_slice(&output.stdout).map_err(|error| {
+        format!(
+            "{label}: check output is not JSON: {error}; stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        )
+    })?;
     let findings = report["findings"]
         .as_array()
         .ok_or_else(|| format!("{label}: no findings array"))?;
