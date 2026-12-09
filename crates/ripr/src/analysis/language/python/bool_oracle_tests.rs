@@ -818,7 +818,7 @@ fn negative_control_given_is_not_none_or_other_uncredited_forms_then_nothing_is_
         pytest_body(&["assert is_adult(18) is not False"]),
         pytest_body(&["assert isinstance(is_adult(18), bool)"]),
         pytest_body(&["assert True"]),
-        pytest_body(&["assert is_adult(18) is None"]),
+        pytest_body(&["assert is_adult(18) is not None"]),
         pytest_body(&["assert is_adult(18) is 1"]),
         unittest_body(&["self.assertTrue(True)"]),
         unittest_body(&["self.assertTrue(helper.is_adult(18))"]),
@@ -947,9 +947,9 @@ fn given_an_identity_pin_then_it_is_exact_without_a_bool_owner_or_literal_argume
 }
 
 #[test]
-fn negative_control_given_identity_against_none_or_a_negated_bool_then_it_stays_weak() {
+fn negative_control_given_negated_identity_then_it_stays_weak() {
     for source in [
-        pytest_body(&["assert is_adult(18) is None"]),
+        pytest_body(&["assert is_adult(18) is not None"]),
         pytest_body(&["assert is_adult(18) is not False"]),
         pytest_body(&["assert is_adult(18) is not True"]),
     ] {

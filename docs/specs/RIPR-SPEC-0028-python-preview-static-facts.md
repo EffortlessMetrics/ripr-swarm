@@ -410,6 +410,14 @@ mock expectations, and custom `assert_*` helpers.
 - `self.assertTrue(...)` / `assertFalse(...)` → smoke oracle, except the bounded bool-owner exception below
   `assert f(..) is True|False` (one `is`, either operand order) is an exact
   identity pin for any owner and arguments (#15250), like `== True|False`.
+  A standalone `assert f(..) is None` or `assert None is f(..)` records an
+  exact result pin (#18100 J2). For a single-line replacement, an assertion
+  on a direct imported free-function call with literal positional inputs
+  establishes discrimination when the call returns None on one side and
+  raises or returns another literal on the other. The reader follows string
+  equality and literal string membership guards, including a bare return
+  and falling off the end of the function. The exact assertion alone cannot
+  establish exposure to a side effect or to two equal None outcomes.
   Bool-owner exception (#13620): `self.assertTrue(f(lit, ..))`,
   `self.assertFalse(f(lit, ..))` and `self.assertIs(f(lit, ..), True|False)`
   are re-read as `f(lit, ..) == True|False` exact pins only when `f` is a
@@ -418,7 +426,7 @@ mock expectations, and custom `assert_*` helpers.
   file does not patch or rebind `f`, and, for the unittest forms, the file
   defines none of `assertTrue`/`assertFalse`/`assertIs`/`assertEqual` and every
   class base is `unittest.TestCase` or `TestCase` imported from `unittest`.
-  `is not`, `is None`, `isinstance`, `assertIsNot`, `assertIsNotNone`, bare
+  `is not`, `isinstance`, `assertIsNot`, `assertIsNotNone`, bare
   truthiness on a non-bool owner and non-literal arguments stay uncredited
   (the pytest `is True` / `is False` forms take the #15310 parametrize-argname
   exception above; the unittest forms never do).

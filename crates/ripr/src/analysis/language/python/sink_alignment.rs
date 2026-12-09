@@ -882,6 +882,7 @@ pub(in crate::analysis::language::python) fn row_sink_alignments_prepared(
         prep,
         guard_entered,
         literal_pair,
+        None,
     )
     .1
 }
@@ -1117,6 +1118,7 @@ pub(super) fn classify_sink_alignment_prepared(
         prep,
         guard_entered,
         literal_pair,
+        None,
     )
     .0
 }
@@ -1129,6 +1131,7 @@ pub(super) fn sink_alignment_and_rows(
     prep: &AlignmentPrep<'_>,
     guard_entered: bool,
     literal_pair: Option<&(String, String)>,
+    none_pins: Option<&super::none_identity::Witnesses>,
 ) -> (SinkAlignment, Vec<PythonRowSinkAlignment>) {
     // Whether the changed line is genuinely a control-flow construct gates the
     // empty-token-delta fallback below: only a control-flow change may credit
@@ -1214,6 +1217,12 @@ pub(super) fn sink_alignment_and_rows(
     // Apply the guard to the gate text, after per-assertion expansion.
     units
         .retain(|unit| super::oracles::unittest_list::observes_owner(&unit.text, unit.test, owner));
+    // An exact None result only credits the edit when this particular call
+    // completes with None on exactly one side. A print-only edit still
+    // returns None, and an unrelated assertion cannot supply the witness.
+    units.retain(|unit| {
+        super::none_identity::admits(none_pins, &unit.related.file, unit.line, &unit.text)
+    });
     if units.is_empty() {
         let row_alignments = row_sink_alignments_for_evaluated_related(
             owner,

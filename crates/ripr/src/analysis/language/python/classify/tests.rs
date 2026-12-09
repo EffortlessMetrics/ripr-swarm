@@ -8020,3 +8020,106 @@ fn related_rows_prefer_a_test_passing_the_changed_parameter_by_keyword() -> Resu
     assert_eq!(first.as_deref(), Some("test_plain"));
     Ok(())
 }
+
+// #18100 J2, adapted from CTFd's country-code validator. The two accepted
+// country codes fall through to None on both versions; the empty code raises
+// on the new side and the newly accepted code raises on the old side.
+#[test]
+fn direct_none_identity_uses_the_actual_return_or_raise() -> Result<(), String> {
+    let source = "def validate(code):\n    if code == 'x':\n        return\n    if code not in ('US', 'DE'):\n        raise ValueError('invalid')\n";
+    for (pin, strength, expected) in [
+        (
+            "assert validate('') is None",
+            OracleStrength::Strong,
+            ExposureClass::Exposed,
+        ),
+        (
+            "assert None is validate('x'), 'expected a normal return'",
+            OracleStrength::Strong,
+            ExposureClass::Exposed,
+        ),
+        (
+            "assert validate('US') is None",
+            OracleStrength::Strong,
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "assert validate('US') is not None",
+            OracleStrength::Weak,
+            ExposureClass::WeaklyExposed,
+        ),
+    ] {
+        let finding = none_identity_case(source, 2, "    if code == '':", pin)?;
+        assert_eq!(finding.class, expected, "{pin}: {finding:?}");
+        assert_eq!(finding.related_tests[0].oracle_strength, strength, "{pin}");
+    }
+    Ok(())
+}
+
+#[test]
+fn direct_none_identity_never_confuses_a_side_effect_with_the_return() -> Result<(), String> {
+    for (source, line, old, pin, expected) in [
+        (
+            "def validate(code):\n    return 1\n",
+            2,
+            "    return None",
+            "assert validate('') is None",
+            ExposureClass::Exposed,
+        ),
+        (
+            "def validate(code):\n    return 2\n",
+            2,
+            "    return 1",
+            "assert validate('') is None",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "def validate(code):\n    print('b')\n",
+            2,
+            "    print('a')",
+            "assert validate('') is None",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "def validate(code):\n    if code == 'x':\n        return None\n    return None\n",
+            2,
+            "    if code == '':",
+            "assert validate('') is None",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "def validate(code):\n    return 1\n",
+            2,
+            "    return None",
+            "assert other(validate('')) is None",
+            ExposureClass::WeaklyExposed,
+        ),
+    ] {
+        let finding = none_identity_case(source, line, old, pin)?;
+        assert_eq!(finding.class, expected, "{source}\n{pin}: {finding:?}");
+    }
+    Ok(())
+}
+
+fn none_identity_case(source: &str, line: usize, old: &str, pin: &str) -> Result<Finding, String> {
+    let file = Path::new("src/subject.py");
+    let tests = format!(
+        "from src.subject import validate\n\ndef other(*args):\n    return None\n\ndef test_validate():\n    {pin}\n"
+    );
+    let tests = extract_tests(Path::new("tests/test_subject.py"), &tests);
+    assert_eq!(tests.len(), 1);
+    super::classify_change_with_context(
+        file,
+        line,
+        source.lines().nth(line - 1).ok_or("missing changed line")?,
+        Some(old),
+        &extract_owners(file, source),
+        &tests,
+        super::PythonNoBehaviorContext {
+            sole_line_replacement: true,
+            ..Default::default()
+        },
+        Some(source),
+    )
+    .ok_or_else(|| "expected a finding for the validator".to_owned())
+}

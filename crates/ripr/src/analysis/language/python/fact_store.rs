@@ -94,7 +94,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// (#12515); older entries lack them, so that pass parsed every such file again.
 /// `34`: each test records the names its file spells outside test functions
 /// (`outside_test_names`, #16973); `33` entries lack them.
-pub(crate) const PYTHON_FILE_FACT_SCHEMA_VERSION: &str = "34";
+/// `35`: a direct call pinned with `is None` records an exact assertion
+/// (#18100 J2). Earlier entries retain the weak relational kind.
+pub(crate) const PYTHON_FILE_FACT_SCHEMA_VERSION: &str = "35";
 
 /// Approximate per-run ceiling on newly persisted fact bytes. The parse
 /// already happened by store time, so exhausting the budget only skips the

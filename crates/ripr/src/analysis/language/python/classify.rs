@@ -977,6 +977,13 @@ fn classify_change_for_owner_inner<'a>(
             &built_prep
         }
     };
+    let none_pins = if no_behavior.sole_line_replacement {
+        old_line_text.zip(owner_source).and_then(|(old, source)| {
+            super::none_identity::witnesses(owner, line, old, source, &related_candidates)
+        })
+    } else {
+        None
+    };
     let (alignment, row_alignments) = sink_alignment_and_rows(
         owner,
         line_text,
@@ -985,6 +992,7 @@ fn classify_change_for_owner_inner<'a>(
         alignment_prep,
         guard_entered,
         literal_pair.as_ref(),
+        none_pins.as_ref(),
     );
     // The credit retains the original assertion and its parsed context;
     // another strong assertion in the same test cannot donate or erase it.

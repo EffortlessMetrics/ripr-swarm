@@ -642,7 +642,15 @@ fn assertion_from_assert(
     loops: &[String],
 ) -> PythonAssertion {
     let (mut oracle_kind, mut oracle_strength, oracle_shape) =
-        oracle_for_assert_expr(assert_stmt.test.as_ref(), source);
+        if direct_none_call(&assert_stmt.test).is_some() {
+            (
+                OracleKind::ExactValue,
+                OracleStrength::Strong,
+                PythonOracleShape::ExactAssertion,
+            )
+        } else {
+            oracle_for_assert_expr(assert_stmt.test.as_ref(), source)
+        };
     // RIPR-SPEC-0238 rule 25: a property check relates the owner to itself
     // or to the value it was given, so it pins no value (#9594).
     let mut owner_exact_callee = None;
@@ -1256,6 +1264,22 @@ fn oracle_for_compare(
         PythonOracleShape::BoundaryAssertion
     };
     (kind, strength, shape)
+}
+
+/// An explicit identity check on a whole call result pins the singleton.
+pub(super) fn direct_none_call(expr: &Expr) -> Option<(String, &ast::ExprCall)> {
+    let Expr::Compare(compare) = expr else {
+        return None;
+    };
+    let ([ast::CmpOp::Is], [right]) = (compare.ops.as_slice(), compare.comparators.as_slice())
+    else {
+        return None;
+    };
+    let call = match (compare.left.as_ref(), right) {
+        (Expr::Call(call), none) | (none, Expr::Call(call)) if is_none_literal(none) => call,
+        _ => return None,
+    };
+    Some((plain_dotted_name(&call.func)?, call))
 }
 
 fn is_bool_literal(expr: &Expr) -> bool {

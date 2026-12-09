@@ -1,0 +1,238 @@
+//! A whole result pinned with `is None` is a singleton oracle. Credit that
+//! exact oracle only for a concrete call that completes with None on one side
+//! and raises or returns a different literal on the other (#18100 J2).
+
+use super::PythonOwner;
+use super::boundary::{CallRow, owner_call_rows_for_candidate};
+use super::guard_atoms::guard_condition_holds;
+use super::module_constants::ModuleBindingFacts;
+use super::module_value::{assertion_text_expression, keep_unshadowed, with_line_replaced};
+use super::oracles::direct_none_call;
+use super::related_tests::{PythonRelatedCandidate, owner_module_callees};
+use super::source_facts::parse_module_result;
+use super::source_utils::SourceText;
+use rustpython_parser::ast::{self, Constant, Expr, Mod, Ranged, Stmt};
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+pub(super) type Witnesses = BTreeSet<(PathBuf, usize, String)>;
+
+fn pin(text: &str) -> Option<Expr> {
+    if !text.contains("None") || !text.contains("is") {
+        return None;
+    }
+    let expression = assertion_text_expression(text)?;
+    direct_none_call(&expression)?;
+    Some(expression)
+}
+
+pub(super) fn admits(
+    pins: Option<&Witnesses>,
+    file: &Path,
+    line: Option<usize>,
+    text: &str,
+) -> bool {
+    pin(text).is_none()
+        || pins
+            .zip(line)
+            .is_some_and(|(pins, line)| pins.contains(&(file.to_path_buf(), line, text.to_owned())))
+}
+
+pub(super) fn witnesses(
+    owner: &PythonOwner,
+    line: usize,
+    old_line: &str,
+    source: &str,
+    candidates: &[PythonRelatedCandidate<'_>],
+) -> Option<Witnesses> {
+    if owner.term_facts.may_yield()
+        || !owner.decorators.is_empty()
+        || !candidates.iter().any(|candidate| {
+            candidate.relation.uses_oracle()
+                && candidate
+                    .test
+                    .assertions
+                    .iter()
+                    .any(|a| pin(&a.gate_text).is_some())
+        })
+    {
+        return None;
+    }
+    let old = with_line_replaced(source, line, old_line)?;
+    let Mod::Module(before) = parse_module_result(&owner.file, &old).ok()? else {
+        return None;
+    };
+    let Mod::Module(after) = parse_module_result(&owner.file, source).ok()? else {
+        return None;
+    };
+    let old_source = SourceText::new(&old);
+    let new_source = SourceText::new(source);
+    let before = owner_function(owner, &old_source, &before.body)?;
+    let after = owner_function(owner, &new_source, &after.body)?;
+    if line == owner.start_line {
+        return None;
+    }
+    let mut pins = Witnesses::new();
+    for candidate in candidates.iter().filter(|c| c.relation.uses_oracle()) {
+        let test = candidate.test;
+        let callees = keep_unshadowed(test, owner_module_callees(test, owner));
+        if callees.is_empty() || test.constant_rebinding.assigns_attribute(&owner.name) {
+            continue;
+        }
+        let Some(rows) = owner_call_rows_for_candidate(owner, &[], candidate) else {
+            continue;
+        };
+        for assertion in &test.assertions {
+            let Some(expr) = pin(&assertion.gate_text) else {
+                continue;
+            };
+            let Some((name, call)) = direct_none_call(&expr) else {
+                continue;
+            };
+            if !callees.contains(&name)
+                || !call.keywords.is_empty()
+                || call.args.len() != after.args.args.len()
+                || !call.args.iter().all(|arg| matches!(arg, Expr::Constant(_)))
+            {
+                continue;
+            }
+            let mut matches = rows
+                .iter()
+                .filter(|r| r.line == assertion.line && r.text.trim() == assertion.text.trim());
+            let Some(row) = matches.next() else { continue };
+            if matches.next().is_some() {
+                continue;
+            }
+            let a = outcome(owner, &old_source, row, &before.body, 0);
+            let b = outcome(owner, &new_source, row, &after.body, 0);
+            if a.zip(b).is_some_and(|(a, b)| a.accepted() != b.accepted()) {
+                pins.insert((
+                    test.file.clone(),
+                    assertion.line,
+                    assertion.gate_text.clone(),
+                ));
+            }
+        }
+    }
+    Some(pins)
+}
+
+fn owner_function<'a>(
+    owner: &PythonOwner,
+    source: &SourceText<'_>,
+    statements: &'a [Stmt],
+) -> Option<&'a ast::StmtFunctionDef> {
+    if !ModuleBindingFacts::of(source, statements).bound_once(&owner.name) {
+        return None;
+    }
+    statements.iter().find_map(|stmt| match stmt {
+        Stmt::FunctionDef(f)
+            if f.name.as_str() == owner.name
+                && source.line_for_offset(usize::from(f.range.start())) == owner.start_line
+                && f.decorator_list.is_empty()
+                && f.args.vararg.is_none()
+                && f.args.kwarg.is_none()
+                && f.args.posonlyargs.is_empty()
+                && f.args.kwonlyargs.is_empty()
+                && f.args.args.iter().all(|arg| arg.default.is_none()) =>
+        {
+            Some(f)
+        }
+        _ => None,
+    })
+}
+
+#[derive(PartialEq)]
+enum Outcome {
+    Continue,
+    None,
+    Other,
+}
+impl Outcome {
+    // Reaching the end of a function returns None too.
+    fn accepted(&self) -> bool {
+        *self != Self::Other
+    }
+}
+
+fn outcome(
+    owner: &PythonOwner,
+    source: &SourceText<'_>,
+    row: &CallRow,
+    body: &[Stmt],
+    depth: usize,
+) -> Option<Outcome> {
+    if depth > 16 {
+        return None;
+    }
+    for stmt in body {
+        match stmt {
+            Stmt::Return(ret) => {
+                return match ret.value.as_deref() {
+                    None => Some(Outcome::None),
+                    Some(Expr::Constant(c)) if matches!(c.value, Constant::None) => {
+                        Some(Outcome::None)
+                    }
+                    Some(Expr::Constant(_)) => Some(Outcome::Other),
+                    _ => None,
+                };
+            }
+            Stmt::Raise(_) => return Some(Outcome::Other),
+            Stmt::Pass(_) => {}
+            Stmt::Expr(s) if matches!(&*s.value, Expr::Constant(_)) => {}
+            Stmt::If(guard) => {
+                let comparison = &*guard.test;
+                let Expr::Compare(c) = comparison else {
+                    return None;
+                };
+                // All inputs to the positive proof must be literal scalars.
+                // Membership accepts a literal list/tuple of strings. Wider
+                // operators can run user code; those do not place this call.
+                let ([op], [right]) = (c.ops.as_slice(), c.comparators.as_slice()) else {
+                    return None;
+                };
+                let string =
+                    |e: &Expr| matches!(e,Expr::Constant(v) if matches!(v.value,Constant::Str(_)));
+                if !matches!(&*c.left,Expr::Name(n) if row.bindings.contains_key(n.id.as_str()))
+                    || !match (op, right) {
+                        (ast::CmpOp::Eq | ast::CmpOp::NotEq, right) => string(right),
+                        (ast::CmpOp::In | ast::CmpOp::NotIn, Expr::List(l)) => {
+                            l.elts.iter().all(string)
+                        }
+                        (ast::CmpOp::In | ast::CmpOp::NotIn, Expr::Tuple(t)) => {
+                            t.elts.iter().all(string)
+                        }
+                        _ => false,
+                    }
+                {
+                    return None;
+                }
+                let range = comparison.range();
+                let text = source.get(std::ops::Range::<usize>::from(range))?;
+                if text.contains('\\') {
+                    return None;
+                }
+                let taken = guard_condition_holds(
+                    owner,
+                    text,
+                    source.line_for_offset(usize::from(range.start())) - 1,
+                    row,
+                    &[],
+                    source,
+                )?;
+                let result = outcome(
+                    owner,
+                    source,
+                    row,
+                    if taken { &guard.body } else { &guard.orelse },
+                    depth + 1,
+                )?;
+                if result != Outcome::Continue {
+                    return Some(result);
+                }
+            }
+            _ => return None,
+        }
+    }
+    Some(Outcome::Continue)
+}
