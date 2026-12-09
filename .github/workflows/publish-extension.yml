@@ -128,8 +128,9 @@ jobs:
           set -euo pipefail
           python3 -B .github/scripts/test_extension_release_assets.py
           version="${RAW_VERSION#v}"
+          generation="${version%%[-+]*}"
           tag="v${version}"
-          file="server/ripr-server-manifest-v${version}.json"
+          file="server/ripr-server-manifest-v${generation}.json"
           base="https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}"
           gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets > server/inventory.json
           admit=(python3 .github/scripts/extension_release_assets.py --manifest "$file"
@@ -215,7 +216,8 @@ jobs:
         working-directory: .
         run: |
           version="${RAW_VERSION#v}"
-          manifest="server/ripr-server-manifest-v${version}.json"
+          generation="${version%%[-+]*}"
+          manifest="server/ripr-server-manifest-v${generation}.json"
           echo "$MANIFEST_SHA256  $manifest" | sha256sum -c -
           cargo xtask release-distribution-catalog --product-version "$version" --channel stable \
             --stable-tag "v${version}" --repository "$GH_REPO" --manifest "$manifest" --out server/distribution.json

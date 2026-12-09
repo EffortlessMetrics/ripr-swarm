@@ -57459,8 +57459,8 @@ fn release_server_build_uses_canonical_locked_toolchain() -> Result<(), String> 
         .map(|(build, _)| build)
         .ok_or_else(|| "qualification workflow is missing the build or manifest job".to_string())?;
     if workflow.contains("dtolnay/rust-toolchain@stable")
-        || !build.contains("dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4")
-        || !build.contains("toolchain: 1.95.0")
+        || !build.contains("dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8")
+        || !build.contains("toolchain: 1.100.0")
         || !workflow.contains("permissions:\n  contents: read")
         || workflow.contains("contents: write")
         || !build

@@ -224,7 +224,7 @@ mod tests {
             .and_then(|rest| rest.split("\n  publish-vs-marketplace:").next());
         assert!(attachment.is_some());
         if let Some(attachment) = attachment {
-            assert!(attachment.contains("gh release upload \"$release_tag\" \"$vsix\""));
+            assert!(attachment.contains("gh release upload \"$release_tag\" \"dist/$name\""));
             assert!(!attachment.contains("--clobber"));
         }
     }
@@ -241,7 +241,8 @@ mod tests {
             // The dispatch input reaches the script through env, never through
             // template expansion inside the script text.
             assert!(attachment.contains("RAW_VERSION: ${{ github.event.inputs.version }}"));
-            assert!(attachment.contains("release_tag=\"v${RAW_VERSION#v}\""));
+            assert!(attachment.contains("version=\"${RAW_VERSION#v}\""));
+            assert!(attachment.contains("release_tag=\"v${version}\""));
             assert!(!attachment.contains("tag=\"${{"));
             assert!(!attachment.contains("--clobber"));
             assert!(!attachment.contains("gh release create"));

@@ -29,6 +29,10 @@ case = "bytesize-format-unit-first-run"
 reason = "Tests discriminate the change but ripr abstains because the related test passes a call result or computed argument ripr does not evaluate (#12775; parent #12766). Delete this entry when the row credits."
 
 [[entry]]
+case = "cell-0005-wrapper-field-binding"
+reason = "Discriminated at runtime, abstained on purpose on the composed history-sync tree: the record-field credit route does not forward a value through a one-argument helper (`with_tax(quote(3)).total`), because transformed values through such helpers over-credited (#17352). Tracked on #17712; delete this entry when the row credits."
+
+[[entry]]
 case = "cell-0096-drop-of-stored-result"
 reason = "Tests discriminate the change but ripr abstains because propagation is not established: the owner is reached through a caller that does not forward its result, or the flow is not syntactically obvious (#12773; parent #12766). Delete this entry when the row credits."
 

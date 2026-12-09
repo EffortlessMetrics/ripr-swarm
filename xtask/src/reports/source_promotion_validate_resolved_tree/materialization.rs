@@ -209,7 +209,7 @@ fn run_required_command(
                     exit_code,
                     Some(&evidence),
                     Some(
-                        "command exceeded the 180 second bound and its process tree was terminated",
+                        "command exceeded the 900 second bound and its process tree was terminated",
                     ),
                 )
             } else if output

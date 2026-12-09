@@ -895,6 +895,26 @@ fn write_release_server_receipt(
     package_dir: &Path,
     archive_path: &Path,
 ) -> Result<(), String> {
+    write_release_server_receipt_in(
+        Path::new("dist"),
+        version,
+        target,
+        executable,
+        archive,
+        package_dir,
+        archive_path,
+    )
+}
+
+fn write_release_server_receipt_in(
+    dist_dir: &Path,
+    version: &str,
+    target: &str,
+    executable: &str,
+    archive: &str,
+    package_dir: &Path,
+    archive_path: &Path,
+) -> Result<(), String> {
     let executable_path = package_dir.join(executable);
     let executable_file = release_server_file(executable, &executable_path)?;
     let archive_file = release_server_file(
@@ -925,8 +945,7 @@ fn write_release_server_receipt(
         archive: archive_file,
         members,
     };
-    let receipt_path =
-        Path::new("dist").join(format!("ripr-server-v{version}-{target}.receipt.json"));
+    let receipt_path = dist_dir.join(format!("ripr-server-v{version}-{target}.receipt.json"));
     if let Some(parent) = receipt_path.parent() {
         fs::create_dir_all(parent)
             .map_err(|err| format!("failed to create {}: {err}", parent.display()))?;

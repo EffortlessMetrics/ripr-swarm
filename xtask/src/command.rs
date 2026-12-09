@@ -3721,7 +3721,7 @@ mod tests {
             "Build verifier from trusted base source",
             "\"$TRUSTED_VERIFIER\" source-promotion verify",
             "--main-head \"$MAIN_HEAD\"",
-            "toolchain: 1.95.0",
+            "toolchain: 1.100.0",
             "PR_NUMBER: ${{ inputs.public_pr }}",
             "resolution_sha256",
             "validation_phase",
