@@ -2890,3 +2890,47 @@ fn a_shadowed_module_constant_boundary_is_not_exposed() -> Result<(), String> {
     );
     Ok(())
 }
+
+/// #17848: an earlier `if X: return` beside an enclosing guard keeps an input
+/// that also satisfies the guard out of its arm.
+#[test]
+fn an_earlier_return_arm_keeps_its_inputs_out_of_a_later_guard() -> Result<(), String> {
+    let owner = |first_body: &str| {
+        format!(
+            "def grade(score):\n    if score >= 90:\n        {first_body}\n    if score >= 70:\n        return \"D\"\n    return \"F\"\n"
+        )
+    };
+    let old = "        return \"C\"";
+    let class = |owner: &str, asserts: &str| {
+        classify(
+            owner,
+            5,
+            old,
+            &test_module(
+                "from src.shop import grade",
+                &format!("def test_grade():\n{asserts}"),
+            ),
+        )
+    };
+    let both = "    assert grade(95) == \"A\"\n    assert grade(10) == \"F\"\n";
+    // 95 returns at the first arm and 10 fails the second: the changed line
+    // never runs.
+    assert_eq!(
+        class(&owner("return \"A\""), both)?,
+        ExposureClass::WeaklyExposed
+    );
+    // An input inside the later arm is still credited.
+    assert_eq!(
+        class(
+            &owner("return \"A\""),
+            "    assert grade(75) == \"C\"\n    assert grade(10) == \"F\"\n"
+        )?,
+        ExposureClass::Exposed
+    );
+    // An earlier arm that does not leave the owner lets 95 through.
+    assert_eq!(
+        class(&owner("score = score"), "    assert grade(95) == \"C\"\n")?,
+        ExposureClass::Exposed
+    );
+    Ok(())
+}

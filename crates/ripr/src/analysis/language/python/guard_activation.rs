@@ -143,7 +143,15 @@ fn guarded_arm_gap(
         conditions,
         else_chains,
     } = walk_guards(owner, owner_source, changed_line).unwrap_or_default();
-    let early_exits = early_exit_conditions(owner, owner_source, changed_line);
+    let mut early_exits = early_exit_conditions(owner, owner_source, changed_line);
+    // An earlier `if X: return` beside an enclosing guard's header exits the
+    // owner before that guard is reached (#17848): `if score >= 90: return
+    // "A"` keeps 95 out of a later `if score >= 70:` arm.
+    for (header, _) in &conditions {
+        early_exits.extend(early_exit_conditions(owner, owner_source, header + 1));
+    }
+    early_exits.sort_by_key(|(line, _)| *line);
+    early_exits.dedup_by_key(|(line, _)| *line);
     if conditions.is_empty() && early_exits.is_empty() && else_chains.is_empty() {
         return None;
     }
