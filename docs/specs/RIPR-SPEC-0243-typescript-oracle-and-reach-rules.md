@@ -299,7 +299,7 @@ or prescribe an assertion for this unknown. Resolving the call chain from the
 tests' public entry, extracting nested private owners and disclosing a wholly deleted private member (boundaries come from candidate-side source, so removing the entire method stays a silent gap) are future work.
 
 **Rule 21b. An owner a computed module load may reach is unknown (#18359).**
-A test file that both lists files (`readdir`/`readdirSync`, `glob`/`globSync` or `import.meta.glob`) and loads a
+A test file that both lists files (`readdir`/`readdirSync`, a `glob(...)`/`globSync(...)` call or `import.meta.glob`) and loads a
 module by a non-literal `import(...)` or `require(...)` (for example
 `import(resolve(dir, name))` over a fixture directory) may load any workspace
 source file under its own directory. A loader at the workspace root puts
