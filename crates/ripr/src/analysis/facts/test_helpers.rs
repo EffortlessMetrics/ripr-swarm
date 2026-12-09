@@ -1054,6 +1054,22 @@ fn cfg_gated_lines(
         .collect()
 }
 
+/// Whether every `cfg`/`cfg_attr` attribute of a cfg-flagged `helper` sits
+/// on a whole body statement (#17761). The stored body starts at the `fn`
+/// keyword, so the helper's own outer attributes are read from its parsed
+/// `attrs`; a helper gated itself (or with no gated statement explaining the
+/// flag) stays refused.
+fn cfg_is_statement_only(helper: &FunctionFact) -> bool {
+    let own_cfg = helper.attrs.iter().any(|attribute| {
+        let compact: String = attribute
+            .chars()
+            .filter(|character| !character.is_whitespace())
+            .collect();
+        compact.starts_with("#[cfg") || compact.starts_with("#![cfg")
+    });
+    !own_cfg && cfg_gated_statement_lines(&helper.body).is_some_and(|spans| !spans.is_empty())
+}
+
 fn on_gated_line(gated: &[(usize, usize)], line: usize) -> bool {
     gated
         .iter()
@@ -1077,7 +1093,7 @@ fn helper_body_is_plain(
     helper: &FunctionFact,
     callbacks: &[String],
 ) -> bool {
-    (!scopes.fns_with_cfg.contains(helper_key) || cfg_gated_statement_lines(&helper.body).is_some())
+    (!scopes.fns_with_cfg.contains(helper_key) || cfg_is_statement_only(helper))
         && !scopes.fns_with_local_use.contains(helper_key)
         && !scopes.fns_with_deferred_code.contains(helper_key)
         && helper.nested_fn_names.is_empty()
