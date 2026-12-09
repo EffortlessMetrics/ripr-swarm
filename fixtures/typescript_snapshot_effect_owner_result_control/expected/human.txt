@@ -18,6 +18,7 @@ Start here:
   Language status: preview
   Static exposure: exposed (severity: info, confidence 0.60)
   Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution. Preview score, not on the same scale as Rust confidence.
+  Gap ID (for scripts): gap:typescript:typescript_preview:1066bfb8
   Changed behavior: queue.push("shipped " + id);
   Check (observed, advisory): Related test reaches `enqueue` with a `snapshot` oracle. Static
     evidence suggests the changed behavior is observed under an exact-value or exact-error-variant

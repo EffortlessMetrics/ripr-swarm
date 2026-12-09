@@ -28,6 +28,7 @@ Change type
   family: side_effect
   delta:  effect (changes a side effect)
   owner:  typescript:src/notify.ts::notify
+  gap id (for scripts): gap:typescript:typescript_preview:ea4f6421
 
 Language
   language: typescript

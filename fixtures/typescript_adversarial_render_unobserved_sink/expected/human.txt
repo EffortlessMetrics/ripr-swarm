@@ -19,6 +19,7 @@ Start here:
   Static exposure: unknown (severity: note, confidence 0.40)
   Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; whether a test checks this behavior is not established. Preview score, not on the same scale as Rust confidence.
   Why unknown: the analysis could not determine a static exposure state
+  Gap ID (for scripts): gap:typescript:typescript_preview:6ebbadf9
   Changed behavior: return count > 99 ? "99+" : String(count);
   Analyzer limit: Related tests reach `formatBadge` only through same-module callers (`Badge`);
     static evidence cannot confirm whether the changed behavior reaches their assertions, so whether

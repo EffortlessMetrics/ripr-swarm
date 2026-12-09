@@ -27,6 +27,7 @@ Change type
   family: field_construction
   delta:  value (changes a computed value)
   owner:  typescript:src/price.ts::price
+  gap id (for scripts): gap:typescript:typescript_preview:89123e3a
 
 Language
   language: typescript

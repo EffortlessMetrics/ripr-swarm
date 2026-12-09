@@ -19,6 +19,7 @@ Start here:
   Static exposure: unrevealed (severity: warning, confidence 0.40)
   Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.
   Why unrevealed: a related test reaches this change, but no assertion tells the old and new behavior apart
+  Gap ID (for scripts): gap:typescript:typescript_preview:a65132fe
   Changed behavior: opts: { level: string } = { level: 'AAA' },
   Missing check: The change to `pick` only moves the default value of `opts`, and every related call
     passes that argument: observed `pick` calls: `('x', { level: 'B' })`. The default never applies

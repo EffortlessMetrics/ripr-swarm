@@ -19,6 +19,7 @@ Start here:
   Static exposure: unknown (severity: note, confidence 0.40)
   Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; whether a test checks this behavior is not established. Preview score, not on the same scale as Rust confidence.
   Why unknown: the analysis could not determine a static exposure state
+  Gap ID (for scripts): gap:typescript:typescript_preview:beca786a
   Changed behavior: return a < b ? -1 : 1;
   Analyzer limit: Related tests reach `compareStrings` only through same-module callers
     (`serialize`); static evidence cannot confirm whether the changed behavior reaches their

@@ -58,6 +58,7 @@
             "riprFingerprintV1": "ripr.finding.exposed|probe:src_validator.ts:typescript_preview:1538ac63|probe:src_validator.ts:typescript_preview:1538ac63|fixtures/ts_already_observed/input/src/validator.ts"
           },
           "properties": {
+            "canonical_gap_id": "gap:typescript:typescript_preview:1538ac63",
             "changed_expression": "    if (score >= 60) {",
             "classification": "exposed",
             "confidence": 0.6,

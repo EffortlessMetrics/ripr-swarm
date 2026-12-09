@@ -58,6 +58,7 @@
             "riprFingerprintV1": "ripr.finding.no_static_path|probe:src_inventory.ts:typescript_preview:72e603c8|probe:src_inventory.ts:typescript_preview:72e603c8|fixtures/ts_cross_package_test/input/src/inventory.ts"
           },
           "properties": {
+            "canonical_gap_id": "gap:typescript:typescript_preview:72e603c8",
             "changed_expression": "    if (quantity >= minimum) {",
             "classification": "no_static_path",
             "confidence": 0.4,

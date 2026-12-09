@@ -27,6 +27,7 @@ Change type
   family: return_value
   delta:  value (changes a computed value)
   owner:  typescript:src/cart.ts::total
+  gap id (for scripts): gap:typescript:typescript_preview:3b511579
 
 Language
   language: typescript

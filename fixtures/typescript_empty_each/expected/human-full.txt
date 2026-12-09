@@ -27,6 +27,7 @@ Change type
   family: predicate
   delta:  control (changes which code path runs)
   owner:  typescript:src/subject.ts::isAdult
+  gap id (for scripts): gap:typescript:typescript_preview:5c135e82
 
 Language
   language: typescript

@@ -1038,3 +1038,14 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — typescript_probe_facts (53)
+
+Reason:
+RIPR-SPEC-0088: #17796 a TypeScript preview gap id is named on human, GitHub and SARIF as in check JSON
+
+Command:
+`cargo xtask goldens bless typescript_probe_facts --reason "..."`
+
+Updated:
+- `expected/human.txt`

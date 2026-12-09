@@ -58,6 +58,7 @@
             "riprFingerprintV1": "ripr.finding.static_unknown|probe:src_counter.ts:typescript_preview:1aa358b1|probe:src_counter.ts:typescript_preview:1aa358b1|fixtures/typescript_private_method_unknown/input/src/counter.ts"
           },
           "properties": {
+            "canonical_gap_id": "gap:typescript:typescript_preview:1aa358b1",
             "changed_expression": "    return value >= 50 ? 55 : 0;",
             "classification": "static_unknown",
             "confidence": 0.4,

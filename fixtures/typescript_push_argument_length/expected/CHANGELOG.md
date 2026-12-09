@@ -129,3 +129,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_push_argument_length (12)
+
+Reason:
+RIPR-SPEC-0088: #17796 a TypeScript preview gap id is named on human, GitHub and SARIF as in check JSON
+
+Command:
+`cargo xtask goldens bless typescript_push_argument_length --reason "..."`
+
+Updated:
+- `expected/human.txt`
+- `expected/human-full.txt`

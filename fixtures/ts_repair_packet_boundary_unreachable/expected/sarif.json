@@ -58,6 +58,7 @@
             "riprFingerprintV1": "ripr.finding.weakly_exposed|probe:src_auth.ts:typescript_preview:23e9836b|probe:src_auth.ts:typescript_preview:23e9836b|fixtures/ts_repair_packet_boundary_unreachable/input/src/auth.ts"
           },
           "properties": {
+            "canonical_gap_id": "gap:typescript:typescript_preview:23e9836b",
             "changed_expression": "  if (user.length >= 3) {",
             "classification": "weakly_exposed",
             "confidence": 0.4,

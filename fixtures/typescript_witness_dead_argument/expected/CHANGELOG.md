@@ -514,3 +514,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_witness_dead_argument (44)
+
+Reason:
+RIPR-SPEC-0088: #17796 a TypeScript preview gap id is named on human, GitHub and SARIF as in check JSON
+
+Command:
+`cargo xtask goldens bless typescript_witness_dead_argument --reason "..."`
+
+Updated:
+- `expected/human.txt`

@@ -27,6 +27,7 @@ Change type
   family: return_value
   delta:  value (changes a computed value)
   owner:  typescript:src/pricing.ts::DEFAULT_FEE_RULE
+  gap id (for scripts): gap:typescript:typescript_preview:fff3ea84
 
 Language
   language: typescript
@@ -102,6 +103,7 @@ Change type
   family: predicate
   delta:  control (changes which code path runs)
   owner:  typescript:src/pricing.ts::applyDiscount
+  gap id (for scripts): gap:typescript:typescript_preview:bd772dc8
 
 Language
   language: typescript

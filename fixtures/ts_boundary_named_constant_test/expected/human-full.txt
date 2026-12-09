@@ -27,6 +27,7 @@ Change type
   family: predicate
   delta:  control (changes which code path runs)
   owner:  typescript:src/pricing.ts::applyDiscount
+  gap id (for scripts): gap:typescript:typescript_preview:129143e0
 
 Language
   language: typescript
@@ -98,6 +99,7 @@ Change type
   family: predicate
   delta:  control (changes which code path runs)
   owner:  typescript:src/pricing.ts::freeShipping
+  gap id (for scripts): gap:typescript:typescript_preview:1c8a3e62
 
 Language
   language: typescript

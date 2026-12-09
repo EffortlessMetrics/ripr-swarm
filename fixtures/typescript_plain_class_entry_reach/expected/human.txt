@@ -19,6 +19,7 @@ Start here:
   Static exposure: no path (severity: warning, confidence 0.40)
   Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; no related test reaches the changed owner. Preview score, not on the same scale as Rust confidence.
   Why no path: no related test was found that reaches this change
+  Gap ID (for scripts): gap:typescript:typescript_preview:a7379969
   Changed behavior: return keys.join('+');
   Missing check: Test `serialize orders object keys` imports `describe` through non-relative
     specifier `vitest`, which ripr did not resolve to a workspace file because no tsconfig.json or

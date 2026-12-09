@@ -30,6 +30,7 @@ Change type
   family: error_path
   delta:  control (changes which code path runs)
   owner:  typescript:src/load.ts::load
+  gap id (for scripts): gap:typescript:typescript_preview:fd09bc48
 Language
   language: typescript
   status: preview
@@ -95,6 +96,7 @@ Change type
   family: return_value
   delta:  value (changes a computed value)
   owner:  typescript:src/load.ts::load
+  gap id (for scripts): gap:typescript:typescript_preview:2209cfc8
 Language
   language: typescript
   status: preview
