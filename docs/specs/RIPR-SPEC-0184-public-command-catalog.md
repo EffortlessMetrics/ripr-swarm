@@ -91,6 +91,9 @@ children.
   each catalog child accepts `--help`.
 - Existing bounded `ripr --help`, `help <command>`, and `help --all` tests
   continue to pass.
+- Every `ripr help --all` usage line names each flag its command's own help
+  lists, or says `[options]`, and names no flag that help does not list; values
+  are placeholders, never default or example paths (#17770).
 - An unknown `help <topic>` refuses as a help topic in stderr and JSON, while
   a real topic still prints that command's help and a bare unknown command
   keeps the command wording (#16374).
@@ -130,6 +133,8 @@ children.
   catalog-derived spelling list.
 - `crates/ripr/tests/cli_help_hierarchy.rs` continues to pin rendered help
   behavior unchanged.
+- `crates/ripr/tests/cli_help_json_flags.rs::help_all_lines_name_every_flag_the_leaf_help_lists`
+  derives the expected flags from the help flag inventory (#17770).
 
 ## Implementation Mapping
 
