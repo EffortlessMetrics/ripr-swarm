@@ -77,6 +77,8 @@ The configuration layer should:
   case-insensitive filesystems) also fails validation, naming the key, the
   configured spelling and the real one (#16396); a wrong-case entry on a
   case-sensitive host stays missing and the refusal names the real spelling;
+  only case differences are detected, not Unicode normalization or NTFS 8.3
+  short-name and trailing-dot aliases;
 - keep output schemas stable unless a later scoped PR explicitly adds config
   metadata.
 

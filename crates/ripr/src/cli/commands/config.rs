@@ -167,10 +167,16 @@ fn validate_declared_paths(root: &Path, config: &RiprConfig) -> Result<(), Strin
     let missing: Vec<String> = absent
         .into_iter()
         .map(|(key, path)| match spelling::disk_spelling(root, &path) {
-            Some(real) => format!(
-                "- {key}: `{path}` (a differently cased entry exists: `{real}`; copy that spelling)"
-            ),
-            None => format!("- {key}: `{path}`"),
+            // Offer the real spelling only when it would itself pass the
+            // regular-file check; a directory or link would be refused too.
+            Some(real)
+                if crate::analysis::is_regular_source_below_root(root, Path::new(&real)) =>
+            {
+                format!(
+                    "- {key}: `{path}` (a differently cased entry exists: `{real}`; copy that spelling)"
+                )
+            }
+            _ => format!("- {key}: `{path}`"),
         })
         .collect();
     let mut sections: Vec<String> = Vec::new();

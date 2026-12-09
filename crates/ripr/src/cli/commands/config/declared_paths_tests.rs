@@ -181,12 +181,20 @@ fn linked_leaf_and_linked_parent_count_as_missing() -> Result<(), String> {
     Ok(())
 }
 
-/// #16396: on a case-sensitive host a wrong-case entry stays missing (not a
-/// case-only match) and the refusal names the real spelling. The
-/// case-insensitive branch is demonstrated only by the injected-listing tests in
-/// `spelling_tests.rs`.
+/// Whether the temp filesystem resolves a differently cased name.
+fn host_is_case_insensitive() -> Result<bool, String> {
+    let root = workspace("case-probe")?;
+    let result = write(&root, "x", "").map(|()| root.join("X").exists());
+    let _ = fs::remove_dir_all(&root);
+    result
+}
+
+/// #16396: a wrong-case entry is refused on every host. A case-sensitive host
+/// keeps it missing and names the real spelling; a case-insensitive host
+/// resolves it and asks for the on-disk spelling.
 #[test]
 fn wrong_case_entries_are_refused_with_the_real_spelling() -> Result<(), String> {
+    let insensitive = host_is_case_insensitive()?;
     let root = workspace("wrong-case")?;
     let config =
         "[analysis]\nproduction_like_targets = [\"tests/Support.rs\", \"Tests/support.rs\"]\n";
@@ -195,13 +203,45 @@ fn wrong_case_entries_are_refused_with_the_real_spelling() -> Result<(), String>
     let result = validate_config(&root);
     let _ = fs::remove_dir_all(&root);
     let error = result.err().ok_or("wrong-case entries must fail")?;
-    for expected in [
-        "`tests/Support.rs` (a differently cased entry exists: `tests/support.rs`; copy that spelling)",
-        "`Tests/support.rs` (a differently cased entry exists: `tests/support.rs`; copy that spelling)",
-    ] {
-        if !error.contains(expected) {
-            return Err(format!("missing `{expected}` in: {error}"));
+    let expected: &[&str] = if insensitive {
+        &[
+            "- analysis.production_like_targets: `tests/Support.rs` is spelled `tests/support.rs` on disk",
+            "- analysis.production_like_targets: `Tests/support.rs` is spelled `tests/support.rs` on disk",
+            "Copy the on-disk spelling into ripr.toml.",
+        ]
+    } else {
+        &[
+            "`tests/Support.rs` (a differently cased entry exists: `tests/support.rs`; copy that spelling)",
+            "`Tests/support.rs` (a differently cased entry exists: `tests/support.rs`; copy that spelling)",
+        ]
+    };
+    for want in expected {
+        if !error.contains(want) {
+            return Err(format!("missing `{want}` in: {error}"));
         }
+    }
+    Ok(())
+}
+
+/// #16396: a differently cased directory would be refused too, so the refusal
+/// must not tell the user to copy its spelling.
+#[test]
+fn a_differently_cased_directory_is_not_offered_as_the_spelling() -> Result<(), String> {
+    let root = workspace("wrong-case-dir")?;
+    write(
+        &root,
+        CONFIG_FILE_NAME,
+        "[analysis]\nproduction_like_targets = [\"tests/Support.rs\"]\n",
+    )?;
+    fs::create_dir_all(root.join("tests/support.rs")).map_err(|error| error.to_string())?;
+    let result = validate_config(&root);
+    let _ = fs::remove_dir_all(&root);
+    let error = result.err().ok_or("a directory spelling must fail")?;
+    if !error.contains("`tests/Support.rs`") {
+        return Err(format!("entry not named in: {error}"));
+    }
+    if error.contains("copy that spelling") || error.contains("on-disk spelling") {
+        return Err(format!("a directory must not be offered: {error}"));
     }
     Ok(())
 }

@@ -41,19 +41,27 @@ pub(super) fn real_spelling(
 /// differs from the directory entries on disk; `None` when spelled exactly or
 /// not inspectable. Only normal components are compared.
 pub(super) fn disk_spelling(root: &Path, path: &str) -> Option<String> {
+    // `\` separates components only on Windows; on Unix it is a name character.
+    #[cfg(windows)]
+    let separators: &[char] = &['/', '\\'];
+    #[cfg(not(windows))]
+    let separators: &[char] = &['/'];
     let declared: Vec<String> = path
-        .split(['/', '\\'])
+        .split(separators)
         .filter(|part| !part.is_empty() && *part != ".")
         .map(str::to_string)
         .collect();
     let mut listing = |prefix: &[String]| -> Option<Vec<String>> {
         let mut dir = root.to_path_buf();
         dir.extend(prefix);
-        let mut names = Vec::new();
-        for entry in fs::read_dir(dir).ok()? {
-            names.push(entry.ok()?.file_name().into_string().ok()?);
-        }
-        Some(names)
+        // Skip entries that error or are not UTF-8; only an unreadable
+        // directory fails the listing.
+        Some(
+            fs::read_dir(dir)
+                .ok()?
+                .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+                .collect(),
+        )
     };
     real_spelling(&declared, &mut listing)
 }

@@ -87,3 +87,36 @@ fn disk_spelling_reads_real_directory_entries() -> Result<(), String> {
     assert_eq!(ancestor.as_deref(), Some("tests/support.rs"));
     Ok(())
 }
+
+/// An entry that is not valid UTF-8 must not blind the whole listing.
+#[cfg(unix)]
+#[test]
+fn a_non_utf8_sibling_does_not_hide_the_real_spelling() -> Result<(), String> {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    let suffix = crate::testing::unique_temp_suffix();
+    let root = std::env::temp_dir().join(format!("ripr-config-spelling-utf8-{suffix}"));
+    fs::create_dir_all(root.join("tests")).map_err(|error| error.to_string())?;
+    fs::write(root.join("tests/support.rs"), "").map_err(|error| error.to_string())?;
+    let odd = root.join("tests").join(OsStr::from_bytes(b"odd\xff.rs"));
+    let created = fs::write(odd, "");
+    let leaf = disk_spelling(&root, "tests/Support.rs");
+    let _ = fs::remove_dir_all(&root);
+    created.map_err(|error| error.to_string())?;
+    assert_eq!(leaf.as_deref(), Some("tests/support.rs"));
+    Ok(())
+}
+
+/// `\` is an ordinary name character on Unix, not a separator.
+#[cfg(unix)]
+#[test]
+fn a_backslash_is_a_name_character_on_unix() {
+    let suffix = crate::testing::unique_temp_suffix();
+    let root = std::env::temp_dir().join(format!("ripr-config-spelling-bs-{suffix}"));
+    let made = fs::create_dir_all(root.join("tests"))
+        .and_then(|()| fs::write(root.join("tests/support.rs"), ""));
+    let result = disk_spelling(&root, "tests\\Support.rs");
+    let _ = fs::remove_dir_all(&root);
+    assert!(made.is_ok());
+    assert_eq!(result, None);
+}
