@@ -465,22 +465,28 @@ fn decorator_cases(
         Expr::Tuple(tuple) => &tuple.elts,
         _ => return None,
     };
-    rows.iter()
-        .map(|row| {
-            let values = row_values(row, names.len(), bare_single, scope)?;
-            Some(
-                names
-                    .iter()
-                    .cloned()
-                    .zip(
-                        values
-                            .iter()
-                            .map(|value| text_for_range(source, value.range()).trim().to_string()),
-                    )
-                    .collect(),
-            )
-        })
-        .collect()
+    let mut cases: Vec<Vec<(String, String)>> = Vec::new();
+    for row in rows {
+        let Some(values) = row_values(row, names.len(), bare_single, scope)? else {
+            // A row pytest always skips or expects to fail is no passing
+            // case: leave it out and read the rows that run (#17845).
+            continue;
+        };
+        cases.push(
+            names
+                .iter()
+                .cloned()
+                .zip(
+                    values
+                        .iter()
+                        .map(|value| text_for_range(source, value.range()).trim().to_string()),
+                )
+                .collect(),
+        );
+    }
+    // Every row skipped or expected to fail: keep the unread reading rather
+    // than an empty table (`test_activation.rs` owns whole-test activation).
+    (!cases.is_empty()).then_some(cases)
 }
 
 /// The argnames, and whether a single-name row is a bare value. pytest
@@ -599,29 +605,39 @@ fn unread_case_id(row: &ast::ExprCall, scope: ParametrizeScope<'_>) -> bool {
     })
 }
 
-/// The values of one argvalues row, unwrapping `pytest.param(...)`. A
-/// `pytest.param` with any keyword but `id=` (`marks=` skip or xfail) may
-/// never run as a passing case, so it records nothing.
+/// The values of one argvalues row, unwrapping `pytest.param(...)`: None
+/// when the row cannot be read, `Some(None)` when it is a `pytest.param`
+/// whose `marks=` always skips it or expects it to fail (#17845), so it never
+/// runs as a passing case. Any other `marks=` (a `skipif` or `xfail`
+/// condition, `xfail(raises=...)`, an unrecognized mark) or keyword but
+/// `id=` may or may not run, so the row is unread.
 fn row_values<'a>(
     row: &'a Expr,
     arity: usize,
     bare_single: bool,
     scope: ParametrizeScope<'_>,
-) -> Option<Vec<&'a Expr>> {
+) -> Option<Option<Vec<&'a Expr>>> {
     if let Some(call) = param_row_call(row, scope) {
         if unread_case_id(call, scope)
             || call.args.iter().any(|arg| matches!(arg, Expr::Starred(_)))
-            || call
-                .keywords
-                .iter()
-                .any(|keyword| keyword.arg.as_ref().is_none_or(|arg| arg.as_str() != "id"))
         {
             return None;
         }
-        return (call.args.len() == arity).then(|| call.args.iter().collect());
+        let mut never_passes = false;
+        for keyword in &call.keywords {
+            match keyword.arg.as_ref().map(|arg| arg.as_str()) {
+                Some("id") => {}
+                Some("marks") if marks_never_pass(&keyword.value, scope) => never_passes = true,
+                _ => return None,
+            }
+        }
+        if never_passes {
+            return Some(None);
+        }
+        return (call.args.len() == arity).then(|| Some(call.args.iter().collect()));
     }
     if bare_single {
-        return (!matches!(row, Expr::Starred(_))).then(|| vec![row]);
+        return (!matches!(row, Expr::Starred(_))).then(|| Some(vec![row]));
     }
     let elements = match row {
         Expr::Tuple(tuple) => &tuple.elts,
@@ -634,7 +650,60 @@ fn row_values<'a>(
     {
         return None;
     }
-    (elements.len() == arity).then(|| elements.iter().collect())
+    (elements.len() == arity).then(|| Some(elements.iter().collect()))
+}
+
+/// Whether a `pytest.param(..., marks=...)` value holds a mark that always
+/// keeps the case from passing on its assertions: a bare or reason-only
+/// `pytest.mark.skip`, or a condition-free `pytest.mark.xfail` without
+/// `raises=` (its failures are tolerated, or under `strict` only an
+/// unexpected pass fails). One such mark in a list decides the row.
+fn marks_never_pass(value: &Expr, scope: ParametrizeScope<'_>) -> bool {
+    match scope.resolve(value) {
+        Expr::List(list) => list.elts.iter().any(|mark| mark_never_passes(mark, scope)),
+        Expr::Tuple(tuple) => tuple.elts.iter().any(|mark| mark_never_passes(mark, scope)),
+        mark => mark_never_passes(mark, scope),
+    }
+}
+
+fn mark_never_passes(mark: &Expr, scope: ParametrizeScope<'_>) -> bool {
+    let is = |func: &Expr, qualified: &str, short: &str| {
+        scope.pytest_kind(func, qualified, short) == Some(MarkKind::Pytest)
+    };
+    let (func, call) = match mark {
+        Expr::Call(call) => (call.func.as_ref(), Some(call)),
+        other => (other, None),
+    };
+    let skip = is(func, "pytest.mark.skip", "mark.skip");
+    let xfail = !skip && is(func, "pytest.mark.xfail", "mark.xfail");
+    if !skip && !xfail {
+        return false;
+    }
+    let Some(call) = call else {
+        return true;
+    };
+    let allowed: &[&str] = if skip {
+        &["reason"]
+    } else {
+        &["reason", "strict", "run"]
+    };
+    // `skip("why")` takes its reason positionally; an xfail positional is a
+    // condition.
+    let positional_ok = if skip {
+        call.args.len() <= 1
+            && call.args.iter().all(
+                |arg| matches!(arg, Expr::Constant(c) if matches!(c.value, ast::Constant::Str(_))),
+            )
+    } else {
+        call.args.is_empty()
+    };
+    positional_ok
+        && call.keywords.iter().all(|keyword| {
+            keyword
+                .arg
+                .as_ref()
+                .is_some_and(|arg| allowed.contains(&arg.as_str()))
+        })
 }
 
 #[cfg(test)]
