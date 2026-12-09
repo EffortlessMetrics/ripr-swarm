@@ -910,3 +910,31 @@ fn a_second_deleted_guard_differing_only_inside_a_string_borrows_no_agreement() 
     assert_eq!(read_deleted_guard(&old, new, "pick", second)?, None);
     Ok(())
 }
+
+/// #15274: the whole-body variant tail and the local-enum reading the
+/// exact-assertion contradiction fold shares with the changed-tail reading.
+#[test]
+fn a_whole_body_variant_tail_and_its_local_siblings_are_read() {
+    let source = "#[derive(Debug, PartialEq)]\npub enum Lv {\n    Off,\n    Debug,\n    Trace,\n}\npub fn maxf() -> Lv {\n    Lv::Debug\n}\n";
+    assert_eq!(
+        whole_body_unit_variant_tail("pub fn maxf() -> Lv {\n    Lv::Debug\n}\n"),
+        Some(("Lv".to_string(), "Debug".to_string()))
+    );
+    assert_eq!(
+        whole_body_unit_variant_tail("pub fn maxf() -> Lv {\n    let x = 1;\n    Lv::Debug\n}\n"),
+        None
+    );
+    assert_eq!(
+        whole_body_unit_variant_tail("pub fn maxf() -> u8 {\n    7\n}\n"),
+        None
+    );
+    assert!(distinct_local_unit_variants(source, "Lv", "Debug", "Off"));
+    assert!(!distinct_local_unit_variants(
+        source, "Lv", "Debug", "Debug"
+    ));
+    assert!(!distinct_local_unit_variants(
+        source, "Lv", "Debug", "Missing"
+    ));
+    let hand_eq = "#[derive(Debug)]\npub enum Lv {\n    Off,\n    Debug,\n}\nimpl PartialEq for Lv {\n    fn eq(&self, _: &Lv) -> bool {\n        true\n    }\n}\n";
+    assert!(!distinct_local_unit_variants(hand_eq, "Lv", "Debug", "Off"));
+}

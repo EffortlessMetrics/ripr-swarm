@@ -532,6 +532,30 @@ fn constant_tail_of(function: &ast::Fn) -> Option<ConstantTail> {
     })
 }
 
+/// #15274: `(Enum, Variant)` when `function_text` (one `fn` item, as a
+/// [`FunctionSummary`] body holds it) has no statement and its whole tail is
+/// a plain `Enum::Variant` path ([`unit_variant_path`]). Whether that names
+/// a unit variant of a local enum is [`distinct_local_unit_variants`]'s
+/// question.
+pub(in crate::analysis) fn whole_body_unit_variant_tail(
+    function_text: &str,
+) -> Option<(String, String)> {
+    let parse = crate::analysis::syntax::parse_clean_source_file(function_text)?;
+    let mut functions = parse
+        .tree()
+        .syntax()
+        .descendants()
+        .filter_map(ast::Fn::cast);
+    let function = functions.next()?;
+    if functions.next().is_some() {
+        return None;
+    }
+    match constant_tail_of(&function)?.value {
+        Const::UnitVariant { owner, variant } => Some((owner, variant)),
+        _ => None,
+    }
+}
+
 /// #15274: `Enum::Variant` as a whole tail: a path of exactly two plain
 /// identifier segments with no generic arguments, qualifier keyword or
 /// attribute. Whether `Enum` is a file-local enum and `Variant` one of its
@@ -586,7 +610,27 @@ fn unit_variant_change_verified(new_source: &str, old: &Const, new: &Const) -> b
         return !matches!(old, Const::UnitVariant { .. })
             && !matches!(new, Const::UnitVariant { .. });
     };
-    let Some(parse) = crate::analysis::syntax::parse_clean_source_file(new_source) else {
+    distinct_local_unit_variants(new_source, owner, old_variant, new_variant)
+}
+
+/// #15274: whether `first` and `second` are two different unit variants of
+/// the one enum named `owner` that `source` declares, with nothing in the
+/// file that could give either name another meaning
+/// ([`crate::analysis::test_stub::match_inputs::unit_variants`]), no
+/// `const`, `static` or `fn` item spelled like either variant (an associated
+/// item cannot then shadow the variant path), and equality derived
+/// ([`derives_equality`]). Shared by the changed-tail reading and the
+/// exact-assertion contradiction fold, so both read one enum the same way.
+pub(in crate::analysis) fn distinct_local_unit_variants(
+    source: &str,
+    owner: &str,
+    first: &str,
+    second: &str,
+) -> bool {
+    if first == second {
+        return false;
+    }
+    let Some(parse) = crate::analysis::syntax::parse_clean_source_file(source) else {
         return false;
     };
     let file = parse.tree();
@@ -606,10 +650,10 @@ fn unit_variant_change_verified(new_source: &str, old: &Const, new: &Const) -> b
                 .is_some_and(|item| item.text() == name)
         })
     };
-    declared(old_variant)
-        && declared(new_variant)
-        && !shadowed(old_variant)
-        && !shadowed(new_variant)
+    declared(first)
+        && declared(second)
+        && !shadowed(first)
+        && !shadowed(second)
         && derives_equality(&file, owner)
 }
 
