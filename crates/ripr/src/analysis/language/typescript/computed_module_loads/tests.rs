@@ -26,6 +26,11 @@ fn computed_loads_report_their_line() {
         ("\n\nconst m = await import(`./fixtures/${name}`)\n", 3),
         ("const m = await import('./a' + name)\n", 1),
         ("const m = await import(\n  file\n)\n", 1),
+        // The earliest computed load wins across keywords.
+        (
+            "const m = require(path)\n\nconst n = await import(file)\n",
+            1,
+        ),
     ];
     for (source, line) in rows {
         assert_eq!(computed_load_line(source), Some(line), "{source}");

@@ -186,22 +186,28 @@ pub(crate) fn lists_files(source: &str) -> bool {
 /// argument is not a plain string literal. Read from the text: a mention in
 /// a comment or string can only make a finding unknown, never credit one.
 pub(crate) fn computed_load_line(source: &str) -> Option<usize> {
-    for keyword in ["import", "require"] {
-        let mut from = 0;
-        while let Some(found) = source.get(from..).and_then(|rest| rest.find(keyword)) {
-            let at = from + found;
-            from = at + keyword.len();
-            let before = source[..at].chars().next_back();
-            if before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '$' || c == '.') {
-                continue;
-            }
-            let rest = source[from..].trim_start();
-            let Some(argument) = rest.strip_prefix('(') else {
-                continue;
-            };
-            if !argument_is_literal(argument.trim_start()) {
-                return Some(source[..at].matches('\n').count() + 1);
-            }
+    ["import", "require"]
+        .into_iter()
+        .filter_map(|keyword| first_computed_load_line(source, keyword))
+        .min()
+}
+
+/// The 1-based line of the first computed `keyword(...)` call.
+fn first_computed_load_line(source: &str, keyword: &str) -> Option<usize> {
+    let mut from = 0;
+    while let Some(found) = source.get(from..).and_then(|rest| rest.find(keyword)) {
+        let at = from + found;
+        from = at + keyword.len();
+        let before = source[..at].chars().next_back();
+        if before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '$' || c == '.') {
+            continue;
+        }
+        let rest = source[from..].trim_start();
+        let Some(argument) = rest.strip_prefix('(') else {
+            continue;
+        };
+        if !argument_is_literal(argument.trim_start()) {
+            return Some(source[..at].matches('\n').count() + 1);
         }
     }
     None
