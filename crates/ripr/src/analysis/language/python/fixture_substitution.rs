@@ -118,6 +118,14 @@ pub(super) struct SubstitutionScope {
     /// Classes whose own setup hook skips unconditionally (#17964).
     #[serde(default)]
     skipping_classes: Vec<String>,
+    /// Whether the last def of each module setup hook name skips; a later
+    /// def of the same name overrides an earlier one (#18278). Folded into
+    /// `ambient_skip` when the file is read.
+    #[serde(skip)]
+    module_hook_skips: BTreeMap<String, bool>,
+    /// The same per `(class, hook name)`, folded into `skipping_classes`.
+    #[serde(skip)]
+    class_hook_skips: BTreeMap<(String, String), bool>,
 }
 
 /// Read one file's fixtures, hooks and marks.
@@ -244,6 +252,14 @@ pub(super) fn collect_substitution_scope(
     // `read_function` records those on `patching_classes` and `fixtures`.
     scope.patching_classes.sort();
     scope.patching_classes.dedup();
+    // The last def of a hook name is the one that runs (#18278).
+    scope.ambient_skip = std::mem::take(&mut scope.module_hook_skips)
+        .into_values()
+        .any(|skips| skips);
+    scope.skipping_classes = std::mem::take(&mut scope.class_hook_skips)
+        .into_iter()
+        .filter_map(|((class, _), skips)| skips.then_some(class))
+        .collect();
     scope.skipping_classes.sort();
     scope.skipping_classes.dedup();
     scope
@@ -335,8 +351,10 @@ fn read_function(
             if patches && CLASS_SETUP_HOOKS.contains(&name) {
                 scope.patching_classes.push(class.to_string());
             }
-            if skips && CLASS_SETUP_HOOKS.contains(&name) {
-                scope.skipping_classes.push(class.to_string());
+            if CLASS_SETUP_HOOKS.contains(&name) {
+                scope
+                    .class_hook_skips
+                    .insert((class.to_string(), name.to_string()), skips);
             }
         }
         None => {
@@ -345,8 +363,8 @@ fn read_function(
             if patches && (name.starts_with("pytest_") || MODULE_SETUP_HOOKS.contains(&name)) {
                 scope.ambient = true;
             }
-            if skips && (name == "pytest_runtest_setup" || MODULE_SETUP_HOOKS.contains(&name)) {
-                scope.ambient_skip = true;
+            if name == "pytest_runtest_setup" || MODULE_SETUP_HOOKS.contains(&name) {
+                scope.module_hook_skips.insert(name.to_string(), skips);
             }
         }
     }
@@ -646,14 +664,29 @@ fn test_runs_under(
         }
     }
     let mut seen: Vec<String> = Vec::new();
+    let flagged = |fixture: &SubstitutionFixture| {
+        if skips {
+            fixture.skips
+        } else {
+            fixture.patches
+        }
+    };
     while let Some(name) = wanted.pop() {
         if seen.contains(&name) {
             continue;
         }
         seen.push(name.clone());
+        // Every def that may answer the name, nearest first. pytest runs the
+        // nearest def (class, then module, then each conftest up the chain;
+        // the last def of a scope wins), so a def it overrides is not read
+        // (#18278). A def whose public name is not exactly the requested
+        // one (a rename, or a non-literal `name=`) cannot be shown to
+        // override, so it is read without ending the search.
+        let mut definite: Vec<(usize, usize, &SubstitutionFixture)> = Vec::new();
+        let mut uncertain: Vec<&SubstitutionFixture> = Vec::new();
         for (index, scope) in chain.iter().enumerate() {
             let in_own_file = index == 0 && own.is_some_and(|own| std::ptr::eq(own, *scope));
-            for fixture in &scope.fixtures {
+            for (position, fixture) in scope.fixtures.iter().enumerate() {
                 let answers = name == ANY_FIXTURE
                     || fixture
                         .names
@@ -662,15 +695,32 @@ fn test_runs_under(
                 if !answers || !reaches(fixture, in_own_file) {
                     continue;
                 }
-                if if skips {
-                    fixture.skips
+                if name != ANY_FIXTURE && fixture.names == [name.clone()] {
+                    let rank = match (&fixture.class, in_own_file) {
+                        (Some(_), _) => 0,
+                        (None, true) => 1,
+                        (None, false) => index + 1,
+                    };
+                    definite.push((rank, position, fixture));
                 } else {
-                    fixture.patches
-                } {
-                    return true;
+                    uncertain.push(fixture);
                 }
-                wanted.extend(fixture.requests.iter().cloned());
             }
+        }
+        definite.sort_by_key(|(rank, position, _)| (*rank, std::cmp::Reverse(*position)));
+        let mut reachable: Vec<&SubstitutionFixture> = uncertain;
+        for (_, _, fixture) in definite {
+            reachable.push(fixture);
+            // A def that requests its own name builds on the def it overrides.
+            if !fixture.requests.contains(&name) {
+                break;
+            }
+        }
+        for fixture in reachable {
+            if flagged(fixture) {
+                return true;
+            }
+            wanted.extend(fixture.requests.iter().cloned());
         }
     }
     false

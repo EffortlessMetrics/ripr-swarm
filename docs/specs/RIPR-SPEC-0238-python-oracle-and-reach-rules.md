@@ -1750,6 +1750,16 @@ mutant calibrates the rule; ripr reports only the static shape.
     `decorator_indirection`. A skip under an `if`, in a `try` or in a helper
     the setup code calls, a hook inherited from a base class, and a fixture
     the test does not run under control nothing.
+    `pytest.xfail(...)` in such a body counts the same way (#18278): it
+    raises before the test body runs. Pytest resolves a requested fixture
+    name to the nearest definition (the test's class, then its module, then
+    each conftest up the chain; the last def of a name in one scope wins), so
+    a skipping fixture that a nearer fixture of the same name overrides
+    controls nothing; an override that requests its own name, a renamed def
+    and a non-literal `name=` fixture cannot be shown to replace it and keep
+    the control. A later `setup_module` (or other hook) def of the same name
+    replaces an earlier skipping one. The fixture substitution read shares
+    this resolution.
 25. **A property check pins no value.** A single `==` in an `assert`
     statement is a weak relational check, as a tautology is (rule 1), when
     one side is a call and the other side is either a call that appears in
