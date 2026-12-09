@@ -82,6 +82,16 @@ bound keeps the earlier behavior: the earliest paths fill the cap and
 every refusal is disclosed. The byte budgets still apply to changed files and
 disclose their own refusals.
 
+Diff mode reads Python source as UTF-8. When decoding fails, a PEP 263
+declaration in a first-line comment, or in a second-line comment following a
+blank or comment line, supplies the encoding name in the limitation. This
+applies to changed modules and unchanged tests, including committed source.
+A Latin-1 declaration over non-ASCII bytes also withholds evidence when the
+bytes happen to form valid UTF-8 with a different meaning. The recovery
+names the UTF-8 conversion and declaration update. The adapter samples up to
+eight unchanged files with named declarations and counts the remaining
+decode and I/O failures separately (#18141).
+
 ## Owner Facts
 
 Owners the adapter must recognise:
