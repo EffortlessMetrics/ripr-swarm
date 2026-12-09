@@ -4311,7 +4311,8 @@ CI summary options:
                         then main.
   --upload-sarif VALUE  `true` reports SARIF generation; anything else reports
                         the upload as disabled. Defaults to RIPR_UPLOAD_SARIF.
-  --gate-baseline VALUE Non-empty when a gate baseline is configured. Defaults to RIPR_GATE_BASELINE.
+  --gate-baseline VALUE Non-empty when a gate baseline is configured. Defaults
+                        to RIPR_GATE_BASELINE.
   --comment-mode MODE   Inline comment mode to report. Empty means off. Defaults
                         to RIPR_COMMENT_MODE.
 
@@ -4505,7 +4506,8 @@ CI summary options:
                         then main.
   --upload-sarif VALUE  `true` reports SARIF generation; anything else reports
                         the upload as disabled. Defaults to RIPR_UPLOAD_SARIF.
-  --gate-baseline VALUE Non-empty when a gate baseline is configured. Defaults to RIPR_GATE_BASELINE.
+  --gate-baseline VALUE Non-empty when a gate baseline is configured. Defaults
+                        to RIPR_GATE_BASELINE.
   --comment-mode MODE   Inline comment mode to report. Empty means off. Defaults
                         to RIPR_COMMENT_MODE.
 
