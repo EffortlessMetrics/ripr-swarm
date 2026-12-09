@@ -2147,12 +2147,15 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
     // `python_constant_arithmetic_qualified_import_no_exposed_credit` is the
     // same gap through `import src.lib`; its card aligns through the module
     // and is counted on its own below.
+    // #17849: `python_protocol_entry_both_sides_relational` keeps a builtin
+    // protocol entry on the owner class on both sides of an equality weakly
+    // exposed; its card has no strong oracle, one more unknown-aligned card.
     if direct_through_module != 1 {
         return Err(format!(
             "corpus inventory drift: direct_through_module={direct_through_module}"
         ));
     }
-    if (direct, no_strong, orthogonal, family_selection) != (45, 37, 51, 5) {
+    if (direct, no_strong, orthogonal, family_selection) != (45, 38, 51, 5) {
         return Err(format!(
             "corpus inventory drift: direct={direct}, unknown={no_strong}, orthogonal={orthogonal}, family_selection={family_selection}"
         ));
