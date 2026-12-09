@@ -17,12 +17,14 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const GENERATION: &str = "ripr.go.syntax-role.registration.build-context.v1";
+pub(super) const GENERATION: &str = "ripr.go.syntax-role.registration.build-context.v1";
 const MAX_ENTRIES: usize = 50_000;
 const MAX_SNAPSHOT_BYTES: usize = 16 * 1024 * 1024;
 
 pub(super) struct FileFacts {
     pub(super) role: FileRoleFact,
+    pub(super) package_span: Option<std::ops::Range<usize>>,
+    pub(super) manifest: Option<String>,
     pub(super) declarations: Option<Result<FileResult, parser::Limit>>,
 }
 
@@ -39,11 +41,17 @@ pub(super) fn inspect(
     root: &Path,
     context: Option<&crate::config::GoBuildContext>,
 ) -> Result<BTreeMap<PathBuf, FileFacts>, SelectionError> {
-    let files = read_files(root)?;
+    inspect_snapshot(&read_files(root)?, context)
+}
+
+pub(super) fn inspect_snapshot(
+    files: &BTreeMap<String, Vec<u8>>,
+    context: Option<&crate::config::GoBuildContext>,
+) -> Result<BTreeMap<PathBuf, FileFacts>, SelectionError> {
     let mut population = Sha256::new();
     let mut observations = BTreeMap::new();
     let mut inputs = BTreeMap::new();
-    for (path, bytes) in &files {
+    for (path, bytes) in files {
         check_cancelled()?;
         let input = if path.ends_with(".go") {
             // The package resolver consumes only included files. Bind the
@@ -163,7 +171,16 @@ pub(super) fn inspect(
         } else {
             fact
         };
-        roles.insert(PathBuf::from(path), FileFacts { role, declarations });
+        let source = packages.sources.get(path);
+        roles.insert(
+            PathBuf::from(path),
+            FileFacts {
+                role,
+                declarations,
+                package_span: source.and_then(|s| s.name_span.clone()),
+                manifest: source.and_then(|s| s.manifest).map(str::to_owned),
+            },
+        );
     }
     Ok(roles)
 }
@@ -174,7 +191,7 @@ fn check_cancelled() -> Result<(), SelectionError> {
 }
 
 #[cfg(unix)]
-fn read_files(root: &Path) -> Result<BTreeMap<String, Vec<u8>>, SelectionError> {
+pub(super) fn read_files(root: &Path) -> Result<BTreeMap<String, Vec<u8>>, SelectionError> {
     let limits = go_package::selection::Limits {
         entries: MAX_ENTRIES,
         bytes: MAX_SNAPSHOT_BYTES,
@@ -189,7 +206,7 @@ fn read_files(root: &Path) -> Result<BTreeMap<String, Vec<u8>>, SelectionError> 
 }
 
 #[cfg(not(unix))]
-fn read_files(_: &Path) -> Result<BTreeMap<String, Vec<u8>>, SelectionError> {
+pub(super) fn read_files(_: &Path) -> Result<BTreeMap<String, Vec<u8>>, SelectionError> {
     Err(SelectionError::Io(std::io::ErrorKind::Unsupported))
 }
 

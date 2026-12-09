@@ -40,7 +40,7 @@ pub enum ModuleLimitation {
 
 // Common module/go/toolchain directives, canonical dependency versions, and local unversioned replacements are
 // admitted. Other directives, escape sequences and version forms stay limited.
-pub(super) fn parse(bytes: &[u8]) -> Result<ModuleDeclaration<'_>, ModuleLimitation> {
+pub(crate) fn parse(bytes: &[u8]) -> Result<ModuleDeclaration<'_>, ModuleLimitation> {
     use ModuleLimitation::{Malformed, MissingDirective, Unsupported};
     let text = std::str::from_utf8(bytes).map_err(|error| ModuleLimitation::InvalidUtf8 {
         valid_up_to: error.valid_up_to(),

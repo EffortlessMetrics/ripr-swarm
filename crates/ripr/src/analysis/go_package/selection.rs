@@ -67,6 +67,8 @@ pub struct Selection {
     /// Explicit workspace members keyed by declared module path; each value is
     /// its selected-root-relative manifest. Empty in standalone mode.
     pub workspace_members: BTreeMap<String, String>,
+    /// Minimum Go version of the selected go.work, absent in standalone mode.
+    pub workspace_go_version: Option<String>,
     /// Budgets used for this selection.
     pub limits: Limits,
     /// Number of retained project and source files in the snapshot.
@@ -190,16 +192,20 @@ pub fn select_snapshot(
     let facts = resolve(&inputs, parser_generation, limits.entries, limits.bytes)
         .map_err(SelectionError::Snapshot)?;
     let module = usable_module(&facts, manifest_path).ok_or(SelectionError::Module)?;
-    let (gowork, workspace_members) = match workspace {
-        Workspace::Off => (OsString::from("off"), BTreeMap::new()),
-        Workspace::RootFile => (
-            root.join("go.work").into_os_string(),
-            workspace::members(
+    let (gowork, workspace_members, workspace_go_version) = match workspace {
+        Workspace::Off => (OsString::from("off"), BTreeMap::new(), None),
+        Workspace::RootFile => {
+            let selected = workspace::members(
                 files.get("go.work").map(Vec::as_slice),
                 manifest_path,
                 &facts,
-            )?,
-        ),
+            )?;
+            (
+                root.join("go.work").into_os_string(),
+                selected.manifests,
+                Some(selected.go_version),
+            )
+        }
     };
     hash_field(&mut digest, facts.currentness.as_bytes());
     hash_field(&mut digest, manifest_path.as_bytes());
@@ -254,6 +260,7 @@ pub fn select_snapshot(
         root: root.to_owned(),
         gowork,
         workspace_members,
+        workspace_go_version,
         limits,
         input_files: files.len(),
         input_bytes: limits.bytes - remaining,

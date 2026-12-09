@@ -1,0 +1,9 @@
+[[extend]]
+id = "RIPR-SPEC-0414"
+code = [
+  "crates/ripr/src/analysis/language/go/command.rs",
+  "crates/ripr/src/analysis/language/go/workspace.rs",
+]
+tests = [
+  "crates/ripr/src/analysis/language/go/command_tests.rs",
+]

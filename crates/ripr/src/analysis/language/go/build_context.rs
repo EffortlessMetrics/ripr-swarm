@@ -251,8 +251,8 @@ fn tag_value(tag: &str, context: &GoBuildContext) -> Option<bool> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::parser;
+    use super::*;
     use std::collections::BTreeSet;
 
     #[test]

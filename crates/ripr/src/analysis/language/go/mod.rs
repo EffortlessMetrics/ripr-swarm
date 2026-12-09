@@ -2,6 +2,7 @@
 mod adapter;
 mod build_context;
 mod build_expression;
+pub mod command;
 pub(crate) mod declarations;
 #[cfg_attr(
     not(test),
