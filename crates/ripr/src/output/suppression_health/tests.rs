@@ -250,5 +250,8 @@ language = "rust"
         .char_indices()
         .filter(|(index, ch)| *ch == '|' && (*index == 0 || !row[..*index].ends_with('\\')))
         .count();
-    assert_eq!(unescaped_pipes, 7, "six columns need seven column bars: {row}");
+    assert_eq!(
+        unescaped_pipes, 7,
+        "six columns need seven column bars: {row}"
+    );
 }

@@ -536,13 +536,21 @@ pub(crate) fn render_policy_operations_markdown(report: &PolicyOperationsReport)
     if !report.warnings.is_empty() {
         out.push_str("\n## Warnings\n\n");
         for warning in &report.warnings {
-            out.push_str(&format!("- {}: {}\n", warning.kind, warning.message));
+            out.push_str(&format!(
+                "- {}: {}\n",
+                crate::output::markdown::inline_prose(&warning.kind),
+                crate::output::markdown::inline_prose_literal(&warning.message)
+            ));
         }
     }
     if !report.unknowns.is_empty() {
         out.push_str("\n## Unknowns\n\n");
         for unknown in &report.unknowns {
-            out.push_str(&format!("- {}: {}\n", unknown.kind, unknown.message));
+            out.push_str(&format!(
+                "- {}: {}\n",
+                crate::output::markdown::inline_prose(&unknown.kind),
+                crate::output::markdown::inline_prose_literal(&unknown.message)
+            ));
         }
     }
 

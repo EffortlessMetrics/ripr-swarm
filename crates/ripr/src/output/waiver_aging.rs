@@ -1,4 +1,4 @@
-use crate::output::markdown::{table_cell_text, table_code_span};
+use crate::output::markdown::{inline_prose_literal, table_cell_text, table_code_span};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -208,7 +208,7 @@ pub(crate) fn render_waiver_aging_markdown(report: &WaiverAgingReport) -> String
     if !report.warnings.is_empty() {
         out.push_str("\nWarnings:\n");
         for warning in &report.warnings {
-            out.push_str(&format!("- {warning}\n"));
+            out.push_str(&format!("- {}\n", inline_prose_literal(warning)));
         }
     }
     out.push_str("\nPolicy boundary:\n");
