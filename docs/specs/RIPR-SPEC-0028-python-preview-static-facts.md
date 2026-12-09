@@ -415,7 +415,8 @@ mock expectations, and custom `assert_*` helpers.
   on a direct imported free-function call with literal positional inputs
   establishes discrimination when the call returns None on one side and
   raises or returns another literal on the other. The assertion must be a
-  direct statement of the test. A surrounding exception handler or context
+  direct statement reached after at most literal expressions, simple local
+  assignments of literals, or `pass`. A surrounding exception handler or context
   manager can absorb a raise. Inline comments and multiline formatting do
   not change its parsed call, and a fully supplied argument supersedes a
   literal default. The reader follows string equality and literal string

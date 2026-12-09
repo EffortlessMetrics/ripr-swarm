@@ -111,10 +111,27 @@ pub(super) fn witnesses(
             // A surrounding handler or context manager can absorb the raise,
             // and a conditional or loop can prevent the assertion from running.
             let direct = test_statements.as_deref().and_then(|body| {
-                body.iter().find_map(|stmt| match stmt {
-                    Stmt::Assert(a) if Some(a.range) == assertion.source_range => Some(a),
-                    _ => None,
-                })
+                for stmt in body {
+                    if let Stmt::Assert(a) = stmt
+                        && Some(a.range) == assertion.source_range
+                    {
+                        return Some(a);
+                    }
+                    // An earlier conditional return, skip or failing call can
+                    // keep a later top-level assertion from running.
+                    match stmt {
+                        Stmt::Pass(_) => {}
+                        Stmt::Expr(expr) if matches!(expr.value.as_ref(), Expr::Constant(_)) => {}
+                        Stmt::Assign(assign)
+                            if matches!(assign.value.as_ref(), Expr::Constant(_))
+                                && assign
+                                    .targets
+                                    .iter()
+                                    .all(|target| matches!(target, Expr::Name(_))) => {}
+                        _ => break,
+                    }
+                }
+                None
             });
             let Some((_, call)) = direct.and_then(|a| direct_none_call(&a.test)) else {
                 pins.unresolved = true;

@@ -8057,6 +8057,7 @@ fn direct_none_identity_uses_the_actual_return_or_raise() -> Result<(), String> 
         r#"assert validate("\x78") is None"#,
         "assert validate('' 'x') is None",
         "assert validate('') is None  # normal return",
+        "note = 'préface'; assert validate('') is None",
         "assert (\n        validate('')\n        is None\n    )",
         "assert validate(\n        ''\n    ) is None",
     ] {
@@ -8067,6 +8068,8 @@ fn direct_none_identity_uses_the_actual_return_or_raise() -> Result<(), String> 
     for pin in [
         "try:\n        assert validate('') is None\n    except ValueError:\n        pass",
         "with silence(ValueError):\n        assert validate('') is None",
+        "if True:\n        return\n    assert validate('') is None",
+        "for _ in (1,):\n        return\n    assert validate('') is None",
     ] {
         let finding = none_identity_case(source, 2, "    if code == '':", pin)?;
         assert_ne!(finding.class, ExposureClass::Exposed, "{pin}: {finding:?}");
