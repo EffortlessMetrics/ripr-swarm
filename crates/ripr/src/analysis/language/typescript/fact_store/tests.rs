@@ -18,7 +18,8 @@ fn schema_version_pins_ast_probe_shape_facts() -> Result<(), String> {
     // "20" records whether a callback passes through a factory-built export.
     // "22" includes the outer callback-product decorator.
     // "23" records the source of a decorated matcher’s symbol key.
-    assert_eq!(TYPESCRIPT_FILE_FACT_SCHEMA_VERSION, "23");
+    // "24" removes callback entries that write restricted function properties.
+    assert_eq!(TYPESCRIPT_FILE_FACT_SCHEMA_VERSION, "24");
     // Use the previous generation's field layout with a valid digest, the
     // current build identity and the current entry path to isolate the version gate.
     let root = super::super::tests::ts_unique_tempdir("ts-fact-schema-stale")?;

@@ -48,7 +48,8 @@ pub(crate) use crate::analysis::language::adapter::render_fact_cache_line;
 /// the changed owner as a bare argument (#18334). `22`: include the local
 /// decorating wrapper when a test receives a nested callback product.
 /// `23`: exported symbol identities guard a decorated matcher’s computed key.
-pub(crate) const TYPESCRIPT_FILE_FACT_SCHEMA_VERSION: &str = "23";
+/// `24`: discard decorated callback products whose function-property write throws.
+pub(crate) const TYPESCRIPT_FILE_FACT_SCHEMA_VERSION: &str = "24";
 
 /// Approximate per-run ceiling on newly persisted fact bytes. Parsing the
 /// file already happened by store time, so exhausting the budget only skips

@@ -473,6 +473,11 @@ export const nullish = chainable(when(isNullish));
         "decorated-matcher",
         &finding("decorated-matcher", &matcher, "")?,
     );
+    for property in ["name", "length", "caller", "arguments"] {
+        let property_source = source.replace("optional: () => p", &format!("{property}: () => p"));
+        let observed = finding(property, &property_source, "")?;
+        assert!(!relates_through_entry(&observed), "{property}");
+    }
     let replaces_matcher = matcher.replace("optional: () => p", "test: () => p");
     let overwritten = finding("decorated-matcher-overwritten", &replaces_matcher, "")?;
     assert!(!relates_through_entry(&overwritten));

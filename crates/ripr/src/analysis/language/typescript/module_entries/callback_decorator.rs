@@ -41,7 +41,17 @@ pub(super) fn decorator<'a>(
 ) -> Option<CallbackDecorator> {
     let added = wrapper.decorated_keys.as_ref()?;
     let symbol_import = match inner.callback_result? {
-        CallbackProductKind::Callback => None,
+        CallbackProductKind::Callback => {
+            // Assigning one of these function properties throws before a consumer
+            // can receive the decorated callback.
+            if added
+                .iter()
+                .any(|name| matches!(*name, "name" | "length" | "caller" | "arguments"))
+            {
+                return None;
+            }
+            None
+        }
         CallbackProductKind::MatcherObject => match inner.matcher_key.as_ref()? {
             MatcherKey::Named(key) if !added.contains(key) => None,
             MatcherKey::Computed(key) => {
