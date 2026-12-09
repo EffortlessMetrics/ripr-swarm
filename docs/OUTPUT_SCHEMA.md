@@ -3148,7 +3148,12 @@ The evidence-first fields are additive in schema `0.2`:
   test path and venv are relative to it; confidence is at most `medium` when
   that project has no venv but the root does (#15302). A command that cannot
   be moved into its project keeps the root-relative route and the root's
-  venv decision, and omits `verify_cwd`, as root-level projects do.
+  venv decision, and omits `verify_cwd`, as root-level projects do. A member
+  of a uv workspace (the root `pyproject.toml` declares `[tool.uv.workspace]`
+  whose `members` globs match the project and whose `exclude` globs do not)
+  that has no venv of its own while the root has one also keeps the
+  root-relative route with the root venv, where `uv sync` installs every
+  member (#17535).
 - `python_repair_card` is an additive optional object for direct weak Python
   findings that already have a canonical gap, concrete missing discriminator,
   related-test evidence, placement, and verify command. It is intentionally
