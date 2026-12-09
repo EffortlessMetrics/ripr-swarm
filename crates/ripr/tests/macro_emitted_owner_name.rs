@@ -75,8 +75,7 @@ mod tests {{
     written
 }
 
-const DEFINES_RENDER: &str =
-    "    macro_rules! def { () => { fn render(x: i32) -> i32 { if x > 99 { 10 } else { 0 } } } }\n    def!();\n";
+const DEFINES_RENDER: &str = "    macro_rules! def { () => { fn render(x: i32) -> i32 { if x > 99 { 10 } else { 0 } } } }\n    def!();\n";
 
 #[test]
 fn a_control_without_a_macro_is_exposed() -> Result<(), String> {

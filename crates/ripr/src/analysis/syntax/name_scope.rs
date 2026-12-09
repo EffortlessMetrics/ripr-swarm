@@ -1355,7 +1355,11 @@ fn local_macro_tokens(at: &SyntaxNode, name: &str) -> Vec<Vec<String>> {
     };
     root.descendants()
         .filter_map(ast::MacroRules::cast)
-        .filter(|rules| rules.name().is_some_and(|ident| unraw(ident.text()) == name))
+        .filter(|rules| {
+            rules
+                .name()
+                .is_some_and(|ident| unraw(ident.text()) == name)
+        })
         .map(|rules| {
             rules
                 .token_tree()
