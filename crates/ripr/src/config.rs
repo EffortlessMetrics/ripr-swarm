@@ -969,10 +969,16 @@ pub(crate) fn configured_base_ref(root: &Path) -> Result<Option<String>, String>
     let config =
         parse_config_diagnostic_with(&text, UncompiledLanguagePolicy::Omit, deprecation::SHIPPED)
             .map_err(|diagnostic| {
-            config_base_unusable(&format!(
-                "{}\n{CONFIG_LOAD_PARSE_HINT}",
-                diagnostic.human_first_line(&config_load_error_path_for_host(&path, cfg!(windows)))
-            ))
+            // The parser message can embed the offending source line;
+            // doctor serializes this refusal, so name only the location.
+            let path = config_load_error_path_for_host(&path, cfg!(windows));
+            config_base_unusable(&match &diagnostic.location {
+                Some(location) => format!(
+                    "{path}:{}:{}: invalid ripr.toml",
+                    location.start.line, location.start.column
+                ),
+                None => format!("{path}: invalid ripr.toml"),
+            })
         })?;
     Ok(config.analysis.base_ref().map(str::to_string))
 }
