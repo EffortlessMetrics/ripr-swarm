@@ -150,6 +150,12 @@ pub(crate) fn publish_requests(
 ) -> PublishRequests {
     let mut out = PublishRequests::default();
     if plan.pointer("/summary/safe_to_publish") != Some(&Value::Bool(true)) {
+        // #17809: a plan with nothing blocked and nothing publishable is not
+        // unsafe; it has nothing to post, so say that instead.
+        if values_at(plan, "blocked").next().is_none() && summary_count(plan, "publishable") == 0 {
+            out.notes.push(fold_lines(&nothing_to_post(plan)));
+            return out;
+        }
         out.notes.push(
             "RIPR inline comments were not published because the publish plan is not safe."
                 .to_string(),
@@ -383,6 +389,35 @@ fn cap_skipped(plan: &Value) -> u64 {
             )
         })
         .count() as u64
+}
+
+/// The note for an unsafe plan with nothing blocked and nothing publishable:
+/// how many recommendations were skipped, counted by skip reason.
+fn nothing_to_post(plan: &Value) -> String {
+    let mut reasons: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    for skipped in values_at(plan, "skipped") {
+        let reason = skipped
+            .get("skip_reason")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown");
+        *reasons.entry(reason.to_string()).or_default() += 1;
+    }
+    let skipped: usize = reasons.values().sum();
+    if skipped == 0 {
+        return "No RIPR inline comments to post: the publish plan has no recommendations; \
+                see comment-publish-plan.md."
+            .to_string();
+    }
+    let counts = reasons
+        .iter()
+        .map(|(reason, count)| format!("{count} {reason}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let verb = if skipped == 1 { "was" } else { "were" };
+    format!(
+        "No RIPR inline comments to post: {} {verb} skipped ({counts}); see comment-publish-plan.md.",
+        crate::output::count_noun::count_noun(skipped, "recommendation", "recommendations")
+    )
 }
 
 /// A value as jq's `"\(.)"` prints it: strings raw, anything else as JSON.
