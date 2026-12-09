@@ -1965,6 +1965,22 @@ is appended to `missing` after the class is chosen. Actionability reads
 (RIPR-SPEC-0087 F10); RIPR-SPEC-0087 orders actionability only and says
 nothing about the class.
 
+A mock limits the owner only when it is on the owner's path (#17574). Before
+the limit is chosen, a mock path is dropped when every related test file that
+declares it resolves it to a workspace module that is not the owner's module,
+that the owner's module does not import (directly or through other modules),
+and that does not import the owner's module. Such a mock (a data source a
+caller of the owner reads, say) replaces only an input; the owner's code runs
+for real, so the finding keeps its own reason. Import edges are read from the
+module source text: every single-line string literal starting with `.` or
+`/`, and every one after `from`, `import`, `require` or `require.resolve`,
+so static, side-effect, re-export and dynamic imports all count. The drop is
+fail-closed: an unreadable or bare specifier, a mock rule 8's matcher would
+pair with an owner import, a module without source, an unresolved relative
+or alias-like (`@/`, `~`, `#`, `$`, `/`) specifier, any unresolved bare
+specifier when tsconfig `paths` are not modelled, one whose last segment
+names the module sought, and a walk past 512 modules all keep the mock.
+
 **Rule 19. A `require()` of a CommonJS function export is that function
 (#9181).** `module.exports = function (...) {}`, `module.exports = function
 name(...) {}`, `module.exports = (...) => ...` and `module.exports = name;`

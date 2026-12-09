@@ -1,0 +1,59 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/typescript_onpath_vimock_keeps_limit/input
+config: <cwd>/fixtures/typescript_onpath_vimock_keeps_limit/input/ripr.toml
+
+Summary: 1 changed behavior checked: 0 appear noticed by tests, 0 partly noticed, 0 reached but not noticed, 0 no test path, 1 unclear. 1 found, 0 suppressed by your settings
+
+Changed file(s) by language: typescript = 1
+
+Analysis outcome: findings below (analysis complete)
+  Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
+
+Start here:
+  State: preview language, advisory only
+  Safe next action: preview-language evidence is advisory; the repair packet is blocked by the named static limitation, not by missing fields; resolve the limitation and rerun preview evidence before acting
+  File: src/filter.ts:3
+  Language: typescript
+  Language status: preview
+  Static exposure: unknown (severity: note, confidence 0.40)
+  Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; whether a test checks this behavior is not established. Preview score, not on the same scale as Rust confidence.
+  Why unknown: the analysis could not determine a static exposure state
+  Changed behavior: return kind === "hybrid";
+  Analyzer limit: Related tests reach `isRemote` only through same-module or cross-module callers
+    (`filterRemote`, `remoteCount`); static evidence cannot confirm whether the changed behavior
+    reaches their assertions, so whether a test checks the changed behavior is not established
+    either way
+  Related test (1 of 2 matched rows): src/filter.test.ts:4 keeps only remote kinds
+  Next step — TypeScript preview advisory: static limit `mocked_module`; Repair route: add
+    mock-shape support or validate the real substitution under test before issuing a repair packet.;
+    no actionable repair packet is emitted
+  Evidence: reach yes · infection unknown · propagation unknown · observation unknown · assertion unknown
+    Terms: rerun with `--legend` for the stage, state and summary definitions
+    - reach yes: 2 related test(s) found for owner `isRemote`
+    - infection unknown: TypeScript preview adapter does not yet model infection
+    - 6 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/typescript_onpath_vimock_keeps_limit/input --diff <cwd>/fixtures/typescript_onpath_vimock_keeps_limit/diff.patch --mode fast probe:src_filter.ts:typescript_preview:f00a6287
+  ripr context --root <cwd>/fixtures/typescript_onpath_vimock_keeps_limit/input --diff <cwd>/fixtures/typescript_onpath_vimock_keeps_limit/diff.patch --mode fast --at probe:src_filter.ts:typescript_preview:f00a6287
+  no repair start offered: ripr has no complete repair packet for this TypeScript finding (static limit `mocked_module` prevents bounded TypeScript repair guidance); add or strengthen the test by hand as the Next step above says, then rerun `ripr check`
+  Evidence terms:
+    Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
+      propagation = changed effect reaches output; observation = related test/assertion evidence;
+      assertion = a test assertion tells intended from wrong behavior
+    States: yes = evidence found; weak = partial evidence; no = evidence not found; unknown/opaque = analysis limited;
+      missing = a needed test input or assertion is absent; not established = assertion unconfirmed; not applicable = stage unused
+    Summary terms: changed behavior = one change point ripr checked; appear noticed by tests = a test appears to notice the change;
+      partly noticed = tests appear to notice it only partly; reached but not noticed = linked to a test, but nothing appears to notice;
+      both can rest on a test link ripr could not confirm; the reach stage says which;
+      no test path = no test path found; unclear = analysis limited, not a verdict;
+      found = listed for review; suppressed by your settings = hidden by your suppression policy;
+      base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
+
+More:
+  Full evidence: rerun with --format human-full
+  Machine data: rerun with --format json
+
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

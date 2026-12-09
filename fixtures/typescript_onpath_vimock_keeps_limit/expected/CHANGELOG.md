@@ -1,0 +1,13 @@
+# Golden Output Changes
+
+## Pending — typescript_onpath_vimock_keeps_limit (1)
+
+Reason:
+RIPR-SPEC-0243: a mock of the owner's dependency keeps the mocked_module limit (#17574)
+
+Command:
+`cargo xtask goldens bless typescript_onpath_vimock_keeps_limit --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
