@@ -7,5 +7,7 @@
   line). A call returns `true` from `&&` (or `false` from `||`) only after
   running every operand, so that pin observes the changed tail. A pin at
   the other value, an operand with a closure, macro or skipping
-  combinator, and an edit that adds or drops a guard operand keep the
-  finding below `exposed` (#17328).
+  combinator (including short-circuiting iterator calls such as `all` or
+  `find`), and an edit that adds or drops a guard operand keep the finding
+  below `exposed`, also when the same edit moves the method within its
+  file or from another file (#17328).

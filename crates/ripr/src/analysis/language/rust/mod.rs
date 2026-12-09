@@ -2816,6 +2816,7 @@ impl RustAdapter {
             oracle_policy,
             changed_files,
             false,
+            false,
             enabled_languages,
             &crate::config::RustLanguageConfig::default(),
             &crate::config::LanguagesConfig::default(),
@@ -2835,6 +2836,9 @@ impl RustAdapter {
         oracle_policy: &OraclePolicy,
         changed_files: &[ChangedFile],
         single_file_patch: bool,
+        // #17328: `changed_files` holds every line the diff removes (no
+        // deleted, out-of-scope, truncated or malformed section).
+        removed_text_complete: bool,
         enabled_languages: &[LanguageId],
         rust_config: &crate::config::RustLanguageConfig,
         language_config: &crate::config::LanguagesConfig,
@@ -3546,6 +3550,12 @@ impl RustAdapter {
                 ))
                 // #14852: every changed file, generated ones included, since
                 // a removed binding anywhere may have rebound `vec`.
+                // #17328: every changed file, since a moved owner's old
+                // version may be removed from any of them.
+                .with_removed_line_names(classify::RemovedLineNames::from_changed_files(
+                    changed_files,
+                    removed_text_complete,
+                ))
                 .with_base_may_rebind_trusted_macros(classify::base_side_may_rebind_trusted_macros(
                     changed_files,
                     &index,

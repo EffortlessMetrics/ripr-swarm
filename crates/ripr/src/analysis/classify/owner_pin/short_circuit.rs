@@ -1067,6 +1067,7 @@ fn operand_runs_whole(operand: &str) -> bool {
     });
     !masked.trim().is_empty()
         && !invokes_macro
+        && !calls_skipping_method(&masked)
         && !masked.contains(['{', '}', '|', '?'])
         && !super::evaluates_conditionally(&masked)
         && !super::has_keyword(
@@ -1075,6 +1076,73 @@ fn operand_runs_whole(operand: &str) -> bool {
                 "return", "await", "async", "unsafe", "let", "yield", "break", "continue",
             ],
         )
+}
+
+/// #17328 review: methods that may run their function argument on only some
+/// inputs, or never: short-circuiting and per-item iterator consumers (an
+/// empty `items` settles `items.iter().all(Item::ready)` at `true` without
+/// running `ready`) and lazy entry, ordering and cell combinators. The
+/// shared [`super::CONDITIONAL_COMBINATORS`] (`map_or`, `is_some_and`,
+/// `unwrap_or_else`, `and_then`, `or_else`, `filter`, `then`, ..) are
+/// refused by [`super::evaluates_conditionally`].
+const SKIPPING_METHODS: &[&str] = &[
+    "all",
+    "and_modify",
+    "any",
+    "binary_search_by",
+    "binary_search_by_key",
+    "cmp_by",
+    "eq_by",
+    "filter_map",
+    "find",
+    "find_map",
+    "flat_map",
+    "fold",
+    "for_each",
+    "get_or_init",
+    "inspect",
+    "is_sorted_by",
+    "is_sorted_by_key",
+    "map_while",
+    "max_by",
+    "max_by_key",
+    "min_by",
+    "min_by_key",
+    "or_insert_with",
+    "or_insert_with_key",
+    "partition",
+    "position",
+    "retain",
+    "rfind",
+    "rfold",
+    "rposition",
+    "scan",
+    "skip_while",
+    "sort_by",
+    "sort_by_key",
+    "sort_unstable_by",
+    "sort_unstable_by_key",
+    "take_while",
+    "then_with",
+    "try_find",
+    "try_fold",
+    "try_for_each",
+];
+
+/// Whether `masked` calls a method (`.name(` or `::name(`, turbofish
+/// included) that may skip its function argument ([`SKIPPING_METHODS`]).
+fn calls_skipping_method(masked: &str) -> bool {
+    SKIPPING_METHODS.iter().any(|method| {
+        super::whole_word_offsets(masked, method)
+            .into_iter()
+            .any(|offset| {
+                let before = masked[..offset].trim_end();
+                (before.ends_with('.') || before.ends_with("::"))
+                    && masked[offset + method.len()..]
+                        .trim_start()
+                        .starts_with(['(', ':'])
+            })
+    })
 }
 
 #[cfg(test)]

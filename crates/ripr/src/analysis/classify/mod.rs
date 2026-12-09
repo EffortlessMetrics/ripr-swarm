@@ -72,6 +72,7 @@ mod reach;
 mod receiver_unestablished;
 mod refusal_miss;
 mod related_tests;
+mod removed_names;
 mod reveal;
 mod scanner_transfer;
 mod slice_boundary;
@@ -272,6 +273,7 @@ pub(in crate::analysis) use related_tests::{
     package_prefix, requires_inherent_receiver_identity, resolves_method_in_prefix,
     test_calls_free_function,
 };
+pub(in crate::analysis) use removed_names::RemovedLineNames;
 #[cfg(feature = "lang-rust")]
 pub(in crate::analysis) use reveal::RELATED_TESTS_RENDER_CAP;
 pub(in crate::analysis) use reveal::assertion_comparison_operands;

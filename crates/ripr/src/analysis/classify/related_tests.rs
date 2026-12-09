@@ -255,6 +255,10 @@ pub(in crate::analysis) struct RelatedTestCandidateIndex {
     /// assertion macro ([`super::base_side_may_rebind_trusted_macros`]).
     /// `None` (not computed) reads as yes.
     base_may_rebind_trusted_macros: Option<bool>,
+    /// #17328: the names on every line the diff removes, in any changed
+    /// file. `None` (not computed) reads as: any owner may have an old
+    /// version.
+    removed_line_names: Option<super::RemovedLineNames>,
     /// #14852: the run's out-of-line `mod` declarations and the diff's
     /// changes to them, for the shared base-owner identity. Unread (every
     /// owner refuses) unless the run read them.
@@ -436,6 +440,24 @@ impl RelatedTestCandidateIndex {
     ) -> Self {
         self.base_may_rebind_trusted_macros = Some(rebinds);
         self
+    }
+
+    /// Record the names on the diff's removed lines (#17328).
+    pub(in crate::analysis) fn with_removed_line_names(
+        mut self,
+        names: super::RemovedLineNames,
+    ) -> Self {
+        self.removed_line_names = Some(names);
+        self
+    }
+
+    /// #17328: whether some line the diff removes may be the old version of
+    /// the function named `owner` (moved within its file or from another
+    /// one); yes when the run did not compute it.
+    pub(in crate::analysis) fn removed_lines_may_hold_old_owner(&self, owner: &str) -> bool {
+        self.removed_line_names
+            .as_ref()
+            .is_none_or(|names| names.may_hold_old_owner(owner))
     }
 
     /// Record the run's module declaration reading (#14852).

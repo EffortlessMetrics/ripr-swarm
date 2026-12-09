@@ -122,8 +122,13 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// new owner, so a removed arm or early return may have built the pinned
     /// error at the test's input too.
     pub owner_removes_unpaired: bool,
-    /// #17328: the diff is at hand and adds every line of the owner and
-    /// removes none inside it, so the owner has no old version.
+    /// #17328: the diff is at hand, adds every line of the owner and removes
+    /// none inside it, and no line it removes in any changed file names the
+    /// owner or declares a function, so no removed text can be the owner's
+    /// old version moved or renamed into place. A diff whose removed lines
+    /// are not all read (a deleted file, an out-of-scope, truncated or
+    /// malformed section) answers no. Lexical: it shows only that the diff
+    /// removes no such text.
     pub owner_added: bool,
 }
 

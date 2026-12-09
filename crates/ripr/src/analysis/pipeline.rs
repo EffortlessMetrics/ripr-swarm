@@ -1541,6 +1541,13 @@ fn run_pipeline_for_diff_text_with_language_config(
         && parsed_diff.copy_destination_paths.is_empty()
         && parsed_diff.truncated_file_sections == 0
         && parsed_diff.limitations.is_empty();
+    // #17328: every line the diff removes is in a parsed changed file: no
+    // deleted file (its lines are never registered), no section left out by
+    // the scope, and no truncated or malformed section.
+    let removed_text_complete = parsed_diff.deleted_file_count == 0
+        && parsed_diff.out_of_scope_file_count == 0
+        && parsed_diff.truncated_file_sections == 0
+        && parsed_diff.limitations.is_empty();
     // #15121: a file the diff creates by copy is new code the patch does not
     // carry; read it as an added file before any guard or adapter counts it.
     // A hunkless copy that was read as an added file is a text change, even
@@ -1695,6 +1702,7 @@ fn run_pipeline_for_diff_text_with_language_config(
                 oracle_policy,
                 &analysis_changed_files,
                 single_file_patch,
+                removed_text_complete,
                 languages,
                 rust_config,
                 language_config,

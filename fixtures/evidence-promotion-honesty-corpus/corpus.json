@@ -26024,6 +26024,31 @@
           "class": "weakly_exposed"
         }
       ]
+    },
+    {
+      "id": "rust_settled_chain_return_moved_owner_stays_weak",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/settled_chain_return_moved_owner_control",
+      "vector": "moved_owner_with_an_added_guard_pinned_at_an_and_chain_settled_value",
+      "control": "must_stay_weakly_exposed",
+      "probe_family": "return_value",
+      "assertions": [
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        }
+      ]
     }
   ]
 }

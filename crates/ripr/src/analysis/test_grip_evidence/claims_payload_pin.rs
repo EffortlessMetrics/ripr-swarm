@@ -116,7 +116,14 @@ impl<'a> ClaimsPayloadPin<'a> {
         syntax: &OwnerPinSyntax,
     ) -> Vec<OracleFact> {
         let candidates = claims_payload_eq_candidates(test);
-        if !self.claims || candidates.is_empty() {
+        // #17328: the audit reads no diff, so it never shows a settled
+        // chain's old operand set; such a pin never credits here. (A claims
+        // macro's variant direction already refuses that gate; this keeps
+        // the refusal explicit, so no seam output moves.)
+        if !self.claims
+            || candidates.is_empty()
+            || !self.pin.settled_chain_old_owner_established(false)
+        {
             return Vec::new();
         }
         let context = ProbeContext::new(

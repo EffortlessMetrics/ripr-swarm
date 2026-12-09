@@ -439,12 +439,17 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
                 .iter()
                 .any(|removed| (owner.start_line..=owner.end_line).contains(&removed.new_side_line))
         });
+    // #17328: an owner whose every line is added may still be an old
+    // function the diff moved, within its file or from another changed
+    // file; any removed line naming it, or declaring any function (a
+    // renamed move), keeps it from reading as new.
     context.owner_added = changed_file.zip(owner_fn).is_some_and(|(changed, owner)| {
         let inside = |at: usize| (owner.start_line..=owner.end_line).contains(&at);
-        !changed
-            .removed_lines
-            .iter()
-            .any(|removed| inside(removed.new_side_line))
+        !candidate_index.removed_lines_may_hold_old_owner(&owner.name)
+            && !changed
+                .removed_lines
+                .iter()
+                .any(|removed| inside(removed.new_side_line))
             && (owner.start_line..=owner.end_line).all(|line| {
                 changed
                     .added_lines

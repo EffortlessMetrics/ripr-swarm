@@ -2349,10 +2349,18 @@ and only per pinned call:
    line, its old text must be a chain of the same operator with as many
    top-level operands (an added or dropped guard is at its identity value
    on exactly the settled run, so both versions agree there, as in item 5);
-   with no paired old text the diff must add every line of the owner and
-   remove none inside it. Every other rule (call identity, `assert_eq!` or
-   bare `assert!` of a bool owner, the binding rules, `assert_ne!` and
-   `#[should_panic]` refusals) holds unchanged. Whether the pinned input
+   with no paired old text the diff must add every line of the owner,
+   remove none inside it, and remove no line, in any changed file, that
+   names the owner or declares any function. A moved owner (its removed
+   block elsewhere in the file or in another file) has an old version
+   whose operand set is not read, so an added guard there does not
+   credit; a renamed move is refused by the declaration rule. A diff whose
+   removed lines are not all read (a deleted file, a section outside the
+   scope, a truncated or malformed section) refuses too. The check is
+   lexical and claims only that the diff removes no such text. Every
+   other rule (call identity, `assert_eq!` or bare `assert!` of a bool
+   owner, the binding rules, `assert_ne!` and `#[should_panic]` refusals)
+   holds unchanged. Whether the pinned input
    also tells the old and new values apart stays the infection stage's
    question, as for any rule 3 tail.
 

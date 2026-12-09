@@ -612,3 +612,73 @@ fn a_changed_line_needs_the_same_chain_on_its_old_side() -> Result<(), String> {
     assert_ne!(class, ExposureClass::Exposed, "{test}");
     Ok(())
 }
+
+/// The diff that moves `is_stable` from above `new` to below it in
+/// `src/lib.rs` and, in the same edit, changes its tail from `old`.
+fn settled_moved_diff(old: &str, tail: &str) -> String {
+    format!(
+        "diff --git a/src/lib.rs b/src/lib.rs\nindex 1111111..2222222 100644\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -7,9 +7,9 @@\n impl Version {{\n-    pub fn is_stable(&self) -> bool {{\n-        {old}\n-    }}\n-\n     pub fn new(major: u64) -> Self {{\n         Version {{ major, patch: 0, pre: String::new() }}\n     }}\n+\n+    pub fn is_stable(&self) -> bool {{\n+        {tail}\n+    }}\n }}\n"
+    )
+}
+
+/// `lib` followed by a section of `path` that removes `removed` after one
+/// kept context line, or deletes the whole file when `deleted`.
+fn settled_other_file_diff(lib: &str, path: &str, removed: &[&str], deleted: bool) -> String {
+    let body: String = removed.iter().map(|line| format!("-{line}\n")).collect();
+    let count = removed.len();
+    if deleted {
+        format!(
+            "{lib}diff --git a/{path} b/{path}\ndeleted file mode 100644\nindex 3333333..0000000\n--- a/{path}\n+++ /dev/null\n@@ -1,{count} +0,0 @@\n{body}"
+        )
+    } else {
+        format!(
+            "{lib}diff --git a/{path} b/{path}\nindex 3333333..4444444 100644\n--- a/{path}\n+++ b/{path}\n@@ -1,{} +1,1 @@\n // kept\n{body}",
+            count + 1
+        )
+    }
+}
+
+// #17328 review: a moved owner has an old version even when every line of
+// it is added and no removed line falls inside it. Moving `is_stable` and
+// adding the guard `self.major >= 1` in the same edit is the #8361 added
+// guard: `assert_eq!(Version::new(1).is_stable(), true)` holds on both
+// versions, so it must not credit.
+#[test]
+fn a_moved_owner_with_an_added_guard_stays_below_exposed() -> Result<(), String> {
+    let source = settled_source("is_stable", SETTLED_TAIL);
+    let test = settled_test("    assert_eq!(Version::new(1).is_stable(), true);\n");
+    let added = settled_added_diff("is_stable", SETTLED_TAIL);
+    // Moved within its file.
+    let moved = settled_moved_diff("self.pre.is_empty()", SETTLED_TAIL);
+    let class = settled_class(&source, &moved, SETTLED_TAIL, &test)?;
+    assert_eq!(class, ExposureClass::WeaklyExposed, "{moved}");
+    // Moved from another file, under its own name or a renamed one, out of
+    // a file that stays or one the diff deletes (whose removed lines the
+    // diff reader never registers).
+    for old_name in ["is_stable", "was_stable"] {
+        let declaration = format!("    pub fn {old_name}(&self) -> bool {{");
+        let old_block = [
+            "impl Version {",
+            declaration.as_str(),
+            "        self.pre.is_empty()",
+            "    }",
+            "}",
+        ];
+        for deleted in [false, true] {
+            let moved = settled_other_file_diff(&added, "src/old.rs", &old_block, deleted);
+            let class = settled_class(&source, &moved, SETTLED_TAIL, &test)?;
+            assert_eq!(class, ExposureClass::WeaklyExposed, "{moved}");
+        }
+    }
+    // Control: a removal elsewhere that neither names the owner nor
+    // declares a function leaves the added owner new.
+    let unrelated = settled_other_file_diff(
+        &added,
+        "README.md",
+        &["Notes on is_stable_now.", "STABLE_MAJOR is 1."],
+        false,
+    );
+    let class = settled_class(&source, &unrelated, SETTLED_TAIL, &test)?;
+    assert_eq!(class, ExposureClass::Exposed, "{unrelated}");
+    Ok(())
+}

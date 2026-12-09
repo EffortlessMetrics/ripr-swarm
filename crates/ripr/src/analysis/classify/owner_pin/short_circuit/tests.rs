@@ -673,3 +673,44 @@ fn a_settled_chain_needs_whole_operands_and_the_same_old_chain() {
         );
     }
 }
+
+/// #17328 review: an operand that calls a short-circuiting or lazy method
+/// may settle without running its function argument (`all` over an empty
+/// iterator is `true` without calling `Item::ready`), so it is refused; a
+/// field or method merely named like one is not a call of it.
+#[test]
+fn a_settled_chain_refuses_an_operand_that_may_skip_its_function_argument() {
+    for changed in [
+        "self.on && self.items.iter().all(Item::ready)",
+        "self.on && self.items.iter().any(Item::ready)",
+        "self.on && self.items.iter().find(is_ready).is_none()",
+        "self.on && self.items.iter().find_map(ready_id).is_none()",
+        "self.on && self.items.iter().position(is_ready) == None",
+        "self.on && self.items.iter().take_while(is_ready).count() == 0",
+        "self.on && self.items.iter().skip_while(is_ready).count() == 0",
+        "self.on && self.items.iter().try_for_each(check).is_ok()",
+        "self.on && self.items.iter().map(Item::ready).count() == 2",
+        "self.on && self.limit.map_or(true, in_range)",
+        "self.on && self.limit.is_some_and(in_range)",
+        "self.on && self.limit.unwrap_or_else(default_limit) > 0",
+        "self.on && self.limit.and_then(checked).is_some()",
+        "self.on && self.limit.or_else(fallback).is_some()",
+        "self.on && self.limit.filter(in_range).is_some()",
+        "self.on && self.ready.then(compute).is_some()",
+        "self.on && Iterator::all::<_>(&mut self.items.iter(), Item::ready)",
+    ] {
+        assert_eq!(settled_chain_operator(changed, None), None, "{changed}");
+    }
+    // Control: a field or plain method merely named like one still reads.
+    for changed in [
+        "self.on && self.all",
+        "self.on && self.any_ready()",
+        "self.on && self.items.len() == 2",
+    ] {
+        assert_eq!(
+            settled_chain_operator(changed, None),
+            Some(("&&", false)),
+            "{changed}"
+        );
+    }
+}
