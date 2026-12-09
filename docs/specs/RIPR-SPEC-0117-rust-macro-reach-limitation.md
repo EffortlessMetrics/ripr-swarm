@@ -337,6 +337,12 @@ scope word. A leading, trailing or doubled separator, a group, any other
 literal token, or an invocation that does not split exactly indexes nothing
 for the whole generator rather than trying a later arm.
 
+Every generated test is also refused when a non-test `fn` of the file (other
+than a file-root item) could shadow a name its expansion calls (#9967). An
+`impl` or `trait` member is not such a binding, because a bare-name call never
+resolves to one, and a method-call name (`$s1.shout()`) is not such a call,
+because a method call never reaches a free `fn` (#18064).
+
 Each metavariable is replaced by its argument's source text and `$crate` by
 `crate`; an `expr` or `literal` argument of more than one element (`-1`) is
 wrapped in parentheses. Substitution is textual and ignores hygiene, so a

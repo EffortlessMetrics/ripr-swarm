@@ -870,3 +870,59 @@ fn a_one_row_colon_arrow_generator_reads_like_the_hand_written_test() -> Result<
     assert_ne!(state(&refused.ripr.reach.state), "Yes", "{refused:?}");
     Ok(())
 }
+
+#[test]
+fn an_impl_method_or_method_call_named_like_a_callee_does_not_refuse_a_generator()
+-> Result<(), String> {
+    // heck (#18064): its generator calls `$s1.to_kebab_case()` and the crate
+    // defines that name only as `impl` members. A member is never the target
+    // of a bare-name call, and a method call never reaches a free `fn`, so
+    // neither shadows the callee the expansion names.
+    let generator = "    macro_rules! gate_case {\n        ($name:ident : $input:expr => $want:expr) => {\n            #[test]\n            fn $name() {\n                assert_eq!(gate($input), $want.clone())\n            }\n        };\n    }\n\n";
+    let member = "    struct Probe;\n\n    impl Probe {\n        fn gate(&self, input: u32) -> bool {\n            super::gate(input)\n        }\n    }\n\n";
+    let free_clone = "    fn clone(value: &bool) -> bool {\n        *value\n    }\n\n";
+    for (label, extra) in [("impl member", member), ("method-call name", free_clone)] {
+        let generated = TempRepo::create(&format!(
+            "{extra}{generator}    gate_case!(ten_is_open: 10 => true);\n"
+        ))?
+        .predicate()?;
+        assert_eq!(
+            generated
+                .related_tests
+                .iter()
+                .map(|test| test.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["ten_is_open"],
+            "{label}: {generated:?}"
+        );
+        assert_eq!(
+            state(&generated.ripr.reach.state),
+            "Yes",
+            "{label}: {generated:?}"
+        );
+    }
+
+    // A free `fn` still shadows a bare call of its name: `gate` beside the
+    // invocation, or `clone` called bare or as a range bound (`..` is not a
+    // method-call dot).
+    let bare = |call: &str| {
+        format!(
+            "{free_clone}    macro_rules! gate_case {{\n        ($name:ident : $input:expr => $want:expr) => {{\n            #[test]\n            fn $name() {{\n                assert_eq!(gate($input), {call})\n            }}\n        }};\n    }}\n\n    gate_case!(ten_is_open: 10 => true);\n"
+        )
+    };
+    for (label, tests) in [
+        (
+            "free fn gate",
+            format!("{SHADOW_FN}{generator}    gate_case!(ten_is_open: 10 => true);\n"),
+        ),
+        ("bare clone call", bare("clone(&$want)")),
+        (
+            "range-bound clone call",
+            bare("(0..clone(&$want)).is_empty()"),
+        ),
+    ] {
+        let shadowed = TempRepo::create(&tests)?.predicate()?;
+        assert!(shadowed.related_tests.is_empty(), "{label}: {shadowed:?}");
+    }
+    Ok(())
+}

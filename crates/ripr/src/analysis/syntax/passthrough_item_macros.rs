@@ -201,8 +201,16 @@ fn is_test_fn(function: &ast::Fn) -> bool {
 /// Non-test `fn` names other than the one file-root item per name (the
 /// probed owner's usual home, reached from a test module through
 /// `use super::*`). Shared by pass-through binding collection and the
-/// generator-path #9967 check.
-fn collect_fn_bindings(node: &SyntaxNode, at_file_root: bool, names: &mut BTreeSet<String>) {
+/// generator-path #9967 check. `free_only` (the generator path) also skips
+/// `impl` and `trait` members: a bare-name call never resolves to one, so
+/// an expansion's `.shout()` or `Shout::shout(..)` is not shadowed by the
+/// owner it calls (#18064).
+fn collect_fn_bindings(
+    node: &SyntaxNode,
+    at_file_root: bool,
+    free_only: bool,
+    names: &mut BTreeSet<String>,
+) {
     for descendant in node.descendants() {
         // Bindings inside a function body are scoped to it; the expansion's
         // own summary already sees those.
@@ -220,7 +228,12 @@ fn collect_fn_bindings(node: &SyntaxNode, at_file_root: bool, names: &mut BTreeS
             && descendant
                 .parent()
                 .is_some_and(|parent| ast::SourceFile::can_cast(parent.kind()));
+        let member = free_only
+            && descendant
+                .parent()
+                .is_some_and(|parent| ast::AssocItemList::can_cast(parent.kind()));
         if !direct_root
+            && !member
             && !is_test_fn(&function)
             && let Some(name) = function.name()
         {
@@ -234,7 +247,7 @@ fn collect_fn_bindings(node: &SyntaxNode, at_file_root: bool, names: &mut BTreeS
 /// home, reached from a test module through `use super::*`). A glob import
 /// other than `super::*` contributes the sentinel `*`.
 fn collect_bindings(node: &SyntaxNode, at_file_root: bool, names: &mut BTreeSet<String>) {
-    collect_fn_bindings(node, at_file_root, names);
+    collect_fn_bindings(node, at_file_root, false, names);
     for descendant in node.descendants() {
         if descendant
             .ancestors()
@@ -374,17 +387,35 @@ fn collect_emitted_fn_bindings(source: &str, bound: &mut BTreeSet<String>) -> bo
     let Some(parse) = parse_clean_source_file(source) else {
         return true;
     };
-    collect_fn_bindings(&parse.syntax_node(), false, bound);
+    collect_fn_bindings(&parse.syntax_node(), false, true, bound);
     false
 }
 
+/// Whether the generator expansion `text` mentions a name a local `fn`
+/// binds. A name right after a single `.` (`$s1.shout()`, a method call or a
+/// field) is not such a mention: neither reaches a free `fn`, so it cannot be
+/// shadowed by one (#18064). The check reads tokens, because an assertion's
+/// arguments stay an unparsed token tree; `..` is two puncts there, so a
+/// range bound (`0..shout(x)`) is still a mention.
 fn expansion_mentions_bound_name(text: &str, bound: &BTreeSet<String>) -> bool {
     parse_clean_source_file(text).is_some_and(|parse| {
-        parse
+        let tokens: Vec<_> = parse
             .syntax_node()
             .descendants_with_tokens()
             .filter_map(|element| element.into_token())
-            .any(|token| token.kind() == SyntaxKind::IDENT && bound.contains(&plain(token.text())))
+            .filter(|token| !token.kind().is_trivia())
+            .collect();
+        tokens.iter().enumerate().any(|(at, token)| {
+            let kind = |back: usize| {
+                at.checked_sub(back)
+                    .and_then(|index| tokens.get(index))
+                    .map(|token| token.kind())
+            };
+            let member_name = kind(1) == Some(SyntaxKind::DOT) && kind(2) != Some(SyntaxKind::DOT);
+            token.kind() == SyntaxKind::IDENT
+                && bound.contains(&plain(token.text()))
+                && !member_name
+        })
     })
 }
 
@@ -424,7 +455,7 @@ pub(super) fn shadowed_by_local_fn(
     let mut idents: Vec<String> = Vec::new();
     let mut test_names: Vec<String> = Vec::new();
     if fn_only {
-        collect_fn_bindings(&root, true, &mut bound);
+        collect_fn_bindings(&root, true, true, &mut bound);
     } else {
         collect_bindings(&root, true, &mut bound);
     }
