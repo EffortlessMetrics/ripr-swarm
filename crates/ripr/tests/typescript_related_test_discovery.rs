@@ -100,8 +100,13 @@ fn check(root: &Path) -> Result<Value, String> {
         .arg(root.join("change.diff"))
         .output()
         .map_err(|error| format!("spawn ripr check: {error}"))?;
-    serde_json::from_slice(&output.stdout)
-        .map_err(|error| format!("json: {error}\n{}", String::from_utf8_lossy(&output.stdout)))
+    serde_json::from_slice(&output.stdout).map_err(|error| {
+        format!(
+            "json: {error}\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        )
+    })
 }
 
 fn rows(json: &Value) -> Result<Vec<Value>, String> {
