@@ -9,7 +9,6 @@
 
 #![cfg(feature = "lang-typescript")]
 
-
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -134,7 +133,12 @@ const LIMITATION: &str = "may leave through a `return` or `throw` before the cha
 
 /// `owner` is the new side; the old side drops the `+ n` term of its last
 /// `return`. Returns the class and whether the early-exit limitation shows.
-fn classify(label: &str, guard: &str, call: &str, expected: &str) -> Result<(String, bool), String> {
+fn classify(
+    label: &str,
+    guard: &str,
+    call: &str,
+    expected: &str,
+) -> Result<(String, bool), String> {
     let owner = format!(
         "export function wrap(x: number, n: number): number {{\n{guard}\n  return x + n + n;\n}}\n"
     );
@@ -210,7 +214,10 @@ fn an_exit_the_reader_cannot_bound_is_no_witness() -> Result<(), String> {
     for (label, guard) in [
         // `x` is 1, so the `x === 1` exit is taken.
         ("taken-on-other-parameter", "  if (x === 1) { return x; }"),
-        ("chain", "  if (n === 5) { return x; } else if (n === 6) { return x; }"),
+        (
+            "chain",
+            "  if (n === 5) { return x; } else if (n === 6) { return x; }",
+        ),
         ("loop", "  for (const k of [x]) { return k; }"),
     ] {
         assert_class(label, guard, "wrap(1, 2)", "5", "weakly_exposed")?;
