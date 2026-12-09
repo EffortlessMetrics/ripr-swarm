@@ -522,6 +522,34 @@ fn barrel_or_overloaded_factory_that_may_not_build_the_class_stays_unreached() -
 /// barrel hop after the barrel rewrite follows its import (#18349).
 #[test]
 fn factory_owner_called_through_a_barrel_keeps_the_reexport_relation() -> Result<(), String> {
+    for (label, imports, receiver) in [
+        (
+            "recv-factory-owner-barrel",
+            "import { makeCart } from '../src';",
+            "const c = makeCart();",
+        ),
+        (
+            "recv-factory-owner-barrel-renamed",
+            "import { makeCart as build } from '../src';",
+            "const c = build();",
+        ),
+    ] {
+        assert_eq!(
+            factory_owner_reasons(label, imports, receiver)?,
+            [Some(crate::domain::RelationReason::ReExportChainFollowed)],
+            "{label}: the factory owner is reached through the barrel and says so"
+        );
+    }
+    Ok(())
+}
+
+/// The relation reasons of the finding for a changed `makeCart` factory line,
+/// with a `src/index.ts` star barrel and the given test imports.
+fn factory_owner_reasons(
+    label: &str,
+    imports: &str,
+    receiver: &str,
+) -> Result<Vec<Option<crate::domain::RelationReason>>, String> {
     let changed = "export function makeCart(): Cart { return new Cart(); }";
     let owner = cart(FUNCTION_FACTORY);
     let line = owner
@@ -529,16 +557,12 @@ fn factory_owner_called_through_a_barrel_keeps_the_reexport_relation() -> Result
         .position(|line| line == changed)
         .map(|index| index + 1)
         .ok_or("the factory line is in the owner")?;
-    let root = ts_unique_tempdir("recv-factory-owner-barrel")?;
+    let root = ts_unique_tempdir(label)?;
     ts_write_file(&root.join("src/cart.ts"), &owner)?;
     ts_write_file(&root.join("src/index.ts"), "export * from './cart';\n")?;
     ts_write_file(
         &root.join("test/c.test.ts"),
-        &test_file(
-            "import { makeCart } from '../src';",
-            "",
-            "const c = makeCart();",
-        ),
+        &test_file(imports, "", receiver),
     )?;
     let result = TypeScriptAdapter.analyze_diff(
         &ts_analysis_options(root.clone()),
@@ -556,18 +580,12 @@ fn factory_owner_called_through_a_barrel_keeps_the_reexport_relation() -> Result
                 .as_ref()
                 .is_some_and(|owner| owner.0.ends_with("::makeCart"))
         })
-        .ok_or("expected a finding for `makeCart`")?;
-    let reasons: Vec<_> = finding
+        .ok_or(format!("{label}: expected a finding for `makeCart`"))?;
+    Ok(finding
         .related_tests
         .iter()
         .map(|related| related.relation_reason)
-        .collect();
-    assert_eq!(
-        reasons,
-        [Some(crate::domain::RelationReason::ReExportChainFollowed)],
-        "the factory owner is reached through the barrel and says so"
-    );
-    Ok(())
+        .collect())
 }
 
 /// A local `mock` that may still replace the method keeps refusing: an

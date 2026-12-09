@@ -3364,6 +3364,15 @@ pub(crate) fn owner_call_relation(
     if test_mocks_owner_module(test, owner, alias_map, workspace_root) {
         return None;
     }
+    // A factory owner whose import the barrel rewrite followed (#18349)
+    // reaches the owner through the barrel, and discloses the hop as it did
+    // before the rewrite made the import direct.
+    let through_rewritten_barrel = test.imports_in_file.iter().any(|import| {
+        !import.namespace
+            && import.imported.as_deref() == Some(owner.name.as_str())
+            && reexport_index.import_local_followed_barrel(test, &import.local)
+            && import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
+    });
     // #4103 shape 4: a `vi.spyOn`/`jest.spyOn` on the owner name combined
     // with a value fabrication (`.mockReturnValue(...)` /
     // `.mockImplementation(...)`) replaces the owner implementation — the
@@ -3403,14 +3412,22 @@ pub(crate) fn owner_call_relation(
         // of the owner from the owner's module).
         && direct_owner_call_has_declaration_anchor(test, owner, alias_map, workspace_root)
     {
-        return Some(TypeScriptRelationKind::DirectOwnerCall);
+        return Some(if through_rewritten_barrel {
+            TypeScriptRelationKind::ReExportChainFollowed
+        } else {
+            TypeScriptRelationKind::DirectOwnerCall
+        });
     }
     // Non-namespace alias-rename: `import { OriginalName as local }` from the
     // owner file and `local(...)` in the test body.  Shadow guard: if `local`
     // is re-declared inside the test body the `cv(...)` call reaches the shadow,
     // not the owner — do NOT credit `ImportAliasOwnerCall` in that case.
     if !import_alias_owner_locals(test, owner, alias_map, workspace_root).is_empty() {
-        return Some(TypeScriptRelationKind::ImportAliasOwnerCall);
+        return Some(if through_rewritten_barrel {
+            TypeScriptRelationKind::ReExportChainFollowed
+        } else {
+            TypeScriptRelationKind::ImportAliasOwnerCall
+        });
     }
     // Named (or namespace) import of the owner from the owner's module with a
     // call through the import's local binding. The same identity guards as the
@@ -3442,14 +3459,6 @@ pub(crate) fn owner_call_relation(
         // the owner through a re-export, so it discloses as one.
         let through_namespace_reexport = test.imports_in_file.iter().any(|import| {
             import.imported.as_deref() == Some(NAMESPACE_REEXPORT_IMPORTED)
-                && import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
-                && import_references_owner_call(import, test, owner)
-        });
-        // A factory import the barrel rewrite followed (#18349) reached the
-        // owner through the barrel too, and discloses the hop as it did
-        // before the rewrite.
-        let through_rewritten_barrel = test.imports_in_file.iter().any(|import| {
-            reexport_index.import_local_followed_barrel(test, &import.local)
                 && import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
                 && import_references_owner_call(import, test, owner)
         });
