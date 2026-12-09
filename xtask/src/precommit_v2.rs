@@ -1085,7 +1085,11 @@ fn unreached_coverage_packages(
     roots: &[PackageRoot],
 ) -> Vec<String> {
     let paths = change_set.paths();
+    // Each changed path costs a read and up to two `git` spawns below; past
+    // this many, skipping nothing is cheaper.
+    const MAX_REACH_PATHS: usize = 512;
     if !change_set.complete
+        || paths.len() > MAX_REACH_PATHS
         || plan.workspace_clippy
         || roots.is_empty()
         || workspace_widening_reason(&paths).is_some()
@@ -2505,6 +2509,17 @@ mod tests {
         require(
             with_base(None) == ["b"] && with_base(Some(base.trim())).is_empty(),
             "a macro removed since the merge base leaves nothing unreached",
+        )?;
+        let mut many = single_path_change_set("crates/a/src/lib.rs", None, true);
+        let template = many.changes[0].clone();
+        for index in 0..512 {
+            let mut change = template.clone();
+            change.path = format!("crates/a/data/generated_{index}.txt");
+            many.changes.push(change);
+        }
+        require(
+            unreached(&many, &roots).is_empty(),
+            "a change set over the path cap leaves nothing unreached",
         )?;
         let mut with_proc_macro = roots.to_vec();
         with_proc_macro[0].proc_macro = true;

@@ -187,20 +187,29 @@ fn manifest_targets_leave_package(manifest: &str) -> bool {
     false
 }
 
-/// Every `.rs` file under `directory`, skipping `target` and hidden
-/// directories. `None` when a directory cannot be read.
+/// Every `.rs` file under `directory`, skipping a `target` or hidden
+/// directory directly inside it (a build or tool directory at the package
+/// root). `None` when a directory cannot be read or holds a symbolic link,
+/// which Cargo would follow and this scan does not.
 fn collect_rust_files(directory: &Path, files: &mut Vec<PathBuf>) -> Option<()> {
+    collect_rust_files_below(directory, files, true)
+}
+
+fn collect_rust_files_below(directory: &Path, files: &mut Vec<PathBuf>, top: bool) -> Option<()> {
     for entry in std::fs::read_dir(directory).ok()? {
         let entry = entry.ok()?;
         let path = entry.path();
         let file_type = entry.file_type().ok()?;
         let name = entry.file_name();
         let name = name.to_string_lossy();
+        if file_type.is_symlink() {
+            return None;
+        }
         if file_type.is_dir() {
-            if name == "target" || name.starts_with('.') {
+            if top && (name == "target" || name.starts_with('.')) {
                 continue;
             }
-            collect_rust_files(&path, files)?;
+            collect_rust_files_below(&path, files, false)?;
         } else if file_type.is_file() && name.ends_with(".rs") {
             files.push(path);
         }
@@ -208,8 +217,9 @@ fn collect_rust_files(directory: &Path, files: &mut Vec<PathBuf>) -> Option<()> 
     Some(())
 }
 
-/// The string arguments of `#[path = ".."]`, `#[cfg_attr(.., path = "..")]`
-/// and `include!("..")` in the Rust code of `text`; comments and the contents
+/// The string arguments of `#[path = ".."]`, `#[cfg_attr(.., path = "..")]`,
+/// `include!("..")`, `include_str!("..")` and `include_bytes!("..")` in the
+/// Rust code of `text` (a macro may turn included data into test names); comments and the contents
 /// of string and character literals are not code. `None` when one of those
 /// forms has any other argument (`include!(concat!(..))`, a macro
 /// metavariable, an escaped literal): the caller then treats the package as
@@ -249,12 +259,17 @@ fn included_paths(text: &str) -> Option<Vec<String>> {
                 }
             }
             Token::Ident(name)
-                if name == "include" && tokens.get(index + 1) == Some(&Token::Punct('!')) =>
+                if matches!(name.as_str(), "include" | "include_str" | "include_bytes")
+                    && tokens.get(index + 1) == Some(&Token::Punct('!')) =>
             {
                 let opens = matches!(tokens.get(index + 2), Some(Token::Punct('(' | '[' | '{')));
                 let closes = matches!(tokens.get(index + 4), Some(Token::Punct(')' | ']' | '}')));
                 match tokens.get(index + 3) {
                     Some(Token::Str(Some(value))) if opens && closes => paths.push(value.clone()),
+                    // Data read through a computed path cannot name tests
+                    // unless a macro turns it into code; only `include!`
+                    // splices code, so only it is opaque.
+                    _ if name != "include" => {}
                     _ => return None,
                 }
             }
@@ -713,6 +728,7 @@ mod tests {
             "#[path = r#\"hashed/e.rs\"#] mod e;\n",
             "#[cfg_attr(unix, path = \"unix/f.rs\")] mod f;\n",
             "include_str!(\"data.txt\");\n",
+            "include_bytes!(concat!(env!(\"OUT_DIR\"), \"/blob\"));\n",
             "#[pathological]\n",
             "let path = \"not/an/attribute.rs\";\n",
             "// #[path = \"../commented.rs\"]\n",
@@ -733,6 +749,7 @@ mod tests {
                     "raw/d.rs",
                     "hashed/e.rs",
                     "unix/f.rs",
+                    "data.txt",
                     "after/i.rs"
                 ]
                 .map(String::from)
@@ -907,6 +924,39 @@ mod tests {
             return Err(format!(
                 "unreached {observed:?}, expected [\"b\", \"tool\"]"
             ));
+        }
+        Ok(())
+    }
+
+    /// A nested `target` directory is a module like any other; a symbolic
+    /// link makes its package unreadable, so reached.
+    #[test]
+    fn nested_target_directories_are_scanned_and_symbolic_links_fail_closed() -> Result<(), String>
+    {
+        let tree = tree("links")?;
+        tree.write(
+            "tool/src/target/mod.rs",
+            "#[path = \"../../../support/extra.rs\"]\nmod extra;\n",
+        )?;
+        let observed = unreached(&tree, &["support/extra.rs"]);
+        if observed != Vec::<String>::new() {
+            return Err(format!(
+                "nested target: unreached {observed:?}, expected none"
+            ));
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(
+                tree.root().join("support"),
+                tree.root().join("crates/b/src/linked"),
+            )
+            .map_err(|error| error.to_string())?;
+            let observed = unreached(&tree, &["docs/guide.md"]);
+            if observed.contains(&"b".to_string()) {
+                return Err(format!(
+                    "symlink: unreached {observed:?}, `b` must be reached"
+                ));
+            }
         }
         Ok(())
     }

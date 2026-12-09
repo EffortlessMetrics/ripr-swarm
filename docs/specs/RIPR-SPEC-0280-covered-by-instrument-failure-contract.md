@@ -199,7 +199,7 @@ The local `precommit-v2` composition skips enumeration only when all of these
 hold:
 
 - the composition is not `ci-policy`;
-- the change set is complete;
+- the change set is complete and holds at most 512 paths;
 - the impact plan names no package and no workspace widening;
 - no changed path, including the old path of a rename, is a Rust source, a
   `Cargo.toml` or a `build.rs`, or lies under `policy/`.
@@ -301,18 +301,19 @@ old path of a rename) lies under its directory or under the directory of
 such a pulled-in file. It does so only when all of these hold:
 
 - the composition is not `ci-policy` and Rule 6 did not skip;
-- the change set is complete;
+- the change set is complete and holds at most 512 paths;
 - the impact plan does not widen to the workspace, and no workspace-wide Rust
   control file changed;
 - no changed path lies under `policy/`, and no `Cargo.toml` changed (a
   member manifest can change the features a dependent compiles with);
 - no workspace package is a procedural-macro crate; no reached package holds
   an attribute naming `macro_export` in a file outside its `tests`, `benches`
-  and `examples` directories (only a library exports one to dependents); no changed file (`include!` can splice in any extension) does so in
-  the working tree or at the merge base; no changed `.rs` file is unreadable
-  in both, or present at the merge base but unreadable there; and no change
-  lies inside a package the scan cannot read (a dependent's tests could
-  expand such a macro);
+  and `examples` directories (only a library exports one to dependents); no
+  changed file (`include!` can splice in any extension) does so in the
+  working tree or at the merge base; no changed `.rs` file is unreadable in
+  both, or present at the merge base but unreadable there; and no change lies
+  inside a package the scan cannot read (a dependent's tests could expand
+  such a macro);
 - the workspace package graph is known.
 
 A selector with exactly one `-p`/`--package` value naming an unreached
@@ -337,9 +338,10 @@ a plain string literal (`include!(concat!(..))`, a macro metavariable, an
 escaped literal), or when a line outside its manifest's dependency, `patch`,
 `replace` and `metadata` tables holds `..` or a backslash, or names `path =`
 or `build =` with an absolute value (a target or build-script path may leave
-the package; read without parsing quotes). Directories named `target`,
-hidden directories and symbolic links are not scanned; no workspace package
-compiles from them. Over-reaching only costs a
+the package; read without parsing quotes). A `target` or hidden directory
+directly in a package root is not scanned; a symbolic link inside a package
+makes it reached. `include_str!` and `include_bytes!` with a literal argument
+count as reach too, since a macro can turn data into test names. Over-reaching only costs a
 build. Hosted `ci-policy` and the standalone `cargo xtask check-file-policy`
 build and list every applicable selector.
 
