@@ -1060,6 +1060,10 @@ pub(crate) struct WorkspaceSession {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct SnapshotDigest {
     pub(crate) snapshot_id: String,
+    /// The analyzed base (a later refresh over another base is a different
+    /// subject, not a re-check) and the capture source, reported beside it.
+    pub(crate) base: Option<String>,
+    pub(crate) source: RefreshSource,
     pub(crate) items: std::collections::BTreeMap<String, ItemDigest>,
 }
 
@@ -1089,6 +1093,8 @@ impl SnapshotDigest {
             .collect();
         Self {
             snapshot_id: snapshot.snapshot_id.clone(),
+            base: snapshot.base.clone(),
+            source: snapshot.source,
             items,
         }
     }
@@ -1150,12 +1156,24 @@ fn since_previous(previous: &SnapshotDigest, current: &Snapshot) -> Value {
         list.truncate(SINCE_PREVIOUS_LIST_LIMIT);
         (list, total)
     };
-    let note = if previous.snapshot_id == now.snapshot_id {
+    // A worktree capture analyzes the same base diff plus saved edits, so a
+    // committed-then-worktree pair is the ordinary re-check; only another base
+    // makes it a different subject.
+    let comparable = previous.base == now.base;
+    let moved = !(class_changed.is_empty()
+        && added.is_empty()
+        && removed.is_empty()
+        && related_changed.is_empty());
+    let note = if !comparable {
+        "the previous refresh analyzed a different base (see previous_base), so these differences compare two subjects, not a re-check of one"
+    } else if previous.snapshot_id == now.snapshot_id {
         "the snapshot is identical to the previous refresh: no item's evidence changed. Either the edit was outside what this refresh read (an untracked or unsaved file, or a committed-source refresh over a worktree edit; check requested_source and captured_source), or ripr read it and related no new test to the changed code"
+    } else if !moved {
+        "no item changed class, appeared, disappeared or changed its related-test count; the evidence changed only in fields this summary does not compare (read an item with ripr_get_gap). An item with a static_limitation keeps its class while that limitation holds. ripr reads tests statically: this is not evidence that a test fails or passes"
     } else if class_changed.is_empty() && added.is_empty() && removed.is_empty() {
-        "no item changed class since the previous refresh. An item changes class only when ripr can trace a test to the changed code and its assertion observes the changed value; an item with a static_limitation keeps its class while that limitation holds, whatever the test does. ripr executes nothing: run the tests yourself"
+        "no item changed class since the previous refresh. An item with a static_limitation keeps its class while that limitation holds, whatever a test does. ripr reads tests statically: this is not evidence that a test fails or passes"
     } else {
-        "class changes are static readings of the new snapshot, not test results; ripr executes nothing: run the tests yourself"
+        "class changes are static readings of the new snapshot, not test results; ripr reads tests statically and executes nothing"
     };
     let (added, added_total) = capped(added);
     let (removed, removed_total) = capped(removed);
@@ -1164,6 +1182,9 @@ fn since_previous(previous: &SnapshotDigest, current: &Snapshot) -> Value {
     let (unchanged_limited, unchanged_limited_total) = capped(unchanged_limited);
     json!({
         "previous_snapshot_id": previous.snapshot_id,
+        "previous_base": previous.base,
+        "previous_source": previous.source.as_str(),
+        "comparable": comparable,
         "identical": previous.snapshot_id == now.snapshot_id,
         "added": added,
         "added_total": added_total,

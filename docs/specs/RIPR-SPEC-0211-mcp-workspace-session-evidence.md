@@ -279,7 +279,10 @@ official SDK transport:
     a failed one omit it. The server keeps only a per-item digest of the
     replaced snapshot (canonical id, class, related-test count, static
     limitation), never its evidence. The block names the previous snapshot
-    id, `identical`, the ids added and removed, each class change and
+    id, base and source, `comparable` (false when the previous snapshot
+    analyzed another base; a committed-then-worktree pair over one base is
+    comparable, since the worktree capture adds saved edits to the same base
+    diff), `identical`, the ids added and removed, each class change and
     related-test count change, the unchanged count and the unchanged items
     that still carry a static limitation, each list capped at 20 beside an
     exact total, and a `note`. It compares static readings only and never

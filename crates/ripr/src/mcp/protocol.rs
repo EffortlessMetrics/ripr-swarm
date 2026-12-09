@@ -1910,6 +1910,9 @@ fn refresh_output_schema() -> Value {
                         "type": "object",
                         "properties": {
                             "previous_snapshot_id": { "type": "string" },
+                            "previous_base": { "type": ["string", "null"] },
+                            "previous_source": { "type": "string", "enum": ["committed", "worktree"] },
+                            "comparable": { "type": "boolean" },
                             "identical": { "type": "boolean" },
                             "added": { "type": "array", "items": { "type": "string" } },
                             "added_total": { "type": "integer", "minimum": 0 },
@@ -1924,7 +1927,7 @@ fn refresh_output_schema() -> Value {
                             "unchanged_with_static_limitation_total": { "type": "integer", "minimum": 0 },
                             "note": { "type": "string" }
                         },
-                        "required": ["previous_snapshot_id", "identical", "added", "added_total", "removed", "removed_total", "class_changed", "class_changed_total", "related_tests_changed", "related_tests_changed_total", "unchanged", "unchanged_with_static_limitation", "unchanged_with_static_limitation_total", "note"],
+                        "required": ["previous_snapshot_id", "previous_base", "previous_source", "comparable", "identical", "added", "added_total", "removed", "removed_total", "class_changed", "class_changed_total", "related_tests_changed", "related_tests_changed_total", "unchanged", "unchanged_with_static_limitation", "unchanged_with_static_limitation_total", "note"],
                         "additionalProperties": false
                     },
                     "claim_boundary": { "type": "string" },

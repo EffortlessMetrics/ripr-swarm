@@ -92,7 +92,9 @@ runs no tests; run them yourself. A refresh whose attempt failed returns
 `isError: true`; the document keeps the typed `attempt.failure` and the
 `last_known_good` snapshot. A successful refresh that replaces an earlier
 snapshot in the same session also carries `since_previous` (#18063): the
-previous snapshot id, whether the new snapshot is `identical`, the canonical
+previous snapshot id, base and source, whether the two analyzed the same base
+(`comparable`; a committed refresh followed by a worktree one over the same
+base is the ordinary re-check), whether the new snapshot is `identical`, the canonical
 ids `added` and `removed`, each `class_changed` (`before`/`after`), each
 `related_tests_changed` count, how many items are `unchanged`, the unchanged
 items that still carry a `static_limitation`, and a `note`. Each list holds at

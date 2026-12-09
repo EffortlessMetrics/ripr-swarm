@@ -2054,12 +2054,33 @@ fn recheck_refresh_reports_what_changed_since_the_previous_snapshot() -> Result<
         delta["previous_snapshot_id"], same["snapshot"]["snapshot_id"],
         "{after}"
     );
-    let moved = delta["class_changed_total"].as_u64().unwrap_or(0)
-        + delta["related_tests_changed_total"].as_u64().unwrap_or(0)
-        + delta["removed_total"].as_u64().unwrap_or(0);
-    assert!(
-        moved > 0,
-        "the test edit must show as a class, related-test or removal change: {delta}"
+    assert_eq!(
+        delta["comparable"], true,
+        "committed then worktree is a re-check: {delta}"
     );
+    assert_eq!(delta["previous_source"], "committed", "{delta}");
+    // The edited item must be the one that moved, as a class change, a
+    // related-test count change, or a removal (the gap closed).
+    let gap_id = items[0]["canonical_id"].clone();
+    let named = |list: &str, key: Option<&str>| {
+        delta[list].as_array().is_some_and(|entries| {
+            entries.iter().any(|entry| match key {
+                Some(key) => entry[key] == gap_id,
+                None => *entry == gap_id,
+            })
+        })
+    };
+    assert!(
+        named("class_changed", Some("canonical_id"))
+            || named("related_tests_changed", Some("canonical_id"))
+            || named("removed", None),
+        "the edited gap {gap_id} must show as moved: {delta}"
+    );
+
+    // Another base is a different subject, not a re-check.
+    let other = mcp.tool("ripr_refresh", json!({ "base": "HEAD" }))?;
+    if other["attempt"]["state"] == "completed" {
+        assert_eq!(other["since_previous"]["comparable"], false, "{other}");
+    }
     Ok(())
 }
