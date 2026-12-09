@@ -575,6 +575,58 @@ fn repair_with_python_not_enabled_says_it_was_not_analyzed() -> Result<(), Strin
     Ok(())
 }
 
+#[test]
+fn flat_python_names_a_missing_build_before_the_config_step()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fixture = Fixture::dir("flat-python-build-step")?;
+    let root = &fixture.root;
+    run_git(root, &["init", "-q", "-b", "main"])?;
+    std::fs::create_dir(root.join("lib"))?;
+    let source = root.join("lib/pricing.py");
+    std::fs::write(&source, "def fee(amount):\n    return amount * 3\n")?;
+    run_git(root, &["add", "lib/pricing.py"])?;
+    git_commit(root, "add flat Python source")?;
+    std::fs::write(source, "def fee(amount):\n    return amount * 4\n")?;
+
+    let brief = run_ripr(
+        root,
+        &[
+            "agent",
+            "brief",
+            "--root",
+            ".",
+            "--files",
+            "lib/pricing.py",
+            "--json",
+        ],
+    )?;
+    assert_exit(&brief, 0, "flat Python brief");
+    let json: serde_json::Value = serde_json::from_slice(&brief.stdout)?;
+    let warning = json["warnings"]
+        .as_array()
+        .ok_or("brief warnings")?
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .find(|warning| warning.contains("the changed code is Python"))
+        .ok_or("missing Python warning")?;
+    let repair = nonrust_repair_stderr(root, ".")?;
+    for (message, config_step) in [
+        (warning, "add \"python\""),
+        (repair.as_str(), "[languages]\nenabled"),
+    ] {
+        let (before_config, _) = message
+            .split_once(config_step)
+            .ok_or_else(|| format!("missing config step in {message}"))?;
+        assert!(before_config.contains("did not analyze it"), "{message}");
+        assert_eq!(
+            before_config.contains("rebuild ripr with Cargo feature `lang-python`"),
+            !cfg!(feature = "lang-python"),
+            "{message}"
+        );
+    }
+    Ok(())
+}
+
 /// #13571: the printed `ripr.toml` line still names `rust` when the root has a
 /// space in it (the message quotes the root; the Rust marker probe must use
 /// the real path), and a second disabled language is named too.
