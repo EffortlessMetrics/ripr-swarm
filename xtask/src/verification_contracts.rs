@@ -2844,6 +2844,56 @@ mod tests {
         crate::exact_schema_json::parse(text.as_bytes())
     }
 
+    /// The registered repo-exposure summary captures pass the exact
+    /// validator, and lose that once a `minProperties` or
+    /// `dependentRequired` rule is broken (CodeRabbit on #18288).
+    #[test]
+    fn registered_summary_captures_fail_once_a_keyword_rule_breaks() -> Result<(), String> {
+        let root = crate::repo_root()?;
+        let schema = read_exact_json(root.join("schemas/ripr/repo-exposure-summary.schema.json"))?;
+        let violations_of = |document: &Value| -> Result<Vec<String>, String> {
+            let text = serde_json::to_string(document).map_err(|error| error.to_string())?;
+            let value = parse_exact_text(&text)?;
+            let mut violations = Vec::new();
+            validate_exact_value_against_schema(
+                &value,
+                &schema,
+                &schema,
+                "summary".into(),
+                &mut violations,
+            );
+            Ok(violations)
+        };
+        let summary = read_json(
+            root.join("tests/fixtures/verification/ripr/repo-exposure-summary.valid.json"),
+        )?;
+        let refusal = read_json(
+            root.join("tests/fixtures/verification/ripr/repo-exposure-summary-refusal.valid.json"),
+        )?;
+        assert_eq!(violations_of(&summary)?, Vec::<String>::new());
+        assert_eq!(violations_of(&refusal)?, Vec::<String>::new());
+
+        let mut empty_grip = summary.clone();
+        empty_grip["top_files"][0]["reason_breakdown"]["grip_class"] = serde_json::json!({});
+        assert_eq!(
+            violations_of(&empty_grip)?,
+            vec![
+                "summary.top_files[0].reason_breakdown.grip_class: object has fewer than minProperties 1"
+                    .to_string()
+            ]
+        );
+
+        let mut no_limitations = refusal.clone();
+        if let Some(object) = no_limitations.as_object_mut() {
+            object.remove("limitations");
+        }
+        assert_eq!(
+            violations_of(&no_limitations)?,
+            vec!["summary: field `run_status` requires field `limitations`".to_string()]
+        );
+        Ok(())
+    }
+
     #[test]
     fn exact_validator_enforces_min_properties_and_dependent_required() -> Result<(), String> {
         let schema = parse_exact_text(

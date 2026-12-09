@@ -5957,7 +5957,8 @@ published as
 (#17458), and `crates/ripr/tests/repo_exposure_summary_json_schema.rs`
 validates real CLI output against it. The `actionability`, `gap_state` and
 `seam_kind` maps and the per-file maps list only the tokens that occurred, so
-every value in them is at least 1; `grip_class` always lists all 11 buckets.
+every value in them is at least 1; `metrics.grip_class` and
+`reason_breakdown.grip_class` always list all 11 buckets.
 An example document:
 
 ```json
