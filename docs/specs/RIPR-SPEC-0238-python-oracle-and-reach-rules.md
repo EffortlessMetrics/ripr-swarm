@@ -2036,7 +2036,10 @@ mutant calibrates the rule; ripr reports only the static shape.
     gaps, unchanged from before and still read `exposed` for an edit the
     wrapper hides: an unparenthesised tuple return (`return a, b` to `return
     b, a`), a character reorder inside one string under `set(..)`, and a
-    conditional permutation (`return [a, b] if c else [b, a]`). Wrappers whose effect depends on
+    conditional permutation (`return [a, b] if c else [b, a]`); and, for
+    whitespace, an edge literal that is parenthesised, followed by a
+    comment, repeated, inside an f-string, `%` format, implicit
+    concatenation or conditional, or under `.strip(..)` with an argument. Wrappers whose effect depends on
     values the static read cannot see fail closed for every edit, including
     ordinary value edits (a known false gap, accepted over a false
     `exposed`): `min`/`max` with a numeric literal, a literal slice
