@@ -18211,7 +18211,7 @@ JSON with `target/ripr/reports/after-check.json` and writes a gap-scoped receipt
 under `target/ripr/receipts/`. This keeps Python packets delegable without
 claiming runtime proof or gate authority.
 
-`ripr swarm queue --language python --top 10` reads
+`ripr swarm queue --language python --top 10` (omit `--language` to consider every language) reads
 `target/ripr/reports/gap-decision-ledger.json` by default and emits a
 GapRecord-backed queue of bounded agent-packet work. The queue does not rerun
 analysis and only includes records that can already render through
@@ -18354,9 +18354,10 @@ The queue envelope is:
 The example is abbreviated. The real envelope also carries top-level
 `analysis_outcome`, `analysis_outcome_error`, `analysis_outcome_status`,
 `assignment_policy`, `must_not_infer`, and `source_currentness`. `--language`
-defaults to `python`, so in a repository whose ledger holds only Rust records
-the default queue reports `language_records_total: 0` and an empty `packets`
-array; pass `--language rust` to consider Rust records.
+defaults to `all`, which applies no language filter and considers every record
+in the ledger. Pass `--language rust` (or another lowercase language name) to
+narrow the queue to one language; a name that matches no record reports
+`language_records_total: 0` and an empty `packets` array.
 
 `source_currentness` is the live producer-backed authority for a packet source.
 It contains `status`, `queue_state`, `reason`, `refresh_commands`,
