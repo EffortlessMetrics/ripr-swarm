@@ -473,13 +473,13 @@ fn ignored_config_source(root: &Path) -> Option<&'static str> {
         let line = line.trim();
         line.starts_with("[tool.ripr]") || line.starts_with("[tool.ripr.")
     }) {
-        return Some("the [tool.ripr] table in pyproject.toml");
+        return Some("pyproject.toml [tool.ripr]");
     }
     let package = std::fs::read_to_string(root.join("package.json")).unwrap_or_default();
     let has_key = serde_json::from_str::<serde_json::Value>(&package)
         .ok()
-        .is_some_and(|value| value.get("ripr").is_some());
-    has_key.then_some("the \"ripr\" key in package.json")
+        .is_some_and(|value| value.get("ripr").is_some_and(|ripr| !ripr.is_null()));
+    has_key.then_some("package.json \"ripr\" key")
 }
 
 fn check_named<'a>(
@@ -826,8 +826,10 @@ fn render_doctor_human_screen(screen: DoctorHumanScreen<'_>) -> Vec<String> {
                     workspace.push("Config: not found; using built-in defaults".to_string());
                     if let Some(source) = ignored_config_source(root) {
                         lines.push(format!(
-                            "- Hint: ripr reads only {CONFIG_FILE_NAME}; {source} is ignored. \
-                             Move the settings into {CONFIG_FILE_NAME} (`ripr init` writes one)."
+                            "- Hint: ripr reads only {CONFIG_FILE_NAME}; {source} is ignored."
+                        ));
+                        lines.push(format!(
+                            "- Move the settings into {CONFIG_FILE_NAME} (`ripr init` writes one)."
                         ));
                     }
                 }

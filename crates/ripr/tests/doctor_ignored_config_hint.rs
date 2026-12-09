@@ -32,11 +32,24 @@ fn pyproject_tool_ripr_table_gets_a_hint() -> Result<(), String> {
     let out = doctor(&dir)?;
     assert!(out.contains("Config: not found"), "{out}");
     assert!(
-        out.contains(
-            "ripr reads only ripr.toml; the [tool.ripr] table in pyproject.toml is ignored"
-        ),
+        out.contains("ripr reads only ripr.toml; pyproject.toml [tool.ripr] is ignored"),
         "{out}"
     );
+    // The default doctor screen is read at 80 columns.
+    for line in out.lines().filter(|line| line.contains("ripr.toml")) {
+        assert!(
+            line.chars().count() <= 80,
+            "{line:?} is wider than 80 columns"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn package_json_null_ripr_key_gets_no_hint() -> Result<(), String> {
+    let dir = workspace("package-null", &[("package.json", "{\"ripr\": null}")])?;
+    let out = doctor(&dir)?;
+    assert!(!out.contains("ripr reads only"), "{out}");
     Ok(())
 }
 
@@ -48,7 +61,7 @@ fn package_json_ripr_key_gets_a_hint() -> Result<(), String> {
     )?;
     let out = doctor(&dir)?;
     assert!(
-        out.contains("the \"ripr\" key in package.json is ignored"),
+        out.contains("package.json \"ripr\" key is ignored"),
         "{out}"
     );
     Ok(())
