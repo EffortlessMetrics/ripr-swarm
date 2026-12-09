@@ -1,0 +1,9 @@
+diff --git a/fast_linux_amd64.go b/fast_linux_amd64.go
+--- a/fast_linux_amd64.go
++++ b/fast_linux_amd64.go
+@@ -3,4 +3,4 @@
+ 
+ package calc
+ 
+-const Platform = 0
++const Platform = 1

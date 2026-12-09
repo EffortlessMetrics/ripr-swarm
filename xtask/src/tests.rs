@@ -7041,6 +7041,25 @@ fn rust_conversion_candidates_derive_retention_from_the_enforced_owner() -> Resu
 }
 
 #[test]
+fn go_admission_retains_only_fixture_input_source() {
+    assert!(
+        non_rust_programming_retention_reason(
+            "fixtures/go_source_roles/input/vendor/example.test/lib/v.go"
+        )
+        .is_some()
+    );
+    for path in [
+        "fixtures/go_source_roles/replay.go",
+        "fixtures/go_source_roles/input_backup/generated.go",
+        "fixtures/go_other/input/main.go",
+        "fixtures/go_source_roles/input/run.sh",
+        "tools/replay.go",
+    ] {
+        assert_eq!(non_rust_programming_retention_reason(path), None, "{path}");
+    }
+}
+
+#[test]
 fn rust_conversion_candidates_keep_muse_fixture_inputs_distinct() -> Result<(), String> {
     // Muse evaluation fixtures stay in the retained-fixture-input bucket so
     // the report keeps distinguishing analyzed inputs from runtime adapters.

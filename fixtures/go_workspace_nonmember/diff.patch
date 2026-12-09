@@ -1,0 +1,9 @@
+diff --git a/go.work b/go.work
+--- a/go.work
++++ b/go.work
+@@ -2,5 +2,4 @@
+ 
+ use (
+   ./app
+-  ./app/nested
+ )
