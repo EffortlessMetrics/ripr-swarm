@@ -248,8 +248,7 @@ pub(crate) fn observed_numeric_calls(
             .collect();
         // No hook, file-level helper or other test-file code may feed the
         // owner an input this reader never sees.
-        let loop_rows = std::fs::read_to_string(root.join(&test.file))
-            .ok()
+        let loop_rows = super::read_source_text(&root.join(&test.file))
             .and_then(|file| ts_enclosing_loop_rows(&file, &test.body_text));
         let inert_text = loop_rows.as_ref().map_or(&[][..], LoopRows::inert_text);
         if !test_file_names_owner_only_outside_inert_text(

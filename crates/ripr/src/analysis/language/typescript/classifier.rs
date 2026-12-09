@@ -12479,8 +12479,8 @@ fn ts_catch_arm_unreached(context: &TsPostLadderContext<'_>) -> bool {
                     || import.imported.as_deref() == Some(owner.name.as_str())
                     || import.local == owner.name
             })
-            && std::fs::read_to_string(root.join(&test.file))
-                .is_ok_and(|text| !super::catch_arm_guard::may_throw_or_reject(&text))
+            && super::read_source_text(&root.join(&test.file))
+                .is_some_and(|text| !super::catch_arm_guard::may_throw_or_reject(&text))
     })
 }
 

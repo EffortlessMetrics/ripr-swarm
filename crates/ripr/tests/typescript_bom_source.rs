@@ -26,6 +26,16 @@ const TEST_BOUNDARY: &str = "import { applyDiscount, DISCOUNT_THRESHOLD } from '
 /// Never reaches the boundary: must not read `exposed`, with or without a BOM.
 const TEST_OFF_BOUNDARY: &str = "import { applyDiscount } from '../src/pricing';\n\ntest('far above the threshold', () => {\n    expect(applyDiscount(500)).toBe(0.9);\n});\n";
 
+/// The false-`exposed` direction (#18315 comment): a loop-registered rounding
+/// test whose rows are whole cents cannot tell `round` from `floor`. A BOM on
+/// the test file made the rounding-mode guard skip its loop-row read and
+/// credit the change as `exposed`.
+const ROUNDING_OLD: &str =
+    "export function toCents(amount: number): number {\n  return Math.round(amount * 100);\n}\n";
+const ROUNDING_NEW: &str =
+    "export function toCents(amount: number): number {\n  return Math.floor(amount * 100);\n}\n";
+const ROUNDING_TEST: &str = "import { expect, test } from \"@playwright/test\";\nimport { toCents } from \"../src/rounding\";\n\nconst rows: Array<[number, number]> = [\n  [1, 100],\n  [2.5, 250],\n];\n\nfor (const [amount, cents] of rows) {\n  test(`converts ${amount}`, () => {\n    expect(toCents(amount)).toBe(cents);\n  });\n}\n";
+
 struct Repo(PathBuf);
 
 impl Drop for Repo {
@@ -36,6 +46,20 @@ impl Drop for Repo {
 
 impl Repo {
     fn create(test: &str, bom: &str) -> Result<Self, String> {
+        Self::create_files(
+            ("src/pricing.ts", OWNER_OLD, OWNER_NEW),
+            ("tests/pricing.test.ts", test),
+            bom,
+        )
+    }
+
+    fn create_files(
+        owner: (&str, &str, &str),
+        test: (&str, &str),
+        bom: &str,
+    ) -> Result<Self, String> {
+        let (owner_path, owner_old, owner_new) = owner;
+        let (test_path, test_text) = test;
         static SEQUENCE: AtomicU64 = AtomicU64::new(0);
         let root = std::env::temp_dir().join(format!(
             "ripr-typescript-bom-source-{}-{}",
@@ -45,8 +69,8 @@ impl Repo {
         let repo = Self(root);
         repo.write(".gitignore", "node_modules/\ntarget/\n")?;
         repo.write("ripr.toml", "[languages]\nenabled = [\"typescript\"]\n")?;
-        repo.write("src/pricing.ts", &format!("{bom}{OWNER_OLD}"))?;
-        repo.write("tests/pricing.test.ts", &format!("{bom}{test}"))?;
+        repo.write(owner_path, &format!("{bom}{owner_old}"))?;
+        repo.write(test_path, &format!("{bom}{test_text}"))?;
         let root = &repo.0;
         fixture_git_ok(root, &["init", "-q", "-b", "main"])?;
         fixture_git_ok(root, &["config", "core.autocrlf", "false"])?;
@@ -55,7 +79,7 @@ impl Repo {
         fixture_git_ok(root, &["config", "user.email", "fixture@example.invalid"])?;
         fixture_git_ok(root, &["add", "-A"])?;
         fixture_git_ok(root, &["commit", "-q", "-m", "base"])?;
-        repo.write("src/pricing.ts", &format!("{bom}{OWNER_NEW}"))?;
+        repo.write(owner_path, &format!("{bom}{owner_new}"))?;
         fixture_git_ok(root, &["commit", "-q", "-am", "change"])?;
         Ok(repo)
     }
@@ -134,6 +158,30 @@ fn bom_on_owner_and_test_does_not_promote_an_off_boundary_test() -> Result<(), S
     if plain.iter().any(|(_, class)| class == "exposed") {
         return Err(format!(
             "off-boundary test must not read exposed: {plain:?}"
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn bom_on_owner_and_test_does_not_promote_a_loop_registered_rounding_test() -> Result<(), String> {
+    let files = |bom| {
+        Repo::create_files(
+            ("src/rounding.ts", ROUNDING_OLD, ROUNDING_NEW),
+            ("test/rounding.spec.ts", ROUNDING_TEST),
+            bom,
+        )
+    };
+    let plain = files("")?.findings()?;
+    let with_bom = files(BOM)?.findings()?;
+    if plain.is_empty() || plain.iter().any(|(_, class)| class == "exposed") {
+        return Err(format!(
+            "premise: whole-cent rows cannot tell round from floor, so no exposed finding without a BOM: {plain:?}"
+        ));
+    }
+    if with_bom != plain {
+        return Err(format!(
+            "a BOM must not change the findings (false exposed)\nwithout: {plain:?}\nwith:    {with_bom:?}"
         ));
     }
     Ok(())
