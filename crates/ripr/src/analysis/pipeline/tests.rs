@@ -1693,7 +1693,7 @@ fn failed_run_recovery_names_the_failure_it_has_not_a_perl_exporter() -> Result<
     };
     let panicked =
         format!("{ADAPTER_PANIC_REASON_PREFIX}the typescript adapter stopped on an internal error");
-    for language in ["typescript", "python"] {
+    for language in ["typescript", "javascript", "python"] {
         let recovery = recovery_for(language, &panicked)?;
         if recovery.contains("Perl") || !recovery.contains("internal error") {
             return Err(format!("{language} panic recovery: {recovery}"));
