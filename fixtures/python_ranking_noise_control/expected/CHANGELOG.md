@@ -853,10 +853,11 @@ Updated:
 ## Pending — python_ranking_noise_control (43)
 
 Reason:
-RIPR-SPEC-0122: a patch-only (--diff, no --base) check names the missing base as the reason no gap-bound repair start is offered, instead of the Rust-only seam inventory or an incomplete packet (#17363)
+RIPR-SPEC-0028: Python no-path wording says what ripr could not find and asks to check existing tests first (#2379)
 
 Command:
 `cargo xtask goldens bless python_ranking_noise_control --reason "..."`
 
 Updated:
+- `expected/check.json`
 - `expected/human.txt`
