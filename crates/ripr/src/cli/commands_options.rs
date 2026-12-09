@@ -66,6 +66,7 @@ pub(crate) struct OutcomeOptions {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct EvidenceHealthOptions {
     pub(crate) root: PathBuf,
+    pub(crate) root_explicit: bool,
     pub(crate) out: PathBuf,
     pub(crate) out_md: PathBuf,
     pub(crate) mutation_calibration: Option<PathBuf>,
@@ -130,6 +131,7 @@ pub(crate) struct RiprZeroStatusOptions {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct PolicyReadinessOptions {
     pub(crate) root: String,
+    pub(crate) root_explicit: bool,
     pub(crate) gate_decision: Option<PathBuf>,
     pub(crate) baseline_delta: Option<PathBuf>,
     pub(crate) recommendation_calibration: Option<PathBuf>,

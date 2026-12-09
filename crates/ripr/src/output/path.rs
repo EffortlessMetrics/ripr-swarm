@@ -48,6 +48,18 @@ fn invocation_depth_below(root: &Path) -> Option<usize> {
     (depth > 0).then_some(depth)
 }
 
+/// Anchor an output or default-artifact path to a resolved command root
+/// (#17768): an absolute path is kept, a relative one is root-relative (the
+/// `check` / `rerun` contract). A root of `.` (or empty) keeps the typed
+/// spelling so printed paths stay short.
+pub(crate) fn anchor_under_root(root: &Path, out: &Path) -> std::path::PathBuf {
+    if out.is_absolute() || root.as_os_str().is_empty() || root == Path::new(".") {
+        out.to_path_buf()
+    } else {
+        root.join(out)
+    }
+}
+
 /// Render a path with stable slash separators for JSON and Markdown output.
 pub(crate) fn display_path(path: &Path) -> String {
     display_path_for_host(&crate::analysis::stable_path_text(path), cfg!(windows))

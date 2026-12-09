@@ -1,6 +1,6 @@
 use crate::cli::commands_context::ensure_command_root;
 use crate::output;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::super::{
     SuppliedInputReads, maybe_append_jsonl, policy_readiness_generated_at,
@@ -28,7 +28,15 @@ fn write_policy_report_files(
 }
 
 pub(crate) fn policy_readiness(args: &[String]) -> Result<(), String> {
-    let options = parse_policy_readiness_options(args)?;
+    let mut options = parse_policy_readiness_options(args)?;
+    // #17768: resolve the workspace root the way `ripr check` does (a typed
+    // `--root` is kept) and write the default and relative report paths under
+    // it. Supplied input paths are read as typed from the current directory.
+    let mut resolved_root = PathBuf::from(&options.root);
+    crate::cli::commands::resolve_implicit_command_root(&mut resolved_root, options.root_explicit)?;
+    options.root = resolved_root.display().to_string();
+    options.out = output::path::anchor_under_root(&resolved_root, &options.out);
+    options.out_md = output::path::anchor_under_root(&resolved_root, &options.out_md);
     ensure_command_root(Path::new(&options.root), "policy readiness")?;
     let input = output::policy_readiness::PolicyReadinessInput {
         root: options.root,

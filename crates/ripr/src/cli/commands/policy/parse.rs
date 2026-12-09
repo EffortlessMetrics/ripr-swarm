@@ -150,6 +150,7 @@ pub(crate) fn parse_policy_readiness_options(
     )?;
     Ok(PolicyReadinessOptions {
         root,
+        root_explicit,
         gate_decision,
         baseline_delta,
         recommendation_calibration,

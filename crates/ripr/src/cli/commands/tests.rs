@@ -284,6 +284,7 @@ fn evidence_health_parses_default_and_full_option_surface() {
         parse_evidence_health_options(&args(&[])),
         Ok(EvidenceHealthOptions {
             root: PathBuf::from("."),
+            root_explicit: false,
             out: PathBuf::from("target/ripr/reports/evidence-health.json"),
             out_md: PathBuf::from("target/ripr/reports/evidence-health.md"),
             mutation_calibration: None,
@@ -307,6 +308,7 @@ fn evidence_health_parses_default_and_full_option_surface() {
         ])),
         Ok(EvidenceHealthOptions {
             root: PathBuf::from("repo"),
+            root_explicit: true,
             out: PathBuf::from("health.json"),
             out_md: PathBuf::from("health.md"),
             mutation_calibration: Some(PathBuf::from(
@@ -428,6 +430,7 @@ fn policy_readiness_parses_option_surface() {
         ])),
         Ok(PolicyReadinessOptions {
             root: ".".to_string(),
+            root_explicit: false,
             gate_decision: Some(PathBuf::from("target/ripr/reports/gate-decision.json")),
             baseline_delta: Some(PathBuf::from(
                 "target/ripr/reports/baseline-debt-delta.json"
