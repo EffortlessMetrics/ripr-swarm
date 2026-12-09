@@ -1,0 +1,123 @@
+//! A changed field of a literal passed to an unbound global call is not part
+//! of the owner's return (#17554). Each case names the line of the property.
+
+use super::call_argument_field::changed_field_is_call_argument;
+use std::path::Path;
+
+fn reads(source: &str, line: usize) -> bool {
+    changed_field_is_call_argument(Path::new("src/a.ts"), source, line)
+}
+
+const FETCH: &str = "export async function load(slug: string) {
+  const response = await fetch(`/api/${slug}`, {
+    headers: { accept: \"text/plain\" },
+  });
+  return (await response.json()).text;
+}
+";
+
+#[test]
+fn a_field_of_a_fetch_options_literal_is_a_call_argument() {
+    assert!(reads(FETCH, 3));
+}
+
+#[test]
+fn a_line_without_a_property_is_not_read() {
+    assert!(!reads(FETCH, 2));
+    assert!(!reads(FETCH, 5));
+    assert!(!reads(FETCH, 0));
+    assert!(!reads(FETCH, 99));
+}
+
+#[test]
+fn a_nested_array_of_objects_passed_to_a_global_is_a_call_argument() {
+    let source = "export function send() {
+  return navigator.sendBeacon(\"/x\", [
+    { kind: \"a\" },
+  ]);
+}
+";
+    assert!(reads(source, 3));
+}
+
+#[test]
+fn a_callee_the_file_binds_keeps_the_old_reading() {
+    let declared = "function build(options: { mode: string }) {
+  return options.mode;
+}
+export function label() {
+  return build({
+    mode: \"slow\",
+  });
+}
+";
+    assert!(!reads(declared, 6));
+    let imported = "import { merge } from \"lodash\";
+export function settings() {
+  return merge({}, {
+    mode: \"slow\",
+  });
+}
+";
+    assert!(!reads(imported, 4));
+    let parameter = "export function post(client: { send(o: object): string }) {
+  return client.send({
+    mode: \"slow\",
+  });
+}
+";
+    assert!(!reads(parameter, 3));
+}
+
+#[test]
+fn a_global_outside_the_effect_list_keeps_the_old_reading() {
+    for source in [
+        "export function money(n: number) {\n  return new Intl.NumberFormat(\"en\", {\n    style: \"currency\",\n  }).format(n);\n}\n",
+        "export function bytes() {\n  return Buffer.from(JSON.stringify({\n    mode: \"slow\",\n  }));\n}\n",
+        "export function custom() {\n  return someGlobalBuilder({\n    mode: \"slow\",\n  });\n}\n",
+    ] {
+        assert!(!reads(source, 3), "{source}");
+    }
+}
+
+#[test]
+fn a_value_building_global_keeps_the_old_reading() {
+    let source = "export function encode() {
+  return JSON.stringify({
+    mode: \"slow\",
+  });
+}
+";
+    assert!(!reads(source, 3));
+}
+
+#[test]
+fn a_literal_bound_returned_or_inside_a_callback_is_not_a_call_argument() {
+    let bound = "export function options() {
+  const value = {
+    mode: \"slow\",
+  };
+  return value;
+}
+";
+    assert!(!reads(bound, 3));
+    let returned = "export function options() {
+  return {
+    mode: \"slow\",
+  };
+}
+";
+    assert!(!reads(returned, 3));
+    let callback = "export function run() {
+  return fetch(\"/x\").then(() => ({
+    mode: \"slow\",
+  }));
+}
+";
+    assert!(!reads(callback, 3));
+}
+
+#[test]
+fn an_unparsable_source_is_not_read() {
+    assert!(!reads("export function (", 1));
+}
