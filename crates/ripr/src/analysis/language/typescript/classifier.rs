@@ -12354,6 +12354,29 @@ fn ts_apply_post_ladder_rules(
         verdict.missing = vec![edit.limitation(&context.owner.name)];
         return;
     }
+    // #17885: the same holds for a comparison written as a whole operand of
+    // a returned expression or a field value (`return ok && a >= 1`,
+    // `ok: a >= 18,`).
+    if matches!(
+        context.probe_shape.family,
+        ProbeFamily::ReturnValue | ProbeFamily::FieldConstruction
+    ) && let Some(edit) = context
+        .old_line_text
+        .and_then(|old| ts_operand_comparison_edit(old, context.line_text))
+        && ts_comparison_witness(
+            &edit,
+            context.owner,
+            context.candidates,
+            context.all_tests,
+            context.alias_map,
+            context.workspace_root,
+        ) == ComparisonWitness::SameOutcome
+    {
+        verdict.class = ExposureClass::WeaklyExposed;
+        verdict.discriminate_state = StageState::Weak;
+        verdict.missing = vec![edit.limitation(&context.owner.name)];
+        return;
+    }
     if matches!(context.probe_shape.family, ProbeFamily::ReturnValue)
         && let Some(change) = ts_neutral_operand_change(context.line_text)
         && context

@@ -2278,6 +2278,7 @@ golden fixtures/typescript_empty_each/expected human-full.txt human.txt
 golden fixtures/typescript_enum_canonical_alias/expected human-full.txt human.txt
 golden fixtures/typescript_enum_wrong_export/expected human-full.txt human.txt
 golden fixtures/typescript_exported_expect_lookalike/expected human-full.txt human.txt
+golden fixtures/typescript_field_comparison_far_input/expected human-full.txt human.txt
 golden fixtures/typescript_finally_completion/expected human-full.txt human.txt
 golden fixtures/typescript_floating_promise_static_unknown/expected human-full.txt human.txt
 golden fixtures/typescript_infection_shapes/expected github.txt human.txt sarif.json
