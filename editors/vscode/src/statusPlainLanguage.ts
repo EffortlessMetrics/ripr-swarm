@@ -60,7 +60,7 @@ export function topLimitationHeadline(fields: TopLimitationFields): string | und
   const key = fields.status || fields.category || '';
   switch (key) {
     case 'canonical_static_limitation':
-      return 'Some findings hit a static analysis limit: ripr could not see enough of the code path to tell whether a test would notice the change, so those findings are reported as unknown.';
+      return 'Some findings hit a static analysis limit: ripr could not see enough of the code path to tell whether a test would notice the change.';
     case 'analysis_outcome_incomplete':
       return 'The last analysis did not finish its full input, so missing findings are not a clean result.';
     case 'run_limited':
