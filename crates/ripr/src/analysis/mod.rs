@@ -85,6 +85,7 @@ mod sort;
 #[cfg(test)]
 mod source_role_corpus;
 pub(crate) mod stale_raised_type_pin;
+mod submodule_worktree_note;
 pub(crate) mod summary;
 mod sync_memo;
 mod syntax;
