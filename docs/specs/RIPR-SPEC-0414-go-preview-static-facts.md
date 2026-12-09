@@ -371,7 +371,7 @@ row. `tests := buildTable()` yields `go_dynamic_table_or_subtest`, not a gap.
 `calc_linux.go` and `calc_windows.go` define the same function. With no
 configured context both are analyzed separately and tagged
 `go_build_context_unresolved`; they are never merged, and their owner
-identities differ by `@<file>`. With `contexts = [{ goos = "linux" }]` only
+identities differ by `@<file>`. With `contexts = [{ goos = "linux", goarch = "amd64" }]` only
 `calc_linux.go` participates and the report names the context. If the diff
 changes only `calc_windows.go`, it is reported as `go_excluded_by_context` and
 the run is partial, never clean.

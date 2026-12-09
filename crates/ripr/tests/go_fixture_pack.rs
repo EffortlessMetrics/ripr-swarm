@@ -250,24 +250,43 @@ fn context_validation_subjects_reach_the_public_config_boundary() -> Result {
     assert_eq!(limit["kind"], "language_scope_unsupported");
     assert_eq!(limit["affected_items"], 1);
 
-    let config = root.join("ripr.toml");
-    for field in ["contexts", "invalid_contexts"] {
-        let cases = manifest[field]
-            .as_array()
-            .ok_or("missing context subjects")?;
-        assert!(!cases.is_empty());
-        for case in cases {
-            let input = serde_json::json!({
-                "goos": case["goos"], "goarch": case["goarch"], "tags": case["tags"]
-            });
-            let settings = serde_json::json!({ "languages": { "go": { "contexts": [input] } } });
-            fs::write(&config, toml::to_string(&settings)?)?;
-            let (output, refusal) = run()?;
-            assert_eq!(output.status.code(), Some(2));
-            assert_eq!(refusal["error"]["code"], "config_invalid");
-            let detail = std::str::from_utf8(&output.stderr)?;
-            assert!(detail.contains("unknown field `go`"), "{detail}");
-        }
+    let run_context = |case: &Value| -> Result<(std::process::Output, Value)> {
+        let input = serde_json::json!({
+            "goos": case["goos"], "goarch": case["goarch"], "tags": case["tags"]
+        });
+        let settings = serde_json::json!({ "languages": { "go": { "contexts": [input] } } });
+        fs::write(root.join("ripr.toml"), toml::to_string(&settings)?)?;
+        run()
+    };
+
+    let contexts = manifest["contexts"].as_array().ok_or("missing contexts")?;
+    assert_eq!(contexts.len(), 3);
+    for context in contexts {
+        let (output, report) = run_context(context)?;
+        assert_eq!(output.status.code(), Some(0), "{report}");
+        assert_eq!(report["analysis_outcome"]["analysis_complete"], false);
+        assert_eq!(
+            report["analysis_outcome"]["outcome"]["limitations"],
+            baseline["analysis_outcome"]["outcome"]["limitations"],
+        );
+        assert_eq!(report["summary"]["findings"], 0);
+    }
+
+    let invalid = manifest["invalid_contexts"]
+        .as_array()
+        .ok_or("missing invalid contexts")?;
+    let diagnostics = [
+        "expected a quoted string",
+        "unsupported goos/goarch target",
+        "duplicate tag",
+    ];
+    assert_eq!(invalid.len(), diagnostics.len());
+    for (case, expected) in invalid.iter().zip(diagnostics) {
+        let (output, report) = run_context(case)?;
+        assert_eq!(output.status.code(), Some(2), "{report}");
+        assert_eq!(report["error"]["code"], "config_invalid");
+        let detail = std::str::from_utf8(&output.stderr)?;
+        assert!(detail.contains(expected), "{detail}");
     }
     Ok(())
 }
