@@ -32,6 +32,8 @@ jobs:
       - uses: EffortlessMetrics/ripr/.github/actions/ripr-check@<release tag or commit SHA>
 ```
 
+Replace the placeholder with the tag of ripr 0.11.0 or later (`v0.11.0`), or
+a commit SHA; earlier release tags do not contain the Action.
 It handles the default shallow checkout, caches analysis, prints the report to
 the job log and summary, and fails only when ripr could not complete. Details:
 [CI strategy](CI.md#composite-action-ripr-check).
