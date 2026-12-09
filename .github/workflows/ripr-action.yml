@@ -19,3 +19,6 @@ jobs:
       - uses: ./.github/actions/ripr-check
         with:
           version: 0.11.0
+          # SANDBOX: this trunk is not the repository's default branch, so give a
+          # push the base the action picks on a real default branch.
+          base: ${{ github.event_name == 'push' && github.event.before || '' }}
