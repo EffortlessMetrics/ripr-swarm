@@ -2594,7 +2594,26 @@ fn classify_change_for_owner_inner<'a>(
         )
     })
     .flatten();
-    if let Some((test_name, assertion)) = &uncredited_boundary_assertion {
+    let membership_assertion = (static_limit.is_none()
+        && matches!(class, ExposureClass::WeaklyExposed)
+        && matches!(family, ProbeFamily::ReturnValue)
+        && module_read.is_none()
+        && !unproven_list_equality
+        && !imported_literal_gap)
+        .then(|| {
+            super::return_membership::key_membership_assertion(
+                old_line_text,
+                line_text,
+                owner,
+                &related_candidates,
+            )
+        })
+        .flatten();
+    let repair_withheld = uncredited_boundary_assertion.is_some() || membership_assertion.is_some();
+    if let Some((test_name, assertion)) = &membership_assertion {
+        missing.clear();
+        missing.push(format!("`{test_name}` already checks the returned key in `{assertion}`. Run that test against the change to see whether the membership check distinguishes the key."));
+    } else if let Some((test_name, assertion)) = &uncredited_boundary_assertion {
         // Replace the generic "add or strengthen an assertion" advice: the
         // suite may already hold that assertion.
         missing.clear();
@@ -2608,7 +2627,7 @@ fn classify_change_for_owner_inner<'a>(
         && has_oracle_eligible_relation
         && !unproven_list_equality
         && !imported_literal_gap
-        && uncredited_boundary_assertion.is_none()
+        && !repair_withheld
     {
         if let Some(reading) = module_read {
             vec![MissingDiscriminatorFact {
@@ -2854,6 +2873,10 @@ fn classify_change_for_owner_inner<'a>(
             indefinite_article(strongest_kind.as_str()),
             strongest_kind.as_str()
         )
+    } else if let Some((_, assertion)) = &membership_assertion {
+        format!(
+            "`{assertion}` checks membership of the returned key. Static evidence cannot establish whether that check distinguishes the change."
+        )
     } else if strongest_strength >= OracleStrength::Strong.rank() {
         // Strength alone cannot override the classifier's alignment, error-path,
         // or default-activation decision. Keep the narrative at that verdict.
@@ -2888,23 +2911,27 @@ fn classify_change_for_owner_inner<'a>(
     } else {
         family.clone()
     };
-    let recommended = python_recommended_next_step(
-        &class,
-        owner,
-        &repair_family,
-        has_oracle_eligible_relation,
-        &missing_discriminators,
-    );
+    let recommended = if let Some((test, _)) = &membership_assertion {
+        Some(format!(
+            "Python preview: run the existing membership test `{test}` against the change before considering another assertion."
+        ))
+    } else {
+        python_recommended_next_step(
+            &class,
+            owner,
+            &repair_family,
+            has_oracle_eligible_relation,
+            &missing_discriminators,
+        )
+    };
     // The value presentation (#13587) applies only to the plain no-card case.
     // A repair card requires a missing discriminator and keys its wording on
     // the family, so a finding with one keeps the analysis family: a message
     // pin never reads as an "exact return-value assertion".
     let presentation_allowed = missing_discriminators.is_empty();
-    let repair_placement = (!unproven_list_equality
-        && !imported_literal_gap
-        && uncredited_boundary_assertion.is_none())
-    .then(|| python_repair_placement(&class, &related_candidates))
-    .flatten();
+    let repair_placement = (!unproven_list_equality && !imported_literal_gap && !repair_withheld)
+        .then(|| python_repair_placement(&class, &related_candidates))
+        .flatten();
     let confidence_value = if matches!(class, ExposureClass::Exposed) {
         0.6
     } else if matches!(class, ExposureClass::StaticUnknown) {
@@ -2965,6 +2992,9 @@ fn classify_change_for_owner_inner<'a>(
         evidence.push(format!(
             "uncredited_boundary_assertion: {assertion} ({test_name})"
         ));
+    }
+    if let Some((test, assertion)) = &membership_assertion {
+        evidence.push(format!("uncredited_key_membership: {assertion} ({test})"));
     }
     for discriminator in &missing_discriminators {
         evidence.push(format!("missing_discriminator: {}", discriminator.value));

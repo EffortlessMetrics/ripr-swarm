@@ -333,6 +333,7 @@ mod membership_activation;
 mod message_pin;
 mod module_value;
 mod range_activation;
+mod return_membership;
 mod test_local_literal;
 mod type_checking_block;
 mod type_guard;
@@ -2684,6 +2685,9 @@ mod deleted_lines_tests;
 mod positional_only_marker_tests;
 #[cfg(test)]
 mod uncredited_bool_boundary_tests;
+
+#[cfg(test)]
+mod return_membership_tests;
 
 #[cfg(test)]
 mod fixtures_tests;

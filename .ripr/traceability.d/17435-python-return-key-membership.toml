@@ -1,0 +1,11 @@
+[[extend]]
+id = "RIPR-SPEC-0028"
+code = ["crates/ripr/src/analysis/language/python/return_membership.rs"]
+tests = [
+  "crates/ripr/src/analysis/language/python/return_membership_tests.rs::membership_of_changed_key_recommends_the_existing_test",
+  "crates/ripr/src/analysis/language/python/return_membership_tests.rs::unrelated_or_mutation_blind_membership_keeps_the_repair",
+]
+fixtures = [
+  "fixtures/python_unittest_membership_member_return",
+  "fixtures/python_unittest_membership_container_return",
+]

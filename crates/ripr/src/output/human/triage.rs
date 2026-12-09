@@ -171,8 +171,12 @@ pub(crate) fn unresolved_boundary_operand(missing: &[String]) -> Option<String> 
 /// run that test first instead of prescribing a new one, so it agrees with the
 /// Missing check. Shared with the gap ledger so the two wordings cannot drift.
 pub(crate) fn uncredited_boundary_test(evidence: &[String]) -> Option<String> {
+    named_assertion_test(evidence, "uncredited_boundary_assertion: ")
+}
+
+fn named_assertion_test(evidence: &[String], prefix: &str) -> Option<String> {
     evidence.iter().find_map(|line| {
-        let rest = line.strip_prefix("uncredited_boundary_assertion: ")?;
+        let rest = line.strip_prefix(prefix)?;
         let (_, test) = rest.rsplit_once(" (")?;
         let test = test.strip_suffix(')')?.trim();
         (!test.is_empty()).then(|| test.to_string())
@@ -188,6 +192,21 @@ pub(crate) fn uncredited_boundary_reason_and_step(test: &str) -> (String, &'stat
         ),
         "run that test against the change first, and strengthen it by hand only if it still passes",
     )
+}
+
+/// Both the human summary and the no-card ledger disclose the test the
+/// producer observed, with a reason specific to the assertion's evidence.
+pub(crate) fn uncredited_assertion_reason_and_step(
+    evidence: &[String],
+) -> Option<(String, &'static str)> {
+    if let Some(test) = uncredited_boundary_test(evidence) {
+        return Some(uncredited_boundary_reason_and_step(&test));
+    }
+    let test = named_assertion_test(evidence, "uncredited_key_membership: ")?;
+    Some((
+        format!("`{test}` already checks membership of the returned key"),
+        "run that test against the change before considering another assertion",
+    ))
 }
 
 use super::sections::{one_line, render_finding_digest_with_config};
@@ -2347,8 +2366,8 @@ fn python_no_repair_card_reason_and_step(finding: &Finding) -> (String, &'static
     } else if let Some(scope_reason) = repo_scope_no_repair_reason(finding) {
         // #5531: the typed repo scope, not placement, is why no card exists.
         (scope_reason, "add or strengthen a test by hand")
-    } else if let Some(test) = uncredited_boundary_test(&finding.evidence) {
-        uncredited_boundary_reason_and_step(&test)
+    } else if let Some(advice) = uncredited_assertion_reason_and_step(&finding.evidence) {
+        advice
     } else if finding.activation.missing_discriminators.is_empty() {
         // #11103: the boundary decline already names the equality in the
         // Missing check but cannot bind one operand to a test input, so no
