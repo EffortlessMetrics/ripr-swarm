@@ -56,6 +56,11 @@ shows through its diagnostics and commands, are in the
 
 ### Fixed
 
+- When the matching ripr release has no server download published yet (its
+  server manifest returns 404), the missing-server message now offers Copy
+  Install Command and the `cargo install ripr` route. Installing ripr on PATH
+  is what fixes it, and the message offered only settings, diagnostics and
+  retry ([#17414](https://github.com/EffortlessMetrics/ripr-swarm/issues/17414)).
 - On Windows, the copy actions for agent loop commands accept the server's
   Windows console quoting (`--base "HEAD~1"`, a root path with spaces). They
   were validated against the POSIX single-quote form only and showed "No ripr
