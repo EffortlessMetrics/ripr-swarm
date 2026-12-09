@@ -13412,12 +13412,6 @@ fn word_after_as(rest: &str) -> &str {
     &rest[..rest.len() - body.len() + len]
 }
 
-/// Every word that follows an `as` inside a renaming item of `source`,
-/// computed once per distinct source text. A pilot asks `file_renames_to`
-/// for each (seam, test, type) triple; masking and scanning the whole test
-/// file each time dominated ripgrep's evidence stage. Content-keyed and verified against the stored text, so a
-/// changed file can never read a stale answer; bounded so a long-lived
-/// process cannot grow without limit. `None` if the lock is poisoned.
 /// Bytes of copied source text the rename memo may hold (#18035).
 const RENAME_MEMO_MAX_RESIDENT_BYTES: usize = 8 * 1024 * 1024;
 
@@ -13429,6 +13423,13 @@ thread_local! {
         const { std::cell::Cell::new(0) };
 }
 
+/// Every word that follows an `as` inside a renaming item of `source`,
+/// computed once per distinct source text. A pilot asks `file_renames_to`
+/// for each (seam, test, type) triple; masking and scanning the whole test
+/// file each time dominated ripgrep's evidence stage. Content-keyed and verified against the stored text, so a
+/// changed file can never read a stale answer; bounded (2,048 entries and
+/// [`RENAME_MEMO_MAX_RESIDENT_BYTES`] of copied text) so a long-lived process
+/// cannot grow without limit. `None` if the lock is poisoned.
 fn renamed_names_memoized(source: &str) -> Option<Arc<BTreeSet<String>>> {
     // The full text is kept beside its answer and compared on a hit, so a
     // key collision can only miss, never hand one file another's renames

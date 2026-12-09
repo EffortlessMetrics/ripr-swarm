@@ -15710,6 +15710,13 @@ fn rename_memo_copied_bytes_stay_under_the_budget() {
     );
     assert!(file_renames_to(&huge, "Huge"));
     assert!(file_renames_to(&huge, "Huge"));
+    // The second lookup's entry probe sees the memo after the first: the
+    // oversized text must not have been stored.
+    let resident = RENAME_MEMO_RESIDENT_PROBE.with(std::cell::Cell::get);
+    assert!(
+        resident <= RENAME_MEMO_MAX_RESIDENT_BYTES,
+        "memo held {resident} bytes"
+    );
 }
 
 /// Two long files of equal length that differ only at a byte the memo key does
