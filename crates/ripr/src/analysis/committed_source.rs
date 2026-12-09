@@ -32,6 +32,9 @@ use std::time::Duration;
 /// output fails closed with a named limit instead of an unbounded allocation.
 const MAX_GIT_OUTPUT_BYTES: usize = 256 * 1024 * 1024;
 
+mod go_disclosure;
+pub(super) use go_disclosure::GoWorktreePaths;
+
 /// Paths per `git ls-tree` invocation, keeping argument lists bounded.
 const LS_TREE_CHUNK: usize = 256;
 
@@ -60,7 +63,6 @@ pub(crate) struct CommittedSourceOverlay {
     /// refuses for them instead of crediting a working-tree entry `HEAD` does
     /// not hold.
     snapshot_inputs: BTreeSet<String>,
-    go_inputs_changed: bool,
 }
 
 #[derive(Debug, Default)]
@@ -197,7 +199,6 @@ impl CommittedSourceOverlay {
             ignored: IgnoredPaths::default(),
             untracked: BTreeSet::new(),
             snapshot_inputs: BTreeSet::new(),
-            go_inputs_changed: false,
             unsupported_head: BTreeSet::new(),
             entries: entries
                 .into_iter()
@@ -303,24 +304,20 @@ pub(crate) fn with_overlay<T>(
     work()
 }
 
+/// Adapter callers without a bound tree cannot read ambient files under this overlay.
+#[cfg(feature = "lang-go")]
+pub(crate) fn installed_for_root(root: &Path) -> bool {
+    CURRENT_OVERLAY.with(|slot| {
+        slot.borrow().as_ref().is_some_and(|overlay| {
+            overlay.root == root || overlay.canonical_root.as_deref() == Some(root)
+        })
+    })
+}
+
 /// Capture this thread's overlay before dispatching work to another thread,
 /// which then installs it with [`with_overlay`].
 pub(crate) fn current_overlay() -> Option<Arc<CommittedSourceOverlay>> {
     CURRENT_OVERLAY.with(|slot| slot.borrow().clone())
-}
-
-/// A Go-only workspace divergence cannot change the existing Rust/Python
-/// snapshot semantics. Worker propagation still captures the entire overlay.
-pub(crate) fn shared_input_overlay_installed() -> bool {
-    CURRENT_OVERLAY.with(|slot| {
-        slot.borrow().as_ref().is_some_and(|overlay| {
-            !overlay.go_inputs_changed
-                || !overlay.entries.is_empty()
-                || !overlay.ignored.files.is_empty()
-                || !overlay.ignored.directories.is_empty()
-                || !overlay.snapshot_inputs.is_empty()
-        })
-    })
 }
 
 /// Missing committed Rust files and manifests that make a working-tree
@@ -393,27 +390,6 @@ pub(crate) fn any_snapshot_input_differs(root: &Path) -> bool {
         slot.borrow()
             .as_ref()
             .is_some_and(|overlay| overlay.serves(root) && !overlay.snapshot_inputs.is_empty())
-    })
-}
-
-/// The Go inventory reads regular sources and module/workspace inputs from
-/// disk. An ignored directory that the inventory would enter can hide
-/// untracked sources even when Git did not list its contents individually.
-#[cfg(feature = "lang-go")]
-pub(crate) fn go_inputs_differ(root: &Path) -> bool {
-    CURRENT_OVERLAY.with(|slot| {
-        slot.borrow().as_ref().is_some_and(|overlay| {
-            overlay.serves(root)
-                && (overlay.go_inputs_changed
-                    || overlay
-                        .dirty_paths()
-                        .any(|path| go_inventory_input(path.as_bytes()))
-                    || overlay.ignored.directories.iter().any(|directory| {
-                        !directory
-                            .split('/')
-                            .any(super::workspace::is_ignored_dir_name)
-                    }))
-        })
     })
 }
 
@@ -549,13 +525,13 @@ pub(crate) fn probe(
     root: &Path,
     git_timeout: Option<Duration>,
 ) -> Result<Option<CommittedSourceOverlay>, CoreError> {
-    probe_for_languages(root, git_timeout, false)
+    probe_with_go_disclosures(root, git_timeout, None)
 }
 
-pub(crate) fn probe_for_languages(
+pub(super) fn probe_with_go_disclosures(
     root: &Path,
     git_timeout: Option<Duration>,
-    go_selected: bool,
+    mut go_paths: Option<&mut GoWorktreePaths>,
 ) -> Result<Option<CommittedSourceOverlay>, CoreError> {
     // `None` is the caller's "no deadline" (`--git-timeout 0`), as for the
     // diff loader; output stays bounded either way.
@@ -575,24 +551,12 @@ pub(crate) fn probe_for_languages(
         ],
         deadline,
     )?;
-    let records = parse_porcelain_for_languages(&status, go_selected)?;
-    // Status can omit local edits to assume-unchanged / skip-worktree
-    // entries and to a submodule whose dirtiness is ignored. The Go
-    // directory walk reads those paths from disk. Without a comparable
-    // index we can still run the other adapters under their existing rules.
-    let unverified_go_index = go_selected
-        && git_bytes(
-            root,
-            &["ls-files", "-v", "--stage", "-z", "--", "."],
-            deadline,
-        )
-        .map_or(true, |listing| unverified_go_index_entries(&listing));
-    if records.dirty.is_empty()
+    let records = parse_porcelain_with_go(&status, go_paths.as_deref_mut())?;
+    if go_paths.as_deref().is_none_or(GoWorktreePaths::is_empty)
+        && records.dirty.is_empty()
         && records.ignored_files.is_empty()
         && records.ignored_directories.is_empty()
         && records.snapshot_inputs.is_empty()
-        && records.go_inputs.is_empty()
-        && !unverified_go_index
     {
         return Ok(None);
     }
@@ -609,6 +573,9 @@ pub(crate) fn probe_for_languages(
             .filter(|path| !path.is_empty())
             .collect::<BTreeSet<_>>()
     };
+    if let Some(paths) = go_paths {
+        paths.relative_to(prefix);
+    }
     let dirty = below_root(records.dirty);
     let mut ignored = IgnoredPaths {
         files: below_root(records.ignored_files),
@@ -623,12 +590,10 @@ pub(crate) fn probe_for_languages(
     // `--worktree` covers.
     let untracked = below_root(records.untracked);
     let snapshot_inputs = below_root(records.snapshot_inputs);
-    let go_inputs_changed = unverified_go_index || !below_root(records.go_inputs).is_empty();
     if dirty.is_empty()
         && ignored.files.is_empty()
         && ignored.directories.is_empty()
         && snapshot_inputs.is_empty()
-        && !go_inputs_changed
     {
         return Ok(None);
     }
@@ -681,7 +646,6 @@ pub(crate) fn probe_for_languages(
         ignored,
         untracked,
         snapshot_inputs,
-        go_inputs_changed,
     }))
 }
 
@@ -965,7 +929,6 @@ struct StatusRecords {
     /// Snapshot inputs (RIPR-SPEC-0258) that differ from `HEAD`, routed or
     /// not.
     snapshot_inputs: Vec<String>,
-    go_inputs: Vec<String>,
 }
 
 fn routed(path: &[u8]) -> bool {
@@ -1008,54 +971,14 @@ fn ripr_output_path(path: &[u8]) -> bool {
             .any(|window| window == b"/target/ripr/")
 }
 
-fn unverified_go_index_entries(listing: &[u8]) -> bool {
-    listing
-        .split(|&b| b == 0)
-        .filter(|row| !row.is_empty())
-        .any(|row| {
-            let Some((header, path)) = row
-                .iter()
-                .position(|&b| b == b'\t')
-                .map(|i| row.split_at(i))
-            else {
-                return true;
-            };
-            let path = &path[1..];
-            let Some((&status, rest)) = header.split_first() else {
-                return true;
-            };
-            if rest.starts_with(b" 160000 ") {
-                return !String::from_utf8_lossy(path)
-                    .split('/')
-                    .any(super::workspace::is_ignored_dir_name);
-            }
-            (status.is_ascii_lowercase() || status == b'S') && go_inventory_input(path)
-        })
-}
-
-fn go_inventory_input(path: &[u8]) -> bool {
-    let name = String::from_utf8_lossy(path);
-    if let Some(directory) = name.strip_suffix('/') {
-        // Git reports an untracked nested repository as "?? dir/" rather
-        // than listing its contents, even with --untracked-files=all.
-        return !directory
-            .split('/')
-            .any(super::workspace::is_ignored_dir_name);
-    }
-    let path = Path::new(name.as_ref());
-    (super::language::is_go_source_path(path)
-        || path
-            .file_name()
-            .and_then(|file| file.to_str())
-            .is_some_and(super::go_package::selection::is_project_file))
-        && !super::workspace::path_enters_ignored_dir(&name)
-}
-
 fn parse_porcelain_z(bytes: &[u8]) -> Result<StatusRecords, String> {
-    parse_porcelain_for_languages(bytes, false)
+    parse_porcelain_with_go(bytes, None)
 }
 
-fn parse_porcelain_for_languages(bytes: &[u8], go_selected: bool) -> Result<StatusRecords, String> {
+fn parse_porcelain_with_go(
+    bytes: &[u8],
+    mut go: Option<&mut GoWorktreePaths>,
+) -> Result<StatusRecords, String> {
     let mut out = StatusRecords::default();
     let mut records = bytes.split(|byte| *byte == 0);
     while let Some(record) = records.next() {
@@ -1072,11 +995,9 @@ fn parse_porcelain_for_languages(bytes: &[u8], go_selected: bool) -> Result<Stat
         let has_original =
             matches!(index_status, b'R' | b'C') || matches!(worktree_status, b'R' | b'C');
         let original = if has_original { records.next() } else { None };
-        if go_selected {
-            for candidate in std::iter::once(path).chain(original) {
-                if go_inventory_input(candidate) && !ripr_output_path(candidate) {
-                    out.go_inputs.push(utf8_path(candidate)?);
-                }
+        if let Some(go) = go.as_deref_mut() {
+            for item in std::iter::once(path).chain(original) {
+                go.observe(*index_status, item);
             }
         }
         if *index_status == b'!' {

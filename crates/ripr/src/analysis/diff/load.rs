@@ -174,6 +174,46 @@ pub(crate) fn load_diff_with_effective_base_core(
     diff_file: Option<&PathBuf>,
     git_timeout: Option<Duration>,
 ) -> Result<LoadedDiff, CoreError> {
+    load_diff_at_head(root, base, diff_file, git_timeout, "HEAD")
+}
+
+/// Pin the commit shared by the diff and any consumer of its raw Git blobs.
+/// Preserve the loader's normal repository/base diagnostics on lookup failure.
+pub(crate) fn load_diff_with_optional_head_binding(
+    root: &Path,
+    base: Option<&str>,
+    diff_file: Option<&PathBuf>,
+    git_timeout: Option<Duration>,
+    pin: bool,
+) -> Result<(LoadedDiff, Option<String>), CoreError> {
+    let needs_head = pin && diff_file.is_none();
+    let head = needs_head
+        .then(|| probe_head_commit_sha(root, git_timeout))
+        .flatten();
+    let loaded = load_diff_at_head(
+        root,
+        base,
+        diff_file,
+        git_timeout,
+        head.as_deref().unwrap_or("HEAD"),
+    )?;
+    if needs_head && head.is_none() {
+        return Err(
+            "could not bind committed Go inputs to the diff's HEAD commit"
+                .to_owned()
+                .into(),
+        );
+    }
+    Ok((loaded, head))
+}
+
+fn load_diff_at_head(
+    root: &Path,
+    base: Option<&str>,
+    diff_file: Option<&PathBuf>,
+    git_timeout: Option<Duration>,
+    head: &str,
+) -> Result<LoadedDiff, CoreError> {
     if let Some(diff_file) = diff_file {
         if diff_file == std::path::Path::new("-") {
             // #4319: this read blocks until EOF. On an attached terminal that
@@ -247,7 +287,7 @@ pub(crate) fn load_diff_with_effective_base_core(
 
     let text = run_git_diff(
         root,
-        &format!("{base}...HEAD"),
+        &format!("{base}...{head}"),
         &["--no-ext-diff", "--submodule=short", "--unified=0"],
         git_timeout,
         None,

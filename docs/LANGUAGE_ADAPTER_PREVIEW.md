@@ -256,8 +256,12 @@ parser and gives the binary its own cache identity.
 To inspect Go syntax, build with `--features lang-go` and include `"go"` in
 `[languages].enabled` in the project’s `ripr.toml`. Use `["rust", "go"]`
 for a mixed project. The adapter accepts exact lowercase `.go` source paths.
-It reports file counts, parser and scope limitations, and per-language run
-status. The current bounded workspace reader is available on Unix. Other
+Diff checks report file counts, parser and scope limitations, and per-language
+run status. Rust callers can load the same policy with
+`ripr::config::load_for_root(&root)` and pass it to
+`ripr::app::check_workspace_repo_with_config`. The CLI’s repository-exposure
+and badge formats use the separate seam inventory. The current bounded
+workspace reader is available on Unix. Other
 platforms report the unavailable reader. Valid syntax alone leaves behavioral
 analysis incomplete.
 

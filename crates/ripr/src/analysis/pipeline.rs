@@ -19,9 +19,9 @@ use crate::analysis::committed_source;
 use crate::analysis::diff_scope_filter::{DiffIntake, DiffScopeFilter};
 
 use crate::analysis::diff_intake_disclosure::{
-    BINARY_SOURCE_RECOVERY, LFS_POINTER_SOURCE_RECOVERY, binary_rendered_source_paths,
-    binary_source_detail, deleted_files_disclosure, deleted_path_text, is_lfs_pointer_source,
-    lfs_pointer_source_detail,
+    BINARY_SOURCE_RECOVERY, GO_BINARY_SOURCE_RECOVERY, LFS_POINTER_SOURCE_RECOVERY,
+    binary_rendered_source_paths, binary_source_detail, deleted_files_disclosure,
+    deleted_path_text, is_lfs_pointer_source, lfs_pointer_source_detail,
 };
 use crate::analysis::language_outcome::{
     DiffLanguageAggregate, LanguageAggregate, LanguageAnalysisOutcomeV1, diff_scope_label,
@@ -379,11 +379,12 @@ pub(crate) fn run_diff_pipeline_with_oracle_policy_and_rust_config(
         rebase_finding_paths_to_repository(&mut result, &resolved.root, &options.root);
         return Ok(result);
     }
-    let loaded = diff::load_diff_with_effective_base_core(
+    let (loaded, go_commit) = diff::load_diff_with_optional_head_binding(
         &options.root,
         options.base.as_deref(),
         options.diff_file.as_ref(),
         options.git_timeout,
+        language_config.go_selection() == crate::config::GoSelection::Enabled,
     )?;
     // #10796: publish only what this completed load actually resolved; a
     // supplied diff ignores `base`, so its base facts stay unavailable.
@@ -399,11 +400,11 @@ pub(crate) fn run_diff_pipeline_with_oracle_policy_and_rust_config(
     // A committed-history diff names lines as they exist at HEAD, so the
     // adapters must read HEAD content for tracked files with uncommitted
     // edits. `--diff` input (no effective base) keeps reading the tree.
+    let mut go_worktree = committed_source::GoWorktreePaths::default();
     let overlay = match loaded.effective_base {
-        Some(_) => committed_history_overlay(
-            options,
-            language_config.go_selection() == crate::config::GoSelection::Enabled,
-        )?,
+        Some(_) => {
+            committed_history_overlay(options, go_commit.as_ref().map(|_| &mut go_worktree))?
+        }
         None => None,
     };
     cancellation::checkpoint()?;
@@ -441,14 +442,14 @@ pub(crate) fn run_diff_pipeline_with_oracle_policy_and_rust_config(
             })
         });
         let result = committed_source::with_overlay(overlay.clone(), || {
-            run_pipeline_for_diff_text_with_language_config(
+            run_pipeline_for_bound_diff(
                 options,
                 oracle_policy,
                 languages,
                 rust_config,
                 language_config,
                 intake,
-                &loaded.text,
+                (&loaded.text, go_commit.as_deref()),
             )
         });
         let analyzed_revisions = match probes {
@@ -462,6 +463,7 @@ pub(crate) fn run_diff_pipeline_with_oracle_policy_and_rust_config(
             result.ignored_source_paths = overlay.ignored_source_paths();
             drop_never_analyzed_untracked_paths(&mut result, language_config);
         }
+        go_worktree.disclose(&mut result);
         result.analyzed_revisions = analyzed_revisions;
         bind_effective_base(&mut result, loaded.effective_base)?;
         Ok(result)
@@ -472,10 +474,13 @@ pub(crate) fn run_diff_pipeline_with_oracle_policy_and_rust_config(
 /// disclose the dirty paths it cannot place back into discovery.
 fn committed_history_overlay(
     options: &AnalysisOptions,
-    go_selected: bool,
+    go_worktree: Option<&mut committed_source::GoWorktreePaths>,
 ) -> Result<Option<std::sync::Arc<committed_source::CommittedSourceOverlay>>, CoreError> {
-    let Some(overlay) =
-        committed_source::probe_for_languages(&options.root, options.git_timeout, go_selected)?
+    let Some(overlay) = committed_source::probe_with_go_disclosures(
+        &options.root,
+        options.git_timeout,
+        go_worktree,
+    )?
     else {
         return Ok(None);
     };
@@ -1238,14 +1243,21 @@ fn rename_disclosure_message(
 /// `unsupported_input`. A diff that resolves conflict markers committed to
 /// `.github/workflows/*.yml` did exactly that. Malformed diff input always
 /// counts, even when its affected file has no enabled language adapter.
-fn diff_limitation_in_scope(limitation: &AnalysisLimitation, languages: &[LanguageId]) -> bool {
+fn diff_limitation_in_scope(
+    limitation: &AnalysisLimitation,
+    languages: &[LanguageId],
+    go_selection: crate::config::GoSelection,
+) -> bool {
     if limitation.kind == AnalysisLimitationKind::MalformedDiff {
         return true;
     }
     let Some(path) = limitation.path.as_deref() else {
         return true;
     };
-    route(std::path::Path::new(path)).is_some_and(|language| languages.contains(&language))
+    let path = std::path::Path::new(path);
+    route(path).is_some_and(|language| languages.contains(&language))
+        || (go_selection == crate::config::GoSelection::Enabled
+            && super::language::is_go_source_path(path))
 }
 
 /// #9331: the files an operator scope removed, as a total plus the first few
@@ -1553,7 +1565,30 @@ fn run_pipeline_for_diff_text_with_language_config(
     intake: DiffIntake<'_>,
     diff_text: &str,
 ) -> Result<AnalysisResult, String> {
+    run_pipeline_for_bound_diff(
+        options,
+        oracle_policy,
+        languages,
+        rust_config,
+        language_config,
+        intake,
+        (diff_text, None),
+    )
+}
+
+fn run_pipeline_for_bound_diff(
+    options: &AnalysisOptions,
+    oracle_policy: &OraclePolicy,
+    languages: &[LanguageId],
+    rust_config: &crate::config::RustLanguageConfig,
+    language_config: &crate::config::LanguagesConfig,
+    // Repository-relative configured `[perl].cache_dir`, when one is set;
+    // the intake exclusion also covers that writer base (#8751).
+    intake: DiffIntake<'_>,
+    (diff_text, go_commit): (&str, Option<&str>),
+) -> Result<AnalysisResult, String> {
     let diff_scope = intake.scope;
+    let go_selection = language_config.go_selection();
     // #9331: the scope is applied as each section's path registers, so the
     // parse-time file bound measures only what was asked for.
     let mut parsed_diff =
@@ -1611,8 +1646,9 @@ fn run_pipeline_for_diff_text_with_language_config(
     // #17383: a source file stored in Git LFS reaches the diff as pointer
     // lines, never as code. Reading them as source credited a finding on
     // `oid sha256:...`; set the file aside and name it as unread below.
-    let (lfs_pointer_files, changed_files): (Vec<_>, Vec<_>) =
-        changed_files.into_iter().partition(is_lfs_pointer_source);
+    let (lfs_pointer_files, changed_files): (Vec<_>, Vec<_>) = changed_files
+        .into_iter()
+        .partition(|file| is_lfs_pointer_source(file, go_selection));
     let lfs_pointer_sources = lfs_pointer_files
         .iter()
         .map(|file| file.path.to_string_lossy().replace('\\', "/"))
@@ -1646,7 +1682,7 @@ fn run_pipeline_for_diff_text_with_language_config(
                 let path = std::path::Path::new(path);
                 diff_scope.admits(path)
                     && !diff::is_ripr_artifact_path_under(path, &artifact_roots)
-                    && diff_limitation_in_scope(limitation, languages)
+                    && diff_limitation_in_scope(limitation, languages, go_selection)
             })
     });
     if out_of_scope.count > 0
@@ -1666,7 +1702,7 @@ fn run_pipeline_for_diff_text_with_language_config(
     let mut limitations = parsed_diff
         .limitations
         .into_iter()
-        .filter(|limitation| diff_limitation_in_scope(limitation, languages))
+        .filter(|limitation| diff_limitation_in_scope(limitation, languages, go_selection))
         // A per-file parser limitation (combined hunk, conflict markers) on a
         // file the operator scoped out must not invalidate the files kept,
         // and one on ripr's own artifacts (#7663) is not user scope either.
@@ -1946,7 +1982,6 @@ fn run_pipeline_for_diff_text_with_language_config(
         language_config,
     )?;
     let scope_label = diff_scope_label(partial_scope.as_ref());
-    let go_selection = language_config.go_selection();
     let go_has_disposition =
         cfg!(feature = "lang-go") || go_selection != crate::config::GoSelection::Disabled;
     // A differently cased suffix still belongs to the unsupported-source classifier.
@@ -1960,6 +1995,7 @@ fn run_pipeline_for_diff_text_with_language_config(
     let (mut unsupported, paths) = unanalyzed_source_files(generic_files, has_selected_go);
     let mut go = go_selection::analyze_diff(
         go_selection,
+        go_commit,
         options,
         oracle_policy,
         selected_changed_files
@@ -2296,6 +2332,8 @@ fn run_pipeline_for_diff_text_with_language_config(
         }
     }
 
+    preview_advisories.extend(go.advisory);
+
     // A preview language whose adapter is not compiled into this binary has
     // no advisory above (its files are never analyzable here), yet its
     // changed files are still part of the diff: the aggregate must not read
@@ -2624,21 +2662,26 @@ fn run_pipeline_for_diff_text_with_language_config(
     // analyzed. The result must not read as complete over it. The parser
     // already dropped paths outside the requested scope; ripr's own artifacts
     // and a copy destination read whole as added source are not unread.
-    let binary_sources = binary_rendered_source_paths(&binary_paths, |path| {
+    let binary_sources = binary_rendered_source_paths(&binary_paths, go_selection, |path| {
         diff::is_ripr_artifact_path_under(path, &artifact_roots)
             || changed_files
                 .iter()
                 .any(|file| file.path == path && !file.added_lines.is_empty())
     });
     if !binary_sources.is_empty() {
+        let recovery = if binary_sources
+            .iter()
+            .any(|path| super::language::is_go_source_path(std::path::Path::new(path)))
+        {
+            GO_BINARY_SOURCE_RECOVERY
+        } else {
+            BINARY_SOURCE_RECOVERY
+        };
         limitations.push(
             AnalysisLimitation::new(
                 AnalysisLimitationKind::LanguageScopeUnsupported,
                 AnalysisStage::DiffParse,
-                AnalysisRecovery::new(
-                    AnalysisRecoveryKind::InspectFailure,
-                    BINARY_SOURCE_RECOVERY,
-                )?,
+                AnalysisRecovery::new(AnalysisRecoveryKind::InspectFailure, recovery)?,
             )
             .with_affected_items(binary_sources.len() as u64)?
             .with_detail(binary_source_detail(&binary_sources))?,

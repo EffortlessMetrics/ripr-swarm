@@ -443,7 +443,11 @@ pub(crate) fn missing_language_list_edit(config: &RiprConfig) -> MissingLanguage
     }
 }
 
-pub(crate) fn load_for_root(root: &Path) -> Result<RiprConfig, String> {
+/// Load the effective `ripr.toml` for an analysis root using the CLI's discovery
+/// and feature validation rules. A root without a policy uses its project defaults.
+/// Pass the result to [`crate::app::check_workspace_repo_with_config`] to run
+/// repository analysis with the same language selection as the CLI.
+pub fn load_for_root(root: &Path) -> Result<RiprConfig, String> {
     load_for_root_failure(root).map_err(|failure| failure.human_display(root, cfg!(windows)))
 }
 

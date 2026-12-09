@@ -73,41 +73,6 @@ fn production(result: &AnalysisResult, language: &str) -> usize {
 
 #[cfg(all(unix, feature = "lang-go"))]
 #[test]
-fn public_repo_check_retains_go_syntax_limits_and_production_counts() -> Result<(), Box<dyn Error>>
-{
-    use crate::app::{CheckInput, check_workspace_repo_with_config};
-
-    let root = tempfile::tempdir()?;
-    module(root.path())?;
-    fs::write(
-        root.path().join("ripr.toml"),
-        "[languages]\nenabled = [\"go\"]\n",
-    )?;
-    let config = load_for_root(root.path())?;
-    let output = check_workspace_repo_with_config(
-        CheckInput {
-            root: root.path().to_owned(),
-            ..CheckInput::default()
-        },
-        &config,
-    )?;
-    assert_eq!(output.summary.changed_rust_files, 0);
-    assert!(output.findings.is_empty());
-    assert_eq!(output.language_runs.len(), 1);
-    assert_eq!(output.language_runs[0].language, "go");
-    assert_eq!(output.language_runs[0].status, LanguageRunStatus::Partial);
-    assert!(
-        output
-            .summary
-            .changed_files_by_language
-            .iter()
-            .any(|row| row.language == "go" && row.files == 1)
-    );
-    Ok(())
-}
-
-#[cfg(all(unix, feature = "lang-go"))]
-#[test]
 fn go_only_selection_keeps_syntax_partial_and_counts_only_admitted_production()
 -> Result<(), Box<dyn Error>> {
     let root = tempfile::tempdir()?;

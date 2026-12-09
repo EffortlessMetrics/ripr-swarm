@@ -26,7 +26,7 @@ pub(super) fn bind_workspace_observer(
         sources,
         // An overlay can retain writers deleted or truncated on disk. Its
         // routed file set cannot prove absence of all HEAD import artifacts.
-        incomplete || crate::analysis::committed_source::shared_input_overlay_installed(),
+        incomplete || crate::analysis::committed_source::current_overlay().is_some(),
         super::bounded_read::source_matches_capped,
     );
     for owner in owners.iter_mut().filter(|owner| owner.name == "__bool__") {

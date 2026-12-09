@@ -1160,6 +1160,9 @@ impl PreviewLanguageAdvisory {
             return self.not_enabled_why();
         }
         if let Some(run) = self.non_success_run(language_runs) {
+            if self.language == "go" && run.status == LanguageRunStatus::Partial {
+                return "Go source was in scope for syntax inspection. The run was partial and behavioral evidence is unavailable.".to_string();
+            }
             return format!(
                 "preview adapter did not complete successfully ({}); files detected but not analyzed; empty result is not Rust-grade clean",
                 run.status.as_str()

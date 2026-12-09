@@ -270,8 +270,7 @@ impl MemberCrates {
         };
         // Fold `.` and `..` on every side alike: the analysis root is often
         // `.`, and a lexical file path no longer starts with it.
-        let selected =
-            doctest && crate::analysis::committed_source::shared_input_overlay_installed();
+        let selected = doctest && crate::analysis::committed_source::current_overlay().is_some();
         let cache = if selected {
             &self.doctest_names
         } else {
@@ -1124,7 +1123,7 @@ impl MemberCrates {
         let root = self.root.as_ref()?;
         // Target discovery and doctest settings must describe the same manifest
         // as the feature table, even for a fence without a feature gate.
-        let snapshot = crate::analysis::committed_source::shared_input_overlay_installed();
+        let snapshot = crate::analysis::committed_source::current_overlay().is_some();
         if !crate_root.ends_with(Path::new("src").join("lib.rs"))
             || !self.default_target_root_with_flags_snapshot(
                 crate_root,

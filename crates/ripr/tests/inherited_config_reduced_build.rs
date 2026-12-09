@@ -142,6 +142,52 @@ fn direct_policy_still_names_the_missing_feature() -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(all(unix, feature = "lang-go"))]
+#[test]
+fn public_repo_check_retains_go_syntax_limits_and_production_counts()
+-> Result<(), Box<dyn std::error::Error>> {
+    use ripr::app::{CheckInput, check_workspace_repo_with_config};
+
+    let root = tempfile::tempdir()?;
+    std::fs::write(
+        root.path().join("go.mod"),
+        "module example.test/pricing\n\ngo 1.22\n",
+    )?;
+    std::fs::write(
+        root.path().join("price.go"),
+        "package pricing\nfunc Price() int { return 1 }\n",
+    )?;
+    std::fs::write(root.path().join("price_test.go"), "package pricing\n")?;
+    std::fs::write(
+        root.path().join("ripr.toml"),
+        "[languages]\nenabled = [\"go\"]\n",
+    )?;
+    let config = ripr::config::load_for_root(root.path())?;
+    let output = check_workspace_repo_with_config(
+        CheckInput {
+            root: root.path().to_owned(),
+            ..CheckInput::default()
+        },
+        &config,
+    )?;
+    assert_eq!(output.summary.changed_rust_files, 0);
+    assert!(output.findings.is_empty());
+    assert_eq!(output.language_runs.len(), 1);
+    assert_eq!(output.language_runs[0].language, "go");
+    assert_eq!(
+        output.language_runs[0].status,
+        ripr::LanguageRunStatus::Partial
+    );
+    assert!(
+        output
+            .summary
+            .changed_files_by_language
+            .iter()
+            .any(|row| row.language == "go" && row.files == 1)
+    );
+    Ok(())
+}
+
 fn mixed_go_repo() -> Result<Repo, String> {
     let policy = "[languages]\nenabled = [\"rust\", \"go\"]\n";
     let source = "package calc\nfunc over(\n";
@@ -282,6 +328,18 @@ fn go_only_selection_keeps_syntax_and_behavior_separate() -> Result<(), String> 
             1,
             "{report:#}"
         );
+        let advisory = go_row(&report, "/preview_languages");
+        assert_eq!(advisory["file_count"], 1, "{report:#}");
+        assert_eq!(advisory["enabled"], cfg!(feature = "lang-go"), "{report:#}");
+        assert_eq!(advisory["analyzed"], false, "{report:#}");
+        if cfg!(feature = "lang-go") {
+            assert!(
+                advisory["why"]
+                    .as_str()
+                    .is_some_and(|why| why.contains("syntax inspection")),
+                "{report:#}"
+            );
+        }
         let expected_status = if cfg!(feature = "lang-go") {
             "partial"
         } else {
@@ -474,5 +532,80 @@ fn go_lowercase_and_uppercase_diff_counts_one_parser_input() -> Result<(), Strin
             "{report:#}"
         );
     }
+    Ok(())
+}
+
+#[cfg(all(unix, feature = "lang-go"))]
+#[test]
+fn committed_go_check_reads_git_blobs_when_a_clean_filter_changes_syntax()
+-> Result<(), Box<dyn std::error::Error>> {
+    let repo = tempfile::tempdir()?;
+    let root = repo.path();
+    let git = |args: &[&str]| -> Result<String, Box<dyn std::error::Error>> {
+        let output = Command::new("git").current_dir(root).args(args).output()?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(String::from_utf8(output.stdout)?)
+    };
+    git(&["init", "-q"])?;
+    git(&["config", "user.name", "ripr test"])?;
+    git(&["config", "user.email", "ripr@example.invalid"])?;
+    git(&["config", "commit.gpgsign", "false"])?;
+    git(&[
+        "config",
+        "filter.go-source.clean",
+        "sed 's/^ambient source$/package sample/'",
+    ])?;
+    std::fs::write(root.join(".gitattributes"), "*.go filter=go-source\n")?;
+    std::fs::write(root.join("ripr.toml"), GO_ONLY)?;
+    git(&["add", "."])?;
+    git(&["commit", "-qm", "base"])?;
+    std::fs::write(root.join("main.go"), "ambient source\n")?;
+    git(&["add", "main.go"])?;
+    git(&["commit", "-qm", "selected Go source"])?;
+    assert!(git(&["status", "--porcelain"])?.is_empty());
+    assert_eq!(git(&["show", "HEAD:main.go"])?, "package sample\n");
+    assert_eq!(
+        std::fs::read_to_string(root.join("main.go"))?,
+        "ambient source\n"
+    );
+    let check = || -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+        let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
+            .current_dir(root)
+            .args([
+                "check", "--root", ".", "--base", "HEAD^", "--mode", "fast", "--json",
+            ])
+            .output()?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+        let limits = report
+            .pointer("/analysis_outcome/outcome/limitations")
+            .and_then(serde_json::Value::as_array)
+            .ok_or("missing limitations")?;
+        assert!(
+            limits.iter().any(|row| row["bounded_detail"]
+                .as_str()
+                .is_some_and(|detail| detail.contains("Go syntax was inspected.")
+                    && detail.contains("committed"))),
+            "{report:#}"
+        );
+        Ok(report)
+    };
+    check()?;
+    std::fs::remove_file(root.join("main.go"))?;
+    std::fs::write(root.join("local.go"), "untracked invalid syntax\n")?;
+    let report = check()?;
+    assert_eq!(report["unanalyzed_working_tree"], true);
+    assert_eq!(
+        report["untracked_working_tree_source_paths"],
+        serde_json::json!(["local.go"])
+    );
     Ok(())
 }

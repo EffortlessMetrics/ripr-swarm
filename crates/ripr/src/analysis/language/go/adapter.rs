@@ -90,7 +90,7 @@ fn snapshot(options: &AnalysisOptions) -> Result<Snapshot, String> {
             "Go worktree syntax cannot establish the requested immutable Git subject.",
         )?));
     }
-    if crate::analysis::committed_source::go_inputs_differ(&options.root) {
+    if crate::analysis::committed_source::installed_for_root(&options.root) {
         return Ok(Snapshot::Limited(limitation(
             AnalysisLimitationKind::LanguageScopeUnsupported,
             "Go workspace inputs could not be bound to the committed source. Go syntax was not inspected.",

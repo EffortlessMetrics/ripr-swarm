@@ -1668,7 +1668,11 @@ fn malformed_declared_spans_survive_unsupported_language_filtering() -> Result<(
                     && item.producer_stage == AnalysisStage::DiffParse
             })
             .ok_or_else(|| "scope control did not reach real declared-span parsing".to_string())?;
-        if !diff_limitation_in_scope(limitation, &[LanguageId::Rust]) {
+        if !diff_limitation_in_scope(
+            limitation,
+            &[LanguageId::Rust],
+            crate::config::GoSelection::Disabled,
+        ) {
             return Err(format!(
                 "malformed input vanished behind language filtering for {path}"
             ));
@@ -1765,6 +1769,96 @@ fn conflict_markers_in_unanalyzed_files_do_not_mark_the_run_unsupported() -> Res
         AnalysisOutcomeKind::UnsupportedInput,
         "a conflict in an analyzed Rust file stays fail-closed"
     );
+    Ok(())
+}
+
+#[cfg(all(unix, feature = "lang-go"))]
+#[test]
+fn go_diff_intake_preserves_selected_parser_and_unread_source_limitations() -> Result<(), String> {
+    let root = temp_root("go-diff-intake")?;
+    write(
+        &root.join("go.mod"),
+        "module example.test/intake\n\ngo 1.22\n",
+    )?;
+    for path in ["conflict.go", "merge.go", "pointer.go", "binary.go"] {
+        write(&root.join(path), "package intake\n")?;
+    }
+    let diff = concat!(
+        "diff --cc merge.go\n--- a/merge.go\n+++ b/merge.go\n",
+        "@@@ -1,1 -1,1 +1,1 @@@\n--parent\n++merge\n",
+        "diff --git a/conflict.go b/conflict.go\n--- a/conflict.go\n+++ b/conflict.go\n",
+        "@@ -1,5 +1 @@\n-<<<<<<< ours\n-package left\n-=======\n-package right\n->>>>>>> theirs\n+package intake\n",
+        "diff --git a/workflow.yml b/workflow.yml\n--- a/workflow.yml\n+++ b/workflow.yml\n",
+        "@@ -1,5 +1 @@\n-<<<<<<< ours\n-on: push\n-=======\n-on: pull_request\n->>>>>>> theirs\n+on: push\n",
+        "diff --git a/pointer.go b/pointer.go\n--- /dev/null\n+++ b/pointer.go\n",
+        "@@ -0,0 +1 @@\n+version https://git-lfs.github.com/spec/v1\n",
+        "diff --git a/binary.go b/binary.go\nBinary files a/binary.go and b/binary.go differ\n",
+    );
+    let options = draft_diff_options(root.clone());
+    let run = || {
+        let config = crate::config::load_for_root(&root)?;
+        run_pipeline_for_diff_text_with_language_config(
+            &options,
+            &config.oracles,
+            config.languages.enabled(),
+            &config.languages.rust,
+            &config.languages,
+            DiffIntake {
+                perl_cache_dir: None,
+                scope: &DiffScopeFilter::default(),
+            },
+            diff,
+        )?
+        .analysis_outcome
+        .ok_or_else(|| "missing diff outcome".to_owned())
+    };
+    let disabled = run()?;
+    write(&root.join("ripr.toml"), "[languages]\nenabled=['go']\n")?;
+    let enabled = run()?;
+    for (outcome, selected) in [(&disabled, false), (&enabled, true)] {
+        for (kind, path) in [
+            (AnalysisLimitationKind::CombinedHunkUnsupported, "merge.go"),
+            (
+                AnalysisLimitationKind::UnresolvedConflictMarkers,
+                "conflict.go",
+            ),
+        ] {
+            assert_eq!(
+                outcome.limitations.iter().any(|item| {
+                    item.kind == kind
+                        && item.producer_stage == AnalysisStage::DiffParse
+                        && item.path.as_deref() == Some(path)
+                }),
+                selected,
+                "{path}: {outcome:?}"
+            );
+        }
+        for (recovery, path) in [
+            (LFS_POINTER_SOURCE_RECOVERY, "pointer.go"),
+            (GO_BINARY_SOURCE_RECOVERY, "binary.go"),
+        ] {
+            assert_eq!(
+                outcome.limitations.iter().any(|item| {
+                    item.kind == AnalysisLimitationKind::LanguageScopeUnsupported
+                        && item.producer_stage == AnalysisStage::DiffParse
+                        && item.recovery.detail == recovery
+                        && item
+                            .bounded_detail
+                            .as_deref()
+                            .is_some_and(|detail| detail.contains(path))
+                        && item.affected_items == Some(1)
+                }),
+                selected,
+                "{path}: {outcome:?}"
+            );
+        }
+        assert!(
+            !outcome
+                .limitations
+                .iter()
+                .any(|item| item.path.as_deref() == Some("workflow.yml"))
+        );
+    }
     Ok(())
 }
 

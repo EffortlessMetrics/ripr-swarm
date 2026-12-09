@@ -20,8 +20,9 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::analysis::language::route;
+use crate::analysis::language::{is_go_source_path, route};
 use crate::analysis::pipeline::bounded_path_listing;
+use crate::config::GoSelection;
 use crate::terminal_text::terminal_safe;
 
 /// The reader-facing text of one deleted path: the diff path with `/`
@@ -105,16 +106,21 @@ pub(crate) fn deletion_only_scope_sentence_for(
     ))
 }
 
+fn is_intake_source(path: &Path, go_selection: GoSelection) -> bool {
+    route(path).is_some() || (go_selection == GoSelection::Enabled && is_go_source_path(path))
+}
+
 /// The binary-rendered section paths (from the diff parser) that route to a
 /// language ripr analyzes and that `already_read` does not claim, as
 /// portable strings in diff order.
 pub(crate) fn binary_rendered_source_paths(
     binary_paths: &[PathBuf],
+    go_selection: GoSelection,
     already_read: impl Fn(&Path) -> bool,
 ) -> Vec<String> {
     binary_paths
         .iter()
-        .filter(|path| route(path).is_some() && !already_read(path))
+        .filter(|path| is_intake_source(path, go_selection) && !already_read(path))
         .map(|path| path.to_string_lossy().replace('\\', "/"))
         .collect()
 }
@@ -125,6 +131,12 @@ pub(crate) const BINARY_SOURCE_RECOVERY: &str = "Git printed these source files 
      example) or the file could not be read again as text: save the file as UTF-8 text. A \
      patch passed with --diff can also come from a `-diff` or `binary` attribute: make it \
      with `git diff --text`.";
+
+/// The Git loader preserves binary-rendered Go sections in its original patch.
+pub(crate) const GO_BINARY_SOURCE_RECOVERY: &str = "Git printed these source files as binary. \
+     For Go source marked with a `-diff` or `binary` attribute, generate a patch with \
+     `git diff --text` and pass it with `--diff`. If a file contains NUL bytes, save it as \
+     UTF-8 text first.";
 
 /// The limitation detail naming the binary-rendered source files.
 /// Each path is escaped before the listing is bounded, so the detail stays
@@ -187,9 +199,12 @@ fn is_any_lfs_pointer_line(text: &str) -> bool {
 /// is a pointer key line (#17383). A source file that merely quotes a pointer
 /// line (an LFS test fixture in a raw string, a docstring) also changes other
 /// lines, so it stays analyzed.
-pub(crate) fn is_lfs_pointer_source(file: &crate::analysis::diff::ChangedFile) -> bool {
+pub(crate) fn is_lfs_pointer_source(
+    file: &crate::analysis::diff::ChangedFile,
+    go_selection: GoSelection,
+) -> bool {
     let mut lines = file.added_lines.iter().chain(&file.removed_lines);
-    route(&file.path).is_some()
+    is_intake_source(&file.path, go_selection)
         && lines.clone().any(|line| is_lfs_pointer_line(&line.text))
         && lines.all(|line| is_any_lfs_pointer_line(&line.text))
 }
