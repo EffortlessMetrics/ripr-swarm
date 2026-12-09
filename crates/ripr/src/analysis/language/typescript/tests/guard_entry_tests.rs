@@ -198,7 +198,7 @@ fn unreadable_entries_keep_exposed() -> Result<(), String> {
         finding.missing
     );
 
-    // CRLF sources are not read.
+    // CRLF sources read like LF ones (#18071): the guard is still unentered.
     let crlf = PRICE
         .replace("total / 3", "total / 2")
         .replace('\n', "\r\n");
@@ -212,7 +212,7 @@ fn unreadable_entries_keep_exposed() -> Result<(), String> {
     )?;
     assert_eq!(
         finding.class,
-        ExposureClass::Exposed,
+        ExposureClass::ReachableUnrevealed,
         "{:?}",
         finding.missing
     );
