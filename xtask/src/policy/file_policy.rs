@@ -2927,7 +2927,7 @@ mod tests {
     }
 
     #[test]
-    fn test_covered_by_contabo_ledger_is_linux_only() -> Result<(), String> {
+    fn test_covered_by_contabo_ledger_splits_linux_shell_and_all_host_rows() -> Result<(), String> {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../policy/non-rust-allowlist.toml");
         let all_commands = crate::read_file_policy_test_commands(&path.to_string_lossy())?;
@@ -2936,16 +2936,42 @@ mod tests {
             .filter(|row| row.command.contains("contabo_product_proof"))
             .cloned()
             .collect::<Vec<_>>();
+        // Two Linux-only shell rows (shim and result script, whole example)
+        // plus two all-host selectors for the platform-neutral contract
+        // controls (#18021).
         assert_eq!(
             commands.len(),
-            3,
-            "both shims and contract selector must remain present"
+            4,
+            "both shell rows and both contract selectors must remain present"
         );
+        let linux = commands
+            .iter()
+            .filter(|row| row.host == Some(FilePolicyHost::Linux))
+            .collect::<Vec<_>>();
+        let all_host = commands
+            .iter()
+            .filter(|row| row.host.is_none())
+            .collect::<Vec<_>>();
+        assert_eq!(linux.len(), 2, "shell rows must stay Linux-only");
         assert!(
-            commands
+            linux
                 .iter()
-                .all(|row| row.host == Some(FilePolicyHost::Linux))
+                .all(|row| row.command == "cargo test -p xtask --example contabo_product_proof")
         );
+        assert_eq!(
+            all_host.len(),
+            2,
+            "contract selectors must apply on every host"
+        );
+        for needle in [
+            "product_members_are_bound_to_actual_producer_paths",
+            "wrong_member_path_or_producer_identity_refuses",
+        ] {
+            assert!(
+                all_host.iter().any(|row| row.command.ends_with(needle)),
+                "missing all-host selector {needle}"
+            );
+        }
         let result_policy = all_commands
             .iter()
             .find(|row| row.command.contains("contabo_result_policy"))
@@ -2957,17 +2983,21 @@ mod tests {
             FilePolicyHost::Windows,
         ] {
             let mut calls = 0;
-            let result = validate_test_covered_by_with("policy.toml", &commands, host, |_| {
+            let rows = validate_test_covered_by_with("policy.toml", &commands, host, |_| {
                 calls += 1;
-                Ok((true, String::new(), String::new()))
-            });
-            if host == FilePolicyHost::Linux {
-                assert_eq!(calls, 1);
-                assert!(result.is_err_and(|error| error.contains("selects zero tests")));
+                Ok((true, "selected_case: test\n".to_string(), String::new()))
+            })?;
+            // The two Linux shell rows share one command, enumerated once.
+            let (expected_calls, expected_rows) = if host == FilePolicyHost::Linux {
+                (3, 4)
             } else {
-                assert_eq!(calls, 0);
-                for row in result? {
-                    assert!(row.selected.is_none());
+                (2, 2)
+            };
+            assert_eq!(calls, expected_calls, "{host:?}");
+            let selected = rows.iter().filter(|row| row.selected.is_some()).count();
+            assert_eq!(selected, expected_rows, "{host:?}");
+            if host != FilePolicyHost::Linux {
+                for row in rows.iter().filter(|row| row.selected.is_none()) {
                     assert!(
                         row.render()
                             .contains("declared=linux; not_applicable; selected=not_enumerated;")
