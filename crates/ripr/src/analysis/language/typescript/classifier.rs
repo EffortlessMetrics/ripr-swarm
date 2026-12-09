@@ -15361,7 +15361,7 @@ pub(crate) fn cross_module_fan_in_limit_missing(owner: &TypeScriptOwner) -> Stri
 /// recognise (#16962, RIPR-SPEC-0243).
 pub(crate) fn unrecognized_runner_missing(owner: &TypeScriptOwner, runner: &str) -> String {
     format!(
-        "This package's tests run under `{runner}`, which ripr does not recognise (recognised: Jest, Vitest, Bun, Mocha, Ava, `node --test`, and the runners ripr reads such as uvu, tape, tap and Playwright), so whether a test reaches `{}` is not established either way; run the suite or inspect its test files by hand.",
+        "This package's tests run under `{runner}`, which ripr does not recognise (recognised: Jest, Vitest, Bun, Mocha, Ava, `node --test`, tape, tap, uvu, Cypress, Jasmine, Playwright Test), so whether a test reaches `{}` is not established either way; run the suite or inspect its test files by hand.",
         owner.name
     )
 }
