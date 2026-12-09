@@ -5,6 +5,8 @@ use crate::core_error::CoreError;
 use crate::domain::LanguageId;
 
 mod base_advice;
+mod outside_git;
+pub(crate) use outside_git::root_is_outside_git;
 mod binary_rendering;
 #[cfg(test)]
 mod contract_tests;

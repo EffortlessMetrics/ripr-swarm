@@ -22,6 +22,7 @@ pub(crate) use load::editor_root_remedies;
 pub(crate) use load::load_ci_packet_diff_bytes;
 #[cfg(test)]
 pub(crate) use load::not_a_work_tree_message;
+pub(crate) use load::root_is_outside_git;
 pub(crate) use load::{
     AnalyzedRevisions, HeadRefState, LoadedDiff, default_base_unresolved_message,
     doctor_base_history, git_operation_advisory, origin_lacks_head_pointer, probe_head_ref_state,
