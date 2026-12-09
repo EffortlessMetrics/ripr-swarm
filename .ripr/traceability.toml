@@ -22246,11 +22246,18 @@ tests = [
   "xtask/src/cargo_job_cap.rs::tests::nested_and_ancestor_cgroup_limits_bound_memory",
   "xtask/src/cargo_job_cap.rs::tests::windows_memory_parsers_accept_only_positive_integers",
   "xtask/src/cargo_job_cap.rs::tests::windows_memory_probe_falls_back_through_powershell_and_caps_low_memory_hosts",
+  "xtask/src/covered_by_reach.rs::tests::a_change_reaches_its_own_package_and_every_package_that_compiles_it",
+  "xtask/src/covered_by_reach.rs::tests::a_root_package_or_an_unreadable_package_is_always_reached",
+  "xtask/src/covered_by_reach.rs::tests::included_paths_reads_path_attributes_and_include_macros_only",
+  "xtask/src/precommit_v2.rs::tests::unreached_packages_are_computed_only_for_a_bounded_local_change_set",
+  "xtask/src/precommit_v2.rs::tests::composition_passes_unreached_packages_to_policy_and_discloses_them",
+  "xtask/src/policy/file_policy.rs::tests::selectors_of_unreached_packages_are_not_built_and_never_read_as_listed",
 ]
 fixtures = []
 code = [
   "xtask/src/policy/file_policy.rs",
   "xtask/src/cargo_job_cap.rs",
+  "xtask/src/covered_by_reach.rs",
   "xtask/src/policy/library_selector.rs",
   "xtask/src/policy/mod.rs",
   "xtask/src/main.rs",

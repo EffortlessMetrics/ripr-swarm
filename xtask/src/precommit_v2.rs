@@ -364,11 +364,25 @@ fn run_composition_in(
     };
     report.impact_plan = build_impact_plan(&report.change_set, &package_roots);
 
-    let coverage = coverage_enumeration(ci_policy, &report.change_set, &report.impact_plan);
+    let mut coverage = coverage_enumeration(ci_policy, &report.change_set, &report.impact_plan);
     if coverage == CoverageEnumeration::SkipUnaffectedChangeSet {
         report
             .skipped
             .push(COVERAGE_ENUMERATION_SKIPPED.to_string());
+    }
+    if coverage == CoverageEnumeration::EnumerateResolvingLibrarySelectorsInSource {
+        let unreached = unreached_coverage_packages(
+            &root,
+            &report.change_set,
+            &report.impact_plan,
+            &package_roots,
+        );
+        if !unreached.is_empty() {
+            report
+                .skipped
+                .push(coverage_packages_unreached_disclosure(&unreached));
+            coverage = CoverageEnumeration::EnumerateReachedPackages { unreached };
+        }
     }
     let policy_result = policy(ci_policy, coverage);
     // #8793: a file-policy instrument failure (cargo lock wait or timeout)
@@ -1054,6 +1068,45 @@ fn coverage_enumeration(
     } else {
         CoverageEnumeration::SkipUnaffectedChangeSet
     }
+}
+
+/// Workspace packages whose test-valued `covered_by` listings the local
+/// change set cannot reach (RIPR-SPEC-0280 Rule 9, #14201). Empty, so every
+/// selector is enumerated, unless the change set is complete, no workspace-wide
+/// Rust control file changed, no `policy/` path changed and the package graph
+/// is known. A package is reached by a changed path under its own directory or
+/// under a directory it compiles a file from (`#[path]`, `include!`).
+fn unreached_coverage_packages(
+    root: &Path,
+    change_set: &ChangeSet,
+    plan: &ImpactPlan,
+    roots: &[PackageRoot],
+) -> Vec<String> {
+    let paths = change_set.paths();
+    if !change_set.complete
+        || plan.workspace_clippy
+        || roots.is_empty()
+        || workspace_widening_reason(&paths).is_some()
+        || paths.iter().any(|path| path_is_under(path, "policy"))
+    {
+        return Vec::new();
+    }
+    let packages = roots
+        .iter()
+        .map(|package| crate::covered_by_reach::ReachPackage {
+            name: &package.name,
+            relative_root: &package.relative_root,
+        })
+        .collect::<Vec<_>>();
+    crate::covered_by_reach::unreached_packages(root, &paths, &packages)
+}
+
+/// Skipped-row text naming the packages whose selectors were not enumerated.
+fn coverage_packages_unreached_disclosure(unreached: &[String]) -> String {
+    format!(
+        "check-file-policy did not build or list the test-valued covered_by selectors of {}: the local change set touches no file those packages compile. Hosted qualification enumerates them.",
+        unreached.join(", ")
+    )
 }
 
 fn nearest_package<'a>(path: &str, roots: &'a [PackageRoot]) -> Option<&'a PackageRoot> {
@@ -2266,7 +2319,7 @@ mod tests {
                 },
             )?;
             require(
-                observed == [expected],
+                observed == [expected.clone()],
                 format!("{changed}: policy received {observed:?}, expected {expected:?}"),
             )?;
             let report: serde_json::Value = serde_json::from_slice(
@@ -2282,6 +2335,149 @@ mod tests {
             require(
                 disclosed == (expected == CoverageEnumeration::SkipUnaffectedChangeSet),
                 format!("{changed}: wrong skipped-enumeration disclosure: {report}"),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// RIPR-SPEC-0280 Rule 9 (#14201): a package the local change set cannot
+    /// reach is handed to the policy leg as unreached and disclosed; nothing
+    /// is unreached for an incomplete change set, a workspace-wide control
+    /// file, a `policy/` path, a widened plan or an unknown package graph.
+    #[test]
+    fn unreached_packages_are_computed_only_for_a_bounded_local_change_set() -> Result<(), String> {
+        let fixture = TestRepo::new()?;
+        fixture.write("crates/a/src/lib.rs", "pub fn a() {}\n")?;
+        fixture.write("crates/b/src/lib.rs", "pub fn b() {}\n")?;
+        let root = fs::canonicalize(&fixture.path).map_err(|error| error.to_string())?;
+        let roots = ["a", "b"].map(|name| PackageRoot {
+            name: name.to_string(),
+            relative_root: format!("crates/{name}"),
+            dependencies: Vec::new(),
+            proc_macro: false,
+        });
+        let unreached = |change_set: &ChangeSet, roots: &[PackageRoot]| {
+            unreached_coverage_packages(
+                &root,
+                change_set,
+                &build_impact_plan(change_set, roots),
+                roots,
+            )
+        };
+        let a_only = single_path_change_set("crates/a/src/lib.rs", None, true);
+        require(
+            unreached(&a_only, &roots) == ["b"],
+            "a change inside `a` leaves `b` unreached",
+        )?;
+        require(
+            unreached(
+                &single_path_change_set("crates/a/src/lib.rs", Some("crates/b/src/old.rs"), true),
+                &roots,
+            )
+            .is_empty(),
+            "the old path of a rename reaches its package",
+        )?;
+        for (label, change_set) in [
+            (
+                "incomplete",
+                single_path_change_set("crates/a/src/lib.rs", None, false),
+            ),
+            ("lockfile", single_path_change_set("Cargo.lock", None, true)),
+            (
+                "policy",
+                single_path_change_set("policy/non-rust-allowlist.toml", None, true),
+            ),
+            (
+                "unknown owner",
+                single_path_change_set("scratch/outside_any_package.rs", None, true),
+            ),
+        ] {
+            let observed = unreached(&change_set, &roots);
+            require(
+                observed.is_empty(),
+                format!("{label}: expected nothing unreached, got {observed:?}"),
+            )?;
+        }
+        require(
+            unreached(&a_only, &[]).is_empty(),
+            "an unknown package graph leaves nothing unreached",
+        )?;
+        let disclosure = coverage_packages_unreached_disclosure(&["b".to_string()]);
+        require(
+            disclosure.contains("selectors of b:") && disclosure.contains("Hosted qualification"),
+            format!("disclosure does not name the package: {disclosure}"),
+        )
+    }
+
+    /// The composition hands an unreached package to the policy leg and
+    /// lists it under `skipped`; a change reaching every package does neither.
+    #[test]
+    fn composition_passes_unreached_packages_to_policy_and_discloses_them() -> Result<(), String> {
+        for (changed, expected) in [
+            (
+                "crates/a/src/lib.rs",
+                CoverageEnumeration::EnumerateReachedPackages {
+                    unreached: vec!["b".to_string()],
+                },
+            ),
+            (
+                "crates/b/src/lib.rs",
+                CoverageEnumeration::EnumerateReachedPackages {
+                    unreached: vec!["a".to_string()],
+                },
+            ),
+        ] {
+            let fixture = TestRepo::new()?;
+            fixture.write(
+                "Cargo.toml",
+                "[workspace]\nmembers = [\"crates/a\", \"crates/b\"]\nresolver = \"2\"\n",
+            )?;
+            for name in ["a", "b"] {
+                fixture.write(
+                    &format!("crates/{name}/Cargo.toml"),
+                    &format!(
+                        "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"
+                    ),
+                )?;
+                fixture.write(&format!("crates/{name}/src/lib.rs"), "pub fn f() {}\n")?;
+            }
+            fixture.git(&["add", "."])?;
+            fixture.git(&["commit", "-q", "-m", "base"])?;
+            fixture.write(changed, "pub fn changed() {}\n")?;
+            let root = fs::canonicalize(&fixture.path).map_err(|error| error.to_string())?;
+            let mut observed = Vec::new();
+            run_composition_in(
+                root,
+                false,
+                &mut |_, coverage| {
+                    observed.push(coverage);
+                    Ok(())
+                },
+                &mut |program, args| {
+                    if program == "cargo" && args.first().map(String::as_str) == Some("clippy") {
+                        return run_status("git", &["--version".to_string()]);
+                    }
+                    run_status(program, args)
+                },
+            )?;
+            require(
+                observed == [expected.clone()],
+                format!("{changed}: policy received {observed:?}, expected {expected:?}"),
+            )?;
+            let report: serde_json::Value = serde_json::from_slice(
+                &fs::read(fixture.path.join(REPORT_JSON)).map_err(|error| error.to_string())?,
+            )
+            .map_err(|error| error.to_string())?;
+            let disclosed = report
+                .get("skipped")
+                .and_then(serde_json::Value::as_array)
+                .ok_or("skipped obligations missing")?
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .any(|item| item.contains("covered_by selectors of"));
+            require(
+                disclosed,
+                format!("{changed}: unreached packages not disclosed: {report}"),
             )?;
         }
         Ok(())
