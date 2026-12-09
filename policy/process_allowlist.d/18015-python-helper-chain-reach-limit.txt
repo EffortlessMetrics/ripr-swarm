@@ -1,0 +1,2 @@
+crates/ripr/tests/python_helper_chain_reach_limit.rs|use std::process::Command|1|18015-python-helper-chain-reach-limit|Import for the exact-binary spawn site below.
+crates/ripr/tests/python_helper_chain_reach_limit.rs|Command::new|1|18015-python-helper-chain-reach-limit|Spawns only the built ripr binary (CARGO_BIN_EXE_ripr) against an isolated temp fixture repo (check --diff --format json); fixed argv, no shell or network.
