@@ -984,6 +984,58 @@ fn gate_check_guidance_keeps_unsupported_scope_without_adding_comments() -> Resu
     Ok(())
 }
 
+/// #17623: a changed file in a language ripr does not analyze is a scope
+/// disclosure, not a failure. The recovery names another check
+/// (`verify_separately`) on the JSON and human surfaces instead of telling
+/// the user to "inspect the failure" when nothing failed.
+#[test]
+fn unsupported_language_recovery_names_another_check_not_a_failure() -> Result<(), String> {
+    let fixture = build_repo_from_source(
+        "unsupported-language-recovery",
+        "pub fn eligible(x: i32) -> bool { x > 1 }\n",
+        "x > 1",
+        "x >= 1",
+    )?;
+    let root = &fixture.0;
+    std::fs::write(
+        root.join("check.go"),
+        "package edge\nfunc eligible(x int) bool { return x >= 1 }\n",
+    )
+    .map_err(|err| err.to_string())?;
+    fixture_git_ok(root, &["add", "check.go"])?;
+    commit(root, "add Go source")?;
+
+    let json = check_output(root, "json")?;
+    let report: Value =
+        serde_json::from_str(&json).map_err(|error| format!("parse check json: {error}"))?;
+    let limitations = report["analysis_outcome"]["outcome"]["limitations"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let go = limitations
+        .iter()
+        .find(|limitation| {
+            limitation["bounded_detail"]
+                .as_str()
+                .is_some_and(|detail| detail.contains("check.go"))
+        })
+        .ok_or_else(|| format!("no limitation names check.go: {limitations:#?}"))?;
+    assert_eq!(go["kind"], "language_scope_unsupported", "{go:#}");
+    assert_eq!(go["recovery"]["kind"], "verify_separately", "{go:#}");
+
+    let human = check_output(root, "human")?;
+    let line = human
+        .lines()
+        .find(|line| line.contains("Limitation:") && line.contains("check.go"))
+        .ok_or_else(|| format!("human output has no limitation line for check.go:\n{human}"))?;
+    assert!(
+        line.contains("recovery: check these changes another way"),
+        "{line}"
+    );
+    assert!(!human.contains("inspect the failure"), "{human}");
+    Ok(())
+}
+
 /// Run the ordinary gate → baseline delta → RIPR Zero route against an
 /// empty reviewed baseline and return the Zero report.
 fn ripr_zero_after_gate(root: &Path, base: &str) -> Result<Value, String> {

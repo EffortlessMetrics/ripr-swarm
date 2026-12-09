@@ -1053,7 +1053,7 @@ fn unanalyzed_source_language_limitation(
             AnalysisLimitationKind::LanguageScopeUnsupported,
             AnalysisStage::LanguageAdapter,
             AnalysisRecovery::new(
-                AnalysisRecoveryKind::InspectFailure,
+                AnalysisRecoveryKind::VerifySeparately,
                 format!(
                     "Not analyzed ({languages}): {listed}. ripr analyzes Rust, plus \
                      TypeScript/JavaScript and Python as previews; review these changes with \

@@ -10684,6 +10684,7 @@ tests = [
   "crates/ripr/tests/cli_smoke/unsupported_check_exit.rs::unsupported_check_keeps_rendered_formats_and_repo_scope",
   "crates/ripr/tests/cli_smoke/unsupported_check_exit.rs::check_json_malformed_options_remain_empty_exit_two",
   "crates/ripr-contract/src/analysis_outcome/tests.rs::limitation_paths_preserve_whitespace_identity_through_round_trip",
+  "crates/ripr/tests/check_guidance_parity.rs::unsupported_language_recovery_names_another_check_not_a_failure",
   "crates/ripr/tests/cli_smoke/python_source_admission.rs::shared_absence_disclosure_preserves_rust_path_identity",
   "crates/ripr/src/analysis/pipeline/tests.rs::changed_file_absent_from_worktree_is_a_partial_limitation",
   "crates/ripr/src/analysis/language/rust/tests.rs::analyze_diff_discloses_changed_file_absent_from_worktree",

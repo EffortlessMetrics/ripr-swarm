@@ -287,6 +287,12 @@ projection does not analyze those regions.
   unsupported or partial input;
 - human and JSON output carry the same limitation kind and recovery route,
   and the producer's bounded detail when one is recorded (#14398);
+- a scope that ripr does not analyze by design, where nothing failed (a
+  changed file in a language without an adapter, verifier-only contract or
+  proof text, a changed proof harness, a TypeScript test under a condition
+  static analysis cannot evaluate), carries recovery `verify_separately`
+  ("check these changes another way"), not `inspect_failure`, which stays
+  for producer failures (#17623);
 - gate and PR-evidence-summary consumers fail closed or disclose the same
   incomplete typed outcome rather than deriving a clean result from zero
   candidates;

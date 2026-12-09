@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- A changed file in a language ripr does not analyze, verifier-only contract or proof text, a changed proof harness, or a TypeScript test under a condition static analysis cannot evaluate no longer reads "recovery: inspect the failure" when nothing failed. These limitations now carry the new recovery kind `verify_separately` ("check these changes another way") in JSON, and the review-comments schema lists it (#17623).

@@ -4375,7 +4375,7 @@ fn verification_only_limitation(
             AnalysisLimitationKind::VerificationOnlyChange,
             AnalysisStage::ProbeGeneration,
             AnalysisRecovery::new(
-                AnalysisRecoveryKind::InspectFailure,
+                AnalysisRecoveryKind::VerifySeparately,
                 "Verification contract or proof text changed. ripr does not evaluate contracts, \
                  proofs or ghost code and a test cannot observe them; re-run the verifier \
                  (for example cargo kani, cargo creusot or cargo prusti) on the affected items.",

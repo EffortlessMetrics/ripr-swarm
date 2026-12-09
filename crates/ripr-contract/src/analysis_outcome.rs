@@ -292,6 +292,7 @@ impl AnalysisRecoveryKind {
             Self::DeclareHandwrittenFiles => "declare_handwritten_files",
             Self::DeclarePreviewExcludedPatterns => "declare_preview_excluded_patterns",
             Self::RenameGeneratedMarkedSource => "rename_generated_marked_source",
+            Self::VerifySeparately => "verify_separately",
         }
     }
 
@@ -308,6 +309,7 @@ impl AnalysisRecoveryKind {
             Self::DeclareHandwrittenFiles => "declare hand-written files",
             Self::DeclarePreviewExcludedPatterns => "declare preview exclusion patterns",
             Self::RenameGeneratedMarkedSource => "rename the generated-marked source",
+            Self::VerifySeparately => "check these changes another way",
         }
     }
 }
@@ -411,6 +413,11 @@ pub enum AnalysisRecoveryKind {
     /// A file name that marks generated code stays excluded even when its
     /// exact path is declared; the only route is renaming the file.
     RenameGeneratedMarkedSource,
+    /// Nothing failed: ripr does not analyze this scope by design (a language
+    /// it does not read, verifier-only text, a condition static analysis
+    /// cannot evaluate), so the changes need another check, such as their
+    /// own tests or the verifier the detail names (#17623).
+    VerifySeparately,
 }
 
 /// Portable identities of the exact inputs an outcome describes.
