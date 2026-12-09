@@ -1,6 +1,5 @@
 <!-- section: Docs -->
-- The troubleshooting guide covers `python: command not found` from a printed
-  Python verify command (activate the project's environment, or run the
-  command once with `python3`; `ripr doctor` says which applies), and the
-  language preview guide states which interpreter the command names and that
-  the choice never depends on the host's `PATH` (#17729).
+- The troubleshooting guide covers activation and one-off `python3` commands
+  when a printed verify command cannot find `python`. The language preview
+  guide documents interpreter selection for pytest and unittest. The pytest
+  diagnostics use the project directory passed to `ripr doctor` (#17729).

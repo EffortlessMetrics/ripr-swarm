@@ -328,8 +328,10 @@ environment), the shell stops with `python: command not found`.
   macOS can print the pytest command with `.venv/bin/python` or
   `venv/bin/python`, which needs no activation.
 - Otherwise run the same command once with `python3` in place of `python`.
-- The pytest line in `ripr doctor` reports the runtime available to the
-  suggested pytest command.
+- Run `ripr doctor --root <project-dir>` to check the pytest runtime. Use the
+  verify command's working directory here, including for a nested project.
+  The pytest line reports the project environment or the PATH `python -m pytest`
+  probe for that directory.
 
 RIPR spells the PATH interpreter `python` on every host, including Windows.
 Your shell resolves that name when you run the suggested command. The confidence
