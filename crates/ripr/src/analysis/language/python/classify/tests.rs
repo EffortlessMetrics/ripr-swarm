@@ -4729,6 +4729,32 @@ fn message_only_change_under_a_sibling_raise_pattern_is_weakly_exposed() -> Resu
 }
 
 #[test]
+fn base_exception_sibling_message_pin_reads_only_the_matching_raise() -> Result<(), String> {
+    let file = Path::new("src/subject.py");
+    let source = SIBLING_SOURCE.replace("ValueError", "BaseException");
+    let owners = extract_owners(file, &source);
+    for (pattern, input, expected) in [
+        ("too large", 10, ExposureClass::WeaklyExposed),
+        ("at least zero", -1, ExposureClass::Exposed),
+    ] {
+        let text = sibling_tests("BaseException", &[(pattern, input)]);
+        let tests = extract_tests(Path::new("tests/test_subject.py"), &text);
+        let finding = classify_change_with_source(
+            file,
+            3,
+            &CHECK_NEW_LINE.replace("ValueError", "BaseException"),
+            Some(&CHECK_OLD_LINE.replace("ValueError", "BaseException")),
+            &owners,
+            &tests,
+            Some(&source),
+        )
+        .ok_or_else(|| format!("no finding for {pattern}"))?;
+        assert_eq!(finding.class, expected, "{pattern}: {finding:?}");
+    }
+    Ok(())
+}
+
+#[test]
 fn message_only_change_stays_exposed_when_a_pattern_pins_the_changed_raise() -> Result<(), String> {
     // A sibling pattern does not hide one that matches exactly one message of
     // the changed raise: the old text only (the test still expects it) or the
@@ -4891,6 +4917,61 @@ fn sibling_raise_pattern_fails_open_without_an_unwrapped_sibling_raise() -> Resu
             ExposureClass::Exposed,
             "{shape}-wrapped raise: {finding:?}"
         );
+    }
+    Ok(())
+}
+
+#[test]
+fn sibling_raise_message_pin_preserves_explicit_and_joined_class_writes() -> Result<(), String> {
+    let imports = "import unittest\nfrom src import subject\nfrom src.subject import check\n\nclass TaggedError(ValueError):\n    def __str__(self):\n        return 'tag: ' + super().__str__()\n\n";
+    let class = "class T(unittest.TestCase):\n";
+    let setup = "    def setUp(self):\n        subject.ValueError = TaggedError\n";
+    let test = "    def test_message(self):\n";
+    for (setup, writer, pattern, input, expected) in [
+        (
+            setup,
+            "",
+            "tag: negative value: must be at least",
+            "-1",
+            ExposureClass::Exposed,
+        ),
+        (
+            "",
+            "setattr(subject, 'Value' 'Error', TaggedError)",
+            "tag: negative value: must be at least",
+            "-1",
+            ExposureClass::Exposed,
+        ),
+        (
+            "",
+            "vars(subject)['Value' 'Error'] = TaggedError",
+            "tag: negative value: must be at least",
+            "-1",
+            ExposureClass::Exposed,
+        ),
+        (
+            "",
+            r"setattr(subject, 'Va\x6cue' 'Error', TaggedError)",
+            "tag: negative value: must be at least",
+            "-1",
+            ExposureClass::Exposed,
+        ),
+        (
+            "",
+            "setattr(subject, 'ValueError' 'Other', TaggedError)",
+            "too large",
+            "10",
+            ExposureClass::WeaklyExposed,
+        ),
+        ("", "", "too large", "10", ExposureClass::WeaklyExposed),
+    ] {
+        // The dynamic namespace read adds a wildcard for the file. Only a
+        // write naming this exception changes the message-pin decision.
+        let text = format!(
+            "{imports}namespace = globals()\n\n{class}{setup}{test}        {writer}\n        self.assertRaisesRegex(ValueError, '{pattern}', lambda: check(int('{input}')))\n"
+        );
+        let finding = classify_message_change(SIBLING_SOURCE, &text)?;
+        assert_eq!(finding.class, expected, "{text}: {finding:?}");
     }
     Ok(())
 }

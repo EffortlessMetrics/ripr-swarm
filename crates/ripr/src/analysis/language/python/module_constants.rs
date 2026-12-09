@@ -598,7 +598,7 @@ pub(super) struct PythonTestRebinding {
     /// namespace writer, a module-scope `match`): no builtin name is trusted.
     pub(super) module_opaque: bool,
     /// Attribute names the test file assigns anywhere (`pricing.LIMIT = 5`),
-    /// or `*` when it names a dynamic namespace writer (`setattr`,
+    /// plus `*` when it names a dynamic namespace writer (`setattr`,
     /// `sys.modules`, ...); either can rewrite another module's constant at
     /// runtime.
     pub(super) attributes: Arc<Vec<String>>,
@@ -765,11 +765,11 @@ pub(super) fn with_module_rebinding(
         .filter(|name| counts.get(name.as_str()).is_some_and(|&count| count > 1))
         .chain(globals.iter())
         .collect();
-    let attributes = if dynamic {
-        vec!["*".to_string()]
-    } else {
-        assigned_attribute_names(statements)
-    };
+    let mut attributes = assigned_attribute_names(statements);
+    if dynamic {
+        // Keep the explicit assignments for rules that require a named write.
+        attributes.insert(0, "*".to_string());
+    }
     // Built once and shared: these are the same for every test of the module.
     let mut module_names: Vec<String> = rebound.iter().map(|name| (*name).clone()).collect();
     module_names.sort();

@@ -57,7 +57,7 @@ use super::source_utils::{SourceText, line_for_range_start};
 use super::{PythonAssertion, PythonOwner};
 use crate::domain::{OracleKind, OracleStrength};
 use rustpython_parser::ast::{self, Expr, Mod, Stmt};
-use rustpython_parser::{Mode, Tok, lexer::lex};
+use rustpython_parser::{Mode, Parse, Tok, lexer::lex};
 use std::path::Path;
 
 /// Why a message-only change to a `raise` is not discriminated.
@@ -194,7 +194,9 @@ fn builtin_str_is_message(
     owner_source: Option<&str>,
     exception: &str,
 ) -> bool {
-    if builtin_exception_parent(exception).is_none() || exception == "KeyError" {
+    if (exception != "BaseException" && builtin_exception_parent(exception).is_none())
+        || exception == "KeyError"
+    {
         return false;
     }
     let Some(source) = owner_source else {
@@ -264,13 +266,9 @@ fn text_may_rebind(text: &str, exception: &str) -> bool {
 /// counts when it is the name or a dotted path ending in it. Lexing errors
 /// fail open.
 fn writer_call_names(text: &str, exception: &str) -> bool {
-    let mut tokens = Vec::new();
-    for result in lex(text.trim(), Mode::Module) {
-        match result {
-            Ok((token, _)) => tokens.push(token),
-            Err(_) => return true,
-        }
-    }
+    let Some(tokens) = writer_tokens(text.trim()) else {
+        return true;
+    };
     let dotted_tail = format!(".{exception}");
     let names_exception = |value: &str| value == exception || value.ends_with(&dotted_tail);
     let name_at = |index: usize| match tokens.get(index) {
@@ -322,6 +320,43 @@ fn writer_call_names(text: &str, exception: &str) -> bool {
         }
     }
     false
+}
+
+/// The lexer emits one token per string literal, while Python uses one
+/// value for adjacent ordinary strings inside an argument or subscript.
+fn writer_tokens(text: &str) -> Option<Vec<Tok>> {
+    let mut tokens = Vec::new();
+    for result in lex(text, Mode::Module) {
+        let (mut token, range) = result.ok()?;
+        if let Tok::String { value, kind, .. } = &mut token
+            && !kind.is_any_fstring()
+            && !kind.is_any_bytes()
+        {
+            if value.contains('\\') && !kind.is_raw() {
+                let literal = text.get(range.start().to_usize()..range.end().to_usize())?;
+                let Expr::Constant(constant) = Expr::parse(literal, "<writer-string>").ok()? else {
+                    return None;
+                };
+                let ast::Constant::Str(decoded) = constant.value else {
+                    return None;
+                };
+                *value = decoded;
+            }
+            if let Some(Tok::String {
+                value: previous,
+                kind,
+                ..
+            }) = tokens.last_mut()
+                && !kind.is_any_fstring()
+                && !kind.is_any_bytes()
+            {
+                previous.push_str(value);
+                continue;
+            }
+        }
+        tokens.push(token);
+    }
+    Some(tokens)
 }
 
 /// Whether the owner's own body (not a nested `def` or `class`) holds at
