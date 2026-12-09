@@ -473,6 +473,9 @@ export const nullish = chainable(when(isNullish));
         "decorated-matcher",
         &finding("decorated-matcher", &matcher, "")?,
     );
+    let replaces_matcher = matcher.replace("optional: () => p", "test: () => p");
+    let overwritten = finding("decorated-matcher-overwritten", &replaces_matcher, "")?;
+    assert!(!relates_through_entry(&overwritten));
     let array_use = callback_product_finding(
         "decorated-matcher-array",
         &matcher,
@@ -537,6 +540,51 @@ export const nullish = chainable(when(isNullish));
             ),
         )?;
         assert!(!relates_through_entry(&observed), "{member}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_computed_matcher_key_must_resolve_to_a_symbol() -> Result<(), String> {
+    let patterns = r#"import { key } from './key';
+function isNullish(x) {
+  return x === null;
+}
+function when(fn) { return { [key]: x => fn(x) }; }
+const chainable = p => Object.assign(p, { optional: () => p });
+export const nullish = chainable(when(isNullish));
+"#;
+    let symbol = "export const key = Symbol.for('matcher');";
+    let observe = |label: &str, declaration: &str, setup: &str| {
+        let files = vec![
+            ("src/patterns.ts", patterns.to_owned()),
+            ("src/key.ts", declaration.to_owned()),
+            ("src/match.ts", "import { key } from './key';\nexport function match(x) { return { with: (p, handler) => p[key](x) && handler(x) }; }".to_owned()),
+            ("tests/guard.test.ts", format!("import {{ it, expect, vi }} from 'vitest';\nimport {{ nullish }} from '../src/patterns';\nimport {{ match }} from '../src/match';\n{setup}\nit('matches null', () => {{ expect(match(null).with(nullish, () => true)).toBe(true); }});")),
+        ];
+        finding_at(
+            label,
+            &files,
+            "src/patterns.ts",
+            "  return x === null;",
+            "isNullish",
+        )
+    };
+    assert_closure_related("computed-symbol", &observe("computed-symbol", symbol, "")?);
+    for (label, declaration, setup) in [
+        ("computed-string", "export const key = 'optional';", ""),
+        ("computed-opaque", "export const key = getKey();", ""),
+        (
+            "computed-shadowed-symbol",
+            "const Symbol = {for: () => 'optional'}; export const key = Symbol.for('matcher');",
+            "",
+        ),
+        ("computed-symbol-mocked", symbol, "vi.mock('../src/key');"),
+    ] {
+        assert!(
+            !relates_through_entry(&observe(label, declaration, setup)?),
+            "{label}"
+        );
     }
     Ok(())
 }

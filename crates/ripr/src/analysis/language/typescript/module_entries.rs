@@ -30,6 +30,9 @@
 //! the importer's exports as entries of the imported module's owners, under
 //! the same three-hop total bound and the same weaker-than-direct contract.
 
+mod callback_decorator;
+use callback_decorator::{MatcherKey, decorated_keys, decorator, matcher_key};
+
 use super::module_class_nodes::{
     ModuleClass, constructed_method_calls, method_nodes, module_class, this_method_calls,
 };
@@ -51,7 +54,14 @@ pub(crate) struct CallbackFactory {
     pub(crate) result: CallbackProductKind,
     /// A local wrapper proved to return the original callback product.
     #[serde(deserialize_with = "serde::Deserialize::deserialize")]
-    pub(crate) decorator: Option<String>,
+    pub(crate) decorator: Option<CallbackDecorator>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+pub(crate) struct CallbackDecorator {
+    pub(crate) name: String,
+    /// Module specifier and exported name when the matcher's key is computed.
+    pub(crate) symbol_import: Option<(String, String)>,
 }
 
 #[derive(
@@ -219,7 +229,9 @@ struct ModuleNode<'s> {
     /// The inner factory and its argument in `outer(inner(callback))`.
     wrapped_callback: Option<(&'s str, &'s str)>,
     /// A synchronous decorator returning Object.assign(input, methods).
-    decorates_argument: bool,
+    decorated_keys: Option<Vec<&'s str>>,
+    /// Sole property of a matcher object, for checking whether decoration replaces it.
+    matcher_key: Option<MatcherKey<'s>>,
     /// Form of the callback-bearing value returned by this factory.
     callback_result: Option<CallbackProductKind>,
     /// Function texts the declaration returns directly, when it is a factory.
@@ -580,12 +592,13 @@ pub(crate) fn module_entries_and_outbound<'a>(
                     let (inner, callback) = node.wrapped_callback?;
                     if callback != reached
                         || reassigned.contains(inner)
-                        || !nodes.get(outer)?.decorates_argument
-                        || !*intrinsic_assign.get_or_init(|| object_assign_is_unmodified(source))
+                        || !*intrinsic_assign
+                            .get_or_init(|| intrinsic_only_called(source, "Object", "assign"))
                     {
                         return None;
                     }
-                    (inner, Some(outer.to_owned()))
+                    let wrapper = decorator(outer, nodes.get(outer)?, nodes.get(inner)?, imports)?;
+                    (inner, Some(wrapper))
                 };
                 Some(CallbackFactory {
                     name: factory.to_owned(),
@@ -832,7 +845,8 @@ fn collect_function_as<'a>(
     {
         let result = single_return(&body.statements);
         node.callback_result = callback_result(&func.params, result);
-        node.decorates_argument = decorates_argument(&func.params, result);
+        node.decorated_keys = decorated_keys(&func.params, result);
+        node.matcher_key = matcher_key(&func.params, result);
     }
     add_function_references(name, &func.params, body, &returned, &dormant, nodes);
     // A named function expression binds its own name inside its body
@@ -878,80 +892,27 @@ fn collect_arrow_as<'a>(
             single_return(&arrow.body.statements)
         };
         node.callback_result = callback_result(&arrow.params, result);
-        node.decorates_argument = decorates_argument(&arrow.params, result);
+        node.decorated_keys = decorated_keys(&arrow.params, result);
+        node.matcher_key = matcher_key(&arrow.params, result);
     }
     add_function_references(name, &arrow.params, &arrow.body, &returned, &dormant, nodes);
 }
 
-/// A one-return decorator preserves the identity of its sole input. A
-/// spread, getter or computed property can run code or replace the
-/// callback protocol, so only plain methods closing over that input count.
-fn decorates_argument<'a>(
-    params: &'a FormalParameters<'a>,
-    result: Option<&'a Expression<'a>>,
-) -> bool {
-    let Some(param) = sole_parameter(params) else {
-        return false;
-    };
-    let Some(result) = result.map(unwrap_type_wrappers) else {
-        return false;
-    };
-    let Expression::CallExpression(call) = result else {
-        return false;
-    };
-    let Expression::StaticMemberExpression(member) = &call.callee else {
-        return false;
-    };
-    let [
-        Argument::Identifier(target),
-        Argument::ObjectExpression(methods),
-    ] = call.arguments.as_slice()
-    else {
-        return false;
-    };
-    if call.optional
-        || member.optional
-        || member.property.name != "assign"
-        || !matches!(&member.object, Expression::Identifier(id) if id.name == "Object")
-        || target.name != param
-    {
-        return false;
-    }
-    methods.properties.iter().all(|item| {
-        let ObjectPropertyKind::ObjectProperty(prop) = item else {
-            return false;
-        };
-        let PropertyKey::StaticIdentifier(key) = &prop.key else {
-            return false;
-        };
-        if prop.computed
-            || key.name == "__proto__"
-            || !matches!(&prop.value, Expression::ArrowFunctionExpression(_))
-        {
-            return false;
-        }
-        let mut references = References::default();
-        references.visit_expression(&prop.value);
-        references.referenced.contains(&param) && !references.bound.contains(param)
-    })
-}
-
-/// Only direct calls to the intrinsic can use this whole-module shortcut.
-/// Aliasing, shadowing, replacing or reaching Object through a global
-/// object makes the decorator's return identity uncertain.
-fn object_assign_is_unmodified(source: &str) -> bool {
+/// Accept a global intrinsic only while every use in this module is a direct
+/// call to its expected method. Aliasing, shadowing or writing it refuses.
+pub(super) fn intrinsic_only_called(source: &str, builtin: &str, method: &str) -> bool {
     let masked = ts_mask_literals_and_comments(source);
     !runs_dynamic_or_escaped_code(&masked)
         && !masked
             .split(|ch: char| !is_javascript_identifier_char(ch))
             .any(|token| matches!(token, "globalThis" | "global" | "window" | "self"))
-        && super::mock_payload_guard::identifier_offsets(&masked, "Object")
+        && super::mock_payload_guard::identifier_offsets(&masked, builtin)
             .into_iter()
             .all(|at| {
-                masked[at + "Object".len()..]
+                masked[at + builtin.len()..]
                     .trim_start()
                     .strip_prefix('.')
-                    .and_then(|tail| tail.trim_start().strip_prefix("assign"))
+                    .and_then(|tail| tail.trim_start().strip_prefix(method))
                     .is_some_and(|tail| tail.trim_start().starts_with('('))
             })
 }
