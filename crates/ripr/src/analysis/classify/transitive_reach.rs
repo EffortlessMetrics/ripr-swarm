@@ -2554,7 +2554,9 @@ impl<'a> TransitiveReachIndex<'a> {
             .last()
             .map_or(owner.name.as_str(), |hop| hop.caller.name.as_str());
         let stop = chain.stop_above?;
-        Some(format!("callers of `{lowest}` are not resolved ({stop})"))
+        Some(format!(
+            "helper chain from the owner stops at `{lowest}`: {stop}"
+        ))
     }
 
     /// Every production function, for checks that scan impl owners.
@@ -2916,7 +2918,7 @@ pub(in crate::analysis) fn transitive_reach_limitation_detail_lines(
             crate::domain::LIMITATION_FIRST_UNRESOLVED_EDGE_PREFIX,
             witness.entry_symbol,
             owner_name,
-            failing_edge.map_or_else(String::new, |edge| format!("; first failing edge: {edge}"))
+            failing_edge.map_or_else(String::new, |edge| format!("; {edge}"))
         ),
         format!(
             "{}analysis/rust-public-api-transitive-reach",

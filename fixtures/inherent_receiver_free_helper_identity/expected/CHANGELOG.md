@@ -245,3 +245,15 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — inherent_receiver_free_helper_identity (22)
+
+Reason:
+RIPR-SPEC-0114: #18010 review repair - the limitation suffix names where the owner's helper chain stops, not a first failing edge
+
+Command:
+`cargo xtask goldens bless inherent_receiver_free_helper_identity --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

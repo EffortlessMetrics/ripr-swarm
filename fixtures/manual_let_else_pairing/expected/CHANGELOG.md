@@ -179,3 +179,14 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — manual_let_else_pairing (17)
+
+Reason:
+RIPR-SPEC-0114: #18010 review repair - the limitation suffix names where the owner's helper chain stops, not a first failing edge
+
+Command:
+`cargo xtask goldens bless manual_let_else_pairing --reason "..."`
+
+Updated:
+- `expected/check.json`

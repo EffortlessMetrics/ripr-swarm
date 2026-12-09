@@ -819,6 +819,26 @@ fn receiver_ends_with_self(receiver: &str) -> bool {
 /// (`check(Parser::new(1), p.parse())`, where `p` is the actual
 /// receiver) never binds to an earlier constructed argument.
 fn constructed_receiver(receiver: &str) -> Option<MethodReceiver> {
+    let (head, _) = constructed_head(receiver)?;
+    let ty = head
+        .rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == ':'))
+        .next()
+        .unwrap_or("")
+        .split("::")
+        .next()
+        .unwrap_or("");
+    (!ty.is_empty()
+        && ty
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_uppercase() || c == '_'))
+    .then(|| MethodReceiver::Constructed(ty.to_string()))
+}
+
+/// The text before the outermost trailing bracket group of `receiver`, and
+/// that group's closing bracket (`}` or `)`). `None` when the receiver does
+/// not end in a balanced group.
+fn constructed_head(receiver: &str) -> Option<(&str, char)> {
     let (open_char, close_char) = match receiver.as_bytes().last() {
         Some(b'}') => ('{', '}'),
         Some(b')') => ('(', ')'),
@@ -841,20 +861,72 @@ fn constructed_receiver(receiver: &str) -> Option<MethodReceiver> {
             }
         }
     }
-    let head = receiver[..start?].trim_end();
-    let ty = head
+    Some((receiver[..start?].trim_end(), close_char))
+}
+
+/// The impl type a receiver expression is literally a value of (#18010),
+/// for the same-name rival path where a wrong bind credits another type's
+/// method: a struct literal `P { .. }`, a tuple constructor `P(..)`, `Self`
+/// forms inside `impl P`, or `P::f(..)` only when `f` is the one inherent
+/// associated function of `P` declared to return `Self` or `P`. A path call
+/// whose return type is anything else (`P::into_q(..)` returns `Q`), a
+/// generic or turbofish head, a deeper path or a method-call head is not
+/// typed.
+fn literal_receiver_type(
+    receiver: &str,
+    caller: &FunctionSummary,
+    index: &RustIndex,
+) -> Option<MethodReceiver> {
+    let (head, close) = constructed_head(receiver)?;
+    let token = head
         .rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == ':'))
         .next()
-        .unwrap_or("")
-        .split("::")
-        .next()
         .unwrap_or("");
-    (!ty.is_empty()
-        && ty
-            .chars()
-            .next()
-            .is_some_and(|c| c.is_ascii_uppercase() || c == '_'))
-    .then(|| MethodReceiver::Constructed(ty.to_string()))
+    if token.is_empty() || !head.ends_with(token) {
+        return None;
+    }
+    // `x.Name(..)`, `a::<T>(..)`, `&P { .. }`-like prefixes that are not the
+    // token itself are not a bare constructor path.
+    if head[..head.len() - token.len()].ends_with('.') {
+        return None;
+    }
+    let resolve = |name: &str| -> Option<String> {
+        if name == "Self" {
+            impl_self_type(caller)
+        } else {
+            Some(name.to_string())
+        }
+    };
+    let upper = |name: &str| name.chars().next().is_some_and(|c| c.is_ascii_uppercase());
+    let segments: Vec<&str> = token.split("::").collect();
+    match segments.as_slice() {
+        [name] if upper(name) && is_identifier(name) => {
+            resolve(name).map(MethodReceiver::Constructed)
+        }
+        [name, function] if close == ')' && upper(name) && is_identifier(function) => {
+            let ty = resolve(name)?;
+            let mut defined = index.functions().iter().filter(|candidate| {
+                candidate.name == *function
+                    && impl_self_type(candidate).as_deref() == Some(ty.as_str())
+            });
+            let (Some(definition), None) = (defined.next(), defined.next()) else {
+                return None;
+            };
+            let inherent = matches!(
+                &definition.item.container,
+                crate::analysis::facts::FunctionContainer::Inherent { .. }
+            );
+            let returned = super::owner_pin::declared_return_type(&definition.body)?;
+            let before_fn = definition.body.split("fn ").next().unwrap_or("");
+            let plain = !before_fn.split_whitespace().any(|word| word == "async");
+            (inherent
+                && !definition.item.has_self_param
+                && plain
+                && (returned == "Self" || returned == ty))
+                .then_some(MethodReceiver::Constructed(ty))
+        }
+        _ => None,
+    }
 }
 
 /// The receiver of a rustfmt-chained method call whose line starts with
@@ -867,6 +939,15 @@ fn own_line_method_site(
     caller: &FunctionSummary,
     call: &crate::analysis::facts::CallFact,
     callee_name: &str,
+) -> Option<(usize, MethodReceiver)> {
+    own_line_method_site_with(caller, call, callee_name, &constructed_receiver)
+}
+
+fn own_line_method_site_with(
+    caller: &FunctionSummary,
+    call: &crate::analysis::facts::CallFact,
+    callee_name: &str,
+    typer: &dyn Fn(&str) -> Option<MethodReceiver>,
 ) -> Option<(usize, MethodReceiver)> {
     let masked = crate::analysis::extract::mask_comments_and_strings(&call.text);
     let dot = masked.find(&format!(".{callee_name}("))?;
@@ -881,13 +962,21 @@ fn own_line_method_site(
     }
     let before = lines[..index].join("\n");
     let receiver = crate::analysis::extract::mask_comments_and_strings(&before);
-    let constructed = constructed_receiver(receiver.trim_end())?;
+    let constructed = typer(receiver.trim_end())?;
     Some((paren, constructed))
 }
 
 /// The receiver of the first `.<callee>(` occurrence in `text`, with the
 /// byte index of its argument-list paren.
 fn method_call_site(text: &str, callee_name: &str) -> Option<(usize, MethodReceiver)> {
+    method_call_site_with(text, callee_name, &constructed_receiver)
+}
+
+fn method_call_site_with(
+    text: &str,
+    callee_name: &str,
+    typer: &dyn Fn(&str) -> Option<MethodReceiver>,
+) -> Option<(usize, MethodReceiver)> {
     let masked = crate::analysis::extract::mask_comments_and_strings(text);
     let needle = format!(".{callee_name}(");
     let mut search = 0usize;
@@ -898,7 +987,7 @@ fn method_call_site(text: &str, callee_name: &str) -> Option<(usize, MethodRecei
         if receiver_ends_with_self(receiver) {
             return Some((paren, MethodReceiver::SelfReceiver));
         }
-        if let Some(constructed) = constructed_receiver(receiver) {
+        if let Some(constructed) = typer(receiver) {
             return Some((paren, constructed));
         }
         search = dot + 1;
@@ -979,8 +1068,7 @@ fn call_sites_for(
         // on a value constructed from the callee's type, binds by impl
         // identity. Any other receiver stays unbound (fail closed).
         let Some(callee) = callee else { continue };
-        let Some((paren, receiver)) = method_call_site(&call.text, callee_name)
-            .or_else(|| own_line_method_site(caller, call, callee_name))
+        let Some((paren, receiver)) = rival_aware_site(caller, call, callee_name, exact, index)
         else {
             continue;
         };
@@ -1001,6 +1089,25 @@ fn call_sites_for(
         sites.push((call.text.to_string(), arguments));
     }
     (!sites.is_empty()).then_some(sites)
+}
+
+/// The method-call site of `call`: for a resolved same-name rival callee
+/// (`exact`), only a receiver literally of its type counts
+/// ([`literal_receiver_type`]); otherwise the established loose reading.
+fn rival_aware_site(
+    caller: &FunctionSummary,
+    call: &crate::analysis::facts::CallFact,
+    callee_name: &str,
+    exact: Option<&FunctionSummary>,
+    index: &RustIndex,
+) -> Option<(usize, MethodReceiver)> {
+    if exact.is_none() {
+        return method_call_site(&call.text, callee_name)
+            .or_else(|| own_line_method_site(caller, call, callee_name));
+    }
+    let typer = |receiver: &str| literal_receiver_type(receiver, caller, index);
+    method_call_site_with(&call.text, callee_name, &typer)
+        .or_else(|| own_line_method_site_with(caller, call, callee_name, &typer))
 }
 
 /// Byte index of the `(` that opens a direct free-function call of
@@ -1268,8 +1375,7 @@ fn resolve_rival_method_chain(
     for caller in direct_callers(callee_name, index) {
         let mut binds = false;
         for call in caller.calls.iter().filter(|call| call.name == callee_name) {
-            let receiver = method_call_site(&call.text, callee_name)
-                .or_else(|| own_line_method_site(caller, call, callee_name))
+            let receiver = rival_aware_site(caller, call, callee_name, Some(callee), index)
                 .map(|(_, receiver)| receiver);
             let Some(receiver) = receiver else {
                 if caller.source_role.is_evidence_role() {

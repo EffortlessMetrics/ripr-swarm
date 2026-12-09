@@ -219,6 +219,97 @@ const DIFF_A_WITH_UNTYPED_CALLER: &str = r###"diff --git a/src/lib.rs b/src/lib.
  
 "###;
 
+/// `P::into_q(P { .. })` has the receiver text `P::into_q(..)` but its value
+/// is a `Q`, so `.unit()` here is `Q::unit`, never `P::unit` (#18010 review).
+const LIB_PATH_CALL_OTHER_TYPE: &str = r###"pub struct P {
+    s: u64,
+}
+
+pub struct Q {
+    s: u64,
+}
+
+impl P {
+    pub fn into_q(self) -> Q {
+        Q { s: self.s }
+    }
+
+    fn unit(&self) -> u64 {
+        self.s * 2 + 1
+    }
+}
+
+impl Q {
+    pub fn go(&self) -> u64 {
+        self.unit()
+    }
+
+    fn unit(&self) -> u64 {
+        self.s * 3
+    }
+}
+
+pub fn top(n: u64) -> u64 {
+    P::into_q(P { s: n }).unit()
+}
+"###;
+
+/// The same shape where the path call returns `Self`: the receiver is a `P`.
+const LIB_PATH_CALL_SAME_TYPE: &str = r###"pub struct P {
+    s: u64,
+}
+
+pub struct Q {
+    s: u64,
+}
+
+impl P {
+    pub fn make(s: u64) -> Self {
+        P { s }
+    }
+
+    fn unit(&self) -> u64 {
+        self.s * 2 + 1
+    }
+}
+
+impl Q {
+    pub fn go(&self) -> u64 {
+        self.unit()
+    }
+
+    fn unit(&self) -> u64 {
+        self.s * 3
+    }
+}
+
+pub fn top(n: u64) -> u64 {
+    P::make(n).unit()
+}
+"###;
+
+const TESTS_TOP: &str = r###"use rival_chain::*;
+
+#[test]
+fn top_exact() {
+    assert_eq!(top(2), 5);
+}
+"###;
+
+const DIFF_P: &str = r###"diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -12,7 +12,7 @@
+     }
+ 
+     fn unit(&self) -> u64 {
+-        self.s * 2 + 1
++        self.s * 2 + 2
+     }
+ }
+ 
+"###;
+
 struct Fixture(PathBuf);
 
 impl Fixture {
@@ -357,10 +448,39 @@ fn an_untypable_production_caller_keeps_the_stop_and_names_the_failing_edge() ->
     assert!(finding.related_tests.is_empty(), "{finding:?}");
     assert!(
         finding.evidence.iter().any(|line| line.contains(
-            "-> owner `unit` through a transitive Rust helper path; first failing edge: callers of `unit` are not resolved (callee `unit` is not a unique function in the workspace)"
+            "-> owner `unit` through a transitive Rust helper path; helper chain from the owner stops at `unit`: callee `unit` is not a unique function in the workspace"
         )),
         "{:?}",
         finding.evidence
     );
+    Ok(())
+}
+
+#[test]
+fn a_path_call_returning_another_type_does_not_bind_to_the_path_type() -> Result<(), String> {
+    let finding = Fixture::with_lib(
+        LIB_PATH_CALL_OTHER_TYPE,
+        TESTS_TOP,
+        DIFF_P,
+        ("* 2 + 1", "* 2 + 2"),
+    )?
+    .owner_finding()?;
+    assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    assert_eq!(finding.class, ExposureClass::NoStaticPath, "{finding:?}");
+    assert!(finding.related_tests.is_empty(), "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn a_path_call_returning_self_still_binds_to_the_path_type() -> Result<(), String> {
+    let finding = Fixture::with_lib(
+        LIB_PATH_CALL_SAME_TYPE,
+        TESTS_TOP,
+        DIFF_P,
+        ("* 2 + 1", "* 2 + 2"),
+    )?
+    .owner_finding()?;
+    assert_ne!(finding.class, ExposureClass::NoStaticPath, "{finding:?}");
+    assert!(reaches(&finding, "top_exact"), "{finding:?}");
     Ok(())
 }
