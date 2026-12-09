@@ -4753,7 +4753,17 @@ fn partition_identity_discriminates_budget_diff_and_version() -> Result<(), Stri
         baseline.partition_identity,
         "the identity must be the sha256 of the canonical form"
     );
-    let bumped = canonical.replacen(PARTIAL_DIFF_SELECTION_VERSION, "partial-diff-v3", 1);
+    // A test-only version string no release will use, so the replacement
+    // stays a real change whatever the production version is.
+    let bumped = canonical.replacen(
+        PARTIAL_DIFF_SELECTION_VERSION,
+        "partial-diff-test-only-bump",
+        1,
+    );
+    assert_ne!(
+        bumped, canonical,
+        "the version bump must change the canonical form"
+    );
     assert_ne!(
         sha256_hex(bumped.as_bytes()),
         baseline.partition_identity,
