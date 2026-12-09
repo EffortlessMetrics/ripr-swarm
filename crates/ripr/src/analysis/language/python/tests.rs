@@ -12167,6 +12167,34 @@ fn whole_collection_compare_reads_expected_first_display_too() {
     assert!(oracle_compares_whole_collection(
         "assert {'a': 1} == build() and ok"
     ));
+    // A non-literal operand still ends at the message or comment, so a call in
+    // the tail does not supply the data operand.
+    assert!(!oracle_compares_whole_collection(
+        "assert {'a': 1} == 'x'  # build()"
+    ));
+    assert!(!oracle_compares_whole_collection(
+        "assert [1] == f'x', build()"
+    ));
+    // A keyword binds at any identifier boundary, not only between spaces.
+    assert!(!oracle_compares_whole_collection(
+        "assert {'a': 1} == build()\tor\tok"
+    ));
+    assert!(!oracle_compares_whole_collection(
+        "assert {'a': 1} == build()or ok"
+    ));
+    assert!(!oracle_compares_whole_collection(
+        "assert {'a': 1} == build() if(c)else other()"
+    ));
+    assert!(oracle_compares_whole_collection(
+        "assert {'a': 1} == build_index()"
+    ));
+    // A backslash continuation keeps the next line in the operand.
+    assert!(!oracle_compares_whole_collection(
+        "assert {'a': 1} == build() \\\n    or ok"
+    ));
+    assert!(oracle_compares_whole_collection(
+        "assert {'a': 1} == \\\n    build()"
+    ));
 }
 
 #[test]

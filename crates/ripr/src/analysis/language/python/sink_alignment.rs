@@ -428,29 +428,32 @@ pub(super) fn oracle_compares_whole_collection(oracle: &str) -> bool {
 }
 
 /// The comparison operand `text` opens with: up to a depth-0 `,`, `;`,
-/// newline, `#` or ` and `. `None` when a depth-0 comparison follows
+/// newline, `#` or `and`. `None` when a depth-0 comparison follows
 /// (`a == b == c` compares only its middle operand) or an `or` / conditional
-/// tail lets the assertion pass without the equality.
+/// tail lets the assertion pass without the equality. A keyword counts at any
+/// identifier boundary (`build()\tor ok`, `build()or ok`), and a backslash
+/// line continuation does not end the operand.
 fn leading_operand(text: &str) -> Option<&str> {
+    let is_ident = |c: char| c.is_alphanumeric() || c == '_';
     let mut depth = 0usize;
     for (i, c) in text.char_indices() {
         match c {
             '(' | '[' | '{' => depth += 1,
             ')' | ']' | '}' => depth = depth.saturating_sub(1),
             _ if depth > 0 => {}
+            '\n' if text[..i].trim_end().ends_with('\\') => {}
             ',' | ';' | '\n' | '#' => return Some(text[..i].trim()),
             '=' | '!' | '<' | '>' => return None,
-            ' ' => {
-                let rest = &text[i..];
-                // `== r or x` and `== r if c else d` need not hold.
-                if [" or ", " if ", " in ", " is ", " not "]
-                    .iter()
-                    .any(|word| rest.starts_with(word))
-                {
-                    return None;
-                }
-                if rest.starts_with(" and ") {
-                    return Some(text[..i].trim());
+            _ if is_ident(c) && !text[..i].chars().next_back().is_some_and(is_ident) => {
+                let word_end = text[i..]
+                    .char_indices()
+                    .find(|&(_, w)| !is_ident(w))
+                    .map_or(text.len(), |(j, _)| i + j);
+                match &text[i..word_end] {
+                    // `== r or x` and `== r if c else d` need not hold.
+                    "or" | "if" | "in" | "is" | "not" => return None,
+                    "and" => return Some(text[..i].trim()),
+                    _ => {}
                 }
             }
             _ => {}
