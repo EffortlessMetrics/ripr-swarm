@@ -727,6 +727,18 @@ and single-platform CI was the root cause enabling both.
   `cargo xtask` step, `windows-advisory-summary`, which validates the two run
   logs and their captured exit statuses; it is evidence validation, not a test
   gate, and it fails the job when the evidence is missing or unusable.
+- **Case-insensitive host controls (#18027).** Linux CI runs on a
+  case-sensitive filesystem. There the Python control
+  `python_case_variant_sibling` still passes if the analyzer probes the disk
+  instead of reading directory listings (#16385); it fails only where the host
+  ignores letter case. Its proof is this nightly lane, which is advisory and
+  neither a PR trigger nor a required check. The integration jobs run it with
+  `typescript_paths_case_variant`, whose answer does not depend on the host,
+  and the unit job runs the `disk_spelling` and tsconfig library tests, as
+  macOS Advisory does on case-insensitive APFS. To reproduce the host locally,
+  mount a `ciopfs` directory and run the built test executable directly with
+  `TMPDIR` pointing into it: `.cargo/config.toml` forces `TMPDIR=target` for
+  every `cargo test`.
 - **Real-ACL tests.** The three `doctor` cache probes and the xtask
   unreadable-subtree sweep need a real directory deny, which Git for Windows
   bash bypasses (it enables backup and restore privileges). The bash test steps

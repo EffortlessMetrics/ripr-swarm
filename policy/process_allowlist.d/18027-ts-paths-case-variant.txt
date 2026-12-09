@@ -1,0 +1,2 @@
+crates/ripr/tests/typescript_paths_case_variant.rs|Command::new|2|typescript-tests|#18027 black-box test: runs git to stage a scratch pnpm-style workspace and the built ripr binary on it with fixed `check --json` arguments, proving a `paths` target spelled in another letter case stays unresolved; no shell or network.
+crates/ripr/tests/typescript_paths_case_variant.rs|use std::process::Command|1|typescript-tests|Import for the two fixed git and ripr invocations above.
