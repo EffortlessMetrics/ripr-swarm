@@ -1286,10 +1286,17 @@ fn invisibility_operands(oracle_text: &str, test_body: &str) -> Vec<ResolvedOper
 /// return-width guard; a return type that does not spell it (an alias)
 /// refuses. A `bool` payload names no width: its caller guards it with
 /// [`bool_payload_operand_range`] or leaves it unread (#16400).
+/// #17347: any other shared one-argument call (`level(n)` to
+/// `level(n.min(4))`) is peeled the same way under its parameters' shared
+/// integer type; see [`call_wrapper_peel`].
 fn shared_constructor_payloads(current: &str, baseline: &str) -> Option<(String, String)> {
-    let (current_constructor, current_payload) = constructor_payload_function(current)?;
-    let (baseline_constructor, baseline_payload) = constructor_payload_function(baseline)?;
-    (current_constructor == baseline_constructor).then_some((current_payload, baseline_payload))
+    let constructor_peel = || {
+        let (current_constructor, current_payload) = constructor_payload_function(current)?;
+        let (baseline_constructor, baseline_payload) = constructor_payload_function(baseline)?;
+        (current_constructor == baseline_constructor).then_some((current_payload, baseline_payload))
+    };
+    constructor_peel()
+        .or_else(|| call_wrapper_peel::shared_call_wrapper_payloads(current, baseline))
 }
 
 /// The one declared integer width every parameter of a rebuilt `-> bool`
@@ -2318,6 +2325,7 @@ impl FoldPlan {
 
 mod branch_index;
 mod branch_line;
+mod call_wrapper_peel;
 mod owner_fold;
 mod tuple_guard;
 pub(in crate::analysis) use branch_line::skipped_branch_change;

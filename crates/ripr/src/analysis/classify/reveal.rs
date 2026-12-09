@@ -3353,6 +3353,26 @@ fn analyze_related_assertions(
                     )
                     .1;
             }
+            // #17327: in a test that calls the owner itself, a shared name
+            // confirms a value probe only in an assertion that names a call
+            // of the owner or a local that may hold its value there
+            // (`let _ = v.is_stable(); assert_eq!(v.major, 1)` does not).
+            if has_token_match
+                && super::discarded_owner_value::token_match_misses_owner_value(
+                    &probe.family,
+                    *reason,
+                    test,
+                    &assertion.text,
+                    match_context.owner_callee.map(|name| {
+                        super::discarded_owner_value::OwnerName {
+                            name,
+                            impl_type: override_owner.as_ref().and_then(|owner| owner.impl_type()),
+                        }
+                    }),
+                )
+            {
+                has_token_match = false;
+            }
             // RIPR-SPEC-0035 / #5830: an equality whose expected side is
             // computed through the changed owner moves with it, so it
             // neither pins the value nor confirms observation.

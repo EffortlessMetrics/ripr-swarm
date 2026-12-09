@@ -150,7 +150,10 @@ pub(crate) fn one_line_function_body(line_text: &str) -> &str {
 /// the historical `Predicate` / `Control` fallback but are marked
 /// non-specific so later repair guidance does not invent discriminators.
 pub(crate) fn classify_probe_shape_detail(line_text: &str) -> TypeScriptProbeShape {
-    let trimmed = one_line_function_body(line_text).trim_start();
+    // A one-line function is read by its first statement without the
+    // function's closing brace: `return a >= 1; }` is the returned comparison
+    // `return a >= 1;`, as it would be on its own line (#17361).
+    let trimmed = one_line_function_first_statement(line_text).trim_start();
     // Strip a leading `} ` (e.g., `} else if (...)`, `} else {`) so the
     // dedicated-keyword check still fires on close-brace-continuation
     // shapes that are common in JavaScript-style if/else ladders.
@@ -611,7 +614,7 @@ pub(crate) fn typescript_boundary_discriminator_with_shape(
 ) -> Option<(String, bool)> {
     // Only the condition of `return cond ? a : b` is the boundary; a
     // comparison inside an arm is not what selects the branch.
-    let line_text = one_line_function_body(line_text);
+    let line_text = one_line_function_first_statement(line_text);
     let expression = return_predicate_condition(line_text.trim())
         .map(str::to_string)
         .unwrap_or_else(|| strip_typescript_control_prefix(line_text));
