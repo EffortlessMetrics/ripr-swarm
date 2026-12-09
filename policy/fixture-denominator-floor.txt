@@ -2272,6 +2272,7 @@ golden fixtures/typescript_constructor_callback_no_path/expected human.txt
 golden fixtures/typescript_disabled/expected human.txt
 golden fixtures/typescript_dynamic_assertion_unresolved/expected human-full.txt human.txt
 golden fixtures/typescript_effect_owner_alias/expected human-full.txt human.txt
+golden fixtures/typescript_effect_owner_result_derived_values/expected human-full.txt human.txt
 golden fixtures/typescript_effect_owner_result_local_alias/expected human-full.txt human.txt
 golden fixtures/typescript_effect_probe_shapes/expected human.txt
 golden fixtures/typescript_empty_each/expected human-full.txt human.txt
