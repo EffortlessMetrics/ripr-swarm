@@ -7,8 +7,9 @@
 //! (gate, baseline delta, RIPR Zero status, PR guidance, agent receipt and
 //! history), a gap decision ledger, coverage and recommendation-calibration
 //! inputs written here, and inputs that fail to parse. Every run's record is
-//! validated, and the runs are checked to reach each route source, count
-//! source, coverage state and status the schema distinguishes.
+//! validated, and the runs are checked to reach each of the five route
+//! sources, each count source, coverage state and status the schema
+//! distinguishes.
 
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -127,7 +128,7 @@ fn recorded_ledgers() -> Result<Vec<(String, Value)>, String> {
     let root = workspace("forms")?;
     let collected = (|| {
         let mut documents = Vec::new();
-        let runs: [(&str, &[&str]); 5] = [
+        let runs: [(&str, &[&str]); 7] = [
             (
                 "mixed",
                 &[
@@ -196,6 +197,32 @@ fn recorded_ledgers() -> Result<Vec<(String, Value)>, String> {
                     "HEAD",
                     "--pr-guidance",
                     "in/comments.json",
+                ],
+            ),
+            (
+                "gate",
+                &[
+                    "--pr-number",
+                    "10",
+                    "--base",
+                    "main",
+                    "--head",
+                    "HEAD",
+                    "--gate",
+                    "in/gate-decision.json",
+                ],
+            ),
+            (
+                "baseline-delta",
+                &[
+                    "--pr-number",
+                    "11",
+                    "--base",
+                    "main",
+                    "--head",
+                    "HEAD",
+                    "--baseline-delta",
+                    "in/baseline-debt-delta.json",
                 ],
             ),
             (
@@ -307,7 +334,13 @@ fn recorded_pr_evidence_ledgers_conform_to_the_published_schema() -> Result<(), 
         ),
         (
             "/top_repair_route/source",
-            &["gap_decision_ledger", "pr_guidance", "ripr_zero_status"],
+            &[
+                "baseline_debt_delta",
+                "gap_decision_ledger",
+                "gate_decision",
+                "pr_guidance",
+                "ripr_zero_status",
+            ],
         ),
         ("/history/trend", &["improving", "unknown"]),
         ("/repair_receipts/1/source", &["recommendation_calibration"]),
@@ -411,9 +444,9 @@ fn published_ledger_schema_rejects_documents_it_forbids() -> Result<(), String> 
             |doc| doc["waivers"][0]["age_prs"] = json!(0),
         ),
         (
-            "an unknown receipt lifecycle state",
-            "ledger.repair_receipts[0].receipt_state",
-            |doc| doc["repair_receipts"][0]["receipt_state"] = json!("receipt_verified"),
+            "an agent-receipt row whose movement source is not the receipt",
+            "ledger.repair_receipts[0].static_movement.source",
+            |doc| doc["repair_receipts"][0]["static_movement"]["source"] = json!("history"),
         ),
         ("a repeated label", "ledger.pr.labels[1]", |doc| {
             doc["pr"]["labels"] = json!(["ripr-waive", "ripr-waive"])
@@ -427,8 +460,37 @@ fn published_ledger_schema_rejects_documents_it_forbids() -> Result<(), String> 
     for (label, location, mutate) in mixed_cases {
         rejects(mixed, &schema, label, location, mutate)?;
     }
+    rejects(
+        mixed,
+        &schema,
+        "an unknown trend over recorded history",
+        "ledger.history.trend",
+        |doc| doc["history"]["trend"] = json!("unknown"),
+    )?;
     let unmeasured = find("pr-guidance")?;
-    let unmeasured_cases: [Case; 4] = [
+    let unmeasured_cases: [Case; 7] = [
+        (
+            "an unmeasured RIPR Zero state",
+            "ledger.movement.ripr_zero_state",
+            |doc| doc["movement"]["ripr_zero_state"] = json!("not_yet"),
+        ),
+        (
+            "a RIPR Zero count source without that input",
+            "ledger.inputs.ripr_zero_status",
+            |doc| doc["movement"]["count_source"] = json!("ripr_zero_status"),
+        ),
+        (
+            "a repair receipt without a receipt input",
+            "ledger.repair_receipts",
+            |doc| {
+                doc["repair_receipts"] = json!([{
+                    "source": "agent_receipt", "canonical_gap_id": null, "seam_id": "s",
+                    "receipt_state": "receipt_found",
+                    "static_movement": {"state": "improved", "source": "agent_receipt", "artifact": "r.json"},
+                    "focused_test": null, "receipt": "r.json"
+                }])
+            },
+        ),
         (
             "an unmeasured count that is not zero",
             "ledger.movement.baseline_still_present",
@@ -459,9 +521,24 @@ fn published_ledger_schema_rejects_documents_it_forbids() -> Result<(), String> 
     rejects(
         calibrated,
         &schema,
+        "an unknown lifecycle state on a calibration row",
+        "ledger.repair_receipts[1].receipt_state",
+        |doc| doc["repair_receipts"][1]["receipt_state"] = json!("receipt_verified"),
+    )?;
+    rejects(
+        calibrated,
+        &schema,
         "a calibration row whose lifecycle state disagrees with its movement",
         "ledger.repair_receipts[1].receipt_state",
         |doc| doc["repair_receipts"][1]["receipt_state"] = json!("receipt_movement_improved"),
+    )?;
+    let incomplete = find("unparsable-gate")?;
+    rejects(
+        incomplete,
+        &schema,
+        "a repair route on an incomplete record",
+        "ledger.top_repair_route",
+        |doc| doc["top_repair_route"] = json!({"source": "pr_guidance"}),
     )?;
     let empty_history = find("zero-status")?;
     rejects(

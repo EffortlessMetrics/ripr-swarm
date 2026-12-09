@@ -395,7 +395,7 @@ pub(crate) const VERIFICATION_CORPUS_BINDINGS: &[Binding] = &[
         schema_path: "schemas/ripr/pr-evidence-ledger.schema.json",
         pointer: None,
         corpus: Corpus::Authority(
-            "narrower authority: recorded_pr_evidence_ledgers_conform_to_the_published_schema in crates/ripr/tests/pr_evidence_ledger_json_schema.rs validates the --out and --out-jsonl records of five real ripr pr-ledger record runs and checks they reach each status, count source, coverage state and three route sources, and published_ledger_schema_rejects_documents_it_forbids is the negative experiment; the record carries a wall-clock generated_at, so the committed captures are edge fixtures",
+            "narrower authority: recorded_pr_evidence_ledgers_conform_to_the_published_schema in crates/ripr/tests/pr_evidence_ledger_json_schema.rs validates the --out and --out-jsonl records of seven real ripr pr-ledger record runs and checks they reach each status, count source, coverage state and route source, and published_ledger_schema_rejects_documents_it_forbids is the negative experiment; records depend on the supplied inputs, so the committed captures are edge fixtures beside the renderer golden",
         ),
         edge_fixtures: &[
             "tests/fixtures/verification/ripr/pr-evidence-ledger.valid.json",
