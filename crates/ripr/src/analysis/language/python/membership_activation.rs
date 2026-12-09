@@ -42,11 +42,17 @@
 //! elements inside a display an `in` comparison owns whose old side cannot be
 //! paired withholds credit the same way.
 //!
+//! A subject that is a local bound once, before the comparison, to a read of
+//! the process environment (`os.environ.get(...)`, `os.getenv(...)`,
+//! `os.environ[...]`) is set by tests through `monkeypatch.setenv` or
+//! `mock.patch.dict(os.environ, ...)`, which this rule does not read as
+//! inputs: it withholds credit and names the first altered member (#17643).
+//!
 //! Not engaged, so the existing verdict stands: a whole-collection
 //! replacement with nothing else changed, a non-literal or computed display,
-//! a subject that is not a parameter or one of the transforms above (an
-//! alias, `self.attr`, `cfg["key"]`), a source that does not parse, and a
-//! `match` arm.
+//! a subject that is not a parameter, an environment-read local or one of the
+//! transforms above (an alias, `self.attr`, `cfg["key"]`), a source that does
+//! not parse, and a `match` arm.
 
 use super::PythonOwner;
 use super::assertion_selection::PythonAssertionFocus;
@@ -306,7 +312,15 @@ fn member_gap(
         .iter()
         .any(|parameter| parameter.name == subject)
     {
-        return None;
+        // #17643: a local read once from the process environment takes the
+        // value a test sets with `monkeypatch.setenv` or
+        // `mock.patch.dict(os.environ, ...)`. Those settings are not read as
+        // inputs here, so no test input is placed on the altered members.
+        if !environment_subject(owner, owner_source, new.lines.0 - 1, subject) {
+            return None;
+        }
+        let altered = altered_members(&old.members, &new.members)?;
+        return Some(environment_gap(new, altered.first()));
     }
     let unreadable = old
         .members
@@ -391,6 +405,73 @@ fn forced_gap(site: &Site, first: Option<&Member>, why: &str) -> PythonBoundaryE
             "The edit changes the members of a literal `{subject} {operator}` collection, and {why}{}",
             first
                 .map(|member| format!(". Add a test case that passes {}", member.text))
+                .unwrap_or_default()
+        ),
+    }
+}
+
+/// Whether `subject` is a local the owner binds exactly once, before the
+/// comparison on line index `compare_index` and outside a loop, to a read of
+/// the process environment: `os.environ.get(...)`, `os.getenv(...)` or
+/// `os.environ[...]`, optionally followed by a method chain.
+fn environment_subject(
+    owner: &PythonOwner,
+    owner_source: &str,
+    compare_index: usize,
+    subject: &str,
+) -> bool {
+    let bindings = owner_binding_lines(owner_source, owner, subject);
+    let [(index, line)] = bindings.as_slice() else {
+        return false;
+    };
+    if *index >= compare_index {
+        return false;
+    }
+    let Some(rest) = line.strip_prefix(subject) else {
+        return false;
+    };
+    let rest = rest.trim_start();
+    // An annotated binding (`value: str = os.environ.get(...)`) binds the
+    // same value; skip the annotation up to its `=`.
+    match rest.strip_prefix(':') {
+        Some(annotated) => annotated
+            .find('=')
+            .is_some_and(|at| environment_read(&annotated[at..])),
+        None => environment_read(rest),
+    }
+}
+
+/// Whether `rest` (starting at the binding's `=`) assigns a read of the
+/// process environment.
+fn environment_read(rest: &str) -> bool {
+    let Some(value) = rest.strip_prefix('=') else {
+        return false;
+    };
+    let value = value.trim_start();
+    !value.starts_with('=')
+        && ["os.environ.get(", "os.getenv(", "os.environ["]
+            .iter()
+            .any(|read| value.starts_with(read))
+}
+
+/// A gap that withholds `exposed` for a subject read from the environment,
+/// naming `first` as the discriminator when one is readable.
+fn environment_gap(site: &Site, first: Option<&Member>) -> PythonBoundaryEvidence {
+    let subject = subject_text(site);
+    let operator = if site.negated { "not in" } else { "in" };
+    PythonBoundaryEvidence {
+        activation: BoundaryActivation::Missing,
+        observed_calls: Default::default(),
+        discriminator: first.map(|member| format!("{subject} == {}", member.text)),
+        observed_values: Vec::new(),
+        reason: format!(
+            "The edit changes the members of a literal `{subject} {operator}` collection whose subject `{}` is read from the environment, and the environment values tests set are not read as inputs, so no test input is placed on the altered members{}",
+            site.parameter,
+            first
+                .map(|member| format!(
+                    ". Add a test case whose environment makes `{subject}` equal {}",
+                    member.text
+                ))
                 .unwrap_or_default()
         ),
     }
