@@ -1247,11 +1247,11 @@ fn sanitize_lone_surrogates_in_json_string(text: &str) -> Option<String> {
                 out.truncate(mark);
                 out.push_str("\\uFFFD");
             }
-            out.push(bytes[index] as char);
+            out.push('\\');
             index += 1;
-            if index < bytes.len() {
-                out.push(bytes[index] as char);
-                index += 1;
+            if let Some(ch) = text[index..].chars().next() {
+                out.push(ch);
+                index += ch.len_utf8();
             }
             continue;
         }
@@ -3734,6 +3734,13 @@ mod tests {
             .ok_or("high-then-ascii statusReason must parse")?;
         assert!(ascii_reason.contains('\u{FFFD}'), "{ascii_reason}");
         assert!(ascii_reason.contains('A'), "{ascii_reason}");
+        let backslash_utf8 = dir.join("backslash-utf8.json");
+        fs::write(
+            &backslash_utf8,
+            r#"{"files":{"src/a.ts":{"source":"x","mutants":[{"id":"1","mutatorName":"M","replacement":"y","location":{"start":{"line":1,"column":1},"end":{"line":1,"column":2}},"status":"Killed","statusReason":"\\é"}]}}}"#, // ripr-allow: static-language: Stryker fixture status
+        )
+        .map_err(|err| err.to_string())?;
+        let _ = read_stryker_json(&backslash_utf8);
         let not_json = dir.join("not-json.txt");
         fs::write(&not_json, "not json").map_err(|err| err.to_string())?;
         let error = validate_stryker_report(&not_json)
