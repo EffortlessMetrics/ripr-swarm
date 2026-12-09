@@ -18227,6 +18227,13 @@ pub(super) fn unit_struct_value(
                             .strip_suffix('(')
                             .is_some_and(|call| call.trim_end().ends_with("Box::new"))
                             && after.starts_with(')'))
+                        // #17538: a test module's `use super::name;` in the
+                        // declaring file. With the one workspace declaration
+                        // and every other spelling inert, `super::name` can
+                        // only be that struct; it names no new item.
+                        || (file.as_path() == test_file
+                            && after.starts_with(';')
+                            && is_plain_super_import(before))
                 }
                 _ => false,
             };
@@ -18236,6 +18243,29 @@ pub(super) fn unit_struct_value(
         }
     }
     declared_in_test_file == 1
+}
+
+/// Whether the masked text `before` a name ends in exactly `use super::` (no
+/// `pub`, braces, rename or longer path): the import statement
+/// `use super::name;` once the caller has seen the `;` after the name.
+fn is_plain_super_import(before: &str) -> bool {
+    let Some(head) = before.strip_suffix("::") else {
+        return false;
+    };
+    let Some(head) = head.trim_end().strip_suffix("super") else {
+        return false;
+    };
+    let Some(head) = head.trim_end().strip_suffix("use") else {
+        return false;
+    };
+    // `use` is a whole word that starts a statement or item.
+    head.is_empty()
+        || head
+            .trim_end()
+            .chars()
+            .next_back()
+            .is_none_or(|ch| matches!(ch, ';' | '{' | '}' | ']'))
+            && head.chars().next_back().is_some_and(char::is_whitespace)
 }
 
 /// Whether bare `name` in the test's module is a variant of the one workspace enum
