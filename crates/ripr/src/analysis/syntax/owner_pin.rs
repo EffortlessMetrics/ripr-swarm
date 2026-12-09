@@ -8037,14 +8037,6 @@ fn conditional_construct(node: &SyntaxNode, child: &SyntaxNode) -> &'static str 
     }
 }
 
-/// The non-empty array of constant rows `table` iterates, per [`row_array`].
-/// A row is constant when every leaf is a literal, a variant or tuple-struct
-/// constructor, or `vec![..]` of literal tokens: it cannot call the owner,
-/// so an expected value in the row is never the owner's own output.
-fn constant_row_array(table: &ast::ForExpr, function: &ast::Fn) -> Option<ast::ArrayExpr> {
-    row_array(table, function, constant_rows)
-}
-
 /// The array `table` iterates when `rows_hold` accepts it: written inline
 /// (`for row in [..]`, `&[..]`) or bound once by a plain `let` in the
 /// statement list that holds the loop and named nowhere else in the test.
@@ -8728,6 +8720,8 @@ fn skip_list(source: &str, name: &str) -> Option<Vec<String>> {
         .collect()
 }
 
+/// Every leaf is a literal, a variant or tuple-struct constructor, or a
+/// literal `vec!`, so no expected value comes from calling the owner.
 fn constant_rows(rows: &ast::ArrayExpr) -> bool {
     non_empty_rows(rows) && rows.exprs().all(|row| constant_value(&row))
 }
