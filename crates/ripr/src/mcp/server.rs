@@ -63,7 +63,7 @@ impl McpServer {
         // discloses a language gate the analysis does not have.
         let profile = workspace::SessionProfile::resolve(analysis_root.as_deref());
         let session = workspace::WorkspaceSession {
-            workspace_failure: workspace::available_root(analysis_root.as_deref()).err(),
+            workspace_failure: workspace::available_root(analysis_root.as_deref(), &status).err(),
             ..Default::default()
         };
         let mut server = Self {
@@ -152,7 +152,7 @@ impl McpServer {
                 })),
             ));
         }
-        let root = match workspace::available_root(self.analysis_root.as_deref()) {
+        let root = match workspace::available_root(self.analysis_root.as_deref(), &self.status) {
             Ok(root) => root.to_path_buf(),
             Err(failure) => {
                 return self.typed_failure(failure, workspace::REFRESH_SCHEMA_VERSION);
@@ -370,7 +370,18 @@ impl McpServer {
         let canonical_id = required_string_argument(&arguments, "canonical_id")?;
         let requested = optional_snapshot_id_argument(&arguments)?;
         let session = self.session.lock().await;
-        match session.get_gap_with_recovery(&canonical_id, requested.as_deref()) {
+        let root = self.analysis_root.as_deref();
+        match session
+            .get_gap_with_recovery(&canonical_id, requested.as_deref())
+            .and_then(|read| {
+                session.require_item_sources_unchanged(
+                    root,
+                    &canonical_id,
+                    requested.as_deref(),
+                    "gap evidence",
+                )?;
+                Ok(read)
+            }) {
             Ok((document, recovery)) => self.bounded_tool_result(
                 document,
                 gaps::GAP_SCHEMA_VERSION,
@@ -391,8 +402,18 @@ impl McpServer {
         max_envelope_bytes: usize,
     ) -> Result<ReadResourceResponse, ErrorData> {
         let session = self.session.lock().await;
-        let result =
-            resource_id_document(canonical_id, |id| session.get_gap_with_recovery(id, None));
+        let root = self.analysis_root.as_deref();
+        // The drift check runs on the id the lookup resolved, after the
+        // percent-decoding ambiguity check, so it cannot mask an ambiguity.
+        let result = resource_id_document(canonical_id, |id| {
+            session
+                .get_gap_with_recovery(id, None)
+                .map(|read| (id.to_owned(), read))
+        })
+        .and_then(|(id, read)| {
+            session.require_item_sources_unchanged(root, &id, None, "gap evidence")?;
+            Ok(read)
+        });
         match result {
             Ok((document, recovery)) => {
                 self.resource_result(document, uri, &recovery, max_envelope_bytes)
@@ -410,7 +431,18 @@ impl McpServer {
         let canonical_id = required_string_argument(&arguments, "canonical_id")?;
         let requested = optional_snapshot_id_argument(&arguments)?;
         let session = self.session.lock().await;
-        match session.get_limitation(&canonical_id, requested.as_deref()) {
+        let root = self.analysis_root.as_deref();
+        match session
+            .get_limitation(&canonical_id, requested.as_deref())
+            .and_then(|document| {
+                session.require_item_sources_unchanged(
+                    root,
+                    &canonical_id,
+                    requested.as_deref(),
+                    "gap limitation",
+                )?;
+                Ok(document)
+            }) {
             Ok(document) => self.bounded_tool_result(
                 document,
                 gaps::LIMITATION_SCHEMA_VERSION,
@@ -430,7 +462,16 @@ impl McpServer {
         max_envelope_bytes: usize,
     ) -> Result<ReadResourceResponse, ErrorData> {
         let session = self.session.lock().await;
-        let result = resource_id_document(canonical_id, |id| session.get_limitation(id, None));
+        let root = self.analysis_root.as_deref();
+        let result = resource_id_document(canonical_id, |id| {
+            session
+                .get_limitation(id, None)
+                .map(|document| (id.to_owned(), document))
+        })
+        .and_then(|(id, document)| {
+            session.require_item_sources_unchanged(root, &id, None, "gap limitation")?;
+            Ok(document)
+        });
         match result {
             Ok(document) => self.resource_result(
                 document,
