@@ -44,6 +44,24 @@ use oxc_ast::ast::{
 use oxc_ast_visit::{Visit, walk};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+/// The stable local factory and how its product can consume a callback (#18334).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+pub(crate) struct CallbackFactory {
+    pub(crate) name: String,
+    pub(crate) result: CallbackProductKind,
+    /// A local wrapper proved to return the original callback product.
+    #[serde(deserialize_with = "serde::Deserialize::deserialize")]
+    pub(crate) decorator: Option<String>,
+}
+
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
+pub(crate) enum CallbackProductKind {
+    Callback,
+    MatcherObject,
+}
+
 /// Maximum call edges followed from an exported entry to the owner. Matches
 /// the Rust helper-owner graph bound (`HELPER_OWNER_CALL_GRAPH_MAX_HOPS`).
 pub(crate) const MODULE_ENTRY_MAX_HOPS: usize = 3;
@@ -106,9 +124,11 @@ pub(crate) struct TypeScriptModuleEntry {
     /// modeled, so such reach is never more than unknown.
     #[serde(default)]
     pub(crate) closure: bool,
-    /// Local factories crossed by a callback product (#18334). An optional
-    /// outer wrapper returns its argument with additional methods.
-    pub(crate) callback_factories: Vec<String>,
+    /// The local factory in `export const entry = factory(owner)` (#18334).
+    /// A test can pass the product on without ever calling it by name.
+    // A null field records a checked non-product. Missing metadata is stale.
+    #[serde(deserialize_with = "serde::Deserialize::deserialize")]
+    pub(crate) callback_factory: Option<CallbackFactory>,
     /// `true` when the entry is the module's CommonJS whole export
     /// (`module.exports = other`, `export = other`, #16369): a test binds it
     /// with `const other = require(...)`, so its stand-in is a CommonJS whole
@@ -194,14 +214,14 @@ struct ModuleNode<'s> {
     /// Factory whose returned function this node's value is (`const p = f()`).
     /// Borrowed from an AST atom — no per-node allocation (#10087).
     factory: Option<&'s str>,
-    /// Bare arguments of a call that initializes a constant.
-    callback_arguments: Vec<&'s str>,
-    /// The inner factory and callback in `wrapper(factory(callback))`.
+    /// Sole bare argument of a call that initializes a constant.
+    callback_argument: Option<&'s str>,
+    /// The inner factory and its argument in `outer(inner(callback))`.
     wrapped_callback: Option<(&'s str, &'s str)>,
-    /// A synchronous function which returns Object.assign(its_parameter, methods).
+    /// A synchronous decorator returning Object.assign(input, methods).
     decorates_argument: bool,
-    /// The returned value is the callback, or an object/closure retaining it.
-    returns_callback_product: bool,
+    /// Form of the callback-bearing value returned by this factory.
+    callback_result: Option<CallbackProductKind>,
     /// Function texts the declaration returns directly, when it is a factory.
     returned_texts: Vec<CallText<'s>>,
     /// Names the declaration's code references (#13592): every identifier
@@ -549,32 +569,34 @@ pub(crate) fn module_entries_and_outbound<'a>(
             // export already reaches by calls, and each export is visited
             // once, so no entry here duplicates another.
             let owner_entries = entries.entry(reached.to_string()).or_default();
-            let mut callback_factories = Vec::new();
-            if let Some(node) = nodes.get(local.as_str())
-                && !reassigned.contains(local.as_str())
-                && let Some(outer) = node.factory
-                && !reassigned.contains(outer)
-                && let Some(wrapper) = nodes.get(outer)
-                && !wrapper.call_texts.is_empty()
-            {
-                if node.callback_arguments.contains(&reached) {
-                    callback_factories.push(outer.to_owned());
-                } else if let Some((inner, callback)) = node.wrapped_callback
-                    && callback == reached
-                    && wrapper.decorates_argument
-                    && !reassigned.contains(inner)
-                    && nodes
-                        .get(inner)
-                        .is_some_and(|inner| inner.returns_callback_product)
-                    && *intrinsic_assign.get_or_init(|| object_assign_is_unmodified(source))
-                {
-                    callback_factories.extend([outer.to_owned(), inner.to_owned()]);
+            let callback_factory = nodes.get(local.as_str()).and_then(|node| {
+                let outer = node.factory?;
+                if reassigned.contains(outer) || reassigned.contains(local.as_str()) {
+                    return None;
                 }
-            }
+                let (factory, decorator) = if node.callback_argument == Some(reached) {
+                    (outer, None)
+                } else {
+                    let (inner, callback) = node.wrapped_callback?;
+                    if callback != reached
+                        || reassigned.contains(inner)
+                        || !nodes.get(outer)?.decorates_argument
+                        || !*intrinsic_assign.get_or_init(|| object_assign_is_unmodified(source))
+                    {
+                        return None;
+                    }
+                    (inner, Some(outer.to_owned()))
+                };
+                Some(CallbackFactory {
+                    name: factory.to_owned(),
+                    result: nodes.get(factory)?.callback_result?,
+                    decorator,
+                })
+            });
             owner_entries.extend(exported.iter().map(|entry| TypeScriptModuleEntry {
                 hops: u8::try_from(hops).unwrap_or(u8::MAX),
                 closure: true,
-                callback_factories: callback_factories.clone(),
+                callback_factory: callback_factory.clone(),
                 ..entry.clone()
             }));
         }
@@ -772,7 +794,7 @@ fn export_entry(exported: &str) -> TypeScriptModuleEntry {
         hops: 0,
         cross_module: None,
         closure: false,
-        callback_factories: Vec::new(),
+        callback_factory: None,
         commonjs_whole: false,
     }
 }
@@ -806,13 +828,11 @@ fn collect_function_as<'a>(
     let dormant = returned_generators(&body.statements);
     add_function_node(name, func.span, &returned, &dormant, source, nodes);
     if !func.r#async
-        && let [Statement::ReturnStatement(ret)] = body.statements.as_slice()
-        && let Some(result) = ret.argument.as_ref().map(unwrap_type_wrappers)
-        && let Some(param) = sole_parameter(&func.params)
         && let Some(node) = nodes.get_mut(name)
     {
-        node.decorates_argument = decorates_argument(param, result);
-        node.returns_callback_product = returns_callback_product(param, result);
+        let result = single_return(&body.statements);
+        node.callback_result = callback_result(&func.params, result);
+        node.decorates_argument = decorates_argument(&func.params, result);
     }
     add_function_references(name, &func.params, body, &returned, &dormant, nodes);
     // A named function expression binds its own name inside its body
@@ -829,10 +849,53 @@ fn collect_function_as<'a>(
     true
 }
 
+fn collect_arrow_as<'a>(
+    arrow: &'a ArrowFunctionExpression<'a>,
+    name: &'a str,
+    source: &'a str,
+    nodes: &mut BTreeMap<&'a str, ModuleNode<'a>>,
+) {
+    let (returned, dormant) = if arrow.expression {
+        // `(m) => (...args) => ...`: the expression body is the returned value.
+        let body = arrow_expression_body(arrow);
+        (
+            body.and_then(function_span).into_iter().collect(),
+            body.and_then(generator_span).into_iter().collect(),
+        )
+    } else {
+        (
+            returned_functions(&arrow.body.statements),
+            returned_generators(&arrow.body.statements),
+        )
+    };
+    add_function_node(name, arrow.span, &returned, &dormant, source, nodes);
+    if !arrow.r#async
+        && let Some(node) = nodes.get_mut(name)
+    {
+        let result = if arrow.expression {
+            arrow_expression_body(arrow)
+        } else {
+            single_return(&arrow.body.statements)
+        };
+        node.callback_result = callback_result(&arrow.params, result);
+        node.decorates_argument = decorates_argument(&arrow.params, result);
+    }
+    add_function_references(name, &arrow.params, &arrow.body, &returned, &dormant, nodes);
+}
+
 /// A one-return decorator preserves the identity of its sole input. A
 /// spread, getter or computed property can run code or replace the
 /// callback protocol, so only plain methods closing over that input count.
-fn decorates_argument<'a>(param: &str, result: &'a Expression<'a>) -> bool {
+fn decorates_argument<'a>(
+    params: &'a FormalParameters<'a>,
+    result: Option<&'a Expression<'a>>,
+) -> bool {
+    let Some(param) = sole_parameter(params) else {
+        return false;
+    };
+    let Some(result) = result.map(unwrap_type_wrappers) else {
+        return false;
+    };
     let Expression::CallExpression(call) = result else {
         return false;
     };
@@ -867,32 +930,10 @@ fn decorates_argument<'a>(param: &str, result: &'a Expression<'a>) -> bool {
         {
             return false;
         }
-        references_parameter(param, &prop.value)
+        let mut references = References::default();
+        references.visit_expression(&prop.value);
+        references.referenced.contains(&param) && !references.bound.contains(param)
     })
-}
-
-fn sole_parameter<'a>(params: &'a FormalParameters<'a>) -> Option<&'a str> {
-    let [param] = params.items.as_slice() else {
-        return None;
-    };
-    if params.rest.is_some() || param.initializer.is_some() {
-        return None;
-    }
-    binding_identifier_name(&param.pattern)
-}
-
-/// Object.assign boxes primitives. Require an object that actually captures
-/// the callback, or the callback itself, before relying on the target's identity.
-fn returns_callback_product<'a>(param: &str, result: &'a Expression<'a>) -> bool {
-    matches!(result, Expression::Identifier(id) if id.name == param)
-        || (matches!(result, Expression::ObjectExpression(_)) || function_span(result).is_some())
-            && references_parameter(param, result)
-}
-
-fn references_parameter<'a>(param: &str, expression: &'a Expression<'a>) -> bool {
-    let mut refs = References::default();
-    refs.visit_expression(expression);
-    refs.referenced.contains(&param) && !refs.bound.contains(param)
 }
 
 /// Only direct calls to the intrinsic can use this whole-module shortcut.
@@ -915,43 +956,62 @@ fn object_assign_is_unmodified(source: &str) -> bool {
             })
 }
 
-fn collect_arrow_as<'a>(
-    arrow: &'a ArrowFunctionExpression<'a>,
-    name: &'a str,
-    source: &'a str,
-    nodes: &mut BTreeMap<&'a str, ModuleNode<'a>>,
-) {
-    let (returned, dormant) = if arrow.expression {
-        // `(m) => (...args) => ...`: the expression body is the returned value.
-        let body = arrow_expression_body(arrow);
-        (
-            body.and_then(function_span).into_iter().collect(),
-            body.and_then(generator_span).into_iter().collect(),
-        )
-    } else {
-        (
-            returned_functions(&arrow.body.statements),
-            returned_generators(&arrow.body.statements),
-        )
+fn single_return<'a>(statements: &'a [Statement<'a>]) -> Option<&'a Expression<'a>> {
+    let [Statement::ReturnStatement(ret)] = statements else {
+        return None;
     };
-    add_function_node(name, arrow.span, &returned, &dormant, source, nodes);
-    add_function_references(name, &arrow.params, &arrow.body, &returned, &dormant, nodes);
-    if !arrow.r#async
-        && let Some(param) = sole_parameter(&arrow.params)
-    {
-        let result = if arrow.expression {
-            arrow_expression_body(arrow)
-        } else if let [Statement::ReturnStatement(ret)] = arrow.body.statements.as_slice() {
-            ret.argument.as_ref()
-        } else {
-            None
-        };
-        if let Some(result) = result.map(unwrap_type_wrappers)
-            && let Some(node) = nodes.get_mut(name)
-        {
-            node.returns_callback_product = returns_callback_product(param, result);
-        }
+    ret.argument.as_ref()
+}
+
+fn sole_parameter<'a>(params: &'a FormalParameters<'a>) -> Option<&'a str> {
+    let [param] = params.items.as_slice() else {
+        return None;
+    };
+    if params.rest.is_some() || param.initializer.is_some() {
+        return None;
     }
+    binding_identifier_name(&param.pattern)
+}
+
+/// An array method can invoke a returned callback, but an object retaining
+/// that callback needs a pattern consumer. Ignore a factory that discarded it.
+fn callback_result<'a>(
+    params: &'a FormalParameters<'a>,
+    result: Option<&'a Expression<'a>>,
+) -> Option<CallbackProductKind> {
+    let param = sole_parameter(params)?;
+    let result = unwrap_type_wrappers(result?);
+    if matches!(result, Expression::Identifier(id) if id.name == param) {
+        return Some(CallbackProductKind::Callback);
+    }
+    if !matches!(result, Expression::ObjectExpression(_)) {
+        return None;
+    }
+    struct Invocation<'p> {
+        parameter: &'p str,
+        called: bool,
+        rebound: bool,
+    }
+    impl<'a> Visit<'a> for Invocation<'_> {
+        fn visit_call_expression(&mut self, call: &oxc_ast::ast::CallExpression<'a>) {
+            self.called |=
+                matches!(&call.callee, Expression::Identifier(id) if id.name == self.parameter);
+            walk::walk_call_expression(self, call);
+        }
+
+        fn visit_binding_identifier(&mut self, id: &BindingIdentifier<'a>) {
+            self.rebound |= id.name == self.parameter;
+        }
+
+        fn visit_ts_type(&mut self, _it: &TSType<'a>) {}
+    }
+    let mut invocation = Invocation {
+        parameter: param,
+        called: false,
+        rebound: false,
+    };
+    invocation.visit_expression(result);
+    (invocation.called && !invocation.rebound).then_some(CallbackProductKind::MatcherObject)
 }
 
 /// A function node: its own calls exclude the functions it returns, which
@@ -1073,22 +1133,20 @@ fn collect_variables<'a>(
                 let node = nodes.entry(name).or_default();
                 node.factory = Some(callee.name.as_str());
                 if is_const && !call.optional {
-                    if let [Argument::CallExpression(inner)] = call.arguments.as_slice()
-                        && !inner.optional
-                        && let Expression::Identifier(factory) = &inner.callee
-                        && let [Argument::Identifier(callback)] = inner.arguments.as_slice()
-                    {
-                        node.wrapped_callback =
-                            Some((factory.name.as_str(), callback.name.as_str()));
-                    }
-                    node.callback_arguments
-                        .extend(call.arguments.iter().filter_map(|arg| {
-                            if let Argument::Identifier(id) = arg {
-                                Some(id.name.as_str())
-                            } else {
-                                None
+                    match call.arguments.as_slice() {
+                        [Argument::Identifier(id)] => {
+                            node.callback_argument = Some(id.name.as_str())
+                        }
+                        [Argument::CallExpression(inner)] if !inner.optional => {
+                            if let Expression::Identifier(factory) = &inner.callee
+                                && let [Argument::Identifier(callback)] = inner.arguments.as_slice()
+                            {
+                                node.wrapped_callback =
+                                    Some((factory.name.as_str(), callback.name.as_str()));
                             }
-                        }));
+                        }
+                        _ => {}
+                    }
                 }
                 // The callee and every argument (callbacks included) are
                 // closure references of the built value (#13592).

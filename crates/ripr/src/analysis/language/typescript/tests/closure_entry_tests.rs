@@ -230,7 +230,7 @@ fn callback_product_finding(
                 ("src/patterns.ts", source.to_owned()),
                 (
                     "src/index.ts",
-                    "import * as Pattern from './patterns';\nexport { Pattern as P };\nexport function match(value: unknown) {\n  return { with: (predicate, handler) => predicate(value) && handler(value) };\n}\n".to_owned(),
+                    "import * as Pattern from './patterns';\nexport { Pattern as P };\nexport function match(value: unknown) {\n  return { with: (predicate, handler) => (typeof predicate === 'function' ? predicate(value) : predicate.test(value)) && handler(value) };\n}\n".to_owned(),
                 ),
                 ("tests/match.test.ts", test),
             ],
@@ -378,6 +378,51 @@ fn an_imported_predicate_passed_to_a_call_reaches_its_private_callback() -> Resu
             observed.related_tests
         );
     }
+    let matcher = SOURCE.replace("return fn;", "return { test: (value) => fn(value) };");
+    let match_imports =
+        "import * as P from '../src/patterns';\nimport { match } from '../src/index';";
+    let match_body = "expect(match(null).with(P.nullish, () => true)).toBe(true);";
+    let pattern = callback_product_finding(
+        "callback-product-matcher",
+        &matcher,
+        match_imports,
+        "",
+        match_body,
+    )?;
+    assert_closure_related("callback-product-matcher", &pattern);
+    for (label, source, import, body) in [
+        (
+            "callback-product-object-array",
+            matcher,
+            namespace,
+            use_value,
+        ),
+        (
+            "callback-product-discarded",
+            SOURCE.replace("return fn;", "return {};"),
+            match_imports,
+            match_body,
+        ),
+        (
+            "callback-product-metadata",
+            SOURCE.replace("return fn;", "return { label: fn.name };"),
+            match_imports,
+            match_body,
+        ),
+        (
+            "callback-product-shadowed-argument",
+            SOURCE.replace("return fn;", "return { test: (fn) => fn(null) };"),
+            match_imports,
+            match_body,
+        ),
+    ] {
+        let observed = callback_product_finding(label, &source, import, "", body)?;
+        assert!(
+            !relates_through_entry(&observed),
+            "{label}: {:?}",
+            observed.related_tests
+        );
+    }
     // A module that reassigns the owner can omit the owner entirely.
     // Check the graph directly so a missing finding is a valid refusal.
     assert_eq!(closure_entry_names(SOURCE, "isNullish"), ["nullish"]);
@@ -423,6 +468,20 @@ export const nullish = chainable(when(isNullish));
         "decorated-callback",
         &finding("decorated-callback", source, "")?,
     );
+    let matcher = source.replace("return fn;", "return { test: (value) => fn(value) };");
+    assert_closure_related(
+        "decorated-matcher",
+        &finding("decorated-matcher", &matcher, "")?,
+    );
+    let array_use = callback_product_finding(
+        "decorated-matcher-array",
+        &matcher,
+        import,
+        "",
+        "expect([null].some(P.nullish)).toBe(true);",
+    )?;
+    assert!(!relates_through_entry(&array_use));
+
     for (label, from, to) in [
         ("discarded", "Object.assign(p,", "Object.assign({},"),
         ("primitive-product", "return fn;", "return fn.length;"),
@@ -497,8 +556,8 @@ fn persisted_closure_entries_require_callback_product_metadata() -> Result<(), S
     );
     json.as_object_mut()
         .ok_or("expected an entry object")?
-        .remove("callback_factories")
-        .ok_or("missing callback_factories")?;
+        .remove("callback_factory")
+        .ok_or("missing callback_factory")?;
     assert!(serde_json::from_value::<TypeScriptModuleEntry>(json).is_err());
     Ok(())
 }

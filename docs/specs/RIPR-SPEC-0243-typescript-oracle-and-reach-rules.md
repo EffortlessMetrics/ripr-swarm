@@ -1275,22 +1275,22 @@ Candidates come from the first non-empty tier:
 
    For `export const pattern = factory(callback)` with a same-module factory
    and callback, a test can pass the imported product by reference (#18334).
-   The first argument of a supported synchronous array callback method, or the
-   first pattern of `match(input).with(pattern, handler)` on an unshadowed
-   workspace import of `match` (including its explicit type arguments),
-   preserves the closure path and its
-   `static_unknown` ceiling. Named imports, aliases and resolved namespace
+   A synchronous factory with one parameter and a single return can return
+   the callback itself, or a pattern object whose code calls the parameter.
+   Either product can occupy the first pattern of
+   `match(input).with(pattern, handler)` on an unshadowed workspace import
+   of `match`, including its explicit type arguments. Only the returned
+   callback can occupy the first argument of a supported synchronous array
+   callback method. These relations keep the `static_unknown` ceiling. Named imports, aliases and resolved namespace
    members retain their import identity. Rebinding, a mocked module or a
    replaced participant withholds the path. Comparing the predicate's
    identity, using it as an array search value, or supplying a method's
    `thisArg` supplies no callback edge. One enclosing same-module function can decorate the product
    with `return Object.assign(input, { method: () => ...input... })`. Its
-   sole return keeps the original input as its target. The inner factory
-   must return the callback itself or an object or closure that captures
-   it, so primitive boxing supplies no path. Only plain named
-   arrow properties that capture the input are supported. Rebinding either
-   factory, shadowing or replacing the intrinsic, changing the target, or
-   computing or spreading the added keys withholds this relation.
+   sole return preserves the input (the callback or matcher object) as its
+   target. Only plain named arrows capturing the input are supported. A
+   changed target, computed key, spread, rebinding, or replacement of a
+   participant withholds this relation.
 3. **Heuristic relations** when tiers 1 and 2 are empty, package-filtered,
    for function, arrow and component owners, when the test body
    references the owner name and does not import that name from an

@@ -156,7 +156,7 @@ pub(crate) fn assign_instance_factories(
                     hops: 0,
                     cross_module: None,
                     closure: false,
-                    callback_factories: Vec::new(),
+                    callback_factory: None,
                     commonjs_whole: false,
                 });
             }
@@ -178,7 +178,7 @@ pub(crate) fn assign_instance_factories(
                 hops: 0,
                 cross_module: None,
                 closure: false,
-                callback_factories: Vec::new(),
+                callback_factory: None,
                 commonjs_whole: false,
             });
         }

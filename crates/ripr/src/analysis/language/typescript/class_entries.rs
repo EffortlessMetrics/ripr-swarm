@@ -200,7 +200,7 @@ fn class_entries_for(
                 hops: 0,
                 cross_module: None,
                 closure: false,
-                callback_factories: Vec::new(),
+                callback_factory: None,
                 commonjs_whole: false,
             })
             .collect();
