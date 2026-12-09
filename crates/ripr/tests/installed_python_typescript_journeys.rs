@@ -3117,8 +3117,8 @@ fn gap_before_stdout_discloses_test_runner_cache_limit_in_both_modes() -> Result
         };
         need(
             &guidance,
-            "run the focused test after continue succeeds",
-            "stdout cache order",
+            "the focused test may run before continue",
+            "stdout cache order (#17725)",
         )?;
         need(
             &guidance,
@@ -4660,33 +4660,77 @@ fn gap_bound_after_phase_enforces_the_edit_cage() -> Result<(), String> {
     Ok(())
 }
 
-/// An ignored transformed module is executable test input, not a safe edit.
+/// #17725: running Vitest between `--phase before` and `continue`, as `check`
+/// suggests, writes ignored caches under `node_modules`. They are not an
+/// attempt edit (the accepted residual mirrors Python bytecode, #10801), so
+/// the attempt closes with a receipt. Controls: an ordinary ignored file under
+/// `node_modules` and a cache that Git does not ignore still end the attempt.
 #[cfg(feature = "lang-typescript")]
 #[test]
-fn gap_bound_after_phase_still_refuses_ignored_vitest_module_cache() -> Result<(), String> {
+fn gap_bound_after_phase_accepts_ignored_vitest_caches_written_mid_attempt() -> Result<(), String> {
+    let write = |root: &Path, dir: &str, file: &str| -> Result<(), String> {
+        let cache = root.join(dir);
+        std::fs::create_dir_all(&cache).map_err(|error| format!("cache directory: {error}"))?;
+        std::fs::write(cache.join(file), "transformed test code")
+            .map_err(|error| format!("cache file: {error}"))
+    };
     let attempt = GapAttempt::start("ts-cage-vitest-cache")?;
     std::fs::write(attempt.root.join(".git/info/exclude"), "node_modules/\n")
         .map_err(|error| format!("exclude cache: {error}"))?;
     attempt.commit_closing_test()?;
-    let cache = attempt.root.join("node_modules/.vitest-cache");
-    std::fs::create_dir_all(&cache).map_err(|error| format!("cache directory: {error}"))?;
-    std::fs::write(cache.join("transformed"), "transformed test code")
-        .map_err(|error| format!("cache file: {error}"))?;
+    for (dir, file) in [
+        ("node_modules/.vitest-cache", "transformed"),
+        ("node_modules/.vite/vitest/abc", "results.json"),
+        ("node_modules/.vitest", ".vitest-secret-token"),
+    ] {
+        write(&attempt.root, dir, file)?;
+    }
     let output = attempt.after(false)?;
-    let (_, stderr) = text_of(&output);
-    expect_exit(output.status.success(), false, "ignored module cache")?;
-    need(
-        &stderr,
-        "node_modules/.vitest-cache/transformed",
-        "refused cache",
+    let (stdout, stderr) = text_of(&output);
+    expect_exit(
+        output.status.success(),
+        true,
+        &format!("ignored Vitest caches:\n{stdout}\n{stderr}"),
     )?;
-    need(&stderr, "terminal", "attempt remains fail-closed")?;
-    if attempt
+    if !attempt
         .root
         .join("target/ripr/reports/agent-receipt.json")
         .exists()
     {
-        return Err("receipt issued after cache violation".to_string());
+        return Err(format!("no receipt after ignored Vitest caches:\n{stderr}"));
+    }
+
+    for (label, exclude, dir, file) in [
+        (
+            "ts-cage-ignored-dependency-file",
+            "node_modules/\n",
+            "node_modules/pkg",
+            "index.js",
+        ),
+        (
+            "ts-cage-unignored-vitest-cache",
+            "",
+            "node_modules/.vitest-cache",
+            "transformed",
+        ),
+    ] {
+        let attempt = GapAttempt::start(label)?;
+        std::fs::write(attempt.root.join(".git/info/exclude"), exclude)
+            .map_err(|error| format!("exclude: {error}"))?;
+        attempt.commit_closing_test()?;
+        write(&attempt.root, dir, file)?;
+        let output = attempt.after(false)?;
+        let (_, stderr) = text_of(&output);
+        expect_exit(output.status.success(), false, label)?;
+        need(&stderr, &format!("{dir}/{file}"), "refused path is named")?;
+        need(&stderr, "terminal", "attempt remains fail-closed")?;
+        if attempt
+            .root
+            .join("target/ripr/reports/agent-receipt.json")
+            .exists()
+        {
+            return Err(format!("{label}: receipt issued after a cage violation"));
+        }
     }
     Ok(())
 }
