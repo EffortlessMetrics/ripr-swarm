@@ -5810,7 +5810,7 @@ fn no_impact_permission_only_change_declines_missing_mapping() -> Result<(), Str
     std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o000))
         .map_err(|err| format!("revoke source permissions: {err}"))?;
     let outcome = {
-        let _ctime_moved = crate::analysis::seam_cache::test_ctime_skew::apply(1);
+        let _ctime_moved = crate::analysis::seam_cache::ctime_skew_tests::apply(1);
         try_no_impact_fast_path(&root, &config, &changed, &[])
     };
     // Restore before asserting so the temp dir cleans up.

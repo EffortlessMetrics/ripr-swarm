@@ -2570,37 +2570,13 @@ fn observed_ctime_secs(ctime: i64) -> i64 {
 
 #[cfg(all(unix, test))]
 fn observed_ctime_secs(ctime: i64) -> i64 {
-    ctime.wrapping_add(test_ctime_skew::current())
+    ctime.wrapping_add(ctime_skew_tests::current())
 }
 
 /// Test-only injection of a ctime movement into the stat witness, scoped to
 /// the calling thread and restored on drop.
 #[cfg(all(unix, test))]
-pub(crate) mod test_ctime_skew {
-    use std::cell::Cell;
-
-    std::thread_local! {
-        static SKEW_SECS: Cell<i64> = const { Cell::new(0) };
-    }
-
-    pub(super) fn current() -> i64 {
-        SKEW_SECS.with(Cell::get)
-    }
-
-    /// Restores the previous skew when dropped.
-    pub(crate) struct Guard(i64);
-
-    /// Shifts every ctime the witness observes on this thread by `secs`.
-    pub(crate) fn apply(secs: i64) -> Guard {
-        Guard(SKEW_SECS.with(|cell| cell.replace(secs)))
-    }
-
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            SKEW_SECS.with(|cell| cell.set(self.0));
-        }
-    }
-}
+pub(crate) mod ctime_skew_tests;
 
 /// The stat-only signature itself. Compiled only where the ctime witness
 /// that makes it sound exists (issue #3848).
