@@ -713,20 +713,20 @@ fn row_values<'a>(
 /// in a list decides the row, and a skip wins over an xfail because the body
 /// never runs. None when no mark is one of them.
 fn marks_fate(value: &Expr, scope: ParametrizeScope<'_>) -> Option<RowFate> {
-    let marks: Vec<&Expr> = match scope.resolve(value) {
-        Expr::List(list) => list.elts.iter().collect(),
-        Expr::Tuple(tuple) => tuple.elts.iter().collect(),
-        mark => vec![mark],
+    let marks = match scope.resolve(value) {
+        Expr::List(list) => &list.elts,
+        Expr::Tuple(tuple) => &tuple.elts,
+        mark => return mark_fate(mark, scope),
     };
-    let fates: Vec<RowFate> = marks
-        .into_iter()
-        .filter_map(|mark| mark_fate(mark, scope))
-        .collect();
-    if fates.contains(&RowFate::Skipped) {
-        Some(RowFate::Skipped)
-    } else {
-        fates.first().copied()
+    let mut fate = None;
+    for mark in marks {
+        match mark_fate(mark, scope) {
+            Some(RowFate::Skipped) => return Some(RowFate::Skipped),
+            Some(RowFate::ExpectedFailure) => fate = Some(RowFate::ExpectedFailure),
+            None => {}
+        }
     }
+    fate
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
