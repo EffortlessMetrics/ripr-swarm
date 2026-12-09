@@ -151,7 +151,7 @@ Editor & Agent:
   ripr agent receipt --root PATH --verify-json PATH --seam-id ID --json [options]   [advanced]
   ripr agent status --root PATH [--json] [options]   [advanced]
   ripr agent review-summary --root PATH [--json]   [advanced]
-  ripr swarm queue [--root PATH] [--gap-ledger PATH] [--language python] [--top N] [--json | --format json]
+  ripr swarm queue [--root PATH] [--gap-ledger PATH] [--language NAME] [--top N] [--json | --format json]
   ripr swarm ingest [--root PATH] --result PATH [--json | --format json]
   ripr plus (--repo-exposure-summary PATH|--gap-ledger PATH) [--check]
 
