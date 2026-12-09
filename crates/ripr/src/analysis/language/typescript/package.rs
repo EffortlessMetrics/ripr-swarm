@@ -391,7 +391,9 @@ fn manifest_test_script_cannot_forward_file(pkg_json: &str) -> bool {
 
 fn test_script_cannot_forward_file(script: &str) -> bool {
     let Some(words) =
-        crate::agent::loop_commands::tokenize_command_words(script, &[';', '|', '&', '\n', '\r'])
+        crate::agent::loop_commands::tokenize_command_words(script, |ch, starts_word| {
+            matches!(ch, ';' | '|' | '&' | '\n' | '\r') || ch == '#' && starts_word
+        })
     else {
         return true;
     };
@@ -401,6 +403,9 @@ fn test_script_cannot_forward_file(script: &str) -> bool {
     };
     let second = tokens.next().unwrap_or("");
     match first {
+        // A file appended after an inline shell program is its positional
+        // parameter, not an argument to the last runner inside that program.
+        "sh" | "bash" | "dash" | "zsh" | "ksh" => second.starts_with('-') && second.contains('c'),
         "npm-run-all" | "npm-run-all2" | "run-s" | "run-p" | "concurrently" | "ng" | "nx"
         | "turbo" | "lerna" => true,
         "npm" | "pnpm" | "yarn" => {

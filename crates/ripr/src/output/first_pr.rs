@@ -3251,7 +3251,7 @@ fn why_for_gap_inner(kind: &str, language: Option<&str>) -> String {
 /// unbalanced quotes, a trailing escape, another program, or an unquoted
 /// shell operator (a redirect or a chained command writes elsewhere).
 fn ripr_command_words(command: &str) -> Option<Vec<(String, bool)>> {
-    let words = crate::agent::loop_commands::tokenize_command_words(command, &[])?;
+    let words = crate::agent::loop_commands::tokenize_command_words(command, |_, _| false)?;
     if words.first().map(|(word, _)| word.as_str()) != Some("ripr") {
         return None;
     }
