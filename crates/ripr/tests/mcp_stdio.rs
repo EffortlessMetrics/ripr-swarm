@@ -6065,6 +6065,61 @@ fn unwritable_stderr_does_not_abort_unusable_root_session() -> Result<(), String
     Ok(())
 }
 
+/// #17007: a failed refresh after a good one must not present the retained
+/// snapshot and scope as the answer to the failed request.
+#[cfg(feature = "lang-rust")]
+#[test]
+fn failed_refresh_marks_retained_snapshot_and_scope_stale() -> Result<(), String> {
+    let root = install_b4_repair_ready_fixture()?;
+    let _cleanup = FixtureGuard { root: root.clone() };
+    fixture_git_ok(&root, &["branch", "-m", "main", "trunk"])?;
+    let mut session = SequentialStdio::spawn(&root)?;
+    let timeout = Duration::from_mins(3);
+    session.call("discover", "server/discover", json!({}), timeout)?;
+
+    let good = session.call_tool("good", "ripr_refresh", json!({ "base": "trunk" }), timeout)?;
+    let good = structured_tool_success(&good, "good ripr_refresh")?;
+    if good.pointer("/attempt/state").and_then(Value::as_str) != Some("completed")
+        || good.pointer("/snapshot/stale").is_some()
+        || good.pointer("/scope/stale").is_some()
+    {
+        return Err(format!("a good refresh must carry no stale marker: {good}"));
+    }
+
+    let bad = session.call_tool(
+        "bad",
+        "ripr_refresh",
+        json!({ "base": "no-such-base-17007" }),
+        timeout,
+    )?;
+    let bad = structured_tool_success(&bad, "failed ripr_refresh")?;
+    if bad.pointer("/attempt/state").and_then(Value::as_str) != Some("failed") {
+        return Err(format!("the bad-base refresh must fail: {bad}"));
+    }
+    for pointer in ["/snapshot", "/scope"] {
+        let value = bad.pointer(pointer).unwrap_or(&Value::Null);
+        if value.is_null() && pointer == "/scope" {
+            continue;
+        }
+        if value.get("stale") != Some(&json!(true))
+            || value.get("freshness") != Some(&json!("stale_after_failed_attempt"))
+            || value.get("requested_base") != Some(&json!("no-such-base-17007"))
+        {
+            return Err(format!(
+                "{pointer} must be marked stale after failure: {bad}"
+            ));
+        }
+    }
+    let status = session.call_tool("status", "ripr_workspace_status", json!({}), timeout)?;
+    let status = structured_tool_success(&status, "ripr_workspace_status")?;
+    if status.pointer("/session/last_completed_snapshot/stale") != Some(&json!(true)) {
+        return Err(format!(
+            "status must mark the retained snapshot stale: {status}"
+        ));
+    }
+    Ok(())
+}
+
 /// Cold-agent recovery journey for a repository whose default branch is
 /// `trunk` (no main/master/origin): the failed refresh must name a route the
 /// MCP session can take, and that route must work. `ripr mcp` has no `--base`
@@ -6922,7 +6977,20 @@ fn failed_refresh_is_an_error_and_refresh_states_freshness_and_verify_route() ->
     }
     // #13273 removal control: deriving the retained hint from the request's
     // base again names `no-such-ref-for-the-audit` here and fails this check.
-    if failed["snapshot"] != good_snapshot {
+    // #17007: the retained summary is unchanged except for the additive
+    // stale marker that says it does not answer the failed request.
+    let mut failed_snapshot = failed["snapshot"].clone();
+    if failed_snapshot["stale"] != json!(true) {
+        return Err(format!(
+            "the retained snapshot must be marked stale: {failed}"
+        ));
+    }
+    if let Some(object) = failed_snapshot.as_object_mut() {
+        for key in ["stale", "freshness", "retained_from", "requested_base"] {
+            object.remove(key);
+        }
+    }
+    if failed_snapshot != good_snapshot {
         return Err(format!(
             "a failed attempt must never replace the retained snapshot object: {failed}"
         ));
@@ -6957,7 +7025,9 @@ fn failed_refresh_is_an_error_and_refresh_states_freshness_and_verify_route() ->
     if invalid.pointer("/attempt/failure/code") != Some(&json!("config_invalid"))
         || invalid.get("requested_base") != Some(&json!("HEAD~1"))
         || invalid.pointer("/last_known_good/snapshot_id") != Some(&snapshot_id)
-        || invalid["snapshot"] != good_snapshot
+        || invalid["snapshot"]["stale"] != json!(true)
+        || invalid["snapshot"]["snapshot_id"] != good_snapshot["snapshot_id"]
+        || invalid["snapshot"]["total_items"] != good_snapshot["total_items"]
         || invalid.get("empty_scope_hint") != good.get("empty_scope_hint")
     {
         return Err(format!(

@@ -90,7 +90,12 @@ except a failed refresh with no snapshot, which analyzed nothing and so
 omits `verify`; its failure `recovery` is the next step (#17486). ripr
 runs no tests; run them yourself. A refresh whose attempt failed returns
 `isError: true`; the document keeps the typed `attempt.failure` and the
-`last_known_good` snapshot. `ripr_get_gap` bounds
+`last_known_good` snapshot. After a failed attempt the retained `snapshot`
+and `scope` (and the status session's `last_completed_snapshot` and `scope`)
+additionally carry `stale: true`, `freshness: "stale_after_failed_attempt"`,
+`retained_from: "last_good"` and, when one was requested, `requested_base`,
+so they are not read as the answer to the failed request (#17007).
+`ripr_get_gap` bounds
 `discriminator_availability.observed_values` to 12 entries (those at or just
 after a related test's line first) and reports `observed_values_total` and
 `observed_values_omitted`.

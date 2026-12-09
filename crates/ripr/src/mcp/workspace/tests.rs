@@ -3104,6 +3104,41 @@ fn refresh_document_reports_failure_without_dropping_last_known_good() -> Result
     Ok(())
 }
 
+/// #17007: a failed later attempt must not present the retained snapshot as
+/// the answer to the failed request; the stale marker sits on the fields an
+/// agent reads first, on both the refresh and the status session surfaces.
+#[test]
+fn failed_attempt_marks_retained_snapshot_stale_on_refresh_and_status() -> Result<(), String> {
+    let mut session = session_with(AnalysisOutcomeKind::CompleteNoFindings, 0)?;
+    let healthy = refresh_document(&session);
+    if healthy.pointer("/snapshot/stale").is_some() || healthy.pointer("/scope/stale").is_some() {
+        return Err(format!(
+            "a healthy refresh must carry no stale marker: {healthy}"
+        ));
+    }
+    session.last_failure = Some(AttemptFailure::new(CODE_ANALYSIS_FAILED, "hiccup", "retry"));
+    session.desired_base = Some("no-such-base".to_string());
+    let document = refresh_document(&session);
+    for pointer in ["/snapshot", "/scope"] {
+        let value = document.pointer(pointer).unwrap_or(&Value::Null);
+        if value.is_null() && pointer == "/scope" {
+            continue;
+        }
+        if value.get("stale") != Some(&json!(true))
+            || value.get("freshness") != Some(&json!("stale_after_failed_attempt"))
+            || value.get("retained_from") != Some(&json!("last_good"))
+            || value.get("requested_base") != Some(&json!("no-such-base"))
+        {
+            return Err(format!("{pointer} lost its stale marker: {document}"));
+        }
+    }
+    let status = session.session_document(&SessionProfile::built_in());
+    if status.pointer("/last_completed_snapshot/stale") != Some(&json!(true)) {
+        return Err(format!("status lost its stale marker: {status}"));
+    }
+    Ok(())
+}
+
 /// #5995: the refresh analyzes only the committed default-branch diff.
 /// On a dirty tracked file it reports `no_scope` with zero findings
 /// while `ripr check --worktree` and an LSP session both report the
