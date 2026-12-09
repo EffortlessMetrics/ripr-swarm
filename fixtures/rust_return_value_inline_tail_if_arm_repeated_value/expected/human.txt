@@ -2,26 +2,20 @@ ripr static RIPR exposure analysis
 mode: fast
 root: fixtures/rust_return_value_inline_tail_if_arm_repeated_value/input
 
-Summary: 1 changed behavior checked: 0 appear noticed by tests, 1 partly noticed, 0 reached but not noticed, 0 no test path. 1 found, 0 suppressed by your settings
+Summary: 1 changed behavior checked: 1 appear noticed by tests, 0 partly noticed, 0 reached but not noticed, 0 no test path. No test gap: 1 listed, 0 suppressed by your settings
 
 Analysis outcome: findings below (analysis complete)
   Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
 
 Start here:
-  State: a test gap to inspect or repair
-  Safe next action: follow the Next step below; this is static advisory evidence only
+  State: no test gap found
+  Safe next action: none needed; tests appear to notice every changed behavior ripr checked. This is a static reading of the code, not a test run
   File: ./src/lib.rs:2
-  Static exposure: weak (severity: warning, confidence 0.92)
-  Why weak: a related test reaches this change but does not observe the exact changed value
+  Static exposure: exposed (severity: info, confidence 1.00)
   Gap ID (for scripts): gap:rust:src/lib.rs:find_even:return_value:return_value:none
   Changed behavior: None
-  Missing check: No assertion was tied to the changed value
-  Related test: src/lib.rs:10 even_input_now_none (ripr could not confirm that this assertion observes the changed behavior)
-  Next step: The related test `even_input_now_none` already has an exact assertion; this does not
-    establish observation of the returned value. Check whether the change can affect the returned
-    value. If it can, add a separating input and assert the exact returned value. If it cannot, test
-    the changed effect separately; another input cannot distinguish unchanged returns
-  Evidence: reach yes · infection yes · propagation yes · observation yes · assertion weak
+  Related test: src/lib.rs:10 even_input_now_none
+  Evidence: reach yes · infection yes · propagation yes · observation yes · assertion yes
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach find_even: even_input_now_none
     - infection yes: Reachable tests can plausibly activate this changed behavior
@@ -31,9 +25,7 @@ Next: drill into the top finding:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/rust_return_value_inline_tail_if_arm_repeated_value/input --diff <cwd>/fixtures/rust_return_value_inline_tail_if_arm_repeated_value/diff.patch --mode fast probe:src_lib.rs:return_value:34008a09
   ripr context --root <cwd>/fixtures/rust_return_value_inline_tail_if_arm_repeated_value/input --diff <cwd>/fixtures/rust_return_value_inline_tail_if_arm_repeated_value/diff.patch --mode fast --at probe:src_lib.rs:return_value:34008a09
-  no repair start offered: ripr found 1 spot in this finding's file, but could not tie one to this finding's changed line, so it cannot pick one for you; `ripr pilot` lists them, or follow the Next step above
-Write a test for it:
-  ripr agent stub --root <cwd>/fixtures/rust_return_value_inline_tail_if_arm_repeated_value/input --at src/lib.rs:2 --kind return_value
+  no repair start offered: nothing to repair here; the related tests already notice this change (exposed)
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
