@@ -11509,6 +11509,8 @@ pub(crate) fn classify_resolved_owner(
         && !loop_count_unknown;
     // #10440: a `#private` owner's unknown is unmodeled reach through a public
     // caller, not an assertion in an unresolved callback.
+    let named_member_reach_unknown =
+        matches!(class, ExposureClass::StaticUnknown) && named_object_site.is_some();
     let private_reach_unknown =
         matches!(class, ExposureClass::StaticUnknown) && private_member_unknown;
     let unresolved_callback_unknown = matches!(class, ExposureClass::StaticUnknown)
@@ -12161,11 +12163,13 @@ pub(crate) fn classify_resolved_owner(
             observed_values: Vec::new(),
             missing_discriminators,
         },
-        stop_reasons: if infection_unknown_class {
+        stop_reasons: if named_member_reach_unknown {
+            vec![StopReason::TransitiveReachUnresolved]
+        } else if infection_unknown_class {
             vec![StopReason::InfectionEvidenceUnknown]
         } else if static_unknown_by_mock {
             vec![StopReason::StaticProbeUnknown]
-        } else if private_reach_unknown || named_object_site.is_some() {
+        } else if private_reach_unknown {
             vec![StopReason::TransitiveReachUnresolved]
         } else if unresolved_callback_unknown || loop_count_unknown {
             vec![StopReason::GapEvidenceUnresolved]

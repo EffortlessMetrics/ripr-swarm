@@ -59,7 +59,8 @@ fn named_member_calls_preserve_the_registration_without_oracle_credit() -> Resul
     );
     assert!(
         f.recommended_next_step
-            .contains("test/registration.test.ts:3")
+            .as_deref()
+            .is_some_and(|step| step.contains("test/registration.test.ts:3"))
     );
     assert!(f.related_tests.is_empty());
     Ok(())
