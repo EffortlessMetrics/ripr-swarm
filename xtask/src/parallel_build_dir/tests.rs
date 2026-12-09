@@ -47,7 +47,9 @@ fn parallel_build_dir_shared_dir_inside_sibling_worktree_is_refused() -> Result<
     let (a, b) = (base.join("a"), base.join("b"));
     mkdirs(&[&a, &b.join("target")])?;
     let shared = facts(&a, &b.join("target"), &[&b]);
-    let message = judge(&shared, path_contains).expect_err("shared dir must be refused");
+    let message = judge(&shared, path_contains)
+        .err()
+        .ok_or("shared dir must be refused")?;
     assert!(message.contains("lies inside worktree"), "{message}");
     Ok(())
 }
@@ -59,7 +61,9 @@ fn parallel_build_dir_build_directory_alone_shared_is_refused() -> Result<(), St
     mkdirs(&[&a, &b.join("target"), &tgt])?;
     let mut shared = facts(&a, &tgt, &[&b]);
     shared.build_directory = Some(b.join("target"));
-    let message = judge(&shared, path_contains).expect_err("shared build dir must be refused");
+    let message = judge(&shared, path_contains)
+        .err()
+        .ok_or("shared build dir must be refused")?;
     assert!(message.starts_with("build_directory"), "{message}");
     Ok(())
 }
@@ -70,7 +74,8 @@ fn parallel_build_dir_parent_of_worktrees_is_refused() -> Result<(), String> {
     let (a, b) = (base.join("a"), base.join("b"));
     mkdirs(&[&a, &b])?;
     let message = judge(&facts(&a, &base, &[&b]), path_contains)
-        .expect_err("a directory containing worktrees must be refused");
+        .err()
+        .ok_or("a directory containing worktrees must be refused")?;
     assert!(message.contains("contains worktree"), "{message}");
     Ok(())
 }
@@ -82,7 +87,9 @@ fn parallel_build_dir_marker_naming_other_worktree_is_refused() -> Result<(), St
     mkdirs(&[&a, &b, &tgt])?;
     let mut claimed = facts(&a, &tgt, &[&b]);
     claimed.target_marker = Some(b.clone());
-    judge(&claimed, path_contains).expect_err("foreign marker must be refused");
+    judge(&claimed, path_contains)
+        .err()
+        .ok_or("foreign marker must be refused")?;
     claimed.target_marker = Some(a.clone());
     judge(&claimed, path_contains)
 }
@@ -109,7 +116,9 @@ fn parallel_build_dir_symlink_alias_of_sibling_target_is_refused() -> Result<(),
     std::os::unix::fs::symlink(b.join("target"), &alias)
         .map_err(|err| format!("symlink: {err}"))?;
     let shared = facts(&a, &alias, &[&b]);
-    let message = judge(&shared, path_contains).expect_err("symlink alias must be refused");
+    let message = judge(&shared, path_contains)
+        .err()
+        .ok_or("symlink alias must be refused")?;
     assert!(message.contains("lies inside worktree"), "{message}");
     Ok(())
 }
@@ -209,14 +218,18 @@ fn parallel_build_dir_stale_marker_is_reclaimed_and_live_foreign_names_marker() 
     // A live registered foreign owner is refused and the message names the file.
     let mut live = facts(&a, &tgt, &[&b]);
     live.target_marker = Some(b.clone());
-    let message = judge(&live, path_contains).expect_err("live foreign owner");
+    let message = judge(&live, path_contains)
+        .err()
+        .ok_or("live foreign owner")?;
     assert!(message.contains(OWNER_MARKER), "{message}");
     fs::write(
         tgt.join(OWNER_MARKER),
         format!("{}\n", canonical(&b).display()),
     )
     .map_err(|err| err.to_string())?;
-    let message = claim_dir(&canonical(&tgt), &root, &worktrees).expect_err("live claim");
+    let message = claim_dir(&canonical(&tgt), &root, &worktrees)
+        .err()
+        .ok_or("live claim")?;
     assert!(message.contains(OWNER_MARKER), "{message}");
     assert!(
         marker_text(&tgt).contains("b"),
@@ -239,7 +252,9 @@ fn parallel_build_dir_claim_writes_marker_once_and_is_idempotent() -> Result<(),
     assert_eq!(marker_text(&tgt), format!("{}\n", root.display()));
     // A second worktree racing to the same directory loses to the live claim.
     let other = canonical(&b);
-    let message = claim_dir(&tgt, &other, &worktrees).expect_err("second claimant");
+    let message = claim_dir(&tgt, &other, &worktrees)
+        .err()
+        .ok_or("second claimant")?;
     assert!(message.contains("already claimed"), "{message}");
     Ok(())
 }
@@ -306,7 +321,8 @@ fn parallel_build_dir_reclaim_restores_a_live_claim_written_after_the_stale_read
     // The live claim that landed after this claimant read a stale marker.
     fs::write(&marker, format!("{}\n", canonical(&b).display())).map_err(|err| err.to_string())?;
     let message = retire_marker(&canonical(&tgt), &marker, &root, &worktrees)
-        .expect_err("a live claim must not be retired");
+        .err()
+        .ok_or("a live claim must not be retired")?;
     assert!(message.contains("already claimed"), "{message}");
     assert_eq!(marker_text(&tgt), format!("{}\n", canonical(&b).display()));
     assert_eq!(
@@ -357,7 +373,9 @@ fn parallel_build_dir_facts_and_claim_wiring() -> Result<(), String> {
     assert_eq!(read.build_directory.as_deref(), Some(bld.as_path()));
     assert_eq!(read.build_marker.as_deref(), Some(b.as_path()));
     assert_eq!(read.target_marker, None);
-    let message = judge(&read, path_contains).expect_err("foreign build-dir marker");
+    let message = judge(&read, path_contains)
+        .err()
+        .ok_or("foreign build-dir marker")?;
     assert!(message.starts_with("build_directory"), "{message}");
 
     // Without the foreign marker both external directories are claimed.
