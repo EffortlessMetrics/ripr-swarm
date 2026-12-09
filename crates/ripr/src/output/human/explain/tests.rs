@@ -22,7 +22,7 @@ fn limited_journey_explain_names_the_analysis_boundary_instead_of_a_test_recipe(
     // (`reconcile_next_step`); the verdict block points there.
     let step = crate::output::next_step::reconcile_next_step(&finding);
     assert!(
-        step.contains("Tests cannot close this static-analysis limitation"),
+        step.contains("Tests through the public API cannot close this static-analysis limitation"),
         "{step}"
     );
     assert!(step.contains("entry `outer` -> owner `inner`"), "{step}");
@@ -31,7 +31,7 @@ fn limited_journey_explain_names_the_analysis_boundary_instead_of_a_test_recipe(
         "{text}"
     );
     assert!(
-        !text.contains("Tests cannot close this static-analysis limitation"),
+        !text.contains("Tests through the public API cannot close this static-analysis limitation"),
         "{text}"
     );
 }

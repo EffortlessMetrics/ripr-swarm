@@ -233,3 +233,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — inherent_receiver_helper_scope_shadow (21)
+
+Reason:
+RIPR-SPEC-0118: qualify the unresolved-edge next step to tests through the public API (#17789)
+
+Command:
+`cargo xtask goldens bless inherent_receiver_helper_scope_shadow --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

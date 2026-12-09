@@ -15,10 +15,10 @@ Start here:
   Why no path: a test may reach this change through a call path ripr does not trace; this does not show that the tests miss it
   Changed behavior: lang.feeds == false
   Missing check: No detected boundary input for the changed predicate
-  Next step: Tests cannot close this static-analysis limitation: ripr cannot trace entry
-    `build_site` -> owner `full_build` through a transitive Rust helper path. Inspect the named path
-    and existing assertions through the public API; add a test only for an independently confirmed
-    gap. This limitation does not establish a missing test
+  Next step: Tests through the public API cannot close this static-analysis limitation: ripr cannot
+    trace entry `build_site` -> owner `full_build` through a transitive Rust helper path. Inspect
+    the named path and existing assertions through the public API; add a test only for an
+    independently confirmed gap. This limitation does not establish a missing test
   Evidence: reach no · infection unknown · propagation unknown · observation no · assertion no
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach no: No static test path found for the changed owner
