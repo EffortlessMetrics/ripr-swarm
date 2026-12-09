@@ -772,7 +772,13 @@ comments, strings, and docstrings:
   (`FakeClient().get("/")`, or `client = FakeClient()` assigned once then
   `client.get(...)`; #17644). A plain class is defined once at module level
   with no decorators, keywords or base other than `object`, and the module
-  does not also import, assign or redefine its name. Any other receiver,
+  does not also import, assign or redefine its name. A class that may
+  delegate to the owner is not such an instance's class: any method body that
+  makes a call other than an inert builtin or the construction of a module
+  class that defines no method (`self._call(path)`,
+  `StatusView(False).get(None)`), or names an import, a module-level function
+  or a module-level assigned name, keeps the call; a star import keeps every
+  call. Any other receiver,
   including an unresolved fixture or parameter, keeps the call;
 - dunder method owner (`__init__`, `__eq__`, `__setitem__`, ...): only a
   reference to its class. Every class defines the same dunder names, so a

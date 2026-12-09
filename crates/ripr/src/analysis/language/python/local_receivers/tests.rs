@@ -119,6 +119,47 @@ fn a_test_double_that_may_delegate_to_the_owner_keeps_the_relation() -> Result<(
         relation(&helper, "test_inline")?,
         Some(PythonRelationKind::SyntacticCall)
     );
+    // Delegation through a sibling method, a stored callable or a
+    // module-level alias is not read, so any such call keeps the relation.
+    let sibling = FAKE_CLIENT.replace(
+        "        return 200\n",
+        "        return self._call(path)\n\n    def _call(self, path):\n        return StatusView(True).get(path)\n",
+    );
+    assert!(
+        extract_tests(Path::new("tests/test_api.py"), &sibling)[0].module_classes[0]
+            .methods
+            .is_empty()
+    );
+    assert_eq!(
+        relation(&sibling, "test_inline")?,
+        Some(PythonRelationKind::SyntacticCall)
+    );
+    let stored = FAKE_CLIENT.replace(
+        "        return 200\n",
+        "        return self.handler(path)\n",
+    );
+    assert_eq!(
+        relation(&stored, "test_local")?,
+        Some(PythonRelationKind::SyntacticCall)
+    );
+    let alias = format!(
+        "{}\n\nhandler = StatusView(True).get\n",
+        FAKE_CLIENT.replace("        return 200\n", "        return handler(path)\n")
+    );
+    assert_eq!(
+        relation(&alias, "test_inline")?,
+        Some(PythonRelationKind::SyntacticCall)
+    );
+    // A builtin call or the construction of a method-less module class runs
+    // no module code, so the double stays foreign.
+    let inert = format!(
+        "{}\n\nclass FakeResponse:\n    status_code = 200\n",
+        FAKE_CLIENT.replace(
+            "        return 200\n",
+            "        return FakeResponse() if len(path) else dict(path=path)\n"
+        )
+    );
+    assert_eq!(relation(&inert, "test_inline")?, None);
     // A star import can bind the owner's class under any name.
     let star = FAKE_CLIENT.replace(
         "from app.views import StatusView\n",

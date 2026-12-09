@@ -8,11 +8,13 @@
 //! are the methods an instance of it dispatches to; with no base there is no
 //! inherited owner method behind them.
 //!
-//! A method that may delegate to the owner is not recorded: a test double
-//! whose `get` calls `StatusView(False).get(None)` still drives the owner. A
-//! method body that calls any `.{method}(`, names anything the module imports
-//! or names a module-level function keeps the relation; a module with a star
-//! import records no class at all.
+//! A class that may delegate to the owner records no method: a test double
+//! whose `get` calls `StatusView(False).get(None)`, or calls `self._call(...)`
+//! which does, still drives the owner. Every method body of the class must
+//! make no call other than a builtin (`len`, `dict`, ...) or the construction
+//! of a module class that defines no method, and name nothing the module
+//! imports, defines as a function or assigns at module level. A module with a
+//! star import records no class at all.
 
 use super::module_constants::visit_exprs_in_statements;
 use rustpython_parser::ast::{Expr, Stmt};
@@ -37,6 +39,7 @@ pub(super) fn plain_module_classes(statements: &[Stmt]) -> Vec<TestModuleClass> 
     let Some(delegate_names) = module_delegate_names(statements) else {
         return classes;
     };
+    let inert = inert_module_classes(statements);
     for statement in statements {
         let Stmt::ClassDef(class) = statement else {
             continue;
@@ -53,17 +56,32 @@ pub(super) fn plain_module_classes(statements: &[Stmt]) -> Vec<TestModuleClass> 
         {
             continue;
         }
-        let methods = class
+        let defined: Vec<(&str, &[Stmt])> = class
             .body
             .iter()
             .filter_map(|member| match member {
-                Stmt::FunctionDef(function) => Some((function.name.as_str(), &function.body)),
-                Stmt::AsyncFunctionDef(function) => Some((function.name.as_str(), &function.body)),
+                Stmt::FunctionDef(function) => {
+                    Some((function.name.as_str(), function.body.as_slice()))
+                }
+                Stmt::AsyncFunctionDef(function) => {
+                    Some((function.name.as_str(), function.body.as_slice()))
+                }
                 _ => None,
             })
-            .filter(|(method, body)| !may_delegate(body, method, &delegate_names))
-            .map(|(method, _)| method.to_string())
             .collect();
+        // One method that may reach the owner (directly, or through `self`)
+        // makes every method of the class a possible path to it.
+        let methods = if defined
+            .iter()
+            .any(|(_, body)| may_delegate(body, &delegate_names, &inert))
+        {
+            Vec::new()
+        } else {
+            defined
+                .iter()
+                .map(|(method, _)| method.to_string())
+                .collect()
+        };
         classes.push(TestModuleClass {
             name: name.to_string(),
             methods,
@@ -100,28 +118,107 @@ fn module_delegate_names(statements: &[Stmt]) -> Option<Vec<String>> {
             }
             Stmt::FunctionDef(function) => names.push(function.name.to_string()),
             Stmt::AsyncFunctionDef(function) => names.push(function.name.to_string()),
+            Stmt::Assign(assign) => {
+                for target in &assign.targets {
+                    assigned_names(target, &mut names);
+                }
+            }
+            Stmt::AnnAssign(assign) => assigned_names(&assign.target, &mut names),
+            Stmt::AugAssign(assign) => assigned_names(&assign.target, &mut names),
             _ => {}
         }
     }
     Some(names)
 }
 
-/// Whether a method body may call through to an owner: it calls a method of
-/// the same name on any receiver, or names an imported binding or a
-/// module-level function.
-fn may_delegate(body: &[Stmt], method: &str, delegate_names: &[String]) -> bool {
+fn assigned_names(target: &Expr, names: &mut Vec<String>) {
+    match target {
+        Expr::Name(name) => names.push(name.id.to_string()),
+        Expr::Tuple(tuple) => tuple
+            .elts
+            .iter()
+            .for_each(|element| assigned_names(element, names)),
+        Expr::List(list) => list
+            .elts
+            .iter()
+            .for_each(|element| assigned_names(element, names)),
+        Expr::Starred(starred) => assigned_names(&starred.value, names),
+        _ => {}
+    }
+}
+
+/// Module-level classes whose construction runs no code of the module: no
+/// decorators, keywords or bases other than `object`, and no method defined
+/// in the body (`class FakeResponse: status_code = 200`).
+fn inert_module_classes(statements: &[Stmt]) -> Vec<String> {
+    statements
+        .iter()
+        .filter_map(|statement| match statement {
+            Stmt::ClassDef(class)
+                if class.decorator_list.is_empty()
+                    && class.keywords.is_empty()
+                    && class.bases.iter().all(
+                        |base| matches!(base, Expr::Name(base) if base.id.as_str() == "object"),
+                    )
+                    && !class.body.iter().any(|member| {
+                        matches!(
+                            member,
+                            Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_) | Stmt::ClassDef(_)
+                        )
+                    })
+                    && !module_binds_name_elsewhere(statements, class.name.as_str(), statement) =>
+            {
+                Some(class.name.to_string())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Builtins a method body may call without reaching module code; a module
+/// binding of the same name is a delegate name and still counts.
+const INERT_BUILTINS: [&str; 18] = [
+    "abs",
+    "bool",
+    "bytes",
+    "dict",
+    "float",
+    "frozenset",
+    "int",
+    "isinstance",
+    "len",
+    "list",
+    "max",
+    "min",
+    "repr",
+    "round",
+    "set",
+    "sorted",
+    "str",
+    "tuple",
+];
+
+/// Whether a method body may call through to an owner: it names an imported
+/// binding, a module-level function or a module-level assigned name, or makes
+/// any call other than an inert builtin or the construction of an inert
+/// module class. Calls on `self`/`cls`, on parameters and on attributes all
+/// count, so a sibling method or a stored callable cannot hide delegation.
+fn may_delegate(body: &[Stmt], delegate_names: &[String], inert: &[String]) -> bool {
     let mut delegates = false;
-    visit_exprs_in_statements(body, &mut |expr| {
-        let calls_same_method = matches!(
-            expr,
-            Expr::Call(call)
-                if matches!(call.func.as_ref(), Expr::Attribute(attr) if attr.attr.as_str() == method)
-        );
-        let names_delegate = matches!(
-            expr,
-            Expr::Name(name) if delegate_names.iter().any(|known| known == name.id.as_str())
-        );
-        delegates |= calls_same_method || names_delegate;
+    visit_exprs_in_statements(body, &mut |expr| match expr {
+        Expr::Name(name) => {
+            delegates |= delegate_names.iter().any(|known| known == name.id.as_str());
+        }
+        Expr::Call(call) => {
+            let inert_call = matches!(
+                call.func.as_ref(),
+                Expr::Name(name)
+                    if INERT_BUILTINS.contains(&name.id.as_str())
+                        || inert.iter().any(|class| class == name.id.as_str())
+            );
+            delegates |= !inert_call;
+        }
+        _ => {}
     });
     delegates
 }
