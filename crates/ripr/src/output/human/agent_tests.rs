@@ -3104,6 +3104,9 @@ fn unreferenced_owner_rows_fold_on_the_printed_owner_hint() {
 /// the changed owner (the semver `matches_caret` shape).
 fn analyzer_limited_no_path(id: &str, line: usize) -> Finding {
     let mut limited = finding(id, ExposureClass::NoStaticPath, line);
+    // A real `no_static_path` finding has no reaching test; with reach `yes`
+    // the human renderer's honesty guard withholds the all-no-path Note.
+    limited.ripr.reach = StageEvidence::new(StageState::No, Confidence::High, "reach");
     limited.static_limit_kind = Some(StaticLimitKind::RustIntegrationPublicApiPathUnresolved);
     limited.evidence = vec![format!(
         "{}entry `assert_match_all` -> owner `matches_caret` through a transitive Rust helper path",
@@ -3116,6 +3119,7 @@ fn analyzer_limited_no_path(id: &str, line: usize) -> Finding {
 /// A `no_static_path` finding no test reaches: a test may close it.
 fn unreached_no_path(id: &str, line: usize) -> Finding {
     let mut unreached = finding(id, ExposureClass::NoStaticPath, line);
+    unreached.ripr.reach = StageEvidence::new(StageState::No, Confidence::High, "reach");
     unreached.recommended_next_step =
         Some("Add a test that calls the changed owner and asserts its result.".to_string());
     unreached
