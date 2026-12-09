@@ -4964,7 +4964,7 @@ impl FileSeamIndex {
     ) -> Result<(Vec<ClassifiedSeam>, usize), String> {
         let (mut seams, shared_context) = self.seams_in_file_with_context(file)?;
         let seams_in_file = seams.len();
-        seams.retain(|seam| evaluate(seam));
+        seams.retain(evaluate);
         let (evidence, evidence_limitations) =
             test_grip_evidence::evidence_for_seams_reporting_failure_with_shared_context(
                 &seams,

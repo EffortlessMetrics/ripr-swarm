@@ -3593,7 +3593,7 @@ fn filtered_in_file_classification_matches_the_whole_file_for_kept_seams() -> Re
     let root = make_tempdir("filtered-in-file")?;
     write_file(
         &root.join("Cargo.toml"),
-        "[package]\nname = \"filtered18222\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        "[package]\nname = \"filtered18343\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
     )?;
     write_file(
         &root.join("src/lib.rs"),
@@ -3601,7 +3601,7 @@ fn filtered_in_file_classification_matches_the_whole_file_for_kept_seams() -> Re
     )?;
     write_file(
         &root.join("tests/it.rs"),
-        "use filtered18222::{discount, fee, waived};\n\n#[test]\nfn integration() {\n    assert_eq!(discount(50), 0);\n    assert_eq!(fee(6), 7);\n    assert!(waived(0));\n}\n",
+        "use filtered18343::{discount, fee, waived};\n\n#[test]\nfn integration() {\n    assert_eq!(discount(50), 0);\n    assert_eq!(fee(6), 7);\n    assert!(waived(0));\n}\n",
     )?;
     let config = RiprConfig::default();
     let lib = PathBuf::from("src/lib.rs");

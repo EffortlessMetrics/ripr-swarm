@@ -3521,8 +3521,8 @@ pub(crate) fn selected_gap_bound_route(
 /// The classified seams are derived only from the evidence this check
 /// run already computed: the selected finding's canonical gap names its
 /// file, and its related tests name the files that carry their evidence.
-/// Only that file's seams under the finding's owner are classified (the
-/// only ones a join can bind, #18343), with test-grip evidence from
+/// Only that file's seams under some finding's gap owner are classified
+/// (the only ones a join can bind or compare, #18343), with test-grip evidence from
 /// the finding's own related-test files
 /// ([`classify_seams_in_file_with_shared_index_where`](crate::analysis::classify_seams_in_file_with_shared_index_where)).
 /// A fresh workspace inventory — full or diff-scoped — is never built
@@ -3693,11 +3693,18 @@ fn repair_route_lookup(
     // `gap.file` is stable path text (`%` escaped as `%25`); the seam
     // classifier opens the file, so it needs the native name.
     let gap_file = crate::analysis::decode_stable_path_text(&gap.file);
-    // Every join below binds or names a seam for this finding only under the
-    // gap's owner (`seam_may_name_gap`), and evidence is per seam, so only
-    // those seams get an evidence pass: in a large file the other owners'
-    // seams were classified and never read. The limit and "no seam" counts
-    // still read the whole file.
+    // Every join below binds or names a seam for a finding only under that
+    // finding's gap owner (`seam_may_name_gap`), and evidence is per seam.
+    // So only seams some finding's gap owner names get an evidence pass: in a
+    // large file the other owners' seams were classified and never read.
+    // Keeping every finding's owners, not only this one's, keeps each
+    // sibling the joins compare across findings. The limit and "no seam"
+    // counts still read the whole file.
+    let gaps = output
+        .findings
+        .iter()
+        .filter_map(|finding| finding.canonical_gap.as_ref())
+        .collect::<Vec<_>>();
     let Ok((classified, seams_in_file)) =
         crate::analysis::classify_seams_in_file_with_shared_index_where(
             root,
@@ -3705,7 +3712,10 @@ fn repair_route_lookup(
             &gap_file,
             &evidence_files,
             seam_index,
-            &|seam| super::repair_card_handoff::seam_may_name_gap(gap, seam),
+            &|seam| {
+                gaps.iter()
+                    .any(|gap| super::repair_card_handoff::seam_may_name_gap(gap, seam))
+            },
         )
     else {
         return CheckRepairRoute::Refused(RepairRouteRefusal::ClassificationFailed);

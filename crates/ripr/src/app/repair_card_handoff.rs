@@ -1251,8 +1251,8 @@ fn gap_owner_names_seam_owner(gap: &FindingCanonicalGap, seam: &RepoSeam, seam_f
 /// ([`finding_names_seam_by_location`], [`seams_tied_on_finding_line`]):
 /// every one of them requires the gap's owner on the seam. The file is left
 /// unchecked (the exact-id join does not read it), so this never refuses a
-/// seam a join could accept. A caller that reads the joins for one finding
-/// only may classify just these seams (#18343).
+/// seam a join could accept. A caller may classify just the seams some
+/// finding's gap names this way (#18343).
 pub(crate) fn seam_may_name_gap(gap: &FindingCanonicalGap, seam: &RepoSeam) -> bool {
     let seam_file = crate::analysis::stable_path_text(seam.file());
     gap_owner_names_seam_owner(gap, seam, &seam_file)
