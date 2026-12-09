@@ -3137,19 +3137,41 @@ pub(crate) fn resolve_probe_source_currentness(
 /// location, and every line of one removed run shares that coordinate. The
 /// old line is read back from the diff: the removed line at the probe's
 /// coordinate whose trimmed text is the probe's `before`. Two removed lines
-/// with the same text in one run cannot be told apart from the probe, so
-/// that case, a candidate-side probe and a probe with no match all return
-/// `None` instead of guessing.
-pub(crate) fn resolve_probe_base_line(changed: &ChangedFile, probe: &Probe) -> Option<usize> {
+/// with the same text in one run cannot be told apart from the probe alone,
+/// so a probe with no twins, a candidate-side probe and a probe with no match
+/// return `None` instead of guessing.
+///
+/// #18014: a probe that has `twins` removed-only probes of the same file,
+/// family, coordinate and text, `rank` of them (zero-based) before it in
+/// production order, names its identical removed line by position.
+///
+/// Probes are produced in removed-line order, so the `rank`th twin belongs to
+/// the `rank`th identical removed line, but only when the count of identical
+/// removed lines equals the count of twins. A family that skipped one of the
+/// identical lines leaves the pairing undetermined and the answer `None`.
+pub(crate) fn resolve_probe_base_line(
+    changed: &ChangedFile,
+    probe: &Probe,
+    rank: usize,
+    twins: usize,
+) -> Option<usize> {
     if probe.after.is_some() {
         return None;
     }
     let before = probe.before.as_deref()?.trim();
-    let mut matches = changed.removed_lines.iter().filter(|removed| {
-        removed.new_side_line == probe.location.line && removed.text.trim() == before
-    });
-    let first = matches.next()?;
-    matches.next().is_none().then_some(first.line)
+    let matches: Vec<usize> = changed
+        .removed_lines
+        .iter()
+        .filter(|removed| {
+            removed.new_side_line == probe.location.line && removed.text.trim() == before
+        })
+        .map(|removed| removed.line)
+        .collect();
+    match matches.as_slice() {
+        [only] => Some(*only),
+        many if many.len() == twins => many.get(rank).copied(),
+        _ => None,
+    }
 }
 
 // A removed line and an added line are considered a plausible pairing only
