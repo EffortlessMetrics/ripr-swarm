@@ -133,14 +133,27 @@ pub(crate) fn ts_added_alternative(old_line: &str, new_line: &str) -> Option<Add
         return None;
     }
     let masked: Vec<char> = ts_mask_literals_and_comments(new).chars().collect();
-    if masked.len() != new_chars.len() {
+    let old_masked: Vec<char> = ts_mask_literals_and_comments(old).chars().collect();
+    if masked.len() != new_chars.len() || old_masked.len() != old_chars.len() {
         return None;
     }
     (first..=prefix).find_map(|at| {
         let end = at + added_len;
         let inserted: String = new_chars[at..end].iter().collect();
-        // The inserted span must not cut a literal or comment.
-        if masked[at..end].iter().collect::<String>() != ts_mask_literals_and_comments(&inserted) {
+        // The insertion point is code in the old line: neither neighbor is
+        // masked literal or comment text. Whole-line masks are not compared
+        // position by position, because regex masking near the span can
+        // differ between the two lines, and a fragment is not re-masked on
+        // its own, because out of context `<>` in a regex class reads as a
+        // JSX fragment (#17417 review).
+        let code_at = |index: usize| old_masked.get(index) == old_chars.get(index);
+        if (at > 0 && !code_at(at - 1)) || !code_at(at) {
+            return None;
+        }
+        // Both ends of the span are code, not masked literal text.
+        if masked.get(at) != new_chars.get(at)
+            || masked.get(end.saturating_sub(1)) != new_chars.get(end.saturating_sub(1))
+        {
             return None;
         }
         added_array_element(&new_chars, &masked, at, end, &inserted)

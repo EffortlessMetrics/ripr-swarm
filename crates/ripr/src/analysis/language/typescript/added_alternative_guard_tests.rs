@@ -138,6 +138,14 @@ fn other_edits_are_not_added_alternatives() {
         ts_added_alternative(r#"return s.trim();"#, r#"return s.trim().toLowerCase();"#),
         None
     );
+    // A call written inside a string literal is text, not a chained call.
+    assert_eq!(
+        ts_added_alternative(
+            r#"return s.replace(/&/g, "&amp;");"#,
+            r#"return s.replace(/&/g, "&amp;.replace(/~/g, '')");"#
+        ),
+        None
+    );
     // A `||` operand belongs to the #16969 rule.
     assert_eq!(
         ts_added_alternative(
