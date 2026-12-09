@@ -83,6 +83,13 @@ def test_check():
         check(True)
 ";
 
+fn literal(text: &str) -> Message {
+    Message {
+        text: text.to_string(),
+        holes: Vec::new(),
+    }
+}
+
 fn multiline_owner() -> (&'static str, PythonOwner) {
     (MULTILINE_RAISE_SUBJECT, owner_from(MULTILINE_RAISE_SUBJECT))
 }
@@ -130,7 +137,7 @@ fn changed_message_rejects_non_multiline_raise_literal_lines() {
     let base_new = "            \"negative value: must be at most zero\"";
     for (new, old, line, src) in [
         (
-            "            f\"negative value: must be at most zero\"",
+            "            \"negative value: must be at most one\"",
             base_old,
             4,
             source,
@@ -242,12 +249,22 @@ fn pattern_matches_reads_literals_and_the_dot_wildcard() {
 fn single_raise_message_reads_only_one_literal_argument() {
     assert_eq!(
         single_raise_message("    raise ValueError(\"bad\")"),
-        Some(("ValueError".to_string(), "bad".to_string()))
+        Some(("ValueError".to_string(), literal("bad")))
+    );
+    assert_eq!(
+        single_raise_message("    raise ValueError(f\"bad {x}\")"),
+        Some((
+            "ValueError".to_string(),
+            Message {
+                text: format!("bad {HOLE}"),
+                holes: vec!["x!None:".to_string()],
+            }
+        ))
     );
     for line in [
         "raise ValueError",
         "raise ValueError(\"a\", \"b\")",
-        "raise ValueError(f\"bad {x}\")",
+        "raise ValueError(f\"bad {x()}\")",
         "raise ValueError(msg)",
         "raise ValueError(\"a\") from err",
         "raise ValueError(\"a\", code=1)",
@@ -261,11 +278,15 @@ fn single_raise_message_reads_only_one_literal_argument() {
 fn assigned_message_reads_only_one_name_and_literal() {
     assert_eq!(
         assigned_message("    msg = \"bad\""),
-        Some(("msg".to_string(), "bad".to_string()))
+        Some(("msg".to_string(), literal("bad")))
+    );
+    assert_eq!(
+        assigned_message("    msg = \"bad %s\" % x").map(|(_, message)| message.text),
+        Some(format!("bad {HOLE}"))
     );
     for line in [
         "msg = bad",
-        "msg = f\"bad {x}\"",
+        "msg = f\"bad {x[0]}\"",
         "a = b = \"bad\"",
         "self.msg = \"bad\"",
         "msg += \"bad\"",
@@ -335,4 +356,165 @@ fn literal_message_pattern_reads_both_assertion_forms() {
     ] {
         assert_eq!(literal_message_pattern(text), None, "{text}");
     }
+}
+
+#[test]
+fn message_expr_reads_fstrings_and_literal_templates_with_plain_values() {
+    let read = |source: &str| {
+        let Ok(Mod::Module(module)) = parse_module_result(Path::new("<t>"), source) else {
+            return None;
+        };
+        let [Stmt::Expr(expr)] = module.body.as_slice() else {
+            return None;
+        };
+        message_expr(expr.value.as_ref())
+    };
+    let hole = |text: &str| text.replace('#', &HOLE.to_string());
+    let text = |source: &str| read(source).map(|message| message.text);
+    assert_eq!(text("f\"{v} is not valid\""), Some(hole("# is not valid")));
+    assert_eq!(text("f\"a {self.x!r:>3} b\""), Some(hole("a # b")));
+    assert_eq!(text("f\"{{v}} {v}\""), Some(hole("{v} #")));
+    // The `=` debug form renders its own literal `x=` before the value.
+    assert_eq!(text("f\"bad {x=}\""), Some(hole("bad x=#")));
+    assert_eq!(text("\"%s is %d%%\" % (v, n)"), Some(hole("# is #%")));
+    assert_eq!(text("\"%(name)s!\" % values"), Some(hole("#!")));
+    assert_eq!(
+        text("\"{} and {0:{w}}\".format(a, w=3)"),
+        Some(hole("# and #"))
+    );
+    assert_eq!(text("\"{{}} {}\".format(a)"), Some(hole("{} #")));
+    for unreadable in [
+        "f\"{len(v)}\"",
+        "f\"{v[0]}\"",
+        "f\"{a + b}\"",
+        "f\"{v:{w}}\"",
+        "\"%s\" % f(v)",
+        "\"%q\" % v",
+        "\"%\" % v",
+        "\"{\".format(v)",
+        "\"}\".format(v)",
+        "\"{}\".format(*args)",
+        "\"{}\".format(**kw)",
+        "\"{}\".join(v)",
+        "name",
+        "b\"bytes\"",
+        "\"has \u{E000} already\"",
+    ] {
+        assert_eq!(read(unreadable), None, "{unreadable}");
+    }
+    let holes = |source: &str| read(source).map(|message| message.holes);
+    assert_ne!(holes("f\"{v}\""), holes("f\"{v!r}\""));
+    assert_ne!(holes("f\"{v}\""), holes("f\"{v:>3}\""));
+    assert_ne!(holes("f\"{v}\""), holes("f\"{w}\""));
+    assert_ne!(holes("\"%s\" % v"), holes("\"%r\" % v"));
+    assert_eq!(holes("f\"a {v}\""), holes("f\"b {v}\""));
+}
+
+#[test]
+fn changed_message_reads_an_interpolated_edit_only_when_its_values_are_unchanged() {
+    let source = "def check(v):\n    raise ValueError(f\"{v} is not valid\")\n";
+    let owner = owner_from(source);
+    let old = "    raise ValueError(f\"{v} is not valid\")";
+    assert_eq!(
+        changed_message(
+            "    raise ValueError(f\"{v} is not a valid\")",
+            old,
+            &owner,
+            Some(source),
+            2
+        ),
+        Some((
+            "ValueError".to_string(),
+            format!("{HOLE} is not valid"),
+            format!("{HOLE} is not a valid"),
+        ))
+    );
+    for new in [
+        "    raise ValueError(f\"{v!r} is not a valid\")",
+        "    raise ValueError(f\"{w} is not a valid\")",
+        "    raise ValueError(f\"{v} is not a valid {v}\")",
+        "    raise ValueError(\"v is not a valid\")",
+    ] {
+        assert_eq!(
+            changed_message(new, old, &owner, Some(source), 2),
+            None,
+            "{new}"
+        );
+    }
+}
+
+#[test]
+fn changed_message_reads_a_multiline_raise_message_that_closes_the_call() {
+    let source = "def check(end):\n    if end:\n        raise ValueError(\n            f\"end must be -1 or nonnegative, got {end}\")\n";
+    let owner = owner_from(source);
+    let old = "            f\"end must be -1 or non-negative, got {end}\")";
+    let new = "            f\"end must be -1 or nonnegative, got {end}\")";
+    assert_eq!(
+        changed_message(new, old, &owner, Some(source), 4),
+        Some((
+            "ValueError".to_string(),
+            format!("end must be -1 or non-negative, got {HOLE}"),
+            format!("end must be -1 or nonnegative, got {HOLE}"),
+        ))
+    );
+    // The old line left its `)` to the next line: not the same shape.
+    let split_old = "            f\"end must be -1 or non-negative, got {end}\"";
+    assert_eq!(
+        changed_message(new, split_old, &owner, Some(source), 4),
+        None
+    );
+    assert_eq!(
+        raise_message_line("            \"a {}\".format(end)"),
+        Some((
+            Message {
+                text: format!("a {HOLE}"),
+                holes: vec!["{}|end".to_string()],
+            },
+            false
+        ))
+    );
+    for line in [
+        "            f\"a {end}\", 1)",
+        "            msg=f\"a {end}\")",
+        "            f(\"a\"))",
+    ] {
+        assert_eq!(raise_message_line(line), None, "{line}");
+    }
+}
+
+#[test]
+fn pattern_reading_misses_text_only_when_no_match_can_cover_a_literal_character() {
+    let hole = |text: &str| text.replace('#', &HOLE.to_string());
+    assert_eq!(
+        pattern_reading(
+            "end must be -1",
+            &hole("end must be -1 or non-negative, got #")
+        ),
+        PatternReading::Matches
+    );
+    assert_eq!(
+        pattern_reading("maximum length", &hole("# is not valid version string")),
+        PatternReading::MissesText
+    );
+    // A match may cover the value and the literal text: unknown.
+    assert_eq!(
+        pattern_reading("bad is not", &hole("# is not valid")),
+        PatternReading::Unknown
+    );
+    assert_eq!(
+        pattern_reading("not a", &hole("# is not a# valid")),
+        PatternReading::Matches
+    );
+    assert_eq!(pattern_reading("x.y", &hole("x#")), PatternReading::Unknown);
+    // Without values the reading is the plain literal match.
+    assert_eq!(pattern_reading("abc", "xxabcxx"), PatternReading::Matches);
+    assert_eq!(
+        pattern_reading("abd", "xxabcxx"),
+        PatternReading::MissesText
+    );
+    // The `.` wildcard never covers a literal newline.
+    assert_eq!(
+        pattern_reading("a.b", &hole("a\nb #")),
+        PatternReading::MissesText
+    );
 }

@@ -15,19 +15,33 @@
 //! needs: a message-only change of one single-argument literal `raise`, and
 //! for EVERY strong error-variant assertion of every strong related test a
 //! literal pattern made of literal characters (`.` is read as the regex
-//! wildcard). Any regex syntax, non-literal pattern, f-string message,
+//! wildcard). Any regex syntax, non-literal pattern, unreadable message,
 //! `str(exc.value) == ...` comparison or other assertion shape fails open and
 //! keeps the existing verdict.
 //!
+//! The message may also be an f-string or a literal `%` / `str.format`
+//! template (#17760). Each interpolated value is an unknown run of text,
+//! read only when the old and the new message interpolate the same values
+//! the same way. A pattern then counts as matching a message when it matches
+//! inside one literal run, whatever the values are, and as matching neither
+//! when no match can touch a literal character, so its outcome depends on
+//! the values alone and is the same for the old and the new text. Any other
+//! reading (a match that may straddle a value and the edited text) fails
+//! open.
+//!
 //! A literal pattern that matches NEITHER message cannot pass against the
-//! changed raise before or after the edit, so it pins a different raise of the
-//! owner (#16972: a sibling `raise` whose `assertRaisesRegex` shares the
-//! owner) and counts as not discriminating, alongside the match-both
-//! patterns. That reading needs `str()` of the raised exception to be its one
-//! message argument, so it applies only to an untouched builtin class other
-//! than `KeyError`, and only when the owner holds another `raise` and no
-//! `try` / `with` that could re-raise the message wrapped; otherwise it fails
-//! open as before.
+//! changed raise before or after the edit. The related test passes before the
+//! edit, so it pins a different raise (#16972: a sibling `raise` whose
+//! `assertRaisesRegex` shares the owner; #17580: a raise in a callee) and
+//! counts as not discriminating, alongside the match-both patterns. That
+//! reading needs `str()` of the raised exception to be its one message
+//! argument, so it applies only to an untouched builtin class other than
+//! `KeyError`, and only when no `try` / `with` of the owner encloses the
+//! changed raise (it could re-raise the message wrapped); otherwise it fails
+//! open as before. Under the same conditions, an assertion that expects only
+//! builtin classes the raised class is not an instance of
+//! (`pytest.raises(IndexError)` against `raise ValueError(..)`) never catches
+//! the changed raise and counts as not discriminating as well (#17580).
 //!
 //! The same reading covers the two-step form `msg = "..."` then
 //! `raise Exc(msg)` (the attrs `default_if_none` instance of #9185). The
@@ -39,13 +53,15 @@
 //!
 //! The same reading covers a message-only edit of a multi-line
 //! `raise Exc(\n    "message"\n)` when the changed line is the lone string
-//! literal between the opening `raise Exc(` and the closing `)`.
+//! literal between the opening `raise Exc(` and the closing `)`, or the
+//! lone message followed by that `)` on the same line.
 
 use super::admission::nested_blocks;
 use super::assertion_selection::PythonAssertionFocus;
 use super::exception_variant::{
-    builtin_exception_parent, builtin_new_outside_local_old, expected_classes, known_not_subclass,
-    old_class_outside, owner_scope_leaves_unbound, raised_type_name,
+    builtin_exception_ancestors, builtin_exception_parent, builtin_new_outside_local_old,
+    expected_classes, known_not_subclass, old_class_outside, owner_scope_leaves_unbound,
+    raised_type_name,
 };
 use super::module_constants::{ModuleBindingFacts, assigned_attributes};
 use super::related_tests::{
@@ -53,7 +69,7 @@ use super::related_tests::{
     module_name_identifies_owner_for,
 };
 use super::source_facts::parse_module_result;
-use super::source_utils::{SourceText, line_for_range_start};
+use super::source_utils::{SourceText, line_for_range_end, line_for_range_start};
 use super::{PythonAssertion, PythonOwner};
 use crate::domain::{OracleKind, OracleStrength};
 use rustpython_parser::ast::{self, Expr, Mod, Stmt};
@@ -86,20 +102,55 @@ pub(super) fn python_message_pin_gap(
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
 ) -> Option<MessagePinGap> {
+    let old_line_text = old_line_text?;
     let (new_exception, old_message, new_message) =
-        changed_message(line_text, old_line_text?, owner, owner_source, line)?;
+        changed_message(line_text, old_line_text, owner, owner_source, line)?;
     if old_message == new_message {
         return None;
     }
     let mut both: Vec<String> = Vec::new();
     let mut neither: Vec<String> = Vec::new();
-    let mut message_is_str: Option<bool> = None;
+    let mut other_class: Vec<String> = Vec::new();
+    // `str()` of the changed raise is its one message argument, the raise
+    // reaches the owner's caller unwrapped, and no related test rebinds the
+    // class. The matches-neither and other-class readings below both need it.
+    let mut str_memo: Option<bool> = None;
+    let mut message_is_str = || {
+        *str_memo.get_or_insert_with(|| {
+            builtin_str_is_message(owner, owner_source, &new_exception)
+                && changed_raise_line(line_text, old_line_text, owner, owner_source, line)
+                    .is_some_and(|raise_line| {
+                        owner_raise_unwrapped(owner, owner_source, raise_line)
+                    })
+                && !related_tests_may_rebind(related_candidates, &new_exception)
+        })
+    };
     for candidate in related_candidates
         .iter()
         .filter(|candidate| candidate.relation.uses_oracle())
     {
         for assertion in &candidate.test.assertions {
             if !is_strong_error_variant(assertion) || !focus.admits(assertion) {
+                continue;
+            }
+            // An assertion that expects only builtin classes the changed raise
+            // is not an instance of (`pytest.raises(IndexError)` against a
+            // `raise ValueError(..)`) never catches that raise, with the old
+            // message or the new one, so it observes a different raise
+            // whatever its pattern or joined comparison (#17580). Each
+            // expected name must be an untouched builtin in the test module.
+            if let Some(classes) = expected_classes(&assertion.text)
+                && !classes.is_empty()
+                && classes.iter().all(|class| {
+                    builtin_class_cannot_catch(class, &new_exception)
+                        && builtin_unbound_in_test(candidate, class)
+                })
+                && message_is_str()
+            {
+                let shown = classes.join(", ");
+                if !other_class.contains(&shown) {
+                    other_class.push(shown);
+                }
                 continue;
             }
             // A comparison joined after the `with` (rule 14, `assert
@@ -120,27 +171,23 @@ pub(super) fn python_message_pin_gap(
                 return None;
             }
             let bucket = match (
-                pattern_matches(&pattern, &old_message),
-                pattern_matches(&pattern, &new_message),
+                pattern_reading(&pattern, &old_message),
+                pattern_reading(&pattern, &new_message),
             ) {
-                (true, true) => &mut both,
+                (PatternReading::Matches, PatternReading::Matches) => &mut both,
                 // #16972: a pattern that matches neither message cannot pass
-                // against this raise before or after the edit, so it pins a
-                // different raise of the owner (a sibling `raise` whose
-                // `assertRaisesRegex` happens to share the owner). It is read
-                // only when the raised class is an untouched builtin whose
-                // `str()` is its one message argument; anything else (a
-                // custom `__str__`, `KeyError`'s quoting) fails open. The owner
-                // must also hold another `raise` for the pattern to pin, and
-                // no `try` / `with` that could catch the changed raise and
-                // re-raise it with text the pattern does match.
-                (false, false)
-                    if *message_is_str.get_or_insert_with(|| {
-                        builtin_str_is_message(owner, owner_source, &new_exception)
-                            && owner_raises_unwrapped_siblings(owner, owner_source)
-                            && !related_tests_may_rebind(related_candidates, &new_exception)
-                    }) =>
-                {
+                // against this raise before or after the edit. The related
+                // test passes before the edit, so the exception it catches
+                // comes from a different raise (a sibling of the owner or one
+                // in a callee). It is read only when the raised class is an
+                // untouched builtin whose `str()` is its one message argument;
+                // anything else (a custom `__str__`, `KeyError`'s quoting)
+                // fails open. No `try` / `with` of the owner may enclose the
+                // changed raise, since it could catch it and re-raise it with
+                // text the pattern does match (#17580 dropped the earlier
+                // sibling-raise requirement: a callee's raise is pinned the
+                // same way).
+                (PatternReading::MissesText, PatternReading::MissesText) if message_is_str() => {
                     &mut neither
                 }
                 // One message matches and the other does not: the assertion
@@ -152,9 +199,17 @@ pub(super) fn python_message_pin_gap(
             }
         }
     }
-    if both.is_empty() && neither.is_empty() {
+    if both.is_empty() && neither.is_empty() && other_class.is_empty() {
         return None;
     }
+    let interpolated = old_message.contains(HOLE) || new_message.contains(HOLE);
+    let old_message = shown_message(&old_message);
+    let new_message = shown_message(&new_message);
+    let text = if interpolated {
+        " outside their interpolated values"
+    } else {
+        ""
+    };
     let names = |patterns: &[String]| {
         patterns
             .iter()
@@ -162,19 +217,31 @@ pub(super) fn python_message_pin_gap(
             .collect::<Vec<_>>()
             .join(", ")
     };
-    let reason = match (both.is_empty(), neither.is_empty()) {
-        (false, true) => format!(
+    let pattern_reason = match (both.is_empty(), neither.is_empty()) {
+        (true, true) => None,
+        (false, true) => Some(format!(
             "every strong related error assertion pins `{new_exception}` with a literal message pattern ({}) that matches the old message {old_message:?} and the new message {new_message:?} alike, so it pins only the exception class",
             names(&both)
-        ),
-        (true, false) => format!(
-            "no strong related error assertion pins this `{new_exception}` message: every literal message pattern ({}) matches neither the old message {old_message:?} nor the new message {new_message:?}, so it observes a different raise",
+        )),
+        (true, false) => Some(format!(
+            "no strong related error assertion pins this `{new_exception}` message: every literal message pattern ({}) matches neither the old message {old_message:?} nor the new message {new_message:?}{text}, so it observes a different raise",
             names(&neither)
-        ),
-        _ => format!(
-            "no strong related error assertion tells the messages apart: the literal message patterns ({}) match the old message {old_message:?} and the new message {new_message:?} alike, and ({}) match neither, so each pins only the exception class or a different raise",
+        )),
+        (false, false) => Some(format!(
+            "no strong related error assertion tells the messages apart: the literal message patterns ({}) match the old message {old_message:?} and the new message {new_message:?} alike, and ({}) match neither{text}, so each pins only the exception class or a different raise",
             names(&both),
             names(&neither)
+        )),
+    };
+    let reason = match (pattern_reason, other_class.is_empty()) {
+        (Some(reason), true) => reason,
+        (Some(reason), false) => format!(
+            "{reason}; other strong related error assertions expect only another exception class ({}), which never catches this `{new_exception}` raise",
+            names(&other_class)
+        ),
+        (None, _) => format!(
+            "no strong related error assertion pins this `{new_exception}` message: every one expects another exception class ({}), which never catches this raise",
+            names(&other_class)
         ),
     };
     Some(MessagePinGap {
@@ -324,13 +391,15 @@ fn writer_call_names(text: &str, exception: &str) -> bool {
     false
 }
 
-/// Whether the owner's own body (not a nested `def` or `class`) holds at
-/// least two `raise` statements, the changed one and a sibling a
-/// matches-neither pattern can pin, and no `try` or `with` block. A `try` /
-/// `with` in the owner may catch the changed raise and re-raise it with text
-/// that wraps the message, so a pattern matching neither raw message may still
-/// tell the two apart; that shape fails open (#16972).
-fn owner_raises_unwrapped_siblings(owner: &PythonOwner, owner_source: Option<&str>) -> bool {
+/// Whether the changed raise on `line` leaves the owner unwrapped: the line
+/// lies in the owner's own body, outside any nested `def` / `class` and any
+/// `try` or `with` block of the owner. A `try` / `with` around the raise may
+/// catch it and re-raise it with text that wraps the message, so a pattern
+/// matching neither raw message may still tell the two apart, and a raise in a
+/// nested `def` may be called from such a block; both shapes fail open
+/// (#16972). A `try` / `with` elsewhere in the owner cannot catch this raise
+/// (#17580).
+fn owner_raise_unwrapped(owner: &PythonOwner, owner_source: Option<&str>, line: usize) -> bool {
     let Some(source) = owner_source else {
         return false;
     };
@@ -353,16 +422,32 @@ fn owner_raises_unwrapped_siblings(owner: &PythonOwner, owner_source: Option<&st
         }),
         _ => None,
     });
-    let Some(body) = function.map(|function| function.body.as_slice()) else {
+    let Some(function) = function else {
         return false;
     };
-    let mut raises = 0_usize;
-    let mut pending = vec![body];
+    let encloses = |range| {
+        line_for_range_start(&text, range) <= line && line <= line_for_range_end(&text, range)
+    };
+    if !function
+        .body
+        .iter()
+        .any(|stmt| encloses(ast::Ranged::range(stmt)))
+    {
+        return false;
+    }
+    let mut pending = vec![function.body.as_slice()];
     while let Some(block) = pending.pop() {
         for stmt in block {
             match stmt {
-                Stmt::Raise(_) => raises += 1,
-                Stmt::Try(_) | Stmt::TryStar(_) | Stmt::With(_) | Stmt::AsyncWith(_) => {
+                Stmt::Try(_)
+                | Stmt::TryStar(_)
+                | Stmt::With(_)
+                | Stmt::AsyncWith(_)
+                | Stmt::FunctionDef(_)
+                | Stmt::AsyncFunctionDef(_)
+                | Stmt::ClassDef(_)
+                    if encloses(ast::Ranged::range(stmt)) =>
+                {
                     return false;
                 }
                 Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_) | Stmt::ClassDef(_) => {}
@@ -370,7 +455,41 @@ fn owner_raises_unwrapped_siblings(owner: &PythonOwner, owner_source: Option<&st
             }
         }
     }
-    raises >= 2
+    true
+}
+
+/// Whether `pytest.raises(expected)` / `assertRaises(expected)` never catches
+/// a raised `raised`: both are listed builtin classes (an exception context
+/// catches an instance of its class or a subclass), and `expected` is neither
+/// `raised` nor one of its builtin ancestors (#17580).
+fn builtin_class_cannot_catch(expected: &str, raised: &str) -> bool {
+    let (Some(_), Some(raised_ancestors)) = (
+        builtin_exception_ancestors(expected),
+        builtin_exception_ancestors(raised),
+    ) else {
+        return false;
+    };
+    expected != raised && !raised_ancestors.contains(&expected)
+}
+
+/// Whether `name` resolves to the builtin in the related test: neither the
+/// test nor its module binds or imports it, the module has no star import,
+/// and the test, its decorators and its requested fixtures write no
+/// attribute of that name ([`related_tests_may_rebind`]). Module-level writer
+/// calls are not read, as for the raised class; a missed binding can only
+/// skip an assertion that does catch the raise, a missed credit, never an
+/// `exposed` reading for one that does not.
+fn builtin_unbound_in_test(candidate: &PythonRelatedCandidate<'_>, name: &str) -> bool {
+    let test = candidate.test;
+    let rebinding = &test.constant_rebinding;
+    !rebinding.names.iter().any(|bound| bound == name)
+        && !rebinding.module_names.iter().any(|bound| bound == name)
+        && !rebinding.module_bound.iter().any(|bound| bound == name)
+        && test
+            .imports
+            .iter()
+            .all(|import| import.alias != name && import.imported != "*")
+        && !related_tests_may_rebind(std::slice::from_ref(candidate), name)
 }
 
 /// A raised-type replacement (`raise Old(..)` -> `raise New(..)`) whose strong
@@ -549,21 +668,248 @@ pub(super) fn is_strong_error_variant(assertion: &PythonAssertion) -> bool {
 
 /// The message argument of a one-line `raise Exc(argument)`.
 enum RaiseArgument {
-    Literal(String),
+    Literal(Message),
     Name(String),
 }
 
-/// The exception expression text and the literal message of a line that is
-/// exactly `raise Exc("message")`.
-fn single_raise_message(line: &str) -> Option<(String, String)> {
+/// Stands for one interpolated value in [`Message::text`]. A literal that
+/// already holds it is not read.
+const HOLE: char = '\u{E000}';
+
+/// A message read from a string literal, an f-string or a literal `%` /
+/// `str.format` template. `text` is the literal text with one [`HOLE`] per
+/// interpolated value; `holes` names each value and how it is formatted, so
+/// two messages share their values only when `holes` is equal.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Message {
+    text: String,
+    holes: Vec<String>,
+}
+
+impl Message {
+    fn literal(text: &str) -> Option<Self> {
+        (!text.contains(HOLE)).then(|| Self {
+            text: text.to_string(),
+            holes: Vec::new(),
+        })
+    }
+}
+
+/// The message an expression builds: a `str` literal, an f-string whose
+/// values are plain names, attributes, literals or tuples of them, or such a
+/// value formatted into a literal `%` / `str.format` template.
+fn message_expr(expr: &Expr) -> Option<Message> {
+    match expr {
+        Expr::Constant(constant) => {
+            let ast::Constant::Str(text) = &constant.value else {
+                return None;
+            };
+            Message::literal(text)
+        }
+        Expr::JoinedStr(joined) => {
+            let mut message = Message::default();
+            for part in &joined.values {
+                match part {
+                    Expr::Constant(constant) => {
+                        let ast::Constant::Str(text) = &constant.value else {
+                            return None;
+                        };
+                        message.text.push_str(&Message::literal(text)?.text);
+                    }
+                    Expr::FormattedValue(value) => {
+                        let spec = match value.format_spec.as_deref() {
+                            None => String::new(),
+                            Some(spec) => {
+                                let spec = message_expr(spec)?;
+                                if !spec.holes.is_empty() {
+                                    return None;
+                                }
+                                spec.text
+                            }
+                        };
+                        message.text.push(HOLE);
+                        message.holes.push(format!(
+                            "{}!{:?}:{spec}",
+                            value_key(&value.value)?,
+                            value.conversion
+                        ));
+                    }
+                    _ => return None,
+                }
+            }
+            Some(message)
+        }
+        Expr::BinOp(binop) if matches!(binop.op, ast::Operator::Mod) => {
+            let Expr::Constant(constant) = binop.left.as_ref() else {
+                return None;
+            };
+            let ast::Constant::Str(template) = &constant.value else {
+                return None;
+            };
+            percent_template(template, &value_key(&binop.right)?)
+        }
+        Expr::Call(call) => {
+            let Expr::Attribute(attribute) = call.func.as_ref() else {
+                return None;
+            };
+            if attribute.attr.as_str() != "format" {
+                return None;
+            }
+            let Expr::Constant(constant) = attribute.value.as_ref() else {
+                return None;
+            };
+            let ast::Constant::Str(template) = &constant.value else {
+                return None;
+            };
+            let mut arguments = Vec::new();
+            for argument in &call.args {
+                arguments.push(value_key(argument)?);
+            }
+            for keyword in &call.keywords {
+                arguments.push(format!(
+                    "{}={}",
+                    keyword.arg.as_ref()?.as_str(),
+                    value_key(&keyword.value)?
+                ));
+            }
+            format_template(template, &arguments.join(","))
+        }
+        _ => None,
+    }
+}
+
+/// A key for an interpolated value that is a name, a dotted attribute, a
+/// literal or a tuple of them. Anything that may evaluate differently (a
+/// call, a subscript, an operator) is not read.
+fn value_key(expr: &Expr) -> Option<String> {
+    match expr {
+        Expr::Name(name) => Some(name.id.to_string()),
+        Expr::Attribute(attribute) => Some(format!(
+            "{}.{}",
+            value_key(&attribute.value)?,
+            attribute.attr
+        )),
+        Expr::Constant(constant) => Some(format!("{:?}", constant.value)),
+        Expr::Tuple(tuple) => {
+            let mut keys = Vec::new();
+            for element in &tuple.elts {
+                keys.push(value_key(element)?);
+            }
+            Some(format!("({})", keys.join(",")))
+        }
+        _ => None,
+    }
+}
+
+/// The message of `"template" % operand`: each conversion specifier is one
+/// value; `%%` is a literal `%`. An unreadable specifier is not read.
+fn percent_template(template: &str, operand: &str) -> Option<Message> {
+    if template.contains(HOLE) {
+        return None;
+    }
+    let mut message = Message::default();
+    let mut chars = template.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch != '%' {
+            message.text.push(ch);
+            continue;
+        }
+        if chars.peek() == Some(&'%') {
+            chars.next();
+            message.text.push('%');
+            continue;
+        }
+        let mut spec = String::new();
+        if chars.peek() == Some(&'(') {
+            for key in chars.by_ref() {
+                spec.push(key);
+                if key == ')' {
+                    break;
+                }
+            }
+            if !spec.ends_with(')') {
+                return None;
+            }
+        }
+        loop {
+            let flag = chars.next()?;
+            spec.push(flag);
+            if "diouxXeEfFgGcrsa".contains(flag) {
+                break;
+            }
+            if !("#0- +*.hlL".contains(flag) || flag.is_ascii_digit()) {
+                return None;
+            }
+        }
+        message.text.push(HOLE);
+        message.holes.push(format!("%{spec}|{operand}"));
+    }
+    Some(message)
+}
+
+/// The message of `"template".format(arguments)`: each replacement field is
+/// one value; `{{` and `}}` are literal braces. A stray `}` or an unclosed
+/// field is not read.
+fn format_template(template: &str, arguments: &str) -> Option<Message> {
+    if template.contains(HOLE) {
+        return None;
+    }
+    let mut message = Message::default();
+    let mut chars = template.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '{' if chars.peek() == Some(&'{') => {
+                chars.next();
+                message.text.push('{');
+            }
+            '}' if chars.peek() == Some(&'}') => {
+                chars.next();
+                message.text.push('}');
+            }
+            '}' => return None,
+            '{' => {
+                let mut field = String::new();
+                let mut depth = 1_usize;
+                loop {
+                    let inner = chars.next()?;
+                    match inner {
+                        '{' => depth += 1,
+                        '}' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                    field.push(inner);
+                }
+                message.text.push(HOLE);
+                message.holes.push(format!("{{{field}}}|{arguments}"));
+            }
+            _ => message.text.push(ch),
+        }
+    }
+    Some(message)
+}
+
+/// A message's text for a reason line, each interpolated value shown as
+/// `{...}`.
+fn shown_message(text: &str) -> String {
+    text.replace(HOLE, "{...}")
+}
+
+/// The exception expression text and the message of a line that is exactly
+/// `raise Exc(<message>)`.
+fn single_raise_message(line: &str) -> Option<(String, Message)> {
     match single_raise_argument(line)? {
         (exception, RaiseArgument::Literal(message)) => Some((exception, message)),
         _ => None,
     }
 }
 
-/// The name and literal of a line that is exactly `name = "literal"`.
-fn assigned_message(line: &str) -> Option<(String, String)> {
+/// The name and message of a line that is exactly `name = <message>`.
+fn assigned_message(line: &str) -> Option<(String, Message)> {
     let Ok(Mod::Module(module)) = parse_module_result(Path::new("<message-assign>"), line.trim())
     else {
         return None;
@@ -574,18 +920,14 @@ fn assigned_message(line: &str) -> Option<(String, String)> {
     let [Expr::Name(name)] = assign.targets.as_slice() else {
         return None;
     };
-    let Expr::Constant(constant) = assign.value.as_ref() else {
-        return None;
-    };
-    let ast::Constant::Str(message) = &constant.value else {
-        return None;
-    };
-    Some((name.id.to_string(), message.clone()))
+    Some((name.id.to_string(), message_expr(assign.value.as_ref())?))
 }
 
-/// The raised exception and the old and new message of the changed line: a
-/// message-only edit of `raise Exc("...")`, or of the `name = "..."` the
-/// owner raises through `raise Exc(name)`.
+/// The raised exception and the old and new message text of the changed
+/// line: a message-only edit of `raise Exc("...")`, or of the `name = "..."`
+/// the owner raises through `raise Exc(name)`. An f-string or template
+/// message is read only when both versions interpolate the same values the
+/// same way; its text then holds one [`HOLE`] per value.
 fn changed_message(
     line_text: &str,
     old_line_text: &str,
@@ -593,6 +935,22 @@ fn changed_message(
     owner_source: Option<&str>,
     line: usize,
 ) -> Option<(String, String, String)> {
+    let (exception, old_message, new_message) =
+        changed_message_values(line_text, old_line_text, owner, owner_source, line)?;
+    (old_message.holes == new_message.holes).then_some((
+        exception,
+        old_message.text,
+        new_message.text,
+    ))
+}
+
+fn changed_message_values(
+    line_text: &str,
+    old_line_text: &str,
+    owner: &PythonOwner,
+    owner_source: Option<&str>,
+    line: usize,
+) -> Option<(String, Message, Message)> {
     if let (Some((old_exception, old_message)), Some((new_exception, new_message))) = (
         single_raise_message(old_line_text),
         single_raise_message(line_text),
@@ -621,9 +979,12 @@ fn multiline_raise_message(
     owner: &PythonOwner,
     owner_source: Option<&str>,
     line: usize,
-) -> Option<(String, String, String)> {
-    let old_message = plain_str_literal_line(old_line_text)?;
-    let new_message = plain_str_literal_line(line_text)?;
+) -> Option<(String, Message, Message)> {
+    let (old_message, old_closes) = raise_message_line(old_line_text)?;
+    let (new_message, closes) = raise_message_line(line_text)?;
+    if old_closes != closes {
+        return None;
+    }
     let owner_source = owner_source?;
     let lines: Vec<&str> = owner_source.lines().collect();
     let start = owner.start_line.checked_sub(1)?;
@@ -633,7 +994,7 @@ fn multiline_raise_message(
         return None;
     }
     let current_line = lines.get(changed)?;
-    if plain_str_literal_line(current_line)? != new_message {
+    if raise_message_line(current_line)? != (new_message.clone(), closes) {
         return None;
     }
     let above = lines.get(changed.checked_sub(1)?)?.trim();
@@ -641,15 +1002,28 @@ fn multiline_raise_message(
         return None;
     }
     let exception = multiline_raise_opening(above)?;
-    let below = lines.get(changed + 1)?.trim();
-    if below != ")" {
+    if !closes && lines.get(changed + 1)?.trim() != ")" {
         return None;
     }
     Some((exception, old_message, new_message))
 }
 
-/// One plain `str` literal on a line, optionally with one trailing `,`.
-fn plain_str_literal_line(line: &str) -> Option<String> {
+/// The message expression of a multi-line raise's argument line, and whether
+/// that line also closes the call (`    f"...")`, the wcwidth form).
+fn raise_message_line(line: &str) -> Option<(Message, bool)> {
+    if let Some(message) = line
+        .trim_end()
+        .strip_suffix(')')
+        .and_then(plain_str_literal_line)
+    {
+        return Some((message, true));
+    }
+    // A line ending in a call's own `)`, such as `"{}".format(a)`.
+    Some((plain_str_literal_line(line)?, false))
+}
+
+/// One message expression on a line, optionally with one trailing `,`.
+fn plain_str_literal_line(line: &str) -> Option<Message> {
     let trimmed = line.trim();
     let (source, trailing_comma) = if let Some(without) = trimmed.strip_suffix(',') {
         (without.trim_end(), true)
@@ -666,19 +1040,13 @@ fn plain_str_literal_line(line: &str) -> Option<String> {
     plain_str_literal_expr(expr.value.as_ref(), trailing_comma)
 }
 
-fn plain_str_literal_expr(expr: &Expr, trailing_comma: bool) -> Option<String> {
+fn plain_str_literal_expr(expr: &Expr, trailing_comma: bool) -> Option<Message> {
     match expr {
-        Expr::Constant(constant) => {
-            let ast::Constant::Str(message) = &constant.value else {
-                return None;
-            };
-            Some(message.clone())
-        }
-        Expr::JoinedStr(_) => None,
         Expr::Tuple(tuple) if trailing_comma && tuple.elts.len() == 1 => {
             plain_str_literal_expr(&tuple.elts[0], false)
         }
-        _ => None,
+        Expr::Tuple(_) => None,
+        _ => message_expr(expr),
     }
 }
 
@@ -725,6 +1093,16 @@ fn raised_through_local(
     line: usize,
     name: &str,
 ) -> Option<String> {
+    raised_through_local_at(owner, owner_source, line, name).map(|(exception, _)| exception)
+}
+
+/// [`raised_through_local`] with the 1-based line of the resolved raise.
+fn raised_through_local_at(
+    owner: &PythonOwner,
+    owner_source: &str,
+    line: usize,
+    name: &str,
+) -> Option<(String, usize)> {
     let lines: Vec<&str> = owner_source.lines().collect();
     let start = owner.start_line.checked_sub(1)?;
     let changed = line.checked_sub(1)?;
@@ -758,13 +1136,34 @@ fn raised_through_local(
         return None;
     }
     match single_raise_argument(text)? {
-        (exception, RaiseArgument::Name(raised_name)) if raised_name == name => Some(exception),
+        (exception, RaiseArgument::Name(raised_name)) if raised_name == name => {
+            Some((exception, index + 1))
+        }
         _ => None,
     }
 }
 
+/// The 1-based line of the raise a message edit changes: the changed line
+/// itself, or for the two-step `name = "..."` form the later
+/// `raise Exc(name)` it resolves through (#17580 review). `None` when the
+/// two-step raise cannot be resolved.
+fn changed_raise_line(
+    line_text: &str,
+    old_line_text: &str,
+    owner: &PythonOwner,
+    owner_source: Option<&str>,
+    line: usize,
+) -> Option<usize> {
+    match (assigned_message(old_line_text), assigned_message(line_text)) {
+        (Some((old_name, _)), Some((new_name, _))) if old_name == new_name => {
+            raised_through_local_at(owner, owner_source?, line, &new_name).map(|(_, at)| at)
+        }
+        _ => Some(line),
+    }
+}
+
 /// The exception expression text and the message argument of a line that is
-/// exactly `raise Exc(<one string literal or one bare name>)`.
+/// exactly `raise Exc(<one message expression or one bare name>)`.
 fn single_raise_argument(line: &str) -> Option<(String, RaiseArgument)> {
     let text = line.trim();
     if !text.starts_with("raise ") {
@@ -786,13 +1185,8 @@ fn single_raise_argument(line: &str) -> Option<(String, RaiseArgument)> {
         return None;
     }
     let argument = match call.args.as_slice() {
-        [Expr::Constant(constant)] => {
-            let ast::Constant::Str(message) = &constant.value else {
-                return None;
-            };
-            RaiseArgument::Literal(message.clone())
-        }
         [Expr::Name(name)] => RaiseArgument::Name(name.id.to_string()),
+        [message] => RaiseArgument::Literal(message_expr(message)?),
         _ => return None,
     };
     Some((super::expr_full_name(&call.func)?, argument))
@@ -854,6 +1248,69 @@ fn pattern_matches(pattern: &str, message: &str) -> bool {
             .zip(&message[start..])
             .all(|(expected, actual)| (*expected == '.' && *actual != '\n') || expected == actual)
     })
+}
+
+/// How a literal pattern reads against a message whose interpolated values
+/// are unknown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PatternReading {
+    /// It matches inside one literal run, whatever the values are.
+    Matches,
+    /// No match can touch a literal character, so whether it matches depends
+    /// on the values alone (for a message without values: it never matches).
+    MissesText,
+    /// A match may straddle a value and the literal text.
+    Unknown,
+}
+
+fn pattern_reading(pattern: &str, message: &str) -> PatternReading {
+    if message.split(HOLE).any(|run| pattern_matches(pattern, run)) {
+        return PatternReading::Matches;
+    }
+    if !pattern_is_literal(pattern) {
+        return PatternReading::Unknown;
+    }
+    let pattern: Vec<char> = pattern.chars().collect();
+    let message: Vec<char> = message.chars().collect();
+    if may_match_text(&pattern, &message) {
+        PatternReading::Unknown
+    } else {
+        PatternReading::MissesText
+    }
+}
+
+/// Whether some choice of values lets `re.search(pattern, message)` match at
+/// a position that covers at least one literal character of `message`. A
+/// [`HOLE`] stands for any text, including none.
+fn may_match_text(pattern: &[char], message: &[char]) -> bool {
+    let (length, width) = (message.len(), pattern.len());
+    let mut seen = vec![false; (length + 1) * (width + 1) * 2];
+    let mut pending: Vec<(usize, usize, bool)> = (0..=length).map(|at| (at, 0, false)).collect();
+    while let Some((at, read, touched)) = pending.pop() {
+        if read == width {
+            if touched {
+                return true;
+            }
+            continue;
+        }
+        let slot = (at * (width + 1) + read) * 2 + usize::from(touched);
+        if at == length || seen.get(slot).copied().unwrap_or(true) {
+            continue;
+        }
+        if let Some(entry) = seen.get_mut(slot) {
+            *entry = true;
+        }
+        let (Some(&actual), Some(&expected)) = (message.get(at), pattern.get(read)) else {
+            continue;
+        };
+        if actual == HOLE {
+            pending.push((at, read + 1, touched));
+            pending.push((at + 1, read, touched));
+        } else if (expected == '.' && actual != '\n') || expected == actual {
+            pending.push((at + 1, read + 1, true));
+        }
+    }
+    false
 }
 
 /// Whether a pattern is made only of literal characters and the `.`
