@@ -2902,6 +2902,7 @@ pub(crate) fn ts_returned_expression_unexercised(
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum TsInputClassKind {
+    JoinSeparator(join_separator::Change),
     FalsyNonNullish,
     WhitespacePadded,
     OmittedDestructuredField {
@@ -2948,6 +2949,7 @@ struct TsInputClassChange {
 impl TsInputClassChange {
     fn limitation(&self, owner_name: &str) -> String {
         let (class, example) = match &self.kind {
+            TsInputClassKind::JoinSeparator(change) => return change.limitation(owner_name),
             TsInputClassKind::FalsyNonNullish => (
                 "a falsy non-nullish operand (\"\", 0, or false)",
                 "an empty string, 0, or false",
@@ -3012,10 +3014,13 @@ impl TsInputClassChange {
     }
 
     /// Whether one tested owner-call argument list supplies the input class.
-    fn supplied_by(&self, arguments: &[String]) -> bool {
+    fn supplied_by(&self, arguments: &[String], assertion: &TypeScriptAssertion) -> bool {
         let Some(index) = self.target.index else {
             return false;
         };
+        if let TsInputClassKind::JoinSeparator(change) = &self.kind {
+            return change.witnessed(arguments, index, assertion);
+        }
         if let TsInputClassKind::OmittedDestructuredField { field } = &self.kind {
             let Some(argument) = arguments.get(index) else {
                 return true;
@@ -3084,6 +3089,7 @@ impl TsInputClassChange {
                     || (self.optional_trim && matches!(value.trim(), "null" | "undefined"))
             }
             TsInputClassKind::OmittedDestructuredField { .. }
+            | TsInputClassKind::JoinSeparator(_)
             | TsInputClassKind::AddedFallback { .. } => false,
         }
     }
@@ -3506,6 +3512,17 @@ fn ts_input_class_change(
                 search_from = at + needle.len();
             }
         }
+    }
+    if let Some((index, change)) = join_separator::changed(old_line, new_line, owner) {
+        return Some(TsInputClassChange {
+            kind: TsInputClassKind::JoinSeparator(change),
+            target: TsInputClassTarget {
+                index: Some(index),
+                field: None,
+                position: None,
+            },
+            optional_trim: false,
+        });
     }
     // A changed destructured default as the only change.
     ts_destructured_default_change(old_trim, new_trim, owner)
@@ -4292,7 +4309,7 @@ fn ts_input_class_witnessed(
         let receivers =
             unshadowed_owner_namespace_receivers(test, owner, alias_map, workspace_root);
         let names = ts_owner_call_names(candidate, owner, alias_map, workspace_root);
-        test.assertions.iter().any(|assertion| {
+        let supplies_class = |assertion: &TypeScriptAssertion| {
             if assertion.oracle_strength.rank() < OracleStrength::Strong.rank()
                 || !assertion_expected_side_is_pinned(assertion)
             {
@@ -4312,8 +4329,13 @@ fn ts_input_class_witnessed(
             };
             let arguments =
                 substitute_constant_arguments(arguments, test, owner, alias_map, workspace_root);
-            change.supplied_by(&arguments)
-        })
+            change.supplied_by(&arguments, assertion)
+        };
+        test.assertions.iter().any(&supplies_class)
+            || (matches!(change.kind, TsInputClassKind::JoinSeparator(_))
+                && table_rows::join_tuple_assertions(test)
+                    .iter()
+                    .any(supplies_class))
     })
 }
 
