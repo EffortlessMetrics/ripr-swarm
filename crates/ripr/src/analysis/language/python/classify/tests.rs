@@ -7981,7 +7981,10 @@ fn related_rows_prefer_a_test_passing_the_changed_parameter_by_keyword() -> Resu
 fn self_attribute_names_reads_self_and_cls_attributes_only() {
     assert_eq!(
         super::self_attribute_names("if table_width > self._max_table_width:"),
-        vec!["_max_table_width".to_string(), "max_table_width".to_string()]
+        vec![
+            "_max_table_width".to_string(),
+            "max_table_width".to_string()
+        ]
     );
     assert_eq!(
         super::self_attribute_names("return cls.limit + myself.other + a.self.x"),
@@ -7996,8 +7999,17 @@ fn self_attribute_names_reads_self_and_cls_attributes_only() {
 
 #[test]
 fn text_names_identifier_matches_whole_identifiers_only() {
-    assert!(super::text_names_identifier("t.max_table_width = 5", "max_table_width"));
-    assert!(!super::text_names_identifier("t.max_table_widths = 5", "max_table_width"));
-    assert!(!super::text_names_identifier("t._max_table_width_x", "max_table_width"));
+    assert!(super::text_names_identifier(
+        "t.max_table_width = 5",
+        "max_table_width"
+    ));
+    assert!(!super::text_names_identifier(
+        "t.max_table_widths = 5",
+        "max_table_width"
+    ));
+    assert!(!super::text_names_identifier(
+        "t._max_table_width_x",
+        "max_table_width"
+    ));
     assert!(!super::text_names_identifier("no match here", "limit"));
 }
