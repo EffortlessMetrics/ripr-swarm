@@ -437,7 +437,8 @@ For the repository-wide ranking, run `ripr pilot --root .`. When the Rust
 ranking is empty, pilot's top recommendation is the Python repair card
 (`language: python (preview)`) and its `Next, in order:` route. That route is
 the by-hand alternative: `ripr first-pr`, your test edit, the verify command,
-then a `ripr receipt write` command. Either route closes the same gap.
+then a `ripr receipt write` command. Either route can move the same gap to
+`exposed`.
 
 If the preview is not enabled (no marker and no Python source under `src/` or
 `tests/`), `check` skips Python files and prints:
@@ -808,8 +809,8 @@ In the development build, these extensions also share the language
 classification used by repair eligibility, related-test packet labels, and
 targeted reruns. Recognizing a file does not make its findings repairable:
 a complete supported route and sufficient evidence are still required, and
-repair packets are currently produced for TypeScript sources only, not for
-JavaScript files. Read
+within this family repair packets are currently produced for TypeScript
+sources only, not for JavaScript files. Read
 the reported limitation or next action; an absent repair packet is not evidence
 that the change is safe.
 
