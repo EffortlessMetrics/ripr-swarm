@@ -50,7 +50,7 @@ pub(super) struct Declarations {
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum FileResult {
-    Discovered(Declarations),
+    Discovered(Box<Declarations>),
     MissingPackage,
     StaleInputs,
     Excluded(GoFileRole),
@@ -203,7 +203,7 @@ pub(super) fn discover(
             _ => {}
         }
     }
-    Ok(FileResult::Discovered(result))
+    Ok(FileResult::Discovered(Box::new(result)))
 }
 
 fn admitted_name(name: &str, prefix: &str) -> bool {
