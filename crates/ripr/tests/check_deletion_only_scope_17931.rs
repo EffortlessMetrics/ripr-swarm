@@ -191,3 +191,40 @@ fn actually_empty_diff_keeps_its_wording() -> Result<(), String> {
     let ranged = repo.check(&["--base", "HEAD", "--format", "json"])?;
     require(&ranged, "deleted_files_not_analyzed", false)
 }
+
+#[test]
+fn deletion_only_diff_file_claims_no_analyzed_range() -> Result<(), String> {
+    // `--diff` reads no Git range, so the JSON must not name a base it never
+    // analyzed, nor say no scope was provided (the patch is the scope).
+    let repo = Repo::create()?;
+    repo.git(&["rm", "-q", "src/old.rs"])?;
+    repo.git(&["commit", "-q", "--no-gpg-sign", "-m", "delete"])?;
+    let patch = Command::new("git")
+        .current_dir(&repo.0)
+        .args(["diff", "HEAD~1", "HEAD"])
+        .output()
+        .map_err(|e| e.to_string())?;
+    repo.write("delete.patch", &String::from_utf8_lossy(&patch.stdout))?;
+    require(
+        &String::from_utf8_lossy(&patch.stdout),
+        "deleted file mode",
+        true,
+    )?;
+    for args in [
+        vec!["--diff", "delete.patch", "--format", "json"],
+        vec![
+            "--diff",
+            "delete.patch",
+            "--base",
+            "HEAD",
+            "--format",
+            "json",
+        ],
+    ] {
+        let json = repo.check(&args)?;
+        require(&json, "deleted_files_not_analyzed", false)?;
+        require(&json, "against HEAD,", false)?;
+        require(&json, "no analysis scope provided", false)?;
+    }
+    Ok(())
+}

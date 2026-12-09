@@ -536,7 +536,13 @@ pub(crate) fn render_with_config(
     // #17931: a deletion-only diff analyzes nothing even when the scope was
     // explicit (`--base`), so the deleted files are disclosed there too, under
     // their own status so `no_scope_provided` filters keep their meaning.
+    // Same producer-backed guards as the human note: only a Git range the
+    // loader read names a base, so `--diff deletion.patch` (no analyzed
+    // revisions) is not given a range it never analyzed.
     let deleted_only_scope = !output.no_scope_provided
+        && !output.unanalyzed_working_tree
+        && output.analyzed_revisions.is_some()
+        && output.base.is_some()
         && output.findings.is_empty()
         && crate::output::human::no_source_examined(output)
         && crate::analysis::deleted_files_scope_fact(output.analysis_outcome.as_ref()).is_some();
