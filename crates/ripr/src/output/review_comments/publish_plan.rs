@@ -78,6 +78,8 @@ pub(super) fn suppressed_json(
 pub(super) fn withheld_changed_gap_json(gap: &AgentBriefWithheldChangedGap) -> Value {
     json!({
         "seam_id": gap.seam_id,
+        "on_changed_line": gap.on_changed_line,
+        "owner": gap.owner,
         "file": display_path(&gap.file),
         "line": gap.line,
         "class": gap.class,
