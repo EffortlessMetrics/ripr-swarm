@@ -1,3 +1,4 @@
+use crate::output::markdown::{table_cell_text, table_code_span};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -195,12 +196,12 @@ pub(crate) fn render_waiver_aging_markdown(report: &WaiverAgingReport) -> String
         for record in &report.records {
             out.push_str(&format!(
                 "| {} | {} | {} | {} | {} | {} |\n",
-                markdown_cell(&record.identity),
+                table_code_span(&record.identity),
                 record.waiver_count,
                 record.age_days,
                 yes_no(record.candidate_for_focused_test),
                 yes_no(record.candidate_for_durable_suppression),
-                markdown_cell(&record.last_seen)
+                table_cell_text(&record.last_seen)
             ));
         }
     }
@@ -616,10 +617,6 @@ fn usize_path(value: &Value, path: &[&str]) -> usize {
         .and_then(Value::as_u64)
         .and_then(|value| usize::try_from(value).ok())
         .unwrap_or(0)
-}
-
-fn markdown_cell(value: &str) -> String {
-    value.replace('|', "\\|")
 }
 
 fn yes_no(value: bool) -> &'static str {

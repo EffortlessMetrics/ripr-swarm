@@ -554,7 +554,7 @@ pub(crate) fn render_policy_operations_markdown(report: &PolicyOperationsReport)
             artifact.status
         ));
         if let Some(path) = artifact.path.as_deref() {
-            out.push_str(&format!(" ({})", markdown_text(path)));
+            out.push_str(&format!(" ({})", crate::output::markdown::code_span(path)));
         }
         out.push('\n');
     }
@@ -1217,10 +1217,6 @@ fn render_action_group(out: &mut String, title: &str, actions: &[String]) {
         }
         out.push('\n');
     }
-}
-
-fn markdown_text(value: &str) -> String {
-    value.replace('|', "\\|").replace('\n', " ")
 }
 
 fn string_path(value: &Value, path: &[&str]) -> Option<String> {
