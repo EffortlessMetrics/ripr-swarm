@@ -91,7 +91,7 @@ pub(in crate::analysis::classify) fn local_macros_cannot_rebind_path_root(
                 return false;
             };
             definitions
-                .entry(unraw(&rule_name.text()).to_string())
+                .entry(unraw(rule_name.text()).to_string())
                 .or_default()
                 .push(rules);
         }
@@ -128,7 +128,7 @@ pub(in crate::analysis::classify) fn local_macros_cannot_rebind_path_root(
             .then(|| path.segment())
             .flatten()
             .and_then(|segment| segment.name_ref())
-            .map(|callee| unraw(&callee.text()).to_string());
+            .map(|callee| unraw(callee.text()).to_string());
         let Some(definition) = bare_name
             .as_deref()
             .and_then(|callee| definitions.get(callee))
