@@ -734,11 +734,37 @@ fn ripr_repo_canonical_actionable_summary(
         suppressions_path: config.suppressions().display_path(),
         ..badge::BadgePolicy::default()
     };
-    let summary = badge::ripr_canonical_actionable_gap_badge_summary(&report.classified, policy);
+    let mut summary =
+        badge::ripr_canonical_actionable_gap_badge_summary(&report.classified, policy);
+    // #18309: diff-first preview languages emit no repo-mode seams; name them
+    // so a zero-seam Python/TypeScript root is not read as a clean result.
+    summary.preview_skipped = repo_diff_first_preview_languages(&output.root);
     // A seam-capped inventory must not project its partial count as a clean
     // full-run badge (review round 1, #5261): the limit travels with the
     // summary so the public projection resolves to the limited state.
     Ok((summary, report.limit_info))
+}
+
+/// Diff-first preview languages present at the root (#18309), in stable
+/// order. Repo mode analyzes Rust and Perl seams only, so these files are
+/// skipped by every repo seam format; the repo badge names them in
+/// `preview_skipped` instead of hiding them behind a clean count.
+fn repo_diff_first_preview_languages(root: &std::path::Path) -> Vec<String> {
+    use crate::domain::LanguageId;
+
+    let mut names: Vec<String> = analysis::workspace_preview_language_files(root)
+        .into_iter()
+        .filter(|(language, _)| {
+            matches!(
+                language,
+                LanguageId::Python | LanguageId::TypeScript | LanguageId::JavaScript
+            )
+        })
+        .map(|(language, _)| language.as_str().to_string())
+        .collect();
+    names.sort();
+    names.dedup();
+    names
 }
 
 /// The repo-scope owner opt-out withholding for a classified inventory
@@ -783,6 +809,25 @@ fn attach_repo_badge_projection(
                 Some(limited_reason),
             );
             push_repo_badge_seam_limit_warning_once(summary, limit);
+        }
+        // #18309: no seam was analyzed and diff-first preview languages are
+        // present, so the repo run produced no verdict at all. Resolve to the
+        // existing `limited` state instead of a clean `0 actionable`. When
+        // seams were analyzed (a mixed root) the Rust verdict stands and
+        // `preview_skipped` discloses the skipped languages.
+        None if summary.counts.analyzed_seams == 0 && !summary.preview_skipped.is_empty() => {
+            let reason = format!(
+                "diff_first_preview_language: {} is analyzed diff-first and repo mode emits no \
+                 seams for it, so zero seams analyzed is not a clean result; run 'ripr check' \
+                 or '--diff <file>' to evaluate changed behavior",
+                summary.preview_skipped.join(", ")
+            );
+            badge::attach_public_projection_with_optional_source(
+                summary,
+                source_report,
+                "limited_diff_first_preview",
+                Some(reason),
+            );
         }
         None => match source_report {
             Some(source) => badge::attach_public_projection(summary, source),

@@ -5045,7 +5045,14 @@ Field contract:
   native JSON. The Shields projection never includes warnings.
 - `preview_skipped` — (v0.6) array of preview-language adapter names detected
   in the diff but not enabled; a non-empty list means the result is not a
-  clean Rust-grade result. Always present as an array (possibly empty).
+  clean Rust-grade result. Always present as an array (possibly empty). On
+  `repo-badge-json` / `repo-badge-shields` it names the diff-first preview
+  languages (`python`, `typescript`, `javascript`) present at the root, which
+  repo mode never analyzes (#18309). When no seam was analyzed the public
+  projection is `limited` with `run_status` `limited_diff_first_preview` and
+  a `limited_reason` naming the language, never a clean `0 actionable`; when
+  Rust seams were analyzed the Rust verdict stands and the list discloses the
+  skipped languages.
 - `analysis_complete` — (v0.8) nullable Boolean derived from the typed
   diff-scoped `analysis_outcome`; `false` means the badge is not a clean
   result even when its finding count is zero, while `null` means the badge is
