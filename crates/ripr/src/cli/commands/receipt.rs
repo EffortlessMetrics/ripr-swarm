@@ -82,6 +82,14 @@ fn run_receipt_write(args: &[String]) -> Result<(), String> {
 
 // ── receipt check ─────────────────────────────────────────────────────────────
 
+fn resolve_check_root(root: &mut PathBuf, explicit: bool) -> Result<(), String> {
+    super::check::resolve_implicit_command_root(root, explicit)?;
+    if explicit {
+        crate::cli::commands_context::ensure_command_root_dir(root, "receipt check")?;
+    }
+    Ok(())
+}
+
 fn run_receipt_check(args: &[String]) -> Result<(), String> {
     if args.iter().any(|a| a == "--help" || a == "-h") {
         print_receipt_check_help();
@@ -92,17 +100,19 @@ fn run_receipt_check(args: &[String]) -> Result<(), String> {
     // #17768: the default `--gap` receipt location is read under the resolved
     // root, the one `receipt write` wrote to; `--path` and `--ledger` are read
     // as typed.
-    let explicit = opts.root.is_some();
-    let mut root = opts.root.take().unwrap_or_else(|| PathBuf::from("."));
-    super::check::resolve_implicit_command_root(&mut root, explicit)?;
-    if explicit {
-        crate::cli::commands_context::ensure_command_root_dir(&root, "receipt check")?;
+    // Resolve only when that default location is used: with `--path`, a
+    // positional path or `--ledger` alone the root has nothing to decide.
+    if opts.path.is_none() && opts.gap.is_some() {
+        let explicit = opts.root.is_some();
+        let mut root = opts.root.take().unwrap_or_else(|| PathBuf::from("."));
+        // #15260: a root that cannot be used under `--json` is the shared
+        // refusal document, like an unusable receipt below.
+        resolve_check_root(&mut root, explicit)
+            .map_err(|message| crate::cli::usage_refusal::input_unusable(None, &message))?;
+        opts.root = Some(root);
+    } else {
+        opts.root = None;
     }
-    opts.root = Some(root);
-    // #15260: under `--json` a receipt or ledger that cannot be used is the
-    // shared refusal document on stdout, not an empty stdout plus prose.
-    // The missing-selector refusal is a required-flag error, not an unusable
-    // input, and stays with the required-flag owner.
     let names_a_receipt = opts.path.is_some() || opts.gap.is_some();
     let report = check_receipt_report(&opts).map_err(|message| {
         if names_a_receipt {

@@ -11,7 +11,7 @@ use super::parse::{
     parse_policy_history_options, parse_policy_operations_options,
     parse_policy_preview_promotion_options, parse_policy_promotion_options,
     parse_policy_readiness_options, parse_policy_suppression_health_options,
-    parse_policy_waiver_aging_options,
+    parse_policy_waiver_aging_options, refuse_policy_readiness_output_naming_input,
 };
 
 fn write_policy_report_files(
@@ -37,6 +37,13 @@ pub(crate) fn policy_readiness(args: &[String]) -> Result<(), String> {
     options.root = resolved_root.display().to_string();
     options.out = output::path::anchor_under_root(&resolved_root, &options.out);
     options.out_md = output::path::anchor_under_root(&resolved_root, &options.out_md);
+    // The rolling report is the file ripr itself writes, so a relative
+    // `--previous-readiness` is root-anchored like `--out`.
+    options.previous_readiness = options
+        .previous_readiness
+        .as_ref()
+        .map(|path| output::path::anchor_under_root(&resolved_root, path));
+    refuse_policy_readiness_output_naming_input(&options)?;
     ensure_command_root(Path::new(&options.root), "policy readiness")?;
     let input = output::policy_readiness::PolicyReadinessInput {
         root: options.root,

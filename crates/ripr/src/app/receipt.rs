@@ -293,7 +293,10 @@ pub(crate) fn check_receipt_report(
             let root_flag = if base.as_os_str().is_empty() || base == Path::new(".") {
                 String::new()
             } else {
-                format!(" --root {}", crate::output::path::human_path(base))
+                format!(
+                    " --root {}",
+                    crate::agent::loop_commands::shell_arg(&crate::output::path::human_path(base))
+                )
             };
             format!(
                 "receipt at {displayed} not found or unreadable. Write one first with \

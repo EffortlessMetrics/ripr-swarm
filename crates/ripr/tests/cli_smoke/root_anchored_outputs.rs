@@ -161,9 +161,14 @@ fn evidence_health_anchors_reports_to_the_resolved_root() -> Result<(), String> 
     let stdout = fixture.run_ok(&fixture.subdir, &["evidence-health"])?;
     fixture.assert_file("target/ripr/reports/evidence-health.json")?;
     fixture.assert_untouched(&fixture.subdir, "evidence-health from a subdirectory")?;
+    let seams = stdout
+        .split(" seams")
+        .next()
+        .and_then(|head| head.rsplit(' ').next())
+        .and_then(|count| count.parse::<usize>().ok());
     assert!(
-        !stdout.contains("0 seams"),
-        "the resolved workspace has seams: {stdout}"
+        seams.is_some_and(|count| count > 0),
+        "the resolved workspace has seams, headline: {stdout}"
     );
     Ok(())
 }
@@ -295,5 +300,201 @@ fn policy_readiness_anchors_reports_to_the_resolved_root() -> Result<(), String>
     )?;
     fixture.assert_file("out/p.json")?;
     fixture.assert_untouched(&fixture.foreign, "policy readiness relative --out")?;
+    Ok(())
+}
+
+#[test]
+fn absolute_out_is_unchanged_by_the_resolved_root() -> Result<(), String> {
+    let fixture = Fixture::new("root-absolute-out")?;
+    let root = fixture.root_text()?;
+    let elsewhere = fixture.foreign.join("abs");
+    std::fs::create_dir_all(&elsewhere).map_err(|error| format!("create abs: {error}"))?;
+    let json = elsewhere.join("p.json");
+    let md = elsewhere.join("p.md");
+    let (json_text, md_text) = (
+        json.to_str().ok_or("non-UTF-8 path")?,
+        md.to_str().ok_or("non-UTF-8 path")?,
+    );
+    fixture.run_ok(
+        &fixture.subdir,
+        &[
+            "policy",
+            "readiness",
+            "--out",
+            json_text,
+            "--out-md",
+            md_text,
+        ],
+    )?;
+    assert!(
+        json.is_file() && md.is_file(),
+        "absolute outputs are written as typed"
+    );
+    fixture.assert_untouched(&fixture.subdir, "policy readiness absolute --out")?;
+    if fixture
+        .root
+        .join("target/ripr/reports/policy-readiness.json")
+        .exists()
+    {
+        return Err("an absolute --out must not also write the default under the root".into());
+    }
+    let _ = root;
+    Ok(())
+}
+
+fn assert_refused_naming(output: &Output, in_flag: &str) -> Result<(), String> {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if output.status.success() || !stderr.contains(&format!("names the same file as {in_flag}")) {
+        return Err(format!(
+            "expected a refusal naming {in_flag}, got {:?}: {stderr}",
+            output.status.code()
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn output_naming_an_input_is_refused_after_anchoring_from_a_subdirectory() -> Result<(), String> {
+    let fixture = Fixture::new("root-output-names-input")?;
+    // The input is read as typed from the subdirectory; the root-relative
+    // `docs/notes/a.json` is the same file.
+    let input = fixture.subdir.join("a.json");
+    write(&input, "{}\n")?;
+
+    let output = fixture.run(
+        &fixture.subdir,
+        &[
+            "policy",
+            "readiness",
+            "--gate-decision",
+            "a.json",
+            "--out",
+            "docs/notes/a.json",
+        ],
+    )?;
+    assert_refused_naming(&output, "--gate-decision")?;
+    assert_eq!(
+        std::fs::read_to_string(&input).map_err(|e| e.to_string())?,
+        "{}\n"
+    );
+
+    let output = fixture.run(
+        &fixture.subdir,
+        &[
+            "policy",
+            "readiness",
+            "--previous-readiness",
+            "docs/notes/a.json",
+            "--out-md",
+            "docs/notes/a.json",
+        ],
+    )?;
+    assert_refused_naming(&output, "--previous-readiness")?;
+
+    let output = fixture.run(
+        &fixture.subdir,
+        &[
+            "evidence-health",
+            "--mutation-calibration",
+            "a.json",
+            "--out",
+            "docs/notes/a.json",
+        ],
+    )?;
+    assert_refused_naming(&output, "--mutation-calibration")?;
+    assert_eq!(
+        std::fs::read_to_string(&input).map_err(|e| e.to_string())?,
+        "{}\n"
+    );
+
+    // A different file with the same typed name is not refused: from the
+    // subdirectory `--out a.json` is `<root>/a.json`, not the input.
+    fixture.run_ok(
+        &fixture.subdir,
+        &[
+            "policy",
+            "readiness",
+            "--gate-decision",
+            "a.json",
+            "--out",
+            "a.json",
+        ],
+    )?;
+    fixture.assert_file("a.json")?;
+    Ok(())
+}
+
+#[test]
+fn rolling_previous_readiness_is_root_anchored_from_a_subdirectory() -> Result<(), String> {
+    let fixture = Fixture::new("root-rolling-readiness")?;
+    fixture.run_ok(
+        &fixture.subdir,
+        &["policy", "readiness", "--out", "roll.json"],
+    )?;
+    fixture.assert_file("roll.json")?;
+    let before = std::fs::read_to_string(fixture.root.join("roll.json"))
+        .map_err(|error| format!("read roll.json: {error}"))?;
+    fixture.run_ok(
+        &fixture.subdir,
+        &[
+            "policy",
+            "readiness",
+            "--previous-readiness",
+            "roll.json",
+            "--out",
+            "roll.json",
+        ],
+    )?;
+    fixture.assert_untouched(&fixture.subdir, "rolling policy readiness")?;
+    let after = std::fs::read_to_string(fixture.root.join("roll.json"))
+        .map_err(|error| format!("read roll.json: {error}"))?;
+    assert!(
+        after.contains("roll.json") || after != before,
+        "the roll-forward read the root's previous report and rewrote it"
+    );
+    Ok(())
+}
+
+#[test]
+fn receipt_check_by_path_does_not_need_the_root() -> Result<(), String> {
+    let fixture = Fixture::new("root-receipt-path")?;
+    let missing = fixture.base.join("no-such-root");
+    let missing_text = missing.to_str().ok_or("non-UTF-8 path")?;
+    // `--path` is read as typed; a root that is not used is not validated.
+    let output = fixture.run(
+        &fixture.foreign,
+        &[
+            "receipt",
+            "check",
+            "--path",
+            "nope.json",
+            "--root",
+            missing_text,
+        ],
+    )?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !stderr.contains("--root"),
+        "the unused root is not consulted: {stderr}"
+    );
+    // The default location does use it: under `--json` the refusal is the
+    // shared envelope on stdout.
+    let output = fixture.run(
+        &fixture.foreign,
+        &[
+            "receipt",
+            "check",
+            "--gap",
+            "gap:x",
+            "--root",
+            missing_text,
+            "--json",
+        ],
+    )?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        !output.status.success() && stdout.contains("\"code\""),
+        "a root that cannot be used is the --json refusal envelope: {stdout}"
+    );
     Ok(())
 }

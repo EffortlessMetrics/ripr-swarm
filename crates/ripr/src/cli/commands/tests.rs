@@ -430,7 +430,7 @@ fn policy_readiness_parses_option_surface() {
         ])),
         Ok(PolicyReadinessOptions {
             root: ".".to_string(),
-            root_explicit: false,
+            root_explicit: true,
             gate_decision: Some(PathBuf::from("target/ripr/reports/gate-decision.json")),
             baseline_delta: Some(PathBuf::from(
                 "target/ripr/reports/baseline-debt-delta.json"
@@ -450,6 +450,17 @@ fn policy_readiness_parses_option_surface() {
             out: PathBuf::from("target/ripr/reports/policy-readiness.json"),
             out_md: PathBuf::from("target/ripr/reports/policy-readiness.md"),
         })
+    );
+}
+#[test]
+fn policy_readiness_without_root_is_not_explicit() {
+    assert_eq!(
+        parse_policy_readiness_options(&args(&["--out", "r.json"])).map(|options| (
+            options.root,
+            options.root_explicit,
+            options.out
+        )),
+        Ok((".".to_string(), false, PathBuf::from("r.json")))
     );
 }
 #[test]
