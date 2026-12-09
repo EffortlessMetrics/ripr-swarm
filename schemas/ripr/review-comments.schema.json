@@ -686,6 +686,20 @@
           "type": "integer",
           "minimum": 0
         },
+        "diff_review_file_counts": {
+          "description": "File counts measured by the base/head review. Rows exist for changed production files admitted to seam extraction and changed files excluded for lack of an adapter. Other files, immediate callers and ledger records are outside these two counts.",
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["reviewed_changed_production_files", "unsupported_changed_files"],
+            "properties": {
+              "reviewed_changed_production_files": { "type": "integer", "minimum": 0 },
+              "unsupported_changed_files": { "type": "integer", "minimum": 0 }
+            }
+          }
+        },
         "excluded_languages": {
           "description": "Changed source outside adapter scope on the base/head route. Each row uses the check language-completeness projection. These rows are disclosure only and contribute no recommendations. Absent when there are no such rows, including on older documents.",
           "type": "array",

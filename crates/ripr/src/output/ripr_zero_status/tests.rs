@@ -2140,6 +2140,7 @@ fn ripr_zero_status_keeps_not_yet_for_debt_beside_an_excluded_language() {
 #[test]
 fn ripr_zero_status_refuses_a_malformed_excluded_language_list() {
     for excluded in [
+        "null",
         r#""go""#,
         r#"[{"status": "unsupported"}]"#,
         r#"[{"language": " "}]"#,
