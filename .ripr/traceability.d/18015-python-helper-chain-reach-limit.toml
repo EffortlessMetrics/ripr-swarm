@@ -1,0 +1,11 @@
+# Python helper-chain-only reach states the unsupported shape instead of the
+# heuristic-link text (#18015).
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/tests/python_helper_chain_reach_limit.rs::helper_chain_only_reach_states_the_unsupported_shape",
+  "crates/ripr/tests/python_helper_chain_reach_limit.rs::a_chain_test_beside_a_name_proximity_link_keeps_the_heuristic_text",
+  "crates/ripr/tests/python_helper_chain_reach_limit.rs::a_direct_call_does_not_get_the_helper_chain_limitation",
+  "crates/ripr/tests/python_helper_chain_reach_limit.rs::a_test_with_no_call_chain_claims_no_helper_reach",
+]
+code = ["crates/ripr/src/analysis/language/python/classify.rs"]
