@@ -1,0 +1,414 @@
+//! Related-test discovery through file-level aliases (#18016).
+//!
+//! Three declarations the discovery used to miss, each pinned through
+//! `ripr check` (the production path) with a discriminating control:
+//!
+//! - a test registered through a top-level alias of the runner's `test`
+//!   function (`const testX = cond ? test.skip : test;`, p-limit);
+//! - a named case that calls the owner through a top-level `const fn =
+//!   mod.default` pick off an ES namespace import (clsx);
+//! - an aliased barrel import (`import { discount as barrelDiscount }`), which
+//!   must receive the same boundary witness as the direct-name import.
+
+#![cfg(feature = "lang-typescript")]
+
+use serde_json::Value;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+struct Workspace(PathBuf);
+
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn write_file(root: &Path, relative: &str, body: &str) -> Result<(), String> {
+    let path = root.join(relative);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|error| format!("mkdir {}: {error}", parent.display()))?;
+    }
+    fs::write(&path, body).map_err(|error| format!("write {}: {error}", path.display()))
+}
+
+/// A workspace holding `files` plus `change.diff`, which rewrites the single
+/// line of `owner_file` that reads `old_line` into `new_line`. The owner file
+/// on disk is the edited (`new`) version.
+fn workspace(
+    files: &[(&str, &str)],
+    owner_file: &str,
+    old_line: &str,
+    new_line: &str,
+) -> Result<Workspace, String> {
+    let call = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let root =
+        std::env::temp_dir().join(format!("ripr-ts-discovery-{}-{call}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).map_err(|error| format!("mkdir {}: {error}", root.display()))?;
+    let guard = Workspace(root);
+    let root = &guard.0;
+    write_file(
+        root,
+        "ripr.toml",
+        "[languages]\nenabled = [\"typescript\"]\n",
+    )?;
+    write_file(
+        root,
+        "package.json",
+        "{\"name\":\"fixture\",\"type\":\"module\",\"scripts\":{\"test\":\"ava\"}}\n",
+    )?;
+    let mut owner_body = None;
+    for (path, body) in files {
+        write_file(root, path, body)?;
+        if *path == owner_file {
+            owner_body = Some(*body);
+        }
+    }
+    let owner_body = owner_body.ok_or("owner file missing from fixture")?;
+    let lines: Vec<&str> = owner_body.lines().collect();
+    let at = lines
+        .iter()
+        .position(|line| *line == new_line)
+        .ok_or("the edited line is not in the owner file")?;
+    let mut diff = format!(
+        "diff --git a/{owner_file} b/{owner_file}\n--- a/{owner_file}\n+++ b/{owner_file}\n@@ -1,{} +1,{} @@\n",
+        lines.len(),
+        lines.len()
+    );
+    for (index, line) in lines.iter().enumerate() {
+        if index == at {
+            diff.push_str(&format!("-{old_line}\n+{new_line}\n"));
+        } else {
+            diff.push_str(&format!(" {line}\n"));
+        }
+    }
+    write_file(root, "change.diff", &diff)?;
+    Ok(guard)
+}
+
+fn check(root: &Path) -> Result<Value, String> {
+    let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .args(["check", "--quiet", "--format", "json", "--root"])
+        .arg(root)
+        .arg("--diff")
+        .arg(root.join("change.diff"))
+        .output()
+        .map_err(|error| format!("spawn ripr check: {error}"))?;
+    serde_json::from_slice(&output.stdout)
+        .map_err(|error| format!("json: {error}\n{}", String::from_utf8_lossy(&output.stdout)))
+}
+
+fn rows(json: &Value) -> Result<Vec<Value>, String> {
+    json.pointer("/findings/0/related_tests")
+        .and_then(Value::as_array)
+        .cloned()
+        .ok_or_else(|| format!("no related_tests in {json}"))
+}
+
+fn row_named(rows: &[Value], name: &str) -> Option<Value> {
+    rows.iter().find(|row| row["name"] == name).cloned()
+}
+
+// ---- (a) a test registered through a runner alias (p-limit) -----------------
+
+const LIMIT_OLD: &str = "\t\tqueue.pop().reject(new Error('cleared'));";
+const LIMIT_NEW: &str = "\t\tqueue.pop().run(new Error('cleared'));";
+const LIMIT_SOURCE: &str = concat!(
+    "export default function pLimit(concurrency) {\n",
+    "\tconst queue = [];\n",
+    "\tconst generator = () => concurrency;\n",
+    "\tgenerator.clearQueue = () => {\n",
+    "\t\tqueue.pop().run(new Error('cleared'));\n",
+    "\t};\n",
+    "\treturn generator;\n",
+    "}\n",
+);
+const ALIAS_CALLS_OWNER: &str = concat!(
+    "import test from 'ava';\n",
+    "import pLimit from './index.js';\n",
+    "\n",
+    "const testClearQueueRejects = process.versions.node.startsWith('20.') ? test.skip : test;\n",
+    "\n",
+    "testClearQueueRejects('clearQueue rejects pending promises', async t => {\n",
+    "\tconst limit = pLimit({concurrency: 1, rejectOnClear: true});\n",
+    "\tlimit.clearQueue();\n",
+    "\tt.is(limit.pendingCount, 0);\n",
+    "});\n",
+);
+
+fn limit_rows(test_source: &str) -> Result<Vec<Value>, String> {
+    let guard = workspace(
+        &[("index.js", LIMIT_SOURCE), ("test.js", test_source)],
+        "index.js",
+        LIMIT_OLD,
+        LIMIT_NEW,
+    )?;
+    rows(&check(&guard.0)?)
+}
+
+#[test]
+fn a_test_registered_through_a_runner_alias_is_listed() -> Result<(), String> {
+    let found = limit_rows(ALIAS_CALLS_OWNER)?;
+    let row = row_named(&found, "clearQueue rejects pending promises")
+        .ok_or_else(|| format!("the alias-registered test is missing: {found:?}"))?;
+    assert_eq!(row["relation_reason"], "direct_owner_call", "{row}");
+    // The same test written with the runner itself is listed identically.
+    let direct = ALIAS_CALLS_OWNER.replace("testClearQueueRejects(", "test(");
+    let direct_rows = limit_rows(&direct)?;
+    assert!(
+        row_named(&direct_rows, "clearQueue rejects pending promises").is_some(),
+        "control: the plain registration is listed: {direct_rows:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn an_alias_registered_test_that_never_calls_the_owner_is_not_listed() -> Result<(), String> {
+    let source = concat!(
+        "import test from 'ava';\n",
+        "import pLimit from './index.js';\n",
+        "\n",
+        "const testClearQueueRejects = process.versions.node.startsWith('20.') ? test.skip : test;\n",
+        "\n",
+        "testClearQueueRejects('unrelated helper test', async t => {\n",
+        "\tt.is(1 + 1, 2);\n",
+        "});\n",
+        "\n",
+        "test('calls the owner', async t => {\n",
+        "\tconst limit = pLimit(1);\n",
+        "\tlimit.clearQueue();\n",
+        "\tt.is(limit.pendingCount, 0);\n",
+        "});\n",
+    );
+    let found = limit_rows(source)?;
+    assert!(
+        row_named(&found, "calls the owner").is_some(),
+        "control: the owner-calling test is listed: {found:?}"
+    );
+    assert!(
+        row_named(&found, "unrelated helper test").is_none(),
+        "{found:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn an_unverified_runner_alias_registers_nothing() -> Result<(), String> {
+    // Each spelling binds a name the extractor cannot prove is the runner's
+    // `test`: a mutable binding, a call result, a branch that is not the
+    // runner, and an alias that is reassigned.
+    let spellings = [
+        "let testClearQueueRejects = test;\n",
+        "const testClearQueueRejects = test.extend({});\n",
+        "const testClearQueueRejects = process.env.CI ? other : test;\n",
+        "const testClearQueueRejects = test.skip;\n",
+        "const testClearQueueRejects = test;\ntestClearQueueRejects = other;\n",
+    ];
+    for spelling in spellings {
+        let source = ALIAS_CALLS_OWNER.replace(
+            "const testClearQueueRejects = process.versions.node.startsWith('20.') ? test.skip : test;\n",
+            spelling,
+        );
+        let found = limit_rows(&source)?;
+        assert!(
+            row_named(&found, "clearQueue rejects pending promises").is_none(),
+            "{spelling:?} must not register a test: {found:?}"
+        );
+    }
+    Ok(())
+}
+
+// ---- (b) a named case through a namespace pick (clsx) -----------------------
+
+const CLSX_OLD: &str = "\tif (typeof mix === 'string' || typeof mix === 'number') {";
+const CLSX_NEW: &str = "\tif (typeof mix === 'string' || typeof mix === 'boolean') {";
+const CLSX_SOURCE: &str = concat!(
+    "function toVal(mix) {\n",
+    "\tvar str = '';\n",
+    "\tif (typeof mix === 'string' || typeof mix === 'boolean') {\n",
+    "\t\tstr += mix;\n",
+    "\t}\n",
+    "\treturn str;\n",
+    "}\n",
+    "\n",
+    "export function clsx() {\n",
+    "\tvar str = '';\n",
+    "\tfor (var i = 0; i < arguments.length; i++) {\n",
+    "\t\tstr += toVal(arguments[i]);\n",
+    "\t}\n",
+    "\treturn str;\n",
+    "}\n",
+    "\n",
+    "export default clsx;\n",
+);
+const CLSX_TEST: &str = concat!(
+    "import { test } from 'uvu';\n",
+    "import * as assert from 'uvu/assert';\n",
+    "import * as mod from '../src';\n",
+    "\n",
+    "const fn = mod.default;\n",
+    "\n",
+    "test('exports', () => {\n",
+    "\tassert.type(mod.default(), 'string');\n",
+    "});\n",
+    "\n",
+    "test('numbers', () => {\n",
+    "\tassert.is(fn(1), '1');\n",
+    "});\n",
+    "\n",
+    "test('numbers (variadic)', () => {\n",
+    "\tassert.is(fn(0, 1), '1');\n",
+    "});\n",
+    "\n",
+    "test.run();\n",
+);
+
+fn clsx_rows(test_source: &str) -> Result<Vec<Value>, String> {
+    let guard = workspace(
+        &[
+            ("src/index.js", CLSX_SOURCE),
+            ("test/index.js", test_source),
+        ],
+        "src/index.js",
+        CLSX_OLD,
+        CLSX_NEW,
+    )?;
+    rows(&check(&guard.0)?)
+}
+
+#[test]
+fn named_cases_calling_a_namespace_member_alias_are_listed() -> Result<(), String> {
+    let found = clsx_rows(CLSX_TEST)?;
+    for name in ["exports", "numbers", "numbers (variadic)"] {
+        assert!(
+            row_named(&found, name).is_some(),
+            "{name} is missing: {found:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_namespace_member_alias_the_file_can_replace_is_not_followed() -> Result<(), String> {
+    // Each variant lets the alias bind something other than the module's own
+    // export, so the cases that call `fn` stay unrelated.
+    let variants = [
+        CLSX_TEST.replace("const fn = mod.default;", "let fn = mod.default;"),
+        CLSX_TEST.replace("const fn = mod.default;", "const fn = mod?.default;"),
+        CLSX_TEST.replace(
+            "const fn = mod.default;",
+            "const fn = mod.default;\nmod.default = () => '';",
+        ),
+        CLSX_TEST.replace(
+            "const fn = mod.default;",
+            "const fn = mod.default;\nObject.assign(mod, { default: () => '' });",
+        ),
+        CLSX_TEST.replace("const fn = mod.default;", "const fn = other.default;"),
+    ];
+    for variant in variants {
+        let found = clsx_rows(&variant)?;
+        for name in ["numbers", "numbers (variadic)"] {
+            assert!(
+                row_named(&found, name).is_none(),
+                "{name} must stay unrelated for:\n{variant}\n{found:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+// ---- (c) an aliased barrel import -------------------------------------------
+
+const DISCOUNT_OLD: &str = "  if (total >= 100) {";
+const DISCOUNT_NEW: &str = "  if (total > 100) {";
+const DISCOUNT_SOURCE: &str = concat!(
+    "export function discount(total: number): number {\n",
+    "  if (total > 100) {\n",
+    "    return total - 20;\n",
+    "  }\n",
+    "  return total;\n",
+    "}\n",
+);
+
+fn barrel_finding(import: &str, call: &str, argument: u32, expected: u32) -> Result<Value, String> {
+    let guard = workspace(
+        &[
+            ("src/pricing.ts", DISCOUNT_SOURCE),
+            ("src/index.ts", "export { discount } from './pricing';\n"),
+            (
+                "tests/pricing.test.ts",
+                "import { discount } from '../src/pricing';\nit('direct weak', () => { expect(discount(200)).toBeTruthy(); });\n",
+            ),
+            (
+                "tests/barrel.test.ts",
+                &format!(
+                    "{import}\nit('barrel strong', () => {{ expect({call}({argument})).toBe({expected}); }});\n"
+                ),
+            ),
+        ],
+        "src/pricing.ts",
+        DISCOUNT_OLD,
+        DISCOUNT_NEW,
+    )?;
+    check(&guard.0)
+}
+
+#[test]
+fn an_aliased_barrel_import_gets_the_direct_name_boundary_witness() -> Result<(), String> {
+    let direct = barrel_finding(
+        "import { discount } from '../src/index';",
+        "discount",
+        100,
+        80,
+    )?;
+    let aliased = barrel_finding(
+        "import { discount as barrelDiscount } from '../src/index';",
+        "barrelDiscount",
+        100,
+        80,
+    )?;
+    for (label, finding) in [("direct", &direct), ("aliased", &aliased)] {
+        let found = rows(finding)?;
+        let row = row_named(&found, "barrel strong")
+            .ok_or_else(|| format!("{label}: missing barrel row: {found:?}"))?;
+        assert_eq!(
+            row["relation_reason"], "re_export_chain_followed",
+            "{label}: {row}"
+        );
+        assert_eq!(row["oracle_strength"], "strong", "{label}: {row}");
+        assert!(row["miss"].is_null(), "{label}: {row}");
+        assert_eq!(
+            finding.pointer("/findings/0/oracle_strength"),
+            Some(&Value::from("strong")),
+            "{label}: {finding}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn an_aliased_barrel_assertion_off_the_boundary_is_not_credited() -> Result<(), String> {
+    let finding = barrel_finding(
+        "import { discount as barrelDiscount } from '../src/index';",
+        "barrelDiscount",
+        50,
+        50,
+    )?;
+    let found = rows(&finding)?;
+    let row = row_named(&found, "barrel strong")
+        .ok_or_else(|| format!("missing barrel row: {found:?}"))?;
+    assert_eq!(row["relation_reason"], "re_export_chain_followed", "{row}");
+    assert_eq!(row["miss"], "observation_unconfirmed", "{row}");
+    assert_eq!(
+        finding.pointer("/findings/0/oracle_strength"),
+        Some(&Value::from("smoke")),
+        "{finding}"
+    );
+    Ok(())
+}
