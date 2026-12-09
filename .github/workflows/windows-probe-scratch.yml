@@ -45,10 +45,10 @@ jobs:
         continue-on-error: true
         shell: pwsh
         run: python scratch/winprobe/probe.py --bin "$env:RUNNER_TEMP\rbin\ripr.exe" --work "$env:RUNNER_TEMP\wp" --out "$env:RUNNER_TEMP\out" --autocrlf true --seed-only
-      - name: Probe round 4
+      - name: Probe round 5
         continue-on-error: true
         shell: pwsh
-        run: python scratch/winprobe/probe4.py --bin "$env:RUNNER_TEMP\rbin\ripr.exe" --work "$env:RUNNER_TEMP\wp" --out "$env:RUNNER_TEMP\out\r4"
+        run: python scratch/winprobe/probe5.py --bin "$env:RUNNER_TEMP\rbin\ripr.exe" --work "$env:RUNNER_TEMP\wp" --out "$env:RUNNER_TEMP\out\r5"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
