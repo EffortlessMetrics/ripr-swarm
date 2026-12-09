@@ -41,6 +41,7 @@
 //! read its `fn` text, and an out-of-workspace trait in scope that also
 //! names the method is not detected.
 
+mod beside_owner_type;
 mod call_term_fold;
 mod offset_core;
 pub(in crate::analysis) use offset_core::offset_core_is_primitive_integer;
@@ -8036,6 +8037,10 @@ impl OwnerReturnPin {
         index: &RustIndex,
         syntax: &OwnerPinSyntax,
     ) -> bool {
+        // #17892: a test beside the type's declaration in the owner's file.
+        if self.associated_type_beside_owner(type_name, test, test_source, index, syntax) {
+            return true;
+        }
         // Only file-level imports reach a test at the file's top level.
         if syntax
             .item_nesting(index, &test.file, &test.name, test.start_line)
