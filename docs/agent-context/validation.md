@@ -138,7 +138,8 @@ rebuilds only `ripr`, not its dependencies.
 
 **Whole suite, with swap.** For the full lib suite, or a step that builds it
 (`cargo xtask check-file-policy`, full `precommit`), add an 8 GB swap file
-first. It uses 8 GB of the session's disk allowance:
+first. It uses 8 GB of the session's disk allowance, and it does not survive a
+session restart (run `swapon /swapfile` again):
 
 ```bash
 fallocate -l 8G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile
