@@ -3908,8 +3908,9 @@ keys); do not take the next number.
   regrouping refusals); `crates/ripr/tests/typescript_collapsed_ternary.rs`
   runs `ripr check` on the issue shape, an empty `proto`, a truthy `proto`
   that keeps `exposed`, the true-arm collapse, a guarded return and a
-  conditional inside a larger expression (both withheld), and a changed false
-  arm only. Fixtures `typescript_vitest_collapsed_ternary_unentered` and
+  conditional inside a larger expression (both withheld), a changed false
+  arm only, and arms that differ only by whitespace inside a string, a nested
+  template or a regex literal (still a collapse, withheld when not entered). Fixtures `typescript_vitest_collapsed_ternary_unentered` and
   `typescript_vitest_collapsed_ternary_entered_control` pin the production
   `check` output and are RIPR-SPEC-0108 honesty-corpus cases.
 

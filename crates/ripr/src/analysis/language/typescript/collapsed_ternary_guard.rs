@@ -47,8 +47,8 @@ impl CollapsedTernary {
 /// inside a quoted string, inside template text (a stack follows nested
 /// templates and `${...}` interpolations) and inside a regex literal (a `/`
 /// whose span up to the next `/` is masked). When the mask does not align
-/// with the text, nothing is removed, so the comparisons below only fail
-/// toward no collapse.
+/// with the text, nothing is removed, so the comparisons below find no
+/// collapse and the previous result stays.
 pub(crate) fn ts_squash_code_whitespace(text: &str) -> String {
     let original: Vec<char> = text.chars().collect();
     let masked: Vec<char> = ts_mask_literals_and_comments(text).chars().collect();
