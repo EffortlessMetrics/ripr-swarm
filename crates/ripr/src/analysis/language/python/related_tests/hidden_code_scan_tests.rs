@@ -440,3 +440,12 @@ fn resumed_scan_stays_linear_on_a_long_line() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn compound_headers_require_matching_bracket_kinds() {
+    // The full parser rejects malformed Python before the protocol reader
+    // sees it. Exercise the partial-header scanner at its actual boundary.
+    assert!(super::is_compound_header_colon("if calls[fn_id(0)]:"));
+    assert!(!super::is_compound_header_colon("if calls[fn_id(0]):"));
+    assert!(!super::is_compound_header_colon("if calls[0]]:"));
+}
