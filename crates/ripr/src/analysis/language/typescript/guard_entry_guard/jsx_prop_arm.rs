@@ -114,7 +114,12 @@ pub(crate) fn changed_prop_arm(
         Some(rest) => (true, rest.trim()),
         None => (false, condition),
     };
-    if !is_plain_identifier(prop) || !owner_binds_prop_plainly(owner_source, prop, source_type) {
+    // `children` comes from the element body (`<Owner>text</Owner>`), not
+    // from an attribute, so an absent attribute does not make it undefined.
+    if prop == "children"
+        || !is_plain_identifier(prop)
+        || !owner_binds_prop_plainly(owner_source, prop, source_type)
+    {
         return None;
     }
     Some(PropArm {

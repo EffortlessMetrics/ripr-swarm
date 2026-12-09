@@ -70,6 +70,16 @@ fn refuses_a_defaulted_renamed_or_reused_prop() {
         None,
         "a default changes the absent value"
     );
+    let children = "export const Box = ({ children }: { children?: string }) => (\n  <div>{children ? 'busy' : 'go'}</div>\n);";
+    assert_eq!(
+        arm(
+            children,
+            "  <div>{children ? 'busy' : 'go'}</div>",
+            "  <div>{children ? 'wait' : 'go'}</div>",
+        ),
+        None,
+        "`children` comes from the element body, not an attribute"
+    );
     let renamed = BTN.replace("({ loading }", "({ busy: loading }");
     assert_eq!(arm(&renamed, NEW, OLD), None, "a rename is not read");
     let whole_default = BTN.replace(
