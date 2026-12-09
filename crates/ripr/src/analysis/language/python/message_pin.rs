@@ -555,7 +555,7 @@ enum RaiseArgument {
 
 /// The exception expression text and the literal message of a line that is
 /// exactly `raise Exc("message")`.
-fn single_raise_message(line: &str) -> Option<(String, String)> {
+pub(super) fn single_raise_message(line: &str) -> Option<(String, String)> {
     match single_raise_argument(line)? {
         (exception, RaiseArgument::Literal(message)) => Some((exception, message)),
         _ => None,

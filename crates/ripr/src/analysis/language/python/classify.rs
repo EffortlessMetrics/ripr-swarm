@@ -2359,6 +2359,31 @@ fn classify_change_for_owner_inner<'a>(
             }],
         )
     };
+    let missing_branch = if class == ExposureClass::WeaklyExposed
+        && static_limit.is_none()
+        && let Some(old) = old_line_text
+        && (family == ProbeFamily::ErrorPath
+            || (family == ProbeFamily::ReturnValue && call_variant_downgraded))
+    {
+        owner_source.and_then(|source| {
+            guard_activation::missing_branch_input(
+                owner,
+                source,
+                line,
+                (old, line_text),
+                call_variant_gap
+                    .as_ref()
+                    .filter(|_| call_variant_downgraded),
+                &related_candidates,
+                (owners, all_tests),
+            )
+        })
+    } else {
+        None
+    };
+    if let Some(branch) = &missing_branch {
+        missing = vec![branch.reason.clone()];
+    }
     if let Some(limit) = &static_limit {
         missing.push(limit.missing.clone());
     }
@@ -2502,7 +2527,8 @@ fn classify_change_for_owner_inner<'a>(
     let infect = StageEvidence::new(
         if static_limit.is_some() || matches!(class, ExposureClass::InfectionUnknown) {
             StageState::Unknown
-        } else if boundary_downgraded
+        } else if missing_branch.is_some()
+            || boundary_downgraded
             || connective_downgraded
             || call_variant_downgraded
             || term_downgraded
@@ -2521,6 +2547,8 @@ fn classify_change_for_owner_inner<'a>(
                 "Static limit `{}` prevents a safe Python infection claim.",
                 limit.kind.as_str()
             )
+        } else if let Some(branch) = &missing_branch {
+            branch.reason.clone()
         } else if matches!(class, ExposureClass::InfectionUnknown) {
             "Static evidence cannot determine whether the loop comparison reached its changed equality boundary.".to_string()
         } else if boundary_downgraded {
@@ -2587,7 +2615,26 @@ fn classify_change_for_owner_inner<'a>(
         && !unproven_list_equality
         && !imported_literal_gap
     {
-        if let Some(reading) = module_read {
+        if let Some(branch) = &missing_branch {
+            let mut facts = vec![MissingDiscriminatorFact {
+                value: branch.input.clone(),
+                reason: branch.reason.clone(),
+                flow_sink: flow_sink.clone(),
+                shape: DiscriminatorShape::Other,
+                drafted_boundary: None,
+            }];
+            if family == ProbeFamily::ErrorPath {
+                facts.extend(python_missing_discriminators(
+                    &family,
+                    line,
+                    line_text,
+                    old_line_text,
+                    owner,
+                    flow_sink.as_ref(),
+                ));
+            }
+            facts
+        } else if let Some(reading) = module_read {
             vec![MissingDiscriminatorFact {
                 value: format!("{} == {}", reading.call, reading.new),
                 reason: format!(
@@ -2861,21 +2908,41 @@ fn classify_change_for_owner_inner<'a>(
     } else {
         family.clone()
     };
-    let recommended = python_recommended_next_step(
-        &class,
-        owner,
-        &repair_family,
-        has_oracle_eligible_relation,
-        &missing_discriminators,
-    );
+    let recommended = if let Some(branch) = &missing_branch {
+        let assertion = if family == ProbeFamily::ErrorPath {
+            missing_discriminators.get(1).map_or_else(
+                || "check the raised exception".to_string(),
+                |fact| format!("check that it {}", fact.value),
+            )
+        } else {
+            "check the returned fallback value".to_string()
+        };
+        Some(format!(
+            "Add a test case that calls `{}` with {} and {assertion}.",
+            owner.name, branch.input
+        ))
+    } else {
+        python_recommended_next_step(
+            &class,
+            owner,
+            &repair_family,
+            has_oracle_eligible_relation,
+            &missing_discriminators,
+        )
+    };
     // The value presentation (#13587) applies only to the plain no-card case.
     // A repair card requires a missing discriminator and keys its wording on
     // the family, so a finding with one keeps the analysis family: a message
     // pin never reads as an "exact return-value assertion".
     let presentation_allowed = missing_discriminators.is_empty();
-    let repair_placement = (!unproven_list_equality && !imported_literal_gap)
+    let mut repair_placement = (!unproven_list_equality && !imported_literal_gap)
         .then(|| python_repair_placement(&class, &related_candidates))
         .flatten();
+    if missing_branch.is_some()
+        && let Some(placement) = &mut repair_placement
+    {
+        placement.location_reason = "add the missing input case to the related test";
+    }
     let confidence_value = if matches!(class, ExposureClass::Exposed) {
         0.6
     } else if matches!(class, ExposureClass::StaticUnknown) {
@@ -2931,6 +2998,9 @@ fn classify_change_for_owner_inner<'a>(
             "boundary_activation_unresolved: {}",
             unresolved.reason
         ));
+    }
+    if let Some(branch) = &missing_branch {
+        evidence.push(format!("missing_activation_input: {}", branch.input));
     }
     for discriminator in &missing_discriminators {
         evidence.push(format!("missing_discriminator: {}", discriminator.value));
