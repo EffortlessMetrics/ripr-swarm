@@ -49,7 +49,11 @@
 //! that literal on the attribute. An altered member no such construction
 //! passes is the missing discriminator, which also lifts the getter's
 //! `decorator_indirection` limit so the finding reads `weakly_exposed`; when
-//! every altered member is passed, or any gate fails, nothing changes.
+//! every altered member is passed, or any gate fails, nothing changes. The
+//! limit stays when any construction argument is not a literal, when a test of
+//! a related file reads the property on a receiver the rule did not read (a
+//! fixture or helper), or when the class or its module builds the class
+//! elsewhere (`cls(...)`, `type(self)(...)`).
 //!
 //! Not engaged, so the existing verdict stands: a whole-collection
 //! replacement with nothing else changed, a non-literal or computed display,
@@ -162,13 +166,20 @@ enum Rebinding {
 /// Evidence that a changed literal-collection membership comparison is not
 /// discriminated by any strong related call input. The rule only withholds
 /// `exposed`; it never credits. None when the change is not that shape or
-/// when every altered member is hit.
+/// when every altered member is hit. `property_tests` are the workspace tests
+/// that bound a `self.<attr>` property getter's construction evidence (#15490);
+/// without them that shape is not engaged.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the membership inputs plus the workspace tests that bound a property getter's construction evidence"
+)]
 pub(super) fn python_membership_member_gap(
     owner: &PythonOwner,
     owner_source: &str,
     changed_line: usize,
     line_text: &str,
     old_line_text: &str,
+    property_tests: Option<&[super::PythonTest]>,
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
 ) -> Option<PythonBoundaryEvidence> {
@@ -196,6 +207,7 @@ pub(super) fn python_membership_member_gap(
         owner_source,
         (old, new),
         extra_edit,
+        property_tests,
         related_candidates,
         focus,
     )
@@ -265,6 +277,7 @@ pub(super) fn python_membership_deleted_gap(
             new_source,
             (old, new),
             false,
+            None,
             related_candidates,
             focus,
         ),
@@ -309,6 +322,7 @@ fn member_gap(
     owner_source: &str,
     (old, new): (&Site, &Site),
     extra_edit: bool,
+    property_tests: Option<&[super::PythonTest]>,
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
 ) -> Option<PythonBoundaryEvidence> {
@@ -318,6 +332,7 @@ fn member_gap(
             owner_source,
             (old, new),
             extra_edit,
+            property_tests?,
             related_candidates,
         );
     }
@@ -421,6 +436,7 @@ fn property_member_gap(
     owner_source: &str,
     (old, new): (&Site, &Site),
     extra_edit: bool,
+    all_tests: &[super::PythonTest],
     related_candidates: &[PythonRelatedCandidate<'_>],
 ) -> Option<PythonBoundaryEvidence> {
     let attr = new.parameter.strip_prefix("self.")?;
@@ -430,9 +446,29 @@ fn property_member_gap(
     {
         return None;
     }
+    // The reads the rule saw must be every read of the property in the
+    // related test files, and the class must be built nowhere else.
+    if !super::property_read::property_constructions_complete(
+        owner,
+        owner_source,
+        all_tests,
+        related_candidates,
+    ) {
+        return None;
+    }
     let constructions =
         super::property_read::property_read_constructions(owner, related_candidates)?;
     let parameter = super::property_read::constructor_parameter(owner, owner_source, attr)?;
+    // A construction argument static evidence does not read (a constant, a
+    // `**` expansion) may carry any altered member: the getter keeps its
+    // limit rather than naming a gap.
+    let passed: Vec<Option<Scalar>> = constructions
+        .iter()
+        .map(|construction| construction.literal_for(&parameter).and_then(scalar))
+        .collect();
+    if passed.iter().any(Option::is_none) {
+        return None;
+    }
     let unreadable = old
         .members
         .iter()
@@ -456,10 +492,6 @@ fn property_member_gap(
             .iter()
             .any(|member| member.value.as_ref() == Some(value))
     };
-    let passed: Vec<Option<Scalar>> = constructions
-        .iter()
-        .map(|construction| construction.literal_for(&parameter).and_then(scalar))
-        .collect();
     let unhit: Vec<&Member> = altered
         .iter()
         .filter(|member| {
@@ -470,25 +502,19 @@ fn property_member_gap(
         .collect();
     let first = unhit.first()?;
     let shown: Vec<&str> = unhit.iter().map(|member| member.text.as_str()).collect();
-    let unread = passed.iter().any(Option::is_none);
     Some(PythonBoundaryEvidence {
         activation: BoundaryActivation::Missing,
         observed_calls: Default::default(),
         discriminator: Some(format!("{} == {}", subject_text(new), first.text)),
         observed_values: Vec::new(),
         reason: format!(
-            "The edit changes `{} {}` for {} only, and no related test constructs `{}` with `{}` such a value before reading `{}`{}. Add a test case that constructs `{}` with {} and reads `{}`",
+            "The edit changes `{} {}` for {} only, and no related test constructs `{}` with `{}` such a value before reading `{}`. Add a test case that constructs `{}` with {} and reads `{}`",
             subject_text(new),
             if new.negated { "not in" } else { "in" },
             shown.join(", "),
             owner.class_path,
             parameter.name(),
             owner.name,
-            if unread {
-                "; some construction argument is not a literal static evidence reads"
-            } else {
-                ""
-            },
             owner.class_path,
             first.text,
             owner.name,
@@ -499,12 +525,17 @@ fn property_member_gap(
 /// A gap for a plain `@property` getter that membership-tests `self.<attr>`
 /// (#15490). Its discriminator names `self.<attr>`; every other shape is
 /// `python_membership_member_gap`'s.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the membership inputs plus the workspace tests that bound the construction evidence"
+)]
 pub(super) fn python_property_member_gap(
     owner: &PythonOwner,
     owner_source: &str,
     changed_line: usize,
     line_text: &str,
     old_line_text: &str,
+    all_tests: &[super::PythonTest],
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
 ) -> Option<PythonBoundaryEvidence> {
@@ -514,6 +545,7 @@ pub(super) fn python_property_member_gap(
         changed_line,
         line_text,
         old_line_text,
+        Some(all_tests),
         related_candidates,
         focus,
     )

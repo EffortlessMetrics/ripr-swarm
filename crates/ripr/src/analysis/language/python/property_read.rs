@@ -172,6 +172,62 @@ pub(super) fn property_read_constructions(
     related.then_some(inputs)
 }
 
+/// Whether the construction evidence behind a property-membership gap is
+/// complete (#15490 review). Every test of a related test file that names the
+/// property must be a `property_read` test whose receiver construction was
+/// read (a fixture, helper or factory receiver is not), and the class and its
+/// module hold no other construction of the class (`cls(...)`,
+/// `Class(...)`, `type(self)(...)`). Otherwise some instance the tests read
+/// may carry an altered member and the getter's limit stays.
+pub(super) fn property_constructions_complete(
+    owner: &PythonOwner,
+    owner_source: &str,
+    all_tests: &[PythonTest],
+    candidates: &[PythonRelatedCandidate<'_>],
+) -> bool {
+    let read: Vec<&PythonTest> = candidates
+        .iter()
+        .filter(|candidate| candidate.relation == PythonRelationKind::PropertyRead)
+        .map(|candidate| candidate.test)
+        .collect();
+    let same = |left: &PythonTest, right: &PythonTest| {
+        left.file == right.file
+            && left.line == right.line
+            && left.qualified_name == right.qualified_name
+    };
+    !read.is_empty()
+        && all_tests
+            .iter()
+            .filter(|test| read.iter().any(|related| related.file == test.file))
+            .filter(|test| names_identifier(&test.body_text, &owner.name))
+            .all(|test| read.iter().any(|related| same(related, test)))
+        && !class_constructed_outside_tests(owner, owner_source)
+}
+
+/// Whether the owner's module builds the class anywhere: `Class(...)`,
+/// `cls(...)`, `type(self)(...)` or `self.__class__(...)`. An unparsable
+/// source counts as constructing.
+fn class_constructed_outside_tests(owner: &PythonOwner, source: &str) -> bool {
+    let Ok(Mod::Module(module)) = parse_module_result(&owner.file, source) else {
+        return true;
+    };
+    let class = owner.class_path.as_str();
+    let mut constructed = false;
+    visit_exprs_in_statements(&module.body, &mut |expr| {
+        let Expr::Call(call) = expr else {
+            return;
+        };
+        constructed |= match call.func.as_ref() {
+            Expr::Name(name) => matches!(name.id.as_str(), "cls") || name.id.as_str() == class,
+            Expr::Call(inner) => matches!(inner.func.as_ref(),
+                Expr::Name(name) if name.id.as_str() == "type"),
+            Expr::Attribute(attribute) => attribute.attr.as_str() == "__class__",
+            _ => false,
+        };
+    });
+    constructed
+}
+
 /// The `__init__` parameter a plain class stores, once and nowhere else
 /// rewritten, in `self.<attr>`: `def __init__(self, status): self.attr = status`.
 /// Another store of the attribute in the class, a default that is not a

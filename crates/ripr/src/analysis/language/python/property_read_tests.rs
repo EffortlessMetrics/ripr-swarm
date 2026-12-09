@@ -557,30 +557,108 @@ fn a_construction_that_carries_the_added_member_keeps_the_existing_verdict() -> 
     Ok(())
 }
 
+/// The getter keeps its limit and no `self.<attr>` gap is named.
+fn assert_limit_kept(case: &str, finding: &Finding) -> Result<(), String> {
+    if finding.class != ExposureClass::StaticUnknown
+        || !has(finding, PROPERTY_LIMIT)
+        || missing_names(finding)
+            .iter()
+            .any(|name| name.starts_with("self."))
+    {
+        return Err(format!(
+            "{case}: expected static_unknown with the property limit and no gap: {:?} {:?} {:?}",
+            finding.class,
+            finding.evidence,
+            missing_names(finding)
+        ));
+    }
+    Ok(())
+}
+
 #[test]
-fn an_argument_static_evidence_cannot_read_still_withholds_credit() -> Result<(), String> {
-    let finding = response_finding(
-        RESPONSE,
-        RESPONSE_NEW,
-        RESPONSE_OLD,
-        &format!(
-            "{RESPONSE_IMPORT}CODE = 308\n\n\ndef test_redirect():\n    assert Response(CODE).is_redirect == True\n"
+fn an_argument_static_evidence_cannot_read_keeps_the_limit() -> Result<(), String> {
+    // A constant or `**` argument may carry the added member: no gap.
+    for (case, test_src) in [
+        (
+            "constant",
+            format!(
+                "{RESPONSE_IMPORT}CODE = 308\n\n\ndef test_redirect():\n    assert Response(CODE).is_redirect is True\n"
+            ),
         ),
-    )?;
+        (
+            "keyword expansion",
+            response_test("    assert Response(**{'status_code': 308}).is_redirect is True\n"),
+        ),
+        (
+            "one literal and one constant",
+            format!(
+                "{RESPONSE_IMPORT}CODE = 308\n\n\ndef test_redirect():\n    assert Response(302).is_redirect is True\n    assert Response(CODE).is_redirect is True\n"
+            ),
+        ),
+    ] {
+        let finding = response_finding(RESPONSE, RESPONSE_NEW, RESPONSE_OLD, &test_src)?;
+        assert_limit_kept(case, &finding)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_property_read_on_a_receiver_the_rule_did_not_read_keeps_the_limit() -> Result<(), String> {
+    let literal = "def test_redirect():\n    assert Response(302).is_redirect is True\n";
+    for (case, extra) in [
+        (
+            "fixture receiver",
+            "import pytest\n\n\n@pytest.fixture\ndef r():\n    return Response(308)\n\n\ndef test_fixture(r):\n    assert r.is_redirect is True\n\n\n",
+        ),
+        (
+            "helper receiver",
+            "def build():\n    return Response(308)\n\n\ndef test_helper():\n    assert build().is_redirect is True\n\n\n",
+        ),
+    ] {
+        let test_src = format!("{RESPONSE_IMPORT}{extra}{literal}");
+        let finding = response_finding(RESPONSE, RESPONSE_NEW, RESPONSE_OLD, &test_src)?;
+        assert_limit_kept(case, &finding)?;
+    }
+    // Control: a second test that reads a literally constructed instance
+    // keeps the gap.
+    let test_src = format!(
+        "{RESPONSE_IMPORT}def test_other():\n    assert Response(200).is_redirect is False\n\n\n{literal}"
+    );
+    let finding = response_finding(RESPONSE, RESPONSE_NEW, RESPONSE_OLD, &test_src)?;
     assert_eq!(finding.class, ExposureClass::WeaklyExposed);
     assert_eq!(
         missing_names(&finding),
         vec!["self.status_code == 308".to_string()]
     );
-    assert!(
-        finding
-            .activation
-            .missing_discriminators
-            .iter()
-            .any(|fact| fact.reason.contains("not a literal")),
-        "{:?}",
-        finding.activation.missing_discriminators
-    );
+    Ok(())
+}
+
+#[test]
+fn another_construction_of_the_class_outside_tests_keeps_the_limit() -> Result<(), String> {
+    let test_src = response_test("    assert Response(302).is_redirect is True\n");
+    for (case, source) in [
+        (
+            "classmethod factory",
+            format!(
+                "{RESPONSE}\n    @classmethod\n    def redirect(cls):\n        return cls(308)\n"
+            ),
+        ),
+        (
+            "type(self) copy",
+            format!("{RESPONSE}\n    def clone(self):\n        return type(self)(308)\n"),
+        ),
+        (
+            "named construction in a method",
+            format!("{RESPONSE}\n    def clone(self):\n        return Response(308)\n"),
+        ),
+        (
+            "module-level factory",
+            format!("{RESPONSE}\n\ndef make():\n    return Response(308)\n"),
+        ),
+    ] {
+        let finding = response_finding(&source, RESPONSE_NEW, RESPONSE_OLD, &test_src)?;
+        assert_limit_kept(case, &finding)?;
+    }
     Ok(())
 }
 

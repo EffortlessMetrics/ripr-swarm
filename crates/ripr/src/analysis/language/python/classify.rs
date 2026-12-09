@@ -1234,6 +1234,7 @@ fn classify_change_for_owner_inner<'a>(
                     line,
                     line_text,
                     old,
+                    all_tests,
                     &related_candidates,
                     &focus,
                 )
@@ -1434,6 +1435,7 @@ fn classify_change_for_owner_inner<'a>(
                         line,
                         line_text,
                         old,
+                        Some(all_tests),
                         &related_candidates,
                         &focus,
                     )
