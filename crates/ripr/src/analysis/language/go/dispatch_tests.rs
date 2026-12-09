@@ -208,3 +208,38 @@ fn unavailable_workspace_reader_reports_unknown_discovery() -> Result<(), Box<dy
     );
     Ok(())
 }
+
+#[test]
+fn committed_go_overlay_refuses_ambient_syntax_on_both_adapter_routes() -> Result<(), Box<dyn Error>>
+{
+    use crate::analysis::committed_source::{CommittedSourceOverlay, with_overlay};
+    let root = tempfile::tempdir()?;
+    fs::write(root.path().join("p.go"), "package ambient\n")?;
+    let options = options(root.path());
+    let adapter = preview_adapter(PreviewLanguageId::Go).ok_or("no Go adapter")?;
+    let policy = OraclePolicy::default();
+    let overlay = CommittedSourceOverlay::from_entries(
+        root.path(),
+        [("p.go", Some(&b"package committed\n"[..]))],
+    );
+    with_overlay(
+        Some(std::sync::Arc::new(overlay)),
+        || -> Result<(), String> {
+            let diff = adapter.analyze_diff(&options, &policy, &[changed("p.go")])?;
+            let repo = adapter.analyze_repo(&options, &policy)?;
+            assert_eq!((diff.changed_files, diff.skipped_files), (1, 1));
+            assert_eq!(repo.file_accounting.selected, None);
+            for limits in [diff.limitations, repo.limitations] {
+                assert_eq!(limits.len(), 1);
+                assert!(
+                    limits[0]
+                        .bounded_detail
+                        .as_deref()
+                        .is_some_and(|text| text.contains("bound to the committed source"))
+                );
+            }
+            Ok(())
+        },
+    )?;
+    Ok(())
+}

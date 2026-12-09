@@ -1090,10 +1090,13 @@ impl PreviewLanguageAdvisory {
         use crate::domain::language_availability::{
             LanguageAvailabilityInput, resolve_language_availability, unavailable_recovery,
         };
-        let language = crate::domain::LanguageId::from_wire(&self.language)?;
         if self.enabled {
             return None;
         }
+        if self.language == "go" && !cfg!(feature = "lang-go") {
+            return Some("use a ripr binary built with the lang-go feature".to_owned());
+        }
+        let language = crate::domain::LanguageId::from_wire(&self.language)?;
         let report = resolve_language_availability(&LanguageAvailabilityInput {
             project_detected: true,
             file_count: self.file_count,

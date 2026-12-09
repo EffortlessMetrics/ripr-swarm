@@ -245,10 +245,23 @@ The useful claim is narrower: for enabled preview languages, RIPR surfaces
 syntax-first static evidence, related tests, missing discriminators, static
 limits, and repair-oriented next actions in the same review surfaces as Rust.
 
-## Go identity preview
+## Go syntax preview
 
 The opt-in Cargo feature `go-identity-preview` exposes
 `ripr::domain::PreviewLanguageId::Go` for Rust consumers. It serializes as
 `"go"` and displays as `Go` through `display_name()`. Enabling it gives the
-build a distinct cache identity. Findings, the capabilities 0.1 registry,
-project configuration and file routing continue to use the existing languages.
+build a distinct cache identity. The separate `lang-go` feature includes the
+parser and gives the binary its own cache identity.
+
+To inspect Go syntax, build with `--features lang-go` and include `"go"` in
+`[languages].enabled` in the project’s `ripr.toml`. Use `["rust", "go"]`
+for a mixed project. The adapter accepts exact lowercase `.go` source paths.
+It reports file counts, parser and scope limitations, and per-language run
+status. The current bounded workspace reader is available on Unix. Other
+platforms report the unavailable reader. Valid syntax alone leaves behavioral
+analysis incomplete.
+
+A local config requesting Go in a build without `lang-go` reports the missing
+feature. An inherited config can still report findings for available sibling
+languages and disclose the unavailable Go scope. The existing five-language
+findings API and capabilities 0.1 registry retain their published wire values.

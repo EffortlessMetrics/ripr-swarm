@@ -90,6 +90,12 @@ fn snapshot(options: &AnalysisOptions) -> Result<Snapshot, String> {
             "Go worktree syntax cannot establish the requested immutable Git subject.",
         )?));
     }
+    if crate::analysis::committed_source::go_inputs_differ(&options.root) {
+        return Ok(Snapshot::Limited(limitation(
+            AnalysisLimitationKind::LanguageScopeUnsupported,
+            "Go workspace inputs could not be bound to the committed source. Go syntax was not inspected.",
+        )?));
+    }
     let observed = workspace::roles(&options.root);
     cancellation::checkpoint()?;
     Ok(match observed {
@@ -103,8 +109,7 @@ fn snapshot(options: &AnalysisOptions) -> Result<Snapshot, String> {
 
 impl LanguageAdapter for GoAdapter {
     fn accepts_path(&self, path: &Path) -> bool {
-        path.file_name()
-            .is_some_and(|name| name.as_encoded_bytes().ends_with(b".go"))
+        crate::analysis::language::is_go_source_path(path)
     }
 
     fn analyze_diff(

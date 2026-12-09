@@ -89,3 +89,18 @@ fn route_ignores_unknown_or_extensionless_paths() {
     assert_eq!(route(Path::new("README.md")), None);
     assert_eq!(route(Path::new("Makefile")), None);
 }
+
+#[test]
+fn go_selection_is_case_sensitive_and_does_not_grant_stable_routing() {
+    for (path, accepted, unsupported) in [
+        ("pkg/file.go", true, Some("Go")),
+        ("pkg/file.GO", false, Some("Go")),
+        ("pkg/file.Go", false, Some("Go")),
+        ("pkg/file.go.txt", false, None),
+    ] {
+        let path = Path::new(path);
+        assert_eq!(is_go_source_path(path), accepted);
+        assert_eq!(unanalyzed_source_language(path), unsupported);
+        assert_eq!(route(path), None);
+    }
+}

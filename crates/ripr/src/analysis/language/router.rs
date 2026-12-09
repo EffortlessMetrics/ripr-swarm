@@ -34,6 +34,13 @@ pub(crate) fn route(path: &Path) -> Option<LanguageId> {
     }
 }
 
+/// Filename accepted by the opt-in Go parser. `route` remains the stable
+/// language API, and unselected Go stays in the unsupported-source table.
+pub(crate) fn is_go_source_path(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|name| name.as_encoded_bytes().ends_with(b".go"))
+}
+
 /// Runner config file names a Jest or Vitest run reads for its snapshot
 /// location or update mode (RIPR-SPEC-0258).
 const SNAPSHOT_RUNNER_CONFIG_PREFIXES: [&str; 4] = [

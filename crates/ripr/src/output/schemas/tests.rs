@@ -462,6 +462,14 @@ fn validate_clean_analyzer_example(identity: &str) -> Result<(), String> {
         .strip_prefix(concat!(env!("CARGO_PKG_VERSION"), "+"))
         .and_then(|source| source.split_once("+languages:"))
         .ok_or_else(invalid)?;
+    let commit = if let Some(source) = commit.strip_suffix("+parser:go") {
+        if !languages.ends_with("+preview:go") {
+            return Err(invalid());
+        }
+        source
+    } else {
+        commit
+    };
     if !crate::build_commit_record::is_full_commit_id(commit) {
         return Err(invalid());
     }
@@ -496,6 +504,9 @@ fn rerun_example_analyzer_identity_accepts_language_feature_sets() -> Result<(),
             );
             validate_clean_analyzer_example(&identity)?;
             validate_clean_analyzer_example(&format!("{identity}+preview:go"))?;
+            let parser = identity.replace("+languages:", "+parser:go+languages:");
+            validate_clean_analyzer_example(&format!("{parser}+preview:go"))?;
+            assert!(validate_clean_analyzer_example(&parser).is_err());
         }
     }
     Ok(())

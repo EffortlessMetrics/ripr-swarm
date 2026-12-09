@@ -48,12 +48,15 @@ const SOURCE_DIGEST: &str = env!("RIPR_BUILD_SOURCE_DIGEST");
 pub(crate) fn cache_identity() -> &'static str {
     static IDENTITY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     IDENTITY.get_or_init(|| {
-        let source_identity = render_cache_identity(
+        let mut source_identity = render_cache_identity(
             env!("CARGO_PKG_VERSION"),
             commit(),
             commit_dirty(),
             (!SOURCE_DIGEST.is_empty()).then_some(SOURCE_DIGEST),
         );
+        if cfg!(feature = "lang-go") {
+            source_identity.push_str("+parser:go");
+        }
         with_analysis_features(
             source_identity,
             [

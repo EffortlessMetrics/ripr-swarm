@@ -33,6 +33,8 @@ use crate::analysis_outcome::{
     AnalysisStage,
 };
 use crate::config::OraclePolicy;
+
+mod go_selection;
 use crate::core_error::CoreError;
 use crate::domain::Finding;
 use crate::terminal_text::terminal_safe;
@@ -99,18 +101,23 @@ fn contain_adapter_panic<T>(
     language: LanguageId,
     run: impl FnOnce() -> Result<T, String>,
 ) -> Result<T, String> {
-    let contained = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    contain_named_adapter_panic(language.as_str(), || {
         #[cfg(test)]
         injected_adapter_panic::fire(&options.root, language);
+        #[cfg(not(test))]
+        let _ = options;
         run()
-    }));
-    #[cfg(not(test))]
-    let _ = options;
-    match contained {
+    })
+}
+
+fn contain_named_adapter_panic<T>(
+    label: &str,
+    run: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)) {
         Ok(result) => result,
         Err(_payload) => Err(format!(
-            "{ADAPTER_PANIC_REASON_PREFIX}the {} adapter stopped on an internal error while analyzing this workspace; its findings are unavailable for this run",
-            language.as_str()
+            "{ADAPTER_PANIC_REASON_PREFIX}the {label} adapter stopped on an internal error while analyzing this workspace; its findings are unavailable for this run"
         )),
     }
 }
@@ -232,22 +239,27 @@ fn uncompiled_configured_limitation(
     language: LanguageId,
     paths: &[String],
 ) -> Result<AnalysisLimitation, String> {
-    let feature = language.required_feature();
+    unavailable_language_limitation(language.as_str(), language.required_feature(), paths)
+}
+
+fn unavailable_language_limitation(
+    label: &str,
+    feature: &str,
+    paths: &[String],
+) -> Result<AnalysisLimitation, String> {
     AnalysisLimitation::new(
         AnalysisLimitationKind::LanguageAdapterUnavailable,
         AnalysisStage::LanguageAdapter,
         AnalysisRecovery::new(
             AnalysisRecoveryKind::EnableLanguage,
             format!(
-                "Rebuild ripr with Cargo feature `{feature}` to analyze these files, as the inherited ripr.toml enables {}, and re-run the analysis.",
-                language.as_str()
+                "Rebuild ripr with Cargo feature `{feature}` to analyze these files, as the inherited ripr.toml enables {label}, and re-run the analysis."
             ),
         )?,
     )
     .with_affected_items(paths.len() as u64)?
     .with_detail(format!(
-        "{} changed {} file(s), but this ripr binary was built without Cargo feature `{feature}`, so they were not analyzed: {}",
-        language.as_str(),
+        "{label} changed {} file(s), but this ripr binary was built without Cargo feature `{feature}`, so they were not analyzed: {}",
         paths.len(),
         bounded_path_listing(paths)
     ))
@@ -388,7 +400,10 @@ pub(crate) fn run_diff_pipeline_with_oracle_policy_and_rust_config(
     // adapters must read HEAD content for tracked files with uncommitted
     // edits. `--diff` input (no effective base) keeps reading the tree.
     let overlay = match loaded.effective_base {
-        Some(_) => committed_history_overlay(options)?,
+        Some(_) => committed_history_overlay(
+            options,
+            language_config.go_selection() == crate::config::GoSelection::Enabled,
+        )?,
         None => None,
     };
     cancellation::checkpoint()?;
@@ -457,8 +472,11 @@ pub(crate) fn run_diff_pipeline_with_oracle_policy_and_rust_config(
 /// disclose the dirty paths it cannot place back into discovery.
 fn committed_history_overlay(
     options: &AnalysisOptions,
+    go_selected: bool,
 ) -> Result<Option<std::sync::Arc<committed_source::CommittedSourceOverlay>>, CoreError> {
-    let Some(overlay) = committed_source::probe(&options.root, options.git_timeout)? else {
+    let Some(overlay) =
+        committed_source::probe_for_languages(&options.root, options.git_timeout, go_selected)?
+    else {
         return Ok(None);
     };
     if crate::stderr_diagnostics() {
@@ -974,6 +992,7 @@ pub(crate) fn is_rust_excluded_by_config_detail(detail: &str) -> bool {
 /// per-language `unsupported` outcomes so the two cannot drift.
 fn unanalyzed_source_files<'a>(
     changed_files: impl Iterator<Item = &'a diff::ChangedFile> + Clone,
+    analyzed_go: bool,
 ) -> (std::collections::BTreeMap<&'static str, usize>, Vec<String>) {
     let mut by_language = std::collections::BTreeMap::<&'static str, usize>::new();
     let mut paths = Vec::new();
@@ -981,9 +1000,10 @@ fn unanalyzed_source_files<'a>(
     // named by `unanalyzed_script_disclosure_message` instead. A diff with no
     // analyzable source keeps them as a limitation, so a script-only run is
     // never reported complete.
-    let analyzed_other_source = changed_files
-        .clone()
-        .any(|file| route(&file.path).is_some());
+    let analyzed_other_source = analyzed_go
+        || changed_files
+            .clone()
+            .any(|file| route(&file.path).is_some());
     for file in changed_files {
         if let Some(language) = unanalyzed_source_language(&file.path)
             .filter(|language| !(analyzed_other_source && is_script_language(language)))
@@ -1000,7 +1020,7 @@ pub(crate) fn unsupported_diff_outcomes<'a>(
     files: impl Iterator<Item = &'a diff::ChangedFile> + Clone,
     scope: &str,
 ) -> Vec<LanguageAnalysisOutcomeV1> {
-    unanalyzed_source_files(files)
+    unanalyzed_source_files(files, false)
         .0
         .into_iter()
         .map(|(language, count)| LanguageAnalysisOutcomeV1::unsupported(language, count, scope))
@@ -1011,11 +1031,19 @@ pub(crate) fn unsupported_diff_outcomes<'a>(
 /// reads (Go, Java, C, ...). `None` when the diff has none. Without it
 /// a Go-only diff read as `no_behavioral_candidates (analysis complete)` and a
 /// Rust + Go diff reported only the Rust half as a complete analysis.
+#[cfg(test)]
 fn unanalyzed_source_language_limitation(
     changed_files: &[diff::ChangedFile],
 ) -> Result<Option<AnalysisLimitation>, String> {
+    let (by_language, paths) = unanalyzed_source_files(changed_files.iter(), false);
+    unsupported_language_limitation(&by_language, &paths)
+}
+
+fn unsupported_language_limitation(
+    by_language: &std::collections::BTreeMap<&'static str, usize>,
+    paths: &[String],
+) -> Result<Option<AnalysisLimitation>, String> {
     const MAX_NAMED_PATHS: usize = 3;
-    let (by_language, paths) = unanalyzed_source_files(changed_files.iter());
     if paths.is_empty() {
         return Ok(None);
     }
@@ -1918,13 +1946,46 @@ fn run_pipeline_for_diff_text_with_language_config(
         language_config,
     )?;
     let scope_label = diff_scope_label(partial_scope.as_ref());
-    if let Some(limitation) = unanalyzed_source_language_limitation(&analysis_changed_files)? {
+    let go_selection = language_config.go_selection();
+    let go_has_disposition =
+        cfg!(feature = "lang-go") || go_selection != crate::config::GoSelection::Disabled;
+    // A differently cased suffix still belongs to the unsupported-source classifier.
+    let generic_files = analysis_changed_files
+        .iter()
+        .filter(|file| !(go_has_disposition && super::language::is_go_source_path(&file.path)));
+    let has_selected_go = go_selection == crate::config::GoSelection::Enabled
+        && analysis_changed_files
+            .iter()
+            .any(|file| super::language::is_go_source_path(&file.path));
+    let (mut unsupported, paths) = unanalyzed_source_files(generic_files, has_selected_go);
+    let mut go = go_selection::analyze_diff(
+        go_selection,
+        options,
+        oracle_policy,
+        selected_changed_files
+            .as_deref()
+            .unwrap_or(&analysis_changed_files),
+        &scope_label,
+    )?;
+    let go_changed = go.changed_files;
+    if let Some(limitation) = unsupported_language_limitation(&unsupported, &paths)? {
         limitations.push(limitation);
-        diff_outcomes.extend(unsupported_diff_outcomes(
-            analysis_changed_files.iter(),
-            &scope_label,
-        ));
+        // Case-folded .GO is unsupported, even beside a selected .go file.
+        // The shared aggregate has one child per language. Keep the explicit
+        // exclusion above and the adapter's partial row when it ran, or keep
+        // only the unsupported row when no lowercase source was observed.
+        if unsupported.contains_key("Go") {
+            if go_changed > 0 {
+                unsupported.remove("Go");
+            } else {
+                go.outcomes.clear();
+            }
+        }
+        diff_outcomes.extend(unsupported.into_iter().map(|(label, count)| {
+            LanguageAnalysisOutcomeV1::unsupported(label, count, &scope_label)
+        }));
     }
+    limitations.extend(go.limitations);
     // Otherwise the full diff is dispatched as before.
     let preview_changed_files: &[diff::ChangedFile] =
         selected_changed_files.as_deref().unwrap_or(&changed_files);
@@ -2350,6 +2411,7 @@ fn run_pipeline_for_diff_text_with_language_config(
     // (#1888, #2304).
     let non_source_message = (findings.is_empty()
         && rust_changed_files == 0
+        && go_changed == 0
         && submodule_file_count == 0
         && renamed_file_count == 0
         && changed_files_by_language
@@ -2391,6 +2453,7 @@ fn run_pipeline_for_diff_text_with_language_config(
 
     // #15324: name the deleted files whatever else changed.
     let other_changes = rust_changed_files > 0
+        || go_changed > 0
         || changed_files_by_language
             .iter()
             .any(|(_, count)| *count > 0);
@@ -2411,6 +2474,7 @@ fn run_pipeline_for_diff_text_with_language_config(
     // stays off (#7663).
     if findings.is_empty()
         && rust_changed_files == 0
+        && go_changed == 0
         && changed_files.is_empty()
         && own_artifact_files.is_empty()
         && deleted_file_count == 0
@@ -2584,6 +2648,9 @@ fn run_pipeline_for_diff_text_with_language_config(
     sort::sort_findings(&mut findings);
     cancellation::checkpoint()?;
     let mut summary_result = summary::summarize_findings(rust_changed_files, &findings);
+    if go_changed > 0 {
+        summary_result.record_changed_files_by_language("go", go_changed);
+    }
     for (language, files) in changed_files_by_language {
         summary_result.record_changed_files_by_language(language.as_str(), files);
     }
@@ -2611,6 +2678,13 @@ fn run_pipeline_for_diff_text_with_language_config(
     }
 
     limitations.extend(limitations_from_language_runs(&language_runs)?);
+    // Go dispatched through its typed result even when it found no semantic
+    // evidence. Preserve that limitation instead of translating it into a
+    // generic producer failure from the compatibility run.
+    for outcome in go.outcomes {
+        language_runs.extend(outcome.compat_run());
+        diff_outcomes.push(outcome);
+    }
     if let Some(scope) = &partial_scope {
         limitations.push(partial_scope_limitation(scope)?);
     }
@@ -2848,6 +2922,12 @@ fn bounded_language_run_detail(language: &str, reason: &str) -> String {
         .collect()
 }
 
+#[path = "pipeline/go_repo.rs"]
+mod go_repo;
+#[cfg(test)]
+#[path = "pipeline/go_repo_tests.rs"]
+mod go_repo_tests;
+
 pub(crate) fn run_repo_pipeline_with_oracle_policy(
     options: &AnalysisOptions,
     oracle_policy: &OraclePolicy,
@@ -2937,7 +3017,8 @@ pub(crate) fn run_repo_pipeline_with_oracle_policy_and_rust_config(
                     files_by_language.push((LanguageId::Rust, result.production_files));
                 }
                 Err(reason) => {
-                    if !repo_includes_preview_languages(languages)
+                    if (!repo_includes_preview_languages(languages)
+                        && language_config.go_selection() == crate::config::GoSelection::Disabled)
                         || rust_repo_err_must_propagate(&reason)
                     {
                         return Err(reason);
@@ -3030,7 +3111,11 @@ pub(crate) fn run_repo_pipeline_with_oracle_policy_and_rust_config(
     // adapter enablement, so a repo-scope clean result is never silently
     // presented as Rust-grade clean when TypeScript/JavaScript/Python files
     // exist but are not analyzed (RIPR-SPEC-0082, #1111).
-    let discovered_preview_files = super::workspace::discover_routed_language_files(&options.root);
+    let go_selection = language_config.go_selection();
+    let include_go =
+        cfg!(feature = "lang-go") || go_selection != crate::config::GoSelection::Disabled;
+    let (discovered_preview_files, go_paths) =
+        super::workspace::discover_repo_language_files(&options.root, include_go);
     let mut preview_advisories = preview_advisories_from_discovered(
         &discovered_preview_files,
         languages,
@@ -3044,6 +3129,17 @@ pub(crate) fn run_repo_pipeline_with_oracle_policy_and_rust_config(
     attach_nested_python_packages(&mut preview_advisories, &options.root);
     for outcome in repo_not_selected_outcomes(&discovered_preview_files, languages) {
         repo_language_aggregate.record(outcome);
+    }
+    let mut go_production_files = None;
+    if let Some(go) = go_repo::analyze(options, oracle_policy, go_selection, &go_paths)? {
+        language_runs.extend(go.outcome.compat_run());
+        repo_language_aggregate.record(go.outcome);
+        preview_advisories.extend(go.advisory);
+        if let Some(result) = go.result {
+            go_production_files = Some(result.production_files);
+            value_origins.extend(result.value_origins);
+            findings.extend(result.findings);
+        }
     }
     let repo_language_aggregate = repo_language_aggregate.finish();
     // Internal invariant check; never changes what a release build reports.
@@ -3071,6 +3167,10 @@ pub(crate) fn run_repo_pipeline_with_oracle_policy_and_rust_config(
     summary_result.typescript_repo_scope_excluded_files = typescript_repo_scope_excluded_files;
     for (language, files) in files_by_language {
         summary_result.record_changed_files_by_language(language.as_str(), files);
+    }
+
+    if let Some(count) = go_production_files {
+        summary_result.record_changed_files_by_language("go", count);
     }
 
     Ok(AnalysisResult {

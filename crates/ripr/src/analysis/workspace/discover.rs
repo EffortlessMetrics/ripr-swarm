@@ -445,10 +445,40 @@ pub(crate) fn discover_preview_language_files(root: &Path) -> Vec<(LanguageId, P
 /// files (Rust included) are counted, so the Rust count is a presence signal
 /// that may include non-production files (fail-closed).
 pub(crate) fn discover_routed_language_files(root: &Path) -> Vec<(LanguageId, PathBuf)> {
-    let mut out: Vec<(LanguageId, PathBuf)> = Vec::new();
+    let mut out = Vec::new();
     visit_classified(root, root, &mut out, &route, false);
     out.sort_by(|a, b| a.1.cmp(&b.1));
     out
+}
+
+/// Discover both legacy and separately versioned Go source identities in
+/// the same repository traversal. Preserve the stable legacy router API.
+pub(crate) fn discover_repo_language_files(
+    root: &Path,
+    include_go: bool,
+) -> (Vec<(LanguageId, PathBuf)>, Vec<PathBuf>) {
+    if !include_go {
+        return (discover_routed_language_files(root), Vec::new());
+    }
+    let mut paths = Vec::new();
+    let classify = |path: &Path| {
+        if super::super::language::is_go_source_path(path) {
+            Some(None)
+        } else {
+            route(path).map(Some)
+        }
+    };
+    visit_classified(root, root, &mut paths, &classify, false);
+    paths.sort_by(|a, b| a.1.cmp(&b.1));
+    let mut legacy = Vec::new();
+    let mut go = Vec::new();
+    for (language, path) in paths {
+        match language {
+            Some(id) => legacy.push((id, path)),
+            None => go.push(path),
+        }
+    }
+    (legacy, go)
 }
 
 /// Python test files a Rust diff cannot be linked to (#6340): the count and one

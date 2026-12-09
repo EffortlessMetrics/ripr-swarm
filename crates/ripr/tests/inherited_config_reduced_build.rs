@@ -194,6 +194,15 @@ fn assert_mixed_go_outcome(report: &serde_json::Value) -> Result<(), String> {
             .iter()
             .any(|r| r["language"] == "rust" && r["files"] == 1)
     );
+    assert_eq!(
+        go_row(report, "/language_completeness/languages")["status"],
+        if cfg!(feature = "lang-go") {
+            "partial"
+        } else {
+            "unavailable"
+        },
+        "{report:#}"
+    );
     if cfg!(feature = "lang-go") {
         assert!(
             counts
@@ -225,6 +234,245 @@ fn assert_mixed_go_outcome(report: &serde_json::Value) -> Result<(), String> {
             })
             .count();
         assert_eq!(unavailable, 1, "{limits:?}");
+    }
+    Ok(())
+}
+
+fn go_row<'a>(report: &'a serde_json::Value, pointer: &str) -> &'a serde_json::Value {
+    let mut rows = report
+        .pointer(pointer)
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|row| row["language"] == "go");
+    let row = rows.next().unwrap_or(&serde_json::Value::Null);
+    assert!(
+        rows.next().is_none(),
+        "duplicate Go rows at {pointer}: {report:#}"
+    );
+    row
+}
+
+const GO_ONLY: &str = "[languages]\nenabled = [\"go\"]\n";
+const VALID_GO: &str = include_str!("../../../fixtures/go_core_valid_zero/input/doc.go");
+const VALID_DIFF: &str = include_str!("../../../fixtures/go_core_valid_zero/diff.patch");
+
+#[test]
+fn go_only_selection_keeps_syntax_and_behavior_separate() -> Result<(), String> {
+    let malformed = include_str!("../../../fixtures/go_core_malformed_mixed/input/value.go");
+    let mixed_diff = include_str!("../../../fixtures/go_core_malformed_mixed/diff.patch");
+    let start = mixed_diff
+        .find("diff --git a/value.go")
+        .ok_or("missing Go section")?;
+    let malformed_diff = &mixed_diff[start..];
+    for (path, source, patch, detail) in [
+        ("doc.go", VALID_GO, VALID_DIFF, "Go syntax was inspected."),
+        ("value.go", malformed, malformed_diff, "invalid syntax"),
+    ] {
+        let repo = Repo::with_preview(GO_ONLY, &format!("member/{path}"), source, patch)?;
+        let root = repo.0.join("member");
+        let report = repo.check(&root)?;
+        assert_eq!(
+            report["analysis_outcome"]["analysis_complete"], false,
+            "{report:#}"
+        );
+        assert_eq!(report["findings"], serde_json::json!([]), "{report:#}");
+        assert_eq!(
+            go_row(&report, "/summary/changed_files_by_language")["files"],
+            1,
+            "{report:#}"
+        );
+        let expected_status = if cfg!(feature = "lang-go") {
+            "partial"
+        } else {
+            "unavailable"
+        };
+        assert_eq!(
+            go_row(&report, "/language_completeness/languages")["status"],
+            expected_status,
+            "{report:#}"
+        );
+        let limits = report["analysis_outcome"]["outcome"]["limitations"]
+            .as_array()
+            .ok_or("limitations")?;
+        if cfg!(feature = "lang-go") {
+            assert_eq!(
+                go_row(&report, "/language_runs")["status"],
+                "partial",
+                "{report:#}"
+            );
+            if cfg!(unix) {
+                assert!(
+                    limits
+                        .iter()
+                        .any(|l| l["kind"] == "language_scope_unsupported"
+                            && l["producer_stage"] == "language_adapter"
+                            && l["affected_items"] == 1
+                            && l["bounded_detail"]
+                                .as_str()
+                                .is_some_and(|text| text.contains(detail))
+                            && (path == "doc.go" || l["path"] == path)),
+                    "{report:#}"
+                );
+            } else {
+                assert!(
+                    limits.iter().any(|l| l["kind"] == "producer_failure"),
+                    "{report:#}"
+                );
+            }
+        } else {
+            assert!(
+                limits
+                    .iter()
+                    .any(|l| l["kind"] == "language_adapter_unavailable"
+                        && l["bounded_detail"]
+                            .as_str()
+                            .is_some_and(|s| s.contains(path))
+                        && l["recovery"]["detail"]
+                            .as_str()
+                            .is_some_and(|s| s.contains("lang-go"))),
+                "{report:#}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn go_module_marker_cannot_enable_go_over_local_rust_only_or_no_config() -> Result<(), String> {
+    let repo = Repo::with_preview(GO_ONLY, "member/doc.go", VALID_GO, VALID_DIFF)?;
+    let root = repo.0.join("member");
+    std::fs::write(
+        root.join("go.mod"),
+        include_str!("../../../fixtures/go_core_valid_zero/input/go.mod"),
+    )
+    .map_err(|e| e.to_string())?;
+    std::fs::write(
+        root.join("ripr.toml"),
+        "[languages]\nenabled = [\"rust\"]\n",
+    )
+    .map_err(|e| e.to_string())?;
+    let local = repo.check(&root)?;
+    std::fs::remove_file(root.join("ripr.toml")).map_err(|e| e.to_string())?;
+    std::fs::remove_file(repo.0.join("ripr.toml")).map_err(|e| e.to_string())?;
+    let unconfigured = repo.check(&root)?;
+    for report in [local, unconfigured] {
+        assert_eq!(
+            report["analysis_outcome"]["analysis_complete"], false,
+            "{report:#}"
+        );
+        assert_eq!(report["findings"], serde_json::json!([]), "{report:#}");
+        assert!(go_row(&report, "/language_runs").is_null(), "{report:#}");
+        let status = if cfg!(feature = "lang-go") {
+            "not_selected"
+        } else {
+            "unsupported"
+        };
+        assert_eq!(
+            go_row(&report, "/language_completeness/languages")["status"],
+            status,
+            "{report:#}"
+        );
+    }
+    Ok(())
+}
+
+#[cfg(feature = "lang-go")]
+#[test]
+fn go_selection_only_dispatches_exact_source_suffixes() -> Result<(), String> {
+    for (path, before, after) in [
+        ("upper.GO", "package old", "package new"),
+        ("README", "old", "new"),
+        ("main.go.txt", "old", "new"),
+        (
+            "go.mod",
+            "module example.test/old",
+            "module example.test/new",
+        ),
+    ] {
+        let diff = format!(
+            "diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-{before}\n+{after}\n"
+        );
+        let repo = Repo::with_preview(
+            GO_ONLY,
+            &format!("member/{path}"),
+            &format!("{after}\n"),
+            &diff,
+        )?;
+        let report = repo.check(&repo.0.join("member"))?;
+        assert!(
+            go_row(&report, "/language_runs").is_null(),
+            "{path} was parsed: {report:#}"
+        );
+        assert!(
+            go_row(&report, "/summary/changed_files_by_language").is_null(),
+            "{path} counted as Go source: {report:#}"
+        );
+        if path == "go.mod" {
+            let limits = report["analysis_outcome"]["outcome"]["limitations"]
+                .as_array()
+                .ok_or("graph movement limitations")?;
+            assert!(
+                limits.iter().any(|l| l["bounded_detail"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("project graph inputs changed"))),
+                "{report:#}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "lang-go")]
+#[test]
+fn go_lowercase_and_uppercase_diff_counts_one_parser_input() -> Result<(), String> {
+    let diff = format!(
+        "{VALID_DIFF}diff --git a/upper.GO b/upper.GO\n--- a/upper.GO\n+++ b/upper.GO\n@@ -1 +1 @@\n-package old\n+package new\n"
+    );
+    let repo = Repo::with_preview(GO_ONLY, "member/doc.go", VALID_GO, &diff)?;
+    let root = repo.0.join("member");
+    std::fs::write(root.join("upper.GO"), "package new\n").map_err(|error| error.to_string())?;
+    let report = repo.check(&root)?;
+    assert_eq!(
+        report["analysis_outcome"]["analysis_complete"], false,
+        "{report:#}"
+    );
+    assert_eq!(
+        go_row(&report, "/summary/changed_files_by_language")["files"],
+        1,
+        "{report:#}"
+    );
+    assert_eq!(
+        go_row(&report, "/language_runs")["status"],
+        "partial",
+        "{report:#}"
+    );
+    assert_eq!(
+        go_row(&report, "/language_completeness/languages")["status"],
+        "partial",
+        "{report:#}"
+    );
+    let limits = report["analysis_outcome"]["outcome"]["limitations"]
+        .as_array()
+        .ok_or("mixed suffix limitations")?;
+    assert!(
+        limits
+            .iter()
+            .any(|row| row["kind"] == "language_scope_unsupported"
+                && row["affected_items"] == 1
+                && row["bounded_detail"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("upper.GO"))),
+        "{report:#}"
+    );
+    if cfg!(unix) {
+        assert!(
+            limits.iter().any(|row| row["affected_items"] == 1
+                && row["bounded_detail"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("Go syntax was inspected."))),
+            "{report:#}"
+        );
     }
     Ok(())
 }
