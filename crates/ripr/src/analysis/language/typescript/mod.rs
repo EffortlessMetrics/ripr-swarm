@@ -134,6 +134,9 @@ mod infection_shape;
 #[cfg(test)]
 mod infection_shape_tests;
 mod inline_new_receiver;
+mod inline_require;
+#[cfg(test)]
+mod inline_require_tests;
 mod instance_class_guard;
 mod instance_factories;
 mod jsx_render;
