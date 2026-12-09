@@ -3775,8 +3775,14 @@ fn complete_scope_lookups_share_one_preparation_per_scope() -> Result<(), String
         inventory
             .classified
             .iter()
-            .map(|entry| format!("{}:{:?}", entry.seam.id().as_str(), entry.class))
+            .map(|entry| format!("{}:{entry:?}", entry.seam.id().as_str()))
             .collect::<BTreeSet<_>>()
+    };
+    let limits = |inventory: &ScopedClassifiedSeamInventory| {
+        format!(
+            "{:?}/{}",
+            inventory.evidence_limitations, inventory.unevaluated_seams
+        )
     };
     // Unshared references: the canonical diff-scoped route requests no reuse,
     // so it neither reads nor seeds the result stores the lookups below use.
@@ -3821,6 +3827,16 @@ fn complete_scope_lookups_share_one_preparation_per_scope() -> Result<(), String
         return Err(format!(
             "three complete-scope lookups in one scope must prepare once, got {preparations}"
         ));
+    }
+    // Whole entries (seam, evidence, class) and the pass limitations, not
+    // only ids and classes: the shared index must change nothing.
+    if limits(&lib_guidance) != limits(&lib_reference)
+        || limits(&fee_choices) != limits(&fees_reference)
+    {
+        return Err("shared lookups must report the unshared limitations".into());
+    }
+    if format!("{:?}", one_fee.consumed_sources) != format!("{:?}", lib_guidance.consumed_sources) {
+        return Err("a reused lookup must carry an observation of the same corpus".into());
     }
     if entries(&lib_guidance) != entries(&lib_reference) {
         return Err("shared file guidance must classify as the unshared route".into());
