@@ -278,8 +278,6 @@ fn whitespace_folders_hide_only_edge_whitespace_of_the_text() {
     let trailing = EditShape::of(Some("return 'ab '"), "return 'ab'");
     assert!(coarse_with("assert f(1).rstrip() == 'ab'", trailing));
     assert!(!coarse_with("assert f(1).lstrip() == 'ab'", trailing));
-    // Whitespace around other code is not the result's edge.
-    assert!(!EditShape::of(Some("return s + ' '"), "return s + '  '").whitespace_only);
 }
 
 #[test]
@@ -292,4 +290,101 @@ fn case_folders_hide_only_string_text_case() {
     let case = EditShape::of(Some("return 'Ab'"), "return 'aB'");
     assert!(!coarse_with("assert f(1).swapcase() == 'aB'", case));
     assert!(coarse_with("assert f(1).lower() == 'ab'", case));
+}
+
+#[test]
+fn whitespace_edit_of_a_literal_at_the_edge_of_a_concatenation_is_hidden() {
+    // The issue's primary case: a trailing literal of `s + ' '`.
+    let trailing = EditShape::of(Some("return s + ' '"), "return s + '  '");
+    assert!(trailing.whitespace_only && trailing.trailing_whitespace_only);
+    assert!(!trailing.leading_whitespace_only);
+    assert!(coarse_with("assert f('ab').strip() == 'ab'", trailing));
+    assert!(coarse_with("assert f('ab').rstrip() == 'ab'", trailing));
+    assert!(!coarse_with("assert f('ab').lstrip() == 'ab'", trailing));
+    let leading = EditShape::of(Some("return ' ' + s"), "return '  ' + s");
+    assert!(leading.whitespace_only && leading.leading_whitespace_only);
+    assert!(!leading.trailing_whitespace_only);
+    assert!(coarse_with("assert f('ab').lstrip() == 'ab'", leading));
+    assert!(!coarse_with("assert f('ab').rstrip() == 'ab'", leading));
+    // Controls: a literal that is not at the edge of the value, the wrong edge
+    // of the literal, other code that moved, or a non-returned line.
+    for (old, new) in [
+        ("return 'a ' + s", "return 'a  ' + s"),
+        ("return s + ' a'", "return s + '  a'"),
+        ("return s + ' ' + t", "return s + '  ' + t"),
+        ("return g(s + ' ')", "return g(s + '  ')"),
+        ("return s + ' '", "return t + '  '"),
+        ("return s * ' '", "return s * '  '"),
+        ("text = s + ' '", "text = s + '  '"),
+        ("return s + 'a b'", "return s + 'ab'"),
+    ] {
+        let shape = EditShape::of(Some(old), new);
+        assert!(
+            !shape.whitespace_only,
+            "{old} -> {new} must not hide behind strip"
+        );
+    }
+    // A trailing-edge edit of a leading operand stays visible to `rstrip`.
+    let first_trailing = EditShape::of(Some("return 'a ' + s"), "return 'a  ' + s");
+    assert!(!coarse_with(
+        "assert f('b').rstrip() == 'ab'",
+        first_trailing
+    ));
+}
+
+#[test]
+fn a_display_inside_a_larger_expression_is_not_a_reorder() {
+    // Each read as a reorder of the display before the repair, though the
+    // slice, pairing, call or method on it makes the permutation visible.
+    for (old, new) in [
+        ("return [a, b][:1]", "return [b, a][:1]"),
+        (
+            "return list(zip([a, b], [1, 2]))",
+            "return list(zip([b, a], [1, 2]))",
+        ),
+        (
+            "return list(map(str, [a, b]))[:1]",
+            "return list(map(str, [b, a]))[:1]",
+        ),
+        ("return [a, b].pop()", "return [b, a].pop()"),
+        ("x = [a, b]", "x = [b, a]"),
+    ] {
+        let shape = EditShape::of(Some(old), new);
+        assert!(
+            !shape.reorder_only && !shape.multiplicity_only,
+            "{old} -> {new}"
+        );
+    }
+    // Controls: the whole value, or the whole value under a wrapper that keeps
+    // its elements, is still a reorder.
+    for (old, new) in [
+        ("return [a, b]", "return [b, a]"),
+        ("yield (a, b)", "yield (b, a)"),
+        ("return sorted([a, b])", "return sorted([b, a])"),
+        ("return list({a, b})", "return list({b, a})"),
+    ] {
+        assert!(EditShape::of(Some(old), new).reorder_only, "{old} -> {new}");
+    }
+}
+
+#[test]
+fn sorted_with_a_key_does_not_hide_a_reorder() {
+    let reorder = EditShape::of(Some("return ['a', 'b']"), "return ['b', 'a']");
+    assert!(coarse_with("assert sorted(f(1)) == ['a', 'b']", reorder));
+    assert!(!coarse_with(
+        "assert sorted(f(1), key=len) == ['a', 'b']",
+        reorder
+    ));
+    assert!(!coarse_with(
+        "assert sorted(f(1), reverse=True) == ['b', 'a']",
+        reorder
+    ));
+}
+
+#[test]
+fn a_dict_display_is_never_a_reorder() {
+    // Values moving between keys is a value change, under `sorted` too.
+    let swap = EditShape::of(Some("return {n: 1, 2: 3}"), "return {n: 3, 2: 1}");
+    assert!(!swap.reorder_only && !swap.multiplicity_only);
+    assert!(!coarse_with("assert sorted(f(2)) == [2]", swap));
 }

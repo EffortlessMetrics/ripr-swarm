@@ -208,33 +208,87 @@ fn trim_text(text: &str, start: bool, end: bool) -> &str {
     }
 }
 
-/// The code around, and the text of, a line that is exactly one string
-/// literal, optionally behind `return ` or `yield `.
-fn single_literal(line: &str) -> Option<(String, String)> {
-    let mut parts = segments(line).into_iter();
-    let (Some(Segment::Code(open)), Some(Segment::Literal(text)), Some(Segment::Code(close))) =
-        (parts.next(), parts.next(), parts.next())
-    else {
-        return None;
-    };
-    let prefix = open.strip_suffix(['"', '\''])?;
-    let plain = matches!(prefix.trim_end(), "" | "return" | "yield");
-    (plain && close.len() == 1 && parts.next().is_none()).then(|| (format!("{open}{close}"), text))
+/// The one string literal that differs between two lines whose other code is
+/// identical, and which edges of the returned value it sits on.
+struct EdgeLiteral {
+    old_text: String,
+    new_text: String,
+    /// Its leading edge is the leading edge of the value.
+    leads: bool,
+    /// Its trailing edge is the trailing edge of the value.
+    trails: bool,
 }
 
-/// Whether the edit changes only the edge whitespace of one string literal:
-/// `(either edge, leading edge only, trailing edge only)`.
+/// `Some` when `old` and `new` are the same code around one string literal
+/// whose text differs, that literal being the whole value behind
+/// `return`/`yield`, or the first or last operand of a top-level `+`
+/// concatenation there.
+fn edge_literal(old: &str, new: &str) -> Option<EdgeLiteral> {
+    let (old_parts, new_parts) = (segments(old), segments(new));
+    if old_parts.len() != new_parts.len() || old_parts.len() % 2 == 0 {
+        return None;
+    }
+    let mut differing = None;
+    for (at, (o, n)) in old_parts.iter().zip(&new_parts).enumerate() {
+        match (o, n) {
+            (Segment::Code(a), Segment::Code(b)) if a == b => {}
+            (Segment::Literal(a), Segment::Literal(b)) => {
+                if a != b && differing.replace((at, a, b)).is_some() {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+    }
+    let (at, old_text, new_text) = differing?;
+    let (Some(Segment::Code(open)), Some(Segment::Code(close)), Some(Segment::Code(head))) = (
+        old_parts.get(at - 1),
+        old_parts.get(at + 1),
+        old_parts.first(),
+    ) else {
+        return None;
+    };
+    // Everything before this literal, and everything after it.
+    let before = open.strip_suffix(['"', '\''])?.trim_end();
+    let after = close.strip_prefix(['"', '\''])?.trim_start();
+    let value_line = {
+        let head = head.trim_start();
+        head.starts_with("return ") || head.starts_with("yield ")
+    };
+    let plus = |text: &str| text.starts_with('+') && !text.starts_with("+=");
+    let only_literal = at == 1 && matches!(before, "return" | "yield") && after.is_empty();
+    let first_of_sum = value_line && at == 1 && matches!(before, "return" | "yield") && plus(after);
+    let last_of_sum = value_line
+        && at == old_parts.len() - 2
+        && after.is_empty()
+        && before
+            .strip_suffix('+')
+            .is_some_and(|rest| !rest.ends_with(['+', '=']));
+    (only_literal || first_of_sum || last_of_sum).then(|| EdgeLiteral {
+        old_text: old_text.clone(),
+        new_text: new_text.clone(),
+        leads: only_literal || first_of_sum,
+        trails: only_literal || last_of_sum,
+    })
+}
+
+/// Whether the edit changes only edge whitespace of one string literal at an
+/// edge of the returned value: `(either edge, leading edge only, trailing
+/// edge only)`. A literal that is only the first operand of a concatenation
+/// has just its leading edge at the edge of the result, and one that is only
+/// the last operand just its trailing edge.
 fn whitespace_edit(old: &str, new: &str) -> (bool, bool, bool) {
-    let (Some((old_code, old_text)), Some((new_code, new_text))) =
-        (single_literal(old), single_literal(new))
-    else {
+    let Some(edge) = edge_literal(old, new) else {
         return (false, false, false);
     };
-    if old_code != new_code || old_text == new_text {
-        return (false, false, false);
-    }
-    let same = |start, end| trim_text(&old_text, start, end) == trim_text(&new_text, start, end);
-    (same(true, true), same(true, false), same(false, true))
+    let same = |start: bool, end: bool| {
+        trim_text(&edge.old_text, start, end) == trim_text(&edge.new_text, start, end)
+    };
+    (
+        same(edge.leads, edge.trails),
+        edge.leads && same(true, false),
+        edge.trails && same(false, true),
+    )
 }
 
 /// A list, tuple or set display that is not nested in another bracket.
@@ -360,6 +414,29 @@ fn outer_displays(line: &str) -> Vec<Display> {
     out
 }
 
+/// Whether `display` is the entire value `line` returns or yields, possibly
+/// behind one wrapper that keeps its elements (`sorted([..])`). A display
+/// inside a larger expression (`[a, b][:1]`, `list(zip([a, b], xs))`,
+/// `[a, b].pop()`) is only part of the value, so permuting it can change
+/// what the value is.
+fn is_whole_value(line: &str, display: &Display) -> bool {
+    let Some(start) = ["return ", "yield "]
+        .iter()
+        .find_map(|keyword| line.strip_prefix(keyword).map(|_| keyword.len()))
+    else {
+        return false;
+    };
+    let (head, tail) = (&line[start..display.open], &line[display.close + 1..]);
+    match (head.trim(), tail.trim()) {
+        ("", "") => true,
+        (wrapper, ")") => matches!(
+            wrapper,
+            "sorted(" | "list(" | "tuple(" | "set(" | "frozenset("
+        ),
+        _ => false,
+    }
+}
+
 /// `(reorder_only, multiplicity_only)`: whether the edit only rearranges
 /// (or, for the second, also repeats or drops) top-level elements of one
 /// list/tuple/set display, leaving everything else on the line as it was.
@@ -382,6 +459,7 @@ fn display_edit(old: &str, new: &str) -> (bool, bool) {
         outer_displays(line)
             .into_iter()
             .find(|display| display.open < prefix && display.close >= end)
+            .filter(|display| is_whole_value(line, display))
     };
     let (Some(old_display), Some(new_display)) = (covering(old, old_end), covering(new, new_end))
     else {
@@ -573,7 +651,11 @@ impl Walk<'_> {
                     (Some("len"), [argument]) => coarse || self.len_is_coarse(argument),
                     // Wrappers that collapse a value the edit left alone: the
                     // assertion cannot tell the old result from the new one.
-                    (Some("sorted"), [_]) => coarse || self.edit.reorder_only,
+                    // `sorted(.., key=..)` orders by something other than the
+                    // elements, so it does not hide a reorder.
+                    (Some("sorted"), [_]) => {
+                        coarse || (self.edit.reorder_only && call.keywords.is_empty())
+                    }
                     (Some("set" | "frozenset"), [_]) => coarse || self.edit.multiplicity_only,
                     // `min(f(x), 5)` clamps: whether the edit survives depends
                     // on values the static read cannot see, so it fails closed.
