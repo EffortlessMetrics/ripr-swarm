@@ -2098,11 +2098,15 @@ impl Backend {
             return;
         }
         let checkout = super::git_ref_watch::checkout(root, config).await;
-        let paths = paths.to_vec();
+        // Published before the round trip: an event the client sends once it
+        // has accepted the registration then waits on this lock instead of
+        // being dropped, and is compared against the checkout set below.
+        self.set_registered_git_ref_paths(paths.to_vec());
         if self.register_input_watch(GIT_REF_WATCH_ID, watchers).await {
             watch.ref_registered = true;
             watch.checkout = checkout;
-            self.set_registered_git_ref_paths(paths);
+        } else {
+            self.set_registered_git_ref_paths(Vec::new());
         }
     }
 
