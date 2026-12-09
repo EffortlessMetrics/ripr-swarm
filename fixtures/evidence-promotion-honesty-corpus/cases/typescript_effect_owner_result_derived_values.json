@@ -21,7 +21,66 @@
       "class": "weakly_exposed"
     },
     {
-      "type": "expected_oracle",
+      "type": "expected_related_test",
+      "name": "day copies the result",
+      "file": "test/day.test.ts",
+      "line": 6,
+      "kind": "exact_value",
+      "strength": "strong"
+    },
+    {
+      "type": "expected_related_test",
+      "name": "day assigns after declaring",
+      "file": "test/day.test.ts",
+      "line": 12,
+      "kind": "exact_value",
+      "strength": "strong"
+    },
+    {
+      "type": "expected_related_test",
+      "name": "day asserts the type",
+      "file": "test/day.test.ts",
+      "line": 18,
+      "kind": "exact_value",
+      "strength": "strong"
+    },
+    {
+      "type": "expected_related_test",
+      "name": "day wraps the result in an array",
+      "file": "test/day.test.ts",
+      "line": 28,
+      "kind": "exact_value",
+      "strength": "strong"
+    },
+    {
+      "type": "expected_related_test",
+      "name": "day wraps the result in an object",
+      "file": "test/day.test.ts",
+      "line": 33,
+      "kind": "exact_value",
+      "strength": "strong"
+    },
+    {
+      "type": "expected_related_test",
+      "name": "day destructures the result",
+      "file": "test/day.test.ts",
+      "line": 38,
+      "kind": "exact_value",
+      "strength": "strong"
+    },
+    {
+      "type": "expected_related_test",
+      "name": "day accumulates the result",
+      "file": "test/day.test.ts",
+      "line": 43,
+      "kind": "exact_value",
+      "strength": "strong"
+    },
+    {
+      "type": "expected_related_test",
+      "name": "day adds to the result in the assertion",
+      "file": "test/day.test.ts",
+      "line": 49,
       "kind": "exact_value",
       "strength": "strong"
     }
