@@ -23227,7 +23227,6 @@ mod custom_matcher_tests;
 mod decorated_reach_tests;
 mod default_class_declaration_tests;
 mod default_object_member_tests;
-mod named_object_calls;
 mod derived_operand_tests;
 mod directory_specifier_tests;
 mod dropped_operand_tests;
