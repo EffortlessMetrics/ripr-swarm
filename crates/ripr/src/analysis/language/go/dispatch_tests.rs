@@ -208,3 +208,74 @@ fn unavailable_workspace_reader_reports_unknown_discovery() -> Result<(), Box<dy
     );
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn workspace_and_direct_adapter_use_the_same_scoped_declarations() -> Result<(), Box<dyn Error>> {
+    let root = tempfile::tempdir()?;
+    let path = root.path();
+    fs::write(path.join("go.mod"), "module example.org/registered\n")?;
+    fs::write(path.join("p.go"), "package p\n")?;
+    let source = "package p_test\nimport tt \"testing\"\nfunc Test9(*tt.T) {}\nfunc Example_empty(){\n// Output:\n}\n";
+    fs::write(path.join("p_test.go"), source)?;
+    fs::write(
+        path.join("damaged_test.go"),
+        "package p\nimport \"testing\"\nfunc TestBad(*testing.T){return 1 +}\nfunc TestIntact(*testing.T) {}\n",
+    )?;
+    let snapshot = super::workspace::inspect(path).map_err(|e| format!("{e:?}"))?;
+    let subject = snapshot
+        .get(Path::new("p_test.go"))
+        .ok_or("missing test file")?;
+    let Some(Ok(super::declarations::FileResult::Discovered(facts))) = &subject.declarations else {
+        return Err("missing file declaration facts".into());
+    };
+    assert_eq!(
+        (
+            facts.module.as_str(),
+            facts.directory.as_deref(),
+            facts.package.as_str()
+        ),
+        ("example.org/registered", None, "p_test")
+    );
+    assert_eq!(
+        facts
+            .rows
+            .iter()
+            .map(|d| d.name.as_str())
+            .collect::<Vec<_>>(),
+        ["Test9", "Example_empty"]
+    );
+    let damaged = snapshot
+        .get(Path::new("damaged_test.go"))
+        .ok_or("missing damaged file")?;
+    let Some(Ok(super::declarations::FileResult::Discovered(facts))) = &damaged.declarations else {
+        return Err("missing damaged-file facts".into());
+    };
+    assert_eq!(facts.damaged.len(), 1);
+    assert_eq!(facts.rows.len(), 1);
+    assert_eq!(facts.rows[0].name, "TestIntact");
+    let adapter = preview_adapter(PreviewLanguageId::Go).ok_or("missing internal Go adapter")?;
+    let options = options(path);
+    let policy = OraclePolicy::default();
+    let diff = adapter.analyze_diff(&options, &policy, &[changed("p_test.go")])?;
+    let repo = adapter.analyze_repo(&options, &policy)?;
+    assert!(diff.limitations.iter().any(|l| {
+        l.bounded_detail
+            .as_ref()
+            .is_some_and(|d| d.contains("2 top-level"))
+    }));
+    assert!(repo.limitations.iter().any(|l| {
+        l.bounded_detail
+            .as_ref()
+            .is_some_and(|d| d.contains("3 top-level"))
+    }));
+    assert!(diff.findings.is_empty() && repo.findings.is_empty());
+    fs::write(path.join("p_test.go"), source.replace("*tt.T", "*tt.B"))?;
+    let changed_diff = adapter.analyze_diff(&options, &policy, &[changed("p_test.go")])?;
+    assert!(changed_diff.limitations.iter().any(|l| {
+        l.bounded_detail
+            .as_ref()
+            .is_some_and(|d| d.contains("1 top-level"))
+    }));
+    Ok(())
+}

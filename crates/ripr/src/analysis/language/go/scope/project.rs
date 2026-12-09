@@ -128,13 +128,7 @@ impl Collector<'_> {
     fn damaged_item(&mut self, node: Node<'_>) {
         self.facts.damage.push(node.byte_range());
         // An isolated error inside a function body cannot introduce a package binding.
-        let body = node.child_by_field_name("body");
-        if matches!(node.kind(), "function_declaration" | "method_declaration")
-            && body.is_some_and(|b| b.has_error())
-            && node
-                .children(&mut node.walk())
-                .all(|n| Some(n) == body || !n.has_error())
-        {
+        if super::super::parser::damage_in_body(node) {
             if node.kind() == "function_declaration" {
                 self.names(node, 0, Kind::Function, 0);
             }

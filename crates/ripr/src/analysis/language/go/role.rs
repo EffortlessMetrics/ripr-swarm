@@ -121,6 +121,17 @@ pub(super) fn observe<'a>(
     source: SourceInput<'a>,
     cancelled: impl Fn() -> bool,
 ) -> Result<parser::FileHeader<'a>, FileRoleFact> {
+    observe_input(path, source, cancelled, false)
+}
+
+/// Test registration can use undamaged declarations when all syntax damage is
+/// confined to named function bodies in an otherwise admitted test file.
+pub(super) fn observe_input<'a>(
+    path: &Path,
+    source: SourceInput<'a>,
+    cancelled: impl Fn() -> bool,
+    allow_damaged_tests: bool,
+) -> Result<parser::FileHeader<'a>, FileRoleFact> {
     use GoFileRole as Role;
 
     let mut parts = path.iter();
@@ -181,7 +192,9 @@ pub(super) fn observe<'a>(
             limitation: header.bad_syntax.then_some(RoleLimit::InvalidSyntax),
         });
     }
-    if header.bad_syntax {
+    if header.bad_syntax
+        && !(allow_damaged_tests && name.ends_with("_test.go") && header.damaged_bodies_only)
+    {
         return Err(FileRoleFact::unknown(RoleLimit::InvalidSyntax));
     }
     Ok(header)

@@ -117,6 +117,7 @@ pub(super) struct FileHeader<'a> {
     pub(super) package_span: Range<usize>,
     pub(super) before_package: &'a str,
     pub(super) bad_syntax: bool,
+    pub(super) damaged_bodies_only: bool,
 }
 
 pub(super) fn file_header<'a>(
@@ -145,24 +146,46 @@ fn header_from_tree<'a>(root: Node<'_>, source: &'a str) -> Option<FileHeader<'a
     // The grammar accepts top-level statements for snippets. Whole Go files
     // permit imports followed by declarations. Comments can occur throughout.
     let mut declarations_started = false;
-    let bad_syntax = root.has_error()
-        || !children.all(|node| match node.kind() {
-            "comment" => true,
-            "import_declaration" => !declarations_started,
-            "const_declaration"
-            | "var_declaration"
-            | "type_declaration"
-            | "function_declaration"
-            | "method_declaration" => {
-                declarations_started = true;
-                true
-            }
-            _ => false,
-        });
+    let legal_items = children.all(|node| match node.kind() {
+        "comment" => true,
+        "import_declaration" => !declarations_started,
+        "const_declaration"
+        | "var_declaration"
+        | "type_declaration"
+        | "function_declaration"
+        | "method_declaration" => {
+            declarations_started = true;
+            true
+        }
+        _ => false,
+    });
     Some(FileHeader {
         package,
         package_span,
         before_package: &source[..clause.start_byte()],
-        bad_syntax,
+        bad_syntax: root.has_error() || !legal_items,
+        damaged_bodies_only: legal_items && only_damaged_bodies(root),
     })
+}
+
+/// A damaged function body cannot introduce an import or a package-level name.
+pub(super) fn only_damaged_bodies(root: Node<'_>) -> bool {
+    let mut cursor = root.walk();
+    let mut children = root.children(&mut cursor);
+    root.has_error()
+        && !root.is_error()
+        && children.all(|node| !node.has_error() || damage_in_body(node))
+}
+
+pub(super) fn damage_in_body(node: Node<'_>) -> bool {
+    if !matches!(node.kind(), "function_declaration" | "method_declaration") {
+        return false;
+    }
+    let Some(body) = node.child_by_field_name("body") else {
+        return false;
+    };
+    body.has_error()
+        && node
+            .children(&mut node.walk())
+            .all(|child| child == body || !child.has_error())
 }

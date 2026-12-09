@@ -1,5 +1,18 @@
-//! Exercise the dormant producer at the same private module boundary used by
-//! the adapter, without requiring Go dispatch or a public parser API.
+//! Exercise the private syntax and lexical projections independently of
+//! adapter dispatch. The library suite runs them with the full adapter.
 #![cfg(feature = "lang-go")]
-#[path = "../src/analysis/language/go/mod.rs"]
-mod go;
+use ripr::analysis;
+#[path = "../src/analysis/language/go"]
+mod go {
+    mod declaration_tests;
+    mod declarations;
+    mod imports;
+    mod parser;
+    mod role;
+    mod role_tests;
+    mod scope;
+    mod scope_tests;
+    mod syntax_adapter;
+    mod tests;
+    use syntax_adapter::GoAdapter;
+}
