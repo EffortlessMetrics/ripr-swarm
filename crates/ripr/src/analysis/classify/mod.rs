@@ -35,6 +35,8 @@ pub(in crate::analysis) use flow::inline_tail_if_has_arm;
 mod framework_oracle;
 mod gap_admission;
 mod gated_doctest;
+mod generic_dispatch;
+pub(in crate::analysis) use generic_dispatch::GenericDispatchReach;
 mod helper_transfer;
 mod hop_polling;
 mod implicit_effect;
