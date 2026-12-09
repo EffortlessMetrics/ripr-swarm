@@ -12271,14 +12271,19 @@ fn ts_apply_post_ladder_rules(
         return;
     }
     // #18457: a changed line inside a closure the owner only hands to a call
-    // that need not invoke it runs only if that callee calls it, which no
-    // related test establishes.
+    // that need not invoke it runs only if that callee calls it, which ripr
+    // does not establish.
     if let Some(passed) = ts_passed_closure(context) {
         verdict.class = ExposureClass::WeaklyExposed;
         verdict.discriminate_state = StageState::Weak;
         verdict.missing = vec![format!(
-            "The change to `{}` sits inside {} that `{}` hands to `{}`, and nothing shows that call invokes it under the related tests. The assertion can pass without the changed line running. Add a test whose input makes `{}` call it, and assert on what it produces.",
-            context.owner.name, passed.closure, context.owner.name, passed.callee, passed.callee
+            "The change to `{}` sits inside {} that `{}` hands to `{}`, and ripr did not establish that `{}` calls it under the related tests. The assertion can pass without the changed line running. Add a test in which `{}` runs it, and assert on what it produces.",
+            context.owner.name,
+            passed.closure,
+            context.owner.name,
+            passed.callee,
+            passed.callee,
+            passed.callee
         )];
         return;
     }

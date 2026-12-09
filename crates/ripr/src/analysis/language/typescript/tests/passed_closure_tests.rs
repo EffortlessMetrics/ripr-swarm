@@ -168,7 +168,49 @@ fn a_line_that_opens_the_closure_keeps_exposed() -> Result<(), String> {
         "{:?}",
         finding.missing
     );
+    assert_eq!(
+        finding.class,
+        ExposureClass::Exposed,
+        "{:?}",
+        finding.missing
+    );
     Ok(())
+}
+
+#[test]
+fn an_array_from_map_function_keeps_exposed() -> Result<(), String> {
+    let body = "  Array.from(xs, (x: number) => {\n    sum = sum + x;\n    return x;\n  });\n";
+    let finding = finding("kept-array-from", &source(body))?;
+    assert_eq!(
+        finding.class,
+        ExposureClass::Exposed,
+        "{:?}",
+        finding.missing
+    );
+    Ok(())
+}
+
+#[test]
+fn a_chained_callee_is_named_by_its_last_member() {
+    // The callee span of `.tap` holds the whole `filter` call and its body;
+    // the finding names only `.tap`.
+    let source = source(
+        "  xs.filter((y: number) => {\n    return y > 0;\n  }).tap((x: number) => {\n    sum = sum + x;\n  });\n",
+    );
+    let changed = source
+        .lines()
+        .position(|text| text == CHANGED)
+        .map(|index| index + 1);
+    let passed = changed.and_then(|line| {
+        super::super::passed_closure_guard::changed_line_in_passed_closure(
+            Path::new("src/m.ts"),
+            &source,
+            (6, 14),
+            line,
+            CHANGED,
+        )
+    });
+    assert_eq!(passed.map(|passed| passed.callee), Some(".tap".to_string()));
 }
 
 #[test]

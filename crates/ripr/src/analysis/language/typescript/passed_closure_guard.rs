@@ -14,6 +14,13 @@
 //! to a callee that always invokes it synchronously or on settlement
 //! ([`INVOKING_MEMBER_CALLEES`], `new Promise(executor)`). Anything the reader
 //! cannot parse or place answers nothing, so the earlier reading stands.
+//!
+//! Known limits (they withhold credit, never add it): the reader does not
+//! follow the callee, so a same-file helper that always calls its argument
+//! (`each(xs, add)` below) or a bare imported iterator (`map(xs, f)` from
+//! lodash) still demotes; the finding says ripr did not establish the call.
+//! `catch` and `then`'s rejection handler stay on the invoking list, so an
+//! edit in them keeps the earlier reading as before this rule.
 
 use std::path::Path;
 
@@ -28,9 +35,9 @@ use oxc_syntax::scope::ScopeFlags;
 use super::parse::parse_on_worker;
 use super::source_type_for;
 
-/// Member callees that always run a function argument they receive when the
-/// call itself runs (array iteration on a non-empty receiver, promise
-/// reactions on settlement). An edit in such a callback is no more dormant
+/// Member callees that run a function argument they receive when the call
+/// itself runs (array iteration on a non-empty receiver, `Array.from`'s map
+/// function, promise reactions once the promise settles). An edit in such a callback is no more dormant
 /// than any other line of the owner, so it keeps the earlier reading.
 const INVOKING_MEMBER_CALLEES: &[&str] = &[
     "map",
@@ -45,6 +52,7 @@ const INVOKING_MEMBER_CALLEES: &[&str] = &[
     "findLast",
     "findLastIndex",
     "flatMap",
+    "from",
     "sort",
     "toSorted",
     "then",
@@ -202,9 +210,28 @@ impl Finder<'_> {
     }
 
     fn callee_text(&self, callee: &Expression<'_>) -> Option<String> {
-        let span = callee.span();
-        let text = self.source.get(span.start as usize..span.end as usize)?;
-        Some(text.split_whitespace().collect::<Vec<_>>().join(" "))
+        callee_display(self.source, callee)
+    }
+}
+
+/// Longest callee text shown whole; longer ones show their last member.
+const CALLEE_DISPLAY_LIMIT: usize = 60;
+
+/// The callee as the finding names it: its source text with whitespace
+/// collapsed, or, for a chained or long member callee
+/// (`xs.filter((x) => {...}).tap`), only its last member (`.tap`).
+fn callee_display(source: &str, callee: &Expression<'_>) -> Option<String> {
+    let span = callee.span();
+    let text = source.get(span.start as usize..span.end as usize)?;
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.len() <= CALLEE_DISPLAY_LIMIT && !text.contains(['(', '{', '[']) {
+        return Some(text);
+    }
+    match callee.without_parentheses() {
+        Expression::StaticMemberExpression(member) => {
+            Some(format!(".{}", member.property.name.as_str()))
+        }
+        _ => None,
     }
 }
 
@@ -395,11 +422,7 @@ impl<'a> Visit<'a> for UseCollector<'_, '_> {
                 if invoking {
                     self.uses.other = true;
                 } else if self.uses.passed_to.is_none() {
-                    let span = call.callee.span();
-                    self.uses.passed_to = self
-                        .source
-                        .get(span.start as usize..span.end as usize)
-                        .map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "));
+                    self.uses.passed_to = callee_display(self.source, &call.callee);
                     if self.uses.passed_to.is_none() {
                         self.uses.other = true;
                     }
