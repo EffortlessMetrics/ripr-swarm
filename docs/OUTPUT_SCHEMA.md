@@ -5849,10 +5849,14 @@ The document is published as
 (#17458, #17932), and `crates/ripr/tests/repo_exposure_json_schema.rs`
 validates real `ripr check` and `ripr pilot` output against it. The schema
 covers the `ripr check` document with its `artifact` envelope, the
-`repo-exposure.json` that `ripr pilot` writes (no `artifact` when a pilot seam
-or byte budget cut it), each `run_status` with the `limitations[]` entry that
-names it, and the refusal form (`run_status: "refused"`: one limitation, zeroed
-`metrics`, no seams and no `artifact`). Each seam's `headline_eligible` follows
+`repo-exposure.json` that `ripr pilot` writes (with an `artifact` only when its
+seam population matches `ripr check`: no pilot seam or byte budget cut, no
+current-change seams added and no diff-bound corpus), each `run_status`, and
+the refusal form (`run_status: "refused"`: one limitation, zeroed
+`metrics`, no seams and no `artifact`). A `complete` run may carry only the
+TypeScript, Python and generated-Rust guidance limitations; every other
+non-refused status requires a `limitations[]` array, though the schema does not
+check that it holds the entry naming that status. Each seam's `headline_eligible` follows
 its `grip_class` exactly as `metrics.headline_eligible` counts it, and
 `seams[].evidence_record` reuses the agent packet's definition. It describes
 shape only: a conforming document says nothing about whether a grip class or
@@ -5929,8 +5933,10 @@ run, of every workspace file a seam entry names under a `file`, `path`,
 `related_test_or_observer` key at any depth. The shape is described under
 [Gap artifact source subject](#gap-artifact-source-subject). When no seam
 names a file it is omitted, unless the run captured a Rust corpus key: then it
-is present with an empty `files` array beside its `corpus`. It is also omitted
-when a named file cannot be read. `content_sha256` covers it
+is present with an empty `files` array beside its `corpus`. When a named file
+cannot be read it is omitted too, except that a run with a corpus key again
+keeps it with an empty `files` array, so an empty list beside a `corpus` does
+not prove that no seam named a file. `content_sha256` covers it
 like any other member. The gap ledger and `actionable-gaps.json` derived from
 this snapshot copy their stamps from it.
 

@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://schemas.effortlessmetrics.dev/ripr/repo-exposure.schema.json",
   "title": "ripr repo exposure report",
-  "description": "The classified repository seam inventory written by `ripr check --format repo-exposure-json` and by `ripr pilot` (`repo-exposure.json`), including the analysis refusal the format renders (`run_status: \"refused\"`, #7332). A `ripr check` document carries the `artifact` envelope; a `ripr pilot` document has none and may be cut by the pilot seam or byte budget. Read `run_status` before treating counts as complete-repo totals. A conforming document says nothing about whether a grip class or evidence record is right. Argv parse errors print the shared CLI refusal envelope instead (schemas/ripr/cli-refusal.schema.json).",
+  "description": "The classified repository seam inventory written by `ripr check --format repo-exposure-json` and by `ripr pilot` (`repo-exposure.json`), including the analysis refusal the format renders (`run_status: \"refused\"`, #7332). A `ripr check` document carries the `artifact` envelope; a `ripr pilot` document carries it only when its seam population matches `ripr check` (no pilot seam or byte budget cut, no current-change seams added, no diff-bound corpus), and may be cut by the pilot seam or byte budget. Read `run_status` before treating counts as complete-repo totals. A conforming document says nothing about whether a grip class or evidence record is right. Argv parse errors print the shared CLI refusal envelope instead (schemas/ripr/cli-refusal.schema.json).",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -216,6 +216,34 @@
       "if": {
         "properties": {
           "run_status": {
+            "const": "complete"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "limitations": {
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/limitation_typescript"
+                },
+                {
+                  "$ref": "#/$defs/limitation_python"
+                },
+                {
+                  "$ref": "#/$defs/limitation_generated_skip"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "run_status": {
             "const": "limited_declined_files"
           }
         }
@@ -388,7 +416,7 @@
       }
     },
     "source_subject": {
-      "description": "Content digests, read in this analysis run, of every workspace file a seam entry names (#4544), and, when the run captured a Rust corpus key, the `corpus` identity a gap ledger's coverage disclosure carries. `files` may be empty only beside a `corpus`. A `digest` is null when the named file does not exist.",
+      "description": "Content digests, read in this analysis run, of every workspace file a seam entry names (#4544), and, when the run captured a Rust corpus key, the `corpus` identity a gap ledger's coverage disclosure carries. `files` may be empty only beside a `corpus`: a run with a corpus key keeps the member with an empty `files` list when no seam names a file or a named file could not be stamped, so an empty list is not proof that no file was named. A `digest` is null when the named file does not exist.",
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -1142,7 +1170,7 @@
       }
     },
     "limitation_typescript": {
-      "description": "Guidance for a TypeScript-predominant workspace with no Rust seams; `run_status` stays `complete`.",
+      "description": "Guidance for a TypeScript-predominant workspace with no Rust seams; it does not change `run_status`.",
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -1239,7 +1267,7 @@
       }
     },
     "limitation_python": {
-      "description": "Guidance for a Python workspace with no Rust seams; `run_status` stays `complete`.",
+      "description": "Guidance for a Python workspace with no Rust seams; it does not change `run_status`.",
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -1277,7 +1305,7 @@
       }
     },
     "limitation_generated_skip": {
-      "description": "Generated Rust that `ripr check` also skips; `run_status` stays `complete`. At most three paths are listed; `skipped_files_omitted` counts the rest.",
+      "description": "Generated Rust that `ripr check` also skips; it does not change `run_status`, so it can appear beside any non-refused status. At most three paths are listed; `skipped_files_omitted` counts the rest.",
       "type": "object",
       "additionalProperties": false,
       "required": [

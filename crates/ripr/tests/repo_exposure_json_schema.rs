@@ -375,6 +375,8 @@ fn repo_exposure_json_conforms_to_the_published_schema() -> Result<(), String> {
         "kinds": kinds,
         "headline": headline.iter().map(|(class, eligible)| format!("{class}={eligible}")).collect::<Vec<_>>(),
         "withheld": rendered.inventory["owner_opt_outs"]["withheld"],
+        "spanned": rows.iter().any(|seam| seam.get("column").is_some()),
+        "span_less": rows.iter().any(|seam| seam.get("column").is_none()),
         "status": forms.iter().map(|(label, document)| format!("{label}: {}", document["run_status"].as_str().unwrap_or(""))).collect::<Vec<_>>(),
         "categories": forms.iter().map(|(label, document)| format!("{label}: {:?}", categories(document))).collect::<Vec<_>>(),
         "pilot_artifact": [rendered.pilot.get("artifact").is_some(), rendered.pilot_byte_bound.get("artifact").is_some()],
@@ -384,6 +386,8 @@ fn repo_exposure_json_conforms_to_the_published_schema() -> Result<(), String> {
         "kinds": ["call_presence", "error_variant", "field_construction", "match_arm", "predicate_boundary", "return_value", "side_effect"],
         "headline": ["strongly_gripped=false", "ungripped=true", "weakly_gripped=true"],
         "withheld": 1,
+        "spanned": true,
+        "span_less": true,
         "status": [
             "inventory: complete",
             "seam limit: seam_limit_applied",
@@ -434,11 +438,16 @@ fn published_repo_exposure_schema_rejects_documents_it_forbids() -> Result<(), S
     let document = rendered.inventory;
     let refusal = rendered.refused;
     let limited = rendered.seam_limit;
-    for form in [&document, &refusal, &limited] {
+    let byte_bound = rendered.pilot_byte_bound;
+    for form in [&document, &refusal, &limited, &byte_bound] {
         conforms(form, &schema)?;
     }
     let strong = first_class(&document, "strongly_gripped")?;
     let weak = first_class(&document, "ungripped")?;
+    let spanned = document["seams"]
+        .as_array()
+        .and_then(|rows| rows.iter().position(|seam| seam.get("column").is_some()))
+        .ok_or("no spanned seam in the inventory")?;
     let inventory_cases: Vec<Case> = vec![
         (
             "unknown field",
@@ -542,6 +551,35 @@ fn published_repo_exposure_schema_rejects_documents_it_forbids() -> Result<(), S
             Box::new(|doc| doc["seams"][0]["line"] = json!(0)),
         ),
         (
+            "a column with no end",
+            "`column` requires `end_line`".into(),
+            Box::new(move |doc| {
+                if let Some(object) = doc["seams"][spanned].as_object_mut() {
+                    object.remove("end_line");
+                    object.remove("end_column");
+                }
+            }),
+        ),
+        (
+            "a zero withheld count",
+            "repo_exposure.owner_opt_outs.withheld:".into(),
+            Box::new(|doc| doc["owner_opt_outs"]["withheld"] = json!(0)),
+        ),
+        (
+            "a seam-limit entry on a completed run",
+            "repo_exposure.limitations[0]:".into(),
+            Box::new(|doc| {
+                doc["limitations"] = json!([{
+                    "category": "repo_seam_limit_applied",
+                    "seams_analyzed": 1,
+                    "seams_total": 8,
+                    "limit_source": "configured",
+                    "control": "RIPR_REPO_EXPOSURE_SEAM_LIMIT",
+                    "repair_route": "Raise the limit."
+                }])
+            }),
+        ),
+        (
             "a refusal limitation on a completed run",
             "repo_exposure.limitations[0]:".into(),
             Box::new(|doc| {
@@ -587,11 +625,28 @@ fn published_repo_exposure_schema_rejects_documents_it_forbids() -> Result<(), S
             Box::new(|doc| doc["limitations"][0]["control"] = json!("RIPR_SEAMS")),
         ),
     ];
+    let byte_bound_cases: Vec<Case> = vec![
+        (
+            "a population with no population total",
+            "`population` requires `population_seams_total`".into(),
+            Box::new(|doc| {
+                if let Some(object) = doc["metrics"].as_object_mut() {
+                    object.remove("population_seams_total");
+                }
+            }),
+        ),
+        (
+            "a byte bound naming another control",
+            "repo_exposure.limitations[0]:".into(),
+            Box::new(|doc| doc["limitations"][0]["control"] = json!("RIPR_BYTES")),
+        ),
+    ];
     let cases = inventory_cases
         .iter()
         .map(|case| (&document, case))
         .chain(refusal_cases.iter().map(|case| (&refusal, case)))
-        .chain(limited_cases.iter().map(|case| (&limited, case)));
+        .chain(limited_cases.iter().map(|case| (&limited, case)))
+        .chain(byte_bound_cases.iter().map(|case| (&byte_bound, case)));
     for (original, (label, location, mutate)) in cases {
         let mut mutated = original.clone();
         mutate(&mut mutated);
