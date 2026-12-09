@@ -2566,7 +2566,8 @@ fn failed_merge_group_stop_only_shortens_a_confirmed_failure() {
 /// required job in the shards workflow, with no soft-fail and no narrower or
 /// broader selection than that exact test.
 #[test]
-fn source_promotion_control_excluded_from_shards_runs_in_its_own_required_job() {
+fn source_promotion_control_excluded_from_shards_runs_in_its_own_required_job() -> Result<(), String>
+{
     const NEXTEST: &str = include_str!("../../.config/nextest.toml");
     const TEST: &str = "green_historical_diagnostics_are_rejected_by_the_real_final_gate";
     let exclusion = format!(
@@ -2576,7 +2577,7 @@ fn source_promotion_control_excluded_from_shards_runs_in_its_own_required_job() 
     assert_eq!(NEXTEST.matches(&exclusion).count(), 1);
     let (_, job) = SHARDS
         .split_once("\n  source-promotion-control:\n")
-        .expect("source promotion control job");
+        .ok_or("source promotion control job is missing")?;
     let job = job
         .split_once("\n  rust-test-shards-verify:\n")
         .map_or(job, |(job, _)| job);
@@ -2587,4 +2588,5 @@ fn source_promotion_control_excluded_from_shards_runs_in_its_own_required_job() 
     for soft in ["continue-on-error", "\n    if:", "\n        if:"] {
         assert!(!job.contains(soft), "{soft} would soften the moved test");
     }
+    Ok(())
 }
