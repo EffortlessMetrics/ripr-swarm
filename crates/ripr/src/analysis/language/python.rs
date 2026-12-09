@@ -2742,6 +2742,8 @@ mod helper_owner_call_tests;
 #[cfg(test)]
 mod imported_literal_tests;
 #[cfg(test)]
+mod owner_method_result_tests;
+#[cfg(test)]
 mod owner_result_field_tests;
 #[cfg(test)]
 mod property_read_tests;

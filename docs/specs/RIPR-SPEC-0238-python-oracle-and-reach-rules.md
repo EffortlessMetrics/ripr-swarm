@@ -1112,7 +1112,24 @@ module-qualified call or a result local that is an asserted operand
 (RIPR-SPEC-0028, #4567; for a coroutine owner the local may bind
 `await f(..)` or `await(f(..))`, which hands back the value its body returned.
 Balanced parentheses also preserve a synchronous result, as in
-`result = (f(..))`; tuple construction and boolean fallbacks do not, #14803 and #14846); `changed_sink_token` from the changed-line token
+`result = (f(..))`; tuple construction and boolean fallbacks do not, #14803 and #14846); `direct` through a method owner's result
+(`strong_oracle_observes_owner_method_result`, #17883): an exact equality
+(`assert a == b` or a two-operand `assert*Equal` call) with exactly one side
+that is, directly or under a sole-argument `list`, `tuple`, `set`,
+`frozenset`, `sorted` or `str`, a call of the owner on a receiver bound to
+the owner's class or a local whose every binding in the test is such a call.
+A receiver is bound when it is a construction of the class as the test
+imports it, also through a subscripted generic alias (`Cls[int](..)`); a call
+of one of the class's own alternate constructors (`Cls.parse(..)`, a method
+decorated with exactly `@classmethod` whose every `return` is `cls(..)` on
+its unrebound first parameter); a local bound exactly once to either; or a
+receiver the bound-receiver branch already accepts. The rest of the
+assertion must not name the method or a result local again, so the expected
+side is never the owner's own output. A receiver from any other function or
+classmethod, a chained call on another call's result, an attribute of the
+result, a dunder, coroutine or otherwise decorated owner, and a test that
+rebinds the method, names it in a string or carries a `patch` decorator
+grant no credit through this branch; `changed_sink_token` from the changed-line token
 delta (when a control-flow edit adds no token, the line's tokens stand in for
 the delta, minus the owner's parameter names: a test local or a pass-through
 field such as `e.doc` for `self.doc = doc` matches a parameter name without
