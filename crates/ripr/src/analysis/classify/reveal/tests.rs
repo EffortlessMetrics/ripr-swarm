@@ -8644,6 +8644,7 @@ fn twin_independent(lines: &str, binding: &str, lib: &[(&str, &str)], fed: &[&st
         read_line: body.lines().count() - 1,
         callee_bodies: &bodies,
         owner_fed: &owner_fed,
+        body_cache: std::cell::RefCell::new(std::collections::BTreeMap::new()),
     }
     .binding_independent(binding, 0)
 }
@@ -8680,7 +8681,7 @@ fn a_twin_built_without_the_owner_is_independent() {
     assert!(ok("    let d = Bag::with_items(vec![21]);"));
     // A same-file fixture helper that never reaches the owner.
     assert!(ok("    let d = expected();"));
-    // An external constructor no crate function declares.
+    // A std constructor no crate function declares.
     assert!(ok("    let d = Bag::from_iter(vec![21]);"));
     // An alias of a literal-built binding is judged through the alias.
     assert!(ok("    let e = Bag { items: vec![21] };\n    let d = e;"));
@@ -8727,6 +8728,71 @@ fn a_twin_built_through_the_owner_out_of_sight_is_unresolved() {
     ));
     // Shadowed the other way round: the live `let` is the helper.
     assert!(bad("    let d = Bag::new();\n    let d = make_bag(1);"));
+}
+
+#[test]
+fn an_unresolvable_callee_fails_closed() {
+    let bad = |lines: &str| !twin_independent(lines, "d", TWIN_LIB, &["c"]);
+    // An import alias or any name the crate does not declare is unresolved.
+    assert!(bad("    let d = mb(20);"));
+    assert!(bad("    let d = external::make(20);"));
+    // A local closure called with a `&mut` borrow hides its body.
+    assert!(bad(
+        "    let mut d = Bag::new();\n    let f = |b: &mut Bag| b.add(20);\n    f(&mut d);"
+    ));
+    // The owner named as a function pointer.
+    assert!(bad(
+        "    let mut d = Bag::new();\n    let f = Bag::add;\n    f(&mut d, 20);"
+    ));
+    assert!(bad(
+        "    let d = [20].into_iter().fold(Bag::new(), Bag::with);"
+    ));
+}
+
+#[test]
+fn a_helper_that_names_the_owner_as_a_pointer_is_unresolved() {
+    let lib: &[(&str, &str)] = &[
+        (
+            "feed_ptr",
+            "fn feed_ptr(b: &mut Bag, x: u32) { let f = Bag::add; f(b, x); }",
+        ),
+        (
+            "feed_map",
+            "fn feed_map(b: &mut Bag) { [1].iter().copied().for_each(|v| Bag::add(b, v)); }",
+        ),
+    ];
+    assert!(!twin_independent(
+        "    let mut d = Bag::new();\n    feed_ptr(&mut d, 20);",
+        "d",
+        lib,
+        &["c"]
+    ));
+    assert!(!twin_independent(
+        "    let mut d = Bag::new();\n    feed_map(&mut d);",
+        "d",
+        lib,
+        &["c"]
+    ));
+}
+
+#[test]
+fn a_later_statement_mixing_the_twin_with_an_owner_fed_side_is_dependent() {
+    let bad = |lines: &str| !twin_independent(lines, "d", TWIN_LIB, &["c"]);
+    assert!(bad(
+        "    let mut d = Bag::new();\n    std::mem::swap(&mut d, &mut c);"
+    ));
+    assert!(bad(
+        "    let mut d = Bag::new();\n    d = std::mem::replace(&mut c, Bag::new());"
+    ));
+    assert!(bad(
+        "    let mut d = Bag::new();\n    d.items.extend(c.items.iter().copied());"
+    ));
+    assert!(bad(
+        "    let mut d = Bag::new();\n    d.items = c.items.clone();"
+    ));
+    // Struct update from an owner-fed side, and a field fed by it.
+    assert!(bad("    let d = Bag { ..c.clone() };"));
+    assert!(bad("    let d = Bag { items: c };"));
 }
 
 #[test]

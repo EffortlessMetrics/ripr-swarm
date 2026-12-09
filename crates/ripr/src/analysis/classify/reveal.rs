@@ -816,6 +816,7 @@ fn field_collection_observer_confirms(
             read_line: assertion.line,
             callee_bodies,
             owner_fed: &owner_fed,
+            body_cache: std::cell::RefCell::new(std::collections::BTreeMap::new()),
         };
         if reads
             .iter()
@@ -1095,6 +1096,45 @@ struct TwinIndependence<'a> {
     /// Every same-crate function body with the given name (free or associated).
     callee_bodies: &'a dyn Fn(&str) -> Vec<String>,
     owner_fed: &'a std::collections::BTreeMap<&'a str, Option<&'a str>>,
+    /// Memoized `callee_bodies` lookups by name.
+    body_cache: std::cell::RefCell<std::collections::BTreeMap<String, std::rc::Rc<Vec<String>>>>,
+}
+
+/// Names with no declaration in the crate that are known not to run the
+/// owner: std constructors, conversions and collection mutators. Any other
+/// name without a resolvable body is unresolved.
+fn twin_std_name(word: &str) -> bool {
+    matches!(
+        word,
+        "new"
+            | "default"
+            | "from"
+            | "with_capacity"
+            | "from_iter"
+            | "Some"
+            | "Ok"
+            | "Err"
+            | "to_string"
+            | "to_owned"
+            | "into"
+            | "to_vec"
+            | "clone"
+            | "push"
+            | "push_str"
+            | "insert"
+            | "extend"
+            | "collect"
+            | "iter"
+            | "into_iter"
+            | "unwrap"
+            | "len"
+    )
+}
+
+/// A `.` or `::` path or field step before a token, but not a `..` range or
+/// struct-update marker.
+fn twin_path_step(before: &str) -> bool {
+    (before.ends_with('.') && !before.ends_with("..")) || before.ends_with("::")
 }
 
 fn twin_ident(ch: char) -> bool {
@@ -1185,6 +1225,19 @@ impl TwinIndependence<'_> {
         if after_decl.replace(' ', "").contains(&owner_call) {
             return false;
         }
+        // Any later statement that mentions the binding together with the
+        // owner (a function pointer, a path call) or with an owner-fed
+        // binding (a swap, a replace, an extend, an assignment) may carry the
+        // owner's effect into it.
+        let mentions =
+            |stmt: &str, word: &str| twin_tokens(stmt).iter().any(|&(f, t)| &stmt[f..t] == word);
+        if after_decl.split(';').any(|stmt| {
+            mentions(stmt, binding)
+                && (mentions(stmt, self.owner)
+                    || self.owner_fed.keys().any(|fed| mentions(stmt, fed)))
+        }) {
+            return false;
+        }
         if !self.escapes_independent(after_decl, binding) {
             return false;
         }
@@ -1229,20 +1282,40 @@ impl TwinIndependence<'_> {
                 .into_iter()
                 .rev()
                 .collect();
-            !name.is_empty() && self.callee_owner_free(&name, 0)
+            !name.is_empty() && !self.is_local(&name) && self.callee_owner_free(&name, 0)
         })
     }
 
+    /// Whether the test declares `name` as a local (a closure or a function
+    /// pointer), which hides the callee's body.
+    fn is_local(&self, name: &str) -> bool {
+        let masked = mask_comments_and_strings(&self.test.body);
+        masked.contains(&format!("let {name}")) || masked.contains(&format!("let mut {name}"))
+    }
+
+    fn bodies(&self, name: &str) -> std::rc::Rc<Vec<String>> {
+        if let Some(found) = self.body_cache.borrow().get(name) {
+            return std::rc::Rc::clone(found);
+        }
+        let found = std::rc::Rc::new((self.callee_bodies)(name));
+        self.body_cache
+            .borrow_mut()
+            .insert(name.to_string(), std::rc::Rc::clone(&found));
+        found
+    }
+
     /// Whether every same-crate function named `name` is free of an owner
-    /// call, itself and (one level deeper) through the same-crate functions it
-    /// calls. A name no function in the crate declares is external.
+    /// call, itself and (two levels deeper) through the functions it calls.
+    /// A name with no resolvable body (an import alias, an external or
+    /// trait-provided function) is unresolved unless it is a std name. The
+    /// owner named as a bare path (a function pointer) counts as a call.
     fn callee_owner_free(&self, name: &str, depth: usize) -> bool {
         if name == self.owner {
             return false;
         }
-        let bodies = (self.callee_bodies)(name);
+        let bodies = self.bodies(name);
         if bodies.is_empty() {
-            return true;
+            return twin_std_name(name);
         }
         if depth >= 2 {
             return false;
@@ -1250,9 +1323,15 @@ impl TwinIndependence<'_> {
         bodies.iter().all(|body| {
             let masked = mask_comments_and_strings(body);
             twin_tokens(&masked).into_iter().all(|(from, to)| {
-                let called = masked[to..].trim_start().starts_with('(')
-                    && !masked[..from].trim_end().ends_with("fn");
-                !called || self.callee_owner_free(&masked[from..to], depth + 1)
+                let word = &masked[from..to];
+                if masked[..from].trim_end().ends_with("fn") {
+                    return true;
+                }
+                if word == self.owner {
+                    return false;
+                }
+                let called = masked[to..].trim_start().starts_with('(');
+                !called || self.callee_owner_free(word, depth + 1)
             })
         })
     }
@@ -1286,26 +1365,20 @@ impl TwinIndependence<'_> {
             if after.starts_with('(') {
                 let method = before.ends_with('.');
                 let qualified = before.ends_with("::");
-                let std_ctor = if method {
-                    matches!(word, "to_string" | "to_owned" | "into" | "to_vec")
-                } else if qualified {
-                    matches!(word, "new" | "default" | "from" | "with_capacity")
-                } else {
-                    matches!(word, "Some" | "Ok" | "Err")
-                };
                 // A call through a local (a closure) hides its body.
-                let local_callee = !method
-                    && !qualified
-                    && (masked.contains(&format!("let {word}"))
-                        || masked.contains(&format!("let mut {word}")));
-                return !local_callee && (std_ctor || self.callee_owner_free(word, 0));
+                let local_callee = !method && !qualified && self.is_local(word);
+                return !local_callee && self.callee_owner_free(word, 0);
+            }
+            // The owner named without a call is a function pointer.
+            if word == self.owner {
+                return false;
             }
             // A plain binding (alias, argument or receiver) is judged
             // transitively; fields, paths and constants are not bindings.
-            if !before.ends_with(['.', ':']) && self.owner_fed.contains_key(word) {
+            if !twin_path_step(before) && self.owner_fed.contains_key(word) {
                 return false;
             }
-            let declared = !before.ends_with(['.', ':'])
+            let declared = !twin_path_step(before)
                 && word
                     .chars()
                     .next()

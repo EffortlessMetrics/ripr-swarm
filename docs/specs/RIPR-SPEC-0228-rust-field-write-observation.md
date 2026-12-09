@@ -189,15 +189,23 @@ side is owner-fed and the other side is a binding that is not, the comparison
 refuses and the credit is withheld unless ripr can show that other side
 independent of the owner. The binding is judged by its live `let` and by any
 later plain reassignment (`d = make_bag(20)`). It is independent only when
-that right-hand side is a struct literal, `vec![..]`, a std-style
-`new`/`default`/`from`/`with_capacity` constructor, or a call to a function
-or associated function with no same-crate declaration of that name (external),
-or whose every same-named same-crate body (a same-file fixture helper
-`expected()`, `Bag::with_items(vec![21])`) contains no call of the owner's
-name and calls no same-crate function whose body does (one level deeper;
-beyond that, or through a closure local, it is unresolved). Every argument
+that right-hand side is a struct literal, `vec![..]` or a call whose callee
+is resolvable and owner-free: every same-named same-crate body (a same-file
+fixture helper `expected()`, `Bag::with_items(vec![21])`) contains no call or
+bare path (a function pointer such as `Bag::add`) naming the owner and calls
+only owner-free callees (two levels deep; beyond that it is unresolved). A
+callee with no body in the crate (an import alias `use pa::make_bag as mb`, an
+external or trait-provided function) is unresolved, except an explicit std
+allow-list (`new`, `default`, `from`, `with_capacity`, `from_iter`, `Some`,
+`Ok`, `Err`, `to_string`, `to_owned`, `into`, `to_vec`, `clone` and common
+collection mutators); a call through a local closure is unresolved too, also
+when it receives a `&mut` borrow of the twin. Every argument
 and receiver binding and every alias (`let e = d;`) must itself be
-independent, transitively, and not owner-fed. A pattern `let` that binds it
+independent, transitively, and not owner-fed. Any later statement that mentions the twin together with an owner-fed binding
+(`std::mem::swap(&mut d, &mut c)`, `mem::replace`, `d.items.extend(c.items..)`,
+`d.items = c.items.clone()`) or with the owner's name makes it dependent, and
+a struct update `Bag { ..c.clone() }` or field `items: c` is a use of `c` (only
+a single `.` or `::` path or field step is skipped). A pattern `let` that binds it
 (`let (d, _k) = ..`), a declaration without a value, a block, `if`/`match`, a
 closure or a `&mut` borrow handed to a call that reaches the owner (or to no
 call) refuses. A later shadowing `let` replaces an earlier owner-fed one, so
