@@ -259,6 +259,9 @@ pub(in crate::analysis) struct RelatedTestCandidateIndex {
     /// changes to them, for the shared base-owner identity. Unread (every
     /// owner refuses) unless the run read them.
     module_declarations: Option<crate::analysis::diff::ModuleDeclarations>,
+    /// #16041: the tests that reach each indexed function through a generic
+    /// entry's trait dispatch, built on the first owner no relation reaches.
+    generic_dispatch: std::sync::OnceLock<super::GenericDispatchReach>,
 }
 
 impl RelatedTestCandidateIndex {
@@ -355,6 +358,16 @@ impl RelatedTestCandidateIndex {
     /// queued.
     pub(in crate::analysis) fn prime_workspace_macro_scan(&self, index: &RustIndex) {
         self.owner_pin_syntax.prime_workspace_macro_scan(index);
+    }
+
+    /// The run-scoped generic-dispatch reach over `index` (#16041).
+    pub(in crate::analysis) fn generic_dispatch(
+        &self,
+        index: &RustIndex,
+        workspace_complete: bool,
+    ) -> &super::GenericDispatchReach {
+        self.generic_dispatch
+            .get_or_init(|| super::GenericDispatchReach::build(index, workspace_complete))
     }
 
     pub(in crate::analysis) fn unseen_reach_names(&self) -> &super::UnseenReachNames {
