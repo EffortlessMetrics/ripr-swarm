@@ -8,6 +8,7 @@
       "head": "f1b17e8202e84e45fcb8cf0b68b49acb2bd7cb16",
       "head_tree": "6076f6e02b338e989a818763c6de6d87a5a309b5",
       "license": "MIT",
+      "license_file": "LICENSE.txt",
       "module": "github.com/Masterminds/semver/v3",
       "changed_owner": "constraintLessThanEqual",
       "test": "TestConstraintsCheck",

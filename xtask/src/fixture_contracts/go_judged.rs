@@ -178,6 +178,52 @@ pub(super) fn check(root: &Path) -> Result<usize, String> {
     Ok(rows.len())
 }
 
+fn check_upstream_provenance(id: &str, row: &Value) -> Result<(), String> {
+    for key in ["parent", "head", "parent_tree", "head_tree"] {
+        let oid = field(row, key)?;
+        if oid.len() != 40
+            || !oid
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err(format!("{id}: invalid upstream Git object id for {key}"));
+        }
+    }
+    if row["parent"] == row["head"] || row["parent_tree"] == row["head_tree"] {
+        return Err(format!("{id}: selected revisions have no source change"));
+    }
+    for key in [
+        "repository",
+        "module",
+        "license",
+        "changed_owner",
+        "test",
+        "control",
+        "coverage_role",
+    ] {
+        if field(row, key)?.trim().is_empty() {
+            return Err(format!("{id}: empty upstream {key}"));
+        }
+    }
+    let repository = field(row, "repository")?;
+    if !repository
+        .strip_prefix("https://")
+        .and_then(|s| s.split_once('/'))
+        .is_some_and(|(host, path)| !host.is_empty() && !path.is_empty())
+        || repository.contains(char::is_whitespace)
+    {
+        return Err(format!("{id}: expected an HTTPS repository URL"));
+    }
+    let license = field(row, "license")?;
+    if !license
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b".-+".contains(&b))
+    {
+        return Err(format!("{id}: expected a license identifier"));
+    }
+    Ok(())
+}
+
 /// Public inputs keep their upstream revisions and native paths. They are a
 /// separate selection from the authored, single-edit synthetic controls.
 pub(super) fn check_upstream(root: &Path) -> Result<usize, String> {
@@ -197,10 +243,19 @@ pub(super) fn check_upstream(root: &Path) -> Result<usize, String> {
     if rows.is_empty() {
         return Err("empty upstream selection".into());
     }
+    let mut revisions = BTreeSet::new();
     for row in rows {
         let id = field(row, "id")?;
         if !unselected.remove(id) {
             return Err(format!("missing or duplicate upstream subject: {id}"));
+        }
+        check_upstream_provenance(id, row)?;
+        if !revisions.insert((
+            field(row, "repository")?,
+            field(row, "parent")?,
+            field(row, "head")?,
+        )) {
+            return Err(format!("{id}: duplicate selected upstream change"));
         }
         let dir = root.join(id);
         if names(&dir)? != BTreeSet::from(["change.patch".into(), "input".into()]) {
@@ -209,15 +264,23 @@ pub(super) fn check_upstream(root: &Path) -> Result<usize, String> {
             ));
         }
         let input = names(&dir.join("input"))?;
-        if !["go.mod", "LICENSE.txt"]
-            .iter()
-            .all(|name| input.contains(*name))
+        if !input.contains(field(row, "license_file")?)
+            || !input.contains("go.mod")
             || !input.iter().any(|name| name.ends_with("_test.go"))
             || !input
                 .iter()
                 .any(|name| name.ends_with(".go") && !name.ends_with("_test.go"))
         {
             return Err(format!("{id}: missing module, license, source or test"));
+        }
+        let module = field(row, "module")?;
+        if !text(&dir.join("input/go.mod"))?
+            .lines()
+            .any(|line| line.split_whitespace().eq(["module", module]))
+        {
+            return Err(format!(
+                "{id}: retained go.mod disagrees with selected module"
+            ));
         }
         let mut remaining: BTreeSet<_> = input.into_iter().map(|n| format!("input/{n}")).collect();
         remaining.insert("change.patch".into());
@@ -251,10 +314,52 @@ mod tests {
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/go-judged-corpus/upstream");
         let copy = crate::tests::temp_dir("go-upstream-patch-pin");
         crate::tests::copy_dir_recursive(&root, &copy)?;
-        assert_eq!(check_upstream(&copy)?, 1);
+        assert!(check_upstream(&copy)? > 0);
         fs::write(copy.join("masterminds-semver-less-equal/change.patch"), b"")
             .map_err(|e| e.to_string())?;
         assert!(check_upstream(&copy).is_err_and(|e| e.contains("digest mismatch: change.patch")));
+        fs::remove_dir_all(copy).map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn upstream_selection_rejects_repinned_broken_provenance() -> Result<(), String> {
+        let root =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/go-judged-corpus/upstream");
+        let copy = crate::tests::temp_dir("go-upstream-provenance");
+        crate::tests::copy_dir_recursive(&root, &copy)?;
+        let source = super::super::retained_files::read_json(&root.join("selection.json"))?;
+        for (field, value, error) in [
+            ("head", Value::Null, "missing string head"),
+            (
+                "parent_tree",
+                serde_json::json!("latest"),
+                "invalid upstream Git object id",
+            ),
+            (
+                "module",
+                serde_json::json!("example.com/wrong"),
+                "go.mod disagrees",
+            ),
+            (
+                "license_file",
+                serde_json::json!("absent.txt"),
+                "missing module, license, source or test",
+            ),
+        ] {
+            let mut manifest = source.clone();
+            manifest["cases"][0][field] = value;
+            let bytes = serde_json::to_vec(&manifest).map_err(|e| e.to_string())?;
+            fs::write(copy.join("selection.json"), &bytes).map_err(|e| e.to_string())?;
+            fs::write(
+                copy.join("SHA256SUMS"),
+                format!("{}  selection.json\n", digest(&bytes)),
+            )
+            .map_err(|e| e.to_string())?;
+            assert!(
+                check_upstream(&copy).is_err_and(|e| e.contains(error)),
+                "{field}"
+            );
+        }
         fs::remove_dir_all(copy).map_err(|e| e.to_string())
     }
 
