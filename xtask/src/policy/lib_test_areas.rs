@@ -17,9 +17,11 @@
 //!
 //! A shared helper that production `#[cfg(test)]` code, an inline test module
 //! or another area uses is listed in `policy/lib-test-area-shared.txt` and
-//! stays ungated. This check refuses a missing or wrong gate, a gate on a
-//! file that is not such a test module (it would drop production code from a
-//! partial build), and a stale shared entry.
+//! stays ungated. This check refuses a wrong gate, a gate on a file that is
+//! not such a test module (it would drop production code from a partial
+//! build), and a stale shared entry. A missing gate is only a note: the file
+//! still compiles in every partial build, so concurrent PRs that add test
+//! files are not refused.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -160,12 +162,21 @@ pub(crate) fn declared_test_module_files(
     Ok(declared)
 }
 
-/// Violations for `sources` (path below `src` to text) and the shared list.
-pub(crate) fn area_violations(
+/// Violations and advisory notes for `sources` (path below `src` to text)
+/// and the shared list.
+#[derive(Debug, Default)]
+pub(crate) struct AreaFindings {
+    pub(crate) violations: Vec<String>,
+    pub(crate) notes: Vec<String>,
+}
+
+/// Findings for `sources` (path below `src` to text) and the shared list.
+pub(crate) fn area_findings(
     sources: &BTreeMap<String, String>,
     shared: &BTreeSet<String>,
-) -> Result<Vec<String>, String> {
+) -> Result<AreaFindings, String> {
     let mut violations = Vec::new();
+    let mut notes = Vec::new();
     let mut targets = BTreeSet::new();
     for (relative, text) in sources {
         match declared_test_module_files(relative, text) {
@@ -198,8 +209,10 @@ pub(crate) fn area_violations(
                 area_for(relative),
                 gate_line(&area_for(relative))
             )),
-            (true, false, None) => violations.push(format!(
-                "{path} is a `#[cfg(test)]` module file without its lib-test area gate\n  reason: #17707: add `{}` as its first line so RIPR_LIB_TEST_AREAS can leave it out of a low-memory build; if production `#[cfg(test)]` code, an inline test module or another area uses it, list it in {SHARED_PATH} instead",
+            // An ungated test module still compiles in every partial build
+            // (it is only never left out), so it is a note, not a violation.
+            (true, false, None) => notes.push(format!(
+                "{path} has no lib-test area gate; add `{}` as its first line so RIPR_LIB_TEST_AREAS can leave it out of a low-memory build, or list it in {SHARED_PATH} if other areas use it",
                 gate_line(&area_for(relative))
             )),
             (true, true, Some(_)) => violations.push(format!(
@@ -219,7 +232,7 @@ pub(crate) fn area_violations(
             ));
         }
     }
-    Ok(violations)
+    Ok(AreaFindings { violations, notes })
 }
 
 fn read_shared() -> Result<BTreeSet<String>, String> {
@@ -246,7 +259,11 @@ pub(crate) fn violations(files: &[String]) -> Result<Vec<String>, String> {
         let text = crate::read_text_lossy(Path::new(file))?;
         sources.insert(relative.to_string(), text);
     }
-    area_violations(&sources, &shared)
+    let findings = area_findings(&sources, &shared)?;
+    for note in &findings.notes {
+        eprintln!("note: {note}");
+    }
+    Ok(findings.violations)
 }
 
 #[cfg(test)]

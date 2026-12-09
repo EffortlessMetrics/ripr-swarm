@@ -89,21 +89,23 @@ fn a_correctly_gated_tree_passes() -> Result<(), String> {
         ("lsp/tests.rs", &gated("lsp", "#[test]\nfn t() {}\n")),
         ("lsp/helpers.rs", "pub(crate) fn helper() {}\n"),
     ]);
-    let violations = area_violations(&tree, &shared(&["lsp/helpers.rs"]))?;
-    assert!(violations.is_empty(), "{violations:?}");
+    let findings = area_findings(&tree, &shared(&["lsp/helpers.rs"]))?;
+    assert!(findings.violations.is_empty(), "{findings:?}");
+    assert!(findings.notes.is_empty(), "{findings:?}");
     Ok(())
 }
 
 #[test]
-fn a_missing_gate_is_refused_with_the_line_to_add() -> Result<(), String> {
+fn a_missing_gate_is_a_note_with_the_line_to_add() -> Result<(), String> {
     let tree = sources(&[
         ("output.rs", "#[cfg(test)]\nmod tests;\n"),
         ("output/tests.rs", "#[test]\nfn t() {}\n"),
     ]);
-    let violations = area_violations(&tree, &shared(&[]))?;
-    assert_eq!(violations.len(), 1, "{violations:?}");
-    assert!(violations[0].contains("without its lib-test area gate"));
-    assert!(violations[0].contains(&gate_line("output")));
+    let findings = area_findings(&tree, &shared(&[]))?;
+    assert!(findings.violations.is_empty(), "{findings:?}");
+    assert_eq!(findings.notes.len(), 1, "{findings:?}");
+    assert!(findings.notes[0].contains("has no lib-test area gate"));
+    assert!(findings.notes[0].contains(&gate_line("output")));
     Ok(())
 }
 
@@ -113,7 +115,7 @@ fn a_wrong_area_is_refused() -> Result<(), String> {
         ("output.rs", "#[cfg(test)]\nmod tests;\n"),
         ("output/tests.rs", &gated("lsp", "")),
     ]);
-    let violations = area_violations(&tree, &shared(&[]))?;
+    let violations = area_findings(&tree, &shared(&[]))?.violations;
     assert_eq!(violations.len(), 1, "{violations:?}");
     assert!(violations[0].contains("gated to lib-test area `lsp`"));
     Ok(())
@@ -126,7 +128,7 @@ fn a_gate_on_production_code_is_refused() -> Result<(), String> {
         ("output/tests.rs", &gated("output", "")),
         ("output/render.rs", &gated("output", "pub fn render() {}\n")),
     ]);
-    let violations = area_violations(&tree, &shared(&[]))?;
+    let violations = area_findings(&tree, &shared(&[]))?.violations;
     assert_eq!(violations.len(), 1, "{violations:?}");
     assert!(violations[0].starts_with("crates/ripr/src/output/render.rs carries"));
     Ok(())
@@ -138,7 +140,7 @@ fn shared_entries_must_be_ungated_test_modules() -> Result<(), String> {
         ("lsp.rs", "#[cfg(test)]\nmod tests;\n"),
         ("lsp/tests.rs", &gated("lsp", "")),
     ]);
-    let violations = area_violations(&tree, &shared(&["lsp/tests.rs", "gone/tests.rs"]))?;
+    let violations = area_findings(&tree, &shared(&["lsp/tests.rs", "gone/tests.rs"]))?.violations;
     assert_eq!(violations.len(), 2, "{violations:?}");
     assert!(violations[0].contains("listed in policy/lib-test-area-shared.txt but carries"));
     assert!(violations[1].contains("lists gone/tests.rs"));
@@ -148,5 +150,5 @@ fn shared_entries_must_be_ungated_test_modules() -> Result<(), String> {
 #[test]
 fn zero_test_modules_is_not_a_pass() {
     let tree = sources(&[("lib.rs", "pub fn f() {}\n")]);
-    assert!(area_violations(&tree, &shared(&[])).is_err());
+    assert!(area_findings(&tree, &shared(&[])).is_err());
 }

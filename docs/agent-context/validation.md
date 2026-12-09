@@ -155,9 +155,12 @@ Measured on a 4-core, 15 GB container at `-j1`, warm dependencies:
 | one area (`output`, the largest) | 10.1 GB | about 4 min | 3,428 in 8 s |
 | shared helpers only (`none`) | 8.8 GB | about 3.5 min | 1,963 |
 
-A new `#[cfg(test)]` module file needs its area gate as its first line.
-`cargo xtask check-architecture` names the exact line. A helper that other
-areas use goes in `policy/lib-test-area-shared.txt` instead.
+Give a new `#[cfg(test)]` module file its area gate as its first line. Without
+it the file still compiles, but in every partial build, so it adds memory to
+all of them. `cargo xtask check-architecture` prints a note with the exact line
+for each ungated file. It refuses a gate with the wrong area, and a gate on a
+file that is not a test module. A helper that other areas use goes in
+`policy/lib-test-area-shared.txt` instead.
 
 ### Local mirror of the required hosted gate
 
