@@ -564,7 +564,12 @@ fn unbound_item_refusal(item: &GapItem, producers: &SnapshotCardProducers) -> At
             }
             // An already-gripped seam the policy still lists is a closed gap,
             // not a test to write (`seam_already_gripped` on the list).
-            if matches!(kind, crate::app::task_first::RefusalKind::AlreadyGripped) {
+            // Closed only when the ITEM's own finding is `exposed` (the same
+            // typed check `policy_omitted_failure` uses): a weaker finding on
+            // a gripped seam is still open and keeps the gate wording below.
+            if matches!(kind, crate::app::task_first::RefusalKind::AlreadyGripped)
+                && item.is_closed_gap()
+            {
                 return AttemptFailure::new(
                     AgentCardRefusalKind::SeamNotFound.as_str(),
                     format!(
@@ -624,8 +629,9 @@ fn unbound_item_refusal(item: &GapItem, producers: &SnapshotCardProducers) -> At
         } => {
             const MAX_LISTED: usize = 8;
             // Each description already leads with its seam id.
-            let mut listed: Vec<String> = descriptions.iter().take(MAX_LISTED).cloned().collect();
+            let mut listed: Vec<String> = descriptions.clone();
             listed.sort_unstable();
+            listed.truncate(MAX_LISTED);
             if seam_ids.len() > MAX_LISTED {
                 listed.push(format!("and {} more", seam_ids.len() - MAX_LISTED));
             }
