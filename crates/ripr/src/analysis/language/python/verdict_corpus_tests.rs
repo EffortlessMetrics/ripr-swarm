@@ -1046,6 +1046,42 @@ fn assert_almost_equal_at_its_default_tolerance_pins_the_value() -> Result<(), S
 }
 
 #[test]
+fn almost_equal_requires_the_used_testcase_root_and_an_unrebound_instance() -> Result<(), String> {
+    let imports = "import unittest\nfrom unittest import TestCase\n";
+    let standins = "class Soft(TestCase):\n    def assertAlmostEqual(self, *values):\n        pass\n\nclass Other:\n    TestCase = Soft\n";
+    let method = "    def test_fee(cls):\n        cls.assertAlmostEqual(fee(10), 30)";
+    for (base, rebound, observes) in [
+        ("unittest.TestCase", "unittest = Other", false),
+        ("TestCase", "unittest = Other", true),
+        ("TestCase", "TestCase = Soft", false),
+        ("unittest.TestCase", "TestCase = Soft", true),
+    ] {
+        let module =
+            format!("{imports}\n{standins}\n{rebound}\nclass FeeTest({base}):\n{method}\n");
+        assert_eq!(
+            fee_class(&module)? == ExposureClass::Exposed,
+            observes,
+            "{module}"
+        );
+    }
+    for (assignment, observes) in [
+        ("assert (cls := Soft())", false),
+        ("assert (cls  # receiver\n                := Soft())", false),
+        ("assert (other := Soft())", true),
+    ] {
+        let module = format!(
+            "{imports}\n{standins}\nclass FeeTest(unittest.TestCase):\n    def test_fee(cls):\n        {assignment}\n        cls.assertAlmostEqual(fee(10), 30)\n"
+        );
+        assert_eq!(
+            fee_class(&module)? == ExposureClass::Exposed,
+            observes,
+            "{module}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn a_fluent_helper_chain_is_an_opaque_custom_helper() -> Result<(), String> {
     // Rule 3 (#6603): the helper body is not read, so the verdict abstains
     // rather than reporting a gap the helper may already close.

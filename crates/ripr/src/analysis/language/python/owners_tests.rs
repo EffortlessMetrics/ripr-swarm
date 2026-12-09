@@ -977,7 +977,7 @@ pub(super) struct TestImportContext<'a> {
     /// decorator may name (#10685).
     pub(super) module_values: &'a PythonModuleNames<'a>,
     pub(super) admission: &'a PythonAdmissionContext,
-    pub(super) standard_unittest_list: bool,
+    pub(super) standard_unittest_root: Option<&'static str>,
     /// Another local class lists this one as a base, so a subclass may replace
     /// its setup hooks.
     pub(super) subclassed: bool,
@@ -993,14 +993,13 @@ fn almost_receiver<'a>(
     function: &'a ast::StmtFunctionDef,
     source: &SourceText<'_>,
 ) -> Option<&'a str> {
-    if !context.standard_unittest_list
+    let root = context.standard_unittest_root?;
+    let text = source.get(std::ops::Range::<usize>::from(function.range))?;
+    if !context.module_values.holds(root)
         || context.subclassed
         || !function.decorator_list.is_empty()
-        || !source
-            .get(std::ops::Range::<usize>::from(function.range))?
-            .contains("assertAlmostEqual")
+        || !text.contains("assertAlmostEqual")
         || context.module_values.binds("super")
-        || !(context.module_values.holds("unittest") || context.module_values.holds("TestCase"))
     {
         return None;
     }
@@ -1018,6 +1017,10 @@ fn almost_receiver<'a>(
     if bindings
         .iter()
         .any(|name| name == receiver || name == "super")
+        || (text.contains(":=")
+            && [receiver, "super"]
+                .iter()
+                .any(|name| super::module_callees::own_scope_binds(&function.body, name)))
         || super::module_constants::assigned_attribute_names(&function.body)
             .iter()
             .any(|name| {
@@ -1163,7 +1166,7 @@ pub(super) fn collect_tests_from_statements(
                     &function.body,
                     source,
                     function.range,
-                    import_context.standard_unittest_list
+                    import_context.standard_unittest_root.is_some()
                         && super::oracles::unittest_list::eligible_method(
                             &function.args,
                             &function.decorator_list,
@@ -1448,11 +1451,14 @@ pub(super) fn collect_tests_from_statements(
                             definition: &definition_imports,
                             module_values: import_context.module_values,
                             admission,
-                            standard_unittest_list: class_context.is_none()
-                                && super::oracles::unittest_list::eligible_class(
+                            standard_unittest_root: if class_context.is_none() {
+                                super::oracles::unittest_list::eligible_class_root(
                                     class,
                                     &definition_imports,
-                                ),
+                                )
+                            } else {
+                                None
+                            },
                             subclassed: class_is_listed_as_base(statements, class_name),
                             async_case: names_isolated_async_case(class),
                         },
@@ -1483,7 +1489,7 @@ pub(super) fn collect_tests_from_statements(
                                     .unwrap_or(&definition_imports),
                                 module_values: import_context.module_values,
                                 admission,
-                                standard_unittest_list: false,
+                                standard_unittest_root: None,
                                 // A consumer class runs the mixin's tests under its own hooks.
                                 subclassed: true,
                                 async_case: false,

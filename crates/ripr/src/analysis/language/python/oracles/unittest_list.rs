@@ -7,31 +7,34 @@ use crate::domain::{OracleKind, OracleStrength};
 use rustpython_parser::ast::{self, Expr, Mod, Stmt};
 use std::path::Path;
 
-pub(in crate::analysis::language::python) fn eligible_class(
+/// Return the import root used by the class so a caller can check that
+/// exact binding when it needs an unchanged TestCase implementation.
+pub(in crate::analysis::language::python) fn eligible_class_root(
     class: &ast::StmtClassDef,
     imports: &[PythonImport],
-) -> bool {
+) -> Option<&'static str> {
     if class.bases.len() != 1 || !class.keywords.is_empty() || !class.decorator_list.is_empty() {
-        return false;
+        return None;
     }
-    let authentic = match class.bases.first() {
-        Some(Expr::Attribute(attr)) if attr.attr.as_str() == "TestCase" => {
-            matches!(attr.value.as_ref(), Expr::Name(name) if name.id.as_str() == "unittest")
-                && imports.iter().any(|import| {
-                    import.source_module.is_empty()
-                        && import.imported == "unittest"
-                        && import.alias == "unittest"
-                })
+    let (root, source_module) = match class.bases.first()? {
+        Expr::Attribute(attr)
+            if attr.attr.as_str() == "TestCase"
+                && matches!(attr.value.as_ref(), Expr::Name(name) if name.id.as_str() == "unittest") =>
+        {
+            ("unittest", "")
         }
-        Some(Expr::Name(name)) if name.id.as_str() == "TestCase" => imports.iter().any(|import| {
-            import.source_module == "unittest"
-                && import.imported == "TestCase"
-                && import.alias == "TestCase"
-        }),
-        _ => false,
+        Expr::Name(name) if name.id.as_str() == "TestCase" => ("TestCase", "unittest"),
+        _ => return None,
     };
-    authentic
-        && class.body.iter().all(|statement| match statement {
+    if !imports.iter().any(|import| {
+        import.source_module == source_module && import.imported == root && import.alias == root
+    }) {
+        return None;
+    }
+    class
+        .body
+        .iter()
+        .all(|statement| match statement {
             // Reject setup/teardown, overrides, descriptors and dynamic hooks, as
             // assertListEqual delegates through assertSequenceEqual and fail.
             Stmt::FunctionDef(function) => function.name.as_str().starts_with("test"),
@@ -39,6 +42,7 @@ pub(in crate::analysis::language::python) fn eligible_class(
             if matches!(constant.value, ast::Constant::Str(_))),
             _ => false,
         })
+        .then_some(root)
 }
 
 pub(in crate::analysis::language::python) fn eligible_method(
