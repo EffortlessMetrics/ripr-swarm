@@ -150,8 +150,12 @@ impl DefaultBranchCheck {
             return None;
         }
         let (untracked, ignored) =
-            crate::analysis::committed_source::untracked_and_ignored_routed_paths(root, timeout)
-                .ok()?;
+            crate::analysis::committed_source::untracked_and_ignored_routed_paths(
+                root,
+                timeout,
+                config.languages.go_selection() == crate::config::GoSelection::Enabled,
+            )
+            .ok()?;
         (untracked.is_empty() && ignored.is_empty()).then_some(*self.output)
     }
 }

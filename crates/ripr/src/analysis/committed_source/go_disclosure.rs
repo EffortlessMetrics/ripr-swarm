@@ -1,7 +1,23 @@
 use crate::analysis::{AnalysisResult, go_package, language, workspace};
 use std::{collections::BTreeSet, path::Path};
 
-/// Names from the shared status probe. Go source bytes come from Git objects.
+/// Source and project inputs the Go snapshot reads, before root-relative exclusions.
+fn go_input(path: &Path) -> bool {
+    language::is_go_source_path(path)
+        || path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(go_package::selection::is_project_file)
+}
+
+pub(super) fn excluded_go_input(path: &str) -> bool {
+    go_input(Path::new(path))
+        && !workspace::path_enters_ignored_dir(path)
+        && !super::is_vendored_dependency_path(path)
+}
+
+/// Names from the shared status probe. A worktree diff omits untracked and
+/// ignored files; a committed diff also omits tracked working-tree edits.
 #[derive(Default)]
 pub(in crate::analysis) struct GoWorktreePaths(BTreeSet<(u8, String)>);
 
@@ -17,13 +33,7 @@ impl GoWorktreePaths {
         if name.ends_with('/') {
             return;
         }
-        let path = Path::new(name);
-        if language::is_go_source_path(path)
-            || path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(go_package::selection::is_project_file)
-        {
+        if go_input(Path::new(name)) {
             self.0.insert((status, name.to_owned()));
         }
     }
@@ -33,10 +43,20 @@ impl GoWorktreePaths {
             .into_iter()
             .filter_map(|(status, path)| {
                 let path = path.strip_prefix(prefix)?;
-                (!path.is_empty() && !workspace::path_enters_ignored_dir(path))
-                    .then(|| (status, path.to_owned()))
+                let excluded = matches!(status, b'!' | b'?');
+                (!path.is_empty()
+                    && !workspace::path_enters_ignored_dir(path)
+                    && !(excluded && super::is_vendored_dependency_path(path)))
+                .then(|| (status, path.to_owned()))
             })
             .collect();
+    }
+
+    pub(super) fn exclusions(&self) -> impl Iterator<Item = (u8, &str)> {
+        self.0
+            .iter()
+            .filter(|(status, _)| matches!(status, b'!' | b'?'))
+            .map(|(status, path)| (*status, path.as_str()))
     }
 
     pub(in crate::analysis) fn disclose(self, result: &mut AnalysisResult) {

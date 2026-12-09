@@ -460,7 +460,7 @@ pub(crate) fn run_diff_pipeline_with_oracle_policy_and_rust_config(
         if let Some(overlay) = overlay {
             result.uncommitted_source_paths = overlay.dirty_source_paths();
             result.untracked_source_paths = overlay.untracked_source_paths();
-            result.ignored_source_paths = overlay.ignored_source_paths();
+            result.ignored_source_paths = overlay.ignored_source_paths(go_commit.is_some());
             drop_never_analyzed_untracked_paths(&mut result, language_config);
         }
         go_worktree.disclose(&mut result);
@@ -628,6 +628,7 @@ pub(crate) fn run_worktree_pipeline_with_oracle_policy_and_rust_config(
                 let excluded = committed_source::untracked_and_ignored_routed_paths(
                     &options.root,
                     options.git_timeout,
+                    language_config.go_selection() == crate::config::GoSelection::Enabled,
                 );
                 let analyzed = probe_base.as_deref().map(|base| {
                     // The loader already resolved the base commit and this
