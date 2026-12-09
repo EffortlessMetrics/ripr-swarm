@@ -483,10 +483,23 @@ wrong credits.
    loop as a call in a statement before the assertion does, and a panic
    there fails the test. An alias of a process exit in a row is not
    recognised, as in a `let` initializer. Repeat arrays (`[r; n]`, whose
-   count may be zero), `vec![..]`, ranges, method chains and any other
+   count may be zero), `vec![..]`, method chains and any other
    iterable may be empty or hide their length and stay
    refused. A `break` or `continue` anywhere in the loop before the
-   assertion refuses it, as for `loop`. This admits the assertion's
+   assertion refuses it, as for `loop`.
+   Non-empty literal ranges (#17829): the loop's iterable may also be a
+   range written as two integer literals that holds at least one value,
+   `a..b` with `a < b` or `a..=b` with `a <= b` (`for base in 1..36`).
+   A bound may carry one leading `-` and a type suffix, and the whole range
+   one pair of parentheses. The range operators on integer literals always
+   build the core range types, so no item in scope changes the iteration.
+   An empty or reversed range (`0..0`, `5..3`), a missing bound, a bound
+   that is a name, a constant, a call or any other expression, a `char` or
+   float bound, an attribute on the loop or the range, and a range adapter
+   (`(0..n).rev()`, `.step_by(..)`) stay refused. The loop's names are
+   never constant rows: ripr does not enumerate the range, so an expected
+   operand naming the loop variable or a `let` in the body is refused as
+   for rows that are not constant. This admits the assertion's
    execution only; every other rule still applies to it. A row value counts
    as an expected value only when every row is constant: every row leaf is a
    literal, a negated literal, `None`, `Some`, `Ok` or `Err` (bare or
