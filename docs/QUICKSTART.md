@@ -723,7 +723,8 @@ below), and it never repairs the code. See
 `ripr help first-pr` for its options.
 
 On a fresh checkout the first `first-pr` run prints one next command (the
-`Missing artifact` regeneration command for repo exposure) and names the later
+`Missing artifact` regeneration command for repo exposure, in Bash and
+PowerShell forms; run the one for your shell) and names the later
 steps (gap ledger, then review cards) on a `Later steps` line without their
 commands. Run the printed command, then rerun `first-pr`; it prints the next
 command each time. It reads artifact presence only and runs none of them. To

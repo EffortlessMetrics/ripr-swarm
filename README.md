@@ -133,7 +133,8 @@ complete paths, including the read-only [MCP analysis session](docs/interop/mcp.
 
 Using a coding agent? `ripr init --agents claude|codex|cursor|all` adds a short
 find-gap, write-test, verify loop with an explicit done and stop rule to your
-agent's instruction file (see the [agent quickstart](docs/AGENT_QUICKSTART.md)).
+agent's instruction file, and creates a `ripr.toml` when none exists (see the
+[agent quickstart](docs/AGENT_QUICKSTART.md)).
 Or run `ripr check`, then run the follow-up commands it
 prints exactly as printed; their IDs belong to that run. When an eligible
 repair exists, `ripr check` prints the `ripr repair` command.
