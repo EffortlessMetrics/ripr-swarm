@@ -2693,7 +2693,9 @@ Steps:
 - **Publish RIPR inline comments** runs `ripr pr-comments requests`, which turns
   the publish plan into an ordered list of GitHub API requests (updates first,
   then one review for new cards), and the step sends each one with `gh api`.
-  ripr writes no request when the plan is not safe to publish, and folds CR/LF
+  ripr writes no request when the plan is not safe to publish; when nothing is
+  blocked and nothing is publishable it says there is nothing to post and
+  counts the skipped recommendations by reason (#17809). It folds CR/LF
   in every message it prints so a repository path cannot start a line GitHub
   reads as a workflow command. Like the summary step, it skips fork and
   Dependabot heads, whose token is read-only.
