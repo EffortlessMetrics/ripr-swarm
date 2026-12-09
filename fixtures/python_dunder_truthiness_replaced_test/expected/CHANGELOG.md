@@ -240,7 +240,7 @@ Updated:
 ## Pending — python_dunder_truthiness_replaced_test (19)
 
 Reason:
-RIPR-SPEC-0122: a Python finding card that prints no test node or verify command no longer points at the printed verify command
+RIPR-SPEC-0122: a Python card that prints no suggested test or verify command no longer points at the printed verify command
 
 Command:
 `cargo xtask goldens bless python_dunder_truthiness_replaced_test --reason "..."`

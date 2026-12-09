@@ -3151,7 +3151,7 @@ fn plain_terminal_reason_swaps_only_jargon() {
 /// at what the card printed. A card with a verify command keeps the routed
 /// wording; a suggested test without a verified command and a card with
 /// nothing never name "the printed verify command", and only the empty card
-/// says ripr names no test.
+/// says ripr prints no suggested test.
 #[test]
 fn plain_terminal_reason_points_only_at_the_printed_route() {
     let routed = no_seam_inventory_reason_plain("Python", "pricing/core.py");
@@ -3197,11 +3197,11 @@ fn plain_terminal_reason_points_only_at_the_printed_route() {
     }
     assert!(
         suggested.contains("ripr prints a suggested test but no verified command")
-            && !suggested.contains("names no test"),
+            && !suggested.contains("no suggested test"),
         "{suggested}"
     );
     assert!(
-        nothing.contains("ripr names no test or verify command for this finding"),
+        nothing.contains("ripr prints no suggested test or verify command for this finding"),
         "{nothing}"
     );
 }

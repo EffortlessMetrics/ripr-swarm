@@ -4309,7 +4309,7 @@ fn render_no_seam_inventory_reason_with(
             "ripr prints a suggested test but no verified command for this finding, so add the missing {missing} to that test by hand, run it from the project root, then rerun `ripr check`{verified_route}"
         ),
         PrintedManualRoute::Nothing => format!(
-            "ripr names no test or verify command for this finding, so add the missing {missing} by hand to a test that calls the changed code, run your tests, then rerun `ripr check`{verified_route}"
+            "ripr prints no suggested test or verify command for this finding, so add the missing {missing} by hand to a test that calls the changed code, run your tests, then rerun `ripr check`{verified_route}"
         ),
     };
     format!(

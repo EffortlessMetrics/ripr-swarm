@@ -345,7 +345,7 @@ Updated:
 ## Pending — python_unittest_list_equal_equal_values (28)
 
 Reason:
-RIPR-SPEC-0122: a Python finding card that prints no test node or verify command no longer points at the printed verify command
+RIPR-SPEC-0122: a Python card that prints no suggested test or verify command no longer points at the printed verify command
 
 Command:
 `cargo xtask goldens bless python_unittest_list_equal_equal_values --reason "..."`
