@@ -60,3 +60,16 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — typescript_typeof_guard_skipped_input (6)
+
+Reason:
+RIPR-SPEC-0246: unentered guard note says no related test input is statically seen to enter the guard instead of saying no related test reaches the changed line (#17342)
+
+Command:
+`cargo xtask goldens bless typescript_typeof_guard_skipped_input --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

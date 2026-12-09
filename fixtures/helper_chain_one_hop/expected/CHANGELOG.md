@@ -605,3 +605,14 @@ Command:
 
 Updated:
 - `expected/github.txt`
+
+## Pending — helper_chain_one_hop (48)
+
+Reason:
+RIPR-SPEC-0008: GitHub annotation canonical gap ids are quoted in backticks so the closing period is not copied with the id (#17342)
+
+Command:
+`cargo xtask goldens bless helper_chain_one_hop --reason "..."`
+
+Updated:
+- `expected/github.txt`

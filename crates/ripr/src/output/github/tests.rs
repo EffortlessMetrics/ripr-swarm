@@ -925,7 +925,7 @@ fn render_includes_canonical_gap_id_when_present() {
     let rendered = render(&output);
 
     assert!(rendered.contains(
-        "Canonical gap: gap:python:src/pricing.py:discount:predicate_boundary:predicate:amount>=threshold"
+        "Canonical gap: `gap:python:src/pricing.py:discount:predicate_boundary:predicate:amount>=threshold`"
     ));
 }
 
@@ -1724,7 +1724,7 @@ fn a_fold_keeps_every_folded_canonical_gap_id() {
     );
     assert!(
         located[0].contains(
-            " Canonical gap: gap:rust:predicate. Also canonical gap: gap:rust:return_value"
+            " Canonical gap: `gap:rust:predicate`. Also canonical gap: `gap:rust:return_value`"
         ),
         "{rendered}"
     );

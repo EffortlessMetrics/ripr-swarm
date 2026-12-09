@@ -121,14 +121,16 @@ pub(crate) fn render_with_config_anchored(
         }
         if let Some(gap) = &finding.canonical_gap {
             end_sentence(&mut message);
-            message.push_str(" Canonical gap: ");
+            message.push_str(" Canonical gap: `");
             message.push_str(&crate::output::human::cap_rendered_identity(&gap.id));
+            message.push('`');
         }
         // A folded probe's own gap id stays on the line (RIPR-SPEC-0008).
         for gap in other_gaps {
             end_sentence(&mut message);
-            message.push_str(" Also canonical gap: ");
+            message.push_str(" Also canonical gap: `");
             message.push_str(&crate::output::human::cap_rendered_identity(gap));
+            message.push('`');
         }
         if let Some(actionability) = preview_actionability_for(finding) {
             end_sentence(&mut message);
@@ -469,6 +471,9 @@ pub(crate) fn incomplete_outcome_limitations(
 /// Close the annotation's current sentence before the next labelled segment
 /// (`Stop reason:`, `Canonical gap:`, ...) so segments do not run together on
 /// one line (#17342). A segment that already ends a sentence is left as is.
+/// Gap ids contain `.`, so the `Canonical gap:` segments quote the id in
+/// backticks, as the annotation already quotes owners and files: the closing
+/// period then follows the backtick and copying the id does not pick it up.
 fn end_sentence(message: &mut String) {
     if !message.is_empty() && !message.ends_with(['.', '!', '?']) {
         message.push('.');
