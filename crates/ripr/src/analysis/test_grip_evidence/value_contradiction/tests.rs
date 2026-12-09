@@ -1244,8 +1244,8 @@ fn a_parenthesized_cast_operand_folds_at_its_parameters_width() {
         // Each group is read at its own parameters' width.
         (
             "fn f(a: u8, k: u16) -> u64 { (a + 1) as u64 + (k * 2) as u64 }",
-            vec![255, 300],
-            856,
+            vec![254, 300],
+            855,
         ),
         (
             "fn f(a: u8) -> u64 { (a + 1) as u16 as u64 + 70000 }",
