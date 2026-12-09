@@ -121,55 +121,69 @@ fn updates_come_before_one_review_that_creates_the_new_cards() {
 }
 
 #[test]
-fn an_update_only_rerun_posts_a_summary_review_only_when_something_is_left_over() {
+fn an_update_only_rerun_sends_only_patches_whatever_is_left_over() {
+    // #17654: a count-only review on every push was a new timeline entry and
+    // notification; the summary comment already carries the counts.
     let update = json!({"operation": "update", "safe_to_publish": true,
         "existing_comment_id": 9, "dedupe_key": "k", "body": "card"});
-    let plan = |summary: serde_json::Value| json!({"summary": summary, "operations": [update]});
-    let calls = |plan: &serde_json::Value| {
-        publish_requests(plan, "7", "abc")
-            .requests
-            .iter()
-            .map(|request| (request.method, request.endpoint.clone()))
-            .collect::<Vec<_>>()
-    };
-
-    // Nothing beyond the updated card: no review, so a rerun adds no noise.
-    let quiet = plan(json!({"safe_to_publish": true, "publishable": 1}));
-    assert_eq!(
-        calls(&quiet),
-        vec![("PATCH", "pulls/comments/9".to_string())]
-    );
-
-    // Leftover recommendations or suppressions still get one summary review.
     for summary in [
+        json!({"safe_to_publish": true, "publishable": 1}),
         json!({"safe_to_publish": true, "publishable": 1, "summary_only": 2}),
         json!({"safe_to_publish": true, "publishable": 1, "suppressed": 1}),
     ] {
-        let plan = plan(summary);
-        let requests = publish_requests(&plan, "7", "abc");
+        let plan = json!({"summary": summary, "operations": [update]});
+        let calls: Vec<_> = publish_requests(&plan, "7", "abc")
+            .requests
+            .iter()
+            .map(|request| (request.method, request.endpoint.clone()))
+            .collect();
         assert_eq!(
-            calls(&plan),
-            vec![
-                ("PATCH", "pulls/comments/9".to_string()),
-                ("POST", "pulls/7/reviews".to_string())
-            ]
-        );
-        let review = &requests.requests[1];
-        assert_eq!(
-            review.message,
-            "Created one RIPR review summary after 1 inline comment update(s)."
-        );
-        assert!(
-            review.payload.get("comments").is_none(),
-            "{:?}",
-            review.payload
+            calls,
+            vec![("PATCH", "pulls/comments/9".to_string())],
+            "{summary}"
         );
     }
-    let suppressed = plan(json!({"safe_to_publish": true, "publishable": 1, "suppressed": 1}));
-    let body = publish_requests(&suppressed, "7", "abc").requests[1].payload["body"].clone();
+}
+
+#[test]
+fn the_review_body_agrees_with_its_counts_and_names_where_the_rest_is() {
+    let body = |summary: serde_json::Value| {
+        let plan = json!({"summary": summary, "operations": [
+            {"operation": "create", "safe_to_publish": true, "dedupe_key": "k",
+             "placement": {"path": "a.rs", "line": 1}, "body": "x"}]});
+        publish_requests(&plan, "7", "abc").requests[0].payload["body"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    };
+    let artifacts = "the generated `target/ripr/review/comments.json` and `target/ripr/review/comments.md` artifacts";
+    let tail = "\n\nAdvisory static evidence only; gate authority remains separate.";
     assert_eq!(
-        body,
-        "RIPR surfaced 1 line-placed recommendation.\n\n1 suppressed recommendation remain visible there with reasons.\n\nAdvisory static evidence only; gate authority remains separate."
+        body(json!({"safe_to_publish": true, "publishable": 1, "summary_only": 1})),
+        format!(
+            "RIPR surfaced 1 line-placed recommendation.\n\n1 additional recommendation remains in {artifacts}.{tail}"
+        )
+    );
+    assert_eq!(
+        body(json!({"safe_to_publish": true, "publishable": 2, "summary_only": 2})),
+        format!(
+            "RIPR surfaced 2 line-placed recommendations.\n\n2 additional recommendations remain in {artifacts}.{tail}"
+        )
+    );
+    // No artifacts sentence before it: the suppressed sentence names them.
+    assert_eq!(
+        body(json!({"safe_to_publish": true, "publishable": 1, "suppressed": 1})),
+        format!(
+            "RIPR surfaced 1 line-placed recommendation.\n\n1 suppressed recommendation is listed in {artifacts} with reasons.{tail}"
+        )
+    );
+    assert_eq!(
+        body(
+            json!({"safe_to_publish": true, "publishable": 1, "summary_only": 1, "suppressed": 2})
+        ),
+        format!(
+            "RIPR surfaced 1 line-placed recommendation.\n\n1 additional recommendation remains in {artifacts}.\n\n2 suppressed recommendations are listed there with reasons.{tail}"
+        )
     );
 }
 
