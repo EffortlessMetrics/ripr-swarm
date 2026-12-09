@@ -1288,6 +1288,7 @@ fn changed_python_or_typescript_files_are_never_reported_as_clean() -> TestResul
             check_finding("python", "exposed", "src/ok.py", 3),
             check_finding("python", "weakly_exposed", "src/app.py", 9),
             check_finding("typescript", "no_static_path", "src/app.ts", 4),
+            check_finding("typescript", "static_unknown", "src/other.ts", 2),
             check_finding("rust", "weakly_exposed", "src/lib.rs", 1),
         ]}),
     )?;
@@ -1295,6 +1296,11 @@ fn changed_python_or_typescript_files_are_never_reported_as_clean() -> TestResul
     let head = block(&summary, HEADLINE);
     assert!(!head.contains("No changed-behavior spot"), "{head}");
     assert!(head.contains("not a clean result for them"), "{head}");
+    // A finding ripr could not judge is counted apart, not as a weak spot.
+    assert!(
+        head.contains("- Changed behaviors in those files that ripr could not judge: 1."),
+        "{head}"
+    );
     assert!(
         head.contains("**2 changed-behavior spots in those files where the tests may not notice a wrong result (preview analysis, advisory).**"),
         "{head}"
@@ -1320,6 +1326,24 @@ fn changed_python_or_typescript_files_are_never_reported_as_clean() -> TestResul
     );
     assert!(head.contains("lists no weak spot in those files"), "{head}");
     assert!(head.contains("may be incomplete"), "{head}");
+
+    // Only unjudged findings: no weak-spot count and no all-clear either.
+    fixture.json(
+        "target/ripr/pr/check.json",
+        &json!({"findings": [check_finding("python", "infection_unknown", "src/app.py", 9)]}),
+    )?;
+    let summary = fixture.render(&[])?;
+    let head = block(&summary, HEADLINE);
+    assert!(
+        !head.contains("changed-behavior spot in those files"),
+        "{head}"
+    );
+    assert!(!head.contains("lists no weak spot"), "{head}");
+    assert!(head.contains("ripr could not judge: 1."), "{head}");
+    assert!(
+        head.contains("- Next step: open `ripr/pr/check.json`"),
+        "{head}"
+    );
     Ok(())
 }
 
