@@ -7951,18 +7951,23 @@ fn discarded_owner_result_cannot_confirm_an_unrelated_wildcard_assertion() {
 
     // A named underscore binding can carry a real owner result. A
     // discarded call's type annotation cannot shadow that result either.
-    for (body, assertion) in [
+    // The first case pins through the owner-scoped digit token alone, so its
+    // changed value is the bare `100` it spells: an operand `100` of
+    // `amount * 8 / 100` no longer confirms as an expected value (#18046).
+    for (expression, body, assertion) in [
         (
+            "100",
             "let _amount = tax(1250); assert_eq!(_amount, 100);",
             "assert_eq!(_amount, 100);",
         ),
         (
+            "amount * 8 / 100",
             "let amount = tax(1250); let _: amount = tax(2500); assert_eq!(amount, 100);",
             "assert_eq!(amount, 100);",
         ),
     ] {
         let bound = test_with_body_assertions("bound_tax", body, vec![exact(assertion)]);
-        let (discriminate, _) = tax_reveal("amount * 8 / 100", &bound, &[], &|_, _| false);
+        let (discriminate, _) = tax_reveal(expression, &bound, &[], &|_, _| false);
         assert_eq!(
             discriminate.state,
             StageState::Yes,
