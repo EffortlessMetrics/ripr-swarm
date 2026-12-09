@@ -4,9 +4,10 @@
 use super::*;
 use crate::analysis::language::python::{
     approx_band::parse_expression,
-    doctest_eval, expr_full_name,
+    doctest_eval,
     module_constants::{ModuleBindingFacts, body_bound_names},
     module_value,
+    oracles::plain_dotted_name,
     related_tests::PythonRelationKind,
     source_facts::parse_module_result,
     source_utils::SourceText,
@@ -182,7 +183,7 @@ fn length_comparison(expr: &Expr) -> Option<(String, usize)> {
     let [Expr::Name(name)] = call.args.as_slice() else {
         return None;
     };
-    if !call.keywords.is_empty() || expr_full_name(&call.func).as_deref() != Some("len") {
+    if !call.keywords.is_empty() || plain_dotted_name(&call.func).as_deref() != Some("len") {
         return None;
     }
     Some((name.id.to_string(), n.to_string().parse().ok()?))
@@ -220,7 +221,7 @@ fn sequence_body<'a>(function: &'a ast::StmtFunctionDef, name: &str) -> Option<(
     }
     let maps_strings = match &*assignment.value {
         Expr::Call(call)
-            if expr_full_name(&call.func).as_deref() == Some("list")
+            if plain_dotted_name(&call.func).as_deref() == Some("list")
                 && call.keywords.is_empty()
                 && matches!(call.args.as_slice(), [Expr::Name(arg)] if arg.id.as_str() == parameter) =>
         {
@@ -238,7 +239,7 @@ fn sequence_body<'a>(function: &'a ast::StmtFunctionDef, name: &str) -> Option<(
             if iterable.id.as_str() != parameter
                 || generator.is_async
                 || !generator.ifs.is_empty()
-                || expr_full_name(&call.func).as_deref() != Some("str")
+                || plain_dotted_name(&call.func).as_deref() != Some("str")
                 || !call.keywords.is_empty()
                 || item.id.as_str() == "str"
                 || !matches!(call.args.as_slice(),[Expr::Name(arg)] if arg.id==item.id)
@@ -291,16 +292,20 @@ fn splat_columns(
         return None;
     };
     let table = test.parametrize.as_ref()?;
+    let signature = &f.args;
+    let columns = table.argnames();
     if test.decorators.len() != 1
         || !test.parametrized
-        || !test
-            .fixtures
-            .iter()
-            .all(|name| test.takes_parametrize_value(name))
-        || !table
-            .argnames()
-            .iter()
-            .all(|name| test.takes_parametrize_value(name))
+        || !signature.posonlyargs.is_empty()
+        || !signature.kwonlyargs.is_empty()
+        || signature.vararg.is_some()
+        || signature.kwarg.is_some()
+        || signature.args.len() != columns.len()
+        || !signature.args.iter().all(|param| {
+            param.default.is_none()
+                && columns.contains(param.def.arg.as_str())
+                && test.takes_parametrize_value(param.def.arg.as_str())
+        })
         || test.constant_rebinding.assigns_attribute(&owner.name)
     {
         return None;
@@ -310,7 +315,7 @@ fn splat_columns(
         super::super::related_tests::owner_module_callees(test, owner),
     );
     (call.keywords.is_empty()
-        && spellings.contains(&expr_full_name(&call.func)?)
+        && spellings.contains(&plain_dotted_name(&call.func)?)
         && table.binds(expected)
         && table.binds(arg.id.as_str())
         && expected != arg.id.as_str())
