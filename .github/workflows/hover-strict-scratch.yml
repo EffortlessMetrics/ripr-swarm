@@ -1,0 +1,29 @@
+name: hover strict scratch 17622
+on:
+  push:
+    branches: [claude/lsp-hover-strict-scratch-17622]
+permissions:
+  contents: read
+jobs:
+  candidate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: framed saved-workspace session
+        run: cargo test -p ripr --lib framed_lsp_saved_workspace_session -- --nocapture
+  positive-at-control-position:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: hover the evidence check at character 4 and expect a failure
+        run: |
+          sed -i 's|"position": { "line": 1, "character": evidence_character }|"position": { "line": 1, "character": 4 }|' crates/ripr/src/lsp/tests.rs
+          grep -c '"character": 4 }' crates/ripr/src/lsp/tests.rs
+          if cargo test -p ripr --lib framed_lsp_saved_workspace_session > out.txt 2>&1; then echo "mutant passed"; exit 1; fi
+          grep -E "expected hover markdown value|must carry its evidence message" out.txt
