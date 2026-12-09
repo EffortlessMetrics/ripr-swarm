@@ -26143,6 +26143,21 @@
         {"type": "must_not_promote"},
         {"type": "expected_class", "class": "infection_unknown"}
       ]
+    },
+    {
+      "id": "rust_unit_variant_tail_change_let_bound_third_variant_stays_weak",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_unit_variant_tail_change_let_bound_third_variant_control",
+      "vector": "unit_variant_tail_change_let_bound_and_pinned_reversed_to_a_variant_neither_version_returns",
+      "control": "must_stay_weakly_exposed",
+      "probe_family": "return_value",
+      "assertions": [
+        {"type": "must_not_report_clean"},
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_not_promote"},
+        {"type": "expected_class", "class": "weakly_exposed"}
+      ]
     }
   ]
 }

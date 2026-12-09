@@ -12,11 +12,13 @@ fixtures = [
   "fixtures/rust_unit_variant_tail_change_matches_control",
   "fixtures/rust_unit_variant_tail_change_custom_eq_control",
   "fixtures/rust_unit_variant_tail_change_third_variant_control",
+  "fixtures/rust_unit_variant_tail_change_let_bound_third_variant_control",
 ]
 code = [
   "crates/ripr/src/analysis/classify/constant_tail_change.rs",
   "crates/ripr/src/analysis/test_stub/match_inputs.rs",
   "crates/ripr/src/analysis/test_grip_evidence/value_contradiction.rs",
+  "crates/ripr/src/analysis/classify/reveal.rs",
 ]
 outputs = [
   "fixtures/rust_unit_variant_tail_change/expected/check.json",
@@ -27,4 +29,6 @@ outputs = [
   "fixtures/rust_unit_variant_tail_change_custom_eq_control/expected/human.txt",
   "fixtures/rust_unit_variant_tail_change_third_variant_control/expected/check.json",
   "fixtures/rust_unit_variant_tail_change_third_variant_control/expected/human.txt",
+  "fixtures/rust_unit_variant_tail_change_let_bound_third_variant_control/expected/check.json",
+  "fixtures/rust_unit_variant_tail_change_let_bound_third_variant_control/expected/human.txt",
 ]

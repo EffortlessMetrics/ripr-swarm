@@ -897,6 +897,11 @@ is `Enum::Y`, with `Z` another unit variant passing the same reading, is a
 contradicted exact-value assertion (the test fails on the current owner), as
 an integer literal the owner does not fold to is: a pin on a third variant
 withholds credit (`infection_unknown`) instead of reading `exposed`.
+In every other assertion shape (a let-bound result, reversed operands, a
+qualified call or path), a return-value probe whose old and new text are two
+variants `Enum::Old` and `Enum::New` is confirmed only by an assertion that
+names one of them; sharing the enum name alone (`Level::Off`) leaves
+observation unverified, so the finding stays `weakly_exposed`.
 Unit tail statement block (#15459). An owner with no `->` return type whose
 tail is a block (plain, `unsafe`, `async`, `const` or labelled) with no tail
 expression, because its last item is a `;`-terminated statement, yields `()`

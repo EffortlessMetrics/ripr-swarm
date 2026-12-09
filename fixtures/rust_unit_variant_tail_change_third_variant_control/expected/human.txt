@@ -15,7 +15,7 @@ Start here:
   Why unknown: the change reaches something a test can check, but ripr could not tell which inputs would trigger it
   Gap ID (for scripts): gap:rust:src/lib.rs:max_level:return_value:return_value:level_debug
   Changed behavior: Level::Debug
-  Missing check: Activation credit withheld from 1 related test(s): an assertion statically
+  Missing check (1 of 2): Activation credit withheld from 1 related test(s): an assertion statically
     contradicts the changed owner's folded behavior, so that test fails at baseline and cannot
     credit activation
   Related test: tests/api.rs:4 max_level_is_off
@@ -26,7 +26,7 @@ Start here:
     fixture/builder value mappings. Add or tighten a test only if this finds a gap; compare old and
     new code with the project's configured test runner (`cargo test` for ordinary Cargo tests). The
     static class may remain unknown
-  Evidence: reach yes · infection unknown · propagation yes · observation yes · assertion not established
+  Evidence: reach yes · infection unknown · propagation yes · observation yes · assertion weak
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach max_level: max_level_is_off
     - propagation yes: Complete propagation witness reaches returned value: Level::Debug
