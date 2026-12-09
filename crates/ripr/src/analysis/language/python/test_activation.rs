@@ -1031,8 +1031,18 @@ fn apply_body_importorskip(
             Stmt::AsyncFunctionDef(f) => &f.body,
             _ => continue,
         };
-        let first = body.iter().find(|s| !matches!(s, Stmt::Expr(e)
-            if matches!(e.value.as_ref(), Expr::Constant(c) if matches!(c.value, ast::Constant::Str(_)))));
+        let first = body.iter().find(|statement| {
+            let Stmt::Expr(expression) = statement else {
+                return true;
+            };
+            !matches!(
+                expression.value.as_ref(),
+                Expr::Constant(ast::ExprConstant {
+                    value: ast::Constant::Str(_),
+                    ..
+                })
+            )
+        });
         let value = match first {
             Some(Stmt::Expr(e)) => &e.value,
             Some(Stmt::Assign(a)) => &a.value,
