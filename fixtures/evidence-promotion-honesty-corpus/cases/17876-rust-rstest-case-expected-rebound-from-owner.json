@@ -1,0 +1,25 @@
+{
+  "id": "17876-rust-rstest-case-expected-rebound-from-owner",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/rstest_case_expected_rebound_from_owner",
+  "vector": "expected_column_rebound_from_the_owner_is_self_computed",
+  "control": "must_stay_weakly_exposed",
+  "probe_family": "predicate",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}
