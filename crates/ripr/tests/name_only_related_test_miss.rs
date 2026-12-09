@@ -143,7 +143,7 @@ fn an_owner_named_assertion_free_test_that_never_calls_the_owner_reports_no_call
 
 #[test]
 fn a_test_with_an_established_call_path_keeps_its_own_miss() -> Result<(), String> {
-    let (finding, rendered) = finding_with_test(
+    let (finding, _rendered) = finding_with_test(
         "tests/test_parse.rs",
         "use semverlike::numeric_identifier;\n#[test]\nfn test_numeric_leading_digit() {\n    let _ = numeric_identifier(\"01\");\n}\n",
     )?;
