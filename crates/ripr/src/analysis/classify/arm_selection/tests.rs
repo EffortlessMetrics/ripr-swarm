@@ -1167,10 +1167,29 @@ fn a_skip_guard_over_a_literal_list_drops_only_the_listed_rows() -> Result<(), S
 #[test]
 fn refutable_or_unprovable_patterns_stay_unknown() -> Result<(), String> {
     let body = "pub fn reason(x: Option<i32>) -> i32 {\n    match x {\n        Some(0) => 9,\n        Some(v) => v + 1,\n        _ => 0,\n    }\n}\n";
-    // `Some(0)` refutes on its payload: `Some(5)` is not provably selected.
+    // `Some(0)` refutes on its payload. Since #17419 a literal payload is
+    // compared: the equal `Some(0)` selects it, `Some(5)` selects another
+    // arm, and a payload the test does not spell as a literal stays unknown.
     let some_zero = ArmSelector::establish(&arm_probe("Some(0) => 9,", 3), &owner(body, "reason"))
         .ok_or_else(|| "premise: the Some(0) arm is readable".to_string())?;
-    assert!(!some_zero.assertion_selects("assert_eq!(reason(Some(0)), 9);"));
+    assert!(some_zero.assertion_selects("assert_eq!(reason(Some(0)), 9);"));
+    assert!(!some_zero.assertion_selects("assert_eq!(reason(Some(5)), 6);"));
+    assert_eq!(
+        some_zero
+            .observed_inputs(&test_with(
+                "fn t() {\n    assert_eq!(reason(Some(5)), 6);\n}\n"
+            ))
+            .map(|observed| observed.selection),
+        Some(ArmSelection::SelectsOther)
+    );
+    assert_eq!(
+        some_zero
+            .observed_inputs(&test_with(
+                "fn t() {\n    assert_eq!(reason(Some(n)), 9);\n}\n"
+            ))
+            .map(|observed| observed.selection),
+        Some(ArmSelection::Unknown)
+    );
     // RIPR-SPEC-0229 decision 2: a wildcard arm is judged by first
     // match. `Some(5)` is taken by the earlier `Some(v)` arm, `None`
     // falls through to `_`.
@@ -1185,19 +1204,28 @@ fn refutable_or_unprovable_patterns_stay_unknown() -> Result<(), String> {
         Some(ArmSelection::SelectsOther)
     );
     assert!(wildcard.assertion_selects("assert_eq!(reason(None), 0);"));
-    // Only a refutable earlier arm stands before `_`: whether `Some(5)`
-    // reaches `_` depends on a payload this module does not compare.
+    // Only a refutable earlier arm stands before `_`. Its literal payload
+    // is compared (#17419): `Some(5)` passes `Some(0)` and reaches `_`,
+    // `Some(0)` stops at the earlier arm, and an unreadable payload may
+    // stop there or not.
     let refutable = "pub fn reason(x: Option<i32>) -> i32 {\n    match x {\n        Some(0) => 9,\n        _ => 0,\n    }\n}\n";
     let wildcard = ArmSelector::establish(&arm_probe("_ => 0,", 4), &owner(refutable, "reason"))
         .ok_or_else(|| "premise: the wildcard arm is readable".to_string())?;
-    assert_eq!(
-        wildcard
-            .observed_inputs(&test_with(
-                "fn t() {\n    assert_eq!(reason(Some(5)), 0);\n}\n"
-            ))
-            .map(|observed| observed.selection),
-        Some(ArmSelection::Unknown)
-    );
+    for (call, selection) in [
+        ("reason(Some(5))", ArmSelection::Selects),
+        ("reason(Some(0))", ArmSelection::SelectsOther),
+        ("reason(Some(n))", ArmSelection::Unknown),
+    ] {
+        assert_eq!(
+            wildcard
+                .observed_inputs(&test_with(&format!(
+                    "fn t() {{\n    assert_eq!({call}, 0);\n}}\n"
+                )))
+                .map(|observed| observed.selection),
+            Some(selection),
+            "{call}"
+        );
+    }
     // A guarded arm never establishes selection.
     let guarded = "pub fn reason(x: Option<i32>) -> i32 {\n    match x {\n        None if flag() => 0,\n        _ => 1,\n    }\n}\n";
     assert!(
