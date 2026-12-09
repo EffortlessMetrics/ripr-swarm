@@ -17,3 +17,8 @@ The diff changes `scaled = result * 2` to `scaled = result * 3`.
 One `weakly_exposed` finding. No `raise` or `assert` sits at or after the changed line, so the
 exception observer is not applicable and the smoke assertion is the strongest relevant oracle.
 Both tests pass before and after the edit.
+
+## Must Not
+
+- Credit an exception observer for a line no raise can follow.
+- Claim runtime mutation adequacy.
