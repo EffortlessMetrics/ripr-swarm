@@ -1,0 +1,172 @@
+//! Public-API controls for a `return_value` assertion that shares a name with
+//! the changed expression but not the owner call's value (#17327).
+//!
+//! The owner is `pub fn bumped(&self) -> u64 { self.major + 1 }`, changed
+//! from `self.major`. The token `major` names the receiver's field, an input
+//! of the owner. Each case is the whole body of the one test in the crate and
+//! calls the owner directly. A body that drops the call's value and asserts
+//! on `v.major`, or on a local it named `major`, passes for either version, so
+//! the finding must not read `exposed`; a body whose compared operand carries
+//! the call's value keeps `exposed`. Every case writes a small crate and
+//! reads the finding through `check_workspace`.
+//!
+//! Static evidence only: no case here claims a runtime mutation outcome.
+
+use ripr::{CheckInput, Mode, OutputFormat, check_workspace, render_check};
+use serde_json::Value;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn create() -> Result<Self, String> {
+        static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "ripr-return-value-discarded-{}-{}",
+            std::process::id(),
+            SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        // The guard owns only a directory this call created, and owns it
+        // before anything is written inside.
+        std::fs::create_dir(&path).map_err(|error| error.to_string())?;
+        let scratch = Self(path);
+        std::fs::create_dir(scratch.0.join("src")).map_err(|error| error.to_string())?;
+        Ok(scratch)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn return_value_finding(body: &str) -> Result<Value, String> {
+    let scratch = Scratch::create()?;
+    let manifest =
+        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\npublish = false\n";
+    let lib = format!(
+        "pub struct Version {{\n    pub major: u64,\n    pub minor: u64,\n}}\n\nimpl Version {{\n    pub fn bumped(&self) -> u64 {{\n        self.major + 1\n    }}\n}}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    fn t() {{\n        let v = Version {{ major: 1, minor: 2 }};\n        {body}\n    }}\n}}\n"
+    );
+    std::fs::write(scratch.0.join("Cargo.toml"), manifest).map_err(|error| error.to_string())?;
+    std::fs::write(scratch.0.join("src/lib.rs"), lib).map_err(|error| error.to_string())?;
+    let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -8,1 +8,1 @@\n-        self.major\n+        self.major + 1\n";
+    let diff_file = scratch.0.join("change.diff");
+    std::fs::write(&diff_file, diff).map_err(|error| error.to_string())?;
+    let report = check_workspace(CheckInput {
+        root: scratch.0.clone(),
+        diff_file: Some(diff_file),
+        mode: Mode::Fast,
+        format: OutputFormat::Json,
+        include_unchanged_tests: true,
+        ..CheckInput::default()
+    })?;
+    let json: Value = serde_json::from_str(&render_check(&report, &OutputFormat::Json)?)
+        .map_err(|error| error.to_string())?;
+    json["findings"]
+        .as_array()
+        .ok_or("missing findings")?
+        .iter()
+        .find(|finding| finding["probe"]["family"] == "return_value")
+        .cloned()
+        .ok_or_else(|| format!("no return_value finding: {json}"))
+}
+
+fn classification(finding: &Value) -> &str {
+    finding["classification"].as_str().unwrap_or("")
+}
+
+/// The related row for the one test, with the assertion ripr selected.
+fn related_oracle(finding: &Value) -> String {
+    finding["related_tests"]
+        .as_array()
+        .and_then(|rows| rows.first())
+        .map(|row| {
+            format!(
+                "{} via {}",
+                row["oracle"].as_str().unwrap_or(""),
+                row["relation_reason"].as_str().unwrap_or("")
+            )
+        })
+        .unwrap_or_default()
+}
+
+#[test]
+fn a_shared_name_beside_a_discarded_owner_value_is_not_exposed() -> Result<(), String> {
+    let cases = [
+        // The audit's row: the value is dropped, the receiver's field is read.
+        "let _ = v.bumped();\n        assert_eq!(v.major, 1);",
+        // The audit's variant: a local that happens to be called `major`.
+        "let _ = v.bumped();\n        let major = 1;\n        assert_eq!(major, 1);",
+        // A statement call drops the value the same way.
+        "v.bumped();\n        assert_eq!(v.major, 1);",
+        // A path call spelled through the type.
+        "let _ = Version::bumped(&v);\n        assert_eq!(v.major, 1);",
+        // A local named like the owner is not a call of it (review on #17386).
+        "let _ = v.bumped();\n        let bumped = 1;\n        assert_eq!(v.major, bumped);",
+        // A same-named function of another type is not the owner.
+        "struct Other;\n        impl Other {\n            fn bumped(x: u64) -> u64 {\n                x\n            }\n        }\n        let _ = v.bumped();\n        assert_eq!(Other::bumped(v.major), 1);",
+        // The value is stored only after the assertion ran.
+        "let mut major = Vec::new();\n        assert_eq!(major.len() as u64 + v.major, 1);\n        major.push(v.bumped());",
+        // A closure parameter of a closure nothing feeds holds no owner value.
+        "let _ = v.bumped();\n        let _check = |major: u64| assert_eq!(major, 2);\n        assert_eq!(v.major, 1);",
+    ];
+    for body in cases {
+        let finding = return_value_finding(body)?;
+        let class = classification(&finding);
+        if class == "exposed" {
+            return Err(format!(
+                "a body that drops the owner's value read exposed ({}): {body}",
+                related_oracle(&finding)
+            ));
+        }
+        if class != "weakly_exposed" {
+            return Err(format!(
+                "expected weakly_exposed for {body}, found {class}: {finding}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_shared_name_that_carries_the_owner_value_stays_exposed() -> Result<(), String> {
+    let cases = [
+        // The owner's value is bound to a local that shares the token.
+        "let major = v.bumped();\n        assert_eq!(major, 2);",
+        // A macro operand reads the bound value (#5397 wildcard fixtures).
+        "let major = v.bumped();\n        assert!(matches!(major, 2));",
+        // A loop binding is not followed, so it keeps the token reading.
+        "for major in [v.bumped()] {\n            assert_eq!(major, 2);\n        }",
+        // A method call stores the value in its receiver (review on #17386).
+        "let mut major = Vec::new();\n        major.push(v.bumped());\n        assert_eq!(major, vec![2]);",
+        // A `&mut` argument receives the value through a helper.
+        "fn record(out: &mut Vec<u64>, x: u64) {\n            out.push(x);\n        }\n        let mut major = Vec::new();\n        record(&mut major, v.bumped());\n        assert_eq!(major, vec![2]);",
+        // A field assignment stores the value in the record.
+        "let mut r = Version { major: 0, minor: 0 };\n        r.major = v.bumped();\n        assert_eq!(r.major, 2);",
+        // A dropped call beside an assertion that carries a later call.
+        "let _ = v.bumped();\n        assert_eq!(v.major, 1);\n        let major = v.bumped();\n        assert_eq!(major, 2);",
+    ];
+    for body in cases {
+        let finding = return_value_finding(body)?;
+        let class = classification(&finding);
+        if class != "exposed" {
+            return Err(format!(
+                "expected exposed for {body}, found {class} ({}): {finding}",
+                related_oracle(&finding)
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn an_unrelated_field_beside_a_discarded_owner_value_keeps_its_verdict() -> Result<(), String> {
+    // The audit's control: no shared token, so nothing changes.
+    let finding = return_value_finding("let _ = v.bumped();\n        assert_eq!(v.minor, 2);")?;
+    match classification(&finding) {
+        "weakly_exposed" => Ok(()),
+        other => Err(format!("expected weakly_exposed, found {other}: {finding}")),
+    }
+}
