@@ -259,7 +259,7 @@ pub(super) fn why_class_line(finding: &Finding) -> Option<String> {
         let reason = if reach.state == StageState::Unknown && !reach.summary.is_empty() {
             reach.summary.as_str()
         } else {
-            "TypeScript workspace discovery stopped at its scan limit before all tests were read"
+            "TypeScript workspace discovery stopped at its scan limit before it finished looking for tests"
         };
         return Some(format!("Why {}: {reason}", finding.class.plain_label()));
     }
