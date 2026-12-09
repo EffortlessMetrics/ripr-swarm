@@ -608,6 +608,39 @@ fn an_unread_bare_approx_abstains_only_on_a_sub_tolerance_literal_nudge() -> Res
     Ok(())
 }
 
+/// #17881 item 2: outside the read shape, a bare `approx(<number>)` also
+/// abstains when each replaced literal moves by no more than the default
+/// band of the expected value, and keeps the exact reading otherwise.
+#[test]
+fn an_unread_bare_approx_abstains_on_a_literal_move_inside_the_expected_values_band()
+-> Result<(), String> {
+    let edit = |after: &str, tests: &str| {
+        classify(
+            &format!("def band(text):\n    return int(text) * 1000000 + {after}\n"),
+            2,
+            "    return int(text) * 1000000 + 1",
+            tests,
+            true,
+        )
+    };
+    let large = test_module("band", "", "band(\"1\") == pytest.approx(1000001)");
+    // The band of 1000001 is a little over 1.
+    assert_eq!(edit("2", &large)?, UNREAD);
+    assert_eq!(edit("9", &large)?, CREDIT);
+    // A signed expected value has the same band.
+    let negative = test_module("band", "", "band(\"-1\") == pytest.approx(-999999)");
+    assert_eq!(edit("1.5", &negative)?, UNREAD);
+    // A second bare pin with a small expected value narrows the band: that
+    // test rejects the move.
+    let narrowed =
+        format!("{large}\n\ndef test_small():\n    assert band(\"0\") == pytest.approx(1)\n");
+    assert_eq!(edit("2", &narrowed)?, CREDIT);
+    // A named expected value is not read, so the earlier reading stands.
+    let named = test_module("band", "E = 1000001", "band(\"1\") == pytest.approx(E)");
+    assert_eq!(edit("2", &named)?, CREDIT);
+    Ok(())
+}
+
 #[test]
 fn numeric_literals_skip_identifiers_and_read_exponents() {
     use super::approx_band::numeric_literals;

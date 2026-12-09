@@ -1,0 +1,16 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/python_approx_expected_scale_absorbs/input
+config: <cwd>/fixtures/python_approx_expected_scale_absorbs/input/ripr.toml
+
+Summary: 0 changed behaviors checked
+
+Changed file(s) by language: python = 1
+
+Analysis outcome: limitations below (analysis incomplete)
+  Zero findings is not a clean result because the analyzed scope is incomplete.
+  Limitation: part of the analysis failed during language analysis; file: scale.py; affected items: 1; scale.py: Python source identity context was unavailable or did not match the diff; findings for this file were withheld; recovery: inspect the failure — Restore matching, lexable Python source for the diff and re-run the analysis.
+
+No findings reported: the analysis was incomplete, so this is not a clean result.
+
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. An empty result here is NOT a clean Rust-grade result.

@@ -1510,9 +1510,19 @@ mutant calibrates the rule; ripr reports only the static shape.
     relative or absolute change is at most `1e-3`, or an added or removed
     literal of magnitude at most `1e-3` (`+ 1e-9`, `+ 0` to `+ 1e-9`,
     `3.14159265` to `3.14159266`).
+    It abstains the same way when every changed numeric literal is
+    replaced one for one and moves by no more than the default band of
+    the pinned expected value, `max(1e-6 * |expected|, 1e-12)`, taking
+    the narrowest band when several tests pin a bare `approx` (#17881):
+    `+ 1` to `+ 2` under `approx(1000001)`. This needs every such
+    `approx` argument to be one plain decimal literal; a named or
+    computed expected value leaves the reading as it was.
     Any other edit keeps rule 12's exact-value reading, so example 7
-    (`+ 1` to `+ 2`) stays `exposed`. `python_approx_default_band_absorbs`
-    pins the false exposed this replaces.
+    (`+ 1` to `+ 2` under `approx(2.0)`) stays `exposed`.
+    `python_approx_default_band_absorbs` and
+    `python_approx_expected_scale_absorbs` pin the false exposed this
+    replaces; `python_approx_expected_scale_rejects` keeps the `+ 9`
+    edit `exposed`.
 22. **A `caplog.text` membership check on a changed log call is
     evaluated where it is decidable, else abstains.** When the changed
     line is a logging call (`<receiver>.debug`, `.info`, `.warning`,

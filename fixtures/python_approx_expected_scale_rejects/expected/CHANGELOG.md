@@ -1,0 +1,13 @@
+# Golden Output Changes
+
+## Pending — python_approx_expected_scale_rejects (1)
+
+Reason:
+RIPR-SPEC-0238: a bare pytest.approx band is scaled by its expected value (#17881)
+
+Command:
+`cargo xtask goldens bless python_approx_expected_scale_rejects --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
