@@ -587,7 +587,11 @@ mod tests {
         let mut wrong_owner = contract.clone();
         wrong_owner["required_on_complete_success"][0]["producer_source"] =
             json!(".ci/contabo-result.sh");
-        assert!(bind_members(&root, &wrong_owner).is_err());
+        let error = bind_members(&root, &wrong_owner)
+            .err()
+            .ok_or("wrong owner accepted")?;
+        assert!(error.contains("absent from its real producer"), "{error}");
+        assert!(error.contains(".ci/contabo-result.sh"), "{error}");
         let mut duplicate = contract.clone();
         let first = duplicate["required_on_complete_success"][0]["members"][0].clone();
         duplicate["required_on_complete_success"][0]["members"]
@@ -1045,6 +1049,41 @@ mod tests {
     }
 
     #[test]
+    fn wrong_toolchain_or_missing_component_is_not_a_test_skip() {
+        let mut calls = 0;
+        assert_eq!(
+            prepare_matching_llvm("1.95.0", "1.98.1", |_, _| {
+                calls += 1;
+                Ok(String::new())
+            })
+            .err()
+            .as_deref(),
+            Some("LLVM setup requires the exact repository-selected Rust toolchain")
+        );
+        assert_eq!(calls, 0);
+        assert_eq!(
+            prepare_matching_llvm("1.95.0", "1.95.0", |_, _| {
+                calls += 1;
+                Err("component unavailable".into())
+            })
+            .err()
+            .as_deref(),
+            Some("component unavailable")
+        );
+        assert_eq!(
+            calls, 1,
+            "setup failure must stop before any compiler/test probe"
+        );
+    }
+}
+
+// Controls that run the owned Bash command contract through a real shell and
+// child process are Linux-only (the owned Contabo route is Linux/Bash).
+#[cfg(all(test, target_os = "linux"))]
+mod linux_shell_tests {
+    use super::*;
+    // Uses an absolute POSIX sysroot and a Linux target triple; not host-neutral.
+    #[test]
     fn matching_llvm_is_installed_before_the_native_probe() -> Result<(), String> {
         let mut installed = false;
         let mut commands = Vec::new();
@@ -1082,40 +1121,6 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn wrong_toolchain_or_missing_component_is_not_a_test_skip() {
-        let mut calls = 0;
-        assert_eq!(
-            prepare_matching_llvm("1.95.0", "1.98.1", |_, _| {
-                calls += 1;
-                Ok(String::new())
-            })
-            .err()
-            .as_deref(),
-            Some("LLVM setup requires the exact repository-selected Rust toolchain")
-        );
-        assert_eq!(calls, 0);
-        assert_eq!(
-            prepare_matching_llvm("1.95.0", "1.95.0", |_, _| {
-                calls += 1;
-                Err("component unavailable".into())
-            })
-            .err()
-            .as_deref(),
-            Some("component unavailable")
-        );
-        assert_eq!(
-            calls, 1,
-            "setup failure must stop before any compiler/test probe"
-        );
-    }
-}
-
-// Controls that run the owned Bash command contract through a real shell and
-// child process are Linux-only (the owned Contabo route is Linux/Bash).
-#[cfg(all(test, target_os = "linux"))]
-mod linux_shell_tests {
-    use super::*;
     #[test]
     fn terminal_receipt_retains_native_failure_and_refuses_prior_attempt() -> Result<(), String> {
         let step = Step {
