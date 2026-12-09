@@ -13387,7 +13387,9 @@ fn literal_projection_message(message: &[&str]) -> bool {
                 .contains(['{', '}'])
     }
     fn literal(text: &str) -> bool {
-        is_numeric_literal(text) || is_string_literal(text) || matches!(text, "true" | "false")
+        (text.as_bytes().first().is_some_and(u8::is_ascii_digit) && is_numeric_literal(text))
+            || is_string_literal(text)
+            || matches!(text, "true" | "false")
     }
     let Some((format, values)) = message.split_first() else {
         return false;
