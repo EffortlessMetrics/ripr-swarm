@@ -10767,7 +10767,14 @@ fn classify_resolved_owner_once(
     // when its overall-strongest assertion is wrong-family (anti-over-correction).
     // RIPR-SPEC-0243 rule 4: an error payload that passes on both versions
     // of the changed line reads `broad_error` / weak for this change.
-    let changed_fields = ts_changed_object_fields(old_line_text, line_text);
+    let changed_fields = ts_changed_object_fields(old_line_text, line_text).or_else(|| {
+        ts_changed_multiline_object_fields(
+            owner.source_text.as_deref(),
+            line.checked_sub(owner.source_start_line()),
+            old_line_text,
+            line_text,
+        )
+    });
     let unchanged_shorthand = ts_unchanged_shorthand_sibling(old_line_text, line_text);
     let changed_field = changed_fields
         .as_ref()
