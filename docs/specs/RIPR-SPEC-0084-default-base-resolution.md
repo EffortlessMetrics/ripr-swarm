@@ -115,7 +115,7 @@ returns a named, actionable `Err` rather than a raw git error or a silent
 empty result. The message is:
 
 ```
-could not resolve a default base (no origin/main, origin/master, or local main/master found).<context> Pass `--base <ref>` to diff against a specific ref, or run `ripr pilot --root .` for whole-repository exploration.
+could not resolve a default base (no origin/main, origin/master, or local main/master found).<context> Pass `--base <ref>` to diff against a specific ref, set `analysis.base_ref` under `[analysis]` in ripr.toml to keep one, or run `ripr pilot --root .` for whole-repository exploration.
 ```
 
 `<context>` is empty or one sentence naming the repository fact that
@@ -384,7 +384,10 @@ CI is not a tier: a pull-request job resolves the same default as a local run
 (#17756). A configured ref that names no commit is refused, never replaced by
 the candidate search: the `base_unresolvable` message names the
 `analysis.base_ref` key and `ripr.toml`, and gives the literal next steps
-(`git fetch origin <branch>`, correct or remove the key, or pass `--base`).
+(`git fetch origin <branch>` for an `origin/<branch>` value; for a bare name
+`git fetch origin <branch>:<branch>` or `analysis.base_ref = "origin/<branch>"`;
+correct or remove the key; or pass `--base`). The message says the value came
+from `ripr.toml` but does not print the file's path.
 When `ripr check` uses the configured base it prints one stderr line saying
 the base came from `analysis.base_ref` in `ripr.toml`; stdout and machine
 formats are unchanged. A `ripr.toml` that is discovered but cannot be used (a

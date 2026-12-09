@@ -1311,9 +1311,12 @@ When no `--base` or `--diff` names a comparison base, `ripr check`, `pilot`,
 An explicit `--base`/`--diff` (or the editor's `baseRef` setting) always wins.
 CI does not choose a base: a pull-request job uses the same default as a local
 run (#17756). A configured ref that does not resolve is refused, never skipped
-for the automatic search: the message names `analysis.base_ref` and the
-`ripr.toml` that sets it, and says to run `git fetch origin <branch>` or to
-correct or remove the key. `ripr check` prints one stderr line naming the base
+for the automatic search: the message names `analysis.base_ref` and says it
+came from `ripr.toml` (it does not print the file's path), and gives a repair:
+`git fetch origin <branch>` for an `origin/<branch>` value, or for a bare name
+`git fetch origin <branch>:<branch>` or `analysis.base_ref = "origin/<branch>"`,
+plus correcting or removing the key. When no base resolves automatically, the
+refusal also points at `analysis.base_ref` as the persistent fix. `ripr check` prints one stderr line naming the base
 and the `ripr.toml` key when the configured base is in use.
 
 ```toml

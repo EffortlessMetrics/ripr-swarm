@@ -135,6 +135,11 @@ fn trunk_without_the_key_has_no_default_base() -> Result<(), String> {
         "{}",
         text(&out.stderr)
     );
+    assert!(
+        text(&out.stderr).contains("set `analysis.base_ref` under `[analysis]` in ripr.toml"),
+        "{}",
+        text(&out.stderr)
+    );
     Ok(())
 }
 
@@ -206,7 +211,14 @@ fn unresolvable_configured_ref_refuses_naming_the_key() -> Result<(), String> {
     assert_eq!(out.status.code(), Some(2), "{stdout}\n{stderr}");
     assert!(stderr.contains("analysis.base_ref"), "{stderr}");
     assert!(stderr.contains("ripr.toml"), "{stderr}");
-    assert!(stderr.contains("git fetch origin release"), "{stderr}");
+    assert!(
+        stderr.contains("git fetch origin release:release"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("analysis.base_ref = \"origin/release\""),
+        "{stderr}"
+    );
     assert!(stderr.contains("--base <ref>"), "{stderr}");
     assert!(!stdout.contains("base main"), "{stdout}");
     Ok(())

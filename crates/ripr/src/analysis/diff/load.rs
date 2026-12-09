@@ -1542,8 +1542,8 @@ fn resolve_default_base_typed(
     // not run because there was no base to diff against.
     Err(CoreError::base_unresolvable(format!(
         "could not resolve a default base (no origin/main, origin/master, or local main/master \
-         found).{} Pass `--base <ref>` to diff against a specific ref, or run \
-         `{}` for whole-repository exploration.",
+         found).{} Pass `--base <ref>` to diff against a specific ref, set `analysis.base_ref` under \
+         `[analysis]` in ripr.toml to keep one, or run `{}` for whole-repository exploration.",
         default_base_failure_context(root, git_timeout),
         crate::domain::WHOLE_REPO_PILOT_COMMAND,
     )))
@@ -1554,15 +1554,24 @@ fn resolve_default_base_typed(
 /// fetch command is offered only for a plain branch spelling, so the advice
 /// never carries shell metacharacters.
 fn configured_base_unresolved_message(configured: &str) -> String {
-    let branch = configured.strip_prefix("origin/").unwrap_or(configured);
+    let qualified = configured.strip_prefix("origin/");
+    let branch = qualified.unwrap_or(configured);
     let plain = !branch.is_empty()
         && branch
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'/' | b'-'));
-    let fetch = if plain {
+    // `git fetch origin <b>` only updates `origin/<b>`, so it repairs an
+    // `origin/<b>` spelling; a bare name needs a local branch or the
+    // remote-tracking spelling.
+    let fetch = if !plain {
+        String::new()
+    } else if qualified.is_some() {
         format!("Run `git fetch origin {branch}` to fetch it, or ")
     } else {
-        String::new()
+        format!(
+            "Run `git fetch origin {branch}:{branch}` to create a local `{branch}` branch, or \
+             set `analysis.base_ref = \"origin/{branch}\"` after `git fetch origin {branch}`, or "
+        )
     };
     format!(
         "could not resolve `analysis.base_ref = \"{}\"` from ripr.toml to a commit \
