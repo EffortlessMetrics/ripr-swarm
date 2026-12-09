@@ -55,19 +55,20 @@ pub(super) fn changed_property_names(
     } else {
         changed_fields.iter().map(|f| f.key.clone()).collect()
     };
-    if !returns_collection_literal(line_text) {
+    if line_computes_a_length(line_text) {
         keys.push("length".to_string());
     }
     keys
 }
 
-/// `return "ab"`, `return [1, 2]`, `return \`ab\``: a returned string or array literal.
-fn returns_collection_literal(line_text: &str) -> bool {
-    let trimmed = line_text.trim_start();
-    let Some(rest) = trimmed.strip_prefix("return") else {
-        return false;
-    };
-    rest.starts_with(char::is_whitespace) && rest.trim_start().starts_with(['\'', '"', '`', '['])
+/// The changed line calls a method whose result length is the point of the
+/// call (`id.slice(1)`). Anything else (a literal swap, `padStart`, a ternary)
+/// may keep the length, so `.length` is no witness there (fail closed).
+fn line_computes_a_length(line_text: &str) -> bool {
+    let masked = ts_mask_literals_and_comments(line_text);
+    [".slice(", ".substring(", ".substr(", ".splice(", ".concat(", ".repeat(", ".filter("]
+        .iter()
+        .any(|call| masked.contains(call))
 }
 
 fn literal_keys(line_text: &str) -> Vec<String> {
@@ -480,6 +481,8 @@ mod tests {
         assert!(names("  return id.slice(1)").contains(&"length".to_string()));
         assert!(!names("  return \"cd\";").contains(&"length".to_string()));
         assert!(!names("  return [3, 4];").contains(&"length".to_string()));
+        assert!(!names("  return String(n + 1).padStart(2);").contains(&"length".to_string()));
+        assert!(!names("  return n > 0 ? a : b;").contains(&"length".to_string()));
         assert!(names("  return { retries: 2, v }").contains(&"retries".to_string()));
     }
 

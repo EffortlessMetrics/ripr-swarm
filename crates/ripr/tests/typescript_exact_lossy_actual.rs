@@ -219,6 +219,12 @@ fn a_property_read_that_the_edit_keeps_is_no_witness() -> Result<(), String> {
             "'cd'",
         ),
         (
+            "len-padded",
+            "assert.strictEqual(score(1).length, 2);",
+            "String(n).padStart(2)",
+            "String(n + 1).padStart(2)",
+        ),
+        (
             "len-alias",
             "const n = score(1).length; assert.strictEqual(n, 2);",
             "'ab'",

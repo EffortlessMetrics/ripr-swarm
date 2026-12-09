@@ -1930,9 +1930,12 @@ owner call (or a bare owner value) behind `await`, parentheses, a non-null `!`,
 read of the changed field of the returned object literal (`score(1).retries`
 while the edit moves `retries`). Any other property read is a
 projection the edit may keep and reads weak; `.length` counts as moved by the
-edit unless the line swaps one returned string or array literal for another
-(`"ab"` to `"cd"`), where whether the length is kept is the #17980 literal-collapse
-judgment and this rule refuses it (`nanoid().length` after `return id` becomes
+edit only when the changed line calls a length-changing method (`.slice(`,
+`.substring(`, `.substr(`, `.splice(`, `.concat(`, `.repeat(`, `.filter(`), and not
+for a swap of one returned literal for another (`"ab"` to `"cd"`, where whether
+the length is kept is the #17980 literal-collapse judgment) or a method that may
+keep it (`padStart`); the method list is a heuristic, not proof the length moved
+(`nanoid().length` after `return id` becomes
 `return id.slice(1)` stays `exposed`). A comparison, `typeof`, unary or
 arithmetic operator, ternary, `Math.*`, `String()` / `Number()`, a `.length`
 of a converted value, indexing, `.includes` or any other call around the owner reads
