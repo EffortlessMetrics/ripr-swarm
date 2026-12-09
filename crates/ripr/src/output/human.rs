@@ -391,17 +391,17 @@ fn no_findings_line(output: &CheckOutput) -> &'static str {
         _ if no_source_examined(output) => {
             "Nothing to check: no changed source file in a language ripr analyzes was available, so ripr examined no behavior.\n"
         }
-        // #18038: every changed Rust file is test, bench or example code;
+        // #18038, #18053, #18055: every changed source file is test code;
         // name that instead of a bare "checked no changed behavior".
         _ if evidence_only_change(output) => {
-            "Nothing to check: every changed Rust file in scope is test, bench or example code (or outside a Cargo source layout), so ripr examined no production behavior.\n"
+            "Nothing to check: every changed source file in scope is test code (test, bench or example files, inline test modules, or files outside a source layout), so ripr examined no production behavior.\n"
         }
         _ => "No findings: ripr checked no changed behavior.\n",
     }
 }
 
-/// Whether the producer disclosed that every changed Rust file is test,
-/// bench or example code (#18038).
+/// Whether the producers disclosed that every changed source file is test
+/// code (#18038, #18053, #18055).
 fn evidence_only_change(output: &CheckOutput) -> bool {
     output.analysis_outcome.as_ref().is_some_and(|outcome| {
         outcome.limitations.iter().any(|limitation| {

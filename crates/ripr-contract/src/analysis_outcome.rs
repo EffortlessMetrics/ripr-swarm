@@ -249,7 +249,7 @@ impl AnalysisLimitationKind {
                 "verifier-only contract or proof text changed; ripr does not evaluate it"
             }
             Self::EvidenceOnlyChange => {
-                "every changed Rust file in scope is test, bench, example or non-`src` code"
+                "every changed source file in scope is test code (test, bench or example files, inline test code, or files outside a source layout)"
             }
             Self::UnevaluatedCondition => {
                 "a test or credited assertion sits under a condition static analysis cannot evaluate"

@@ -3453,7 +3453,7 @@ impl RustAdapter {
         // absent or unnameable). When every changed file is evidence by role,
         // the run names them instead of reading "no changed behavior" with no
         // reason.
-        let mut evidence_only_files: Vec<(String, workspace::SourceRole)> = Vec::new();
+        let mut evidence_only_files: Vec<(String, EvidenceOnlyRole)> = Vec::new();
         // A bounded partition left changed files out, and a generated file is
         // skipped before this loop: either way a changed Rust file is not
         // seen here, so "every changed file is evidence" cannot be claimed.
@@ -3502,13 +3502,16 @@ impl RustAdapter {
                 } else {
                     evidence_only_files.push((
                         changed.path.to_string_lossy().replace('\\', "/"),
-                        workspace::classify_with(&changed.path, &source_role_context),
+                        EvidenceOnlyRole::File(workspace::classify_with(
+                            &changed.path,
+                            &source_role_context,
+                        )),
                     ));
                 }
                 continue;
             }
-            any_non_evidence_file = true;
             if absent {
+                any_non_evidence_file = true;
                 continue;
             }
             // RIPR-SPEC-0367: lines changed inside a proof harness seed no
@@ -3535,6 +3538,7 @@ impl RustAdapter {
             if single_file_patch
                 && classify::reversed_integer_guard(&options.root, changed, &index).is_some()
             {
+                any_non_evidence_file = true;
                 continue;
             }
             let probes = analysis_probes::probes_for_file_with_relations(
@@ -3545,6 +3549,19 @@ impl RustAdapter {
             );
             if !probes.is_empty() {
                 files_with_findings.insert(changed.path.clone());
+            }
+            // #18055: a production file whose changed lines all sit in inline
+            // test code (`#[cfg(test)]` modules, `#[test]` fns) seeds nothing
+            // for the same reason a test file does; name it beside them.
+            match (probes.is_empty() && verification_lines == 0)
+                .then(|| analysis_probes::changed_lines_only_in_test_code(&index, changed))
+                .flatten()
+            {
+                Some(lines) => evidence_only_files.push((
+                    changed.path.to_string_lossy().replace('\\', "/"),
+                    EvidenceOnlyRole::InlineTestLines(lines),
+                )),
+                None => any_non_evidence_file = true,
             }
             for seeded in probes {
                 seeded.record_span(&mut parser_spans);
@@ -4431,72 +4448,85 @@ fn verification_only_limitation(
     ))
 }
 
+/// Why a changed Rust file seeded no probe and reads as test evidence
+/// (#18038, #18055).
+enum EvidenceOnlyRole {
+    /// The whole file is test, bench, example or loose evidence by role.
+    File(workspace::SourceRole),
+    /// A production file whose changed lines all sit in inline test code;
+    /// carries how many changed lines that was.
+    InlineTestLines(usize),
+}
+
 /// One aggregate disclosure for a run whose changed Rust files are all test,
-/// bench or example code, or loose files outside any `src` layout (#18038).
+/// bench or example code, loose files outside any `src` layout (#18038), or
+/// production files whose edit stayed inside inline test code (#18055).
 /// ripr reads those as test evidence for production code and seeds no probe
 /// from them, so the run checked no behavior. The disclosure says so and
 /// names the files, so the empty result does not read as "checked and
 /// clean". It is not an incomplete analysis: the whole changed scope was read.
 fn evidence_only_limitation(
-    files: &[(String, workspace::SourceRole)],
+    files: &[(String, EvidenceOnlyRole)],
 ) -> Result<Option<crate::analysis_outcome::AnalysisLimitation>, String> {
-    use crate::analysis_outcome::{
-        AnalysisLimitation, AnalysisLimitationKind, AnalysisRecovery, AnalysisRecoveryKind,
-        AnalysisStage,
-    };
     use workspace::SourceRole;
-    if files.is_empty() {
-        return Ok(None);
-    }
+    let role_count = |role: SourceRole| {
+        files
+            .iter()
+            .filter(|(_, file)| matches!(file, EvidenceOnlyRole::File(found) if *found == role))
+            .count()
+    };
+    let inline_files = files
+        .iter()
+        .filter(|(_, file)| matches!(file, EvidenceOnlyRole::InlineTestLines(_)))
+        .count();
+    let inline_lines: usize = files
+        .iter()
+        .map(|(_, file)| match file {
+            EvidenceOnlyRole::InlineTestLines(lines) => *lines,
+            EvidenceOnlyRole::File(_) => 0,
+        })
+        .sum();
     let mut kinds = Vec::new();
-    for (label, matches) in [
-        ("test", &[SourceRole::TestEvidence][..]),
-        ("bench", &[SourceRole::BenchEvidence][..]),
-        ("example", &[SourceRole::ExampleEvidence][..]),
+    for (label, count) in [
+        ("test", role_count(SourceRole::TestEvidence)),
+        ("bench", role_count(SourceRole::BenchEvidence)),
+        ("example", role_count(SourceRole::ExampleEvidence)),
         (
             "outside a Cargo source layout",
-            &[SourceRole::FixtureOrReceiptEvidence][..],
+            role_count(SourceRole::FixtureOrReceiptEvidence),
         ),
     ] {
-        let count = files
-            .iter()
-            .filter(|(_, role)| matches.contains(role))
-            .count();
         if count > 0 {
             kinds.push(format!("{label}: {count}"));
         }
     }
+    if inline_files > 0 {
+        kinds.push(format!(
+            "inline test code: {inline_files} file(s), {inline_lines} line(s)"
+        ));
+    }
+    let wording = if inline_files > 0 {
+        crate::analysis::evidence_only::EvidenceOnlyWording {
+            language: "Rust",
+            every_file_is: "is test, bench or example code, sits outside a Cargo source \
+                            layout, or changed only inside inline test code (`#[cfg(test)]` \
+                            modules or `#[test]` functions)",
+            files_are: "are test, bench or example code, sit outside a Cargo source layout, \
+                        or changed only inside inline test code",
+        }
+    } else {
+        crate::analysis::evidence_only::EvidenceOnlyWording {
+            language: "Rust",
+            every_file_is: "is test, bench or example code, or sits outside a Cargo source \
+                            layout",
+            files_are: "are test, bench or example code or sit outside a Cargo source layout",
+        }
+    };
     let paths = files
         .iter()
         .map(|(path, _)| path.clone())
         .collect::<Vec<_>>();
-    let listed = crate::analysis::pipeline::bounded_path_listing(&paths);
-    Ok(Some(
-        AnalysisLimitation::new(
-            AnalysisLimitationKind::EvidenceOnlyChange,
-            AnalysisStage::ProbeGeneration,
-            AnalysisRecovery::new(
-                AnalysisRecoveryKind::InspectFailure,
-                "Every changed Rust file in scope is test, bench or example code, or sits \
-                 outside a Cargo source layout, so ripr had no production behavior to \
-                 check; it reads these files as test evidence. To check whether these \
-                 tests notice a production change, rerun with a base before that change \
-                 (`ripr check --base <commit before the change>`).",
-            )?,
-        )
-        .with_affected_items(files.len() as u64)?
-        .with_detail(
-            format!(
-                "{} changed Rust file(s) in scope are test, bench or example code or sit \
-                 outside a Cargo source layout ({}), so they seed no probe: {listed}",
-                files.len(),
-                kinds.join(", ")
-            )
-            .chars()
-            .take(crate::analysis_outcome::MAX_ANALYSIS_LIMITATION_DETAIL_CHARS)
-            .collect::<String>(),
-        )?,
-    ))
+    crate::analysis::evidence_only::evidence_only_limitation(&wording, &paths, &kinds)
 }
 
 /// One typed limitation per changed Rust file whose facts came from the

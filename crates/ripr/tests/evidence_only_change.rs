@@ -7,6 +7,12 @@
 //! which every format rendered like an all-clear. The producer now attaches an
 //! advisory `evidence_only_change` disclosure, and each format shows it. A
 //! diff that also changes a production file is left alone.
+//!
+//! #18055 extends it to a production file whose changed lines all sit in
+//! inline test code, and #18053 to Python and TypeScript test files. The run
+//! keeps the disclosure only when every language with changed files vouched
+//! for it, so a test edit beside another language's production edit, or a
+//! deleted source file, never reads as "only tests changed".
 
 use serde_json::Value;
 use std::fs;
@@ -55,6 +61,20 @@ struct Fixture {
 impl Fixture {
     /// A one-crate workspace holding `src/lib.rs` plus each edit's new text.
     fn new(edits: &[Edit<'_>]) -> Result<Self, String> {
+        Self::with_files(edits, &[])
+    }
+
+    /// Like [`Fixture::new`], plus unchanged `files` written before the edits.
+    fn with_files(edits: &[Edit<'_>], files: &[(&str, &str)]) -> Result<Self, String> {
+        let diff = edits.iter().map(section).collect::<String>();
+        let mut all = files.to_vec();
+        all.extend(edits.iter().map(|edit| (edit.path, edit.new)));
+        Self::raw(&all, &diff)
+    }
+
+    /// The workspace holding `files` (after `Cargo.toml` and `src/lib.rs`,
+    /// which a listed file may replace) and `diff` as the change.
+    fn raw(files: &[(&str, &str)], diff: &str) -> Result<Self, String> {
         let base = std::env::temp_dir().join(format!(
             "ripr-evidence-only-{}-{}",
             std::process::id(),
@@ -71,12 +91,10 @@ impl Fixture {
         };
         write(&root.join("Cargo.toml"), MANIFEST)?;
         write(&root.join("src/lib.rs"), LIB)?;
-        let mut diff = String::new();
-        for edit in edits {
-            write(&root.join(edit.path), edit.new)?;
-            diff.push_str(&section(edit));
+        for (path, text) in files {
+            write(&root.join(path), text)?;
         }
-        write(&base.join("change.diff"), &diff)?;
+        write(&base.join("change.diff"), diff)?;
         Ok(Self { base })
     }
 
@@ -160,7 +178,7 @@ fn a_test_only_change_names_why_nothing_was_checked_in_every_format() -> Result<
     let human = fixture.run("human")?;
     assert!(
         human.contains(
-            "Nothing to check: every changed Rust file in scope is test, bench or example code (or outside a Cargo source layout), so ripr examined no production behavior."
+            "Nothing to check: every changed source file in scope is test code (test, bench or example files, inline test modules, or files outside a source layout), so ripr examined no production behavior."
         ),
         "{human}"
     );
@@ -361,5 +379,222 @@ fn a_path_filter_scopes_the_claim_to_the_requested_files() -> Result<(), String>
     assert_eq!(disclosed.len(), 1, "{json}");
     let detail = disclosed[0]["bounded_detail"].as_str().unwrap_or_default();
     assert!(detail.contains("in scope"), "{detail}");
+    Ok(())
+}
+
+const INLINE_OLD: &str = "pub fn f(x: i32) -> bool {\n    x > 1\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {\n        assert!(super::f(11));\n    }\n}\n";
+const INLINE_NEW: &str = "pub fn f(x: i32) -> bool {\n    x > 1\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {\n        assert!(super::f(12));\n    }\n}\n";
+
+#[test]
+fn an_edit_only_inside_an_inline_test_module_is_named() -> Result<(), String> {
+    let fixture = Fixture::new(&[Edit {
+        path: "src/lib.rs",
+        old: INLINE_OLD,
+        new: INLINE_NEW,
+    }])?;
+    let json = fixture.json()?;
+    assert_eq!(outcome_kind(&json), "no_behavioral_candidates", "{json}");
+    assert_eq!(json["analysis_outcome"]["analysis_complete"], true);
+    let disclosed = evidence_only(&json);
+    assert_eq!(disclosed.len(), 1, "{json}");
+    let detail = disclosed[0]["bounded_detail"].as_str().unwrap_or_default();
+    assert!(
+        detail.contains("(inline test code: 1 file(s), 2 line(s))"),
+        "{detail}"
+    );
+    assert!(detail.ends_with(": src/lib.rs"), "{detail}");
+    let agent = fixture.run("agent")?;
+    assert!(agent.contains("\nnote=evidence_only_change|"), "{agent}");
+    assert!(
+        agent.contains("inline test code (`#[cfg(test)]` modules or `#[test]` functions)"),
+        "{agent}"
+    );
+    Ok(())
+}
+
+#[test]
+fn adding_a_whole_inline_test_module_is_named() -> Result<(), String> {
+    let base = "pub fn f(x: i32) -> bool {\n    x > 1\n}\n";
+    let diff = format!(
+        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,3 +1,10 @@\n{}+\n+#[cfg(test)]\n+mod tests {{\n+    #[test]\n+    fn t() {{ assert!(super::f(11)); }}\n+}}\n+\n",
+        base.lines()
+            .map(|line| format!(" {line}\n"))
+            .collect::<String>()
+    );
+    let new = format!(
+        "{base}\n#[cfg(test)]\nmod tests {{\n    #[test]\n    fn t() {{ assert!(super::f(11)); }}\n}}\n\n"
+    );
+    let fixture = Fixture::raw(&[("src/lib.rs", &new)], &diff)?;
+    let json = fixture.json()?;
+    let disclosed = evidence_only(&json);
+    assert_eq!(disclosed.len(), 1, "{json}");
+    assert_eq!(disclosed[0]["affected_items"], 1);
+    Ok(())
+}
+
+#[test]
+fn a_production_line_beside_an_inline_test_edit_adds_no_disclosure() -> Result<(), String> {
+    let fixture = Fixture::new(&[Edit {
+        path: "src/lib.rs",
+        old: INLINE_OLD,
+        new: &INLINE_NEW.replace("x > 1", "x >= 1"),
+    }])?;
+    let json = fixture.json()?;
+    assert!(evidence_only(&json).is_empty(), "{json}");
+    assert_ne!(json["findings"].as_array().map(Vec::len), Some(0), "{json}");
+    Ok(())
+}
+
+#[test]
+fn a_production_item_deleted_just_above_a_test_fn_is_not_test_code() -> Result<(), String> {
+    // The removed line's new-side position is the `#[test] fn` line, which
+    // the test fn owns; only its earlier neighbour shows it was production.
+    let new =
+        "pub fn f(x: i32) -> bool {\n    x > 1\n}\n#[test] fn t() {\n    assert!(f(11));\n}\n";
+    let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,5 +1,4 @@\n pub fn f(x: i32) -> bool {\n     x > 1\n }\n-pub use std::fmt::Debug;\n #[test] fn t() {\n";
+    let fixture = Fixture::raw(&[("src/lib.rs", new)], diff)?;
+    let json = fixture.json()?;
+    assert_eq!(outcome_kind(&json), "no_behavioral_candidates", "{json}");
+    assert!(evidence_only(&json).is_empty(), "{json}");
+    Ok(())
+}
+
+#[test]
+fn a_production_item_deleted_just_above_a_test_module_is_not_test_code() -> Result<(), String> {
+    // `use` lines seed no probe, so only the removed-line rule keeps this
+    // deletion from reading as an inline test edit.
+    let new = "pub fn f(x: i32) -> bool {\n    x > 1\n}\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {\n        assert!(super::f(11));\n    }\n}\n";
+    let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,6 +1,5 @@\n pub fn f(x: i32) -> bool {\n     x > 1\n }\n-pub use std::fmt::Debug;\n #[cfg(test)]\n mod tests {\n";
+    let fixture = Fixture::raw(&[("src/lib.rs", new)], diff)?;
+    let json = fixture.json()?;
+    assert_eq!(outcome_kind(&json), "no_behavioral_candidates", "{json}");
+    assert!(evidence_only(&json).is_empty(), "{json}");
+    Ok(())
+}
+
+const PY_PROD: &str = "def f(x):\n    return x > 1\n";
+const PY_TEST_OLD: &str = "from m import f\n\ndef test_f():\n    assert f(6)\n";
+const PY_TEST_NEW: &str = "from m import f\n\ndef test_f():\n    assert f(7)\n";
+
+#[test]
+fn a_python_test_only_change_is_named() -> Result<(), String> {
+    let fixture = Fixture::with_files(
+        &[Edit {
+            path: "test_m.py",
+            old: PY_TEST_OLD,
+            new: PY_TEST_NEW,
+        }],
+        &[("m.py", PY_PROD)],
+    )?;
+    let json = fixture.json()?;
+    assert_eq!(outcome_kind(&json), "no_behavioral_candidates", "{json}");
+    let disclosed = evidence_only(&json);
+    assert_eq!(disclosed.len(), 1, "{json}");
+    let detail = disclosed[0]["bounded_detail"].as_str().unwrap_or_default();
+    assert!(
+        detail.starts_with("1 changed Python file(s) in scope are test files (test: 1)"),
+        "{detail}"
+    );
+    assert!(detail.ends_with(": test_m.py"), "{detail}");
+    let agent = fixture.run("agent")?;
+    assert!(agent.contains("\nnote=evidence_only_change|"), "{agent}");
+    Ok(())
+}
+
+#[test]
+fn a_typescript_test_only_change_is_named() -> Result<(), String> {
+    let fixture = Fixture::with_files(
+        &[Edit {
+            path: "web/m.test.ts",
+            old: "import { f } from \"./m\";\ntest(\"f\", () => {\n  expect(f(6)).toBe(true);\n});\n",
+            new: "import { f } from \"./m\";\ntest(\"f\", () => {\n  expect(f(7)).toBe(true);\n});\n",
+        }],
+        &[
+            (
+                "ripr.toml",
+                "[languages]\nenabled = [\"rust\", \"typescript\"]\n",
+            ),
+            ("package.json", "{\"name\":\"fx\",\"version\":\"1.0.0\"}\n"),
+            (
+                "web/m.ts",
+                "export function f(x: number): boolean {\n  return x > 1;\n}\n",
+            ),
+        ],
+    )?;
+    let json = fixture.json()?;
+    assert_eq!(outcome_kind(&json), "no_behavioral_candidates", "{json}");
+    let disclosed = evidence_only(&json);
+    assert_eq!(disclosed.len(), 1, "{json}");
+    let detail = disclosed[0]["bounded_detail"].as_str().unwrap_or_default();
+    assert!(
+        detail.starts_with("1 changed TypeScript/JavaScript file(s) in scope are test files"),
+        "{detail}"
+    );
+    assert!(detail.ends_with(": web/m.test.ts"), "{detail}");
+    Ok(())
+}
+
+#[test]
+fn a_python_test_edit_beside_an_unprobed_rust_production_edit_adds_no_disclosure()
+-> Result<(), String> {
+    // The Rust edit seeds no probe (a `use` line) and the Python edit is a
+    // test: the Python adapter alone would vouch, but the run must not.
+    let fixture = Fixture::with_files(
+        &[
+            Edit {
+                path: "test_m.py",
+                old: PY_TEST_OLD,
+                new: PY_TEST_NEW,
+            },
+            Edit {
+                path: "src/lib.rs",
+                old: &format!("use std::fmt::Debug;\n{LIB}"),
+                new: &format!("use std::fmt::Display;\n{LIB}"),
+            },
+        ],
+        &[("m.py", PY_PROD)],
+    )?;
+    let json = fixture.json()?;
+    assert_eq!(outcome_kind(&json), "no_behavioral_candidates", "{json}");
+    assert!(evidence_only(&json).is_empty(), "{json}");
+    Ok(())
+}
+
+#[test]
+fn rust_and_python_test_edits_are_each_named() -> Result<(), String> {
+    let fixture = Fixture::with_files(
+        &[
+            Edit {
+                path: "test_m.py",
+                old: PY_TEST_OLD,
+                new: PY_TEST_NEW,
+            },
+            Edit {
+                path: "tests/it.rs",
+                old: TEST_OLD,
+                new: TEST_NEW,
+            },
+        ],
+        &[("m.py", PY_PROD)],
+    )?;
+    let json = fixture.json()?;
+    assert_eq!(outcome_kind(&json), "no_behavioral_candidates", "{json}");
+    assert_eq!(evidence_only(&json).len(), 2, "{json}");
+    Ok(())
+}
+
+#[test]
+fn a_deleted_source_file_beside_a_test_edit_adds_no_disclosure() -> Result<(), String> {
+    let diff = format!(
+        "{}diff --git a/m.py b/m.py\ndeleted file mode 100644\n--- a/m.py\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-def f(x):\n-    return x > 1\n",
+        section(&Edit {
+            path: "tests/it.rs",
+            old: TEST_OLD,
+            new: TEST_NEW,
+        })
+    );
+    let fixture = Fixture::raw(&[("tests/it.rs", TEST_NEW)], &diff)?;
+    let json = fixture.json()?;
+    assert!(evidence_only(&json).is_empty(), "{json}");
     Ok(())
 }

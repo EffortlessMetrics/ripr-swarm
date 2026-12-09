@@ -242,6 +242,20 @@ prints one `note=<kind>|reason=...|recovery=...` line per advisory disclosure
 other than `requested_scope_excluded`, and its terminal `done=` says no changed
 production behavior was checked and points at the `note=` lines.
 
+### Amendment (#18053, #18055): every language, and inline test code
+
+A production Rust file whose changed lines all sit in inline test code
+(`#[test]` functions or inline `#[cfg(test)]` modules, including the module's
+attribute, opening and closing lines) is evidence for this disclosure; a
+removed line counts only when the new lines on both sides of it are test code.
+The Python and TypeScript/JavaScript adapters attach `evidence_only_change`
+when every changed file they counted is a test file by their own rules. The
+pipeline keeps these records only when every language with changed files
+vouched for its files, no non-advisory limitation is present and no source
+file was deleted; otherwise it drops them, so a mixed-language diff with any
+unvouched change reads as before. Human output names "every changed source
+file in scope is test code" in place of the Rust-only wording.
+
 ## PR boundary
 
 PR A of #2829 owns parser-to-pipeline, human, JSON, and status projection plus

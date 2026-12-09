@@ -1860,7 +1860,26 @@ requested scope (`requested_scope_excluded`), so the disclosure speaks only
 for the files in scope and says so. Human output says `Nothing to check: every
 changed Rust file in scope is test, bench or example code (or outside a Cargo
 source layout), so ripr examined no production behavior.` in place of
-`No findings: ripr checked no changed behavior.`
+`No findings: ripr checked no changed behavior.` (wording generalized by
+#18053 below).
+
+Since #18055 a production Rust file whose changed lines all sit in inline
+test code (inside `#[test]` or other evidence-role functions, or inside an
+inline `#[cfg(test)]` module, counting the module's own attribute, opening and
+closing lines) counts as evidence too; the per-role breakdown names it as
+`inline test code: N file(s), M line(s)`. A removed line counts only when the
+new lines on both sides of it are test code, so an item deleted just above a
+test module is never read as test code. Since #18053 the Python and
+TypeScript/JavaScript adapters attach the same kind when every changed file
+they counted is a test file by their own test-file rules (`test: N`); a
+generated, excluded, absent, declaration (`.d.ts`) or production file
+suppresses it. The pipeline keeps the disclosures only when every language
+with changed files vouched for its own files and no non-advisory limitation or
+deleted source file is present, so a test edit in one language beside a
+production edit in another (or beside an unanalyzed language) carries none.
+Human output then says `Nothing to check: every changed source file in scope
+is test code (test, bench or example files, inline test modules, or files
+outside a source layout), so ripr examined no production behavior.`
 
 `requested_scope_excluded` (#13894) is the scope note for files the operator
 left out on purpose: `--path`/`--exclude` on `ripr check`, a configured

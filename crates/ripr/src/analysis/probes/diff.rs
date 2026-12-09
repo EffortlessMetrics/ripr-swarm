@@ -2684,6 +2684,87 @@ fn changed_line_is_test_evidence(
     file_is_composed_test_evidence(index, path)
 }
 
+/// #18055: the number of changed lines in a production-role file when every
+/// changed line that could seed a probe sits in test code: inside a `#[test]`
+/// (or other evidence-role) function, or inside an inline `#[cfg(test)]`
+/// module, counting that module's own opening, closing and attribute lines.
+/// `None` when any such line is outside test code or no line was read, so the
+/// caller can say "only inline test code changed" without guessing. It reads
+/// the same per-line authority the probe loop uses to skip test lines.
+pub(crate) fn changed_lines_only_in_test_code(
+    index: &RustIndex,
+    changed: &ChangedFile,
+) -> Option<usize> {
+    let facts = find_file_facts(index, &changed.path)?;
+    if facts.used_lexical_fallback {
+        return None;
+    }
+    let ranges = inline_test_module_ranges(&facts.source);
+    let source_lines: Vec<&str> = facts.source.lines().collect();
+    // Lines that frame a test module: `mod tests {`, its closing brace, and
+    // the attribute lines directly above the `mod` line.
+    let mut framing = BTreeSet::new();
+    for range in ranges.iter().filter(|range| range.requires_test) {
+        framing.insert(range.open_line);
+        if range.close_line != usize::MAX {
+            framing.insert(range.close_line);
+        }
+        let mut line = range.open_line;
+        for _ in 0..MAX_ATTRIBUTE_LOOKBEHIND_LINES {
+            line = line.saturating_sub(1);
+            let Some(text) = line.checked_sub(1).and_then(|at| source_lines.get(at)) else {
+                break;
+            };
+            if !text.trim_start().starts_with("#[") {
+                break;
+            }
+            framing.insert(line);
+        }
+    }
+    let in_test = |line: usize| changed_line_is_test_evidence(index, &changed.path, line, &ranges);
+    let opens_test_module = |line: usize| {
+        ranges
+            .iter()
+            .any(|range| range.requires_test && range.open_line == line)
+    };
+    let mut counted = 0usize;
+    for added in &changed.added_lines {
+        let text = added.text.trim();
+        if text.is_empty() || text.starts_with("//") {
+            continue;
+        }
+        let line = added.new_side_line;
+        if !framing.contains(&line) && !in_test(line) {
+            return None;
+        }
+        counted += 1;
+    }
+    // A removed line has no new-side home of its own: it sat between new
+    // lines `line - 1` and `line`. It was test code only when both neighbours
+    // are inside test code (or they open and close the test module), so a
+    // production item deleted just above a test module or `#[test]` fn is
+    // never read as test code.
+    for removed in &changed.removed_lines {
+        let text = removed.text.trim();
+        if text.is_empty() || text.starts_with("//") {
+            continue;
+        }
+        let line = removed.new_side_line;
+        let before = line.saturating_sub(1);
+        let closes_test_module = ranges
+            .iter()
+            .any(|range| range.requires_test && range.close_line == line);
+        if !(in_test(line) || closes_test_module)
+            || before == 0
+            || !(in_test(before) || opens_test_module(before))
+        {
+            return None;
+        }
+        counted += 1;
+    }
+    (counted > 0).then_some(counted)
+}
+
 fn file_is_composed_test_evidence(index: &RustIndex, path: &Path) -> bool {
     let Some(facts) = find_file_facts(index, path) else {
         return false;
