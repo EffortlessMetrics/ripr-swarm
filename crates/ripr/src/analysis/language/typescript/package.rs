@@ -420,44 +420,25 @@ fn test_script_cannot_forward_file(script: &str) -> bool {
     }
 }
 
-/// Is the related test at `test_line` of this JavaScript file registered
-/// through Node's built-in runner (`node:test`)? A zero-dependency `node:test`
-/// suite (#15624 nanoid) has no framework in `package.json`, and its
-/// `scripts.test` may dispatch to other scripts, but `node --test <file>`
-/// runs it directly. The registering call on that line must name a binding
-/// imported from `node:test` (`test`, `it`, `describe`, `suite`, the default
-/// import, or a namespace member): a file that imports only `mock` from
-/// `node:test`, or registers through a harness global, is not a `node:test`
-/// suite. Only `.js`/`.mjs`/`.cjs` files count: a TypeScript file needs a
-/// loader (`--import tsx`) that the manifest does not name.
-fn js_test_registered_through_node_test(path: &Path, test_line: Option<usize>) -> bool {
-    let is_js = path
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| matches!(ext, "js" | "mjs" | "cjs"));
-    if !is_js || test_line == Some(0) {
-        return false;
-    }
-    let Ok(text) = read_config_capped(path) else {
-        return false;
-    };
-    let bindings = node_test_registration_bindings(&text);
-    if bindings.is_empty() {
-        return false;
-    }
-    if let Some(line) = test_line {
-        return text
-            .lines()
-            .nth(line - 1)
-            .is_some_and(|line| node_test_registration_line(line, &bindings));
-    }
-    // Readiness counts files. Only examine actual test declarations: a string,
-    // comment or helper that happens to name a Node binding is not a suite.
-    let tests = super::tests_extract::extract_tests(path, &text);
+/// JavaScript test declarations registered through a real `node:test` import.
+/// Use the same lines for diff verification and workspace readiness (#17146).
+pub(super) fn node_test_registration_lines(
+    file: &Path,
+    source: &str,
+    tests: &[TypeScriptTest],
+) -> std::collections::BTreeSet<usize> {
     let Some(first) = tests.first() else {
-        return false;
+        return Default::default();
     };
-    let bindings = bindings
+    if !is_node_test_js(file)
+        || !first
+            .imports_in_file
+            .iter()
+            .any(|import| import.source == "node:test")
+    {
+        return Default::default();
+    }
+    let bindings = node_test_registration_bindings(source)
         .into_iter()
         .filter(|name| {
             let local = name.split('.').next().unwrap_or(name.as_str());
@@ -471,13 +452,42 @@ fn js_test_registered_through_node_test(path: &Path, test_line: Option<usize>) -
             })
         })
         .collect::<Vec<_>>();
-    let lines = text.lines().collect::<Vec<_>>();
-    tests.iter().any(|test| {
-        test.line
-            .checked_sub(1)
-            .and_then(|index| lines.get(index))
-            .is_some_and(|line| node_test_registration_line(line, &bindings))
-    })
+    let lines = source.lines().collect::<Vec<_>>();
+    tests
+        .iter()
+        .filter(|test| {
+            test.line
+                .checked_sub(1)
+                .and_then(|index| lines.get(index))
+                .is_some_and(|line| node_test_registration_line(line, &bindings))
+        })
+        .map(|test| test.line)
+        .collect()
+}
+
+fn is_node_test_js(path: &Path) -> bool {
+    // A TypeScript test needs a loader that the manifest did not establish.
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| matches!(ext, "js" | "mjs" | "cjs"))
+}
+
+/// Readiness has no individual related-test line. Count the file when one of
+/// its parsed test declarations has the same runtime registration evidence.
+pub(crate) fn file_has_node_test_registration(path: &Path) -> bool {
+    if !is_node_test_js(path) {
+        return false;
+    }
+    let Ok(source) = read_config_capped(path) else {
+        return false;
+    };
+    source.contains("node:test")
+        && !node_test_registration_lines(
+            path,
+            &source,
+            &super::tests_extract::extract_tests(path, &source),
+        )
+        .is_empty()
 }
 
 /// Whether the call that opens `line` names one of `bindings`
@@ -1064,8 +1074,8 @@ pub(crate) fn verify_command_for_discovery(
     Some(cmd)
 }
 
-/// [`verify_command_for_discovery`] for the related test registered at
-/// `test_line` of `test_file`, readable under `root`. When no framework
+/// [`verify_command_for_discovery`] with the Node registration evidence for
+/// the selected test or, for readiness, its file. When no framework
 /// resolved from the manifest and `scripts.test` cannot take the file
 /// (dispatcher, chain, build tool), a test registered through `node:test`
 /// verifies with `node --test <file>` (#15624). A `scripts.test` that can run
@@ -1074,12 +1084,11 @@ pub(crate) fn verify_command_for_discovery(
 pub(crate) fn verify_command_for_test_file(
     discovery: &PackageDiscovery,
     test_file: &Path,
-    test_line: Option<usize>,
-    root: &Path,
+    registered_with_node: impl FnOnce() -> bool,
 ) -> Option<String> {
     if discovery.framework_hint.is_none()
         && discovery.test_script_rejects_file_arg
-        && js_test_registered_through_node_test(&root.join(test_file), test_line)
+        && registered_with_node()
     {
         let file_str = package_relative_file_arg(discovery, test_file)?;
         return Some(format!("node --test {file_str}"));

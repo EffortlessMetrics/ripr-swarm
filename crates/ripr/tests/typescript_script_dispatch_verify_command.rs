@@ -159,10 +159,14 @@ fn readiness_counts_registered_node_suites_under_a_dispatcher() -> Result<(), St
             .check_json()?
             .contains("node --test test/size.test.js")
     );
-    std::fs::write(
-        subject.0.join("test/other.test.js"),
-        format!("/*\nimport {{ test }} from 'node:test';\n*/\nimport {{ mock }} from 'node:test';\n{UVU_TEST_JS}"),
-    ).map_err(|error| error.to_string())?;
+    let foreign = format!(
+        "/*\nimport {{ test }} from 'node:test';\n*/\nimport {{ mock }} from 'node:test';\n{UVU_TEST_JS}"
+    );
+    let foreign_only = Subject::create("pnpm run /^test:/", &foreign)?;
+    assert!(!foreign_only.check_json()?.contains("node --test"));
+    assert_eq!(foreign_only.readiness()?["verify_command_count"], 0);
+    std::fs::write(subject.0.join("test/other.test.js"), &foreign)
+        .map_err(|error| error.to_string())?;
     let mixed = subject.readiness()?;
     assert_eq!(mixed["runner_status"], "partial");
     assert_eq!(mixed["test_file_count"], 2);
