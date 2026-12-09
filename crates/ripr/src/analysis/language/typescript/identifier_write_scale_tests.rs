@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 //! Per-file extraction summaries must stay linear in the size of the file
 //! (#10017): a 5 MB minified test file has tens of thousands of identifier
 //! writes, and a generated one has thousands of file-level bindings. The

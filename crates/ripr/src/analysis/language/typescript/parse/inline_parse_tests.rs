@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 use super::*;
 
 fn thread_id_of_parse() -> Result<std::thread::ThreadId, String> {

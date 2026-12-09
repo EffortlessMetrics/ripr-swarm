@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 //! The per-source line index (`SourceText`) must answer every lookup exactly
 //! as the old per-call newline scan did, and extraction on a large module
 //! must no longer rescan the file for every node.

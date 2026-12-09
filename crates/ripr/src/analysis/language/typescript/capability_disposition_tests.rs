@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 //! Admission gate: every test framework package discovery can report carries
 //! an explicit disposition against the language capability table.
 //!

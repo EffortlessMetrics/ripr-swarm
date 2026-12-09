@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "app"))]
 use super::*;
 
 /// FIX (round-3 review): a typed regeneration spec is attached only when

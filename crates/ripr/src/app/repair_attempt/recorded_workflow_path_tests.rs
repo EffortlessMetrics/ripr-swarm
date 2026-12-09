@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "app"))]
 use super::recorded_workflow_path_matches;
 
 #[test]

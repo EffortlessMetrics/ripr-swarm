@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "app"))]
 //! Published contract fixtures, authored mutations and separately retained native captures.
 
 use super::*;

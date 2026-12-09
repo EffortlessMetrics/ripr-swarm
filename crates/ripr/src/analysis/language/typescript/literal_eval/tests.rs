@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 use super::*;
 
 fn agree(old: &str, new: &str, params: &[&str], args: &[&str]) -> Option<bool> {
