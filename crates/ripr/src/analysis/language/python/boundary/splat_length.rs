@@ -31,7 +31,7 @@ pub(in crate::analysis::language::python) fn evidence(
         || !new_line.contains("==")
         || !candidates
             .iter()
-            .any(|row| row.test.parametrize.is_some() && row.test.body_text.contains('*'))
+            .any(|row| row.test.parametrized && row.test.body_text.contains('*'))
     {
         return None;
     }
@@ -93,12 +93,12 @@ pub(in crate::analysis::language::python) fn evidence(
         if assertion.oracle_strength != OracleStrength::Strong {
             continue;
         }
-        let Some(table) = &candidate.test.parametrize else {
+        let Some((arg, expected)) = splat_columns(candidate, owner) else {
             other_oracle = true;
             continue;
         };
-        let Some((arg, expected)) = splat_columns(candidate, owner) else {
-            other_oracle = true;
+        let Some(table) = &candidate.test.parametrize else {
+            unread = true;
             continue;
         };
         for row in &table.cases {
@@ -152,7 +152,7 @@ pub(in crate::analysis::language::python) fn evidence(
         evidence.activation = BoundaryActivation::UnplacedSplat;
         evidence.reason = "A starred pytest argument or the return value selected for its length could not be resolved. Static evidence cannot decide whether the existing table distinguishes the edit.".to_owned();
     }
-    saw_row.then_some(evidence)
+    (saw_row || unread).then_some(evidence)
 }
 
 /// Only the integer operand changes. Changing the enclosing control or its
@@ -291,20 +291,22 @@ fn splat_columns(
     let Expr::Name(arg) = &*splat.value else {
         return None;
     };
-    let table = test.parametrize.as_ref()?;
     let signature = &f.args;
-    let columns = table.argnames();
     if test.decorators.len() != 1
         || !test.parametrized
         || !signature.posonlyargs.is_empty()
         || !signature.kwonlyargs.is_empty()
         || signature.vararg.is_some()
         || signature.kwarg.is_some()
-        || signature.args.len() != columns.len()
+        || signature.args.len() != 2
         || !signature.args.iter().all(|param| {
+            let name = param.def.arg.as_str();
             param.default.is_none()
-                && columns.contains(param.def.arg.as_str())
-                && test.takes_parametrize_value(param.def.arg.as_str())
+                && (name == expected || name == arg.id.as_str())
+                && test.takes_parametrize_value(name)
+        })
+        || test.parametrize.as_ref().is_some_and(|table| {
+            table.argnames().len() != 2 || !table.binds(arg.id.as_str()) || !table.binds(expected)
         })
         || test.constant_rebinding.assigns_attribute(&owner.name)
     {
@@ -316,8 +318,6 @@ fn splat_columns(
     );
     (call.keywords.is_empty()
         && spellings.contains(&plain_dotted_name(&call.func)?)
-        && table.binds(expected)
-        && table.binds(arg.id.as_str())
         && expected != arg.id.as_str())
     .then(|| (arg.id.to_string(), expected.to_string()))
 }

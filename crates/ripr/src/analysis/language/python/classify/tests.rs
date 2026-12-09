@@ -8027,6 +8027,10 @@ fn classify_splat_length(source: &str, rows: &str, assertion: &str) -> Result<Fi
     let module = format!(
         "import pytest\nfrom src.subject import pad\n\n@pytest.mark.parametrize('args, expected', [{rows}])\ndef test_pad(args, expected):\n    {assertion}\n"
     );
+    classify_splat_length_module(source, &module)
+}
+
+fn classify_splat_length_module(source: &str, module: &str) -> Result<Finding, String> {
     let file = Path::new("src/subject.py");
     let (index, after) = source
         .lines()
@@ -8039,7 +8043,7 @@ fn classify_splat_length(source: &str, rows: &str, assertion: &str) -> Result<Fi
         after,
         Some(&after.replace(" == 3:", " == 2:")),
         &extract_owners(file, source),
-        &extract_tests(Path::new("tests/test_subject.py"), &module),
+        &extract_tests(Path::new("tests/test_subject.py"), module),
         super::PythonNoBehaviorContext {
             sole_line_replacement: true,
             ..Default::default()
@@ -8109,6 +8113,17 @@ fn parametrized_splat_length_requires_a_discriminating_return() -> Result<(), St
         uncertain.static_limit_kind,
         Some(StaticLimitKind::UnsupportedSyntax)
     );
+    let named = classify_splat_length_module(
+        SPLAT_LENGTH_OWNER,
+        "import pytest
+from src.subject import pad
+ROWS = [([[1, 2]], 'pair')]
+@pytest.mark.parametrize('args, expected', ROWS)
+def test_pad(args, expected):
+    assert pad(*args) == expected
+",
+    )?;
+    assert_eq!(named.class, ExposureClass::StaticUnknown, "{named:?}");
     Ok(())
 }
 
