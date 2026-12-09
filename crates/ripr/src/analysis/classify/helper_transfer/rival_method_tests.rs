@@ -34,10 +34,10 @@ fn type_source(ty: &str, go_body: &str) -> String {
 
 const SELF_UNIT: &str = "        self.unit()";
 
-fn chain_above_unit_of(
-    ty: &str,
-    source: &str,
-) -> Result<(Vec<(String, Option<String>)>, HelperChain), String> {
+/// Each hop's function name and impl type.
+type HopNames = Vec<(String, Option<String>)>;
+
+fn chain_above_unit_of(ty: &str, source: &str) -> Result<(HopNames, HelperChain), String> {
     let index = index_of(&[("src/lib.rs", source)])?;
     let owner = index
         .functions()
