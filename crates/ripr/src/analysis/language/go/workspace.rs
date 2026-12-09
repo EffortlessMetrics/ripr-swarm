@@ -48,10 +48,7 @@ struct Selected<'s> {
 
 /// Capture selectors on demand using the same file and package selection as
 /// the role adapter. Unselected files retain the reason for the limitation.
-pub(super) fn inspect(
-    root: &Path,
-    context: Option<&crate::config::GoBuildContext>,
-) -> BindingScan {
+pub(super) fn inspect(root: &Path, context: Option<&crate::config::GoBuildContext>) -> BindingScan {
     inspect_snapshot(&read_files(root)?, context)
 }
 
@@ -167,10 +164,7 @@ fn read_files(_: &Path) -> Result<BTreeMap<String, Vec<u8>>, SelectionError> {
 
 /// Keep the on-demand producer callable by internal Go adapters without
 /// requiring a public language ID or running it during ordinary role lookup.
-const _: fn(
-    &Path,
-    Option<&crate::config::GoBuildContext>,
-) -> BindingScan = inspect;
+const _: fn(&Path, Option<&crate::config::GoBuildContext>) -> BindingScan = inspect;
 
 pub(super) fn inspect_snapshot(
     files: &BTreeMap<String, Vec<u8>>,

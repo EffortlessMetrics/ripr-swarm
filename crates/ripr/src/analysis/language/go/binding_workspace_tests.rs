@@ -81,18 +81,40 @@ fn target_context_selects_the_sibling_declaration_and_bounds_file_rows() -> Resu
         ("use.go".into(), b"package p\nfunc Use(){F()}\n".to_vec()),
         ("f_linux.go".into(), b"package p\nfunc F(){}\n".to_vec()),
         ("f_windows.go".into(), b"package p\nfunc F(){}\n".to_vec()),
-        ("many.go".into(), format!("package p\nfunc Many(){{ {} }}\n", "F();".repeat(parser::MAX_REGIONS + 1)).into_bytes()),
+        (
+            "many.go".into(),
+            format!(
+                "package p\nfunc Many(){{ {} }}\n",
+                "F();".repeat(parser::MAX_REGIONS + 1)
+            )
+            .into_bytes(),
+        ),
     ]);
     let read = |goos: &str| -> Result<String, String> {
-        let context = crate::config::GoBuildContext { goos: goos.into(), goarch: "amd64".into(), tags: Default::default() };
-        let facts = super::inspect_snapshot(&files, Some(&context)).map_err(|e| format!("{e:?}"))?;
+        let context = crate::config::GoBuildContext {
+            goos: goos.into(),
+            goarch: "amd64".into(),
+            tags: Default::default(),
+        };
+        let facts =
+            super::inspect_snapshot(&files, Some(&context)).map_err(|e| format!("{e:?}"))?;
         let file = &facts[Path::new("use.go")];
-        assert_eq!(file.role.disposition(), super::role::FileDisposition::Selected);
-        let Some(Ok(bound)) = &file.bindings else { return Err(format!("failed to bind {goos}")); };
-        assert!(matches!(&bound.rows[0].origin, Some(Origin::Declaration{file:Some(path),..}) if path == &format!("f_{goos}.go")));
-        assert!(matches!(&facts[Path::new("many.go")].bindings,Some(Err(parser::Limit::Regions))));
+        assert_eq!(
+            file.role.disposition(),
+            super::role::FileDisposition::Selected
+        );
+        let Some(Ok(bound)) = &file.bindings else {
+            return Err(format!("failed to bind {goos}"));
+        };
+        assert!(
+            matches!(&bound.rows[0].origin, Some(Origin::Declaration{file:Some(path),..}) if path == &format!("f_{goos}.go"))
+        );
+        assert!(matches!(
+            &facts[Path::new("many.go")].bindings,
+            Some(Err(parser::Limit::Regions))
+        ));
         Ok(bound.project_revision.clone())
     };
-    assert_ne!(read("linux")?,read("windows")?);
+    assert_ne!(read("linux")?, read("windows")?);
     Ok(())
 }
