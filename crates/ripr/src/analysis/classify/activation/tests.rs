@@ -4935,6 +4935,117 @@ fn a_builder_argument_continued_on_the_next_line_is_unresolved_not_a_gap() {
     assert!(!builder_line_continues("let req = Request::builder()"));
 }
 
+/// Production-path read of a test body: the owner inputs the run carries and
+/// why the boundary is unresolved, if it is (#17997).
+fn gathered_inputs(body: &str) -> (Vec<String>, Option<String>) {
+    let owner = function("pub fn score(n: u32) -> bool {\n    n > 2\n}");
+    let gap = probe(ProbeFamily::Predicate, "n > 2");
+    let test = test_with_body_calls(body, &[(12, "for n in inputs() { assert!(score(n)); }")]);
+    let gathered = boundary_input(&owner, &gap, &[&test]);
+    (
+        owner_input_values(&gathered.activation)
+            .into_iter()
+            .map(str::to_string)
+            .collect(),
+        gathered.unresolved_boundary,
+    )
+}
+
+#[test]
+fn escaped_char_row_cell_carries_no_digit_from_inside_the_escape() {
+    // Production path: `('\u{2C}', 7, true)` is a table row line, read by
+    // `spelled_scalar_values`; the `2` inside the escape is not an input.
+    let (values, _) =
+        gathered_inputs("    ('\\u{2C}', 7, true),\n    for n in inputs() { assert!(score(n)); }");
+    assert!(values.contains(&"7".to_string()), "{values:?}");
+    assert!(!values.contains(&"2".to_string()), "{values:?}");
+    assert!(!values.contains(&"2C".to_string()), "{values:?}");
+}
+
+#[test]
+fn a_wrapped_row_array_is_not_credited_and_leaves_the_boundary_unresolved() {
+    // `normalize` / a pass-through helper may compute or forward its rows:
+    // the `10` / `2` is not credited, and the missing input is unresolved,
+    // never a named weak gap.
+    for body in [
+        "normalize(&[(10, true)]);\nfor n in inputs() { assert!(score(n)); }",
+        "check_all(&[(2, true), (3, false)]);\nfor n in inputs() { assert!(score(n)); }",
+        "check_all(&[\n    (2, true),\n    (3, false),\n]);\nfor n in inputs() { assert!(score(n)); }",
+    ] {
+        let (values, unresolved) = gathered_inputs(body);
+        assert!(
+            !values
+                .iter()
+                .any(|v| matches!(v.as_str(), "10" | "2" | "3")),
+            "{body}: {values:?}"
+        );
+        assert!(
+            unresolved
+                .as_deref()
+                .is_some_and(|reason| reason.contains("row array through a call")),
+            "{body}: {unresolved:?}"
+        );
+    }
+    // Transparent wrappers keep their rows credited and add no abstain.
+    for body in [
+        "let m = HashMap::from([(2, true)]);\nfor n in inputs() { assert!(score(n)); }",
+        "let rows = vec![(2, true)];\nfor n in inputs() { assert!(score(n)); }",
+        "for (n, ok) in [(2, true)] {\n    assert!(score(n));\n}",
+    ] {
+        let (values, unresolved) = gathered_inputs(body);
+        assert!(values.contains(&"2".to_string()), "{body}: {values:?}");
+        assert!(unresolved.is_none(), "{body}: {unresolved:?}");
+    }
+    assert!(is_collection_from("let m = HashMap::from"));
+    assert!(is_collection_from("Vec::from_iter"));
+    assert!(!is_collection_from("Celsius::from"));
+    assert!(!is_collection_from("x.HashMap::from"));
+}
+
+#[test]
+fn a_wrapped_row_array_with_no_owner_call_in_the_test_is_unresolved() {
+    // The helper holds the owner call, so the test body has none: the rows
+    // handed to `check_all` are the only way the owner is fed.
+    let owner = function("pub fn score(n: u32) -> bool {\n    n > 2\n}");
+    let gap = probe(ProbeFamily::Predicate, "n > 2");
+    for body in [
+        "check_all(&[(2, true), (3, true)]);",
+        "check_all(&[\n    (2, true),\n    (3, true),\n]);",
+    ] {
+        let test = test_with_body_calls(body, &[]);
+        let gathered = boundary_input(&owner, &gap, &[&test]);
+        assert!(
+            !owner_input_values(&gathered.activation).contains(&"2"),
+            "{body}"
+        );
+        assert!(
+            gathered
+                .unresolved_boundary
+                .as_deref()
+                .is_some_and(|reason| reason.contains("row array through a call")),
+            "{body}: {:?}",
+            gathered.unresolved_boundary
+        );
+    }
+}
+
+#[test]
+fn a_non_ascii_callee_in_a_builder_line_credits_no_input_in_production() {
+    let (values, _) = gathered_inputs(
+        "let req = Request::new()\n    .amount(café(10));\nfor n in inputs() { assert!(score(n)); }",
+    );
+    assert!(!values.contains(&"10".to_string()), "{values:?}");
+}
+
+#[test]
+fn a_nested_builder_continuation_is_a_known_limit() {
+    // `.amount(helper(` / `10))` ends line one with an unclosed group whose
+    // callee is `helper`, not the builder method: the line-at-a-time reader
+    // does not flag it (documented limit in RIPR-SPEC-0001).
+    assert!(!builder_line_continues(".amount(helper("));
+    assert!(builder_line_continues(".amount(base"));
+}
+
 #[test]
 fn an_owner_passed_as_a_path_keeps_the_deep_row_guard() {
     // #17997: a sibling exact call (`score(n)` after `let n = 20`) cleared the

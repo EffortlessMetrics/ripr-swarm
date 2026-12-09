@@ -377,10 +377,22 @@ fn value_facts_for_test(
         }
     }
 
+    // Groups still open inside a multi-line array passed to an opaque call
+    // (`check_all(&[` ... `]);`): its rows feed that call, not the owner.
+    let mut opaque_span = 0isize;
     for (offset, line) in test.body.lines().enumerate() {
         let line_number = test.start_line + offset;
         let trimmed = line.trim();
-        if looks_like_table_row(trimmed) {
+        let in_opaque_array = if opaque_span > 0 {
+            opaque_span = (opaque_span + net_open_groups(trimmed)).max(0);
+            true
+        } else if trimmed.contains('[') && scan_row_arrays(trimmed).opens_opaque_array {
+            opaque_span = net_open_groups(trimmed).max(0);
+            true
+        } else {
+            false
+        };
+        if !in_opaque_array && looks_like_table_row(trimmed) {
             for value in spelled_scalar_values(trimmed) {
                 facts.push(ValueFact {
                     file: None,
@@ -11611,6 +11623,7 @@ fn unreadable_spelled_line_reason(
                 .into_iter()
                 .flatten()
                 .any(|name| passed_as_path(&test.body, name))
+                || opaque_row_array_without_owner_call(owner, test)
                 || test.body_calls().any(|call| {
                     (call.name == owner.name || Some(call.name.as_str()) == entry_name)
                         && call_arguments(&call.text, &call.name).is_some_and(|arguments| {
@@ -11630,6 +11643,16 @@ fn unreadable_spelled_line_reason(
                     "a related test's table row or builder line nests deeper than {MAX_SPELLED_DEPTH} levels, so ripr cannot read the inputs it passes"
                 ));
             }
+            // #17997: a row array beneath a lowercase call
+            // (`check_all(&[(2, true)])`, `normalize(&[..])`) is dropped from
+            // the rows, but the call may pass it straight to the owner, so
+            // the missing input is unresolved, not a named gap.
+            let scan = scan_row_arrays(line);
+            if scan.opaque || scan.opens_opaque_array {
+                return Some(
+                    "a related test passes a row array through a call ripr cannot read, so it cannot tell which rows reach the owner".to_string(),
+                );
+            }
             // #17997: a builder call whose argument list continues on the
             // next line (`.amount(base` / `+ 10)`) is read one line at a
             // time, so its operator tail is never seen as part of one
@@ -11638,6 +11661,20 @@ fn unreadable_spelled_line_reason(
             builder_line_continues(line).then(|| {
                 "a related test's builder call continues its argument list on the next line, so ripr cannot read the input it passes".to_string()
             })
+        })
+}
+
+/// Whether a related test hands a row array to an opaque call
+/// (`check_all(&[(2, true)])`, a helper-chain entry or a wrapper) and never
+/// calls the owner itself: the rows may reach the owner through that call, so
+/// no owner call argument shows them (#17997).
+fn opaque_row_array_without_owner_call(owner: &FunctionSummary, test: &TestSummary) -> bool {
+    !test.body_calls().any(|call| call.name == owner.name)
+        && test.body.lines().map(str::trim).any(|line| {
+            line.contains('[') && {
+                let scan = scan_row_arrays(line);
+                scan.opaque || scan.opens_opaque_array
+            }
         })
 }
 
@@ -12194,45 +12231,111 @@ fn looks_like_table_row_loose(line: &str) -> bool {
     (line.starts_with('(') || line.starts_with('[') || line.contains("[(")) && line.contains(',')
 }
 
+/// What [`scan_row_arrays`] found on one line.
+#[derive(Default)]
+struct RowArrayScan {
+    /// A `[(` row array whose enclosing groups all pass contents through.
+    clean: bool,
+    /// A `[(` row array beneath a call that may compute its elements, or an
+    /// index such as `rows[(1, 2)]`.
+    opaque: bool,
+    /// Groups still open at the end of the line.
+    unclosed: usize,
+    /// The line ends inside an array opened beneath an opaque call
+    /// (`check_all(&[`), so the rows on the next lines feed that call.
+    opens_opaque_array: bool,
+}
+
 /// Whether `line` holds a `[(` row array and every one is clean: every
 /// group enclosing it, and the array itself, passes its contents through
 /// ([`group_is_transparent`]). `normalize(&[(10, true)])` hands its rows to a
 /// lowercase call, so `10` is that call's operand, not a row (#17997). A
-/// quoted `"[("` or char literal is masked and never matches.
+/// quoted `"[("` or char literal is masked and never matches. One dirty
+/// array rejects the whole line.
 fn has_row_array(line: &str) -> bool {
+    let scan = scan_row_arrays(line);
+    scan.clean && !scan.opaque
+}
+
+/// A std collection constructor (`HashMap::from([(1, 2)])`,
+/// `Vec::from([..])`) stores its argument's elements; it does not compute
+/// them, so its group passes rows through.
+fn is_collection_from(prefix: &str) -> bool {
+    let prefix = prefix.trim_end();
+    let Some(path) = prefix
+        .strip_suffix("::from")
+        .or_else(|| prefix.strip_suffix("::from_iter"))
+    else {
+        return false;
+    };
+    let ty = path
+        .rsplit(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .next()
+        .unwrap_or_default();
+    matches!(
+        ty,
+        "Vec"
+            | "VecDeque"
+            | "HashMap"
+            | "BTreeMap"
+            | "HashSet"
+            | "BTreeSet"
+            | "BinaryHeap"
+            | "LinkedList"
+    ) && !path[..path.len() - ty.len()].trim_end().ends_with('.')
+}
+
+fn scan_row_arrays(line: &str) -> RowArrayScan {
     let structure = structural_bytes(line);
-    // One entry per open group: whether it passes its contents through.
-    let mut open: Vec<bool> = Vec::new();
+    // One entry per open group: whether it passes its contents through, and
+    // its opener.
+    let mut open: Vec<(bool, u8)> = Vec::new();
     let mut opaque = 0usize;
-    let mut found = false;
+    let mut scan = RowArrayScan::default();
     for (pos, byte) in structure.iter().enumerate() {
         match byte {
             b'(' | b'[' | b'{' => {
                 let prefix = line.get(..pos).unwrap_or_default();
                 // `for x in [(1, 2)]` iterates the rows: `in` is no callee.
                 let transparent = group_is_transparent(prefix, *byte)
+                    || is_collection_from(prefix)
                     || prefix
                         .trim_end()
                         .strip_suffix("in")
                         .is_some_and(|rest| rest.ends_with(char::is_whitespace));
                 if *byte == b'[' && structure.get(pos + 1) == Some(&b'(') {
                     if opaque > 0 || !transparent {
-                        return false;
+                        scan.opaque = true;
+                    } else {
+                        scan.clean = true;
                     }
-                    found = true;
                 }
                 opaque += usize::from(!transparent);
-                open.push(transparent);
+                open.push((transparent, *byte));
             }
             b')' | b']' | b'}' => {
-                if let Some(transparent) = open.pop() {
+                if let Some((transparent, _)) = open.pop() {
                     opaque -= usize::from(!transparent);
                 }
             }
             _ => {}
         }
     }
-    found
+    scan.unclosed = open.len();
+    scan.opens_opaque_array = open.last().is_some_and(|(_, opener)| *opener == b'[')
+        && open.iter().any(|(transparent, _)| !transparent);
+    scan
+}
+
+/// Groups opened minus closed on `line`, for following a multi-line array.
+fn net_open_groups(line: &str) -> isize {
+    structural_bytes(line)
+        .into_iter()
+        .fold(0isize, |net, byte| match byte {
+            b'(' | b'[' | b'{' => net + 1,
+            b')' | b']' | b'}' => net - 1,
+            _ => net,
+        })
 }
 
 /// The spelled shape of a builder-style setter line, recognised before
