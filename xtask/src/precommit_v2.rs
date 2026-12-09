@@ -373,6 +373,7 @@ fn run_composition_in(
     if coverage == CoverageEnumeration::EnumerateResolvingLibrarySelectorsInSource {
         let unreached = unreached_coverage_packages(
             &root,
+            report.merge_base_sha.as_deref(),
             &report.change_set,
             &report.impact_plan,
             &package_roots,
@@ -1078,6 +1079,7 @@ fn coverage_enumeration(
 /// under a directory it compiles a file from (`#[path]`, `include!`).
 fn unreached_coverage_packages(
     root: &Path,
+    merge_base: Option<&str>,
     change_set: &ChangeSet,
     plan: &ImpactPlan,
     roots: &[PackageRoot],
@@ -1092,11 +1094,9 @@ fn unreached_coverage_packages(
             .iter()
             .any(|path| path == "Cargo.toml" || path.ends_with("/Cargo.toml"))
         || roots.iter().any(|package| package.proc_macro)
-        || paths.iter().any(|path| {
-            path.ends_with(".rs")
-                && fs::read_to_string(root.join(path))
-                    .is_ok_and(|text| crate::covered_by_reach::defines_exported_macro(&text))
-        })
+        || paths
+            .iter()
+            .any(|path| path.ends_with(".rs") && may_change_exported_macro(root, merge_base, path))
     {
         return Vec::new();
     }
@@ -1108,6 +1108,28 @@ fn unreached_coverage_packages(
         })
         .collect::<Vec<_>>();
     crate::covered_by_reach::unreached_packages(root, &paths, &packages)
+}
+
+/// Whether the changed Rust file `path` defines an exported macro now or at
+/// the merge base, so removing one counts too. A file readable in neither
+/// place may have, so it counts as well.
+fn may_change_exported_macro(root: &Path, merge_base: Option<&str>, path: &str) -> bool {
+    let current = fs::read_to_string(root.join(path)).ok();
+    let base = merge_base.and_then(|base| {
+        git_text(
+            root,
+            &["show", &format!("{base}:{path}")],
+            "read merge-base Rust file",
+        )
+        .ok()
+    });
+    if current.is_none() && base.is_none() {
+        return true;
+    }
+    [current, base]
+        .iter()
+        .flatten()
+        .any(|text| crate::covered_by_reach::defines_exported_macro(text))
 }
 
 /// Skipped-row text naming the packages whose selectors were not enumerated.
@@ -2358,6 +2380,12 @@ mod tests {
         let fixture = TestRepo::new()?;
         fixture.write("crates/a/src/lib.rs", "pub fn a() {}\n")?;
         fixture.write("crates/b/src/lib.rs", "pub fn b() {}\n")?;
+        for name in ["a", "b"] {
+            fixture.write(
+                &format!("crates/{name}/Cargo.toml"),
+                &format!("[package]\nname = \"{name}\"\n"),
+            )?;
+        }
         fixture.write(
             "crates/a/src/macros.rs",
             "#[macro_export]\nmacro_rules! cases { () => {} }\n",
@@ -2372,6 +2400,7 @@ mod tests {
         let unreached = |change_set: &ChangeSet, roots: &[PackageRoot]| {
             unreached_coverage_packages(
                 &root,
+                None,
                 change_set,
                 &build_impact_plan(change_set, roots),
                 roots,
@@ -2403,6 +2432,10 @@ mod tests {
             (
                 "exported macro",
                 single_path_change_set("crates/a/src/macros.rs", None, true),
+            ),
+            (
+                "deleted Rust file",
+                single_path_change_set("crates/a/src/gone.rs", None, true),
             ),
             (
                 "policy",

@@ -10,11 +10,12 @@
 //! file or `policy/` path changed (the caller checks those), the listing is
 //! the merge base's, which hosted qualification already enumerated.
 //!
-//! The reach over-approximates: a pulled-in file's whole directory counts when
-//! it declares an out-of-line child module, and
-//! a `#[path]` written inside inline modules counts from every nesting depth.
-//! A file that cannot be read, or an `include!`/`#[path]` whose argument is
-//! not a plain string literal, makes its package reached. Over-reaching only
+//! The reach over-approximates: a pulled-in file that may declare an
+//! out-of-line child module brings in its whole directory, whose files are
+//! scanned in turn, and a `#[path]` written inside inline modules counts from
+//! every nesting depth. A file that cannot be read, an `include!`/`#[path]`
+//! whose argument is not a plain string literal, or a manifest target path
+//! that leaves the package makes its package reached. Over-reaching only
 //! costs a build; it never skips a listing that could have changed. The
 //! caller also refuses to skip anything when a manifest changes or a changed
 //! file can export a macro (another package's tests could expand it).
@@ -73,6 +74,10 @@ fn is_under(path: &str, place: &str) -> bool {
 /// they reach. `None` when a file cannot be read: the package is then treated
 /// as reached.
 fn external_reach(root: &Path, package_root: &str) -> Option<BTreeSet<String>> {
+    let manifest = std::fs::read_to_string(root.join(package_root).join("Cargo.toml")).ok()?;
+    if manifest_targets_leave_package(&manifest) {
+        return None;
+    }
     let mut files = Vec::new();
     collect_rust_files(&root.join(package_root), &mut files)?;
     let mut directories = BTreeSet::new();
@@ -84,9 +89,13 @@ fn external_reach(root: &Path, package_root: &str) -> Option<BTreeSet<String>> {
         let text = std::fs::read_to_string(&file).ok()?;
         let relative_file = file.strip_prefix(root).ok()?;
         // A file outside the package that declares an out-of-line child
-        // module compiles files beside it: its whole directory counts.
+        // module compiles files beside it: its whole directory counts, and
+        // every Rust file there is scanned in turn.
         if !is_under(&slash_path(relative_file)?, package_root) && declares_child_module(&text) {
-            directories.insert(slash_path(relative_file.parent()?)?);
+            let directory = relative_file.parent()?;
+            if directories.insert(slash_path(directory)?) {
+                collect_rust_files(&root.join(directory), &mut files)?;
+            }
         }
         for target in included_paths(&text)? {
             for candidate in candidate_targets(relative_file, &target) {
@@ -105,6 +114,33 @@ fn external_reach(root: &Path, package_root: &str) -> Option<BTreeSet<String>> {
         }
     }
     Some(directories)
+}
+
+/// Whether a target table (`[lib]`, `[[bin]]`, `[[test]]`, `[[bench]]`,
+/// `[[example]]`) or `[package]`'s `build` names a path that climbs out of the
+/// package directory. Read line by line; a dependency's `path` does not count.
+fn manifest_targets_leave_package(manifest: &str) -> bool {
+    let mut in_target = false;
+    for line in manifest.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_target = matches!(
+                line,
+                "[package]" | "[lib]" | "[[bin]]" | "[[test]]" | "[[bench]]" | "[[example]]"
+            );
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        if in_target
+            && matches!(key.trim(), "path" | "build")
+            && value.trim().trim_matches(['"', '\'']).starts_with("..")
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Every `.rs` file under `directory`, skipping `target` and hidden
@@ -185,13 +221,16 @@ fn included_paths(text: &str) -> Option<Vec<String>> {
     Some(paths)
 }
 
-/// Whether the Rust code of `text` declares an out-of-line module (`mod x;`).
+/// Whether the Rust code of `text` may declare an out-of-line module: any
+/// `mod` not followed by a name and `{` (`mod x;`, or `mod $name;` in a macro).
 fn declares_child_module(text: &str) -> bool {
-    tokens(text).windows(3).any(|window| {
-        matches!(
-            window,
-            [Token::Ident(keyword), Token::Ident(_), Token::Punct(';')] if keyword == "mod"
-        )
+    let tokens = tokens(text);
+    tokens.iter().enumerate().any(|(index, token)| {
+        matches!(token, Token::Ident(keyword) if keyword == "mod")
+            && !matches!(
+                (tokens.get(index + 1), tokens.get(index + 2)),
+                (Some(Token::Ident(_)), Some(Token::Punct('{')))
+            )
     })
 }
 
@@ -435,7 +474,10 @@ fn slash_path(path: &Path) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ReachPackage, defines_exported_macro, included_paths, unreached_packages};
+    use super::{
+        ReachPackage, declares_child_module, defines_exported_macro, included_paths,
+        manifest_targets_leave_package, unreached_packages,
+    };
     use std::path::{Path, PathBuf};
 
     struct Tree(PathBuf);
@@ -449,7 +491,14 @@ mod tests {
             if path.exists() {
                 std::fs::remove_dir_all(&path).map_err(|error| error.to_string())?;
             }
-            Ok(Self(path))
+            let tree = Self(path);
+            for package in ["crates/a", "crates/b", "tool"] {
+                tree.write(
+                    &format!("{package}/Cargo.toml"),
+                    "[package]\nname = \"p\"\n\n[dependencies]\nother = { path = \"../other\" }\n",
+                )?;
+            }
+            Ok(tree)
         }
 
         fn write(&self, relative: &str, contents: &str) -> Result<(), String> {
@@ -643,15 +692,17 @@ mod tests {
         let tree = Tree::new("nested")?;
         tree.write(
             "crates/a/src/lib.rs",
-            "mod outer { mod inner { #[path = \"../../../../../shared/x.rs\"] mod x; } }\n",
+            "mod outer { mod inner { #[path = \"../../../../shared/x.rs\"] mod x; } }\n",
         )?;
         tree.write("crates/b/src/lib.rs", "pub fn b() {}\n")?;
         tree.write(
             "tool/src/lib.rs",
             "include!(concat!(\"opaque\", \".rs\"));\n",
         )?;
-        // From `crates/a/src/lib/outer/inner` the path climbs to
-        // `crates/shared/x.rs`, which only a nesting-aware scan sees.
+        // `lib.rs` is a crate root, so its inline modules resolve from
+        // `crates/a/src/outer/inner`, and the path climbs to
+        // `crates/shared/x.rs`. Without nesting the scan would resolve it
+        // to `shared/x.rs` at the repository root.
         let observed = unreached(&tree, &["crates/shared/x.rs"]);
         if observed != ["b"] {
             return Err(format!("unreached {observed:?}, expected [\"b\"]"));
@@ -677,5 +728,49 @@ mod tests {
             return Err(format!("unreached {observed:?}, expected [\"tool\"]"));
         }
         Ok(())
+    }
+
+    /// The files beside a pulled-in parent are scanned too, so what they pull
+    /// in from elsewhere reaches the package.
+    #[test]
+    fn a_child_module_of_a_pulled_in_file_is_scanned_for_its_own_reach() -> Result<(), String> {
+        let tree = Tree::new("grandchild")?;
+        tree.write("crates/a/src/lib.rs", "pub fn a() {}\n")?;
+        tree.write("shared/parent.rs", "pub mod kid;\n")?;
+        tree.write("shared/kid.rs", "include!(\"../elsewhere/data.rs\");\n")?;
+        tree.write(
+            "crates/b/src/lib.rs",
+            "#[path = \"../../../shared/parent.rs\"]\nmod parent;\n",
+        )?;
+        tree.write("tool/src/lib.rs", "pub fn tool() {}\n")?;
+        let observed = unreached(&tree, &["elsewhere/data.rs"]);
+        if observed != ["a", "tool"] {
+            return Err(format!(
+                "unreached {observed:?}, expected [\"a\", \"tool\"]"
+            ));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn child_module_and_manifest_target_forms_are_read_conservatively() {
+        for text in [
+            "mod x;",
+            "pub(crate) mod x;",
+            "macro_rules! m { ($n:ident) => { mod $n; } }",
+        ] {
+            assert!(declares_child_module(text), "{text}");
+        }
+        assert!(!declares_child_module("mod tests { fn t() {} }\n// mod x;"));
+        for manifest in [
+            "[lib]\npath = \"../shared/lib.rs\"\n",
+            "[package]\nname = \"p\"\nbuild = \"../build.rs\"\n",
+            "[[test]]\nname = \"t\"\npath = '../tests/t.rs'\n",
+        ] {
+            assert!(manifest_targets_leave_package(manifest), "{manifest}");
+        }
+        assert!(!manifest_targets_leave_package(
+            "[lib]\npath = \"src/lib.rs\"\n[dependencies]\nother = { path = \"../other\" }\n[dependencies.x]\npath = \"../x\"\n"
+        ));
     }
 }
