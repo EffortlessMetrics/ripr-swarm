@@ -1300,7 +1300,7 @@ fn a_clean_run_is_not_reported_as_an_unfinished_one() -> TestResult {
     )?;
     let summary = unfinished.render(&[])?;
     let head = block(&summary, HEADLINE);
-    assert!(head.contains("reported subset"), "{head}");
+    assert!(head.contains("may be incomplete"), "{head}");
     assert!(!head.contains("No changed-behavior spot"), "{head}");
     Ok(())
 }
