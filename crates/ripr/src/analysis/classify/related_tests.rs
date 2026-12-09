@@ -51,6 +51,7 @@ mod path_arg;
 mod std_receiver;
 mod std_trait_rival;
 mod trait_receiver;
+mod typed_dependency_receiver;
 pub(in crate::analysis::classify) use operator_dispatch::stringified_ranges;
 
 pub(in crate::analysis) use equality_dispatch::is_partial_eq_method;
@@ -1745,6 +1746,41 @@ fn find_related_tests_with_candidates<'a>(
         // binding or shadowing definition competing for the bare call. The
         // `calls_owner` signal stays mandatory: an edge never admits on name
         // similarity alone, and no other weak signal can ride through it.
+        // #17528: a receiver call on a value typed as the owner's type is
+        // attributed by the receiver authority, not by the method's name,
+        // so a dependent package's test keeps it when the name is shared.
+        let typed_receiver_admit = std::cell::OnceCell::new();
+        let typed_receiver_crosses_edge = || {
+            *typed_receiver_admit.get_or_init(|| {
+                calls_owner_by_name
+                    && !owner_is_out_of_reach
+                    && owner_fn.is_some_and(|owner| {
+                        dependency_edges.is_some_and(|context| {
+                            typed_dependency_receiver::typed_receiver_call_crosses_dependency_edge(
+                                context,
+                                owner,
+                                test,
+                                workspace_complete,
+                                || {
+                                    owner_call_relation_reason(
+                                        test,
+                                        owner_fn,
+                                        owner_name,
+                                        &indexed_same_name_ids,
+                                        index
+                                            .files()
+                                            .get(&test.file)
+                                            .map(|facts| facts.data().source.as_ref()),
+                                        index,
+                                        false,
+                                        workspace_complete,
+                                    )
+                                },
+                            )
+                        })
+                    })
+            })
+        };
         if let Some(prefix) = &owner_package_prefix
             && !normalize_path(&test.file).starts_with(prefix)
             && !(calls_owner && owner_name_is_unique)
@@ -1765,6 +1801,7 @@ fn find_related_tests_with_candidates<'a>(
                         )
                     })
                 }))
+            && !typed_receiver_crosses_edge()
         {
             continue;
         }

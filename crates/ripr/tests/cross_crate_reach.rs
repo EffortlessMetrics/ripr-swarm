@@ -2122,3 +2122,170 @@ fn callback_reach(case: &Case, owner_file: &str) -> Result<(String, String), Str
         .to_string();
     Ok((reach, reason))
 }
+
+/// #17528, shared method name: `mk` declares a second type `Flag` with its
+/// own `is_event`, so the changed `Meta::is_event` is no longer the only
+/// function of that name in the workspace. The test lives in `crates/app`.
+/// `extra` adds or replaces files (a third member, another `app` library).
+fn shared_method_name_case(app_toml: &str, extra: &[(&'static str, String)], test: &str) -> Case {
+    let mk_lib = |kind: u8| format!("{}\n{}", member_meta_lib(kind), member_other_lib("Flag"));
+    let mut case = Case {
+        files: vec![
+            (
+                "Cargo.toml",
+                "[workspace]\nresolver = \"2\"\nmembers = [\"crates/mk\", \"crates/app\"]\n"
+                    .to_string(),
+            ),
+            (
+                "crates/mk/Cargo.toml",
+                MEMBER_OTHER_TOML.replace("other", "mk"),
+            ),
+            ("crates/mk/src/lib.rs", mk_lib(1)),
+            ("crates/app/Cargo.toml", app_toml.to_string()),
+            ("crates/app/src/lib.rs", String::new()),
+            ("crates/app/tests/it.rs", test.to_string()),
+        ],
+        changed: ("crates/mk/src/lib.rs", mk_lib(3)),
+        location: "./crates/mk/src/lib.rs:11",
+    };
+    for (path, text) in extra {
+        case = case.with(path, text);
+    }
+    case
+}
+
+const APP_DEPENDS_ON_MK: &str = "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nmk = { path = \"../mk\" }\n";
+const THREE_MEMBERS_TOML: &str = "[workspace]\nresolver = \"2\"\nmembers = [\"crates/mk\", \"crates/app\", \"crates/other\"]\n";
+
+#[test]
+fn a_dependent_members_typed_receiver_call_reaches_the_owner_when_the_method_name_is_shared()
+-> Result<(), String> {
+    // The same tests #17742 reads with a workspace-unique `is_event`; a
+    // `Flag::is_event` beside the owner changes nothing about these calls.
+    for test in [
+        CROSS_METHOD_TEST,
+        "#[test]\nfn method_call() {\n    assert!(mk::Meta::new(1).is_event());\n}\n",
+        "use mk::Meta;\n\n#[test]\nfn method_call() {\n    let m = Meta::new(1);\n    assert!(m.is_event());\n}\n",
+    ] {
+        for dependency in [
+            "[dependencies]\nmk = { path = \"../mk\" }\n",
+            "[dev-dependencies]\nmk = { path = \"../mk\" }\n",
+        ] {
+            let case =
+                shared_method_name_case(&format!("{APP_HEADER}\n{dependency}"), &[], test);
+            let (reach, reason) = member_method_reach(&case, "method_call")?;
+            assert_eq!(
+                (reach.as_str(), reason.as_str()),
+                ("yes", "direct_owner_call"),
+                "{dependency}{test}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_dependent_members_call_on_the_other_type_of_a_shared_method_name_does_not_reach_the_owner()
+-> Result<(), String> {
+    // Each test changes one thing from the credited call: the receiver is
+    // the other type, is rebound to it, or only a closure nobody runs calls
+    // the owner. All of them pass before and after the `Meta::is_event`
+    // change, so none may read as reaching it.
+    for test in [
+        "#[test]\nfn method_call() {\n    let m = mk::Flag::new(1);\n    assert!(m.is_event());\n}\n",
+        "#[test]\nfn method_call() {\n    let m = mk::Meta::new(1);\n    let _ = &m;\n    let m = mk::Flag::new(1);\n    assert!(m.is_event());\n}\n",
+        "#[test]\nfn method_call() {\n    let m = mk::Flag::new(1);\n    {\n        let m = mk::Meta::new(1);\n        let _ = &m;\n    }\n    assert!(m.is_event());\n}\n",
+        "use mk::Flag as Meta;\n\n#[test]\nfn method_call() {\n    let m = Meta::new(1);\n    assert!(m.is_event());\n}\n",
+        "#[test]\nfn method_call() {\n    let m = mk::Meta::new(1);\n    let _unused = || m.is_event();\n    assert!(mk::Flag::new(1).is_event());\n}\n",
+    ] {
+        let case = shared_method_name_case(APP_DEPENDS_ON_MK, &[], test);
+        let (reach, reason) = member_method_reach(&case, "method_call")?;
+        assert!(
+            reach != "yes" && reason != "direct_owner_call",
+            "{test}: reach {reach}, relation {reason}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_shared_method_name_is_not_reached_through_a_same_named_type_of_another_crate()
+-> Result<(), String> {
+    // `Meta` here is another crate's type: a third member's, the test
+    // package's own, or one the test file declares. `mk::Meta::is_event`
+    // never runs.
+    let other_meta = member_other_lib("Meta");
+    let both = format!("{APP_DEPENDS_ON_MK}other = {{ path = \"../other\" }}\n");
+    let third_member = [
+        ("Cargo.toml", THREE_MEMBERS_TOML.to_string()),
+        ("crates/other/Cargo.toml", MEMBER_OTHER_TOML.to_string()),
+        ("crates/other/src/lib.rs", other_meta.clone()),
+    ];
+    let renamed = format!(
+        "{APP_HEADER}\n[dependencies]\nmk = {{ path = \"../other\", package = \"other\" }}\nreal = {{ path = \"../mk\", package = \"mk\" }}\n"
+    );
+    let cases = [
+        shared_method_name_case(
+            &both,
+            &third_member,
+            "use other::Meta;\n\n#[test]\nfn method_call() {\n    let m = Meta::new(1);\n    assert!(m.is_event());\n}\n",
+        ),
+        shared_method_name_case(
+            &both,
+            &third_member,
+            "#[test]\nfn method_call() {\n    assert!(other::Meta::new(1).is_event());\n}\n",
+        ),
+        // `mk` is the manifest's name for `other` here.
+        shared_method_name_case(&renamed, &third_member, CROSS_METHOD_TEST),
+        shared_method_name_case(
+            APP_DEPENDS_ON_MK,
+            &[("crates/app/src/lib.rs", other_meta.clone())],
+            "use app::Meta;\n\n#[test]\nfn method_call() {\n    let m = Meta::new(1);\n    assert!(m.is_event());\n}\n",
+        ),
+        shared_method_name_case(
+            APP_DEPENDS_ON_MK,
+            &[],
+            &format!(
+                "{other_meta}\n#[test]\nfn method_call() {{\n    let m = Meta::new(1);\n    assert!(m.is_event());\n}}\n"
+            ),
+        ),
+        shared_method_name_case(
+            APP_DEPENDS_ON_MK,
+            &[],
+            &format!(
+                "mod mk {{\n{other_meta}}}\n\n#[test]\nfn method_call() {{\n    assert!(mk::Meta::new(1).is_event());\n}}\n"
+            ),
+        ),
+    ];
+    for case in &cases {
+        let (reach, reason) = member_method_reach(case, "method_call")?;
+        assert!(
+            reach != "yes" && reason != "direct_owner_call",
+            "{:?}: reach {reach}, relation {reason}",
+            case.files
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_shared_method_name_needs_a_callable_manifest_edge_to_the_owners_package()
+-> Result<(), String> {
+    // No edge, a build-only edge, and a test file Cargo does not discover.
+    for app_toml in [
+        APP_HEADER.to_string(),
+        format!("{APP_HEADER}\n[build-dependencies]\nmk = {{ path = \"../mk\" }}\n"),
+        format!(
+            "{}autotests = false\n\n[dependencies]\nmk = {{ path = \"../mk\" }}\n",
+            APP_HEADER
+        ),
+    ] {
+        let case = shared_method_name_case(&app_toml, &[], CROSS_METHOD_TEST);
+        let (reach, reason) = member_method_reach(&case, "method_call")?;
+        assert!(
+            reach != "yes" && reason != "direct_owner_call",
+            "{app_toml}: reach {reach}, relation {reason}"
+        );
+    }
+    Ok(())
+}
