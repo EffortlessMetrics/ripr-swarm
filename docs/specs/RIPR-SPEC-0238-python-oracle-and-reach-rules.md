@@ -1612,7 +1612,14 @@ mutant calibrates the rule; ripr reports only the static shape.
     parameters and local/module bindings, opaque scopes, namespace writers
     and escaping `builtins` references refuse the type read. This does not
     resolve external monkey-patching or change the existing handler-body
-    failure approximation. The `else` and `finally` blocks
+    failure approximation. The same holds for a `with` item that is
+    `contextlib.suppress(...)` or `raises`/`assertRaises` of `AssertionError`,
+    `Exception` or `BaseException`: its body assertions are not read, because
+    the failure is swallowed or required; an unbounded exception type keeps
+    them as unresolved oracles. Under a `raises` of another type only the
+    statements up to the first one that can raise are read, since later ones
+    never run (#17971). Other context managers (`open`, `patch`) are read
+    in full. The `else` and `finally` blocks
     are still read. A swallowed or dead assertion cannot notice a change, so
     it must not credit one (`py-trap-dead-branch`,
     `py-trap-swallowed-assert`, #9691; the `py-unrun-*` cases add `if 0:`,

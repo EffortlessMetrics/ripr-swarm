@@ -648,3 +648,77 @@ fn ordered_handler_classification_distinguishes_reraise_swallow_and_unknown() ->
     }
     Ok(())
 }
+
+fn strong_exact_count(imports: &str, body: &str) -> usize {
+    first(&format!(
+        "{imports}from m import f\n\ndef test_x():\n{body}"
+    ))
+    .assertions
+    .iter()
+    .filter(|assertion| {
+        assertion.oracle_kind == OracleKind::ExactValue
+            && assertion.oracle_strength == OracleStrength::Strong
+    })
+    .count()
+}
+
+#[test]
+fn given_a_with_that_swallows_assertion_errors_when_it_wraps_an_assert_then_no_strong_oracle_is_read()
+ {
+    // #17971: the assert cannot fail under suppress, and must fail under raises.
+    for (imports, header) in [
+        (
+            "import contextlib\n",
+            "    with contextlib.suppress(AssertionError):\n",
+        ),
+        (
+            "from contextlib import suppress\n",
+            "    with suppress(ValueError, AssertionError):\n",
+        ),
+        (
+            "import pytest\n",
+            "    with pytest.raises(AssertionError):\n",
+        ),
+        ("import pytest\n", "    with pytest.raises(Exception):\n"),
+        (
+            "import unittest\n",
+            "    with self.assertRaises(BaseException):\n",
+        ),
+    ] {
+        let body = format!("{header}        assert f(3) == 21\n");
+        assert_eq!(strong_exact_count(imports, &body), 0, "{header}");
+    }
+}
+
+#[test]
+fn given_a_with_whose_exception_type_is_unbounded_when_it_wraps_an_assert_then_it_is_not_strong() {
+    let body = "    with pytest.raises(make_error()):\n        assert f(3) == 21\n";
+    assert_eq!(strong_exact_count("import pytest\n", body), 0);
+}
+
+#[test]
+fn given_a_with_that_cannot_swallow_assertion_errors_then_the_assert_stays_strong() {
+    for (imports, header) in [
+        ("", "    with open('x') as handle:\n"),
+        (
+            "import contextlib\n",
+            "    with contextlib.suppress(KeyError):\n",
+        ),
+        ("import pytest\n", "    with pytest.raises(KeyError):\n"),
+    ] {
+        let body = format!("{header}        assert f(3) == 21\n");
+        assert_eq!(strong_exact_count(imports, &body), 1, "{header}");
+    }
+    assert_eq!(strong_exact_count("", "    assert f(3) == 21\n"), 1);
+}
+
+#[test]
+fn given_a_raises_block_when_an_assert_follows_the_raising_statement_then_it_is_not_read() {
+    // #17971: `1 / 0` raises, so the assert after it never runs.
+    let after =
+        "    with pytest.raises(ZeroDivisionError):\n        1 / 0\n        assert f(3) == 21\n";
+    assert_eq!(strong_exact_count("import pytest\n", after), 0);
+    // A statement that cannot raise does not end the live prefix.
+    let before = "    with pytest.raises(ZeroDivisionError):\n        value = 3\n        assert f(3) == 21\n        1 / 0\n";
+    assert_eq!(strong_exact_count("import pytest\n", before), 1);
+}

@@ -361,6 +361,8 @@ case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_route_respons
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_route_response_unpacked_options
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_scalar_code_replacement
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_scalar_code_replacement_removed
+case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_swallowed_assert
+case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_swallowed_assert_control
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_table_bool_key_get_fallback
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_table_code_replacement
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_table_code_replacement_removed
@@ -1898,6 +1900,8 @@ golden fixtures/python_src_layout_package_import/expected human.txt
 golden fixtures/python_src_layout_repair_gap/expected human.txt
 golden fixtures/python_strong_oracle/expected human.txt
 golden fixtures/python_substring_sink_alignment/expected human.txt
+golden fixtures/python_swallowed_assert/expected human-full.txt human.txt
+golden fixtures/python_swallowed_assert_control/expected human-full.txt human.txt
 golden fixtures/python_table_bool_key_get_fallback/expected human-full.txt human.txt
 golden fixtures/python_table_code_replacement/expected human-full.txt human.txt
 golden fixtures/python_table_code_replacement_removed/expected human-full.txt human.txt

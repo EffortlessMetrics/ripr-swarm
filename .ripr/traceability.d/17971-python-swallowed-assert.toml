@@ -1,0 +1,14 @@
+# A swallowed, required-to-fail or unreached assertion under `with` is not a discriminator (#17971).
+[[extend]]
+id = "RIPR-SPEC-0238"
+fixtures = [
+  "fixtures/python_swallowed_assert",
+  "fixtures/python_swallowed_assert_control",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/python_swallowed_assert",
+  "fixtures/python_swallowed_assert_control",
+]

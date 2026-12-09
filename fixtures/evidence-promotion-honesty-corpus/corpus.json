@@ -966,6 +966,53 @@
       ]
     },
     {
+      "id": "python_swallowed_assert",
+      "language": "python",
+      "tier": "pure",
+      "source_fixture": "fixtures/python_swallowed_assert",
+      "vector": "swallowed_or_unreached_assertion_is_not_a_discriminator",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 3
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        },
+        {
+          "type": "expected_finding_owner",
+          "owner": "python:swallow/fees.py::suppress_fee"
+        }
+      ]
+    },
+    {
+      "id": "python_swallowed_assert_control",
+      "language": "python",
+      "tier": "pure",
+      "source_fixture": "fixtures/python_swallowed_assert_control",
+      "vector": "assertion_under_non_swallowing_context_stays_exposed",
+      "assertions": [
+        {
+          "type": "expected_finding_count",
+          "count": 2
+        },
+        {
+          "type": "must_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "exposed"
+        }
+      ]
+    },
+    {
       "id": "python_coarse_residue",
       "language": "python",
       "tier": "pure",
