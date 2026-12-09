@@ -23,25 +23,29 @@ pub(super) fn jest_targets(sources: &HashMap<PathBuf, String>) -> BTreeMap<Strin
             return None;
         };
         let object = match expr {
-            Expression::ObjectExpression(obj) => obj,
-            Expression::Identifier(id) => tree.program.body.iter().find_map(|stmt| {
-                let Statement::VariableDeclaration(vars) = stmt else {
-                    return None;
-                };
-                if vars.kind != VariableDeclarationKind::Const {
-                    return None;
-                }
-                vars.declarations.iter().find_map(|v| {
-                    if let BindingPattern::BindingIdentifier(local) = &v.id
-                        && local.name == id.name
-                        && let Some(Expression::ObjectExpression(obj)) = &v.init
-                    {
-                        Some(obj)
-                    } else {
-                        None
+            Expression::ObjectExpression(obj) if tree.program.body.len() == 1 => obj,
+            // An extra statement or initializer could change the mapping before
+            // export. Only the declaration and its default export are needed.
+            Expression::Identifier(id) if tree.program.body.len() == 2 => {
+                tree.program.body.iter().find_map(|stmt| {
+                    let Statement::VariableDeclaration(vars) = stmt else {
+                        return None;
+                    };
+                    if vars.kind != VariableDeclarationKind::Const || vars.declarations.len() != 1 {
+                        return None;
                     }
-                })
-            })?,
+                    vars.declarations.iter().find_map(|v| {
+                        if let BindingPattern::BindingIdentifier(local) = &v.id
+                            && local.name == id.name
+                            && let Some(Expression::ObjectExpression(obj)) = &v.init
+                        {
+                            Some(obj)
+                        } else {
+                            None
+                        }
+                    })
+                })?
+            }
             _ => return None,
         };
         let mut targets = BTreeMap::new();
