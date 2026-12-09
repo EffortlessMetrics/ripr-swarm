@@ -3605,6 +3605,23 @@ keys); do not take the next number.
   and `a_switch_clause_no_test_input_selects_withdraws_exposed` and
   `a_switch_clause_some_test_input_can_select_keeps_exposed` are the
   production-path positive and negative.
+- #17978: the same rule reads two more guard operands from a literal
+  argument. `p.length` is the length of a text literal argument made of ASCII
+  characters, wherever the guard sits, as long as the body never rewrites
+  `p`; for an array literal argument without a spread or a hole it is the
+  element count, read only at a first-level guard that nothing but inert
+  declarations precedes, because the body could grow or shrink the array
+  before a later guard. An array, object or function literal argument is
+  truthy, is never strictly equal to a primitive literal, and is never loosely
+  equal to `null` or `undefined`; other loose comparisons coerce and stay
+  unread. A non-literal argument, a rewritten parameter and every other member
+  read keep the verdict.
+  `crates/ripr/tests/typescript_argument_shape_guard.rs` holds the
+  production-path positives and negatives, with the fixture pairs
+  `typescript_text_length_guard_skipped_input` /
+  `typescript_text_length_guard_entered_input` and
+  `typescript_null_guard_object_argument` /
+  `typescript_null_guard_null_argument`.
 - #15261: the same rule reads `Array.isArray(p)` and a strict
   `typeof p === 'lit'` / `!==` (either operand order) on a stable parameter
   `p` against the literal argument of every related test call: primitives,

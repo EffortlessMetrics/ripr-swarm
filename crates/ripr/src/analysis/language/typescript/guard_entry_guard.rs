@@ -1638,13 +1638,85 @@ impl CallInputs<'_> {
             if let Some((left, right)) = split_once_top_level(condition, operator) {
                 // Carry the strict-only policy through operand grouping.
                 let allow_typeof = !matches!(operator, "==" | "!=");
+                if let Some(equal) = self.reference_equals(left, operator, right, entry) {
+                    return Some(equal == matches!(operator, "===" | "=="));
+                }
                 let left = self.operand(left, 0, allow_typeof, entry)?;
                 let right = self.operand(right, 0, allow_typeof, entry)?;
                 return compare(&left, operator, &right);
             }
         }
-        self.operand(condition, 0, true, entry)
-            .map(|value| value.truthy())
+        match self.operand(condition, 0, true, entry) {
+            Some(value) => Some(value.truthy()),
+            // An array, object or function literal argument is truthy.
+            None => self.reference_shape(condition, entry).map(|_| true),
+        }
+    }
+
+    /// The array, object or function literal argument `text` names, when it
+    /// names one: a value that is never `null`, `undefined` or a primitive.
+    fn reference_shape(&self, text: &str, entry: Option<&EntryScope>) -> Option<Shape> {
+        let text = text.trim();
+        let text = strip_outer_parens(text).map_or(text, str::trim);
+        self.operand_shape(text, entry)
+            .filter(|shape| !matches!(shape, Shape::Prim(_)))
+    }
+
+    /// #17978: whether `left <operator> right` compares an array, object or
+    /// function literal argument with a primitive literal it can never equal:
+    /// any primitive under `===` / `!==`, `null` or `undefined` under `==` /
+    /// `!=` (other loose comparisons coerce). `Some(false)` is "not equal";
+    /// `None` when the comparison is not of that form.
+    fn reference_equals(
+        &self,
+        left: &str,
+        operator: &str,
+        right: &str,
+        entry: Option<&EntryScope>,
+    ) -> Option<bool> {
+        let strict = matches!(operator, "===" | "!==");
+        if !strict && !matches!(operator, "==" | "!=") {
+            return None;
+        }
+        [(left, right), (right, left)]
+            .into_iter()
+            .find_map(|(literal, reference)| {
+                let literal = parse_literal(literal)?;
+                if !strict && !literal.nullish() {
+                    return None;
+                }
+                self.reference_shape(reference, entry).map(|_| false)
+            })
+    }
+
+    /// #17978: `param.length` for a text literal argument, or for an array
+    /// literal argument at an entry guard (before the body can grow or
+    /// shrink the array). Text of other than ASCII characters, an array with
+    /// a spread or a hole, and a parameter the body rewrites are not read.
+    fn length_of(&self, text: &str, entry: Option<&EntryScope>) -> Option<Lit> {
+        let receiver = text.strip_suffix(".length")?.trim();
+        if !is_plain_identifier(receiver) {
+            return None;
+        }
+        if let Some(Lit::Str(value)) = self.lookup(receiver) {
+            return value.is_ascii().then_some(Lit::Num(value.len() as f64));
+        }
+        entry?;
+        let index = self.params.iter().position(|param| param == receiver)?;
+        let argument = self.arguments.get(index)?.trim();
+        if !matches!(self.entry_value(entry?, receiver), Some(Shape::Array)) {
+            return None;
+        }
+        let inner = argument.strip_prefix('[')?.strip_suffix(']')?.trim();
+        if inner.is_empty() {
+            return Some(Lit::Num(0.0));
+        }
+        let elements = split_top_level(inner, ",").unwrap_or_else(|| vec![inner]);
+        let plain = elements.iter().all(|element| {
+            let element = element.trim();
+            !element.is_empty() && !element.starts_with("...")
+        });
+        plain.then_some(Lit::Num(elements.len() as f64))
     }
 
     /// The shape of a guard operand: at entry a parameter, derived local or
@@ -1696,6 +1768,9 @@ impl CallInputs<'_> {
             let name = text["typeof".len()..].trim();
             let kind = self.operand_shape(name, entry)?.typeof_name();
             return Some(Lit::Str(kind.to_string()));
+        }
+        if let Some(length) = self.length_of(text, entry) {
+            return Some(length);
         }
         if let Some(scope) = entry {
             return match self.entry_value(scope, text)? {
