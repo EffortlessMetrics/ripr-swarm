@@ -1,0 +1,18 @@
+# #18046: a numeric literal that is one operand of a compound changed value
+# never confirms observation, even in an owner-bound assertion; only the
+# bare or literal-only folded value does.
+[[extend]]
+id = "RIPR-SPEC-0094"
+tests = [
+  "crates/ripr/src/analysis/classify/reveal/tests.rs::literal_value_tokens_name_the_expression_value_not_its_operands",
+]
+fixtures = [
+  "fixtures/rust_operand_literal_early_return",
+]
+code = [
+  "crates/ripr/src/analysis/classify/reveal.rs",
+]
+outputs = [
+  "fixtures/rust_operand_literal_early_return/expected/check.json",
+  "fixtures/rust_operand_literal_early_return/expected/human.txt",
+]

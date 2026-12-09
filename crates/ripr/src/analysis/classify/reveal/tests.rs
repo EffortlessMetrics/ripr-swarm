@@ -3330,6 +3330,7 @@ fn match_arm_literal_confirmation_respects_owner_ambiguity_and_guards() {
             arm_lent_selected: false,
             arm_result_remapped: false,
             owner_scoped_tokens: &empty,
+            operand_literal_tokens: &empty,
             owner_shadowed: false,
             sibling_excluded: false,
             owner_pin_required: false,
@@ -8504,4 +8505,32 @@ fn a_macro_or_receiver_named_with_a_multibyte_mark_fails_closed() {
         "order",
         "add"
     ));
+}
+
+/// #18046: only the value a changed expression spells may confirm through a
+/// digit token; an operand literal of a compound expression may not.
+#[test]
+fn literal_value_tokens_name_the_expression_value_not_its_operands() {
+    let tokens = literal_value_tokens;
+    assert_eq!(tokens("100"), vec!["100".to_string()]);
+    assert_eq!(tokens("return 100;"), vec!["100".to_string()]);
+    assert_eq!(tokens("total: 100,"), vec!["100".to_string()]);
+    assert_eq!(tokens("-(100)"), vec!["100".to_string()]);
+    assert_eq!(tokens("8 * 100"), vec!["800".to_string()]);
+    assert!(tokens("100 - dist(a, b) * 90 / len").is_empty());
+    assert!(tokens("return 100 - n;").is_empty());
+    assert!(tokens("total: qty * 100,").is_empty());
+    assert!(tokens("Self::MAX").is_empty());
+}
+
+#[test]
+fn only_arithmetic_values_withhold_their_operand_literals() {
+    assert!(is_arithmetic_value("100 - dist(a, b) * 90 / len"));
+    assert!(is_arithmetic_value("return qty * 100;"));
+    assert!(!is_arithmetic_value("x > 101"));
+    assert!(!is_arithmetic_value("n + 1 == 100"));
+    assert!(!is_arithmetic_value("Some(100)"));
+    assert!(!is_arithmetic_value("Ok(100)"));
+    assert!(!is_arithmetic_value("(100, 200)"));
+    assert!(!is_arithmetic_value("x => 100,"));
 }

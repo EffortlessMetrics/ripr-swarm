@@ -393,7 +393,7 @@ A changed `return_value` expression made only of plain decimal literals, `+ - * 
 and parentheses (`8 * 100`, `(2 + 2) * 200`) folds, through the same exact integer
 arithmetic, to its value. That value is one more owner-scoped digit token of the
 probe, so an exact-value assertion bound to the owner's result and carrying the
-folded literal confirms observation, as an unrewritten literal of three or more
+folded literal confirms observation, as a bare unrewritten literal of three or more
 digits already does. A one- or two-digit value is no token in either spelling
 (`40 + 2` and `42` both stay unconfirmed), so a short folded value never matches
 an assertion that merely mentions its digits. A wrong expected value (`801`), a result at or above the arithmetic bound, an

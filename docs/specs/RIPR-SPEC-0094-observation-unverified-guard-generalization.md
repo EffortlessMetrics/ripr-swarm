@@ -670,6 +670,21 @@ value binding: `let _: amount = ...` preserves an earlier owner-result local
 named `amount`, even when a type alias uses the same spelling. Effect families
 keep their existing token rule.
 
+A numeric literal that is one operand of a compound changed value never
+confirms, even in an assertion that calls the owner (#18046). In `100 -
+dist(a, b) * 100 / len`, `assert_eq!(100, similarity("", ""))` names the
+number the owner's early `return 100` gives for empty inputs, not the tail's
+result, and that call never runs the tail. Only the value the changed
+expression itself spells confirms this way: a bare literal (`100`, `return
+100;`, a field initializer `total: 100,`, `-(100)`) or the folded value of a
+literal-only integer expression (`800` for `8 * 100`, #10479; its operand
+`100` does not confirm). The rule applies only to a value computed with a
+binary arithmetic operator: a wrapped literal (`Some(100)`, `(100, 200)`)
+still spells its value, and a comparison (`x > 101`) keeps its literals as the
+boundary inputs that flip it, so `assert!(!thr(101))` still confirms. Other
+routes, such as the owner-return and reached-tail pins, still credit an
+assertion they establish.
+
 Proof for the wildcard distinction:
 `owner_binding_scan_never_treats_a_wildcard_as_a_bound_name` and
 `discarded_owner_result_cannot_confirm_an_unrelated_wildcard_assertion`.
