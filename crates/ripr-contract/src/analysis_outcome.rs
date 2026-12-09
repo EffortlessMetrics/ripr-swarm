@@ -293,6 +293,7 @@ impl AnalysisRecoveryKind {
             Self::DeclarePreviewExcludedPatterns => "declare_preview_excluded_patterns",
             Self::RenameGeneratedMarkedSource => "rename_generated_marked_source",
             Self::VerifySeparately => "verify_separately",
+            Self::EditSource => "edit_source",
         }
     }
 
@@ -310,6 +311,7 @@ impl AnalysisRecoveryKind {
             Self::DeclarePreviewExcludedPatterns => "declare preview exclusion patterns",
             Self::RenameGeneratedMarkedSource => "rename the generated-marked source",
             Self::VerifySeparately => "check these changes another way",
+            Self::EditSource => "edit the file or diff as described",
         }
     }
 }
@@ -418,6 +420,11 @@ pub enum AnalysisRecoveryKind {
     /// cannot evaluate), so the changes need another check, such as their
     /// own tests or the verifier the detail names (#17623).
     VerifySeparately,
+    /// Nothing failed: the changed file is out of reach until the repository
+    /// or the diff input changes (a module no Cargo target compiles, an
+    /// unresolvable `#[path]`, a non-UTF-8 file name, a binary or Git LFS
+    /// pointer source). The recovery detail names the edit (#17623).
+    EditSource,
 }
 
 /// Portable identities of the exact inputs an outcome describes.

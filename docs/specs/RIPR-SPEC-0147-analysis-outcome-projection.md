@@ -293,6 +293,11 @@ projection does not analyze those regions.
   static analysis cannot evaluate), carries recovery `verify_separately`
   ("check these changes another way"), not `inspect_failure`, which stays
   for producer failures (#17623);
+- a changed file that is out of reach until the repository or diff input
+  changes (a Rust module no Cargo target compiles, an unresolvable
+  `#[path]`, a non-UTF-8 file name, a binary or Git LFS pointer source)
+  carries recovery `edit_source` ("edit the file or diff as described"),
+  whose detail names the edit (#17623);
 - gate and PR-evidence-summary consumers fail closed or disclose the same
   incomplete typed outcome rather than deriving a clean result from zero
   candidates;

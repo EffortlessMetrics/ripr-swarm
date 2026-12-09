@@ -29,6 +29,7 @@ fn limitation_plain_labels_are_words_not_schema_tokens() {
         R::Retry.plain_label(),
         R::InspectFailure.plain_label(),
         R::VerifySeparately.plain_label(),
+        R::EditSource.plain_label(),
     ];
     for label in labels {
         assert!(!label.is_empty() && !label.contains('_'), "{label}");
@@ -464,10 +465,11 @@ fn exhaustive_recovery_wire_token(kind: AnalysisRecoveryKind) -> &'static str {
         AnalysisRecoveryKind::DeclarePreviewExcludedPatterns => "declare_preview_excluded_patterns",
         AnalysisRecoveryKind::RenameGeneratedMarkedSource => "rename_generated_marked_source",
         AnalysisRecoveryKind::VerifySeparately => "verify_separately",
+        AnalysisRecoveryKind::EditSource => "edit_source",
     }
 }
 
-const RECOVERY_KIND_COUNT: usize = 11;
+const RECOVERY_KIND_COUNT: usize = 12;
 
 const ALL_ANALYSIS_RECOVERY_KINDS: [AnalysisRecoveryKind; RECOVERY_KIND_COUNT] = [
     AnalysisRecoveryKind::NarrowDiff,
@@ -481,6 +483,7 @@ const ALL_ANALYSIS_RECOVERY_KINDS: [AnalysisRecoveryKind; RECOVERY_KIND_COUNT] =
     AnalysisRecoveryKind::DeclarePreviewExcludedPatterns,
     AnalysisRecoveryKind::RenameGeneratedMarkedSource,
     AnalysisRecoveryKind::VerifySeparately,
+    AnalysisRecoveryKind::EditSource,
 ];
 
 /// Fails to compile when an ordinal has no slot in
@@ -506,6 +509,7 @@ fn analysis_recovery_kind_ordinal(kind: AnalysisRecoveryKind) -> usize {
         }
         AnalysisRecoveryKind::RenameGeneratedMarkedSource => const { listed_recovery_ordinal(9) },
         AnalysisRecoveryKind::VerifySeparately => const { listed_recovery_ordinal(10) },
+        AnalysisRecoveryKind::EditSource => const { listed_recovery_ordinal(11) },
     }
 }
 
