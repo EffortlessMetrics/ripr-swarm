@@ -42,6 +42,11 @@ enum WorkspaceShape {
 /// Runs `ripr check --format json` on a workspace that has the changed source
 /// and many unrelated entries but no test, with the walk cap set to `cap`.
 fn check_json(cap: Option<&str>, shape: WorkspaceShape) -> Result<serde_json::Value, String> {
+    serde_json::from_slice(&check_output(cap, shape, "json")?)
+        .map_err(|error| format!("parse json: {error}"))
+}
+
+fn check_output(cap: Option<&str>, shape: WorkspaceShape, format: &str) -> Result<Vec<u8>, String> {
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
     let root: PathBuf = std::env::temp_dir().join(format!(
         "ripr-ts-truncated-discovery-{}-{}",
@@ -82,7 +87,7 @@ fn check_json(cap: Option<&str>, shape: WorkspaceShape) -> Result<serde_json::Va
         .arg(&root)
         .arg("--diff")
         .arg(root.join("diff.patch"))
-        .args(["--mode", "fast", "--format", "json"]);
+        .args(["--mode", "fast", "--format", format]);
     if let Some(cap) = cap {
         command.env("RIPR_TS_MAX_WORKSPACE_FILES", cap);
     }
@@ -97,7 +102,7 @@ fn check_json(cap: Option<&str>, shape: WorkspaceShape) -> Result<serde_json::Va
             String::from_utf8_lossy(&output.stderr)
         ));
     }
-    serde_json::from_slice(&output.stdout).map_err(|error| format!("parse json: {error}"))
+    Ok(output.stdout)
 }
 
 fn only_finding(report: &serde_json::Value) -> Result<&serde_json::Value, String> {
@@ -142,6 +147,27 @@ fn a_truncated_walk_withholds_no_static_path() -> Result<(), String> {
         "{text}"
     );
     assert!(text.contains("15 directory entries"), "{text}");
+    assert_eq!(finding["ripr"]["reach"]["state"], "unknown");
+    assert!(
+        !text.contains("no related test reaches the changed owner"),
+        "{text}"
+    );
+    let human = String::from_utf8(check_output(Some("3"), WorkspaceShape::DocsTree, "human")?)
+        .map_err(|e| e.to_string())?;
+    assert!(
+        human.lines().any(|line| line
+            .contains("Why unknown: TypeScript workspace discovery stopped")
+            && line.contains("3 source files or 15 directory entries")),
+        "{human}"
+    );
+    assert!(
+        human.contains("TypeScript workspace discovery reached its scan limit"),
+        "{human}"
+    );
+    assert!(
+        !human.contains("the diff is larger than the configured limit"),
+        "{human}"
+    );
     assert_eq!(report["analysis_outcome"]["analysis_complete"], false);
     Ok(())
 }

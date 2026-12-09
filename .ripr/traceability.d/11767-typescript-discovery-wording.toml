@@ -1,0 +1,3 @@
+[[extend]]
+id = "RIPR-SPEC-0240"
+tests = ["crates/ripr/tests/typescript_truncated_discovery.rs::a_truncated_walk_withholds_no_static_path"]

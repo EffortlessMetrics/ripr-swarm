@@ -70,7 +70,7 @@ pub(in crate::analysis) fn withhold_unsupported_gap(finding: &mut Finding) -> bo
 
 /// #11767: a TypeScript finding that says no test reaches the change rests on
 /// the workspace walk having read the tests. When discovery stopped at its
-/// a limit (the candidate-source cap or the total directory-entry backstop),
+/// limit (the candidate-source cap or the total directory-entry backstop),
 /// the missing test may be one the walk never reached, so the finding is
 /// withheld as `static_unknown` under a limit that names both bounds.
 /// Findings that have a related test, and findings another limit already
@@ -91,6 +91,13 @@ pub(in crate::analysis) fn withhold_truncated_discovery_gap(
     let next_step = format!(
         "Workspace discovery stopped at its limit of {source_cap} TypeScript/JavaScript source files or {entry_backstop} directory entries in total, so tests past it were never read and ripr cannot say no test reaches this change. Raise {cap_env} (and RIPR_TS_MAX_WORKSPACE_READ_BYTES if the run then reports a read budget), or run ripr from a narrower root, then check again."
     );
+    finding.ripr.reach.state = StageState::Unknown;
+    finding.ripr.reach.summary = format!(
+        "TypeScript workspace discovery stopped before all tests were read (limit of {source_cap} source files or {entry_backstop} directory entries)"
+    );
+    finding
+        .confidence_basis
+        .retain(|reason| *reason != ConfidenceCap::NoRelatedTest);
     withhold_gap(
         finding,
         StaticLimitKind::TypescriptWorkspaceDiscoveryTruncated,
