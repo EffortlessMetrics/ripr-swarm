@@ -11911,6 +11911,7 @@ tests = [
   "crates/ripr/src/analysis/test_stub/tests.rs::match_arm_stub_writes_the_input_the_arm_pattern_names",
   "crates/ripr/src/analysis/test_stub/tests.rs::boundary_stub_requires_a_discriminating_known_return",
   "crates/ripr/tests/agent_stub_compiles.rs::same_boundary_output_refuses_write_with_lf_and_crlf",
+  "crates/ripr/tests/proposal_only_repair_start.rs::missing_test_target_omits_a_known_indistinguishable_starter",
   "crates/ripr/src/analysis/test_stub/tests.rs::expected_fill_in_names_what_the_changed_code_returns",
   "crates/ripr/src/cli/commands/agent_stub_tests.rs::stub_detail_lines_escape_repository_controls",
   "crates/ripr/tests/agent_stub_compiles.rs::check_routes_a_continuation_line_finding_to_the_line_the_stub_targets",

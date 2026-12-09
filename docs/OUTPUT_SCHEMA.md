@@ -712,8 +712,10 @@ A relational boundary can also produce `same_boundary_output` when the
 proposed input returns the same known value under the selected operator and
 its strict or inclusive neighbor. A return-value assertion on that input
 cannot distinguish the two. If either value is unknown, this refusal does
-not apply. For edits to existing predicates, the expected-value prompt
-points to the pre-change result. New predicates use the intended behavior.
+not apply. A repair start without a test target also omits a starter command
+when the producer establishes this refusal. For edits to existing predicates,
+the expected-value prompt points to the pre-change result. New predicates use
+the intended behavior.
 
 Schema `0.3` is additive on `0.2` (#8727): the ready document may carry a
 `next_repair` block naming the repair journey the stub feeds — the

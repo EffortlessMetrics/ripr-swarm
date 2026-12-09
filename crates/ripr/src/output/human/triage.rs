@@ -1,5 +1,5 @@
 use crate::agent::loop_commands::shell_arg;
-use crate::analysis::test_stub::TestStubRefusal;
+use crate::analysis::test_stub::{SAME_BOUNDARY_OUTPUT_GUIDANCE, TestStubRefusal};
 use crate::analysis::{SourceRoleContext, classify_with, seeds_diff_probes};
 use crate::app::RepairRouteRefusal;
 use crate::app::test_stub::StubRouteDecision;
@@ -1332,7 +1332,7 @@ pub(super) fn hidden_stub_route_findings<'a>(triage: &HumanTriage<'a>) -> Vec<&'
 /// pointed at a command that would refuse.
 fn hand_written_test_step(finding: &Finding, stub_refusal: &str, no_route: bool) -> String {
     if stub_refusal == TestStubRefusal::SameBoundaryOutput.reason() {
-        return "Inspect the intended behavior. Add a test if you find an input or observable side effect that distinguishes the change.\n".to_string();
+        return format!("{SAME_BOUNDARY_OUTPUT_GUIDANCE}\n");
     }
     let shape = match finding.probe.family {
         // The changed field sits in a value the owner does not return

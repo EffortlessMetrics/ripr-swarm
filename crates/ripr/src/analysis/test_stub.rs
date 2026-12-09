@@ -130,6 +130,9 @@ pub(crate) struct RustTestStub {
     pub(crate) input_setup: Option<String>,
 }
 
+/// Next step after a proposed return-value assertion cannot distinguish the operators.
+pub(crate) const SAME_BOUNDARY_OUTPUT_GUIDANCE: &str = "Inspect the intended behavior. Add a test if you find an input or observable side effect that distinguishes the change.";
+
 /// Typed reason no stub was produced. Every refusal names what blocked it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum TestStubRefusal {
