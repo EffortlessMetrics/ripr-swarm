@@ -259,10 +259,10 @@ fn other_removed_code_note(others: &[&Finding]) -> Option<String> {
     let mut lines = vec!["## Other removed code at this position".to_string()];
     for (line, finding) in removed.iter().take(MAX_LINE_HOVER_FINDINGS) {
         lines.push(format!(
-            "- old line {line}: `{}` (`{}`, finding `{}`)",
-            finding.probe.expression,
-            finding.class.as_str(),
-            finding.id
+            "- old line {line}: {} ({}, finding {})",
+            markdown_code_span(&finding.probe.expression),
+            markdown_code_span(finding.class.as_str()),
+            markdown_code_span(&finding.id)
         ));
     }
     if removed.len() > MAX_LINE_HOVER_FINDINGS {
@@ -272,6 +272,33 @@ fn other_removed_code_note(others: &[&Finding]) -> Option<String> {
         ));
     }
     Some(lines.join("\n"))
+}
+
+/// `text` as a CommonMark code span that cannot end early (#18014): the
+/// delimiter is one backtick longer than the longest backtick run inside, and
+/// text that starts or ends with a backtick gets the padding space CommonMark
+/// strips back off. Text without backticks renders as the single-backtick
+/// span it always did. Line breaks collapse to spaces, as a span would render
+/// them.
+fn markdown_code_span(text: &str) -> String {
+    let text = text.replace(['\r', '\n'], " ");
+    let mut longest = 0usize;
+    let mut run = 0usize;
+    for ch in text.chars() {
+        if ch == '`' {
+            run += 1;
+            longest = longest.max(run);
+        } else {
+            run = 0;
+        }
+    }
+    let fence = "`".repeat(longest + 1);
+    let pad = if text.starts_with('`') || text.ends_with('`') {
+        " "
+    } else {
+        ""
+    };
+    format!("{fence}{pad}{text}{pad}{fence}")
 }
 
 /// Bound on findings rendered in one line hover; the rest are counted.

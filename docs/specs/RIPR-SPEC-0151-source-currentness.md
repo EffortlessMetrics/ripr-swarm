@@ -89,7 +89,9 @@ hover and the agent format's `stop=` reason name the old line too. Removed
 lines of one run share one current-file position, so their diagnostics
 overlap and hover describes one finding: it lists the other removed findings
 at that position under `Other removed code at this position`, each with its
-old line, at most five. The MCP
+old line, at most five. Each listed expression is a CommonMark code span fenced by a backtick
+run longer than any run inside it, so a TypeScript template literal cannot end
+the span early (#18014); code without backticks keeps its single-backtick span. The MCP
 gap document carries `base_line` beside the unchanged `location`, and its
 brief text prints `source: base_deleted (old line N)`. The context
 packet JSON carries `base_line` directly after `source_currentness` under the
