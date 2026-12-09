@@ -2013,15 +2013,22 @@ mutant calibrates the rule; ripr reports only the static shape.
     not follow that mentions the owner counts as a direct read: the demotion
     needs proof that every owner call is coarse, so an unknown shape never
     invents one.
-    A value-collapsing wrapper is coarse only for the edit kind it hides
-    (#17968): `sorted(f(x))` for a pure reorder, `set(f(x))`/`frozenset(f(x))`
-    for a reorder or repeat, a case folder (`.lower()`, `.upper()`, `.title()`)
-    for a case-only edit and `.strip()` for a whitespace-only edit, so an
-    element-value edit under `sorted(...)` keeps `exposed`. Wrappers whose
-    effect depends on values the static read cannot see fail closed for any
-    edit: `min`/`max` with a numeric literal, a literal slice (`f(x)[:3]`), a
-    `%` format with a precision (`"%.1f" % f(x)`) and a bool-returning method
-    (`.startswith(..)`, `.isdigit()`).
+    A value-collapsing wrapper is coarse only for the edit it provably hides
+    (#17968): `sorted(f(x))` when the edit permutes the top-level elements of
+    one list, tuple or set display and changes nothing else on the line,
+    `set(f(x))`/`frozenset(f(x))` when it also repeats or drops elements of
+    that display, a case folder (`.lower()`, `.upper()`, `.title()`) when the
+    edit changes only the case of string-literal text, and `.strip()`,
+    `.lstrip()`, `.rstrip()` (no argument) when the edit changes only the
+    whitespace at the matching edge of one returned string literal. An
+    operand swap (`a - b` to `b - a`), a call-argument or dict-value swap, a
+    nested reorder, interior whitespace and an identifier's case are value
+    edits, so the wrapper keeps `exposed`. Wrappers whose effect depends on
+    values the static read cannot see fail closed for every edit, including
+    ordinary value edits (a known false gap, accepted over a false
+    `exposed`): `min`/`max` with a numeric literal, a literal slice
+    (`f(x)[:3]`, `f(x)[1:]`), a `%` format with a precision (`"%.1f" %
+    f(x)`) and a bool-returning method (`.startswith(..)`, `.isdigit()`).
 
 31. **A nested def is reached through its enclosing call only when the enclosing
     body calls it.** A def nested in a function is its own owner

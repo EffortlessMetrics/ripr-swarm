@@ -161,7 +161,7 @@ fn edit_shape_reads_reorder_multiplicity_case_and_whitespace_edits() {
     let value = EditShape::of(Some("return [n, 1]"), "return [n, 2]");
     assert!(!value.reorder_only && !value.multiplicity_only);
     assert!(EditShape::of(Some("return s.title()"), "return s.upper()").case_only);
-    assert!(EditShape::of(Some("return s + ' '"), "return s + '  '").whitespace_only);
+    assert!(EditShape::of(Some("return 'a '"), "return 'a  '").whitespace_only);
     assert!(!EditShape::of(Some("return s"), "return s.upper()").whitespace_only);
     assert_eq!(EditShape::of(None, "return [1, n]"), EditShape::default());
     assert_eq!(
@@ -220,7 +220,7 @@ fn normalizing_methods_are_coarse_only_for_their_edit() {
     assert!(coarse_with("assert f('ab').lower() == 'ab'", case));
     assert!(!coarse_with("assert f('ab').strip() == 'ab'", case));
     assert!(!EditShape::of(Some("return s.title()"), "return s.strip()").case_only);
-    let space = EditShape::of(Some("return s + ' '"), "return s + '  '");
+    let space = EditShape::of(Some("return ' ab'"), "return 'ab '");
     assert!(coarse_with("assert f('ab').strip() == 'ab'", space));
     assert!(!coarse_with("assert f('ab').lower() == 'ab'", space));
     let value = EditShape::of(Some("return s + 'x'"), "return s + 'y'");
@@ -233,4 +233,63 @@ fn bool_returning_methods_read_one_bit() {
     assert!(coarse("assert f(2).startswith('v2') == True", false));
     assert!(coarse("assert f(2).endswith('x')", false));
     assert!(!coarse("assert f(2).count('v') == 1", false));
+}
+
+#[test]
+fn value_changing_operand_edits_are_not_reorders() {
+    // Each of these read as a reorder (same token multiset on the line) before
+    // the repair, so `sorted(..)`/`set(..)` wrongly hid a value change.
+    for (old, new) in [
+        ("return [a - b, 0]", "return [b - a, 0]"),
+        ("return range(n, 9)", "return range(9, n)"),
+        ("return {n: 1, 2: 3}", "return {n: 3, 2: 1}"),
+        ("return [[n, 1], [3]]", "return [[1, n], [3]]"),
+        ("return f(a, b)", "return f(b, a)"),
+        ("return x[a, b]", "return x[b, a]"),
+        ("return [n, 1] + g", "return [1, n] + h"),
+    ] {
+        let shape = EditShape::of(Some(old), new);
+        assert!(
+            !shape.reorder_only && !shape.multiplicity_only,
+            "{old} -> {new}"
+        );
+    }
+    // Controls: a permutation or repetition of one display's elements.
+    let reorder = EditShape::of(Some("return (a - b, 0)"), "return (0, a - b)");
+    assert!(reorder.reorder_only && reorder.multiplicity_only);
+    let set = EditShape::of(Some("return {n, 1}"), "return {1, n, n}");
+    assert!(!set.reorder_only && set.multiplicity_only);
+    let sorted_call = EditShape::of(Some("return sorted([n, 1])"), "return sorted([1, n])");
+    assert!(sorted_call.reorder_only);
+}
+
+#[test]
+fn whitespace_folders_hide_only_edge_whitespace_of_the_text() {
+    // Interior whitespace is a value change that `.strip()` keeps.
+    let interior = EditShape::of(Some("return 'a b'"), "return 'ab'");
+    assert!(!interior.whitespace_only);
+    assert!(!coarse_with("assert f(1).strip() == 'ab'", interior));
+    let edge = EditShape::of(Some("return ' ab'"), "return 'ab'");
+    assert!(coarse_with("assert f(1).strip() == 'ab'", edge));
+    // `lstrip`/`rstrip` match their side; an argument makes it no folder.
+    assert!(coarse_with("assert f(1).lstrip() == 'ab'", edge));
+    assert!(!coarse_with("assert f(1).rstrip() == 'ab'", edge));
+    assert!(!coarse_with("assert f(1).strip('x') == 'ab'", edge));
+    let trailing = EditShape::of(Some("return 'ab '"), "return 'ab'");
+    assert!(coarse_with("assert f(1).rstrip() == 'ab'", trailing));
+    assert!(!coarse_with("assert f(1).lstrip() == 'ab'", trailing));
+    // Whitespace around other code is not the result's edge.
+    assert!(!EditShape::of(Some("return s + ' '"), "return s + '  '").whitespace_only);
+}
+
+#[test]
+fn case_folders_hide_only_string_text_case() {
+    assert!(EditShape::of(Some("return 'Ab'"), "return 'aB'").case_only);
+    // An identifier or a call argument changing case is code, not a result.
+    assert!(!EditShape::of(Some("return Value"), "return value").case_only);
+    assert!(!EditShape::of(Some("return NAME.x"), "return name.x").case_only);
+    // `swapcase` does not collapse case, so it is no folder.
+    let case = EditShape::of(Some("return 'Ab'"), "return 'aB'");
+    assert!(!coarse_with("assert f(1).swapcase() == 'aB'", case));
+    assert!(coarse_with("assert f(1).lower() == 'ab'", case));
 }
