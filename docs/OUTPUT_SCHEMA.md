@@ -18802,11 +18802,13 @@ Field contract:
   violations list even when the focused test edit breaks no cage rule; the
   scorable route is to resolve the workspace condition that made the
   baseline ambiguous and rerun the same `--phase before` command from a
-  clean state. `test_runner_cache_guidance`, when present, explains that a
-  TypeScript gap attempt is refused when a test runner writes ignored caches
-  before the after phase, while Vitest caches written after `continue` do not
-  stale the receipt; it recommends recording native test results separately
-  after successful continuation and does not claim a test was recorded in the receipt.
+  clean state. `test_runner_cache_guidance`, when present, explains that Vitest
+  cache files under a Git-ignored `node_modules` (`node_modules/.vite`,
+  `node_modules/.vitest-cache`) are not an attempt edit, so the focused test may
+  run before `continue` (#17725); other ignored output, or a `node_modules` that
+  Git does not ignore, still refuses the attempt, and Vitest caches written after
+  `continue` do not stale the receipt. It recommends recording native test
+  results separately and does not claim a test was recorded in the receipt.
   `focused_result_requirement` is an additive string present only for an
   attempt that follows a new-test proposal (#16164): it states that the after
   phase finishes only with a focused `--test-result FILE` and how to produce
