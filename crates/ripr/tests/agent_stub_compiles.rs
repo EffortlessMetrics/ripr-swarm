@@ -957,6 +957,12 @@ fn stale_diff_guard_matches_the_seam_text_not_a_function_substring() -> Result<(
     const CHAIN: &str =
         "pub fn chain(a: u32, b: u32) -> bool {\n    let _unused = 1;\n    b - a > 10\n}\n";
     const SHIFTED: &str = "pub fn shifted(a: u32) -> bool {\n    let _unused = 1;\n    a > 10\n}\n";
+    // The same text five lines below the patch line does not vouch for it.
+    const DISTANT: &str = "pub fn distant(a: u32) -> bool {\n    let _unused = 1;\n    let _x = 2;\n    let _y = 3;\n    let _z = 4;\n    let _w = 5;\n    a > 10\n}\n";
+    // A disk line that only begins with the patch text: `a > 10` is not a
+    // node of `a > 10 + b`, and `+ b` continues the expression.
+    const PREFIX: &str =
+        "pub fn prefix(a: u32, b: u32) -> bool {\n    let _unused = 1;\n    a > 10 + b\n}\n";
     let scratch = Scratch::new()?;
     let root = scratch.directory.clone();
     std::fs::write(
@@ -966,19 +972,23 @@ fn stale_diff_guard_matches_the_seam_text_not_a_function_substring() -> Result<(
     .map_err(|error| error.to_string())?;
     std::fs::write(
         root.join("src/lib.rs"),
-        "pub mod capacity;\npub mod chain;\npub mod shifted;\n",
+        "pub mod capacity;\npub mod chain;\npub mod distant;\npub mod prefix;\npub mod shifted;\n",
     )
     .map_err(|error| error.to_string())?;
     for (file, text) in [
         ("src/capacity.rs", CAPACITY),
         ("src/chain.rs", CHAIN),
         ("src/shifted.rs", SHIFTED),
+        ("src/distant.rs", DISTANT),
+        ("src/prefix.rs", PREFIX),
     ] {
         std::fs::write(root.join(file), text).map_err(|error| error.to_string())?;
     }
     for (file, old, new) in [
         ("src/capacity.rs", "    n >= cap", "    n > cap"),
         ("src/chain.rs", "    a >= 10", "    a > 10"),
+        ("src/distant.rs", "    a >= 10", "    a > 10"),
+        ("src/prefix.rs", "    a >= 10", "    a > 10"),
     ] {
         let diff = one_line_diff(&scratch, file, old, new)?;
         let stdout = check_human(&root, &diff)?;

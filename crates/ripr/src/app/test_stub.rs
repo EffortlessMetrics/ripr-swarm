@@ -1340,20 +1340,29 @@ fn finding_text_is_on_disk(root: &Path, file: &str, line: usize, expression: &st
 }
 
 /// Whether normalized `text` starts with normalized `wanted` and the match
-/// ends on a token boundary: `n > cap` does not open `n > capacity`, and
-/// `n >` does not open `n >= cap`.
+/// ends where the expression ends. A fragment that itself ends in an opener
+/// or separator (`if x > 3 {`, `None =>`, `f(`) may be followed by anything;
+/// otherwise the rest of the line must be empty or start with a closer,
+/// separator, `=>` or a comment. So `n > cap` does not open `n > capacity`,
+/// `n >` does not open `n >= cap`, and `a > 10` opens neither `a > 10 + b`,
+/// `a > 10.5` nor `a > 10.max(b)` (#17996).
 fn opens_with_tokens(text: &str, wanted: &str) -> bool {
-    let is_word = |c: char| c.is_alphanumeric() || c == '_';
-    let is_operator = |c: char| "=<>!&|+-*/%^:.?".contains(c);
     let Some(rest) = text.strip_prefix(wanted) else {
         return false;
     };
-    match (wanted.chars().next_back(), rest.chars().next()) {
-        (Some(last), Some(next)) => {
-            !(is_word(last) && is_word(next)) && !(is_operator(last) && is_operator(next))
-        }
-        _ => true,
+    if rest.is_empty() {
+        return true;
     }
+    let fragment_is_open = ["{", "=>", ",", ";", "(", "[", "|", "else"]
+        .iter()
+        .any(|end| wanted.ends_with(end));
+    if fragment_is_open {
+        return !(wanted.ends_with("else")
+            && rest.starts_with(|c: char| c.is_alphanumeric() || c == '_'));
+    }
+    [";", ",", ")", "]", "}", "{", "=>", "//", "/*"]
+        .iter()
+        .any(|end| rest.starts_with(end))
 }
 
 /// `text` with each whitespace run dropped, except where it separates two
