@@ -2003,6 +2003,8 @@ golden fixtures/rust_field_construction_token_coincidence/expected human.txt
 golden fixtures/rust_float_exponent_input_not_boundary/expected human.txt
 golden fixtures/rust_forwarding_wrapper_discriminating_input/expected human-full.txt human.txt
 golden fixtures/rust_forwarding_wrapper_invisible_input/expected human-full.txt human.txt
+golden fixtures/rust_generic_instantiation_owner_receiver/expected human-full.txt human.txt
+golden fixtures/rust_generic_instantiation_sibling_receiver/expected human-full.txt human.txt
 golden fixtures/rust_generic_trait_sibling_impl/expected human-full.txt human.txt
 golden fixtures/rust_generic_trait_sibling_impl_inferred_literal/expected human-full.txt human.txt
 golden fixtures/rust_generic_trait_sibling_impl_named_operator/expected human-full.txt human.txt

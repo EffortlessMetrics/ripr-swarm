@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Rust: when one generic type defines the same method in several impl blocks (`impl Conn<Open>` beside `impl Conn<Closed>`), a test that calls it on the other instantiation no longer reads `exposed` for a change in the first. The test is credited only when its receiver is written as the changed impl's own instantiation (an annotation, a literal, or a constructor declared to return it); otherwise the finding reads `reachable_unrevealed` (#17959).
