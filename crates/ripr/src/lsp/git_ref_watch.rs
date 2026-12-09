@@ -52,8 +52,15 @@ pub(super) async fn ref_watch_paths(
         let git_dir = lines.next().filter(|line| !line.is_empty())?;
         let common_dir = lines.next().filter(|line| !line.is_empty())?;
         let git_dir = PathBuf::from(git_dir);
-        // `--git-common-dir` may be relative to the working directory.
+        // `--git-common-dir` may be relative to the working directory, while
+        // `--absolute-git-dir` is Git's resolved path. Outside a linked
+        // worktree they name one directory: keep Git's spelling for both, so
+        // a symlinked root neither reads as linked nor anchors two forms.
         let common_dir = super::uri::normalize_path(&root.join(common_dir));
+        let common_dir = match (git_dir.canonicalize(), common_dir.canonicalize()) {
+            (Ok(git), Ok(common)) if git == common => git_dir.clone(),
+            _ => common_dir,
+        };
         Some(ref_store_paths(&git_dir, &common_dir))
     })
     .await

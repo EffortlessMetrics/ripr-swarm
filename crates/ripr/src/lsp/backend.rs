@@ -241,6 +241,10 @@ pub(super) struct Backend {
     /// transition; the async lock serializes concurrent transitions across
     /// the client round trips.
     diagnostics_input_watch: AsyncMutex<DiagnosticsInputWatch>,
+    /// The ref stores of the accepted Git ref registration, readable without
+    /// `diagnostics_input_watch`, which a registration round trip can hold:
+    /// most watched-file events are not ref events and must not wait on it.
+    registered_git_ref_paths: std::sync::Mutex<Vec<super::git_ref_watch::RefWatchPath>>,
     /// The degradation signature covered by the last `window/logMessage`
     /// component warning (#1997, RIPR-SPEC-0141). Compared per committed
     /// snapshot: a byte-identical repeated degradation warns once, a new
@@ -448,6 +452,7 @@ impl Backend {
             dynamic_file_watch_registration: Mutex::new(false),
             watched_files_relative_pattern_support: AtomicBool::new(false),
             diagnostics_input_watch: AsyncMutex::new(DiagnosticsInputWatch::default()),
+            registered_git_ref_paths: std::sync::Mutex::new(Vec::new()),
             last_component_degradation: Mutex::new(None),
             last_profile_filtered_notice: Mutex::new(None),
             last_scope_outcome: Mutex::new(None),
@@ -2052,6 +2057,7 @@ impl Backend {
             watch.ordinary_attempted = false;
             watch.ref_registered = false;
             watch.ref_paths = None;
+            self.set_registered_git_ref_paths(Vec::new());
             watch.checkout = None;
             watch.synced_root = root.clone();
         }
@@ -2092,9 +2098,17 @@ impl Backend {
             return;
         }
         let checkout = super::git_ref_watch::checkout(root, config).await;
+        let paths = paths.to_vec();
         if self.register_input_watch(GIT_REF_WATCH_ID, watchers).await {
             watch.ref_registered = true;
             watch.checkout = checkout;
+            self.set_registered_git_ref_paths(paths);
+        }
+    }
+
+    fn set_registered_git_ref_paths(&self, paths: Vec<super::git_ref_watch::RefWatchPath>) {
+        if let Ok(mut registered) = self.registered_git_ref_paths.lock() {
+            *registered = paths;
         }
     }
 
@@ -2154,20 +2168,21 @@ impl Backend {
         let Some(root) = self.effective_root() else {
             return false;
         };
-        let mut watch = self.diagnostics_input_watch.lock().await;
-        if !watch.ref_registered || watch.synced_root.as_ref() != Some(&root) {
+        let is_ref_event = match self.registered_git_ref_paths.lock() {
+            Ok(paths) => events.iter().any(|event| {
+                path_from_file_uri(&event.uri).is_some_and(|path| {
+                    paths
+                        .iter()
+                        .any(|watched| git_ref_path_matches(watched, &path))
+                })
+            }),
+            Err(_) => false,
+        };
+        if !is_ref_event {
             return false;
         }
-        let Some(paths) = watch.ref_paths.as_deref() else {
-            return false;
-        };
-        if !events.iter().any(|event| {
-            path_from_file_uri(&event.uri).is_some_and(|path| {
-                paths
-                    .iter()
-                    .any(|watched| git_ref_path_matches(watched, &path))
-            })
-        }) {
+        let mut watch = self.diagnostics_input_watch.lock().await;
+        if !watch.ref_registered || watch.synced_root.as_ref() != Some(&root) {
             return false;
         }
         let next =

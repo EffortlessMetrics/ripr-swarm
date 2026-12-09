@@ -355,8 +355,10 @@ and never the raw capability document or the client name.
   — the Git ref watch (#18077): a commit with base `HEAD` refreshes through
   the loose ref and `packed-refs` while `git pack-refs` and the index do not;
   a linked worktree watches its own `HEAD` and the common refs outside the
-  root; a subdirectory root watches the repository's ref stores; a root
-  outside any repository has nothing to watch; an inconclusive probe is
+  root; a subdirectory root watches the repository's ref stores; a symlinked
+  root is not read as a linked worktree; a root Git refuses has nothing to
+  watch (an empty answer is kept until the next root transition, so a later
+  `git init` needs a root change or restart); an inconclusive probe is
   retried by the next analysis.
 - `crates/ripr/src/lsp/tests/git_ref_registration_tests.rs::a_files_checkout_registers_its_loose_and_packed_refs`
   — a files-format checkout registers `packed-refs` and `refs/**` anchored at

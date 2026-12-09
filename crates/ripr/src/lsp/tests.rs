@@ -16950,7 +16950,10 @@ fn write_lsp_scope_fixture(root: &Path) -> Result<(), String> {
     .map_err(|err| format!("write fixture test file failed: {err}"))
 }
 
-fn lsp_scope_git_output(root: &Path, args: &[&str]) -> Result<std::process::Output, String> {
+pub(crate) fn lsp_scope_git_output(
+    root: &Path,
+    args: &[&str],
+) -> Result<std::process::Output, String> {
     let output = Command::new("git")
         .args(args)
         .current_dir(root)

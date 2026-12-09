@@ -1,6 +1,6 @@
 use super::*;
 use crate::lsp::git_ref_watch::{LOOSE_REFS, REFTABLE_STACK, RefWatchPath, ref_watch_paths};
-use crate::lsp::tests::{run_lsp_scope_git, unique_lsp_test_root};
+use crate::lsp::tests::{lsp_scope_git_output, run_lsp_scope_git, unique_lsp_test_root};
 use tower_lsp_server::{LspService, ls_types::FileChangeType};
 
 fn commit(root: &Path) -> Result<(), String> {
@@ -44,6 +44,7 @@ async fn registered_backend(
         return Err(format!("no ref stores resolved for {}", root.display()));
     }
     watch.ref_registered = true;
+    backend.set_registered_git_ref_paths(watch.ref_paths.clone().unwrap_or_default());
     watch.checkout = crate::lsp::git_ref_watch::checkout(root.to_owned(), config).await;
     if watch.checkout.is_none() {
         return Err("fixture: the checkout identity must resolve".to_string());
@@ -226,23 +227,44 @@ async fn a_subdirectory_root_watches_the_repository_ref_stores() -> Result<(), S
     Ok(())
 }
 
+/// Git refuses the root (here a broken `.git` file, which stops discovery
+/// whether or not the temp directory sits inside another checkout): there is
+/// conclusively nothing to watch, so the next analysis does not probe again.
 #[tokio::test]
-async fn a_root_outside_any_repository_has_nothing_to_watch() -> Result<(), String> {
+async fn a_root_git_refuses_has_nothing_to_watch() -> Result<(), String> {
     let temp = unique_lsp_test_root("git-ref-watch-none")?;
     let root = temp.path();
-    let output = std::process::Command::new("git")
-        .args(["rev-parse", "--absolute-git-dir"])
-        .current_dir(root)
-        .output()
+    std::fs::write(root.join(".git"), "gitdir: ripr-missing-git-dir\n")
         .map_err(|e| e.to_string())?;
+    let output = lsp_scope_git_output(root, &["rev-parse", "--absolute-git-dir"])?;
     if output.status.success() {
-        eprintln!("the temp directory lies inside a checkout; nothing to assert");
-        return Ok(());
+        return Err("fixture: Git must refuse the broken .git file".to_string());
     }
-    // A conclusive empty answer: the next analysis does not probe again.
     assert_eq!(
         ref_watch_paths(root, &LspAnalysisConfig::default()).await,
         Some(Vec::new())
+    );
+    Ok(())
+}
+
+/// A root reached through a symlink: Git reports its resolved Git directory,
+/// and the common directory must not read as a second, linked location.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_symlinked_root_is_not_mistaken_for_a_linked_worktree() -> Result<(), String> {
+    let temp = unique_lsp_test_root("git-ref-watch-symlink")?;
+    let real = temp.path().join("real");
+    std::fs::create_dir_all(&real).map_err(|e| e.to_string())?;
+    run_lsp_scope_git(&real, &["init", "-b", "main"])?;
+    let alias = temp.path().join("alias");
+    std::os::unix::fs::symlink(&real, &alias).map_err(|e| e.to_string())?;
+    let paths = ref_watch_paths(&alias, &LspAnalysisConfig::default())
+        .await
+        .ok_or("the probe must be conclusive")?;
+    let first = paths.first().ok_or("no ref stores")?;
+    assert!(
+        paths.iter().all(|watched| watched.base == first.base),
+        "one Git directory, one spelling: {paths:?}"
     );
     Ok(())
 }
