@@ -2405,11 +2405,12 @@ fn help_leads_with_a_bounded_first_screen_that_routes_onward() {
     let stdout = String::from_utf8_lossy(&output.stdout);
 
     // #9865 added the exit-code contract and -v lines to the first screen;
-    // 49 keeps the scannability budget (observed 49 with the `ripr init
-    // --agents` route; it was 48 before, so the cap moved by exactly one line).
+    // 49 kept the scannability budget with the `ripr init --agents` route.
+    // #17342 fits the screen in 80 columns, which moves the exit-code URL
+    // onto its own line, so the cap moved by exactly one line to 50.
     let lines = stdout.lines().count();
     assert!(
-        lines <= 49,
+        lines <= 50,
         "the default help screen should stay scannable, got {lines} lines:\n{stdout}"
     );
     assert!(
