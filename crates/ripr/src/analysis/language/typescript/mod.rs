@@ -78,6 +78,7 @@ mod changed_return;
 mod class_entries;
 mod class_heritage;
 mod classifier;
+mod collapsed_observation_guard;
 mod committed_snapshot;
 mod commonjs_default_class;
 mod commonjs_entries;
@@ -331,6 +332,9 @@ impl PendingFactStore {
         }
     }
 }
+pub(crate) use collapsed_observation_guard::{
+    TypeScriptChangedReturnLiteral, ts_changed_return_literal,
+};
 pub(crate) use table_loop_rows::*;
 pub(crate) use table_rows::*;
 pub(crate) use ternary_arm_guard::*;
