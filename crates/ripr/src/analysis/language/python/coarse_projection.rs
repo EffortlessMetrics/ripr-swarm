@@ -65,12 +65,152 @@ pub(super) fn element_only_change(old: Option<&str>, new: &str) -> bool {
     }
 }
 
+/// What the edit from the old line to the new line changed, as far as the
+/// value-collapsing wrappers of rule 30 can tell. Every field is `false` when
+/// the old line is unknown, so an unknown edit never earns a collapse.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct EditShape {
+    /// Only a `yield`/comprehension element changed (see [`element_only_change`]).
+    pub(super) element_only: bool,
+    /// The same tokens in another order, so `sorted(..)` reads both alike.
+    pub(super) reorder_only: bool,
+    /// The same distinct tokens, ordered or repeated differently, so
+    /// `set(..)` / `frozenset(..)` read both alike.
+    pub(super) multiplicity_only: bool,
+    /// The lines differ only in letter case, so `.lower()`-style wrappers
+    /// read both alike.
+    pub(super) case_only: bool,
+    /// The lines differ only in whitespace, so `.strip()`-style wrappers read
+    /// both alike.
+    pub(super) whitespace_only: bool,
+}
+
+impl EditShape {
+    pub(super) fn of(old: Option<&str>, new: &str) -> Self {
+        let element_only = element_only_change(old, new);
+        let Some(old) = old else {
+            return Self::default();
+        };
+        let (old, new) = (old.trim(), new.trim());
+        if old == new {
+            return Self::default();
+        }
+        let (mut old_tokens, mut new_tokens) = (tokens(old), tokens(new));
+        let reorder_only = old_tokens != new_tokens && {
+            old_tokens.sort_unstable();
+            new_tokens.sort_unstable();
+            old_tokens == new_tokens
+        };
+        old_tokens.sort_unstable();
+        new_tokens.sort_unstable();
+        old_tokens.dedup();
+        new_tokens.dedup();
+        let strip_whitespace = |text: &str| {
+            text.chars()
+                .filter(|c| !c.is_whitespace())
+                .collect::<String>()
+        };
+        Self {
+            element_only,
+            reorder_only,
+            multiplicity_only: old_tokens == new_tokens,
+            // Swapping one case folder for another (`.title()` to `.upper()`)
+            // is a case edit too.
+            case_only: fold_methods(&old.to_lowercase(), CASE_METHODS)
+                == fold_methods(&new.to_lowercase(), CASE_METHODS),
+            whitespace_only: fold_methods(&strip_whitespace(old), STRIP_METHODS)
+                == fold_methods(&strip_whitespace(new), STRIP_METHODS),
+        }
+    }
+}
+
+/// `text` with every `.method(` of `methods` replaced by one placeholder.
+fn fold_methods(text: &str, methods: &[&str]) -> String {
+    methods.iter().fold(text.to_string(), |text, method| {
+        text.replace(&format!(".{method}("), ".<fold>(")
+    })
+}
+
+/// Identifier/number runs and single punctuation marks, whitespace dropped.
+fn tokens(line: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut word = String::new();
+    for c in line.chars() {
+        if c.is_alphanumeric() || c == '_' {
+            word.push(c);
+            continue;
+        }
+        if !word.is_empty() {
+            out.push(std::mem::take(&mut word));
+        }
+        if !c.is_whitespace() {
+            out.push(c.to_string());
+        }
+    }
+    if !word.is_empty() {
+        out.push(word);
+    }
+    out
+}
+
+/// `str` methods that fold letter case.
+const CASE_METHODS: &[&str] = &[
+    "lower",
+    "upper",
+    "casefold",
+    "title",
+    "capitalize",
+    "swapcase",
+];
+/// `str` methods that trim whitespace.
+const STRIP_METHODS: &[&str] = &["strip", "lstrip", "rstrip"];
+/// Methods that return only a `bool`, so the assertion reads one bit of the
+/// owner's result.
+const BOOL_METHODS: &[&str] = &[
+    "startswith",
+    "endswith",
+    "isdigit",
+    "isalpha",
+    "isalnum",
+    "isnumeric",
+    "isdecimal",
+    "isidentifier",
+    "isupper",
+    "islower",
+    "isspace",
+    "istitle",
+    "issubset",
+    "issuperset",
+    "isdisjoint",
+];
+
+/// Whether a `%` format string carries a precision (`%.1f`, `%5.2s`), which
+/// truncates what the formatted value shows.
+fn format_has_precision(format: &str) -> bool {
+    format.split('%').skip(1).any(|spec| {
+        let spec = spec.trim_start_matches(['-', '+', ' ', '#', '0']);
+        let spec = spec.trim_start_matches(|c: char| c.is_ascii_digit());
+        spec.strip_prefix('.')
+            .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+    })
+}
+
+fn is_number_literal(expr: &Expr) -> bool {
+    matches!(
+        expr,
+        Expr::Constant(ast::ExprConstant {
+            value: ast::Constant::Int(_) | ast::Constant::Float(_),
+            ..
+        })
+    )
+}
+
 /// True when the assertion `text` calls one of `names` and every such call is
 /// read only through a coarse projection of its result.
 pub(super) fn owner_call_only_in_coarse_projection(
     text: &str,
     names: &[String],
-    element_only: bool,
+    edit: EditShape,
 ) -> bool {
     let source = text.trim();
     let Ok(Mod::Module(module)) = parse_module_result(Path::new("<assertion>"), source) else {
@@ -82,7 +222,7 @@ pub(super) fn owner_call_only_in_coarse_projection(
     let mut walk = Walk {
         source,
         names,
-        element_only,
+        edit,
         precise: 0,
         coarse: 0,
     };
@@ -117,7 +257,7 @@ pub(super) fn owner_call_only_in_coarse_projection(
 struct Walk<'a> {
     source: &'a str,
     names: &'a [String],
-    element_only: bool,
+    edit: EditShape,
     precise: usize,
     coarse: usize,
 }
@@ -187,9 +327,31 @@ impl Walk<'_> {
                     // `len(str(f(x)))` measures text; `len(list(gen(n)))` of an
                     // element-only edit counts elements the edit did not change.
                     (Some("len"), [argument]) => coarse || self.len_is_coarse(argument),
+                    // Wrappers that collapse a value the edit left alone: the
+                    // assertion cannot tell the old result from the new one.
+                    (Some("sorted"), [_]) => coarse || self.edit.reorder_only,
+                    (Some("set" | "frozenset"), [_]) => coarse || self.edit.multiplicity_only,
+                    // `min(f(x), 5)` clamps: whether the edit survives depends
+                    // on values the static read cannot see, so it fails closed.
+                    (Some("min" | "max"), args) => {
+                        coarse || (args.len() > 1 && args.iter().any(is_number_literal))
+                    }
                     _ => coarse,
                 };
-                self.visit(call.func.as_ref(), coarse);
+                // A method on the owner's result: a case or whitespace folder
+                // collapses only the matching edit; a bool-returning method
+                // reads one bit and fails closed.
+                let receiver_coarse = match call.func.as_ref() {
+                    Expr::Attribute(attribute) => {
+                        let method = attribute.attr.as_str();
+                        (CASE_METHODS.contains(&method) && self.edit.case_only)
+                            || (STRIP_METHODS.contains(&method) && self.edit.whitespace_only)
+                            || BOOL_METHODS.contains(&method)
+                    }
+                    _ => false,
+                };
+                let inner = inner || receiver_coarse;
+                self.visit(call.func.as_ref(), coarse || receiver_coarse);
                 // `all(f(x) == 6 for x in xs)` asserts each element's equality
                 // just as a top-level `assert` does, so its operands are the
                 // asserted values and a `==` there is a pin. Any other element
@@ -246,15 +408,26 @@ impl Walk<'_> {
                                 ..
                             })
                     );
+                // `"%.1f" % f(x)` shows only the digits the precision keeps.
+                let truncating = matches!(bin_op.op, ast::Operator::Mod)
+                    && matches!(
+                        bin_op.left.as_ref(),
+                        Expr::Constant(ast::ExprConstant {
+                            value: ast::Constant::Str(format),
+                            ..
+                        }) if format_has_precision(format)
+                    );
                 self.visit(bin_op.left.as_ref(), coarse || remainder);
-                self.visit(bin_op.right.as_ref(), coarse);
+                self.visit(bin_op.right.as_ref(), coarse || truncating);
             }
             Expr::Attribute(attribute) => {
                 let coarse = coarse || matches!(attribute.attr.as_str(), "__class__" | "__name__");
                 self.visit(attribute.value.as_ref(), coarse);
             }
             Expr::Subscript(subscript) => {
-                self.visit(subscript.value.as_ref(), coarse);
+                // A literal slice (`f(x)[:3]`) keeps only part of the result.
+                let sliced = matches!(subscript.slice.as_ref(), Expr::Slice(_));
+                self.visit(subscript.value.as_ref(), coarse || sliced);
                 self.visit(subscript.slice.as_ref(), coarse);
             }
             Expr::Tuple(tuple) => tuple.elts.iter().for_each(|e| self.visit(e, coarse)),
@@ -320,7 +493,7 @@ impl Walk<'_> {
                 _ => break,
             }
         }
-        self.element_only && matches!(inner, Expr::Call(call) if self.is_owner_call(call))
+        self.edit.element_only && matches!(inner, Expr::Call(call) if self.is_owner_call(call))
     }
 }
 

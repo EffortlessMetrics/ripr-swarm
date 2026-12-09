@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: an assertion that reads the owner's result through `sorted`, `set`, `min`/`max` with a literal, a literal slice, a case or whitespace folding string method, a precision `%` format or a bool-returning string method no longer reads `exposed` for an edit the wrapper hides (a reorder, a repeat, a clamped value, a suffix, a case or whitespace change); an edit the wrapper still shows keeps `exposed` (#17968)
