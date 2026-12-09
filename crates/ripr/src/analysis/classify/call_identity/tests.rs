@@ -3670,11 +3670,11 @@ fn call_identity_shapes_agree_fanned_out_and_in_line() -> Result<(), Box<dyn std
             })
             .collect::<BTreeMap<_, _>>()
     };
-    assert!(super::owner_pin::nested_parallelism_allowed());
+    assert!(crate::analysis::classify::owner_pin::nested_parallelism_allowed());
     let fanned_out = project(scan_call_identity_shapes(&index));
     let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build()?;
     let in_line = pool.install(|| {
-        assert!(!super::owner_pin::nested_parallelism_allowed());
+        assert!(!crate::analysis::classify::owner_pin::nested_parallelism_allowed());
         project(scan_call_identity_shapes(&index))
     });
     assert_eq!(fanned_out, in_line);
