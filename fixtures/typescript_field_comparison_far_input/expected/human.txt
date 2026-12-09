@@ -20,7 +20,7 @@ Start here:
   Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.
   Why weak: a related test reaches this change but does not observe the exact changed value
   Changed behavior: adult: age > 18,
-  Missing check (1 of 2): The change to `buildProfile` only turns the condition `age >= 18` into
+  Missing check (1 of 2): The change to `buildProfile` only turns the comparison `age >= 18` into
     `age > 18`, and every tested call passes a `age` the two comparisons treat alike, so the edit is
     not discriminated. Add a case where `age` is `18`
   Related test: test/profile.test.ts:5 profile records adulthood

@@ -2315,6 +2315,7 @@ golden fixtures/typescript_probe_facts/expected human.txt
 golden fixtures/typescript_push_argument_length/expected human-full.txt human.txt
 golden fixtures/typescript_push_escaped_nondiscriminator/expected human-full.txt human.txt
 golden fixtures/typescript_reassigned_setup_hook/expected human-full.txt human.txt
+golden fixtures/typescript_recursive_comparison_reached_boundary/expected human-full.txt human.txt
 golden fixtures/typescript_reexport_barrel_other_name/expected human.txt
 golden fixtures/typescript_reexport_class_receiver/expected human.txt
 golden fixtures/typescript_reexport_class_receiver_no_false_credit/expected human.txt

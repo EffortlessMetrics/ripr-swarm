@@ -131,6 +131,10 @@ fn operand_comparison_edit_refuses_a_comparison_that_is_not_a_whole_operand() {
     for (old, new) in [
         // Something that binds tighter sits on one side.
         ("return k + a >= 18;", "return k + a > 18;"),
+        // A bare operand that opens the line: the line above may end in
+        // `base +`, which would bind tighter.
+        ("    a >= 18;", "    a > 18;"),
+        ("    a >= 18 &&", "    a > 18 &&"),
         ("return ok && a >= 18 + k;", "return ok && a > 18 + k;"),
         ("return ok && a >= 18 * k;", "return ok && a > 18 * k;"),
         ("return !a >= 18;", "return !a > 18;"),

@@ -55,6 +55,8 @@ pub(crate) struct ComparisonEdit {
     pub(crate) new_text: String,
     old: (Comparison, f64),
     new: (Comparison, f64),
+    /// Read as a whole operand (#17885) rather than a ternary condition.
+    operand: bool,
 }
 
 /// What the observed owner calls show about a [`ComparisonEdit`].
@@ -235,7 +237,10 @@ fn conditions(line: &str, position: Position) -> Vec<(usize, usize, Condition<'_
             before -= 1;
         }
         let starts_operand = match before.checked_sub(1).map(|i| chars[i]) {
-            None => true,
+            // A ternary condition may open the line. A bare operand may not:
+            // the line can continue `base +` from the line above, where the
+            // comparison is not the whole operand.
+            None => position == Position::TernaryCondition,
             Some('(' | '{' | ',' | ':') => true,
             Some('?') => before >= 2 && !matches!(chars[before - 2], '?' | '.'),
             Some('=') => before < 2 || !matches!(chars[before - 2], '=' | '!' | '<' | '>'),
@@ -351,6 +356,7 @@ fn comparison_edit_in(
         new_text: text(new_line, *new_start, *new_end),
         old: (before.comparison, before.literal),
         new: (after.comparison, after.literal),
+        operand: position == Position::Operand,
     })
 }
 
@@ -381,8 +387,13 @@ impl ComparisonEdit {
             Some(value) => format!("Add a case where `{}` is `{value}`.", self.parameter),
             None => format!("Add a case where `{}` separates the two.", self.parameter),
         };
+        let noun = if self.operand {
+            "comparison"
+        } else {
+            "condition"
+        };
         format!(
-            "The change to `{owner_name}` only turns the condition `{}` into `{}`, and every tested call passes a `{}` the two comparisons treat alike, so the edit is not discriminated. {add}",
+            "The change to `{owner_name}` only turns the {noun} `{}` into `{}`, and every tested call passes a `{}` the two comparisons treat alike, so the edit is not discriminated. {add}",
             self.old_text, self.new_text, self.parameter
         )
     }

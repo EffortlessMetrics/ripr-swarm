@@ -508,16 +508,27 @@ runs after RIPR-SPEC-0248 rule 2 and removes credit only.
 Amended 2026-12-09 (#17885): the same reading applies when the changed line
 is a return-value or field-construction change and its removed and added
 text differ only in one `param <op> <number>` comparison written as a whole
-operand, with no ternary after it. Besides the starts above, the comparison
-may follow `&&`, `||` or `[`, and it ends at `)`, `}`, `]`, `,`, `;`, `:`,
-`&&`, `||` or the end of the line, so nothing that binds tighter than the
+operand, including a ternary condition on a field-construction line. Besides
+the starts above, the comparison may follow `&&`, `||` or `[`, but a bare
+operand may not open the line (the line above may continue into it with
+`base +`), and it ends at `)`, `}`, `]`, `,`, `;`, `:`, `?`, `&&`, `||` or
+the end of the line, so nothing that binds tighter than the
 comparison sits on either side of it (`return ok && a >= 1;`,
 `Boolean(a >= 1)`, `[a >= 1]`, `adult: age >= 18,`). Whatever the comparison
 feeds, a call whose argument both comparisons treat alike returns the same
 value before and after. The observed-call reading, the fail-open cases and
-the missing line are those of the ternary form. An owner with a nested
+the missing line are those of the ternary form, except that the missing line
+says "comparison" where the ternary form says "condition". An owner with a nested
 function still fails open (the rule 3 stability check), so a comparison
 inside a callback (`xs.filter((x) => x >= a)`) keeps the ladder result.
+
+Amended 2026-12-09 (#17885 review): both forms, and every other rule that
+reads the observed owner calls (the rounding-mode reading), fail open for an
+owner that can run again inside one tested call. That is an owner whose body
+names itself, or whose own file calls it from other code (a helper it may
+call back through). `canReach(4)` also runs `canReach(2)` and `canReach(0)`,
+so the tested arguments are not every value the changed comparison sees. A
+cycle through another file is not read.
 
 ### Decisions
 

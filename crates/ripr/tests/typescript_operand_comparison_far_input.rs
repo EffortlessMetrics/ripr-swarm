@@ -35,7 +35,12 @@ struct Change {
 }
 
 fn change(body: &str) -> Result<Change, String> {
-    let old = format!("export function f(a: number, ok = true) {{\n{body}\n}}\n");
+    change_with_tail(body, "")
+}
+
+/// `tail` is more module code after the owner, with no `>=` of its own.
+fn change_with_tail(body: &str, tail: &str) -> Result<Change, String> {
+    let old = format!("export function f(a: number, ok = true) {{\n{body}\n}}\n{tail}");
     let changed: Vec<usize> = old
         .lines()
         .enumerate()
@@ -201,7 +206,8 @@ fn an_input_both_comparisons_treat_alike_does_not_expose_the_operand_edit() -> R
         assert_eq!(class_of(&finding)?, "weakly_exposed", "{body} / {far}");
         let missing = finding["missing"].to_string();
         assert!(
-            missing.contains("the two comparisons treat alike"),
+            missing.contains("only turns the comparison `")
+                && missing.contains("the two comparisons treat alike"),
             "the limitation names the comparison: {missing}"
         );
     }
@@ -235,6 +241,53 @@ fn a_comparison_that_is_not_a_whole_operand_keeps_the_ladder_result() -> Result<
     // two comparisons although 17 itself is on one side of both `a >= 18`
     // and `a > 18`.
     let finding = finding_for("  return ok && a + 1 >= 18;", "expect(f(17)).toBe(true);")?;
+    assert_eq!(class_of(&finding)?, "exposed");
+    Ok(())
+}
+
+#[test]
+fn an_owner_that_runs_again_inside_the_tested_call_keeps_the_ladder_result() -> Result<(), String> {
+    // `f(5)` also runs `f(3)` and `f(1)`, and `1` separates `a >= 1` from
+    // `a > 1`: the test returns true before the change and false after it,
+    // although the written argument 5 is on one side of both comparisons.
+    let assertion = "expect(f(5)).toBe(true);";
+    for (body, tail) in [
+        // The owner calls itself.
+        ("  return a >= 1 && (a < 3 || f(a - 2));", ""),
+        // The owner hands itself on as a callback.
+        ("  return a >= 1 && (a < 3 || [a - 2].every(f));", ""),
+        // A helper in the same file calls the owner back.
+        (
+            "  return a >= 1 && (a < 3 || step(a));",
+            "function step(a: number): boolean {\n  return f(a - 2);\n}\n",
+        ),
+    ] {
+        let finding = Workspace::new(&change_with_tail(body, tail)?, assertion)?.finding()?;
+        assert_eq!(class_of(&finding)?, "exposed", "{body}");
+    }
+    // Control: a helper that never calls the owner back does not make the
+    // owner re-entrant, so the far input still does not expose the edit.
+    let finding = Workspace::new(
+        &change_with_tail(
+            "  return a >= 1 && other(a);",
+            "function other(a: number): boolean {\n  return a < 100;\n}\n",
+        )?,
+        "expect(f(50)).toBe(true);",
+    )?
+    .finding()?;
+    assert_eq!(class_of(&finding)?, "weakly_exposed");
+    Ok(())
+}
+
+#[test]
+fn a_comparison_that_opens_a_continuation_line_is_not_read_as_an_operand() -> Result<(), String> {
+    // `ok &&` on the line above makes `a >= 18` a whole operand, but the
+    // changed line alone cannot tell that from `base +` above it, where the
+    // comparison would be `(base + a) >= 18`. The operand rule leaves it.
+    let finding = finding_for(
+        "  return (\n    ok &&\n    a >= 18\n  );",
+        "expect(f(50)).toBe(true);",
+    )?;
     assert_eq!(class_of(&finding)?, "exposed");
     Ok(())
 }

@@ -51,12 +51,12 @@ Evidence
   - infection unknown: TypeScript preview adapter does not yet model infection
   - propagation unknown: TypeScript preview adapter does not yet model propagation
   - observation yes: Strongest extracted oracle kind: `exact_value` (rank 5)
-  - discriminator weak: TypeScript preview adapter: a change-specific rule withdrew the discrimination credit of the related `exact_value` oracle: The change to `buildProfile` only turns the condition `age >= 18` into `age > 18`, and every tested call passes a `age` the two comparisons treat alike, so the edit is not discriminated. Add a case where `age` is `18`
+  - discriminator weak: TypeScript preview adapter: a change-specific rule withdrew the discrimination credit of the related `exact_value` oracle: The change to `buildProfile` only turns the comparison `age >= 18` into `age > 18`, and every tested call passes a `age` the two comparisons treat alike, so the edit is not discriminated. Add a case where `age` is `18`
   - local flow reaches constructed field: adult: age > 18, (line 4)
   - related test test/profile.test.ts:5 profile records adulthood uses strong exact value oracle: expect(...).toEqual(...)
 
 Weakness
-  - The change to `buildProfile` only turns the condition `age >= 18` into `age > 18`, and every tested call passes a `age` the two comparisons treat alike, so the edit is not discriminated. Add a case where `age` is `18`
+  - The change to `buildProfile` only turns the comparison `age >= 18` into `age > 18`, and every tested call passes a `age` the two comparisons treat alike, so the edit is not discriminated. Add a case where `age` is `18`
   - missing discriminator adult == age > 18: changed TypeScript field/object value at line 4 lacks a concrete preview discriminator
 
 TypeScript preview card (advisory)
