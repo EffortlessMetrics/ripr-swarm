@@ -31,6 +31,23 @@ fn a_skipped_typescript_branch_names_the_missing_input_in_the_digest_and_card() 
         human.contains("add a test input that exercises the changed behavior"),
         "{human}"
     );
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/typescript_untaken_arm_reachable_unrevealed");
+    let cli = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .arg("check")
+        .arg("--root")
+        .arg(fixture.join("input"))
+        .arg("--diff")
+        .arg(fixture.join("diff.patch"))
+        .args(["--mode", "fast", "--format", "human"])
+        .output()
+        .map_err(|error| error.to_string())?;
+    let first_screen = String::from_utf8(cli.stdout).map_err(|error| error.to_string())?;
+    assert!(
+        first_screen.contains("add the missing input described in the Next step above")
+            && !first_screen.contains("add or strengthen the test by hand"),
+        "{first_screen}"
+    );
     let json = render_check(&report, &OutputFormat::Json)?;
     let value: serde_json::Value =
         serde_json::from_str(&json).map_err(|error| error.to_string())?;

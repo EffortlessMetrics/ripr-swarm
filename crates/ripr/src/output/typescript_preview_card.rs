@@ -107,7 +107,7 @@ pub(crate) struct TypeScriptBunStableByteProofMode {
 
 /// The adapter established that the observed inputs never exercise the edit.
 /// Its infection summary names the missed guard or default and the calls read.
-pub(super) fn unactivated_typescript_input(finding: &Finding) -> Option<&str> {
+pub(crate) fn unactivated_typescript_input(finding: &Finding) -> Option<&str> {
     let infect = &finding.ripr.infect;
     (matches!(
         finding.language,
