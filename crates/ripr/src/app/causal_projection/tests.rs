@@ -232,27 +232,23 @@ fn subject_resolution_reads_the_checkout() -> Result<(), String> {
     ));
     fs::create_dir_all(&repo).map_err(|error| format!("create fixture: {error}"))?;
     let outside = CausalDeltaSubject::checkout_head(&repo);
-    let git = |args: &[&str]| -> Result<(), String> {
-        let status = std::process::Command::new("git")
-            .arg("-C")
-            .arg(&repo)
-            .args(["-c", "commit.gpgsign=false"])
-            .args(args)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_AUTHOR_NAME", "ripr")
-            .env("GIT_AUTHOR_EMAIL", "ripr@example.invalid")
-            .env("GIT_COMMITTER_NAME", "ripr")
-            .env("GIT_COMMITTER_EMAIL", "ripr@example.invalid")
-            .output()
-            .map_err(|error| format!("spawn git {args:?}: {error}"))?;
-        if status.status.success() {
-            Ok(())
-        } else {
-            Err(format!("git {args:?} failed"))
-        }
+    let git = |args: &[&str]| -> Result<String, String> {
+        crate::git::run_git(&repo, args).map_err(|error| error.to_string())
     };
     git(&["init", "--quiet"])?;
-    git(&["commit", "--quiet", "--allow-empty", "-m", "fixture"])?;
+    git(&[
+        "-c",
+        "user.name=ripr",
+        "-c",
+        "user.email=ripr@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "--quiet",
+        "--allow-empty",
+        "-m",
+        "fixture",
+    ])?;
     let head = CausalDeltaSubject::checkout_head(&repo);
     let resolved = CausalDeltaSubject::resolve(&repo, "HEAD", "HEAD");
     let unresolved = CausalDeltaSubject::resolve(&repo, "refs/heads/ripr-no-such-branch", "HEAD");

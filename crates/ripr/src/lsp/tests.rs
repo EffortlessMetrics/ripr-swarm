@@ -33404,13 +33404,8 @@ fn framed_lsp_component_degradation_is_typed_logged_and_recovers() -> Result<(),
         // head is not projected; it is disclosed as a stale component.
         // Refresh 6 (control): the same file recorded for this checkout's
         // HEAD loads, so the refusal is bound to identity, not to the file.
-        let head = std::process::Command::new("git")
-            .arg("-C")
-            .arg(&root)
-            .args(["rev-parse", "HEAD"])
-            .output()
-            .map_err(|err| format!("spawn git rev-parse: {err}"))?;
-        let head = String::from_utf8_lossy(&head.stdout).trim().to_string();
+        let head = crate::git::run_git(&root, &["rev-parse", "HEAD"])
+            .map_err(|err| format!("git rev-parse HEAD: {err}"))?;
         if head.len() < 40 {
             return Err(format!(
                 "fixture checkout must have a HEAD commit: {head:?}"

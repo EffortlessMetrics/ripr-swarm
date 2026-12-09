@@ -5685,28 +5685,22 @@ fn plant_canonical_delta(
 /// commit, so a gate run there has a head to bind the canonical delta to.
 fn commit_checkout(dir: &Path) -> Result<String, String> {
     let git = |args: &[&str]| -> Result<String, String> {
-        let output = std::process::Command::new("git")
-            .arg("-C")
-            .arg(dir)
-            .args(["-c", "commit.gpgsign=false"])
-            .args(args)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_AUTHOR_NAME", "ripr")
-            .env("GIT_AUTHOR_EMAIL", "ripr@example.invalid")
-            .env("GIT_COMMITTER_NAME", "ripr")
-            .env("GIT_COMMITTER_EMAIL", "ripr@example.invalid")
-            .output()
-            .map_err(|err| format!("spawn git {args:?}: {err}"))?;
-        if !output.status.success() {
-            return Err(format!(
-                "git {args:?} failed: {}",
-                String::from_utf8_lossy(&output.stderr)
-            ));
-        }
-        Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+        crate::git::run_git(dir, args).map_err(|err| err.to_string())
     };
     git(&["init", "--quiet"])?;
-    git(&["commit", "--quiet", "--allow-empty", "-m", "fixture"])?;
+    git(&[
+        "-c",
+        "user.name=ripr",
+        "-c",
+        "user.email=ripr@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "--quiet",
+        "--allow-empty",
+        "-m",
+        "fixture",
+    ])?;
     git(&["rev-parse", "HEAD"])
 }
 
