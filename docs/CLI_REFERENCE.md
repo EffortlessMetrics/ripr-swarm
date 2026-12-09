@@ -1417,8 +1417,8 @@ Common options:
                     drill-in commands; json (or --json) for scripts and CI;
                     json-compact keeps the same JSON with less whitespace;
                     agent gives compact triage; github/sarif for annotations.
-  --mode MODE       instant, draft (default), fast, deep, or ready: how much
-                    of the workspace is indexed (never changes a class).
+  --mode MODE       instant, draft (default), fast (same as draft), deep, or
+                    ready: how much is indexed (never changes a class).
   --root PATH       Workspace root. Defaults to the current directory, then
                     walks up to the enclosing workspace or package, or the git
                     top level (never past the repository); `--root .` pins
@@ -2012,7 +2012,7 @@ The advanced spelling `ripr agent repair --attempt ID --phase after` runs the
 same step.
 
 Examples:
-  ripr continue [--attempt ID] --root .
+  ripr continue --root .
 ```
 
 ### coverage-grip
@@ -2179,7 +2179,6 @@ Start-here next step (analysis profile; not printed for --profile source-build):
   - to compose or refresh the packet, run
     `ripr first-pr --root . --base <ref> --head HEAD`
     or `ripr start-here --root . --base <ref> --head HEAD`
-    or this repo's `cargo xtask first-pr` wrapper
   - safe next action means repair one named gap, regenerate missing or malformed
     evidence, refresh stale evidence, fix wrong-root setup, or stop on no-action
   - treat missing artifact, stale evidence, wrong root, malformed artifact,
@@ -2744,9 +2743,11 @@ Options:
                    `ripr` entry is kept unless --force; a symlink or a file
                    that is not a JSON object is refused. The file is rewritten
                    with sorted keys. Like --ci, --mcp keeps an existing
-                   ripr.toml and --force does not reset it. Codex config is
-                   user-global and is never written: init prints the
-                   `codex mcp add` command.
+                   ripr.toml and --force does not reset it. With codex,
+                   --mcp also writes .codex/config.toml, which Codex loads
+                   in a trusted project; an existing file is only appended
+                   to, and an existing `ripr` server is kept, even with
+                   --force.
   --agents TARGET  Also add a short ripr loop (find a gap, write a test, verify,
                    explicit done and stop rules) for your coding agent: claude
                    -> CLAUDE.md, codex -> AGENTS.md, cursor ->
@@ -4082,8 +4083,8 @@ default CI blocking.
 The binding JSON requires schema_version ("ripr_kani_binding.v1"), repository,
 run_id, artifact_sha256, source_files, context and selected_harnesses.
 See the “Imported Kani observation” section of docs/OUTPUT_SCHEMA.md for the
-field shapes, digest rules and replay command. Its one-file binding example
-is docs/verification/kani-binding-v1.example.json.
+field shapes, digest rules and replay command. A one-file binding example:
+https://github.com/EffortlessMetrics/ripr/blob/main/docs/verification/kani-binding-v1.example.json
 
 The Kani report imports existing native output and checks its supplied binding
 against the selected source root. Explicit input and output paths are relative
@@ -4284,8 +4285,8 @@ Kani result options:
 The binding JSON requires schema_version ("ripr_kani_binding.v1"), repository,
 run_id, artifact_sha256, source_files, context and selected_harnesses.
 See the “Imported Kani observation” section of docs/OUTPUT_SCHEMA.md for the
-field shapes, digest rules and replay command. Its one-file binding example
-is docs/verification/kani-binding-v1.example.json.
+field shapes, digest rules and replay command. A one-file binding example:
+https://github.com/EffortlessMetrics/ripr/blob/main/docs/verification/kani-binding-v1.example.json
 
 The Kani report imports existing native output and checks its supplied binding
 against the selected source root. Explicit input and output paths are relative
