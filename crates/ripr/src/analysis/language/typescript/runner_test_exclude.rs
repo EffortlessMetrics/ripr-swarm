@@ -81,8 +81,19 @@ const JEST_DEFAULT_TEST_MATCH: [&str; 2] = [
 ];
 /// Calls that register or assert tests in a file.
 const TEST_CALL_NAMES: [&str; 13] = [
-    "test", "it", "describe", "suite", "specify", "context", "bench", "xit", "xtest", "xdescribe",
-    "fit", "fdescribe", "expect",
+    "test",
+    "it",
+    "describe",
+    "suite",
+    "specify",
+    "context",
+    "bench",
+    "xit",
+    "xtest",
+    "xdescribe",
+    "fit",
+    "fdescribe",
+    "expect",
 ];
 /// Module specifiers that mark a file as test code.
 const TEST_MODULES: [&str; 16] = [
@@ -134,7 +145,11 @@ pub(crate) fn jest_excluded_name_only_tests(
                 .is_some_and(|source| !looks_like_test_source(source))
         })
         .collect();
-    if candidates.is_empty() || workspace_files.iter().any(|file| is_extra_jest_config(file)) {
+    if candidates.is_empty()
+        || workspace_files
+            .iter()
+            .any(|file| is_extra_jest_config(file))
+    {
         return BTreeSet::new();
     }
     let absolute_roots = absolute_root_spellings(root);
@@ -177,9 +192,7 @@ pub(crate) fn jest_excluded_name_only_tests(
 /// or an import of a test library. Broad on purpose: a match keeps the file
 /// a test.
 pub(crate) fn looks_like_test_source(source: &str) -> bool {
-    TEST_CALL_NAMES
-        .iter()
-        .any(|name| call_at(source, name))
+    TEST_CALL_NAMES.iter().any(|name| call_at(source, name))
         || TEST_MODULES.iter().any(|module| {
             source.contains(&format!("'{module}'"))
                 || source.contains(&format!("\"{module}\""))
@@ -322,9 +335,11 @@ fn jest_script(script: &str) -> JestScript {
     }
     if tokens.iter().any(|token| {
         *token == "-c"
-            || REFUSED_FLAGS
-                .iter()
-                .any(|flag| token.strip_prefix(flag).is_some_and(|rest| rest.is_empty() || rest.starts_with('=')))
+            || REFUSED_FLAGS.iter().any(|flag| {
+                token
+                    .strip_prefix(flag)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('='))
+            })
     }) {
         return JestScript::Refused;
     }
@@ -618,7 +633,8 @@ fn expand_into(pattern: &str, out: &mut Vec<String>) -> Option<()> {
     let chars: Vec<char> = pattern.chars().collect();
     let mut index = 0;
     while let Some(&c) = chars.get(index) {
-        let extglob = matches!(c, '?' | '@' | '+' | '*' | '!') && chars.get(index + 1) == Some(&'(');
+        let extglob =
+            matches!(c, '?' | '@' | '+' | '*' | '!') && chars.get(index + 1) == Some(&'(');
         if !extglob && !matches!(c, '{' | '[' | '(' | '}' | ']' | ')') {
             index += 1;
             continue;

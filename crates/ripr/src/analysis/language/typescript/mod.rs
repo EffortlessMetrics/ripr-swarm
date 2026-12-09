@@ -740,8 +740,7 @@ impl TypeScriptAdapter {
         );
         let is_test = |path: &Path| {
             is_test_file(path)
-                && (runner_excluded.is_empty()
-                    || !runner_excluded.contains(&normalized_path(path)))
+                && (runner_excluded.is_empty() || !runner_excluded.contains(&normalized_path(path)))
         };
         // Changed files skipped as tests only by name whose source shows no
         // test shape: when they hold every changed line, say so (#17556).
@@ -1336,9 +1335,7 @@ impl TypeScriptAdapter {
                 if discovery::is_name_only_test_file(&changed.path)
                     && source_by_normalized
                         .get(&normalized_path(&changed.path))
-                        .is_some_and(|source| {
-                            !runner_test_exclude::looks_like_test_source(source)
-                        })
+                        .is_some_and(|source| !runner_test_exclude::looks_like_test_source(source))
                 {
                     name_only_test_skips.push(changed.path.clone());
                 }

@@ -325,7 +325,9 @@ fn test_shape_reading_is_broad() {
     assert!(looks_like_test_source("it.each([1])('x', () => {})"));
     assert!(looks_like_test_source("expect(value).toBe(1)"));
     assert!(looks_like_test_source("import t from 'tap'"));
-    assert!(looks_like_test_source("import { render } from '@testing-library/react'"));
+    assert!(looks_like_test_source(
+        "import { render } from '@testing-library/react'"
+    ));
     assert!(!looks_like_test_source(SCRIPT));
     // `RegExp#test` and a `latest(` call are not test calls.
     assert!(!looks_like_test_source("if (/x/.test(s)) latest(s)"));
