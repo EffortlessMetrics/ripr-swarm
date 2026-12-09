@@ -1514,13 +1514,14 @@ fn kind_refusal_command(root: &Path, at: &str, kind: Option<&str>) -> Command {
 }
 
 /// The location and write selectors share the same refusal even when the
-/// checkout spells line breaks with two bytes.
+/// checkout spells line breaks with two bytes or the same owner has another
+/// boundary that would produce a valid test for a different input.
 #[test]
 fn same_boundary_output_refuses_write_with_lf_and_crlf() -> Result<(), String> {
-    let fixture = "// pad\npub fn cap(x: u32) -> u32 {\n    if x > 120 { 120 } else { x }\n}\n";
+    let fixture = "// pad\npub fn cap(x: u32) -> u32 {\n    if x > 200 { return 0; }\n    if x > 120 { 120 } else { x }\n}\n";
     for source in [fixture.to_string(), fixture.replace('\n', "\r\n")] {
         let scratch = kind_refusal_crate(&source)?;
-        let mut stub = kind_refusal_command(&scratch.directory, "src/lib.rs:3", Some("predicate"));
+        let mut stub = kind_refusal_command(&scratch.directory, "src/lib.rs:4", Some("predicate"));
         stub.arg("--write");
         let output = run_bounded(stub, &scratch.directory, "boundary", Duration::from_mins(2))?;
         let stdout = String::from_utf8_lossy(&output.stdout);

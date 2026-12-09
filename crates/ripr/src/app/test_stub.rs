@@ -1550,7 +1550,14 @@ fn resolve_at(
                 resolution.owner
             ));
         }
-        if resolution.outcome.is_ok() {
+        // An exact predicate selector has enough evidence to explain why its
+        // input cannot distinguish the operators. A different line's stub
+        // would discard that answer and write a test for a different predicate.
+        if resolution.outcome.is_ok()
+            || (kind.is_some()
+                && seam_line == line
+                && matches!(resolution.outcome, Err(TestStubRefusal::SameBoundaryOutput)))
+        {
             return Ok(resolution);
         }
         first_refusal.get_or_insert(resolution);
