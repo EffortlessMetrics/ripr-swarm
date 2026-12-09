@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://schemas.effortlessmetrics.dev/ripr/repo-seams.schema.json",
   "title": "ripr repo seam inventory",
-  "description": "The repository seam inventory written by `ripr check --format repo-seams-json` (RIPR-SPEC-0005), including the analysis refusal that format renders (`run_status: \"refused\"`, #14499). A completed inventory carries the `artifact` identity envelope and every production seam not withheld by an owner opt-out; it does not classify test grip. A refusal carries no `artifact`, one typed limitation and an empty `seams` array. Argv usage errors print the shared CLI refusal envelope instead (schemas/ripr/cli-refusal.schema.json).",
+  "description": "The repository seam inventory written by `ripr check --format repo-seams-json` (RIPR-SPEC-0005), including the analysis refusal that format renders (`run_status: \"refused\"`, #14499). A completed inventory carries the `artifact` identity envelope and the Rust production seams the inventory walker recorded, less any withheld by an owner opt-out; it does not classify test grip and does not by itself show that every seam was found (a file read by the lexical fallback contributes none, with a notice on stderr only). A refusal carries no `artifact`, one typed limitation and an empty `seams` array. Argv parse errors print the shared CLI refusal envelope instead (schemas/ripr/cli-refusal.schema.json); some later usage refusals, such as `--suppression-policy` or `--output-dir` with this format, write nothing to stdout.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -56,7 +56,7 @@
           "uniqueItems": true,
           "items": {
             "type": "string",
-            "minLength": 1
+            "pattern": "^[0-9a-f]{16}$"
           }
         },
         "owners": {
@@ -184,11 +184,20 @@
               "const": "repo-seams-json"
             },
             "mode": {
-              "type": "string",
-              "minLength": 1
+              "enum": [
+                "instant",
+                "draft",
+                "fast",
+                "deep",
+                "ready"
+              ]
             },
             "base_revision": {
-              "$ref": "#/$defs/nullable_string"
+              "type": [
+                "string",
+                "null"
+              ],
+              "minLength": 1
             },
             "input_identity": {
               "type": "string",
@@ -198,8 +207,13 @@
               "const": "ripr check --format repo-seams-json"
             },
             "profile": {
-              "type": "string",
-              "minLength": 1
+              "enum": [
+                "instant",
+                "draft",
+                "fast",
+                "deep",
+                "ready"
+              ]
             },
             "worktree": {
               "enum": [
@@ -219,12 +233,6 @@
           "pattern": "^sha256:[0-9a-f]{64}$"
         }
       }
-    },
-    "nullable_string": {
-      "type": [
-        "string",
-        "null"
-      ]
     },
     "limitation": {
       "type": "object",

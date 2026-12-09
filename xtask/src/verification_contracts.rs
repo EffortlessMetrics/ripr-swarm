@@ -1060,8 +1060,8 @@ const CONTRACTS: &[VerificationContract] = &[
         ],
     },
     // `ripr check --format repo-seams-json` (#17458, #17932). The fixture is
-    // a real capture with a portable root: every seam kind, span-less match
-    // arms and an owner opt-out disclosure. The producer-byte authority is
+    // a real capture with a portable root: every seam kind, span-less `match`
+    // keyword seam and an owner opt-out disclosure. The producer-byte authority is
     // `repo_seams_json_schema.rs`.
     VerificationContract {
         schema_path: "schemas/ripr/repo-seams.schema.json",

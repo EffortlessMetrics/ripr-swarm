@@ -347,6 +347,16 @@ fn published_repo_seams_schema_rejects_documents_it_forbids() -> Result<(), Stri
             Box::new(|doc| doc["artifact"]["analysis"]["format"] = json!("repo-exposure-json")),
         ),
         (
+            "an unknown analysis mode",
+            "repo_seams.artifact.analysis.mode:".into(),
+            Box::new(|doc| doc["artifact"]["analysis"]["mode"] = json!("thorough")),
+        ),
+        (
+            "an empty base revision",
+            "repo_seams.artifact.analysis.base_revision:".into(),
+            Box::new(|doc| doc["artifact"]["analysis"]["base_revision"] = json!("")),
+        ),
+        (
             "a short content digest",
             "repo_seams.artifact.content_sha256:".into(),
             Box::new(|doc| doc["artifact"]["content_sha256"] = json!("sha256:00")),
