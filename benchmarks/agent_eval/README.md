@@ -170,10 +170,11 @@ exit nonzero. While it scores, the scorer keeps the agent's copy of each changed
 file in `.trial-score-agent-lib.rs` (`.trial-score-agent-lib.rs.1` and so on
 for further changed files; each published whole through a staging file) and
 puts it back on every path; if a score is interrupted, the next run restores
-from that copy first. Controls over the fourteen gap scenarios (15 keyed
-gaps): a fresh setup scores 0/15 and the weak tests score 0/15. The reference
-tests catch every gap: 9/9 on the Rust single-file scenarios when they were
-added, and 6/6 on the cross-language ones (re-run when they were added).
+from that copy first. Controls over the twenty gap scenarios (24 keyed
+gaps): a fresh setup scores 0/24, and the weak tests scored 0/15 on the first
+fourteen. The reference tests catch every gap: 9/9 on the Rust single-file
+scenarios when they were added, 6/6 on the cross-language ones, and 9/9 on the
+six newest, each two-file gap reverted on its own (re-run when they were added).
 
 Limits: agents must put tests under the scenario's test directory (a
 `#[cfg(test)]` module in the changed file counts as a production edit). The
