@@ -430,9 +430,12 @@ pub(in crate::analysis::classify) const RECEIVER_CONSTRUCTOR_MARKER: &str =
 /// and a unique `const fn` constructor whose whole body is the evaluated
 /// `Self(<expr>)`), on a line where every owner call has an own-type
 /// receiver. The comparison must be the owner's whole body, because the
-/// generic diversion rule declines a one-line owner. A constructor that transforms the argument is evaluated, so
-/// `kib(1)` stores `1024` and credits only a `1024` boundary. A fact is
-/// recorded only when the stored value equals the boundary exactly.
+/// generic diversion rule declines a one-line owner. A constructor that
+/// transforms the argument is evaluated, so `kib(1)` stores `1024` and credits
+/// only a `1024` boundary. A fact is recorded only when the stored value
+/// equals the boundary exactly, and only for a line that carries exactly one
+/// owner call: a second owner call on the same physical line (two assertions,
+/// `a || b`) cannot be told apart from the first, so the line is refused.
 fn receiver_constructor_boundary_facts(
     owner: &FunctionSummary,
     left: &str,
@@ -493,6 +496,11 @@ fn receiver_constructor_boundary_facts(
                 continue;
             }
             if super::helper_transfer::test_call_is_shadowed(index, test, &owner.name, call.line) {
+                continue;
+            }
+            let owner_calls_on_line =
+                super::boundary_pairing::line_owner_call_count(test, call.line, owner);
+            if owner_calls_on_line != 1 {
                 continue;
             }
             let Some(values) = super::helper_transfer::receiver_field_values_at_entry_calls(

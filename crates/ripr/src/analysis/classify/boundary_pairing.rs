@@ -958,13 +958,17 @@ fn assertion_observes_boundary_owner_call(
         && lists[0].is_empty()
         && owner_call_sites(&assertion.text, owner).len() == 1
         && !crate::analysis::extract::line_at_call_budget(test.calls.iter(), assertion.line)
+        && line_owner_call_count(test, assertion.line, owner) <= 1
         && activation.observed_values.iter().any(|fact| {
             fact.line == assertion.line
                 && fact.file.as_deref().is_none_or(|file| file == test.file)
                 && fact.value.contains(" == ")
                 && fact
                     .text
-                    .contains(super::activation::RECEIVER_CONSTRUCTOR_MARKER)
+                    .rsplit_once(super::activation::RECEIVER_CONSTRUCTOR_MARKER)
+                    .is_some_and(|(_, stored)| {
+                        !stored.is_empty() && stored.chars().all(|ch| ch.is_ascii_digit())
+                    })
                 && activation_fact_text_pairs_call(fact.text.as_str(), assertion.text.as_str())
         });
     if receiver_boundary {
@@ -1114,7 +1118,11 @@ fn free_owner_calls_in_text(text: &str, owner: &FunctionSummary) -> usize {
         .count()
 }
 
-fn line_owner_call_count(test: &TestSummary, line: usize, owner: &FunctionSummary) -> usize {
+pub(super) fn line_owner_call_count(
+    test: &TestSummary,
+    line: usize,
+    owner: &FunctionSummary,
+) -> usize {
     let name = owner.name.as_str();
     let mut texts = test
         .calls

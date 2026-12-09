@@ -107,3 +107,71 @@ fn an_owner_with_a_decision_before_the_comparison_reads_nothing() -> Result<(), 
     assert!(facts.is_empty());
     Ok(())
 }
+
+#[test]
+fn a_transforming_constructor_credits_a_zero_argument_that_stores_zero() -> Result<(), String> {
+    // Paired positive: `b(0)` stores `0 * 1024` = 0, so the reader does credit.
+    let facts = facts_for(
+        "Self(b * 1024)",
+        "        assert!(ByteSize::b(0).is_zero());",
+    )?;
+    assert_eq!(facts.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn a_mutated_receiver_is_not_credited_but_the_plain_one_is() -> Result<(), String> {
+    let plain = facts_for("Self(b)", "        assert!(ByteSize::b(0).is_zero());")?;
+    assert_eq!(plain.len(), 1);
+    let mutated = facts_for(
+        "Self(b)",
+        "        let mut s = ByteSize::b(0);\n        s.0 = 5;\n        assert!(s.is_zero());",
+    )?;
+    assert!(mutated.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_different_type_constructor_is_not_credited_but_the_owner_type_is() -> Result<(), String> {
+    let own = facts_for("Self(b)", "        assert!(ByteSize::b(0).is_zero());")?;
+    assert_eq!(own.len(), 1);
+    let other = facts_for("Self(b)", "        assert!(Other::b(0).is_zero());")?;
+    assert!(other.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_clamping_constructor_is_not_credited() -> Result<(), String> {
+    let plain = facts_for("Self(b)", "        assert!(ByteSize::b(0).is_zero());")?;
+    assert_eq!(plain.len(), 1);
+    let clamped = facts_for(
+        "Self(if b == 0 { 1 } else { b })",
+        "        assert!(ByteSize::b(0).is_zero());",
+    )?;
+    assert!(clamped.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_cloned_receiver_is_not_credited() -> Result<(), String> {
+    let plain = facts_for("Self(b)", "        assert!(ByteSize::b(0).is_zero());")?;
+    assert_eq!(plain.len(), 1);
+    let cloned = facts_for(
+        "Self(b)",
+        "        assert!(ByteSize::b(0).clone().is_zero());",
+    )?;
+    assert!(cloned.is_empty());
+    Ok(())
+}
+
+#[test]
+fn two_owner_calls_on_one_line_are_not_credited() -> Result<(), String> {
+    let single = facts_for("Self(b)", "        assert!(ByteSize::b(0).is_zero());")?;
+    assert_eq!(single.len(), 1);
+    let doubled = facts_for(
+        "Self(b)",
+        "        assert!(ByteSize::b(0).is_zero()); assert!(!ByteSize::b(1).is_zero());",
+    )?;
+    assert!(doubled.is_empty());
+    Ok(())
+}
