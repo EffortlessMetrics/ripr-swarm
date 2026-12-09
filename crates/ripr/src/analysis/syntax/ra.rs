@@ -430,6 +430,19 @@ pub(crate) fn cfg_gated_statement_lines(function_text: &str) -> Option<Vec<(usiz
             .ancestors()
             .take_while(|node| node != function.syntax())
             .find(|node| matches!(node.kind(), SyntaxKind::EXPR_STMT | SyntaxKind::LET_STMT))?;
+        // A gated early exit decides whether the ungated statements after it
+        // run, so the helper is refused rather than partly credited.
+        if statement.descendants().any(|node| {
+            matches!(
+                node.kind(),
+                SyntaxKind::RETURN_EXPR
+                    | SyntaxKind::TRY_EXPR
+                    | SyntaxKind::BREAK_EXPR
+                    | SyntaxKind::CONTINUE_EXPR
+            )
+        }) {
+            return None;
+        }
         let range = statement.text_range();
         spans.push((
             line_index.line(range.start()),

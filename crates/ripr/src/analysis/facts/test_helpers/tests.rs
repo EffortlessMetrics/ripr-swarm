@@ -193,6 +193,12 @@ fn helpers_that_cannot_be_resolved_to_one_cfg_test_function_grant_nothing()
             "        check(10, false);\n",
         ),
         (
+            // #17761: a gated early exit decides whether the ungated assertion runs.
+            "cfg-gated early return before an ungated assertion",
+            "    fn check(x: u32, want: bool) {\n        #[cfg(any())]\n        return;\n        assert_eq!(gate(x), want);\n    }\n",
+            "        check(10, false);\n",
+        ),
+        (
             "cfg-gated helper written as cfg_attr",
             "    #[cfg_attr(any(), cfg(any()))]\n    fn check(x: u32, want: bool) {\n        assert_eq!(gate(x), want);\n        #[cfg(any())]\n        assert_eq!(gate(x), want);\n    }\n",
             "        check(10, false);\n",
