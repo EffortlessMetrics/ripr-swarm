@@ -261,6 +261,34 @@ pub(super) fn stable_member_calls<'n>(
         .collect()
 }
 
+/// Match the imported root in this test's admitted body. Another test in the
+/// same file can call the genuine namespace while this one calls a field of
+/// the same name, including across whitespace or a comment after the dot.
+pub(super) fn calls_member(body: &str, root: &str, member: &str) -> bool {
+    if !body.contains(root) || !body.contains(member) {
+        return false;
+    }
+    let code = classifier::ts_mask_literals_and_comments(body);
+    mock_payload_guard::identifier_offsets(&code, root)
+        .into_iter()
+        .any(|at| {
+            if code[..at].trim_end().ends_with('#') {
+                return false;
+            }
+            let tail = code[at + root.len()..].trim_start();
+            let tail = tail.strip_prefix('!').unwrap_or(tail).trim_start();
+            let Some(tail) = tail.strip_prefix("?.").or_else(|| tail.strip_prefix('.')) else {
+                return false;
+            };
+            let Some(tail) = tail.trim_start().strip_prefix(member) else {
+                return false;
+            };
+            let tail = tail.trim_start();
+            let call = tail.strip_prefix("?.").unwrap_or(tail).trim_start();
+            call.starts_with('(') || enum_member_guard::generic_invocation_tail(call)
+        })
+}
+
 /// The relation pre-filter also reads qualified names on exported entry
 /// stand-ins. Its final identity check uses the namespace-member flag.
 pub(super) fn member_name(owner: &TypeScriptOwner) -> Option<(&str, &str)> {

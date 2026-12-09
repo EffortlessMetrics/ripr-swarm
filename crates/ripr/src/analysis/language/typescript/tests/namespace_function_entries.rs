@@ -27,6 +27,17 @@ fn an_exported_namespace_function_owns_its_body_and_reaches_the_imported_helper(
         "Codec.normalize",
     )?;
     assert_eq!(direct.related_tests.len(), 1);
+    let sibling = TEST.to_owned()
+        + "test('lookalike', () => { expect(other./* field */ C.normalize('x')).toBe('x'); });\n";
+    let helper = finding("namespace-sibling-root", &namespace_files(NS, &sibling))?;
+    assert_eq!(helper.related_tests.len(), 1);
+    assert_related(
+        "namespace-generic-call",
+        &namespace_files(
+            &NS.replace("function normalize(", "function normalize<T>("),
+            &TEST.replace("C.normalize(", "C . normalize<string> ("),
+        ),
+    )?;
     assert_related("namespace-helper-barrel", &files)?;
     let alias = NS.to_owned() + "export const alias = Codec.normalize;\n";
     let test = TEST.to_owned() + "test('identity', () => { expect(1).toBe(C.normalize); });\n";

@@ -3310,9 +3310,6 @@ fn namespace_function_relation(
     test.imports_in_file.iter().find_map(|import| {
         let local = &import.local;
         if import.namespace
-            || !contains_member_call_name(&test.body_text, local, member)
-            || local_identifier_declared_in_test_body(&test.body_text, local)
-            || enclosing_scope_shadows(test, local)
             || test.written_locals_in_file.contains(local)
             || !test
                 .default_member_only_locals_in_file
@@ -3335,7 +3332,12 @@ fn namespace_function_relation(
         else {
             return None;
         };
-        if file != owner_module || found != namespace {
+        if file != owner_module
+            || found != namespace
+            || enclosing_scope_shadows(test, local)
+            || local_identifier_declared_in_test_body(&test.body_text, local)
+            || !namespace_functions::calls_member(&test.body_text, local, member)
+        {
             return None;
         }
         Some(
