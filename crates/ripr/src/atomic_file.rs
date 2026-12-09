@@ -195,11 +195,14 @@ fn ensure_relative_output_contained_in(cwd: &Path, path: &Path) -> Result<(), St
     // write, so judge every existing ancestor of such a path. Other relative
     // paths are the caller's own choice and stay unjudged, so a deliberate
     // `out -> /mnt/share` link keeps working.
-    let first = path.components().find_map(|part| match part {
-        std::path::Component::Normal(name) => Some(name),
-        _ => None,
-    });
-    if first.is_some_and(|name| name == ".ripr" || name == "target") {
+    // Only a path that starts in one of those trees (after any `./`) is
+    // judged; `../target/...` from a workspace member is the caller's choice.
+    let first = path
+        .components()
+        .find(|part| !matches!(part, std::path::Component::CurDir));
+    if first.is_some_and(|part| {
+        matches!(part, std::path::Component::Normal(name) if name == ".ripr" || name == "target")
+    }) {
         ensure_path_within_root(cwd, &cwd.join(path), "ripr output")?;
     }
     Ok(())

@@ -2888,6 +2888,7 @@ impl RepoModuleTreeScanCache {
     pub(crate) fn store(&self, scans: &BTreeMap<String, RustModuleTreeScan>) -> Result<(), String> {
         if let Some(reason) = cache_dir_not_a_directory_reason(&self.base)
             .or_else(|| cache_base_untrusted_reason(&self.base))
+            .or_else(|| cache_store_dir_escape_reason(&self.base, &self.dir))
         {
             return Err(reason);
         }
@@ -3606,6 +3607,9 @@ pub(crate) struct RepoFileFactCache {
     /// corrupt-ignored with that reason so the once-per-build warning
     /// fires while the build re-parses in memory.
     unusable_base_reason: OnceLock<Option<String>>,
+    /// [`cache_store_dir_escape_reason`] for `dir`, judged once per instance
+    /// rather than once per stored file (#17514).
+    store_dir_escape_reason: OnceLock<Option<String>>,
 }
 
 /// Positive probe of the cache base: `Some` with a reason naming the
@@ -3843,6 +3847,7 @@ impl RepoFileFactCache {
             base,
             dir,
             unusable_base_reason: OnceLock::new(),
+            store_dir_escape_reason: OnceLock::new(),
         }
     }
 
@@ -3854,6 +3859,7 @@ impl RepoFileFactCache {
                 .join(CacheLayer::FileFacts.name())
                 .join(FILE_FACT_CACHE_SCHEMA_VERSION),
             unusable_base_reason: OnceLock::new(),
+            store_dir_escape_reason: OnceLock::new(),
         }
     }
 
@@ -3870,6 +3876,7 @@ impl RepoFileFactCache {
             base: dir.clone(),
             dir,
             unusable_base_reason: OnceLock::new(),
+            store_dir_escape_reason: OnceLock::new(),
         }
     }
 
@@ -4057,10 +4064,13 @@ impl RepoFileFactCache {
         key: &RepoFileFactCacheKey,
         facts: &FileFacts,
     ) -> Result<(), FileFactStoreError> {
-        if let Some(message) = cache_store_dir_escape_reason(&self.base, &self.dir) {
+        if let Some(message) = self
+            .store_dir_escape_reason
+            .get_or_init(|| cache_store_dir_escape_reason(&self.base, &self.dir))
+        {
             return Err(FileFactStoreError {
                 stage: FileFactStoreStage::CreateDir,
-                message,
+                message: message.clone(),
             });
         }
         std::fs::create_dir_all(&self.dir).map_err(|err| FileFactStoreError {
