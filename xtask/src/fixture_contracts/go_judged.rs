@@ -178,9 +178,85 @@ pub(super) fn check(root: &Path) -> Result<usize, String> {
     Ok(rows.len())
 }
 
+/// Public inputs keep their upstream revisions and native paths. They are a
+/// separate selection from the authored, single-edit synthetic controls.
+pub(super) fn check_upstream(root: &Path) -> Result<usize, String> {
+    use super::retained_files::verify_file;
+
+    let mut unselected = names(root)?;
+    unselected.remove("SHA256SUMS");
+    unselected.remove("selection.json");
+    let manifest = text(&root.join("selection.json"))?;
+    if text(&root.join("SHA256SUMS"))?
+        != format!("{}  selection.json\n", digest(manifest.as_bytes()))
+    {
+        return Err("upstream selection digest mismatch".into());
+    }
+    let parsed: Value = serde_json::from_str(&manifest).map_err(|e| e.to_string())?;
+    let rows = parsed["cases"].as_array().ok_or("missing upstream cases")?;
+    if rows.is_empty() {
+        return Err("empty upstream selection".into());
+    }
+    for row in rows {
+        let id = field(row, "id")?;
+        if !unselected.remove(id) {
+            return Err(format!("missing or duplicate upstream subject: {id}"));
+        }
+        let dir = root.join(id);
+        if names(&dir)? != BTreeSet::from(["change.patch".into(), "input".into()]) {
+            return Err(format!(
+                "{id}: expected the base snapshot and upstream change"
+            ));
+        }
+        let input = names(&dir.join("input"))?;
+        if !["go.mod", "LICENSE.txt"]
+            .iter()
+            .all(|name| input.contains(*name))
+            || !input.iter().any(|name| name.ends_with("_test.go"))
+            || !input
+                .iter()
+                .any(|name| name.ends_with(".go") && !name.ends_with("_test.go"))
+        {
+            return Err(format!("{id}: missing module, license, source or test"));
+        }
+        let mut remaining: BTreeSet<_> = input.into_iter().map(|n| format!("input/{n}")).collect();
+        remaining.insert("change.patch".into());
+        for entry in row["files"]
+            .as_array()
+            .ok_or("missing upstream file pins")?
+        {
+            let path = field(entry, "path")?;
+            if !remaining.remove(path) {
+                return Err(format!("{id}: duplicate or unexpected file pin {path}"));
+            }
+            verify_file(&dir, entry)?;
+        }
+        if !remaining.is_empty() {
+            return Err(format!("{id}: unpinned upstream files: {remaining:?}"));
+        }
+    }
+    if !unselected.is_empty() {
+        return Err(format!("unselected upstream subjects: {unselected:?}"));
+    }
+    Ok(rows.len())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn upstream_replay_requires_the_selected_patch_bytes() -> Result<(), String> {
+        let root =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/go-judged-corpus/upstream");
+        let copy = crate::tests::temp_dir("go-upstream-patch-pin");
+        crate::tests::copy_dir_recursive(&root, &copy)?;
+        assert_eq!(check_upstream(&copy)?, 1);
+        fs::write(copy.join("masterminds-semver-less-equal/change.patch"), b"")
+            .map_err(|e| e.to_string())?;
+        assert!(check_upstream(&copy).is_err_and(|e| e.contains("digest mismatch: change.patch")));
+        fs::remove_dir_all(copy).map_err(|e| e.to_string())
+    }
 
     #[test]
     fn removing_a_hard_row_still_fails_after_repinning() -> Result<(), String> {

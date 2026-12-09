@@ -3,7 +3,7 @@ id = "RIPR-SPEC-0414"
 name = "Go preview static facts contract"
 spec = "docs/specs/RIPR-SPEC-0414-go-preview-static-facts.md"
 tests = ["xtask/src/fixture_contracts/go_judged.rs"]
-fixtures = ["fixtures/go-judged-corpus/manifest.json", "fixtures/go-judged-corpus/SPEC.md"]
+fixtures = ["fixtures/go-judged-corpus/manifest.json", "fixtures/go-judged-corpus/SPEC.md", "fixtures/go-judged-corpus/upstream/selection.json"]
 code = []
 outputs = [
   "docs/specs/RIPR-SPEC-0414-go-preview-static-facts.md",
