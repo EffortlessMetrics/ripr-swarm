@@ -598,3 +598,14 @@ fn single_command_help_still_mines_the_full_option_list() {
     assert!(flags.contains(&"--format"), "{flags:?}");
     assert!(flags.contains(&"--worktree"), "{flags:?}");
 }
+
+/// #17342: `explain` has no JSON form; the refusal names the JSON route.
+#[test]
+fn explain_json_refusal_names_the_context_route() {
+    assert_eq!(
+        unknown_argument("explain", "--json"),
+        "unknown explain argument \"--json\". `ripr explain` prints prose; for the same \
+         finding as JSON run `ripr context --at <finding-id>` (output is always JSON). \
+         Run `ripr explain --help`."
+    );
+}

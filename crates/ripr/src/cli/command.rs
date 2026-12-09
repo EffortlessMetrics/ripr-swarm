@@ -123,6 +123,9 @@ impl CliCommand {
                 if let Some(error) = unknown_help_topic_error(&target) {
                     return Err(error);
                 }
+                if let Some(error) = help_leaf_extra_words_error(&target, &rest) {
+                    return Err(error);
+                }
                 Self::from_parts(Some(&target), help_request_args(rest))
             }
             Some("--version" | "-V") => Ok(Self::Version),
@@ -376,6 +379,51 @@ fn unknown_help_topic_error(topic: &str) -> Option<String> {
     );
     crate::cli::usage_refusal::note_unknown_help_topic(topic, &message);
     Some(message)
+}
+
+/// `ripr help <command path> <word>` where the path is already a leaf
+/// command. The `help` rewrite passes leading words on as positionals, and a
+/// leaf's `--help` branch ignores them, so `ripr help check extra` used to
+/// print check's help and exit 0 with `extra` silently dropped (#17342).
+/// A family path keeps its own unknown-subcommand refusal downstream.
+fn help_leaf_extra_words_error(target: &str, rest: &[String]) -> Option<String> {
+    let catalog = crate::cli::command_catalog::catalog();
+    let mut path = crate::cli::command_catalog::resolve_top_level(target)?
+        .path
+        .to_string();
+    let has_children = |path: &str| {
+        let prefix = format!("{path} ");
+        catalog.iter().any(|entry| entry.path.starts_with(&prefix))
+    };
+    for (index, word) in rest.iter().enumerate() {
+        if word.starts_with('-') {
+            return None;
+        }
+        let nested = format!("{path} {word}");
+        if catalog.iter().any(|entry| {
+            entry.path == nested
+                || (entry.path.rsplit_once(' ').map(|(parent, _)| parent) == Some(path.as_str())
+                    && entry.aliases.contains(&word.as_str()))
+        }) {
+            path = nested;
+            continue;
+        }
+        if has_children(&path) {
+            return None;
+        }
+        let extras = &rest[index..];
+        let message = format!(
+            "`ripr help {path}` takes no further words; got {:?}. Run `ripr help {path}`, or `ripr {path} --help`.",
+            extras.join(" ")
+        );
+        crate::cli::usage_refusal::note_unknown_argument(
+            word,
+            &message,
+            &format!("ripr help {path}"),
+        );
+        return Some(message);
+    }
+    None
 }
 
 fn unknown_command_message(command: &str, command_typed: bool) -> String {
