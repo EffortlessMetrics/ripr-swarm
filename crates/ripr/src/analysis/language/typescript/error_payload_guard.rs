@@ -361,6 +361,32 @@ fn builtin_class(throw: &[LineToken]) -> Option<String> {
     }
 }
 
+/// Whether two `throw ...` runs construct different built-in error classes
+/// and are otherwise token for token the same. A built-in error's message
+/// is its first argument as a string, so equal arguments give equal
+/// messages; a user class may build its own message and is not read.
+fn builtin_class_alone_differs(old: &[LineToken], new: &[LineToken]) -> bool {
+    let (Some(old_class), Some(new_class)) = (builtin_class(old), builtin_class(new)) else {
+        return false;
+    };
+    if old_class == new_class || old.len() != new.len() {
+        return false;
+    }
+    let mut class_seen = false;
+    for (before, after) in old.iter().zip(new) {
+        if before == after {
+            continue;
+        }
+        let is_class_pair = matches!((before, after), (LineToken::Other(a), LineToken::Other(b))
+            if *a == old_class && *b == new_class);
+        if class_seen || !is_class_pair {
+            return false;
+        }
+        class_seen = true;
+    }
+    class_seen
+}
+
 /// Whether a `throw ...` token run rethrows one plain local (`throw err;`).
 fn throws_forwarded_local(throw: &[LineToken]) -> bool {
     matches!(without_trailing_semicolon(throw), [LineToken::Other(keyword), LineToken::Other(name)]
@@ -464,6 +490,11 @@ pub(crate) struct ErrorChangeFacts {
     pub(crate) old_builtin_class: Option<String>,
     /// The new side's [`Self::old_builtin_class`].
     pub(crate) new_builtin_class: Option<String>,
+    /// The two sides construct different built-in error classes and every
+    /// other token of the line is the same (`new RangeError("bad")` to
+    /// `new TypeError("bad")`), so both versions carry the same message for
+    /// the same call and only the class tells them apart (#17989).
+    pub(crate) builtin_class_only: bool,
     /// The old message as text around interpolation holes, kept only when a
     /// hole exists and both sides interpolate the same expressions, so the
     /// same call fills both versions alike.
@@ -563,8 +594,17 @@ impl ErrorChangeFacts {
             }
             _ => false,
         };
+        let builtin_class_only = !old_ambiguous
+            && !new_ambiguous
+            && match (old_split, new_split) {
+                (Some((old_prefix, old_throw)), Some((new_prefix, new_throw))) => {
+                    old_prefix == new_prefix && builtin_class_alone_differs(old_throw, new_throw)
+                }
+                _ => false,
+            };
         Self {
             message_only,
+            builtin_class_only,
             old_message,
             new_message,
             primitive_throw_flips,
@@ -653,6 +693,22 @@ impl ErrorChangeFacts {
             }
             _ => false,
         }
+    }
+
+    /// On a class-only change, whether an anchored regex source spells the
+    /// old or the new class name right after its `^`. `String(err)` starts
+    /// with the class name, so such a regex matches one version at most.
+    fn regex_names_changed_class(&self, regex: &str) -> bool {
+        let Some(rest) = regex.trim().strip_prefix("/^") else {
+            return false;
+        };
+        [&self.old_builtin_class, &self.new_builtin_class]
+            .into_iter()
+            .flatten()
+            .any(|class| {
+                rest.strip_prefix(class.as_str())
+                    .is_some_and(|tail| tail.starts_with(':'))
+            })
     }
 
     /// Record whether the changed line is the owner's only throw site, read
@@ -1108,6 +1164,11 @@ pub(crate) fn error_payload_credits(
             !facts.message_only
         }
         Kind::ThrowsLiteral | Kind::RejectsThrowLiteral | Kind::ChaiThrowLiteral => {
+            // A string is matched against the message alone, which a
+            // class-only change leaves the same on both versions (#17989).
+            if facts.builtin_class_only {
+                return false;
+            }
             if !facts.message_only {
                 return true;
             }
@@ -1134,11 +1195,23 @@ pub(crate) fn error_payload_credits(
             }
             facts.separates(|message| message.contains(&expected))
         }
-        Kind::ThrowsObject | Kind::RejectsThrowObject | Kind::RejectsMatchObject => true,
+        // Jest compares an object payload of `toThrow` by `message` alone,
+        // which a class-only change leaves the same on both versions (#17989).
+        Kind::ThrowsObject | Kind::RejectsThrowObject => !facts.builtin_class_only,
+        // `toMatchObject` reads `name` off the rejected error, so only an
+        // object that names it tells a class-only change apart (#17989).
+        Kind::RejectsMatchObject => {
+            !facts.builtin_class_only || object_has_top_level_key(&payload.expected, "name")
+        }
         Kind::AssertThrowsObject
         | Kind::AssertRejectsObject
         | Kind::AvaThrowsObject
         | Kind::AvaThrowsAsyncObject => {
+            // An object that checks no `name` reads the same on both
+            // versions of a class-only change (#17989).
+            if facts.builtin_class_only {
+                return object_has_top_level_key(&payload.expected, "name");
+            }
             if !facts.message_only {
                 return true;
             }
@@ -1173,6 +1246,11 @@ pub(crate) fn error_payload_credits(
                     .is_some_and(|candidate| !candidate.contains(&literal))
         }
         Kind::ThrowsRegex | Kind::RejectsThrowRegex => {
+            // Jest and Vitest test the regex against `error.message`, which
+            // a class-only change leaves the same on both versions (#17989).
+            if facts.builtin_class_only {
+                return false;
+            }
             if !facts.message_only {
                 return true;
             }
@@ -1183,6 +1261,16 @@ pub(crate) fn error_payload_credits(
             facts.separates(|candidate| candidate == literal) || facts.separates_shape(&literal)
         }
         Kind::AssertThrowsRegex | Kind::AssertRejectsRegex => {
+            // `String(err)` carries the class name, so a regex can still
+            // tell a class-only change apart. A plain anchored one is
+            // compared; a wider one credits only when it spells one of the
+            // two class names (#17989).
+            if facts.builtin_class_only {
+                return match plain_anchored_regex_text(&payload.expected) {
+                    Some(literal) => facts.separates_string_form(|candidate| candidate == literal),
+                    None => facts.regex_names_changed_class(&payload.expected),
+                };
+            }
             if !facts.message_only {
                 return true;
             }
@@ -1202,6 +1290,32 @@ fn string_literal_value(text: &str) -> Option<String> {
         [LineToken::Literal(value)] => Some(value.clone()),
         _ => None,
     }
+}
+
+/// Whether an object literal's source has `key` as a top-level property.
+/// `false` for text ripr cannot tokenize.
+fn object_has_top_level_key(text: &str, key: &str) -> bool {
+    let Some(tokens) = tokenize(text) else {
+        return false;
+    };
+    let mut depth = 0usize;
+    for (index, token) in tokens.iter().enumerate() {
+        match token {
+            LineToken::Other(open) if open == "{" || open == "[" || open == "(" => depth += 1,
+            LineToken::Other(close) if close == "}" || close == "]" || close == ")" => {
+                depth = depth.saturating_sub(1);
+            }
+            LineToken::Other(name) | LineToken::Literal(name)
+                if depth == 1
+                    && name == key
+                    && matches!(tokens.get(index + 1), Some(LineToken::Other(colon)) if colon == ":") =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 /// The string value of the `message` property of an all-literal object.

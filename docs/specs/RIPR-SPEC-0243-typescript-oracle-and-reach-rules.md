@@ -736,6 +736,26 @@ decides whether the throw runs, can fail a class check (the seam family
 filter still decides the class; see example 13). An object payload is
 unaffected.
 
+A third exception mirrors the second for a class-only change (#17989):
+both sides construct a built-in error class under the same tokens before
+`throw`, the two classes differ, and every other token of the line is
+the same (`throw new RangeError("negative value")` changed to
+`throw new TypeError("negative value")`). A built-in error's message is
+its first argument, so both versions carry the same message for the same
+call, and a payload that reads only the message passes on both. On such a
+change a string payload and a Jest or Vitest regex payload read
+`broad_error` / weak, and so does an all-literal object payload of
+`toThrow`, which Jest compares by `message`. An object payload of
+`.rejects.toMatchObject`, `node:assert` or AVA credits only when it has a
+top-level `name` key. A `node:assert` regex is tested against
+`String(err)`, which starts with the class name: a plain anchored one
+credits when it equals exactly one side's `Name: message`, and any other
+anchored regex only when it spells the old or the new class name right
+after `^`. A class payload keeps its reading (`toThrow(RangeError)` reads
+`exact_error_variant`). A user error class may build its own message, so
+a change that involves one is not read as class-only and keeps the
+ladder's reading.
+
 **Rule 9. Self-comparing matchers are not exact.** A `toBe`, `toEqual`
 or `toStrictEqual` whose `expect` argument and matcher argument are the
 same token sequence, ignoring whitespace outside string literals
