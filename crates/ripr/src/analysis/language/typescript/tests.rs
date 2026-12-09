@@ -23201,6 +23201,7 @@ mod async_matcher_completion_tests;
 mod ava_throws_message_tests;
 mod barrel_import_forward_tests;
 mod boolean_pin_tests;
+mod boundary_arm_operand_tests;
 mod built_value_entry_tests;
 mod call_lexer_tests;
 mod catch_arm_tests;
