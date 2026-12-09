@@ -164,6 +164,11 @@ fn a_string_method_at_its_fixed_point_is_not_credited() -> Result<(), String> {
             "  expect(f(\"ab c1\")).toBe(\"ab c1\");",
         ),
         (
+            "s.toLowerCase()",
+            "s.toUpperCase()",
+            r#"  expect(f("123")).toBe("123");"#,
+        ),
+        (
             "s.trim()",
             "s.trimEnd()",
             "  expect(f(\"a \")).toBe(\"a\");",
