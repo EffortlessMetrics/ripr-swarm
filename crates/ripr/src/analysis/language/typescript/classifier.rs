@@ -3014,12 +3014,17 @@ impl TsInputClassChange {
     }
 
     /// Whether one tested owner-call argument list supplies the input class.
-    fn supplied_by(&self, arguments: &[String], assertion: &TypeScriptAssertion) -> bool {
+    fn supplied_by(
+        &self,
+        arguments: &[String],
+        assertion: &TypeScriptAssertion,
+        test: &TypeScriptTest,
+    ) -> bool {
         let Some(index) = self.target.index else {
             return false;
         };
         if let TsInputClassKind::JoinSeparator(change) = &self.kind {
-            return change.witnessed(arguments, index, assertion);
+            return change.witnessed(arguments, index, assertion, test);
         }
         if let TsInputClassKind::OmittedDestructuredField { field } = &self.kind {
             let Some(argument) = arguments.get(index) else {
@@ -4329,7 +4334,7 @@ fn ts_input_class_witnessed(
             };
             let arguments =
                 substitute_constant_arguments(arguments, test, owner, alias_map, workspace_root);
-            change.supplied_by(&arguments, assertion)
+            change.supplied_by(&arguments, assertion, test)
         };
         test.assertions.iter().any(&supplies_class)
             || (matches!(change.kind, TsInputClassKind::JoinSeparator(_))

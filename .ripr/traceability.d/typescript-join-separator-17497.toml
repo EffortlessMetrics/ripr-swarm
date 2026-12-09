@@ -2,6 +2,7 @@
 id = "RIPR-SPEC-0243"
 tests = [
   "crates/ripr/src/analysis/language/typescript/join_separator.rs::separator_must_appear_in_the_asserted_call_result",
+  "crates/ripr/src/analysis/language/typescript/join_separator.rs::undefined_only_selects_the_fallback_when_unshadowed",
   "crates/ripr/src/analysis/language/typescript/join_separator.rs::tuple_rows_supply_the_array_separator_and_expected_value_together",
 ]
 code = [

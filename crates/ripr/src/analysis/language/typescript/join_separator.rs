@@ -13,12 +13,12 @@ pub(super) struct Change {
 impl Change {
     pub(super) fn limitation(&self, owner: &str) -> String {
         let fallback = if self.fallback_parameter.is_some() {
-            " and let the fallback supply the separator"
+            " with the separator fallback active"
         } else {
             ""
         };
         format!(
-            "The changed separator in `{owner}` appears only between elements. Add an exact check on the joined string from at least two elements{fallback}."
+            "The changed separator in `{owner}` appears between elements. ripr could not match a related assertion to the joined value of at least two known strings{fallback}."
         )
     }
 
@@ -27,11 +27,24 @@ impl Change {
         args: &[String],
         array: usize,
         assertion: &TypeScriptAssertion,
+        test: &TypeScriptTest,
     ) -> bool {
         if assertion.oracle_kind != OracleKind::ExactValue
             || self.fallback_parameter.is_some_and(|i| {
-                args.get(i)
-                    .is_some_and(|arg| !matches!(arg.trim(), "null" | "void 0"))
+                args.get(i).is_some_and(|arg| match arg.trim() {
+                    "null" | "void 0" => false,
+                    "undefined" => {
+                        test.imports_in_file
+                            .iter()
+                            .any(|import| import.local == "undefined")
+                            || test
+                                .scope_bindings
+                                .iter()
+                                .any(|binding| binding.name == "undefined")
+                            || local_identifier_declared_in_test_body(&test.body_text, "undefined")
+                    }
+                    _ => true,
+                })
             })
         {
             return false;
@@ -265,6 +278,26 @@ mod tests {
             let registration =
                 format!("it('joins', () => {{ expect(joinWords({args})).toBe({expected}); }});");
             assert_eq!(class(join, &registration)?, class_wanted, "{registration}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn undefined_only_selects_the_fallback_when_unshadowed() -> Result<(), String> {
+        let call = "expect(joinWords(['a','b'], undefined)).toBe('a-b');";
+        let registration = format!("it('joins', () => {{ {call} }});");
+        assert_eq!(
+            class("joiner ?? '_'", &registration)?,
+            ExposureClass::Exposed
+        );
+        for shadowed in [
+            format!("it('joins', () => {{ const undefined = '+'; {call} }});"),
+            format!("const undefined = '+';\n{registration}"),
+        ] {
+            assert_eq!(
+                class("joiner ?? '_'", &shadowed)?,
+                ExposureClass::WeaklyExposed
+            );
         }
         Ok(())
     }
