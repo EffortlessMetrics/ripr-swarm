@@ -161,6 +161,17 @@ Updated:
 ## Pending — manual_let_else_pairing (15)
 
 Reason:
+RIPR-SPEC-0122: Hidden rows name the old line of removed code (#17421)
+
+Command:
+`cargo xtask goldens bless manual_let_else_pairing --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — manual_let_else_pairing (16)
+
+Reason:
 RIPR-SPEC-0001: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
 
 Command:

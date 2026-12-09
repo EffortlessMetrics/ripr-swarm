@@ -833,6 +833,17 @@ Updated:
 ## Pending — multi_hunk_removed_line_wrong_target (51)
 
 Reason:
+RIPR-SPEC-0122: Hidden rows name the old line of removed code (#17421)
+
+Command:
+`cargo xtask goldens bless multi_hunk_removed_line_wrong_target --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — multi_hunk_removed_line_wrong_target (52)
+
+Reason:
 RIPR-SPEC-0075: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
 
 Command:

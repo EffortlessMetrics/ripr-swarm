@@ -211,6 +211,18 @@ Updated:
 ## Pending — python_caplog_alias_assertion_store (18)
 
 Reason:
+RIPR-SPEC-0238: formatting-only re-bless; human text names a static limitation in plain words instead of its wire token
+
+Command:
+`cargo xtask goldens bless python_caplog_alias_assertion_store --reason "..."`
+
+Updated:
+- `expected/human.txt`
+- `expected/human-full.txt`
+
+## Pending — python_caplog_alias_assertion_store (19)
+
+Reason:
 RIPR-SPEC-0238: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
 
 Command:

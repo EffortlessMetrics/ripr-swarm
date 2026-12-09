@@ -219,6 +219,17 @@ Updated:
 ## Pending — match_arm_tuple_derived_conditional_exit_before_assertion (19)
 
 Reason:
+RIPR-SPEC-0122: Hidden rows name the old line of removed code (#17421)
+
+Command:
+`cargo xtask goldens bless match_arm_tuple_derived_conditional_exit_before_assertion --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — match_arm_tuple_derived_conditional_exit_before_assertion (20)
+
+Reason:
 RIPR-SPEC-0093: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
 
 Command:

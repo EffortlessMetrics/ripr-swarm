@@ -468,6 +468,17 @@ Updated:
 ## Pending — propagated_error_closing_early_path (36)
 
 Reason:
+RIPR-SPEC-0122: Hidden rows name the old line of removed code (#17421)
+
+Command:
+`cargo xtask goldens bless propagated_error_closing_early_path --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — propagated_error_closing_early_path (37)
+
+Reason:
 RIPR-SPEC-0197: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
 
 Command:

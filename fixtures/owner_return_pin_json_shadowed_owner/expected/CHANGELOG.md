@@ -406,6 +406,17 @@ Updated:
 ## Pending — owner_return_pin_json_shadowed_owner (34)
 
 Reason:
+RIPR-SPEC-0122: Hidden rows name the old line of removed code (#17421)
+
+Command:
+`cargo xtask goldens bless owner_return_pin_json_shadowed_owner --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — owner_return_pin_json_shadowed_owner (35)
+
+Reason:
 RIPR-SPEC-0197: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
 
 Command:

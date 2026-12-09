@@ -818,6 +818,18 @@ Updated:
 ## Pending — python_adversarial_changed_sink_non_delta_operand (46)
 
 Reason:
+RIPR-SPEC-0028: formatting-only re-bless; human text names a static limitation in plain words instead of its wire token
+
+Command:
+`cargo xtask goldens bless python_adversarial_changed_sink_non_delta_operand --reason "..."`
+
+Updated:
+- `expected/human.txt`
+- `expected/human-full.txt`
+
+## Pending — python_adversarial_changed_sink_non_delta_operand (47)
+
+Reason:
 RIPR-SPEC-0028: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
 
 Command:

@@ -707,6 +707,17 @@ Updated:
 ## Pending — observation_verified_field_construction (59)
 
 Reason:
+RIPR-SPEC-0122: Hidden rows name the old line of removed code (#17421)
+
+Command:
+`cargo xtask goldens bless observation_verified_field_construction --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — observation_verified_field_construction (60)
+
+Reason:
 RIPR-SPEC-0094: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
 
 Command:
