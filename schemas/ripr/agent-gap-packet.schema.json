@@ -786,7 +786,7 @@
           }
         }
       }
-     },
+    },
     "gap_repair_start_packet": {
       "description": "The one packet a gap-bound repair start prints and saves (`target/ripr/workflow/gap-repair-packet.json`): the shared GapRecord packet without the ledger route's currentness and assignment fields (`queue_state`, `staleness_*`, `source_currentness`, `assignment`) or causal delta fields, plus `seam_id`, the canonical gap id the attempt records as its subject identity.",
       "type": "object",

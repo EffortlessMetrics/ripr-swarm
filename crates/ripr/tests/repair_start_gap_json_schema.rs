@@ -225,6 +225,12 @@ fn assert_gap_route(document: &Value, label: &str) -> Result<(), String> {
     if packet["canonical_gap_id"] != seam_id {
         return Err(format!("{label}: seam_id is not the canonical gap id"));
     }
+    if packet["language"] != label {
+        return Err(format!(
+            "{label}: packet language is {}, not {label}",
+            packet["language"]
+        ));
+    }
     let attempt = &document["repair_attempt"];
     let packet_path = attempt["packet_path"].as_str().unwrap_or_default();
     if !packet_path.ends_with("target/ripr/workflow/gap-repair-packet.json") {
