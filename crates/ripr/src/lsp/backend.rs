@@ -8932,12 +8932,7 @@ const LIST_ACTIONABLE_HIDDEN_MAX: usize = 50;
 /// "analysis complete, nothing to do" apart from "a finding exists but the
 /// profile withholds it".
 fn finding_is_withheld_unknown(finding: &crate::domain::Finding) -> bool {
-    matches!(
-        finding.class,
-        crate::domain::ExposureClass::StaticUnknown
-            | crate::domain::ExposureClass::InfectionUnknown
-            | crate::domain::ExposureClass::PropagationUnknown
-    ) && finding.is_candidate_actionable()
+    super::diagnostics::finding_is_withheld_unknown(finding)
 }
 
 /// The `diagnostic_profile = "full"` recovery route named wherever profile
