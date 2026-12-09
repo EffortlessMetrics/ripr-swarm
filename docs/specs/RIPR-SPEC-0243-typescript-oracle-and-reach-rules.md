@@ -1755,6 +1755,13 @@ plain form in seven places:
    pair. The base must be the owner call or a local alias of it; a field
    whose value is unchanged, another object's field and another owner keep
    the old reading.
+   A test can also bind a scalar field directly with `const { role } = mk("bo")`
+   and assert its old or new value. A renamed binding (`{ role: tier }`) reads
+   the same field. The callback must follow its plain destructure immediately
+   with the exact assertion. The owner must synchronously return that literal
+   object, with scalar fields or unchanged parameters as its other values.
+   A sibling field, a default initializer, or an expected value shared by
+   neither version supplies no such observation (#18256, item 1).
 7. `test.describe(name, body)` (and `.describe.serial`, `.describe.parallel`
    and `.only` on them) is a suite spelled as a member of the `test` root
    (#10177). Its nested tests are extracted like those of a `describe`.
