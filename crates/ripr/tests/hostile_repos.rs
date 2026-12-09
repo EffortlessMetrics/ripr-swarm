@@ -3146,3 +3146,69 @@ fn committed_run_keeps_a_declared_bin_despite_a_staged_alternate_layout() -> Res
     );
     Ok(())
 }
+
+/// #17494: a workspace member `Cargo.toml` that is a symlink to a file
+/// outside the repository is not read through the link. Before, `ripr rerun`
+/// JSON quoted that file's offending line in its package-graph detail (the
+/// TOML parse error's source excerpt), and a link to `/dev/zero` read without
+/// bound. The outside file's text must not reach any output, and an in-repo
+/// manifest that fails to parse is reported by line, not quoted.
+#[cfg(unix)]
+#[test]
+fn symlinked_member_manifest_outside_the_root_is_not_read() -> Result<(), String> {
+    const SECRET: &str = "OUTSIDE_SECRET_TOKEN_17494";
+    let scratch = Scratch::new("manifest-link")?;
+    let outside = scratch.path.join("outside.txt");
+    fs::write(&outside, format!("{SECRET}=value not toml = = [\n"))
+        .map_err(|e| format!("write outside failed: {e}"))?;
+    let root = scratch.path.join("repo");
+    repo(&root, |root| {
+        change_lib(root)?;
+        fs::create_dir_all(root.join("member")).map_err(|e| format!("mkdir failed: {e}"))?;
+        std::os::unix::fs::symlink(&outside, root.join("member/Cargo.toml"))
+            .map_err(|e| format!("symlink failed: {e}"))?;
+        fs::create_dir_all(root.join("broken")).map_err(|e| format!("mkdir failed: {e}"))?;
+        fs::write(
+            root.join("broken/Cargo.toml"),
+            "[package]\nname = \"broken\"\nIN_REPO_LINE = = [\n",
+        )
+        .map_err(|e| format!("write broken failed: {e}"))
+    })?;
+    // Fixture premise: the member manifest really is a link to the outside
+    // file, which really holds the secret.
+    let link = fs::symlink_metadata(root.join("member/Cargo.toml"))
+        .map_err(|e| format!("stat link failed: {e}"))?;
+    assert!(link.file_type().is_symlink());
+    assert!(
+        fs::read_to_string(&outside)
+            .map_err(|e| format!("read outside failed: {e}"))?
+            .contains(SECRET)
+    );
+
+    let rerun = ripr(
+        &root,
+        &["rerun", "--changed-test", "tests/t.rs", "--json"],
+        &[],
+    )?;
+    assert_sane(&rerun, "rerun with a linked member manifest")?;
+    let check = ripr(&root, &["check", "--base", "main", "--format", "json"], &[])?;
+    assert_sane(&check, "check with a linked member manifest")?;
+    for (what, ran) in [("rerun", &rerun), ("check", &check)] {
+        assert!(
+            !ran.stdout.contains(SECRET) && !ran.stderr.contains(SECRET),
+            "{what} printed the outside file's text:\n{}\n{}",
+            ran.stdout,
+            ran.stderr
+        );
+    }
+    // The in-repo parse failure is still disclosed, by line, without its text.
+    assert!(
+        rerun
+            .stdout
+            .contains("broken/Cargo.toml: TOML parse error at line 3"),
+        "{}",
+        rerun.stdout
+    );
+    assert!(!rerun.stdout.contains("IN_REPO_LINE"), "{}", rerun.stdout);
+    Ok(())
+}
