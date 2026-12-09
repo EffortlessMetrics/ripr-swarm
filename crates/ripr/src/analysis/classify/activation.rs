@@ -5226,13 +5226,26 @@ fn missing_guard_entry_discriminator(
         // #18328: every mention of the owner is in a related test (checked
         // above) and no helper this test calls reaches it, so a test linked
         // only by file or name that never spells the owner cannot run it.
-        if !test_spells_name(test, &owner.name) {
+        if !test_spells_name(test, &owner.name) && !mounts_path_module(index) {
             continue;
         }
         inputs.extend(guard.unentered_inputs(test)?);
         read_a_call = true;
     }
     read_a_call.then(|| guard_unentered_fact(&guard, inputs, flow_sinks))
+}
+
+/// Whether any indexed source mounts a module with `#[path = ..]`. Such a
+/// file may sit outside the index (generated, ignored), so a call there that
+/// runs the owner is never seen; readings that drop a test for never
+/// spelling the owner keep it instead (#18328 review).
+pub(in crate::analysis) fn mounts_path_module(
+    index: &crate::analysis::rust_index::RustIndex,
+) -> bool {
+    index
+        .files()
+        .values()
+        .any(|file| file.source.contains("#[path"))
 }
 
 /// Whether `test`'s body or attributes spell `name` as a whole word, or the

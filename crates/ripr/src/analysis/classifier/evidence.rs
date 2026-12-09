@@ -4095,7 +4095,10 @@ fn owner_reaching_related_tests<'a>(
     let keeps = |(test, reason): &(&TestSummary, RelationReason)| {
         *reason == RelationReason::DirectOwnerCall || spells_owner(test)
     };
-    if owner_has_other_callers || related.iter().all(keeps) {
+    if owner_has_other_callers
+        || related.iter().all(keeps)
+        || crate::analysis::classify::mounts_path_module(index)
+    {
         return related.to_vec();
     }
     let kept = related

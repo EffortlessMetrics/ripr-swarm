@@ -88,7 +88,6 @@ mod value_transfer;
 mod variant_field_pattern;
 
 pub(in crate::analysis) use absorbing_tail::absorbing_tail_sink;
-pub(in crate::analysis) use activation::owner_named_outside_related_tests;
 #[cfg(feature = "lang-python")]
 pub(in crate::analysis) use activation::sort_value_facts;
 pub(in crate::analysis) use activation::{
@@ -104,6 +103,7 @@ pub(in crate::analysis) use activation::{
     repo_seam_arm_selected, repo_seam_enclosing_arms_selected, repo_seam_owner_named_by_a_test,
     repo_seam_unselected_arm, signature_parameters, test_binds_owner_type,
 };
+pub(in crate::analysis) use activation::{mounts_path_module, owner_named_outside_related_tests};
 pub(in crate::analysis) use arm_selection::{
     ArmSelector, error_path_arm_probe, match_arm_selection_witness_linkage,
     match_arm_selection_witness_schema_version, unresolved_parameter_field_selector,
