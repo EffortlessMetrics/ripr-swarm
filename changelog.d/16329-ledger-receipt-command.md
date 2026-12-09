@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- A Rust-route gap ledger's `receipt_command` is now the canonical `ripr receipt write --gap <canonical_gap_id> ...`, so the receipt it writes passes `ripr receipt check --ledger`; a document that only resembles an agent workflow receipt (non-string commands, or an outcome status paired with the wrong outcome) gets the generic refusal instead of `ripr agent review-summary` guidance (#16329).

@@ -1522,10 +1522,6 @@ fn gap_record_from_repo_exposure_seam(seam: &Value) -> Option<GapRecord> {
             })
         })
         .map(ToString::to_string);
-    let receipt_command = string_at(canonical_item, &["receipt_command"])
-        .or_else(|| string_at(evidence, &["receipt_command"]))
-        .filter(|command| command_display_is_nonblank(command))
-        .map(ToString::to_string);
     let command_specs = match command_specs_from_value(Some(canonical_item)) {
         // FIX (round-1 review): producer-supplied regeneration specs are
         // preserved beside verify/receipt instead of being discarded.
@@ -1551,6 +1547,19 @@ fn gap_record_from_repo_exposure_seam(seam: &Value) -> Option<GapRecord> {
         .map(ToString::to_string)
         .unwrap_or_else(|| format!("gap:rust:{seam_id}"));
     let gap_id = format!("gap:repo:{canonical_gap_id}");
+    // #16329: the Rust packet's `receipt_command` writes the agent workflow
+    // document, which `ripr receipt check --ledger` refuses (no `kind`). The
+    // ledger instead prints the canonical writer, keyed by this record's
+    // `canonical_gap_id` (the key the ledger cross-reference matches), and
+    // drops the typed spec of the legacy writer so no surface offers it.
+    let receipt_command = (repairability == "repairable")
+        .then_some(verify_command)
+        .flatten()
+        .map(|verify| receipt_write_command(&canonical_gap_id, verify, None));
+    let command_specs = command_specs.and_then(|mut specs| {
+        specs.receipt.clear();
+        (!specs.verify.is_empty() || !specs.regeneration.is_empty()).then_some(specs)
+    });
     let file = string_at(evidence, &["location", "file"])
         .or_else(|| string_at(seam, &["file"]))
         .map(ToString::to_string);

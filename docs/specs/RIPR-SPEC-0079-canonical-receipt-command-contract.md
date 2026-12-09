@@ -361,6 +361,8 @@ non-zero on any error, printing a human-readable message to stderr.
 6. `ripr agent receipt --root . --verify-json target/ripr/workflow/agent-verify.json --seam-id <id> --json` produces a workflow receipt. Passing that document to `ripr receipt check --path` exits 2.
 7. No surface emits `ripr outcome ...` in the `receipt_command` field; any such occurrence is a failing test.
 8. A long punctuation-containing `canonical_gap_id` writes to the bounded default path and is found again by `ripr receipt check --gap <canonical_gap_id>`.
+9. Every `receipt_command` a Rust-route gap ledger (`ripr reports gap-ledger --repo-exposure`) prints is the canonical `ripr receipt write --gap <canonical_gap_id> --verify-command <the packet's verify command> --status not_run`, with no `--out` and no shell syntax. Replaying it as argv writes a receipt that `ripr receipt check --ledger <that ledger> --gap <canonical_gap_id>` accepts as `receipt_ok`. The ledger row drops the legacy `ripr agent receipt` typed spec, and a row with no verify command carries no `receipt_command`.
+10. The canonical checker recognizes a workflow receipt only by the producer's shape: every `verification.commands_run` element is a string, `complete` and `incomplete` outcome statuses pair with an `analysis_outcome` object, and `missing` and `invalid` pair with `null` and an error string. A document that breaks that shape keeps the generic refusal and does not get the `ripr agent review-summary` route.
 
 ## Test Mapping
 
@@ -396,6 +398,14 @@ Integration smoke tests — `crates/ripr/tests/cli_smoke.rs`:
 - `agent_receipt_requires_workflow_inputs_smoke`
 - `agent_receipt_writes_one_seam_handoff_json`
 - `receipt_default_long_gap_path_round_trips_smoke`
+
+Ledger round trip — `crates/ripr/tests/receipt_ledger_round_trip.rs`:
+
+- `rust_ledger_receipt_command_writes_a_receipt_the_ledger_check_accepts`
+
+Workflow receipt recognition — `crates/ripr/src/output/agent_receipt/tests.rs`:
+
+- `workflow_receipt_recognition_follows_producer_shape`
 
 0.10 receipt lookup — `crates/ripr/tests/cli_smoke/receipt_legacy_nested.rs`:
 

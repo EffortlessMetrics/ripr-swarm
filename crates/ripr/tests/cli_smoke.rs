@@ -14157,7 +14157,11 @@ fn agent_receipt_writes_one_seam_handoff_json() -> Result<(), Box<dyn std::error
     missing_with_object["status"] = "incomplete".into();
     missing_with_object["analysis_outcome"] = serde_json::json!({});
     for (case, document, command) in [
-        ("object command", object_command, "ripr receipt check --help"),
+        (
+            "object command",
+            object_command,
+            "ripr receipt check --help",
+        ),
         (
             "missing status with outcome object",
             missing_with_object,
