@@ -268,7 +268,8 @@ fn pushed_integer_argument(arg: &ast::Expr, test: &TestSummary, index: &RustInde
             .body()?
             .syntax()
             .descendants()
-            .any(|node| ast::Item::cast(node).is_some())
+            .filter_map(ast::Item::cast)
+            .any(|item| !matches!(item, ast::Item::MacroCall(call) if call.path().is_some_and(|path| matches!(path.syntax().text().to_string().as_str(), "assert_eq" | "assert_ne" | "assert" | "vec" | "format"))))
     {
         return None;
     }
