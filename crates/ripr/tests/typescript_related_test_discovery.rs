@@ -397,6 +397,16 @@ fn a_namespace_member_alias_the_file_can_replace_is_not_followed() -> Result<(),
             "const fn = mod.default;",
             "const fn = mod.default;\nObject.assign(mod, { default: () => '' });",
         ),
+        // A spy or property definition passes the bare namespace, so it still
+        // counts as a write even though ES namespace member calls do not.
+        CLSX_TEST.replace(
+            "const fn = mod.default;",
+            "jest.spyOn(mod, 'default');\nconst fn = mod.default;",
+        ),
+        CLSX_TEST.replace(
+            "const fn = mod.default;",
+            "Object.defineProperty(mod, 'default', { value: () => '' });\nconst fn = mod.default;",
+        ),
     ];
     for variant in variants {
         let found = clsx_rows(&variant)?;
