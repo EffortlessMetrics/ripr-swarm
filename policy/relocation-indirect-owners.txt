@@ -121,6 +121,8 @@ crates/ripr/src/cli/commands/impacted_evidence.rs
 crates/ripr/src/cli/commands/init.rs
 crates/ripr/src/cli/commands/init_agents.rs
 crates/ripr/src/cli/commands/init_agents_tests.rs
+crates/ripr/src/cli/commands/init_codex_mcp.rs
+crates/ripr/src/cli/commands/init_codex_mcp_tests.rs
 crates/ripr/src/cli/commands/init_tests.rs
 crates/ripr/src/cli/commands/init_workflow.rs
 crates/ripr/src/cli/commands/init_workflow/advisory_summary.rs
