@@ -1,0 +1,7 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/call_lexer_tests.rs::call_arguments_distinguish_division_from_a_prefix_regex",
+  "crates/ripr/src/analysis/language/typescript/tests/call_lexer_tests.rs::call_arguments_keep_nested_templates_in_one_slot",
+]
+code = ["crates/ripr/src/analysis/language/typescript/classifier.rs"]

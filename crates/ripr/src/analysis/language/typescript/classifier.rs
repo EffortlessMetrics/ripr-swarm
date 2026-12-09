@@ -8038,8 +8038,10 @@ fn starts_with_spread(argument: &str) -> bool {
 /// regex leaves the list unreadable (`None`), so a caller that needs exact
 /// arguments keeps its verdict instead of reading invented slots.
 pub(crate) fn balanced_call_arguments(inner: &str) -> Option<Vec<String>> {
+    use oxc_syntax::identifier::is_identifier_part;
+
     let chars: Vec<char> = inner.chars().collect();
-    let mut depth = 0usize;
+    let mut closers = Vec::new();
     let mut quote: Option<char> = None;
     let mut escaped = false;
     let mut block_comment = false;
@@ -8052,11 +8054,12 @@ pub(crate) fn balanced_call_arguments(inner: &str) -> Option<Vec<String>> {
     // The significant character before `last_significant`, so the second
     // `+` of `++` can see what preceded the first.
     let mut before_update = '\0';
+    let mut bare_word_start = None;
     let mut current = String::new();
     let mut arguments = Vec::new();
     for (index, &ch) in chars.iter().enumerate() {
         if skip_next {
-            // The `*` of a `/*` opener is not a closer's `*`.
+            // The second character of an opener has already been handled.
             current.push(ch);
             previous = '\0';
             skip_next = false;
@@ -8072,7 +8075,7 @@ pub(crate) fn balanced_call_arguments(inner: &str) -> Option<Vec<String>> {
         }
         if line_comment {
             current.push(ch);
-            if ch == '\n' {
+            if matches!(ch, '\n' | '\r' | '\u{2028}' | '\u{2029}') {
                 line_comment = false;
             }
             previous = ch;
@@ -8106,6 +8109,13 @@ pub(crate) fn balanced_call_arguments(inner: &str) -> Option<Vec<String>> {
             } else if ch == open {
                 quote = None;
                 last_significant = open;
+            } else if open == '`' && ch == '$' && chars.get(index + 1) == Some(&'{') {
+                // Read the expression as code. Its closing brace resumes this
+                // template, even if the expression itself contains a template.
+                closers.push('`');
+                quote = None;
+                last_significant = '{';
+                skip_next = true;
             }
             previous = ch;
             continue;
@@ -8115,9 +8125,10 @@ pub(crate) fn balanced_call_arguments(inner: &str) -> Option<Vec<String>> {
                 quote = Some(ch);
                 current.push(ch);
             }
-            '/' if previous == '/' => {
+            '/' if chars.get(index + 1) == Some(&'/') => {
                 line_comment = true;
                 current.push(ch);
+                continue;
             }
             '/' if chars.get(index + 1) == Some(&'*') => {
                 block_comment = true;
@@ -8134,10 +8145,14 @@ pub(crate) fn balanced_call_arguments(inner: &str) -> Option<Vec<String>> {
                 current.push(ch);
             }
             '(' | '[' | '{' => {
-                depth += 1;
+                closers.push(match ch {
+                    '(' => ')',
+                    '[' => ']',
+                    _ => '}',
+                });
                 current.push(ch);
             }
-            ')' if depth == 0 => {
+            ')' if closers.is_empty() => {
                 let last = current.trim();
                 if !last.is_empty() {
                     arguments.push(last.to_string());
@@ -8145,16 +8160,24 @@ pub(crate) fn balanced_call_arguments(inner: &str) -> Option<Vec<String>> {
                 return Some(arguments);
             }
             ')' | ']' | '}' => {
-                depth = depth.saturating_sub(1);
+                match closers.pop()? {
+                    '`' if ch == '}' => quote = Some('`'),
+                    closer if closer == ch => {}
+                    _ => return None,
+                }
                 current.push(ch);
             }
-            ',' if depth == 0 => {
+            ',' if closers.is_empty() => {
                 arguments.push(current.trim().to_string());
                 current.clear();
             }
             _ => current.push(ch),
         }
         if !ch.is_whitespace() {
+            if is_identifier_part(ch) && !is_identifier_part(previous) {
+                bare_word_start =
+                    (!matches!(last_significant, '.' | '#')).then(|| current.len() - ch.len_utf8());
+            }
             // A postfix `i++` / `i--` ends an operand, so a following `/`
             // divides: `f(i++ / 2, 3, j / 4)` has three arguments, not a
             // regex `/ 2, 3, j /` swallowing two commas (#14817 review).
@@ -8164,8 +8187,23 @@ pub(crate) fn balanced_call_arguments(inner: &str) -> Option<Vec<String>> {
             // when an operand end precedes it.
             let postfix_update =
                 matches!(ch, '+' | '-') && previous == ch && !regex_can_start(before_update);
+            // `return!/re/` negates the regex; `obj.return!` asserts a property.
             let non_null = ch == '!'
-                && (previous.is_ascii_alphanumeric() || matches!(previous, '_' | '$' | ')' | ']'));
+                && (is_identifier_part(previous) || matches!(previous, ')' | ']'))
+                && !matches!(
+                    bare_word_start.and_then(|at| current.get(at..)),
+                    Some(
+                        "return!"
+                            | "typeof!"
+                            | "throw!"
+                            | "void!"
+                            | "delete!"
+                            | "new!"
+                            | "case!"
+                            | "instanceof!"
+                            | "in!"
+                    )
+                );
             before_update = last_significant;
             last_significant = if postfix_update || non_null { ')' } else { ch };
         }

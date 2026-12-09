@@ -1,8 +1,54 @@
-//! The line-local call lexer behind `contains_call_name` (#13592 follow-up):
-//! a template substitution is code, and a `/*` inside a line comment or a
-//! string opens no block comment.
+//! TypeScript call-name and argument-list readers.
 
 use super::*;
+
+#[test]
+fn call_arguments_distinguish_division_from_a_prefix_regex() {
+    for (input, expected) in [
+        ("i++ / 2, 3, j / 4)", &["i++ / 2", "3", "j / 4"][..]),
+        ("i-- / 2, 3, j / 4)", &["i-- / 2", "3", "j / 4"]),
+        ("i! / 2, 3, j / 4)", &["i! / 2", "3", "j / 4"]),
+        (r"++/\)/.lastIndex, 3)", &[r"++/\)/.lastIndex", "3"]),
+        ("a + ++b / 2, 3)", &["a + ++b / 2", "3"]),
+        (
+            "() => {return!/[),]/.test(s)}, 3)",
+            &["() => {return!/[),]/.test(s)}", "3"],
+        ),
+        ("typeof!/[),]/, 3)", &["typeof!/[),]/", "3"]),
+        (
+            "obj. /* member */ return! / 2, 3, j / 4)",
+            &["obj. /* member */ return! / 2", "3", "j / 4"],
+        ),
+        (
+            "i // note\n / 2, 3, j / 4)",
+            &["i // note\n / 2", "3", "j / 4"],
+        ),
+    ] {
+        assert_eq!(
+            balanced_call_arguments(input).unwrap_or_default(),
+            expected,
+            "{input}"
+        );
+    }
+}
+
+#[test]
+fn call_arguments_keep_nested_templates_in_one_slot() {
+    for template in [
+        "`${`)`}`",
+        "`outer ${`inner ${pick({a: ')', b: 2})},`}`",
+        r"`escaped \${literal}, end`",
+        "`${1 + // } ` , )\n 2}`",
+    ] {
+        let input = format!("{template}, 3).next()");
+        assert_eq!(
+            balanced_call_arguments(&input),
+            Some(vec![template.to_owned(), "3".to_owned()]),
+            "{input}"
+        );
+    }
+    assert_eq!(balanced_call_arguments("`${`inner`), 3)"), None);
+}
 
 #[test]
 fn a_call_inside_a_template_substitution_is_a_call() {
