@@ -220,6 +220,30 @@ lazy_static! { static ref CFG: u32 = load(). /* note */ expect("ok"); }
 }
 
 #[test]
+fn method_shaped_macro_capture_must_not_grant_an_expect_test_pin() -> Result<(), String> {
+    let plain = temp_workspace(
+        "expect-test-method-capture",
+        &[("Cargo.toml", &manifest("expect-test = \"1\""))],
+    )?;
+    let define = r#"macro_rules! define {
+    ($receiver:ident . $name:ident ($arg:literal)) => {
+        macro_rules! $name { ([$t:tt]) => { Lenient }; }
+    };
+}"#;
+    let import = "use expect_test::expect;";
+    let module_setup = r#"define!(load.expect("ok"));"#;
+    let body = "expect![[\"w12\"]].assert_eq(&render(4));";
+    let tests = render_test(&format!("{define}\n{import}"), module_setup, body);
+    let admitted = render_admitted(&tests, Some(&plain));
+    let _ = std::fs::remove_dir_all(&plain);
+    assert!(
+        admitted.is_empty(),
+        "opaque `.expect(` capture must keep binding uncertainty: {admitted:?}"
+    );
+    Ok(())
+}
+
+#[test]
 fn method_expect_inside_untrusted_macro_arguments_does_not_block_pins() -> Result<(), String> {
     let plain = temp_workspace(
         "expect-test-method-expect",
@@ -227,7 +251,7 @@ fn method_expect_inside_untrusted_macro_arguments_does_not_block_pins() -> Resul
     )?;
     let import = "use expect_test::expect;";
     let setup = "macro_rules! lazy_static { ($($t:tt)*) => { $($t)* }; }";
-    let module_setup = "lazy_static! { static ref CFG: u32 = 1u32.expect(\"ok\"); }";
+    let module_setup = "lazy_static! { static ref CFG: u32 = load().expect(\"ok\"); }";
     let body = "expect![[\"w12\"]].assert_eq(&render(4));";
     let tests = render_test(&format!("{setup}\n{import}"), module_setup, body);
     let admitted = render_admitted(&tests, Some(&plain));

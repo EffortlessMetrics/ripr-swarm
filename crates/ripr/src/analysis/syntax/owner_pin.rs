@@ -627,10 +627,11 @@ impl MacroBindingCandidates {
     }
 }
 
-/// In an untrusted macro's token tree, `.name(` is a method call on its
-/// receiver, not evidence that the trusted macro `name!` may bind there
-/// (#7901). A fragment capture such as `define!(x.expect)` has no `(` after
-/// the identifier and stays ambiguous.
+/// In an untrusted macro's token tree, `.name(` after a call-shaped receiver
+/// (`..).name(`) is a method call, not evidence that the trusted macro
+/// `name!` may bind there (#7901). Captures such as `define!(load.expect("ok"))`
+/// keep an identifier before `.` and stay ambiguous. A fragment capture such as
+/// `define!(x.expect)` has no `(` after the identifier and stays ambiguous too.
 fn untrusted_macro_argument_token_may_bind_name(token: &SyntaxToken) -> bool {
     !looks_like_dot_paren_method_token(token)
 }
@@ -646,8 +647,14 @@ fn next_non_trivia_token(token: &SyntaxToken) -> Option<SyntaxToken> {
 }
 
 fn looks_like_dot_paren_method_token(token: &SyntaxToken) -> bool {
-    prev_non_trivia_token(token)
-        .is_some_and(|previous| previous.kind() == ra_ap_syntax::SyntaxKind::DOT)
+    let Some(dot) = prev_non_trivia_token(token) else {
+        return false;
+    };
+    if dot.kind() != ra_ap_syntax::SyntaxKind::DOT {
+        return false;
+    }
+    prev_non_trivia_token(&dot)
+        .is_some_and(|receiver| receiver.kind() == ra_ap_syntax::SyntaxKind::R_PAREN)
         && next_non_trivia_token(token)
             .is_some_and(|next| next.kind() == ra_ap_syntax::SyntaxKind::L_PAREN)
 }
