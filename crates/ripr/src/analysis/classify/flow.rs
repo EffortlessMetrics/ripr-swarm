@@ -665,26 +665,10 @@ fn return_value_reading(
 /// #15274: whether `returned` is one `if`/`else` (no `else if`) whose
 /// then-arm or else-arm block holds only `arm` as its value.
 pub(in crate::analysis) fn inline_tail_if_has_arm(returned: &str, arm: &str) -> bool {
-    use crate::analysis::syntax::parse_clean_source_file;
     use ra_ap_syntax::{AstNode, ast};
 
-    let returned = returned.trim();
     let arm = arm.trim();
-    if !returned.starts_with("if ") || returned.contains('\n') || arm.is_empty() {
-        return false;
-    }
-    let Some(parse) = parse_clean_source_file(&format!("fn __ripr_tail() {{ {returned}\n}}"))
-    else {
-        return false;
-    };
-    let Some(ast::Expr::IfExpr(if_expr)) = parse
-        .tree()
-        .syntax()
-        .descendants()
-        .filter_map(ast::Fn::cast)
-        .next()
-        .and_then(|function| function.body()?.tail_expr())
-    else {
+    let Some((if_expr, _)) = inline_tail_if(returned) else {
         return false;
     };
     let Some(ast::ElseBranch::Block(else_block)) = if_expr.else_branch() else {
@@ -706,6 +690,57 @@ pub(in crate::analysis) fn inline_tail_if_has_arm(returned: &str, arm: &str) -> 
     .into_iter()
     .flatten()
     .any(|value| value.trim() == arm)
+}
+
+/// Parse one standalone tail `if` or a whole single-line function whose body
+/// contains only that tail. The offset accounts for the synthetic wrapper.
+fn inline_tail_if(line: &str) -> Option<(ra_ap_syntax::ast::IfExpr, usize)> {
+    use crate::analysis::syntax::parse_clean_source_file;
+    use ra_ap_syntax::{AstNode, ast};
+
+    let line = line.trim();
+    if line.contains('\n') || !line.contains("else") {
+        return None;
+    }
+    let (parse, offset) = if line.starts_with("if ") {
+        const WRAPPER: &str = "fn __ripr_tail() { ";
+        (
+            parse_clean_source_file(&format!("{WRAPPER}{line}\n}}"))?,
+            WRAPPER.len(),
+        )
+    } else if line.contains("fn ") && line.contains("if ") {
+        (parse_clean_source_file(line)?, 0)
+    } else {
+        return None;
+    };
+    let root = parse.tree();
+    let mut items = root.syntax().children();
+    let function = items.next().and_then(ast::Fn::cast)?;
+    if items.next().is_some() {
+        return None;
+    }
+    let list = function.body()?.stmt_list()?;
+    if list.statements().next().is_some() {
+        return None;
+    }
+    let ast::Expr::IfExpr(expr) = list.tail_expr()? else {
+        return None;
+    };
+    Some((expr, offset))
+}
+
+/// A synthetic old line can be replaced with the actual old line only when
+/// their entire difference is inside the condition. This preserves both
+/// old arm values and the surrounding function signature.
+pub(super) fn inline_tail_if_condition_context(line: &str) -> Option<(&str, &str)> {
+    use ra_ap_syntax::AstNode;
+    let line = line.trim();
+    let (expr, offset) = inline_tail_if(line)?;
+    let range = expr.condition()?.syntax().text_range();
+    Some((
+        line.get(..usize::from(range.start()).checked_sub(offset)?)?,
+        line.get(usize::from(range.end()).checked_sub(offset)?..)?,
+    ))
 }
 
 /// Whether a comparison tail orders its operands (`<`, `<=`, `>`, `>=`). An

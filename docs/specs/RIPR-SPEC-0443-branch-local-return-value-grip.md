@@ -91,6 +91,13 @@ Two more shapes are in the same class:
 
 ## Behavior
 
+For a one-line tail `if` whose condition and exactly one value arm both
+change (#17440), apply the reaching-call requirement to the old and new
+owners. A pin that takes different arms may distinguish the two owners
+without isolating the changed value. Credit for the arm requires the
+same exit in both and unequal results with one equal to the expected
+value, as specified in [owner-return pins](RIPR-SPEC-0197-owner-return-pins.md).
+
 The gate is `seam_branch_reached_by_call` in
 `crates/ripr/src/analysis/test_grip_evidence/value_contradiction.rs`. It
 answers `Some(true)`, `Some(false)` or `None` for one (seam, oracle) pair.
