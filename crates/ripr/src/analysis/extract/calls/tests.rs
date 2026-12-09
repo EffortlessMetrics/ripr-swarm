@@ -547,4 +547,8 @@ fn non_ascii_call_name_is_read_whole() {
         call_name_bounds_before_paren("    prëis(x)", "    prëis".len()),
         Some((4, "    prëis".len()))
     );
+    // Non-identifier punctuation glues on and names no real owner: `x→foo(y)`
+    // records no call to `foo`.
+    let names = alias_call_names("fn t() {\n    x→foo(y);\n}\n");
+    assert!(!names.iter().any(|(_, name)| name == "foo"), "{names:?}");
 }
