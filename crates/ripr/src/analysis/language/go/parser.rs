@@ -135,19 +135,29 @@ fn header_from_tree<'a>(root: Node<'_>, source: &'a str) -> Option<FileHeader<'a
     let mut directives = super::build_context::Directives::default();
     let mut previous_end = 0;
     let mut separated_through = 0;
+    let mut legacy_separated_through = 0;
+    let mut in_legacy_header = true;
     let clause = loop {
         let child = children.next()?;
         let gap = &source[previous_end..child.start_byte()];
         if gap.bytes().filter(|&b| b == b'\n').take(2).count() == 2 {
             separated_through = child.start_byte();
+            if in_legacy_header {
+                legacy_separated_through = separated_through;
+            }
         }
         if child.kind() != "comment" {
             break child;
         }
+        // go/build stops collecting the legacy header at the first block
+        // comment. A later blank line cannot make a legacy directive active.
+        if source[child.byte_range()].starts_with("/*") {
+            in_legacy_header = false;
+        }
         directives.observe(source, child.byte_range());
         previous_end = child.end_byte();
     };
-    directives.finish(separated_through);
+    directives.finish(separated_through, legacy_separated_through);
     if clause.kind() != "package_clause" || clause.has_error() {
         return None;
     }

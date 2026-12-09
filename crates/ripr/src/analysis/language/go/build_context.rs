@@ -24,7 +24,9 @@ impl BuildLimit {
             Self::Excluded => {
                 "go_excluded_by_context: The selected Go build context excludes this file."
             }
-            Self::Misplaced => "A leading Go build directive lacks a separating blank line.",
+            Self::Misplaced => {
+                "A Go build directive is outside its permitted, blank-line-separated header."
+            }
             Self::DuplicateModern => "The Go file has multiple go:build directives.",
             Self::Expression(Error::Mismatch) => {
                 "The go:build and +build directives select different configurations."
@@ -81,8 +83,13 @@ impl Directives {
         }
     }
 
-    pub(super) fn finish(&mut self, separated_through: usize) {
-        if self.last_end > separated_through {
+    pub(super) fn finish(&mut self, separated_through: usize, legacy_separated_through: usize) {
+        if self.last_end > separated_through
+            || self
+                .legacy
+                .last()
+                .is_some_and(|rule| rule.end > legacy_separated_through)
+        {
             self.error = Some(BuildLimit::Misplaced);
         }
     }
@@ -266,6 +273,18 @@ mod tests {
             ),
             ("a.gen_windows.go", "package p", None, Ok(())),
             ("linux.go", "package p", None, Ok(())),
+            (
+                "a.go",
+                "/* license */\n// +build windows\n\npackage p",
+                cfg,
+                Err(BuildLimit::Misplaced),
+            ),
+            (
+                "a.go",
+                "// +build android\n\n/* license */\npackage p",
+                cfg,
+                Ok(()),
+            ),
             (
                 "p_linux.go",
                 "//go:build !linux\n\npackage p",
