@@ -2012,7 +2012,7 @@ The advanced spelling `ripr agent repair --attempt ID --phase after` runs the
 same step.
 
 Examples:
-  ripr continue [--attempt ID] --root .
+  ripr continue --root .
 ```
 
 ### coverage-grip
@@ -2179,7 +2179,6 @@ Start-here next step (analysis profile; not printed for --profile source-build):
   - to compose or refresh the packet, run
     `ripr first-pr --root . --base <ref> --head HEAD`
     or `ripr start-here --root . --base <ref> --head HEAD`
-    or this repo's `cargo xtask first-pr` wrapper
   - safe next action means repair one named gap, regenerate missing or malformed
     evidence, refresh stale evidence, fix wrong-root setup, or stop on no-action
   - treat missing artifact, stale evidence, wrong root, malformed artifact,
@@ -4082,8 +4081,8 @@ default CI blocking.
 The binding JSON requires schema_version ("ripr_kani_binding.v1"), repository,
 run_id, artifact_sha256, source_files, context and selected_harnesses.
 See the “Imported Kani observation” section of docs/OUTPUT_SCHEMA.md for the
-field shapes, digest rules and replay command. Its one-file binding example
-is docs/verification/kani-binding-v1.example.json.
+field shapes, digest rules and replay command. A one-file binding example:
+https://github.com/EffortlessMetrics/ripr/blob/main/docs/verification/kani-binding-v1.example.json
 
 The Kani report imports existing native output and checks its supplied binding
 against the selected source root. Explicit input and output paths are relative
@@ -4284,8 +4283,8 @@ Kani result options:
 The binding JSON requires schema_version ("ripr_kani_binding.v1"), repository,
 run_id, artifact_sha256, source_files, context and selected_harnesses.
 See the “Imported Kani observation” section of docs/OUTPUT_SCHEMA.md for the
-field shapes, digest rules and replay command. Its one-file binding example
-is docs/verification/kani-binding-v1.example.json.
+field shapes, digest rules and replay command. A one-file binding example:
+https://github.com/EffortlessMetrics/ripr/blob/main/docs/verification/kani-binding-v1.example.json
 
 The Kani report imports existing native output and checks its supplied binding
 against the selected source root. Explicit input and output paths are relative
