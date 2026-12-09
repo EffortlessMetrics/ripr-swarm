@@ -140,21 +140,27 @@ impl Finding {
                     reason.is_proximity_only() || reason == super::RelationReason::OwnerNamedTest
                 })
             });
+        // #17145: an exposed class comes from aggregate related-test evidence,
+        // so claiming that no discriminating test exists would contradict the
+        // verdict printed beside it. Say only what is true on every path: the
+        // verdict rests on related-test evidence, but the retained rows do not
+        // say which test observes the change.
+        if self.class == super::ExposureClass::Exposed {
+            let rows = if only_location_matches {
+                "the retained rows are only name or file matches"
+            } else {
+                "the retained rows do not say which test observes the change"
+            };
+            return format!(
+                "Observing test not singled out: the exposed verdict rests on related-test evidence, but {rows} ({} matched before the display limit).",
+                self.related_tests_total()
+            );
+        }
         let detail = if only_location_matches {
             "only name or file matches were retained, with no established test path"
         } else {
             "the retained rows do not identify an observer"
         };
-        // #17145: an exposed class comes from aggregate related-test evidence,
-        // so claiming that no discriminating test exists would contradict the
-        // verdict printed beside it. Say what is true: the change is observed,
-        // but the retained rows do not single out which row observes it.
-        if self.class == super::ExposureClass::Exposed {
-            return format!(
-                "Observing test not singled out: related tests observe the change, but the retained rows do not say which one is the observer ({} matched before the display limit).",
-                self.related_tests_total()
-            );
-        }
         format!(
             "No discriminating test identified: {detail} ({} matched before the display limit).",
             self.related_tests_total()
