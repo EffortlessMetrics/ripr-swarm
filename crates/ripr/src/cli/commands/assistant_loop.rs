@@ -409,13 +409,5 @@ fn assistant_loop_health_generated_at() -> Result<String, String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::super::tests::args;
-    use super::assistant_loop;
-
-    #[test]
-    fn assistant_loop_dispatch_wiring_help_exits_cleanly() {
-        assert_eq!(assistant_loop(&args(&["--help"])), Ok(()));
-        assert_eq!(assistant_loop(&args(&[])), Ok(()));
-    }
-}
+#[path = "assistant_loop_tests.rs"]
+mod tests;

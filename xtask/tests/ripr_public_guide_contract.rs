@@ -813,7 +813,10 @@ fn targeted_test_workflow_discloses_mutants_json_only_denominator() -> Result<()
 #[test]
 fn public_docs_only_pass_flags_the_command_help_lists() -> Result<(), String> {
     let mut cache = std::collections::BTreeMap::new();
-    let drift = undocumented_doc_flags(PUBLIC_COMMAND_DOCS, &mut cache, &run_ripr)?;
+    let drift = undocumented_doc_flags(PUBLIC_COMMAND_DOCS, &mut cache, &|args| {
+        assert!(ripr_help::prepared_help_arguments(args), "{args:?}");
+        run_ripr(args)
+    })?;
     if !drift.is_empty() {
         return Err(format!(
             "documented flags drifted from the CLI:\n{}",

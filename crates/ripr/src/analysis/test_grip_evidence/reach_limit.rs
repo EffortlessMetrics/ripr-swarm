@@ -115,13 +115,12 @@ impl TypeMentionIndex {
         }
         for test in tests {
             index.add_test_mentions(test);
-            index.add_trait_uses(
-                &test.body,
+            index.add_trait_uses_for(
+                &gated_trait_uses(&test.body, expects_panic(test)),
                 &test.name,
                 &test.file,
                 test.start_line,
-                true,
-                expects_panic(test),
+                &[None],
             );
             test_files.insert(test.file.as_path());
         }
@@ -130,7 +129,13 @@ impl TypeMentionIndex {
         for file in test_files {
             if let Some(facts) = context.index.files().get(file) {
                 let imports = use_items(&facts.data().source);
-                index.add_trait_uses(&imports, "use", file, 1, true, false);
+                index.add_trait_uses_for(
+                    &gated_trait_uses(&imports, false),
+                    "use",
+                    file,
+                    1,
+                    &[None],
+                );
             }
         }
         let reach = &context.transitive_reach;
@@ -264,45 +269,47 @@ impl TypeMentionIndex {
 
     fn add_function_trait_uses(&mut self, function: &FunctionSummary) {
         let test_code = is_test_file(&function.file) || is_generic_signature(&function.body);
-        let failure_paths_run = self.panics_expected;
-        self.add_trait_uses(
-            &function.body,
-            &function.name,
-            &function.file,
-            function.start_line,
-            test_code,
-            failure_paths_run,
-        );
-        if test_code || gated_trait_uses(&function.body, failure_paths_run).is_empty() {
+        let uses = gated_trait_uses(&function.body, self.panics_expected);
+        if uses.is_empty() {
+            return;
+        }
+        if test_code {
+            self.add_trait_uses_for(
+                &uses,
+                &function.name,
+                &function.file,
+                function.start_line,
+                &[None],
+            );
             return;
         }
         // Syntax used on `self`, `Self`, a parameter or a field
         // (`self.to_string()`, `format!("{:?}", self.inner)`,
         // `item.kind.to_string()`) runs it for the types those values
         // hold, which the body never names.
-        let mut roots: Vec<String> = identifiers(&function.body)
+        let mut types: BTreeSet<_> = identifiers(&function.body)
             .into_iter()
             .map(|(token, _)| token)
-            .filter(|token| self.field_types.contains_key(token))
+            .collect();
+        let mut roots: Vec<_> = types
+            .iter()
+            .filter(|token| self.field_types.contains_key(*token))
+            .cloned()
             .collect();
         let words = words(&function.body);
         if words.contains("self") || words.contains("Self") {
             roots.extend(impl_self_type_name(&function.id.0));
         }
-        let held: BTreeSet<String> = roots
-            .iter()
-            .flat_map(|root| self.held_types(root))
-            .collect();
-        if held.is_empty() {
-            return;
+        for root in roots {
+            types.extend(self.held_types(&root));
         }
+        let types: Vec<_> = types.into_iter().map(Some).collect();
         self.add_trait_uses_for(
-            &function.body,
+            &uses,
             &function.name,
             &function.file,
             function.start_line,
-            held.into_iter().map(Some).collect(),
-            failure_paths_run,
+            &types,
         );
     }
 
@@ -324,38 +331,16 @@ impl TypeMentionIndex {
         held
     }
 
-    fn add_trait_uses(
-        &mut self,
-        body: &str,
-        site: &str,
-        file: &std::path::Path,
-        line: usize,
-        test_code: bool,
-        failure_paths_run: bool,
-    ) {
-        let types: Vec<Option<String>> = if test_code {
-            vec![None]
-        } else {
-            identifiers(body)
-                .into_iter()
-                .map(|(token, _)| Some(token))
-                .collect()
-        };
-        self.add_trait_uses_for(body, site, file, line, types, failure_paths_run);
-    }
-
     fn add_trait_uses_for(
         &mut self,
-        body: &str,
+        uses: &[(GatedTrait, &'static str)],
         site: &str,
         file: &std::path::Path,
         line: usize,
-        types: Vec<Option<String>>,
-        failure_paths_run: bool,
+        types: &[Option<String>],
     ) {
-        let uses = gated_trait_uses(body, failure_paths_run);
-        for (gated, syntax) in uses {
-            for type_name in &types {
+        for &(gated, syntax) in uses {
+            for type_name in types {
                 self.trait_uses
                     .entry((gated, type_name.clone()))
                     .or_insert_with(|| TraitUse {
@@ -1468,324 +1453,4 @@ fn dispatch_reached_summary(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn identifiers_keep_type_shaped_tokens_outside_comments_and_strings() {
-        let tokens = identifiers(
-            "let v = Version::parse(\"Prerelease\"); // BuildMetadata\nassert_send_sync::<Op>();",
-        );
-        assert_eq!(
-            tokens,
-            vec![("Op".to_string(), false), ("Version".to_string(), true)]
-        );
-    }
-
-    #[test]
-    fn identifiers_keep_primitive_types() {
-        let tokens = identifiers("let n: u32 = width(3usize);");
-        assert_eq!(tokens, vec![("u32".to_string(), false)]);
-    }
-
-    #[test]
-    fn format_strings_count_outside_failure_messages_only() {
-        assert_eq!(
-            format_placeholders("let s = format!(\"{}\", v);", false),
-            (true, false)
-        );
-        assert_eq!(
-            format_placeholders("println!(\"{v:#?}\");", false),
-            (false, true)
-        );
-        assert_eq!(
-            format_placeholders("write!(f, \"{:>8}\", v)", false),
-            (true, false)
-        );
-        assert_eq!(
-            format_placeholders("assert!(ok(v), \"bad {:?}\", v); x.expect(\"{}\");", false),
-            (false, false)
-        );
-        assert_eq!(
-            format_placeholders("assert_eq!(f(x), 1, \"bad {}\", v);", false),
-            (false, false)
-        );
-        // A format string passed to another call inside an assertion runs.
-        assert_eq!(
-            format_placeholders("assert_eq!(format!(\"{:?}\", v), \"V\");", false),
-            (false, true)
-        );
-        // Escaped braces and a char literal quote do not open a placeholder.
-        assert_eq!(
-            format_placeholders("let q = '\"'; let s = \"{{x}}\";", false),
-            (false, false)
-        );
-    }
-
-    #[test]
-    fn raw_strings_are_read_whole() {
-        // The inner quote does not end `r#"…"#`, so the later `{:?}` is
-        // still read as its own literal.
-        assert_eq!(
-            format_placeholders(
-                "let a = r#\"say \"x\" {}\"#; let b = format!(\"{:?}\", a);",
-                false
-            ),
-            (true, true)
-        );
-        assert_eq!(
-            format_placeholders("let p = r\"dir\\\"; let s = format!(\"{:?}\", p);", false),
-            (false, true)
-        );
-        assert_eq!(
-            format_placeholders("let b = br\"{x}\";", false),
-            (true, false)
-        );
-    }
-
-    #[test]
-    fn a_paren_in_an_earlier_message_does_not_hide_the_enclosing_call() {
-        // The `assert(` inside the first literal is text, not the call
-        // that encloses the placeholder.
-        assert_eq!(
-            format_placeholders("let s = label(\"assert(\", \"{:?}\");", false),
-            (false, true)
-        );
-        assert_eq!(
-            format_placeholders("let s = f(\")\", format!(\"{}\", a));", false),
-            (true, false)
-        );
-    }
-
-    #[test]
-    fn type_definitions_read_struct_and_enum_fields() {
-        let found = type_definitions(
-            "pub struct Wrapper { inner: Amount, items: Vec<Item> }\n\
-             struct Quoted(char);\n\
-             struct Unit;\n\
-             enum Kind { Plain(Text), Pair { left: Left } }\n\
-             // struct Commented { x: Hidden }\n",
-        );
-        let get = |name: &str| {
-            found
-                .iter()
-                .find(|(found, _)| found == name)
-                .map(|(_, fields)| fields.iter().map(String::as_str).collect::<Vec<_>>())
-        };
-        assert_eq!(get("Wrapper"), Some(vec!["Amount", "Item", "Vec"]));
-        assert_eq!(get("Quoted"), Some(vec!["char"]));
-        assert_eq!(get("Unit"), Some(vec![]));
-        assert_eq!(get("Kind"), Some(vec!["Left", "Pair", "Plain", "Text"]));
-        assert_eq!(get("Commented"), None);
-    }
-
-    #[test]
-    fn block_comments_hold_no_format_strings() {
-        assert_eq!(
-            format_placeholders("let a = 1; /* \"{:?}\" */ let b = 2;", false),
-            (false, false)
-        );
-        assert_eq!(
-            format_placeholders("/* x */ let s = format!(\"{}\", a);", false),
-            (true, false)
-        );
-    }
-
-    #[test]
-    fn generic_signatures_take_type_parameters_or_impl_arguments() {
-        assert!(is_generic_signature(
-            "fn render<T: Display>(t: &T) -> String { t.to_string() }"
-        ));
-        assert!(is_generic_signature("pub fn show(t: &impl Debug) { }"));
-        assert!(is_generic_signature("fn show(t: &dyn Debug) { }"));
-        assert!(!is_generic_signature(
-            "fn fmt<'a>(&self, f: &mut Formatter<'a>) -> Result { }"
-        ));
-        assert!(!is_generic_signature(
-            "fn fmt(&self, f: &mut Formatter<'_>) -> Result { }"
-        ));
-    }
-
-    #[test]
-    fn gated_trait_uses_read_operators_and_identifiers() {
-        let uses = gated_trait_uses(
-            "if a < b && v == w { list.sort(); }\nlet x: Vec<u8> = Vec::new();",
-            false,
-        );
-        assert_eq!(
-            uses,
-            vec![(GatedTrait::PartialEq, "=="), (GatedTrait::Ord, "sort"),]
-        );
-        // `->` and generics are not comparisons.
-        assert_eq!(
-            gated_trait_uses("fn f() -> Option<Vec<u8>> { None }", false),
-            vec![]
-        );
-    }
-
-    #[test]
-    fn comparisons_read_without_spaces_and_generics_do_not() {
-        // #6662 review: `a<b` compares as much as `a < b`.
-        for (code, op) in [
-            ("assert!(Amount(1)<Amount(2));", "<"),
-            ("if a<b { }", "<"),
-            ("if v[0]>w { }", ">"),
-            ("if n>=MAX { }", ">="),
-            ("if LIMIT<n { }", "<"),
-            ("let v: Vec<u8> = f(); if v.len()>3 { }", ">"),
-            // An unclosed `Low<High` must not swallow a later spaced `>`.
-            ("assert!(Low<High); assert!(b > a);", ">"),
-            ("if f()?<3 { }", "<"),
-            ("if \"\"<s { }", "<"),
-            ("assert!(Low<High); if x >= y { }", ">="),
-        ] {
-            assert_eq!(comparison_operator(code), Some(op), "{code}");
-        }
-        for code in [
-            "fn f<T: Ord>(x: Vec<Option<T>>) -> Box<dyn Fn() -> u8> { g::<T>() }",
-            "impl<T> From<T> for W<T> { }",
-            "let x = <T as Tr>::f(); let m = a << 2; let n = b >> 1;",
-            "match x { Some(_) => 1, None => 2 }",
-            "let it: Vec<Vec<u8>> = x.collect::<Vec<_>>();",
-        ] {
-            assert_eq!(comparison_operator(code), None, "{code}");
-        }
-    }
-
-    #[test]
-    fn a_test_that_expects_a_panic_runs_its_failure_formatting() {
-        // #6662 review: a `#[should_panic]` test passes through its panic
-        // message and its failing `assert_eq!`.
-        let body = "assert_eq!(Amount(1), Amount(2), \"{}\", note);";
-        assert_eq!(
-            gated_trait_uses(body, false),
-            vec![(GatedTrait::PartialEq, "assert_eq")]
-        );
-        assert_eq!(
-            gated_trait_uses(body, true),
-            vec![
-                (GatedTrait::Display, "{}"),
-                (GatedTrait::Debug, "assert_eq"),
-                (GatedTrait::PartialEq, "assert_eq"),
-            ]
-        );
-        assert_eq!(
-            gated_trait_uses("let n = parse(s).unwrap();", true),
-            vec![
-                (GatedTrait::Debug, "unwrap"),
-                (GatedTrait::FromStr, "parse")
-            ]
-        );
-        assert_eq!(
-            gated_trait_uses("let n = parse(s).unwrap();", false),
-            vec![(GatedTrait::FromStr, "parse")]
-        );
-        // #6662 review: a multi-byte character before the call name.
-        assert_eq!(
-            format_placeholders("x→assert!(ok, \"{:?}\", v);", false),
-            (false, false)
-        );
-        assert_eq!(
-            format_placeholders("panic!(\"{:?}\", v);", true),
-            (false, true)
-        );
-    }
-
-    #[test]
-    fn impl_trait_name_reads_the_trait_segment() {
-        assert_eq!(
-            impl_trait_name("src/display.rs::impl fmt::Display for Version::fmt").as_deref(),
-            Some("Display")
-        );
-        assert_eq!(
-            impl_trait_name("src/serde.rs::impl Deserialize<'de> for Version::deserialize")
-                .as_deref(),
-            Some("Deserialize")
-        );
-        assert_eq!(impl_trait_name("src/lib.rs::impl Version::parse"), None);
-        assert_eq!(
-            GatedTrait::of_owner("src/serde.rs::impl Visitor<'de> for V::visit_str"),
-            Some(GatedTrait::Serde)
-        );
-        assert_eq!(
-            GatedTrait::of_owner("src/ast.rs::impl Visitor for Walk::visit"),
-            None
-        );
-    }
-
-    // A derive witness's test calls nothing on the path, so the summary must
-    // not say it calls the expanding function (#6924).
-    #[test]
-    fn transitive_summary_names_a_derive_entry_without_claiming_a_call() {
-        let mut witness = TransitiveWitness {
-            test_name: "test_display".to_string(),
-            test_file: std::path::PathBuf::from("tests/it.rs"),
-            test_line: 3,
-            entry_symbol: "derive_error".to_string(),
-            other_test_count: 0,
-            via_derive: Some("Error".to_string()),
-        };
-
-        let summary = transitive_summary("fmt_impl", &witness);
-        assert!(summary.contains(
-            "`test_display` (tests/it.rs:3) is in a file that applies `#[derive(Error)]`, expanded by `derive_error`, which may lead to `fmt_impl`"
-        ));
-        assert!(!summary.contains("calls `derive_error`"));
-
-        witness.via_derive = None;
-        assert!(transitive_summary("fmt_impl", &witness).contains("calls `derive_error`"));
-    }
-
-    fn function(id: &str, line: usize) -> FunctionSummary {
-        FunctionSummary {
-            id: crate::domain::SymbolId(id.to_string()),
-            name: "run".to_string(),
-            file: PathBuf::from("src/lib.rs"),
-            start_line: line,
-            end_line: line,
-            body: String::new().into(),
-            calls: crate::analysis::facts::SharedFactSlice::empty(),
-            returns: Vec::new(),
-            literals: crate::analysis::facts::SharedFactSlice::empty(),
-            source_role: crate::analysis::facts::FunctionSourceRole::Production,
-            attrs: crate::analysis::facts::SharedFactSlice::empty(),
-            impl_attrs: Vec::new(),
-            nested_fn_names: crate::analysis::facts::SharedFactSlice::empty(),
-            let_bindings: crate::analysis::facts::SharedFactSlice::empty(),
-            item: Default::default(),
-            impl_context: Default::default(),
-        }
-    }
-
-    // Membership stays by id, as it was when the set held id strings: two
-    // functions sharing an id are one entry, listed or not, and a function
-    // outside the production list with a new id gets an entry of its own.
-    #[test]
-    fn reached_ids_track_membership_by_id() {
-        let first = function("src/lib.rs::A::run", 1);
-        let twin = function("src/lib.rs::A::run", 2);
-        let other = function("src/lib.rs::B::run", 3);
-        let unlisted = function("src/lib.rs::C::run", 4);
-        let unlisted_twin = function("src/lib.rs::B::run", 5);
-        let production = [&other, &first, &twin];
-        let mut reached = ReachedIds::new(&production);
-
-        assert_eq!(reached.position(&first), 1);
-        assert_eq!(reached.position(&twin), 2);
-        assert_eq!(reached.position(&unlisted), usize::MAX);
-        assert!(!reached.contains(&twin));
-        assert!(reached.insert(&first));
-        assert!(reached.contains(&twin));
-        assert!(!reached.insert(&twin));
-        assert!(!reached.contains(&other));
-        assert!(!reached.contains(&unlisted));
-        assert!(reached.insert(&unlisted));
-        assert!(reached.contains(&unlisted));
-        assert!(!reached.insert(&unlisted));
-        assert!(!reached.contains(&other));
-        // An unlisted function sharing a listed id shares its entry.
-        assert!(reached.insert(&unlisted_twin));
-        assert!(reached.contains(&other));
-        assert!(!reached.insert(&other));
-    }
-}
+mod tests;

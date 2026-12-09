@@ -1,9 +1,9 @@
 //! Dispatch for `ripr completions`.
 //!
-//! CLI adapter only: the command names come from the governed command catalog
-//! (`crate::cli::command_catalog`), so a command added there is completed
-//! without a second list to keep in sync. The scripts complete the command name
-//! and, for commands that have them, the word after the command. Flags are not completed.
+//! CLI adapter only: command names come from the governed command catalog
+//! (`crate::cli::command_catalog`) and per-command flags and closed enum values
+//! come from `crate::cli::help_flags::flags_for`, so completions stay in sync
+//! with `--help` without a second list to maintain.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -12,11 +12,24 @@ use crate::cli::command_catalog::{
     CommandCatalogEntry, CommandClass, CommandRelation, DiscoveryPosture, catalog,
 };
 use crate::cli::help;
+use crate::cli::help_flags::{self, FlagJson};
+use crate::cli::help_leaf;
 use crate::cli::suggest::unknown_argument;
 
 const SHELLS: &[&str] = &["bash", "zsh", "fish", "powershell"];
+const GLOBAL_FLAGS: &[&str] = &["--help", "--verbose", "-h", "-v"];
 
 type CommandTree = BTreeMap<&'static str, BTreeSet<&'static str>>;
+
+struct CommandFlags {
+    flags: BTreeSet<String>,
+    enum_values: BTreeMap<String, Vec<String>>,
+}
+
+struct CompletionModel {
+    tree: CommandTree,
+    flags_by_path: BTreeMap<&'static str, CommandFlags>,
+}
 
 pub(in crate::cli) fn completions(args: &[String]) -> Result<(), String> {
     let mut shell: Option<&str> = None;
@@ -110,13 +123,66 @@ fn command_tree(entries: &[CommandCatalogEntry]) -> CommandTree {
     tree
 }
 
-fn render(shell: &str, entries: &[CommandCatalogEntry]) -> String {
+fn catalog_flags_for(path: &str) -> Vec<FlagJson> {
+    let leaf = help_leaf::leaf_help(path);
+    let body = help::help_text_for(path);
+    match (leaf.as_deref(), body) {
+        (Some(scoped), _) => help_flags::flags_for(path, scoped),
+        (None, Some(text)) => help_flags::flags_for(path, text),
+        (None, None) => Vec::new(),
+    }
+}
+
+fn build_model(
+    entries: &[CommandCatalogEntry],
+    flags_lookup: impl Fn(&str) -> Vec<FlagJson>,
+) -> CompletionModel {
     let tree = command_tree(entries);
+    let mut flags_by_path: BTreeMap<&'static str, CommandFlags> = BTreeMap::new();
+    for entry in entries {
+        if entry.class != CommandClass::Public
+            || entry.discovery != DiscoveryPosture::OrdinaryPublic
+            || !matches!(entry.relation, CommandRelation::Canonical)
+        {
+            continue;
+        }
+        let record = flags_by_path
+            .entry(entry.path)
+            .or_insert_with(|| CommandFlags {
+                flags: GLOBAL_FLAGS
+                    .iter()
+                    .map(|flag| (*flag).to_string())
+                    .collect(),
+                enum_values: BTreeMap::new(),
+            });
+        for flag in flags_lookup(entry.path) {
+            record.flags.insert(flag.name.clone());
+            if !flag.values.is_empty() {
+                record.enum_values.insert(flag.name, flag.values);
+            }
+        }
+    }
+    CompletionModel {
+        tree,
+        flags_by_path,
+    }
+}
+
+fn render(shell: &str, entries: &[CommandCatalogEntry]) -> String {
+    render_with_flags(shell, entries, catalog_flags_for)
+}
+
+fn render_with_flags(
+    shell: &str,
+    entries: &[CommandCatalogEntry],
+    flags_lookup: impl Fn(&str) -> Vec<FlagJson>,
+) -> String {
+    let model = build_model(entries, flags_lookup);
     match shell {
-        "bash" => render_bash(&tree),
-        "zsh" => render_zsh(&tree),
-        "fish" => render_fish(&tree),
-        _ => render_powershell(&tree),
+        "bash" => render_bash(&model),
+        "zsh" => render_zsh(&model),
+        "fish" => render_fish(&model),
+        _ => render_powershell(&model),
     }
 }
 
@@ -124,7 +190,23 @@ fn spaced<'a>(items: impl IntoIterator<Item = &'a &'static str>) -> String {
     items.into_iter().copied().collect::<Vec<_>>().join(" ")
 }
 
+fn spaced_strings<'a>(items: impl IntoIterator<Item = &'a String>) -> String {
+    items
+        .into_iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn quoted<'a>(items: impl IntoIterator<Item = &'a &'static str>) -> String {
+    items
+        .into_iter()
+        .map(|item| format!("'{item}'"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn quoted_strings<'a>(items: impl IntoIterator<Item = &'a String>) -> String {
     items
         .into_iter()
         .map(|item| format!("'{item}'"))
@@ -136,37 +218,116 @@ fn with_subs(tree: &CommandTree) -> impl Iterator<Item = (&&'static str, &BTreeS
     tree.iter().filter(|(_, subs)| !subs.is_empty())
 }
 
-fn render_bash(tree: &CommandTree) -> String {
+fn sub_parents(tree: &CommandTree) -> Vec<&'static str> {
+    with_subs(tree).map(|(top, _)| *top).collect()
+}
+
+fn all_enum_entries(model: &CompletionModel) -> Vec<(String, String)> {
+    let mut rows = Vec::new();
+    for (path, cf) in &model.flags_by_path {
+        for (flag, values) in &cf.enum_values {
+            rows.push((format!("{path}:{flag}"), spaced_strings(values)));
+        }
+    }
+    rows
+}
+
+fn render_bash(model: &CompletionModel) -> String {
+    let global = GLOBAL_FLAGS.join(" ");
     let mut out = String::from(
-        "# bash completion for ripr. Load it with: source <(ripr completions bash)\n_ripr() {\n    local cur=\"${COMP_WORDS[COMP_CWORD]}\"\n",
+        "# bash completion for ripr. Load it with: source <(ripr completions bash)\n_ripr() {\n    local cur=\"${COMP_WORDS[COMP_CWORD]}\"\n    local prev=\"${COMP_WORDS[COMP_CWORD-1]}\"\n",
     );
     out.push_str(&format!(
-        "    if [ \"$COMP_CWORD\" -eq 1 ]; then\n        COMPREPLY=( $(compgen -W \"{}\" -- \"$cur\") )\n        return\n    fi\n",
-        spaced(tree.keys())
+        "    if [ \"$COMP_CWORD\" -eq 1 ]; then\n        if [[ \"$cur\" == -* ]]; then\n            COMPREPLY=( $(compgen -W \"{global}\" -- \"$cur\") )\n        else\n            COMPREPLY=( $(compgen -W \"{}\" -- \"$cur\") )\n        fi\n        return\n    fi\n",
+        spaced(model.tree.keys())
     ));
-    out.push_str("    if [ \"$COMP_CWORD\" -eq 2 ]; then\n        case \"${COMP_WORDS[1]}\" in\n");
-    for (top, subs) in with_subs(tree) {
+    out.push_str("    local cmd=\"${COMP_WORDS[1]}\"\n    local sub=\"\"\n");
+    let parents = sub_parents(&model.tree);
+    if !parents.is_empty() {
         out.push_str(&format!(
-            "            {top}) COMPREPLY=( $(compgen -W \"{}\" -- \"$cur\") ) ;;\n",
-            spaced(subs)
+            "    if [ \"$COMP_CWORD\" -ge 3 ] && [[ \"${{COMP_WORDS[2]}}\" != -* ]]; then\n        case \"$cmd\" in\n            {}) sub=\"${{COMP_WORDS[2]}}\" ;;\n        esac\n    fi\n",
+            parents.join("|")
+        ));
+        out.push_str(
+            "    if [ \"$COMP_CWORD\" -eq 2 ] && [[ \"$cur\" != -* ]]; then\n        case \"$cmd\" in\n",
+        );
+        for (top, subs) in with_subs(&model.tree) {
+            out.push_str(&format!(
+                "            {top}) COMPREPLY=( $(compgen -W \"{}\" -- \"$cur\") ) ; return ;;\n",
+                spaced(subs)
+            ));
+        }
+        out.push_str("        esac\n    fi\n");
+    }
+    out.push_str(
+        "    local path=\"$cmd\"\n    if [ -n \"$sub\" ]; then\n        path=\"$cmd $sub\"\n    fi\n",
+    );
+    let enums = all_enum_entries(model);
+    if !enums.is_empty() {
+        out.push_str("    case \"$path:$prev\" in\n");
+        for (key, values) in enums {
+            out.push_str(&format!(
+                "        \"{key}\") COMPREPLY=( $(compgen -W \"{values}\" -- \"$cur\") ) ; return ;;\n"
+            ));
+        }
+        out.push_str("    esac\n");
+    }
+    out.push_str("    if [[ \"$cur\" == -* ]]; then\n        case \"$path\" in\n");
+    for (path, cf) in &model.flags_by_path {
+        out.push_str(&format!(
+            "            \"{path}\") COMPREPLY=( $(compgen -W \"{}\" -- \"$cur\") ) ;;\n",
+            spaced_strings(&cf.flags)
         ));
     }
     out.push_str("        esac\n    fi\n}\ncomplete -F _ripr ripr\n");
     out
 }
 
-fn render_zsh(tree: &CommandTree) -> String {
+fn render_zsh(model: &CompletionModel) -> String {
+    let global = GLOBAL_FLAGS.join(" ");
     let mut out = String::from(
-        "#compdef ripr\n# zsh completion for ripr. Load it with: source <(ripr completions zsh)\n_ripr() {\n",
+        "#compdef ripr\n# zsh completion for ripr. Load it with: source <(ripr completions zsh)\n_ripr() {\n    local cur=\"${words[CURRENT]}\"\n    local prev=\"${words[CURRENT-1]}\"\n",
     );
     out.push_str(&format!(
-        "    if (( CURRENT == 2 )); then\n        compadd -- {}\n    elif (( CURRENT == 3 )); then\n        case \"$words[2]\" in\n",
-        spaced(tree.keys())
+        "    if (( CURRENT == 2 )); then\n        if [[ \"$cur\" == -* ]]; then\n            compadd -- {global}\n        else\n            compadd -- {}\n        fi\n        return\n    fi\n",
+        spaced(model.tree.keys())
     ));
-    for (top, subs) in with_subs(tree) {
+    out.push_str("    local cmd=\"${words[2]}\"\n    local sub=\"\"\n");
+    let parents = sub_parents(&model.tree);
+    if !parents.is_empty() {
         out.push_str(&format!(
-            "            {top}) compadd -- {} ;;\n",
-            spaced(subs)
+            "    if (( CURRENT >= 4 )) && [[ \"${{words[3]}}\" != -* ]]; then\n        case \"$cmd\" in\n            {}) sub=\"${{words[3]}}\" ;;\n        esac\n    fi\n",
+            parents.join("|")
+        ));
+        out.push_str(
+            "    if (( CURRENT == 3 )) && [[ \"$cur\" != -* ]]; then\n        case \"$cmd\" in\n",
+        );
+        for (top, subs) in with_subs(&model.tree) {
+            out.push_str(&format!(
+                "            {top}) compadd -- {} ; return ;;\n",
+                spaced(subs)
+            ));
+        }
+        out.push_str("        esac\n    fi\n");
+    }
+    out.push_str(
+        "    local path=\"$cmd\"\n    if [[ -n \"$sub\" ]]; then\n        path=\"$cmd $sub\"\n    fi\n",
+    );
+    let enums = all_enum_entries(model);
+    if !enums.is_empty() {
+        out.push_str("    case \"$path:$prev\" in\n");
+        for (key, values) in enums {
+            out.push_str(&format!(
+                "        \"{key}\") compadd -- {values} ; return ;;\n"
+            ));
+        }
+        out.push_str("    esac\n");
+    }
+    out.push_str("    if [[ \"$cur\" == -* ]]; then\n        case \"$path\" in\n");
+    for (path, cf) in &model.flags_by_path {
+        out.push_str(&format!(
+            "            \"{path}\") compadd -- {} ;;\n",
+            spaced_strings(&cf.flags)
         ));
     }
     out.push_str(
@@ -175,23 +336,65 @@ fn render_zsh(tree: &CommandTree) -> String {
     out
 }
 
-fn render_fish(tree: &CommandTree) -> String {
+fn fish_condition_for_path(path: &str, has_subs: bool) -> String {
+    let mut parts = path.split(' ');
+    let top = parts.next().unwrap_or(path);
+    match parts.next() {
+        Some(sub) => format!(
+            "test (count (commandline -opc)) -ge 3; and contains -- {top} (commandline -opc)[2]; and contains -- {sub} (commandline -opc)[3]"
+        ),
+        None if has_subs => format!(
+            "test (count (commandline -opc)) -eq 2; and contains -- {top} (commandline -opc)[2]"
+        ),
+        None => format!(
+            "test (count (commandline -opc)) -ge 2; and contains -- {top} (commandline -opc)[2]"
+        ),
+    }
+}
+
+fn render_fish(model: &CompletionModel) -> String {
     let mut out =
         String::from("# fish completion for ripr. Load it with: ripr completions fish | source\n");
     out.push_str(&format!(
         "complete -c ripr -f -n '__fish_use_subcommand' -a '{}'\n",
-        spaced(tree.keys())
+        spaced(model.tree.keys())
     ));
-    for (top, subs) in with_subs(tree) {
+    out.push_str("complete -c ripr -f -n '__fish_use_subcommand' -s h -l help\n");
+    out.push_str("complete -c ripr -f -n '__fish_use_subcommand' -s v -l verbose\n");
+    for (top, subs) in with_subs(&model.tree) {
         out.push_str(&format!(
             "complete -c ripr -f -n 'test (count (commandline -opc)) -eq 2; and contains -- {top} (commandline -opc)[2]' -a '{}'\n",
             spaced(subs)
         ));
     }
+    for (path, cf) in &model.flags_by_path {
+        let has_subs = model.tree.get(path).is_some_and(|subs| !subs.is_empty());
+        let cond = fish_condition_for_path(path, has_subs);
+        out.push_str(&format!("complete -c ripr -f -n '{cond}' -s h -l help\n"));
+        out.push_str(&format!(
+            "complete -c ripr -f -n '{cond}' -s v -l verbose\n"
+        ));
+        for flag in &cf.flags {
+            if matches!(flag.as_str(), "--help" | "--verbose" | "-h" | "-v") {
+                continue;
+            }
+            let Some(long) = flag.strip_prefix("--") else {
+                continue;
+            };
+            if let Some(values) = cf.enum_values.get(flag) {
+                out.push_str(&format!(
+                    "complete -c ripr -f -n '{cond}' -l {long} -r -a '{}'\n",
+                    spaced_strings(values)
+                ));
+            } else {
+                out.push_str(&format!("complete -c ripr -f -n '{cond}' -l {long}\n"));
+            }
+        }
+    }
     out
 }
 
-fn render_powershell(tree: &CommandTree) -> String {
+fn render_powershell(model: &CompletionModel) -> String {
     let mut out = String::from(
         "# PowerShell completion for ripr. Load it with: ripr completions powershell | Out-String | Invoke-Expression\n",
     );
@@ -203,16 +406,55 @@ fn render_powershell(tree: &CommandTree) -> String {
     out.push_str(
         "    $done = $parts.Count - 1\n    if ($wordToComplete -ne '') { $done = $done - 1 }\n",
     );
+    out.push_str("    $prev = if ($done -ge 1) { $parts[$done] } else { '' }\n");
+    out.push_str("    $choices = @()\n");
     out.push_str(&format!(
-        "    $choices = @()\n    if ($done -eq 0) {{ $choices = @({}) }}\n",
-        quoted(tree.keys())
+        "    if ($done -eq 0) {{\n        if ($wordToComplete -like '-*') {{ $choices = @({}) }}\n        else {{ $choices = @({}) }}\n    }} else {{\n",
+        quoted(GLOBAL_FLAGS),
+        quoted(model.tree.keys())
     ));
-    for (top, subs) in with_subs(tree) {
+    out.push_str("        $cmd = $parts[1]\n        $sub = ''\n");
+    let parents = sub_parents(&model.tree);
+    if !parents.is_empty() {
         out.push_str(&format!(
-            "    elseif ($done -eq 1 -and $parts[1] -eq '{top}') {{ $choices = @({}) }}\n",
-            quoted(subs)
+            "        if ($done -ge 2 -and $parts[2] -notlike '-*' -and $cmd -in @({})) {{ $sub = $parts[2] }}\n",
+            quoted(&parents)
         ));
     }
+    out.push_str(
+        "        $path = if ($sub -ne '') { \"$cmd $sub\" } else { $cmd }\n        $enumKey = \"${path}:${prev}\"\n",
+    );
+    out.push_str("        $enums = @{\n");
+    for (path, cf) in &model.flags_by_path {
+        for (flag, values) in &cf.enum_values {
+            out.push_str(&format!(
+                "            '{path}:{flag}' = @({})\n",
+                quoted_strings(values)
+            ));
+        }
+    }
+    out.push_str("        }\n        $flags = @{\n");
+    for (path, cf) in &model.flags_by_path {
+        out.push_str(&format!(
+            "            '{path}' = @({})\n",
+            quoted_strings(&cf.flags)
+        ));
+    }
+    out.push_str("        }\n");
+    out.push_str(
+        "        if ($enums.ContainsKey($enumKey)) {\n            $choices = $enums[$enumKey]\n        } elseif ($wordToComplete -like '-*') {\n            if ($flags.ContainsKey($path)) { $choices = $flags[$path] }\n        }",
+    );
+    if !parents.is_empty() {
+        out.push_str(" elseif ($done -eq 1) {\n            switch ($cmd) {\n");
+        for (top, subs) in with_subs(&model.tree) {
+            out.push_str(&format!(
+                "                '{top}' {{ $choices = @({}) }}\n",
+                quoted(subs)
+            ));
+        }
+        out.push_str("            }\n        }");
+    }
+    out.push_str("\n    }\n");
     out.push_str(
         "    $choices | Where-Object { $_ -like \"$wordToComplete*\" } | ForEach-Object {\n        [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)\n    }\n}\n",
     );
@@ -220,193 +462,5 @@ fn render_powershell(tree: &CommandTree) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn run(args: &[&str]) -> Result<(), String> {
-        let owned: Vec<String> = args.iter().map(|arg| (*arg).to_string()).collect();
-        completions(&owned)
-    }
-
-    fn entry(
-        path: &'static str,
-        class: CommandClass,
-        discovery: DiscoveryPosture,
-        relation: CommandRelation,
-    ) -> CommandCatalogEntry {
-        CommandCatalogEntry {
-            id: "cmd:synthetic",
-            path,
-            aliases: &[],
-            class,
-            dispatch: crate::cli::command_catalog::CommandDispatch::Help,
-            parser_owner: "cli::command",
-            dispatch_owner: "cli::execute",
-            help_owner: "cli::help",
-            discovery,
-            relation,
-        }
-    }
-
-    /// Two public commands (one with two subcommands), plus an alias, an
-    /// advanced row and a hidden row that must never be completed.
-    fn synthetic() -> Vec<CommandCatalogEntry> {
-        let public = |path| {
-            entry(
-                path,
-                CommandClass::Public,
-                DiscoveryPosture::OrdinaryPublic,
-                CommandRelation::Canonical,
-            )
-        };
-        vec![
-            public("zeta"),
-            public("alpha"),
-            public("alpha two"),
-            public("alpha one"),
-            entry(
-                "oldname",
-                CommandClass::Compatibility,
-                DiscoveryPosture::CompatibilityAlias,
-                CommandRelation::AliasOf("alpha"),
-            ),
-            entry(
-                "expert",
-                CommandClass::Advanced,
-                DiscoveryPosture::Advanced,
-                CommandRelation::Canonical,
-            ),
-            entry(
-                "internal",
-                CommandClass::Internal,
-                DiscoveryPosture::Hidden,
-                CommandRelation::Canonical,
-            ),
-        ]
-    }
-
-    #[test]
-    fn tree_keeps_only_public_canonical_rows_in_sorted_order() {
-        let tree = command_tree(&synthetic());
-        let tops: Vec<_> = tree.keys().copied().collect();
-        assert_eq!(tops, ["alpha", "zeta"]);
-        let subs: Vec<_> = tree["alpha"].iter().copied().collect();
-        assert_eq!(subs, ["one", "two"]);
-        assert!(tree["zeta"].is_empty());
-    }
-
-    #[test]
-    fn bash_output_is_exact_for_a_synthetic_catalog() {
-        let expected = "\
-# bash completion for ripr. Load it with: source <(ripr completions bash)
-_ripr() {
-    local cur=\"${COMP_WORDS[COMP_CWORD]}\"
-    if [ \"$COMP_CWORD\" -eq 1 ]; then
-        COMPREPLY=( $(compgen -W \"alpha zeta\" -- \"$cur\") )
-        return
-    fi
-    if [ \"$COMP_CWORD\" -eq 2 ]; then
-        case \"${COMP_WORDS[1]}\" in
-            alpha) COMPREPLY=( $(compgen -W \"one two\" -- \"$cur\") ) ;;
-        esac
-    fi
-}
-complete -F _ripr ripr
-";
-        assert_eq!(render("bash", &synthetic()), expected);
-    }
-
-    #[test]
-    fn zsh_output_is_exact_for_a_synthetic_catalog() {
-        let expected = "\
-#compdef ripr
-# zsh completion for ripr. Load it with: source <(ripr completions zsh)
-_ripr() {
-    if (( CURRENT == 2 )); then
-        compadd -- alpha zeta
-    elif (( CURRENT == 3 )); then
-        case \"$words[2]\" in
-            alpha) compadd -- one two ;;
-        esac
-    fi
-}
-if [ \"$funcstack[1]\" = \"_ripr\" ]; then
-    _ripr \"$@\"
-else
-    compdef _ripr ripr
-fi
-";
-        assert_eq!(render("zsh", &synthetic()), expected);
-    }
-
-    #[test]
-    fn fish_output_is_exact_for_a_synthetic_catalog() {
-        let expected = "\
-# fish completion for ripr. Load it with: ripr completions fish | source
-complete -c ripr -f -n '__fish_use_subcommand' -a 'alpha zeta'
-complete -c ripr -f -n 'test (count (commandline -opc)) -eq 2; and contains -- alpha (commandline -opc)[2]' -a 'one two'
-";
-        assert_eq!(render("fish", &synthetic()), expected);
-    }
-
-    #[test]
-    fn powershell_output_is_exact_for_a_synthetic_catalog() {
-        let expected = "\
-# PowerShell completion for ripr. Load it with: ripr completions powershell | Out-String | Invoke-Expression
-Register-ArgumentCompleter -Native -CommandName ripr -ScriptBlock {
-    param($wordToComplete, $commandAst, $cursorPosition)
-    $parts = @($commandAst.CommandElements | ForEach-Object { $_.ToString() })
-    $done = $parts.Count - 1
-    if ($wordToComplete -ne '') { $done = $done - 1 }
-    $choices = @()
-    if ($done -eq 0) { $choices = @('alpha', 'zeta') }
-    elseif ($done -eq 1 -and $parts[1] -eq 'alpha') { $choices = @('one', 'two') }
-    $choices | Where-Object { $_ -like \"$wordToComplete*\" } | ForEach-Object {
-        [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
-    }
-}
-";
-        assert_eq!(render("powershell", &synthetic()), expected);
-    }
-
-    #[test]
-    fn no_shell_completes_an_alias_or_a_non_public_row() {
-        for shell in SHELLS {
-            let script = render(shell, &synthetic());
-            for hidden in ["oldname", "expert", "internal"] {
-                assert!(!script.contains(hidden), "{shell} completes {hidden}");
-            }
-        }
-    }
-
-    #[test]
-    fn real_catalog_scripts_name_real_commands_and_leave_out_aliases() {
-        let tree = command_tree(catalog());
-        assert!(tree.contains_key("check"));
-        assert!(tree.contains_key("completions"));
-        assert!(tree["cache"].contains("export"));
-        for entry in catalog() {
-            if entry.class == CommandClass::Compatibility {
-                assert!(!tree.contains_key(entry.path), "{}", entry.path);
-            }
-        }
-        for shell in SHELLS {
-            let script = render(shell, catalog());
-            assert!(script.contains("completions"), "{shell}");
-        }
-    }
-
-    #[test]
-    fn arguments_are_checked() {
-        assert_eq!(run(&["--help"]), Ok(()));
-        assert_eq!(run(&["bash"]), Ok(()));
-        let none = run(&[]).err().unwrap_or_default();
-        assert!(none.contains("needs a shell name"), "{none}");
-        let bad = run(&["tcsh"]).err().unwrap_or_default();
-        assert!(bad.contains("tcsh") && bad.contains("bash"), "{bad}");
-        let two = run(&["bash", "zsh"]).err().unwrap_or_default();
-        assert!(two.contains("one shell"), "{two}");
-        let flag = run(&["--bogus"]).err().unwrap_or_default();
-        assert!(flag.contains("--bogus"), "{flag}");
-    }
-}
+#[path = "completions_tests.rs"]
+mod tests;

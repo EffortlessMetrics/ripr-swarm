@@ -1909,6 +1909,118 @@ fn default_base_failure_names_the_branches_that_would_work() -> std::io::Result<
     Ok(())
 }
 
+/// #16955: a typo'd `--base` in a shallow single-branch clone is a spelling
+/// problem first. A close ref name leads as a did-you-mean before the
+/// conditional widening; a name with no close match says "no ref named" before the conditional
+/// widening; the genuinely missing `origin/<branch>` keeps the widening advice.
+#[test]
+fn typo_base_in_single_branch_shallow_clone_leads_with_spelling() -> std::io::Result<()> {
+    let origin = unique_fixture_root("typo-base-origin")?;
+    init_git_repo(&origin, "main")?;
+    run_git_checked(&origin, &["checkout", "-b", "feat"])?;
+    fs::write(origin.join("lib.rs"), "pub fn f() -> bool { 1 > 0 }\n")?;
+    run_git_checked(&origin, &["add", "."])?;
+    run_git_checked(&origin, &["commit", "-m", "feat"])?;
+    run_git_checked(&origin, &["checkout", "main"])?;
+    let origin_url = format!("file://{}", origin.display());
+    let dir = unique_fixture_path("typo-base-shallow");
+    let dir_arg = dir.to_string_lossy().to_string();
+    run_git_checked(
+        dir.parent().unwrap_or(Path::new(".")),
+        &[
+            "clone",
+            "-q",
+            "--depth",
+            "1",
+            "--branch",
+            "feat",
+            &origin_url,
+            &dir_arg,
+        ],
+    )?;
+    assert!(origin_tracks_a_single_branch(&dir, None));
+
+    let err = load_diff(&dir, Some("fea"), None, None).expect_err("`fea` is a typo");
+    // A close match leads with the spelling fix, but `fea` could still be a
+    // real upstream branch this single-branch clone never fetched, so the
+    // root-bound widening follows as the conditional repair.
+    let mean_at = err.find("did you mean `feat`");
+    let widen_at = err.find("remote set-branches origin \"*\"");
+    assert!(
+        err.starts_with("the base `fea` does not resolve")
+            && err.contains("No ref named `fea`")
+            && err.contains("If `fea` is a branch on origin")
+            && err.contains("git -C ")
+            && err.contains("fetch --unshallow origin")
+            && err.contains("rerun with `--base origin/fea`")
+            && matches!((mean_at, widen_at), (Some(m), Some(w)) if m < w),
+        "a close typo leads with a did-you-mean, then the conditional widening, got: {err}"
+    );
+    let err = load_diff(&dir, Some("origin/fea"), None, None).expect_err("typo");
+    assert!(
+        err.contains("did you mean `origin/feat`")
+            && err.contains("If `fea` is a branch on origin"),
+        "a close remote-qualified typo gets the did-you-mean and names the upstream branch, got: {err}"
+    );
+    // The widening fetches from origin, so a near-miss qualified by another
+    // configured remote gets the did-you-mean alone.
+    run_git_checked(&dir, &["remote", "add", "upstream", &origin_url])?;
+    run_git_checked(&dir, &["update-ref", "refs/remotes/upstream/feat", "HEAD"])?;
+    let err = load_diff(&dir, Some("upstream/fea"), None, None).expect_err("typo");
+    assert!(
+        err.contains("did you mean `upstream/feat`") && !err.contains("set-branches"),
+        "another remote's near-miss is not told to widen origin, got: {err}"
+    );
+    // A ref that exists but names no commit is never its own correction.
+    run_git_checked(&dir, &["tag", "treetag", "HEAD^{tree}"])?;
+    let err = load_diff(&dir, Some("treetag"), None, None).expect_err("a tree is no commit");
+    assert!(
+        err.contains("`treetag` exists here but does not name a commit")
+            && !err.contains("No ref named")
+            && !err.contains("did you mean `treetag`"),
+        "a present ref is not suggested as its own spelling, got: {err}"
+    );
+    // Nor is a commitless ref offered as the correction for a near name.
+    let err = load_diff(&dir, Some("treeta"), None, None).expect_err("`treeta` matches nothing");
+    assert!(
+        err.contains("No ref named `treeta`") && !err.contains("did you mean"),
+        "a ref that names no commit is never suggested, got: {err}"
+    );
+    let err = load_diff(&dir, Some("nope"), None, None).expect_err("`nope` matches nothing");
+    assert!(
+        err.starts_with("the base `nope` does not resolve")
+            && err.contains("No ref named `nope`")
+            && err.contains("check the spelling")
+            && err.contains("remote set-branches origin \"*\"")
+            && err.contains("git -C ")
+            && !err.contains("did you mean"),
+        "a name with no close match says so before the widening, got: {err}"
+    );
+    // The widening creates `origin/main`, never a local `main`, so the
+    // advice names the remote-tracking rerun.
+    let err = load_diff(&dir, Some("main"), None, None).expect_err("`main` was never fetched");
+    assert!(
+        err.contains("No ref named `main`") && err.contains("rerun with `--base origin/main`"),
+        "a plain upstream branch name gets the remote-tracking rerun, got: {err}"
+    );
+    let err = load_diff(&dir, Some("origin/main"), None, None).expect_err("never fetched");
+    assert!(
+        err.contains(WIDEN_ORIGIN_COMMAND) && !err.contains("No ref named"),
+        "a plausible upstream ref keeps the widening advice, got: {err}"
+    );
+    // Following the printed widening makes the named rerun base resolve.
+    run_git_checked(&dir, &["remote", "set-branches", "origin", "*"])?;
+    run_git_checked(&dir, &["fetch", "-q", "--unshallow", "origin"])?;
+    run_git_checked(
+        &dir,
+        &["rev-parse", "--verify", "-q", "origin/main^{commit}"],
+    )?;
+    for path in [&origin, &dir] {
+        ignore_remove_dir_all(path);
+    }
+    Ok(())
+}
+
 /// `git clone --depth 1` is single-branch: `--unshallow` alone deepens
 /// the tracked branch and never creates `origin/main`. The advice must
 /// name the widening step, and following it must make the default base
@@ -2979,6 +3091,19 @@ fn explicit_base_on_unborn_head_names_no_commits_not_spelling() -> std::io::Resu
         !err.contains("spelling") && !err.contains("git remote add"),
         "no spelling or remote advice for an unborn HEAD, got: {err}"
     );
+    // #16959: the refusal names the `--worktree` route, the same one the
+    // default-base failure prints, bound to the selected root.
+    let route = unborn_route(&dir);
+    assert!(
+        err.contains("--base HEAD --worktree`") && err.contains(&route),
+        "an unborn `--base HEAD` must name the shared route {route}, got: {err}"
+    );
+    let default_err = resolve_effective_base(&dir, None, None)
+        .expect_err("an unborn HEAD resolves no default base");
+    assert!(
+        default_err.contains(&route),
+        "check's default-base failure must print the same route {route}, got: {default_err}"
+    );
     ignore_remove_dir_all(&dir);
     Ok(())
 }
@@ -3578,8 +3703,8 @@ fn resolve_default_base_commit_returns_the_ref_and_its_commit() -> std::io::Resu
     let err = resolve_default_base_commit(&bare, None)
         .expect_err("expected a named error when no default base resolves");
     assert!(
-        err.contains("could not resolve a default base"),
-        "expected the candidate-search error, got: {err}"
+        err.contains("could not resolve a default base") && !err.contains("git_invocation_timeout"),
+        "genuine absent candidates must report the completed search, got: {err}"
     );
 
     ignore_remove_dir_all(&dir);
@@ -3873,8 +3998,8 @@ fn zero_deadline_base_probes_fail_closed_instead_of_hanging() -> std::io::Result
     let err = resolve_default_base_commit(&dir, Some(Duration::ZERO))
         .expect_err("a zero-deadline default-base search must fail closed");
     assert!(
-        err.contains("could not resolve a default base"),
-        "expected the candidate-search error, got: {err}"
+        err.contains("git_invocation_timeout") && err.contains("symbolic-ref"),
+        "expected the unanswered default-branch probe, got: {err}"
     );
 
     // The same workspace resolves normally without a deadline, proving

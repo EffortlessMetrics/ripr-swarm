@@ -6,8 +6,14 @@ use std::path::Path;
 
 mod json;
 mod markdown;
+mod mixed_guidance;
 mod model;
 mod parsing;
+mod python_gap;
+pub(crate) use python_gap::current_python_gap;
+pub(super) use python_gap::{
+    checkout_ledger_path, current_record_subject, same_artifact_path, saved_python_action_is_stale,
+};
 mod selection;
 #[cfg(test)]
 mod tests;
@@ -40,6 +46,9 @@ pub(crate) fn build_first_useful_action_report(
 ) -> FirstUsefulActionReport {
     let parsed = parse_sources(&input);
     let inputs = ActionInputs {
+        pr_guidance_sha256: None,
+        pr_guidance_digest_basis: None,
+        gap_base: input.gap_base.clone(),
         pr_guidance: input.pr_guidance_path.clone(),
         assistant_proof: input.assistant_proof_path.clone(),
         gap_ledger: input.gap_ledger_path.clone(),
@@ -58,6 +67,17 @@ pub(crate) fn build_first_useful_action_report(
 
     let mut report = select_report(&input, &parsed, &inputs, &generated_at);
 
+    if report.selected.as_ref().is_some_and(|selected| {
+        selected.source == "gap_ledger"
+            && selected
+                .canonical_gap_id
+                .as_deref()
+                .is_some_and(|id| id.starts_with("gap:python:"))
+    }) && let Some(digest) = input.pr_guidance_sha256
+    {
+        report.inputs.pr_guidance_sha256 = Some(digest);
+        report.inputs.pr_guidance_digest_basis = Some("file_bytes");
+    }
     report.warnings.extend(parsed.warnings);
     report
 }
@@ -521,7 +541,7 @@ fn receipt_artifact_path(
     canonical_first_action_path(root, path, name)
 }
 
-fn sha256_bytes(bytes: &[u8]) -> String {
+pub(crate) fn sha256_bytes(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
     let digest = hasher.finalize();
@@ -544,6 +564,43 @@ fn suppressed_report(
     // names a gap. Only guidance with nothing to act on is `suppressed`.
     if has_card_to_act_on(parsed.pr_guidance.as_ref()) {
         return None;
+    }
+    use super::review_comments::{PACKAGE_ROOT_RECOVERY, UNAVAILABLE_TYPESCRIPT_PACKAGE_ROOT};
+    if let Some(item) = parsed
+        .pr_guidance
+        .as_ref()
+        .and_then(|v| v.get("suppressed"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .find(|item| item["reason"] == UNAVAILABLE_TYPESCRIPT_PACKAGE_ROOT)
+    {
+        let mut selected = selected_from_guidance_item(input, Some(item), "pr_guidance")?;
+        selected.gap_id = string_path(item, &["gap_id"]);
+        selected.canonical_gap_id = string_path(item, &["canonical_gap_id"]);
+        selected.path = string_path(item, &["file"]);
+        return Some(base_report(
+            input,
+            inputs,
+            generated_at,
+            "stale",
+            "developer",
+            "refresh_evidence",
+            Some(selected),
+            "Restore the TypeScript package and refresh its evidence",
+            PACKAGE_ROOT_RECOVERY,
+            vec!["The ledger's package directory is unavailable under the selected root."],
+            None,
+            ActionCommands::default(),
+            evidence(input, "unknown"),
+            Some(ActionFallback {
+                kind: "refresh_evidence".to_string(),
+                summary: Some(PACKAGE_ROOT_RECOVERY.to_string()),
+                missing: None,
+            }),
+            Vec::new(),
+            vec!["Static evidence only."],
+        ));
     }
     Some(base_report(
         input,
@@ -664,13 +721,50 @@ fn gap_record_report(
     inputs: &ActionInputs,
     generated_at: &str,
 ) -> Option<FirstUsefulActionReport> {
-    let record = first_actionable_gap_record(parsed.gap_ledger.as_ref()?)?;
+    let ledger = parsed.gap_ledger.as_ref()?;
+    let rust_gap = first_actionable_gap_record(ledger);
+    let record = rust_gap.or_else(|| {
+        current_python_gap(
+            ledger,
+            std::path::Path::new(&input.root),
+            input.gap_base.as_deref().map(|base| (base, "HEAD")),
+        )
+    })?;
     let repair_route = record.get("repair_route");
     let route_kind = string_from_sources(&[(repair_route, &["route_kind"])])
         .unwrap_or_else(|| "RepairGap".to_string());
     let gap_kind = string_path(record, &["kind"]).unwrap_or_else(|| "Gap".to_string());
     let gap_id = string_path(record, &["gap_id"]).unwrap_or_else(|| "unknown".to_string());
-    let verify_command = first_string_array_item(record, &["verification_commands"]);
+    let verify_command = if rust_gap.is_some() {
+        first_string_array_item(record, &["verification_commands"])
+    } else {
+        python_gap::verify_command(std::path::Path::new(&input.root), record)
+    };
+    let (why, reasons) = if rust_gap.is_some() {
+        (
+            format!(
+                "Gap decision {gap_id} is a new PR-local Rust gap with repair route {route_kind}."
+            ),
+            vec![
+                "The gap decision is PR-local stable Rust evidence.",
+                "It is unresolved, repairable, and policy-targeted.",
+                "The repair route and verification command are supplied by the gap ledger.",
+            ],
+        )
+    } else {
+        let mut why =
+            format!("Python preview gap {gap_id} has an advisory repair route: {route_kind}.");
+        if record["verify_cwd"].is_string() {
+            why.push_str(" Run the nested verify command in Git Bash on Windows or Bash on Unix.");
+        }
+        (
+            why,
+            vec![
+                "The ledger ties this PR-local Python gap to the current source and test files.",
+                "The suggested test and verification command are advisory. Gate decisions remain separate.",
+            ],
+        )
+    };
     Some(base_report(
         input,
         inputs,
@@ -678,16 +772,13 @@ fn gap_record_report(
         "actionable",
         "developer",
         action_kind_for_gap_route(&route_kind),
-        Some(selected_from_gap_record(input, record)?),
+        Some(selected_from_gap_record(
+            input.gap_ledger_path.as_deref()?,
+            record,
+        )?),
         &format!("Repair {gap_kind} via {route_kind}"),
-        &format!(
-            "Gap decision {gap_id} is a new PR-local Rust gap with repair route {route_kind}."
-        ),
-        vec![
-            "The gap decision is PR-local stable Rust evidence.",
-            "It is unresolved, repairable, and policy-targeted.",
-            "The repair route and verification command are supplied by the gap ledger.",
-        ],
+        &why,
+        reasons,
         target_from_gap_record(record),
         ActionCommands {
             verify: verify_command,
@@ -903,6 +994,24 @@ fn no_actionable_report(
     inputs: &ActionInputs,
     generated_at: &str,
 ) -> FirstUsefulActionReport {
+    if parsed
+        .gap_ledger
+        .as_ref()
+        .and_then(|ledger| ledger["records"].as_array())
+        .is_some_and(|rows| {
+            rows.iter()
+                .any(|row| python_gap::eligible_python_row(row, std::path::Path::new(&input.root)))
+        })
+    {
+        let why = "The ledger lists a Python repair, but its producer, revision range or named files could not be confirmed for this checkout.";
+        return base_report(input, inputs, generated_at, "stale", "developer", "refresh_evidence", None,
+            "Refresh the Python gap evidence", why, vec![why], None, ActionCommands::default(),
+            evidence(input, "unknown"), Some(ActionFallback {
+                kind: "refresh_evidence".to_string(),
+                summary: Some("Repeat the original check with the same diff and an absolute workspace root, then regenerate the gap decision ledger.".to_string()),
+                missing: None,
+            }), Vec::new(), vec!["Python preview evidence is advisory."]);
+    }
     let warnings = if has_any_input(input) || has_any_parsed(parsed) {
         Vec::new()
     } else {
@@ -1123,6 +1232,7 @@ fn stale_warnings(value: &Value) -> Vec<String> {
 fn first_actionable_gap_record(gap_ledger: &Value) -> Option<&Value> {
     gap_records(gap_ledger).into_iter().find(|record| {
         string_path(record, &["language"]).is_some_and(|value| value == "rust")
+            && record["authority_boundary"] != "preview_advisory_only"
             && string_path(record, &["language_status"]).is_some_and(|value| value == "stable")
             && string_path(record, &["scope"]).is_some_and(|value| value == "pr_local")
             && string_path(record, &["gap_state"]).is_some_and(|value| value == "actionable")
@@ -1164,16 +1274,13 @@ fn gap_records(value: &Value) -> Vec<&Value> {
         .unwrap_or_default()
 }
 
-fn selected_from_gap_record(
-    input: &FirstUsefulActionInput,
-    record: &Value,
-) -> Option<ActionSelected> {
+fn selected_from_gap_record(source_artifact: &str, record: &Value) -> Option<ActionSelected> {
     let repair_route = record.get("repair_route");
     let anchor = record.get("anchor");
     Some(
         ActionSelected {
             source: "gap_ledger".to_string(),
-            source_artifact: input.gap_ledger_path.clone()?,
+            source_artifact: source_artifact.to_owned(),
             seam_id: None,
             seam_kind: string_path(record, &["evidence_class"]),
             path: string_from_sources(&[(anchor, &["file"]), (repair_route, &["target_file"])]),

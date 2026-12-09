@@ -570,13 +570,9 @@ fn parse_close_options(args: &[String]) -> Result<CloseOptions, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
 
     fn fixture_root(name: &str) -> Result<PathBuf, String> {
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|error| error.to_string())?
-            .as_nanos();
+        let stamp = crate::tests::unique_temp_suffix();
         let root = std::env::temp_dir().join(format!("ripr-{name}-{stamp}"));
         fs::create_dir_all(root.join("docs/specs")).map_err(|error| error.to_string())?;
         Ok(root)

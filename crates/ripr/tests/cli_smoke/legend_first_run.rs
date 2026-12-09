@@ -9,6 +9,9 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 const LEGEND: &str = "Stages (static evidence)";
 const POINTER: &str = "Terms: rerun with `--legend`";
+/// Heading of the full legend block, printed once after the top finding and
+/// its routes (#10481); the digest itself always keeps the `POINTER` line.
+const BLOCK: &str = "\n  Evidence terms:\n";
 const FANOUT_DRIFT: &str = "ripr: --output-dir input drift: diff, config, source, suppression, date or rendering environment changed; retry on stable inputs";
 
 fn workspace(label: &str) -> TestResult<(std::path::PathBuf, DeclaredHunkScratch)> {
@@ -55,22 +58,36 @@ fn legend_prints_on_the_first_run_then_collapses_to_a_pointer() -> TestResult {
 
     let first = check(&project, &[])?;
     assert!(first.contains(LEGEND), "{first}");
-    assert!(!first.contains(POINTER), "{first}");
+    assert!(first.contains(BLOCK), "{first}");
+    // The digest keeps the pointer beside the evidence; the full block follows
+    // the drill-down routes rather than sitting between finding and next step.
+    let pointer_at = first
+        .find(POINTER)
+        .ok_or("first run lost the Terms pointer")?;
+    let next_at = first
+        .find("\nNext: ")
+        .ok_or("first run lost the Next: routes")?;
+    let block_at = first
+        .find(BLOCK)
+        .ok_or("first run lost the Evidence terms block")?;
+    assert!(pointer_at < next_at && next_at < block_at, "{first}");
     assert!(marker.is_file(), "first run must record the legend as seen");
 
     let second = check(&project, &[])?;
     assert!(!second.contains(LEGEND), "{second}");
     assert!(second.contains(POINTER), "{second}");
-    // Only the eleven legend lines became one line; the finding is unchanged.
+    assert!(!second.contains(BLOCK), "{second}");
+    // Only the Evidence terms block (its heading and eleven legend lines) is
+    // dropped; the finding and its pointer line are unchanged.
     assert_eq!(
-        first.lines().count() - 10,
+        first.lines().count() - 12,
         second.lines().count(),
-        "legend must collapse by exactly ten lines"
+        "later runs must drop exactly the twelve-line legend block"
     );
 
     let forced = check(&project, &["--legend"])?;
     assert!(forced.contains(LEGEND), "{forced}");
-    assert!(!forced.contains(POINTER), "{forced}");
+    assert!(forced.contains(BLOCK), "{forced}");
     // #15336: the forced legend does not gloss the reached buckets as proof
     // that a test reaches the change.
     assert!(
@@ -179,7 +196,7 @@ fn fanout_members_keep_the_full_legend_and_record_no_first_run() -> TestResult {
     for label in ["first", "second"] {
         let human = fanout_human(&project, label, |label| run_fanout(&project, label))?;
         assert!(human.contains(LEGEND), "{label}: {human}");
-        assert!(!human.contains(POINTER), "{label}: {human}");
+        assert!(human.contains(BLOCK), "{label}: {human}");
     }
     assert!(
         !project.join("target/ripr/legend-seen").exists(),
@@ -244,7 +261,7 @@ fn a_directory_at_the_marker_path_is_not_proof_the_legend_was_shown() -> TestRes
     for _ in 0..2 {
         let out = check(&project, &[])?;
         assert!(out.contains(LEGEND), "{out}");
-        assert!(!out.contains(POINTER), "{out}");
+        assert!(out.contains(BLOCK), "{out}");
     }
     assert!(marker.is_dir());
     Ok(())
@@ -274,7 +291,7 @@ fn an_unwritable_output_tree_shows_the_full_legend_every_run() -> TestResult {
         );
         let out = String::from_utf8(output.stdout)?;
         assert!(out.contains(LEGEND), "{out}");
-        assert!(!out.contains(POINTER), "{out}");
+        assert!(out.contains(BLOCK), "{out}");
     }
     assert!(project.join("target/ripr").is_file());
     Ok(())
