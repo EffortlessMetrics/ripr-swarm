@@ -8240,11 +8240,14 @@ fn input_row_completes<'a>(
             };
             if test.syntax().descendants().any(|node| {
                 ast::Use::can_cast(node.kind())
-                    || ast::MacroCall::cast(node.clone())
-                        .is_some_and(|call| macro_takes_binding(&call, &name))
+                    || ast::MacroCall::cast(node.clone()).is_some_and(|call| {
+                        macro_takes_binding(&call, name.trim_start_matches("r#"))
+                    })
                     || ast::AnyHasName::cast(node)
                         .and_then(|named| named.name())
-                        .is_some_and(|bound| bound.text() == name)
+                        .is_some_and(|bound| {
+                            bound.text().trim_start_matches("r#") == name.trim_start_matches("r#")
+                        })
             }) {
                 return false;
             }
@@ -8254,7 +8257,11 @@ fn input_row_completes<'a>(
             let mut helpers = scope
                 .children()
                 .filter_map(ast::Fn::cast)
-                .filter(|function| function.name().is_some_and(|bound| bound.text() == name));
+                .filter(|function| {
+                    function.name().is_some_and(|bound| {
+                        bound.text().trim_start_matches("r#") == name.trim_start_matches("r#")
+                    })
+                });
             let Some(helper) = helpers.next() else {
                 return false;
             };
@@ -8284,7 +8291,7 @@ fn input_row_completes<'a>(
                 .syntax()
                 .descendants()
                 .filter_map(ast::MacroCall::cast)
-                .any(|call| macro_takes_binding(&call, &name))
+                .any(|call| macro_takes_binding(&call, name.trim_start_matches("r#")))
             {
                 return false;
             }
@@ -8292,7 +8299,9 @@ fn input_row_completes<'a>(
                 .syntax()
                 .descendants()
                 .filter_map(|node| ast::AnyHasName::cast(node)?.name())
-                .filter(|bound| bound.text() == name)
+                .filter(|bound| {
+                    bound.text().trim_start_matches("r#") == name.trim_start_matches("r#")
+                })
                 .count()
                 != 1
             {
@@ -8304,7 +8313,7 @@ fn input_row_completes<'a>(
                 .filter_map(ast::LetStmt::cast)
                 .filter(|binding| {
                     matches!(binding.pat(), Some(ast::Pat::IdentPat(p)) if p.mut_token().is_none()
-                    && p.name().is_some_and(|bound| bound.text() == name))
+                    && p.name().is_some_and(|bound| bound.text().trim_start_matches("r#") == name.trim_start_matches("r#")))
                 });
             let Some(binding) = bindings.next() else {
                 return false;

@@ -1498,6 +1498,10 @@ fn an_unread_multiplier_input_stays_weak_without_claiming_equal_values() -> Resu
             "for i in [4, stop()] { assert_eq!(f(i), 8); }",
         ),
         (
+            "fn zero() -> u32 { 0 }",
+            "let r#zero = || std::process::exit(0); for i in [4, zero()] { assert_eq!(f(i), 8); }",
+        ),
+        (
             "macro_rules! stop { () => { return } }",
             "for i in [4, stop!()] { assert_eq!(f(i), 8); }",
         ),
