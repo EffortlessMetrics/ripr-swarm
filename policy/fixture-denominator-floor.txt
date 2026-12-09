@@ -1478,6 +1478,8 @@ golden fixtures/invisible_change_qualified_owner_call/expected human-full.txt hu
 golden fixtures/invisible_change_relational_sibling/expected human-full.txt human.txt
 golden fixtures/javascript_awaited_registration/expected human.txt
 golden fixtures/javascript_chained_member_function_partial/expected human-full.txt human.txt
+golden fixtures/javascript_commonjs_entered_branch/expected human-full.txt human.txt
+golden fixtures/javascript_commonjs_untaken_branch/expected human-full.txt human.txt
 golden fixtures/javascript_js_preview/expected human.txt
 golden fixtures/javascript_jsx_preview/expected human.txt
 golden fixtures/javascript_mock_count_arguments/expected human-full.txt human.txt
