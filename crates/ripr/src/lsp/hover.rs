@@ -14,6 +14,7 @@ use crate::output::agent_seam_packets::{
 };
 use crate::output::first_useful_action::DEFAULT_FIRST_USEFUL_ACTION_OUT;
 use crate::output::human::{plain_observation_wording, plain_stop_condition};
+use crate::output::markdown::code_span;
 use crate::output::placeholder_assertion::fill_in_note_line;
 use crate::output::preview_actionability::{PreviewActionability, preview_actionability_for};
 use crate::output::typescript_packet_projection::typescript_gap_record_for;
@@ -260,9 +261,9 @@ fn other_removed_code_note(others: &[&Finding]) -> Option<String> {
     for (line, finding) in removed.iter().take(MAX_LINE_HOVER_FINDINGS) {
         lines.push(format!(
             "- old line {line}: {} ({}, finding {})",
-            markdown_code_span(&finding.probe.expression),
-            markdown_code_span(finding.class.as_str()),
-            markdown_code_span(&finding.id)
+            code_span(&finding.probe.expression),
+            code_span(finding.class.as_str()),
+            code_span(&finding.id)
         ));
     }
     if removed.len() > MAX_LINE_HOVER_FINDINGS {
@@ -272,38 +273,6 @@ fn other_removed_code_note(others: &[&Finding]) -> Option<String> {
         ));
     }
     Some(lines.join("\n"))
-}
-
-/// `text` as a CommonMark code span that cannot end early (#18014): the
-/// delimiter is one backtick longer than the longest backtick run inside, and
-/// text that starts or ends with a backtick gets the padding space CommonMark
-/// strips back off. Text without backticks renders as the single-backtick
-/// span it always did. Line breaks collapse to spaces, as a span would render
-/// them.
-fn markdown_code_span(text: &str) -> String {
-    let text = text.replace(['\r', '\n'], " ");
-    let mut longest = 0usize;
-    let mut run = 0usize;
-    for ch in text.chars() {
-        if ch == '`' {
-            run += 1;
-            longest = longest.max(run);
-        } else {
-            run = 0;
-        }
-    }
-    let fence = "`".repeat(longest + 1);
-    // CommonMark strips one space from each side when both are present, so
-    // text that begins and ends with a space needs a pad to survive.
-    let pad = if text.starts_with('`')
-        || text.ends_with('`')
-        || (text.starts_with(' ') && text.ends_with(' '))
-    {
-        " "
-    } else {
-        ""
-    };
-    format!("{fence}{pad}{text}{pad}{fence}")
 }
 
 /// Bound on findings rendered in one line hover; the rest are counted.
