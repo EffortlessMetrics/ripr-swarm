@@ -650,3 +650,14 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — decimal_field_observer_non_member_access (55)
+
+Reason:
+RIPR-SPEC-0122: Hidden rows name the old line of removed code (#17421)
+
+Command:
+`cargo xtask goldens bless decimal_field_observer_non_member_access --reason "..."`
+
+Updated:
+- `expected/human.txt`
