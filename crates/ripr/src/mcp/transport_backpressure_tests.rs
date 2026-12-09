@@ -907,7 +907,7 @@ fn a_late_cancel_for_a_finished_refresh_never_reaches_the_next_one() {
     state.publish(Some(request_id(1)), first.clone());
     state.clear(Some(&request_id(1)));
     assert!(state.token.is_none() && state.running.is_none());
-    state.request(&request_id(1));
+    state.request(&request_id(1), &[request_id(1)]);
     assert!(
         !cancelled(&first),
         "a cleared attempt's token is not cancelled"
@@ -918,29 +918,50 @@ fn a_late_cancel_for_a_finished_refresh_never_reaches_the_next_one() {
         !cancelled(&second),
         "refresh 2 inherited refresh 1's cancel"
     );
-    state.request(&request_id(2));
+    state.request(&request_id(2), &[request_id(2)]);
     assert!(
         cancelled(&second),
         "a cancel naming the running refresh stops it"
     );
 }
 
-/// Recorded cancels whose handler never ran stay bounded, and a re-admitted
-/// id starts clean.
+/// Recorded cancels whose handler never ran stay bounded, a record for an id
+/// no longer admitted cannot evict a live one, and a re-admitted id starts
+/// clean.
 #[test]
 fn recorded_cancels_are_bounded_and_forgotten_on_readmission() {
     let attempt_cancel = AttemptCancel::default();
+    let recorded = |attempt_cancel: &AttemptCancel| {
+        attempt_cancel
+            .lock()
+            .map(|state| state.requested.clone())
+            .unwrap_or_default()
+    };
+    // Leftovers: each id was admitted when its cancel arrived, then released.
     for id in 0..10 {
-        cancel_refresh(&attempt_cancel, &request_id(id));
+        cancel_refresh(&attempt_cancel, &request_id(id), &[request_id(id)]);
     }
-    forget_recorded_cancel(&attempt_cancel, &request_id(9));
-    let recorded = attempt_cancel
-        .lock()
-        .map(|state| state.requested.clone())
-        .unwrap_or_default();
+    // Two live refreshes are admitted; 20 is cancelled before its handler runs.
+    let live = [request_id(20), request_id(21)];
+    cancel_refresh(&attempt_cancel, &request_id(20), &live);
     assert_eq!(
-        recorded,
-        vec![request_id(6), request_id(7), request_id(8)],
-        "the cap keeps the newest ids and re-admission forgets its own"
+        recorded(&attempt_cancel),
+        vec![request_id(20)],
+        "records for released ids are dropped before a live one is recorded"
+    );
+    for id in 30..40 {
+        let mut admitted = live.to_vec();
+        admitted.push(request_id(id));
+        cancel_refresh(&attempt_cancel, &request_id(id), &admitted);
+    }
+    assert!(
+        recorded(&attempt_cancel).contains(&request_id(20)),
+        "the live record survives later cancels"
+    );
+    assert!(recorded(&attempt_cancel).len() <= MAX_RECORDED_CANCELS);
+    forget_recorded_cancel(&attempt_cancel, &request_id(20));
+    assert!(
+        !recorded(&attempt_cancel).contains(&request_id(20)),
+        "re-admission forgets its own id"
     );
 }

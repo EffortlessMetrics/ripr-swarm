@@ -312,8 +312,13 @@ impl AttemptCancelState {
         }
     }
     /// Stops the attempt for `id` when its handler is running, otherwise
-    /// records the request for its handler to apply at publication.
-    fn request(&mut self, id: &RequestId) {
+    /// records the request for its handler to apply at publication. Records
+    /// for ids no longer `admitted` are dropped first, so leftovers (a cancel
+    /// read while a finished refresh's reply flushed, or a request the SDK
+    /// dropped) cannot evict a live record.
+    fn request(&mut self, id: &RequestId, admitted: &[RequestId]) {
+        self.requested
+            .retain(|recorded| admitted.contains(recorded));
         if self.running.as_ref() == Some(id) {
             if let Some(token) = &self.token {
                 let _recorded =
@@ -334,9 +339,9 @@ impl AttemptCancelState {
 /// the attempt settles as a failed (cancelled) attempt that commits nothing.
 /// When its handler has not published a token yet the request is recorded
 /// and applied at publication. Callers pass only admitted refresh ids.
-fn cancel_refresh(attempt_cancel: &AttemptCancel, id: &RequestId) {
+fn cancel_refresh(attempt_cancel: &AttemptCancel, id: &RequestId, admitted: &[RequestId]) {
     if let Ok(mut state) = attempt_cancel.lock() {
-        state.request(id);
+        state.request(id, admitted);
     }
 }
 /// Input ended: stop the running attempt and every admitted refresh that has
@@ -352,7 +357,7 @@ fn cancel_on_end_of_input(
                 token.cancel(crate::analysis::cancellation::AnalysisAbortKind::Cancelled);
         }
         for id in admitted {
-            state.request(id);
+            state.request(id, admitted);
         }
     }
 }
@@ -872,10 +877,11 @@ impl<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send + 'static> Transp
                                 // Only the running refresh's own cancellation
                                 // stops the analysis (#18022); a cancel naming
                                 // any other request leaves it running.
+                                let admitted = self.admission.admitted_refreshes();
                                 if let Some(id) = &cancelled
-                                    && self.admission.admitted_refreshes().contains(id)
+                                    && admitted.contains(id)
                                 {
-                                    cancel_refresh(&self.attempt_cancel, id);
+                                    cancel_refresh(&self.attempt_cancel, id, &admitted);
                                 }
                                 self.admission.complete(cancelled)
                             }
