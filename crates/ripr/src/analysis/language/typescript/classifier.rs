@@ -11673,7 +11673,7 @@ pub(crate) fn classify_resolved_owner(
     let related_count = related.len();
     let reach_summary = if named_object_site.is_some() {
         format!(
-            "{} named-object reference(s) in test registrations point to `{}`; {} related test(s) have an indexed title.",
+            "{} named-object reference(s) in test registrations point to `{}`. The analyzer linked {} indexed test title(s).",
             context.named_object_sites.len(),
             owner.name,
             related_count
