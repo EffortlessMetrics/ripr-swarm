@@ -111,7 +111,7 @@ reports no runtime outcomes; a real mutation runner confirms later.
 | [`ripr feedback record`](#feedback-record) | Record one local usefulness-feedback receipt. | public |
 | [`ripr first-action`](#first-action) | Project the first useful action from review and evidence artifacts. | public |
 | [`ripr first-pr`](#first-pr) | Summarize what to fix in one PR from existing ripr reports. | public |
-| [`ripr gate`](#gate) | Show the gate command surface. | public |
+| [`ripr gate`](#gate) | Show gate help, or evaluate evidence when given evaluator flags. | public |
 | [`ripr gate check`](#gate) | Fail CI on new gaps in this diff with one command. | public |
 | [`ripr gate evaluate`](#gate) | Evaluate advisory gate modes over PR guidance. | public |
 | [`ripr help`](#help) | Route to per-command options, the exhaustive reference, and the versioned machine catalog. | public |
