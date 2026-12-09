@@ -218,6 +218,9 @@ Test discovery:
   statically lacks pytest, and `medium` when its layout cannot be read
   statically (system site-packages included, ambiguous `lib/python3.X`); the
   fact rides as `suggested_verify_venv_pytest: present|missing|unknown`.
+  On Windows, a project `.venv/Scripts/python.exe` or `venv/Scripts/python.exe`
+  caps the suggested PATH pytest command at `medium` because PATH may select
+  a different interpreter from the project venv (#17657).
   With no project venv the command keeps PATH `python` at its existing
   confidence: a static producer cannot know whether system Python has pytest,
   and a runtime probe would make reports and goldens host-dependent, so

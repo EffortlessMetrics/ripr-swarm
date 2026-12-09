@@ -13,6 +13,8 @@
 //!   pytest lives in.
 //! - When that venv statically lacks pytest, or its layout cannot be read
 //!   statically, the route confidence drops below `high`.
+//! - A Windows-layout project venv caps a PATH pytest command at medium.
+//!   The selected PATH interpreter may differ from the project interpreter.
 //! - With no project venv nothing changes: the command keeps PATH `python` at
 //!   its existing confidence. A static producer cannot know whether system
 //!   Python has pytest, and a probe would make reports host-dependent;
@@ -538,7 +540,24 @@ pub(super) struct PytestVerifyInterpreter {
 
 impl PytestVerifyInterpreter {
     fn at(root: &Path) -> Self {
+        if cfg!(windows) {
+            return Self::windows_at(root);
+        }
         Self::from_facts(project_venv_python(root), project_venv_pytest(root))
+    }
+
+    fn windows_at(root: &Path) -> Self {
+        let has_venv = [".venv/Scripts/python.exe", "venv/Scripts/python.exe"]
+            .iter()
+            .any(|path| root.join(path).is_file());
+        Self {
+            venv_python: None,
+            pytest: if has_venv {
+                VenvPytest::Unknown
+            } else {
+                VenvPytest::NoVenv
+            },
+        }
     }
 
     fn from_facts(venv_python: Option<&'static str>, pytest: VenvPytest) -> Self {
@@ -578,6 +597,14 @@ impl PytestVerifyInterpreter {
     /// an already-rewritten command no longer starts with PATH `python`.
     fn rewrite_evidence(&self, evidence: &mut Vec<String>, foreign: &[usize]) {
         let Some(venv_python) = self.venv_python else {
+            if self.pytest == VenvPytest::Unknown
+                && evidence
+                    .iter()
+                    .filter_map(|line| line.strip_prefix(SUGGESTED))
+                    .any(|command| command.starts_with(PATH_PYTEST))
+            {
+                cap_confidence(evidence, "medium");
+            }
             return;
         };
         let mut suggested = false;
