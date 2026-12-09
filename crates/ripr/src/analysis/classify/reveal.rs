@@ -1187,7 +1187,113 @@ fn twin_std_name(word: &str) -> bool {
             | "into_iter"
             | "unwrap"
             | "len"
+            | "expect"
+            | "unwrap_or"
+            | "unwrap_or_default"
+            | "cloned"
+            | "copied"
+            | "rev"
+            | "as_slice"
+            | "as_ref"
+            | "parse"
+            | "try_into"
     )
+}
+
+/// Std methods that dispatch to a crate trait impl under another name
+/// (`collect` runs `FromIterator::from_iter`, `into` runs `From::from`).
+/// A crate body under that name must also be owner-free.
+fn twin_dispatched_names(word: &str) -> &'static [&'static str] {
+    match word {
+        "collect" => &["from_iter"],
+        "into" => &["from"],
+        "try_into" => &["try_from"],
+        "parse" => &["from_str"],
+        "to_string" => &["fmt"],
+        _ => &[],
+    }
+}
+
+/// Std macros whose expansion never runs a crate function by itself.
+fn twin_std_macro(word: &str) -> bool {
+    matches!(
+        word,
+        "vec"
+            | "format"
+            | "assert"
+            | "assert_eq"
+            | "assert_ne"
+            | "debug_assert"
+            | "debug_assert_eq"
+            | "debug_assert_ne"
+            | "println"
+            | "print"
+            | "eprintln"
+            | "eprint"
+            | "write"
+            | "writeln"
+            | "matches"
+            | "panic"
+            | "unreachable"
+            | "todo"
+            | "unimplemented"
+            | "concat"
+            | "stringify"
+    )
+}
+
+/// Whether the identifier ending at `to` is a macro invocation (`name!`, not
+/// `name != x`).
+fn twin_macro_call(text: &str, to: usize) -> bool {
+    let after = text[to..].trim_start();
+    after.starts_with('!') && !after.starts_with("!=")
+}
+
+/// The operator-trait methods an expression's operators may dispatch to
+/// (`d += x` runs `AddAssign::add_assign`, `b << x` runs `Shl::shl`). Over-
+/// approximates: a reference `&` also asks for `bitand`, which only matters
+/// when the crate declares such a body that reaches the owner.
+fn twin_operator_methods(text: &str) -> Vec<&'static str> {
+    const COMPOUND: [(&str, &str); 10] = [
+        ("<<=", "shl_assign"),
+        (">>=", "shr_assign"),
+        ("+=", "add_assign"),
+        ("-=", "sub_assign"),
+        ("*=", "mul_assign"),
+        ("/=", "div_assign"),
+        ("%=", "rem_assign"),
+        ("^=", "bitxor_assign"),
+        ("&=", "bitand_assign"),
+        ("|=", "bitor_assign"),
+    ];
+    const BINARY: [(&str, &[&str]); 11] = [
+        ("<<", &["shl"]),
+        (">>", &["shr"]),
+        ("+", &["add"]),
+        ("-", &["sub", "neg"]),
+        ("*", &["mul", "deref", "deref_mut"]),
+        ("/", &["div"]),
+        ("%", &["rem"]),
+        ("^", &["bitxor"]),
+        ("&", &["bitand"]),
+        ("|", &["bitor"]),
+        ("[", &["index", "index_mut"]),
+    ];
+    let mut methods = Vec::new();
+    for (op, method) in COMPOUND {
+        if text.contains(op) {
+            methods.push(method);
+        }
+    }
+    for (op, names) in BINARY {
+        if text.contains(op) {
+            methods.extend_from_slice(names);
+        }
+    }
+    if text.replace("!=", "").contains('!') {
+        methods.push("not");
+    }
+    methods
 }
 
 /// A `.` or `::` path or field step before a token, but not a `..` range or
@@ -1302,13 +1408,19 @@ impl TwinIndependence<'_> {
         }
         // A method called in a statement that touches the binding may run the
         // owner (`d.extend(x)` with `fn extend(&mut self, x) { self.add(x) }`).
+        // So may an operator overload (`d += x`, `d << x`) or a crate macro
+        // (`fill!(d, x)`) whose expansion ripr cannot read.
         let method_free = after_decl.split(';').all(|stmt| {
             !mentions(stmt, binding)
-                || twin_tokens(stmt).into_iter().all(|(from, to)| {
+                || (twin_tokens(stmt).into_iter().all(|(from, to)| {
+                    let word = &stmt[from..to];
+                    if twin_macro_call(stmt, to) {
+                        return twin_std_macro(word);
+                    }
                     let method = stmt[..from].trim_end().ends_with('.')
                         && stmt[to..].trim_start().starts_with('(');
-                    !method || self.callee_owner_free(&stmt[from..to], None, 0)
-                })
+                    !method || self.callee_owner_free(word, None, 0)
+                }) && self.operators_owner_free(stmt))
         });
         if !method_free {
             return false;
@@ -1426,21 +1538,56 @@ impl TwinIndependence<'_> {
             bodies = self.bodies(name);
         }
         if bodies.is_empty() {
-            return twin_std_name(name);
+            // A std method may still run a crate trait impl under another
+            // name (`collect` runs `from_iter`).
+            return twin_std_name(name)
+                && twin_dispatched_names(name)
+                    .iter()
+                    .all(|dispatched| self.named_bodies_owner_free(dispatched, depth, stack));
         }
         if depth >= 2 {
             return false;
         }
         stack.push(key);
-        let free = bodies.iter().all(|body| {
+        let free = self.bodies_owner_free(&bodies, depth, stack);
+        stack.pop();
+        free
+    }
+
+    /// Whether every crate body named `name` (an operator or a dispatched
+    /// trait method) is free of the owner; no such body is free.
+    fn named_bodies_owner_free(&self, name: &str, depth: usize, stack: &mut Vec<String>) -> bool {
+        if stack.iter().any(|key| key == name) {
+            return true;
+        }
+        let bodies = self.bodies(name);
+        if bodies.is_empty() {
+            return true;
+        }
+        if depth >= 2 {
+            return false;
+        }
+        stack.push(name.to_string());
+        let free = self.bodies_owner_free(&bodies, depth, stack);
+        stack.pop();
+        free
+    }
+
+    /// Whether `bodies` never name the owner, call only owner-free functions,
+    /// invoke only std macros and use only owner-free operator overloads.
+    fn bodies_owner_free(&self, bodies: &[String], depth: usize, stack: &mut Vec<String>) -> bool {
+        bodies.iter().all(|body| {
             let masked = mask_comments_and_strings(body);
-            twin_tokens(&masked).into_iter().all(|(from, to)| {
+            let calls_free = twin_tokens(&masked).into_iter().all(|(from, to)| {
                 let word = &masked[from..to];
                 if masked[..from].trim_end().ends_with("fn") {
                     return true;
                 }
                 if word == self.owner {
                     return false;
+                }
+                if twin_macro_call(&masked, to) {
+                    return twin_std_macro(word);
                 }
                 let called = masked[to..].trim_start().starts_with('(');
                 !called
@@ -1450,10 +1597,20 @@ impl TwinIndependence<'_> {
                         depth + 1,
                         stack,
                     )
-            })
-        });
-        stack.pop();
-        free
+            });
+            calls_free
+                && twin_operator_methods(&masked)
+                    .into_iter()
+                    .all(|method| self.named_bodies_owner_free(method, depth + 1, stack))
+        })
+    }
+
+    /// Whether every operator overload `text` may dispatch to is owner-free.
+    fn operators_owner_free(&self, text: &str) -> bool {
+        let mut stack = Vec::new();
+        twin_operator_methods(text)
+            .into_iter()
+            .all(|method| self.named_bodies_owner_free(method, 0, &mut stack))
     }
 
     /// Whether a right-hand side is a struct literal, `vec![..]` or a call
@@ -1465,6 +1622,7 @@ impl TwinIndependence<'_> {
         if rhs.is_empty()
             || !first.is_some_and(|ch| ch.is_alphabetic() || ch == '_')
             || rhs.contains('|')
+            || !self.operators_owner_free(rhs)
             || twin_tokens(rhs).iter().any(|&(from, to)| {
                 matches!(
                     &rhs[from..to],
@@ -1479,7 +1637,10 @@ impl TwinIndependence<'_> {
             let word = &rhs[from..to];
             let before = rhs[..from].trim_end();
             let after = rhs[to..].trim_start();
-            if after.starts_with('!') || word.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+            if twin_macro_call(rhs, to) {
+                return twin_std_macro(word);
+            }
+            if word.chars().next().is_some_and(|c| c.is_ascii_digit()) {
                 return true;
             }
             if after.starts_with('(') {

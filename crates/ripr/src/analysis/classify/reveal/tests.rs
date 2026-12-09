@@ -8861,3 +8861,56 @@ fn a_same_named_method_on_another_type_does_not_hide_a_twin() {
         &["c"]
     ));
 }
+
+/// #18003 publisher review: operator overloads, std methods that dispatch to
+/// a crate trait impl under another name, and crate macros may all run the
+/// owner out of sight.
+#[test]
+fn operators_dispatched_traits_and_crate_macros_reach_the_owner() {
+    let lib: &[(&str, &str)] = &[
+        (
+            "add_assign",
+            "fn add_assign(&mut self, x: u32) { self.add(x); }",
+        ),
+        (
+            "shl",
+            "fn shl(mut self, x: u32) -> Bag { self.add(x); self }",
+        ),
+        (
+            "from_iter",
+            "fn from_iter<I>(i: I) -> Bag { let mut b = Bag::new(); for x in i { b.add(x); } b }",
+        ),
+        (
+            "from",
+            "fn from(x: u32) -> Bag { let mut b = Bag::new(); b.add(x); b }",
+        ),
+        (
+            "via_macro",
+            "fn via_macro(x: u32) -> Bag { let mut b = Bag::new(); fill_m!(b, x); b }",
+        ),
+        (
+            "via_op",
+            "fn via_op(x: u32) -> Bag { let mut b = Bag::new(); b += x; b }",
+        ),
+    ];
+    let bad = |lines: &str| !twin_independent(lines, "d", lib, &["c"]);
+    assert!(bad("    let mut d = Bag::new();\n    d += 20;"));
+    assert!(bad("    let d = Bag::new() << 20;"));
+    assert!(bad("    let d: Bag = vec![20].into_iter().collect();"));
+    assert!(bad("    let d: Bag = 20.into();"));
+    assert!(bad("    let d = via_macro(20);"));
+    assert!(bad("    let d = via_op(20);"));
+    assert!(bad("    let mut d = Bag::new();\n    fill_m!(d, 20);"));
+    assert!(bad("    let d = bag![20];"));
+    // Without such impls the same shapes stay independent.
+    let ok = |lines: &str| twin_independent(lines, "d", &[], &["c"]);
+    assert!(ok("    let mut d = Bag::new();\n    d.items.push(20 + 0);"));
+    assert!(ok(
+        "    let d = Bag { items: vec![20].into_iter().collect() };"
+    ));
+    assert!(ok("    let d = Bag { items: vec![20] }.clone();"));
+    assert!(ok(
+        "    let d = Some(Bag { items: vec![20] }).expect(\"ok\");"
+    ));
+    assert!(ok("    let d = Bag { items: format!(\"x\").into() };"));
+}

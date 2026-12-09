@@ -197,9 +197,19 @@ only owner-free callees (two levels deep; beyond that it is unresolved). A
 callee with no body in the crate (an import alias `use pa::make_bag as mb`, an
 external or trait-provided function) is unresolved, except an explicit std
 allow-list (`new`, `default`, `from`, `with_capacity`, `from_iter`, `Some`,
-`Ok`, `Err`, `to_string`, `to_owned`, `into`, `to_vec`, `clone` and common
-collection mutators); a call through a local closure is unresolved too, also
-when it receives a `&mut` borrow of the twin. Every argument
+`Ok`, `Err`, `to_string`, `to_owned`, `into`, `to_vec`, `clone`, `expect`,
+`unwrap_or`, `parse` and common collection mutators); a call through a local
+closure is unresolved too, also when it receives a `&mut` borrow of the twin.
+A std method that dispatches to a crate trait impl under another name
+(`collect` runs `from_iter`, `into` runs `from`, `parse` runs `from_str`) is
+owner-free only when every same-crate body of that name is. An operator that
+touches the twin, in the test or in a helper body (`d += 20`,
+`Bag::new() << 20`), is judged by every same-crate body of its operator-trait
+method (`add_assign`, `shl`, ...). A macro other than a std macro (`vec!`,
+`format!`, `assert*!`, ...) in the right-hand side, in a statement that touches
+the twin or in a helper body hides its expansion and refuses. A right-hand side
+holding a closure or a value read from a string literal (`"20".parse()`)
+refuses too (an over-narrowing that never credits). Every argument
 and receiver binding and every alias (`let e = d;`) must itself be
 independent, transitively, and not owner-fed. Any later statement that mentions the twin together with an owner-fed binding
 (`std::mem::swap(&mut d, &mut c)`, `mem::replace`, `d.items.extend(c.items..)`,
