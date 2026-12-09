@@ -777,6 +777,17 @@ the `rejects` exact-error override, so neither re-raises it. Owner:
   yields no assertion. In a test registered through a `test` or `it`
   bound to `node:test`, `t.assert.<method>(...)` on the callback's first
   parameter reads as legacy `node:assert` (RIPR-SPEC-0252 rule 1).
+- AVA `t.snapshot(value)` or `t.snapshot(value, message)`, in a test
+  registered through AVA's own `test` import where every mention of the
+  receiver in the test body is a `t.method(...)` call, reads `snapshot` /
+  medium with `typescript_snapshot_discriminator_unresolved`, as an
+  unresolved `toMatchSnapshot()` does. The second argument is a label, not
+  an expected value. AVA's stored `.snap` is a compressed binary file and is
+  not read, so the reading is never strong, with or without snapshot files
+  beside the test; RIPR-SPEC-0258 stays Jest and Vitest only. tape and uvu
+  contexts have no such method and `node:test` spells it
+  `t.assert.snapshot`, so there and with no argument the call yields no
+  assertion. (Amended 2026-12-09, #17566.)
 - `node:assert` / chai `assert`: `strictEqual` and `deepStrictEqual` are
   `exact_value` / strong; `equal` is strong only under a strict module or
   the `strict` export; `deepEqual` is strong unless the module is legacy
