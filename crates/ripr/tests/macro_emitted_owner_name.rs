@@ -97,7 +97,9 @@ fn a_macro_in_the_test_body_that_emits_the_name_is_not_exposed() -> Result<(), S
     let body = format!(
         "macro_rules! def {{ () => {{ fn render(x: i32) -> i32 {{ x }} }} }}\n        def!();\n        {CALLS}"
     );
-    assert_eq!(class_of("", "", &body)?, ExposureClass::WeaklyExposed);
+    // The body-local `fn render` rival is caught by the existing block
+    // bindings route, which reads the call as an unsettled rival.
+    assert_eq!(class_of("", "", &body)?, ExposureClass::InfectionUnknown);
     Ok(())
 }
 
