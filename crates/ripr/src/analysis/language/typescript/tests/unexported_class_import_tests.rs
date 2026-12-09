@@ -163,13 +163,42 @@ fn a_named_commonjs_class_import_follows_the_exported_value() -> Result<(), Stri
             );
         }
     }
-    let returning = finding(
-        "constructor-substitutes-original",
-        "class Other { constructor() { return new Cart(); } total() { return 45; } }\nexports.Cart = Other;",
-        &test_file("const { Cart } = require('../src/cart');", "Cart"),
-    )?;
-    assert_eq!(returning.related_tests.len(), 1);
-    assert_eq!(returning.class, ExposureClass::Exposed);
+    for (label, constructor, exposed) in [
+        (
+            "field-initializer",
+            "constructor(n) { this._n = n; }",
+            false,
+        ),
+        (
+            "return-original",
+            "constructor() { return new Cart(); }",
+            true,
+        ),
+        (
+            "restore-original-prototype",
+            "constructor() { Object.setPrototypeOf(this, Cart.prototype); }",
+            true,
+        ),
+    ] {
+        let source = format!(
+            "class Other {{ {constructor} total() {{ return 45; }} }}\nexports.Cart = Other;"
+        );
+        let finding = finding(
+            label,
+            &source,
+            &test_file("const { Cart } = require('../src/cart');", "Cart"),
+        )?;
+        assert_eq!(finding.related_tests.len(), usize::from(exposed), "{label}");
+        assert_eq!(
+            finding.class,
+            if exposed {
+                ExposureClass::Exposed
+            } else {
+                ExposureClass::NoStaticPath
+            },
+            "{label}"
+        );
+    }
     for (label, entry) in [
         ("wrong-class-whole", "module.exports = require('./cart');"),
         (

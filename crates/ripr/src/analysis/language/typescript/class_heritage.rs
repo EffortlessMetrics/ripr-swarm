@@ -267,7 +267,7 @@ pub(crate) fn class_heritage_facts(
 
 /// `true` when `constructor` holds a `return` that is not a bare `return;`.
 /// Text-level, nested functions included: it can only over-report.
-pub(super) fn returns_a_value(constructor: &str) -> bool {
+fn returns_a_value(constructor: &str) -> bool {
     constructor.match_indices("return").any(|(idx, _)| {
         let before = constructor[..idx].chars().next_back();
         let rest = &constructor[idx + "return".len()..];

@@ -106,7 +106,6 @@ impl<'a> oxc_ast_visit::Visit<'a> for ModuleUses {
 pub(super) fn commonjs_reexports(
     relative: &Path,
     body: &[Statement<'_>],
-    source: &str,
     alias_map: Option<&TsAliasMap>,
     workspace_root: &Path,
     uses: &ModuleUses,
@@ -280,7 +279,7 @@ pub(super) fn commonjs_reexports(
     if counts
         .iter()
         .all(|(name, count)| !name.is_empty() && *name != "__proto__" && *count == 1)
-        && let Some(aliases) = plain_class_aliases(body, source)
+        && let Some(aliases) = plain_class_aliases(body)
     {
         out.names_complete = true;
         out.class_aliases = aliases;
@@ -342,7 +341,7 @@ fn proxy_export_target(value: &Expression<'_>) -> bool {
 
 /// Only inert class declarations followed by one plain export write establish
 /// every class binding. A computed key, decorator or initializer can run code.
-fn plain_class_aliases(body: &[Statement<'_>], source: &str) -> Option<Vec<(String, String)>> {
+fn plain_class_aliases(body: &[Statement<'_>]) -> Option<Vec<(String, String)>> {
     let (Statement::ExpressionStatement(write), declarations) = body.split_last()? else {
         return None;
     };
@@ -380,18 +379,8 @@ fn plain_class_aliases(body: &[Statement<'_>], source: &str) -> Option<Vec<(Stri
             return None;
         };
         let target = classes.get(local.name.as_str())?;
-        if key != local.name.as_str() && classes.contains_key(key) {
-            // A constructor may explicitly hand back the original class (or
-            // any other object), so changing the receiver would be unsound.
-            let returns_object = target.body.body.iter().any(|element| {
-                matches!(element, oxc_ast::ast::ClassElement::MethodDefinition(method)
-                    if method.kind == oxc_ast::ast::MethodDefinitionKind::Constructor
-                        && method.value.body.as_ref().is_some_and(|body|
-                            super::class_heritage::returns_a_value(body.span.source_text(source))))
-            });
-            if !returns_object {
-                aliases.push((key.to_owned(), local.name.to_string()));
-            }
+        if key != local.name.as_str() && classes.contains_key(key) && plain_class_receiver(target) {
+            aliases.push((key.to_owned(), local.name.to_string()));
         }
         Some(())
     };
@@ -414,6 +403,50 @@ fn plain_class_aliases(body: &[Statement<'_>], source: &str) -> Option<Vec<(Stri
         _ => return None,
     }
     Some(aliases)
+}
+
+/// A constructor can return another class, rewrite the instance's prototype,
+/// or pass the receiver to code that does either. Follow the class value for
+/// default construction and constructors that only initialize plain fields.
+fn plain_class_receiver(class: &oxc_ast::ast::Class<'_>) -> bool {
+    use oxc_ast::ast::{ClassElement, MethodDefinitionKind};
+
+    let Some(constructor) = class.body.body.iter().find_map(|element| match element {
+        ClassElement::MethodDefinition(method)
+            if method.kind == MethodDefinitionKind::Constructor =>
+        {
+            Some(&method.value)
+        }
+        _ => None,
+    }) else {
+        return true;
+    };
+    let params = &constructor.params;
+    if params.rest.is_some()
+        || params.items.iter().any(|param| {
+            param.initializer.is_some()
+                || !matches!(param.pattern, BindingPattern::BindingIdentifier(_))
+        })
+    {
+        return false;
+    }
+    constructor.body.as_ref().is_some_and(|body| body.statements.iter().all(|statement| {
+        let Statement::ExpressionStatement(write) = statement else { return false };
+        let Expression::AssignmentExpression(assign) = write.expression.get_inner_expression() else { return false };
+        let AssignmentTarget::StaticMemberExpression(member) = &assign.left else { return false };
+        let key = member.property.name.as_str();
+        assign.operator == AssignmentOperator::Assign
+            && matches!(member.object.get_inner_expression(), Expression::ThisExpression(_))
+            && key != "__proto__"
+            && !class.body.body.iter().any(|element| matches!(element,
+                ClassElement::MethodDefinition(method) if !method.r#static && method.key.static_name().as_deref() == Some(key)))
+            && match assign.right.get_inner_expression() {
+                Expression::Identifier(rhs) => params.items.iter().any(|param|
+                    matches!(&param.pattern, BindingPattern::BindingIdentifier(id) if id.name == rhs.name)),
+                Expression::StringLiteral(_) | Expression::NumericLiteral(_) | Expression::BooleanLiteral(_) | Expression::NullLiteral(_) => true,
+                _ => false,
+            }
+    }))
 }
 
 /// Whether a top-level statement reads `this` outside any function or class
