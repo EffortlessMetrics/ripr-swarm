@@ -1,0 +1,1 @@
+crates/ripr/tests/typescript_added_term_early_exit.rs|Command::new|1|typescript-preview|#18186: integration test runs the worktree-built ripr binary against isolated temp TypeScript workspaces to prove an added or dropped additive term earns credit only from a call that passes the owner's earlier return or throw guards; no shell, network, or user-repository mutation.
