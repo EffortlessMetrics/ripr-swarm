@@ -985,10 +985,6 @@
         {
           "type": "expected_class",
           "class": "weakly_exposed"
-        },
-        {
-          "type": "expected_finding_owner",
-          "owner": "python:swallow/fees.py::suppress_fee"
         }
       ]
     },
