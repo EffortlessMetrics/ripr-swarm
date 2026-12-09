@@ -7,6 +7,7 @@ tests = [
   "crates/ripr/src/analysis/language/typescript/tests/commonjs_function_header_tests.rs::exported_block_arrow_header_is_not_a_field_write",
   "crates/ripr/src/analysis/language/typescript/tests/commonjs_function_header_tests.rs::body_edit_under_an_exported_function_expression_stays_exposed",
   "crates/ripr/src/analysis/language/typescript/tests/commonjs_function_header_tests.rs::line_text_reads_an_assigned_function_header_as_a_declaration",
+  "crates/ripr/src/analysis/language/typescript/tests/commonjs_function_header_tests.rs::body_declaration_under_an_assigned_function_keeps_its_reading",
 ]
 fixtures = [
   "fixtures/javascript_module_exports_header_default_filled",

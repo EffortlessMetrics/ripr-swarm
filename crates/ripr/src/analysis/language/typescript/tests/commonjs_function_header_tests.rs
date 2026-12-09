@@ -156,3 +156,32 @@ fn line_text_reads_an_assigned_function_header_as_a_declaration() {
         );
     }
 }
+
+/// Control: a body declaration under an assigned function keeps the field
+/// reading the whole assignment gave it before #17788, so its exact-oracle
+/// credit is unchanged; only the header lines read as a declaration.
+#[test]
+fn body_declaration_under_an_assigned_function_keeps_its_reading() -> Result<(), String> {
+    let test = "const f = require('../src/k.js');\n\ntest('computes', () => {\n  expect(f(2)).toBe(7);\n});\n";
+    for header in [
+        "module.exports = function f(x) {",
+        "module.exports = (x) => {",
+    ] {
+        let source = format!("{header}\n  const y = x * 3;\n  return y + 1;\n}};\n");
+        let finding = finding_at(
+            "cjs-header-body-declaration",
+            &source,
+            2,
+            "  const y = x * 3;",
+            "  const y = x * 4;",
+            test,
+        )?;
+        assert_eq!(
+            finding.probe.family,
+            ProbeFamily::FieldConstruction,
+            "{header}"
+        );
+        assert_eq!(finding.class, ExposureClass::Exposed, "{header}");
+    }
+    Ok(())
+}
