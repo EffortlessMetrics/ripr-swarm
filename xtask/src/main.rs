@@ -46,6 +46,7 @@ mod fixture_contracts;
 mod fixture_expected_classes;
 mod generation_pins;
 mod kani_lane;
+mod parallel_build_dir;
 mod public_proof;
 mod publish_rehearsal;
 mod publish_stage;

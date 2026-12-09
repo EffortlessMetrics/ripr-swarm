@@ -364,6 +364,7 @@ cargo xtask merge-queue capture [--repo <owner/name>] [--out <dir>] [--input <pa
 cargo xtask merge-queue conflicts <new-output-directory> [--input <saved-queue-pages.json>]
 cargo xtask metrics
 cargo xtask module-health [--threshold <n>]
+cargo xtask check-parallel-build-dir
 cargo xtask mutation-calibration [root] --mutants-json <path>
 cargo xtask operator-cockpit
 cargo xtask operator-cockpit-report

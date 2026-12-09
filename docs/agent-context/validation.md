@@ -73,6 +73,60 @@ must `create_dir_all` that root before an exclusive `create_dir` of the child;
 a bare `create_dir` fails with ENOENT and names no path (`agent_stub_compiles`,
 #6712).
 
+## Parallel local Cargo proofs
+
+Two worktrees that compile into one effective Cargo output directory can reuse
+each other's fresh rlibs. Cargo freshness is mtime-based, so an artifact built
+from another worktree's revision can look current and produce phantom
+`E0432`/`E0063`/`E0560` errors or stale passes (#16372, #18026). A shared
+directory on Windows also queues commands behind one file lock that is not
+FIFO, so a deep queue can starve a single waiter for hours.
+
+Allocate one private directory per worktree before the first compile, and bind
+both the final output and the intermediates to it:
+
+```bash
+export CARGO_TARGET_DIR="$HOME/tgt/<worktree-name>"
+export CARGO_BUILD_BUILD_DIR="$CARGO_TARGET_DIR"   # Cargo 1.100; also `build.build-dir`
+cargo xtask check-parallel-build-dir
+```
+
+`CARGO_TARGET_DIR` (or `build.target-dir`) moves the final artifacts.
+Cargo 1.100 also reports a separate `build_directory` for intermediates
+(`CARGO_BUILD_BUILD_DIR` or `build.build-dir`); setting only the target
+directory can leave intermediates shared, and #5036 reproduced a successful
+binary built against a dependency from the wrong worktree that way. Set both to
+the same private directory. Create the workspace-local `target/` directory too
+when the linker temp redirect applies (see above).
+
+`cargo xtask check-parallel-build-dir` is the guard. It reads
+`cargo metadata --format-version 1 --no-deps --offline` (`workspace_root`,
+`target_directory`, `build_directory`) and `git worktree list --porcelain`,
+canonicalizes every path so a symlink or junction is judged by its destination,
+and refuses when the effective target or build directory
+
+- lies inside another registered worktree, including its default `target/`;
+- contains a registered worktree, such as a shared `~/wt`; or
+- lies outside every worktree and its `.ripr-build-dir-owner` marker names a
+  different worktree. A passing external directory is claimed with that marker
+  so a second worktree pointed at it is refused.
+
+Run it in the same environment as the proof, before compiling. It is an
+operator helper and is not part of `cargo xtask precommit`: it spawns
+`cargo metadata` and `git`, and a single checkout has nothing to guard. Its
+negative control is
+`cargo test -p xtask --bin xtask parallel_build_dir`: the control test shows a
+shared directory is accepted when the identity check is replaced by one that
+never matches, and the refusal tests fail in that state.
+
+Limits: the guard sees only worktrees Git has registered and only markers it
+wrote itself, so two unrelated clones sharing an unclaimed external directory
+are not detected until one has claimed it. It does not stop a build that
+overrides the directory after the check. Native Windows (junction aliases,
+runner environment) has not had a leaf run of this procedure; that gap stays
+open on #18026 until one is recorded. Linux symlink aliasing is covered by the
+unit tests.
+
 ## Owned background work
 
 Bind a background command to its task/session handle, candidate identity and
