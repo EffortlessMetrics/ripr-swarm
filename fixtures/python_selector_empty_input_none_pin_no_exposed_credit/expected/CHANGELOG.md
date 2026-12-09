@@ -22,3 +22,14 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — python_selector_empty_input_none_pin_no_exposed_credit (3)
+
+Reason:
+RIPR-SPEC-0122: a Python card that prints no suggested test or verify command no longer points at the printed verify command
+
+Command:
+`cargo xtask goldens bless python_selector_empty_input_none_pin_no_exposed_credit --reason "..."`
+
+Updated:
+- `expected/human.txt`
