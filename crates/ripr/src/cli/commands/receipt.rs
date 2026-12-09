@@ -397,9 +397,9 @@ Options:
   --root PATH           Repository root. Defaults to the current directory, then
                         walks up to the enclosing workspace or package, or the git
                         top level; `--root .` pins this directory. The receipt
-                        binds to the git HEAD at this root; when --current-head is
-                        also provided, the writer rejects a sha that does not
-                        match it. The default receipt path and a relative --out
+                        binds to the git HEAD at this root; --current-head is
+                        compared against the HEAD at this root and a mismatch is
+                        rejected. The default receipt path and a relative --out
                         resolve against this root.
   --out PATH            Write receipt JSON to this path; a relative path resolves
                         against the resolved root. When omitted, writes to
