@@ -1197,6 +1197,12 @@ fn twin_std_name(word: &str) -> bool {
             | "as_ref"
             | "parse"
             | "try_into"
+            | "clear"
+            | "truncate"
+            | "pop"
+            | "sort"
+            | "dedup"
+            | "reverse"
     )
 }
 
