@@ -1703,6 +1703,45 @@ fn sharded_hosted_tests_keep_the_one_command_selection() {
 }
 
 #[test]
+fn perl_continuation_requires_green_rust_only_for_merge_groups() {
+    let job = job_body(SHARDS, "rust-test-shard").unwrap();
+    let steps: Vec<_> = job.split("\n      - ").skip(1).collect();
+    let position = |id| {
+        steps
+            .iter()
+            .position(|step| step_id(step) == Some(id))
+            .unwrap()
+    };
+    let rust = position("rust-test-shard");
+    let upload = steps
+        .iter()
+        .position(|step| step.starts_with("name: Upload shard results\n"))
+        .unwrap();
+    let current = position("queue-perl-current");
+    let perl = position("perl-lib-tests");
+    assert!(rust < upload && upload < current && current < perl);
+    assert!(steps[rust].contains("          exit \"$test_exit\""));
+    assert!(steps[upload].contains("        if: ${{ !cancelled() }}"));
+    let guard = "matrix.shard == 1 && !cancelled() && steps.queue-build-current.outcome != 'failure' && steps.queue-test-current.outcome != 'failure' && (github.event_name != 'merge_group' || steps.rust-test-shard.outcome == 'success')";
+    for (step, suffix) in [
+        (current, ""),
+        (perl, " && steps.queue-perl-current.outcome == 'success'"),
+    ] {
+        let expected = format!("        if: ${{{{ {guard}{suffix} }}}}");
+        assert_eq!(
+            steps[step]
+                .lines()
+                .find(|line| line.starts_with("        if: ")),
+            Some(expected.as_str())
+        );
+    }
+    assert!(steps[perl].lines().any(|line| line
+        == "        run: cargo test -p ripr --lib --locked --features lang-perl -- perl"));
+    assert!(!steps[perl].contains("continue-on-error:"));
+    assert!(ROUTED.contains("elif [ \"$GITHUB_TESTS_RESULT\" != \"success\" ]; then status=fail"));
+}
+
+#[test]
 fn sharded_hosted_tests_reject_legacy_and_mixed_partition_commands() {
     for mode in ["count", "slice"] {
         for (label, command) in [
