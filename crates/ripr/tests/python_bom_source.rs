@@ -24,8 +24,7 @@ const BOM: &str = "\u{feff}";
 /// returned: the change is reached under an exact-value check that cannot see it.
 const TABLE_OLD: &str = "RATE_TABLE = {\"gold\": 10, \"silver\": 5}\n\n\ndef lookup(tier):\n    return RATE_TABLE.get(tier, 0)\n";
 const TABLE_NEW: &str = "RATE_TABLE = {\"gold\": 10, \"silver\": 5}\n\n\ndef lookup(tier):\n    return RATE_TABLE.get(tier, 1)\n";
-const TABLE_TEST: &str =
-    "from fx.rates import lookup\n\n\ndef test_lookup_silver():\n    assert lookup(\"silver\") == 5\n";
+const TABLE_TEST: &str = "from fx.rates import lookup\n\n\ndef test_lookup_silver():\n    assert lookup(\"silver\") == 5\n";
 
 /// The changed statement is line 1 itself.
 const LIMIT_OLD: &str = "LIMIT = 10\n\n\ndef over_limit(n):\n    return n > LIMIT\n";
