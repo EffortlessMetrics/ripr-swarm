@@ -43,6 +43,9 @@ fn call_arguments_keep_nested_templates_in_one_slot() {
         "`${(() => { return /[)]/.test(s) })()}`",
         "`${é / 2}`",
         "`${await /[)]/}`",
+        "`${yield /[)]/}`",
+        "`${<span />}`",
+        r"String.raw`\u${code}`",
         "`${(() => { if (x) /[)]/.test(x); return x })()}`",
     ] {
         let input = format!("{template}, 3, j / 4).next()");
@@ -57,6 +60,7 @@ fn call_arguments_keep_nested_templates_in_one_slot() {
         );
     }
     assert_eq!(balanced_call_arguments("`${`inner`), 3)"), None);
+    assert_eq!(balanced_call_arguments(r"`\u${code}`, 3)"), None);
 }
 
 #[test]

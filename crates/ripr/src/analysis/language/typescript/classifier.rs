@@ -8044,6 +8044,7 @@ pub(crate) fn balanced_call_arguments(inner: &str) -> Option<Vec<String>> {
     let mut closers = Vec::new();
     let mut quote: Option<char> = None;
     let mut template_start = 0;
+    let mut tagged_template = false;
     let mut template_end = 0;
     let mut escaped = false;
     let mut block_comment = false;
@@ -8117,8 +8118,8 @@ pub(crate) fn balanced_call_arguments(inner: &str) -> Option<Vec<String>> {
             } else if open == '`' && ch == '$' && chars.get(index + 1) == Some(&'{') {
                 // Let the TypeScript grammar distinguish regexes, division and
                 // nested templates inside the substitution.
-                template_end =
-                    template_start + interpolated_template_len(&inner[template_start..])?;
+                template_end = template_start
+                    + interpolated_template_len(&inner[template_start..], tagged_template)?;
                 current.push_str(&inner[byte + 1..template_end]);
                 quote = None;
                 last_significant = '`';
@@ -8132,6 +8133,7 @@ pub(crate) fn balanced_call_arguments(inner: &str) -> Option<Vec<String>> {
             '"' | '\'' | '`' => {
                 if ch == '`' {
                     template_start = byte;
+                    tagged_template = !regex_can_start(last_significant);
                 }
                 quote = Some(ch);
                 current.push(ch);
@@ -8236,22 +8238,44 @@ pub(crate) fn balanced_call_arguments(inner: &str) -> Option<Vec<String>> {
 /// Find the first backtick that completes this template. A call reader receives
 /// a source fragment that may continue past the call, so parse only candidate
 /// prefixes. Cap retries on fragments containing many nested or stray backticks.
-fn interpolated_template_len(source: &str) -> Option<usize> {
+fn interpolated_template_len(source: &str, tagged: bool) -> Option<usize> {
+    // The fragment has lost its enclosing function and source extension.
+    // An async generator admits await and yield inside substitutions. A plain
+    // function also permits those names as ordinary identifiers in scripts.
+    let tag = if tagged { "tag" } else { "" };
     for (index, _) in source.match_indices('`').skip(1).take(32) {
         let end = index + 1;
-        let allocator = Allocator::default();
-        let parsed = Parser::new(
-            &allocator,
-            &source[..end],
-            SourceType::ts().with_module(true),
-        )
-        .parse_expression();
-        if matches!(parsed, Ok(Expression::TemplateLiteral(template)) if template.span.end as usize == end)
-        {
-            return Some(end);
+        for function in ["async function*", "function"] {
+            let expression = format!("{function}(){{return {tag}{}}}", &source[..end]);
+            let expected_end = expression.len() - 1;
+            if [SourceType::ts(), SourceType::tsx()]
+                .into_iter()
+                .any(|dialect| returned_template_end(&expression, dialect) == Some(expected_end))
+            {
+                return Some(end);
+            }
         }
     }
     None
+}
+
+fn returned_template_end(expression: &str, dialect: SourceType) -> Option<usize> {
+    let allocator = Allocator::default();
+    let Expression::FunctionExpression(parsed) = Parser::new(&allocator, expression, dialect)
+        .parse_expression()
+        .ok()?
+    else {
+        return None;
+    };
+    let Statement::ReturnStatement(ret) = parsed.body.as_ref()?.statements.first()? else {
+        return None;
+    };
+    let template = match ret.argument.as_ref()? {
+        Expression::TemplateLiteral(template) => &**template,
+        Expression::TaggedTemplateExpression(call) => &call.quasi,
+        _ => return None,
+    };
+    Some(template.span.end as usize)
 }
 
 /// Whether a `/` after the last significant character can open a regex literal
