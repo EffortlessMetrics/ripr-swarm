@@ -1,0 +1,22 @@
+name: scratch focused 17881 item3
+on:
+  push:
+    branches: [claude/scratch-focused-17881-item3]
+permissions:
+  contents: read
+jobs:
+  focused:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: 1.100.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: ripr-swarm-rust-small-${{ runner.os }}
+          save-if: false
+      - name: focused lib tests
+        run: |
+          cargo test -p ripr --lib -- computed_argument_tests test_local_literal_tests test_module_constant_tests boundary constant_arithmetic term_activation arm_activation membership_activation range_activation call_variant guard_activation connective_swap truthiness_swap conditional_expression match_alternatives caplog_text
