@@ -1,0 +1,20 @@
+{
+  "id": "python_sorted_element_change_control",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_sorted_element_change_control",
+  "vector": "element_value_edit_read_through_sorted_keeps_exposed",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    },
+    {
+      "type": "must_not_report_clean"
+    }
+  ]
+}

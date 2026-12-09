@@ -2002,7 +2002,22 @@ mutant calibrates the rule; ripr reports only the static shape.
     `len(repr(f(x)))`, and `len(...)` directly over the owner's result (through
     `list`, `tuple`, `sorted`, `reversed`) when the edit replaces only the element
     expression of a `yield` or comprehension, so the element count cannot
-    move. A direct operand beside such a read (`assert f(3) == 6 and f(3) % 3
+    move. Three more projections are read (#17968). `sorted(f(x))` (with or
+    without `key=`/`reverse=`) and `assertCountEqual(f(x), ...)` hide the
+    order of the result, so they are coarse when the edit only reorders the
+    elements of a one-line `return [..]`, `return (..)` or `return a, b`
+    display. `set(f(x))` and `frozenset(f(x))` also hide how often an element
+    repeats, so they are coarse when that edit keeps the display's distinct
+    elements. A changed, added or removed distinct element keeps the verdict,
+    as does a display behind an assignment, a starred element or a display
+    that spans lines. A bool-returning `str` test of the result
+    (`startswith`, `endswith`, `isdigit`, `isalpha`, `isalnum`, `isascii`,
+    `isdecimal`, `isidentifier`, `islower`, `isnumeric`, `isprintable`,
+    `isspace`, `istitle`, `isupper`) reads one bit of it, like a comparison
+    used as a value, whatever the edit. Clamps (`min(f(x), 5)`), slices,
+    case and whitespace normalizers and `%` precision formatting are not
+    read: whether they hide an edit depends on values the walk does not
+    evaluate. A direct operand beside such a read (`assert f(3) == 6 and f(3) % 3
     == 0`), a top-level `>` boundary, other arithmetic and a `len` over an
     edit that can change the count keep their verdict. A first `==` operand
     that holds the owner's value at an input the edit leaves fixed is a

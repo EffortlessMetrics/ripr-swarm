@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: an edit that only reorders the elements of a returned list or tuple no longer reads `exposed` through `sorted(f(x)) == [...]`, `assertCountEqual` or `set(f(x)) == {...}`, and an edit that only changes how often an element repeats no longer reads `exposed` through `set(...)`/`frozenset(...)`. An assertion that compares a bool-returning string test of the result (`f(x).startswith("v2") == True`) is read as the one-bit check it is. A changed element value under the same wrappers keeps `exposed` (#17968).
