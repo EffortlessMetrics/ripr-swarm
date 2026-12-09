@@ -3047,10 +3047,8 @@ fn review_comments_pr_guidance_fixtures_pin_required_cases() -> Result<(), Strin
 /// absent when zero, keeping other documents byte-stable.
 #[test]
 fn review_comments_scope_discloses_strongly_gripped_policy_omissions() -> Result<(), String> {
-    let working_set = AgentBriefResolvedWorkingSet::base(
-        "main",
-        vec![AgentBriefLine::new("src/pricing.rs", 88)],
-    );
+    let working_set =
+        AgentBriefResolvedWorkingSet::base("main", vec![AgentBriefLine::new("src/pricing.rs", 88)]);
     let selection = |omitted_by_policy, omitted_strongly_gripped| AgentBriefSelection {
         requested: 10,
         returned: 0,
@@ -3066,7 +3064,10 @@ fn review_comments_scope_discloses_strongly_gripped_policy_omissions() -> Result
     };
     let strong = render_value_with_selection(&working_set, &selection(3, 2))?;
     assert_eq!(strong["analysis_scope"]["omitted_by_policy"], 3);
-    assert_eq!(strong["analysis_scope"]["strongly_gripped_omitted_seams"], 2);
+    assert_eq!(
+        strong["analysis_scope"]["strongly_gripped_omitted_seams"],
+        2
+    );
     let none = render_value_with_selection(&working_set, &selection(3, 0))?;
     assert_eq!(none["analysis_scope"]["omitted_by_policy"], 3);
     assert!(
@@ -3074,6 +3075,23 @@ fn review_comments_scope_discloses_strongly_gripped_policy_omissions() -> Result
             .get("strongly_gripped_omitted_seams")
             .is_none()
     );
+    // The rendered scope feeds the shared baseline absence predicate: only
+    // an all-strong policy omission lets an absent entry resolve.
+    // The unit render has no repository, so pin the file coverage the real
+    // diff-scoped producer would disclose; the omission keys stay as rendered.
+    let reason = |document: &Value| {
+        let mut scope = document["analysis_scope"].clone();
+        scope["scope"] = json!("diff_scoped_changed_files");
+        scope["changed_production_files"] = json!(["src/pricing.rs"]);
+        crate::output::baseline_delta::absence_not_evaluated_reason(
+            &crate::output::baseline_delta::PreparedAnalysisScope::new(Some(&scope)),
+            Some("src/pricing.rs"),
+        )
+    };
+    let all_strong = render_value_with_selection(&working_set, &selection(2, 2))?;
+    assert_eq!(reason(&all_strong), None);
+    assert!(reason(&strong).is_some_and(|r| r.contains("`omitted_by_policy` > 0")));
+    assert!(reason(&none).is_some_and(|r| r.contains("`omitted_by_policy` > 0")));
     Ok(())
 }
 
