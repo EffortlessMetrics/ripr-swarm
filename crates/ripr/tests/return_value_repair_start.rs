@@ -1803,7 +1803,7 @@ fn assert_match_arm_commands(
     let ready = repair.contains("Ready to repair.");
     if expect_ready {
         assert!(
-            printed && ok && ready && repair.contains("edit one test file: tests/t.rs"),
+            printed && ok && ready && repair.contains("Files you may change: tests/t.rs"),
             "native positive twin must start:\nCHECK:\n{check}\nREPAIR:\n{repair}"
         );
     } else {

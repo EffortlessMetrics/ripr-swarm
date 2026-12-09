@@ -190,6 +190,48 @@ pub(in crate::analysis) fn owner_field_value_flow(
     test_index: Option<&RustIndex>,
     helper_ignores_argument: &dyn Fn(&str) -> bool,
 ) -> OwnerValueFlow {
+    field_value_flow(
+        test,
+        assertion_text,
+        owner,
+        kept_field,
+        test_index,
+        helper_ignores_argument,
+        false,
+    )
+}
+
+/// [`owner_field_value_flow`] read as a credit, not only a masking
+/// downgrade: a followed binding must be immutable and never written through
+/// (`let mut o = opts(10); o.big = true;` no longer holds the owner's value),
+/// and the owner call must be the unqualified free call.
+pub(in crate::analysis) fn owner_field_value_credit_flow(
+    test: &TestSummary,
+    assertion_text: &str,
+    owner: &str,
+    kept_field: Option<&str>,
+    helper_ignores_argument: &dyn Fn(&str) -> bool,
+) -> OwnerValueFlow {
+    field_value_flow(
+        test,
+        assertion_text,
+        owner,
+        kept_field,
+        None,
+        helper_ignores_argument,
+        true,
+    )
+}
+
+fn field_value_flow(
+    test: &TestSummary,
+    assertion_text: &str,
+    owner: &str,
+    kept_field: Option<&str>,
+    test_index: Option<&RustIndex>,
+    helper_ignores_argument: &dyn Fn(&str) -> bool,
+    credit: bool,
+) -> OwnerValueFlow {
     if owner.is_empty() {
         return OwnerValueFlow::Absent;
     }
@@ -211,7 +253,7 @@ pub(in crate::analysis) fn owner_field_value_flow(
         test,
         owner,
         kept_field,
-        credit: false,
+        credit,
         strict: false,
         test_index,
         helper_ignores_argument,
@@ -1168,8 +1210,10 @@ impl Reader<'_> {
         }
         // A function may ignore an argument when it has another input to
         // answer from (`first(true, over(10))`). A one-argument call is read
-        // as forwarding; so are the conversion spellings.
-        if arguments.len() == 1 || FORWARDING_CALLEES.contains(&name.as_str()) {
+        // as forwarding; so are the conversion spellings. A credit reading
+        // keeps only the conversions: an unread helper body
+        // (`with_tax(quote(3))`) may transform the record before the read.
+        if (arguments.len() == 1 && !self.credit) || FORWARDING_CALLEES.contains(&name.as_str()) {
             return self.any_value(parts);
         }
         self.unfollowed(expr.syntax())

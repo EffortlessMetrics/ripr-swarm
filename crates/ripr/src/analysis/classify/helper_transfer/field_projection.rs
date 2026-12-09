@@ -5,7 +5,7 @@
 
 mod arithmetic_limit;
 pub(in crate::analysis) use arithmetic_limit::{
-    ARITHMETIC_FIELD_LIMIT_PREFIX, transformed_field_arithmetic_limitation,
+    ARITHMETIC_FIELD_LIMIT_PREFIX, transformed_field_arithmetic_observer,
 };
 
 use super::{callee_is_unique, helper_only_reach, is_exact_call, split_call_arguments_text};

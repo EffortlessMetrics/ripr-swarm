@@ -21,7 +21,8 @@ use super::builder_override::{
     struct_literal_fields,
 };
 use super::owner_value_sink::{
-    OwnerValueFlow, bool_field_assertion, owner_field_value_flow, owner_record_read_masked_anywhere,
+    OwnerValueFlow, bool_field_assertion, owner_field_value_credit_flow, owner_field_value_flow,
+    owner_record_read_masked_anywhere,
 };
 use super::propagation_witness::{
     assertion_field_collection_reads, assertion_keyed_getter_reads,
@@ -3860,6 +3861,17 @@ fn analyze_related_assertions(
                         assertion_comparison_operands(&assertion.text).is_some_and(|operands| {
                             operands.iter().any(|operand| {
                                 operand_reads_owner_call(operand, owner)
+                                    // `Some(owner(..))`: a single-argument prelude
+                                    // constructor is injective, so the wrapped
+                                    // operand still carries the owner call's
+                                    // identity, unless the test may rebind it.
+                                    || prelude_wrapped_operand(operand, &test.body)
+                                        .is_some_and(|inner| operand_reads_owner_call(inner, owner))
+                                    // `owner(..) && true`: an identity literal in
+                                    // a boolean conjunction leaves the call's
+                                    // value as the compared value.
+                                    || identity_literal_conjunct(operand)
+                                        .is_some_and(|inner| operand_reads_owner_call(inner, owner))
                                     || owner_impl_type.as_deref().is_some_and(|impl_type| {
                                         operand_reads_impl_owner_call(operand, owner, impl_type)
                                     })
@@ -3875,7 +3887,11 @@ fn analyze_related_assertions(
                                             }))
                             })
                         }) || crate::analysis::extract::assertion_observed_operand(&assertion.text)
-                            .is_some_and(|operand| operand_reads_owner_call(&operand, owner))
+                            .is_some_and(|operand| {
+                                operand_reads_owner_call(&operand, owner)
+                                    || prelude_wrapped_operand(&operand, &test.body)
+                                        .is_some_and(|inner| operand_reads_owner_call(inner, owner))
+                            })
                     });
                 // #14562 / #14726: a field probe's sink is the one field the
                 // change sets, so an oracle that reads the owner's record
@@ -3901,11 +3917,17 @@ fn analyze_related_assertions(
                     _ => true,
                 };
                 let record_field_sink_identity = match probe.family {
-                    ProbeFamily::FieldConstruction => record_field.is_none_or(|field| {
-                        !match_context.owner_callee.is_some_and(|owner| {
-                            owner_record_read_masked_anywhere(test, &assertion.text, owner, field)
-                        })
-                    }),
+                    ProbeFamily::FieldConstruction | ProbeFamily::Predicate => record_field
+                        .is_none_or(|field| {
+                            !match_context.owner_callee.is_some_and(|owner| {
+                                owner_record_read_masked_anywhere(
+                                    test,
+                                    &assertion.text,
+                                    owner,
+                                    field,
+                                )
+                            })
+                        }),
                     _ => true,
                 };
                 let identity = (direct_owner_oracle
@@ -3931,6 +3953,48 @@ fn analyze_related_assertions(
                             .owner_callee
                             .is_some_and(|owner| bound_result_identity(test, assertion, owner)))
                     || record_field_identity
+                    // Composed with swarm's strict owner-result field read
+                    // (#15274): `let q = owner(..); assert_eq!(q.total, 7)`
+                    // reads the changed field on the owner's own result, the
+                    // changed sink, under the same defeats and the #14562
+                    // masked-read refusal.
+                    || (!import_defeats_owner
+                        && !cross_package_defeats_owner
+                        && !match_context.owner_shadowed
+                        && *reason == RelationReason::DirectOwnerCall
+                        // The strict reader resolves the owner call by its
+                        // bare name, which names one function only for a free
+                        // owner: `foreign::Builder::new()` is another `new`.
+                        && probe
+                            .owner
+                            .as_ref()
+                            .is_some_and(|symbol| !symbol.0.contains("::impl "))
+                        && match_context.owner_callee.is_some_and(|owner| {
+                            let fields: Vec<String> = match probe.family {
+                                ProbeFamily::FieldConstruction => {
+                                    constructed_field.map(str::to_string).into_iter().collect()
+                                }
+                                ProbeFamily::ReturnValue => changed_literal_fields(probe)
+                                    .map(|fields| {
+                                        fields.into_iter().map(|(name, _)| name).collect()
+                                    })
+                                    .unwrap_or_default(),
+                                _ => Vec::new(),
+                            };
+                            fields.iter().any(|field| {
+                                !owner_record_read_masked_anywhere(
+                                    test,
+                                    &assertion.text,
+                                    owner,
+                                    field,
+                                ) && super::activation::reads_owner_result_field_value(
+                                    &test.body,
+                                    &assertion.text,
+                                    &format!(".{field}"),
+                                    owner,
+                                )
+                            })
+                        }))
                     // #14562 / #14701: the assertion reads the owner's record
                     // through the field this probe sets (`q.total_cents`). That
                     // is the changed sink, read on the changed field, so the
@@ -3952,12 +4016,11 @@ fn analyze_related_assertions(
                             .is_some_and(|symbol| !symbol.0.contains("::impl "))
                         && record_field.is_some_and(|field| {
                             match_context.owner_callee.is_some_and(|owner| {
-                                owner_field_value_flow(
+                                owner_field_value_credit_flow(
                                     test,
                                     &assertion.text,
                                     owner,
                                     Some(field),
-                                    None,
                                     &|name| {
                                         (return_admission.owner_value_helper_ignores_argument)(
                                             test, name,
@@ -7654,3 +7717,79 @@ pub(in crate::analysis) fn is_inline_expect_snapshot(assertion: &OracleFact) -> 
 mod exact_assertion_currentness_tests;
 #[cfg(test)]
 mod tests;
+
+/// The argument of `Some(x)`, `Ok(x)` or `Err(x)` when `operand` is exactly
+/// that single-argument prelude constructor and `body` neither defines nor
+/// binds that name (a local `fn Some`, a `const`/`static`, or a `use .. as`).
+fn prelude_wrapped_operand<'a>(operand: &'a str, body: &str) -> Option<&'a str> {
+    let operand = operand.trim();
+    let (name, rest) = ["Some", "Ok", "Err"]
+        .into_iter()
+        .find_map(|name| Some((name, operand.strip_prefix(name)?.strip_prefix('(')?)))?;
+    let inner = rest.strip_suffix(')')?;
+    let masked = crate::analysis::extract::mask_comments_and_strings(inner);
+    let mut depth = 0i32;
+    for ch in masked.chars() {
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => {
+                depth -= 1;
+                if depth < 0 {
+                    return None;
+                }
+            }
+            ',' if depth == 0 => return None,
+            _ => {}
+        }
+    }
+    let masked_body = crate::analysis::extract::mask_comments_and_strings(body);
+    let rebinds = [
+        format!("fn {name}"),
+        format!("const {name}"),
+        format!("static {name}"),
+        format!("as {name}"),
+        format!("let {name}"),
+        format!("struct {name}"),
+        format!("enum {name}"),
+    ]
+    .iter()
+    .any(|pattern| contains_as_whole_word(&masked_body, pattern));
+    (depth == 0 && !rebinds).then_some(inner.trim())
+}
+
+/// The other side of `x && true`, `true && x`, `x || false` or `false || x`,
+/// when the operand is exactly one top-level boolean operator with an identity
+/// literal on one side. Such an operand compares equal to `x` for every `x`.
+fn identity_literal_conjunct(operand: &str) -> Option<&str> {
+    let operand = operand.trim();
+    let masked = crate::analysis::extract::mask_comments_and_strings(operand);
+    let mut depth = 0i32;
+    let mut split = None;
+    let bytes = masked.as_bytes();
+    let mut index = 0;
+    while let Some(&byte) = bytes.get(index) {
+        match byte {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth -= 1,
+            b'&' | b'|' if depth == 0 && bytes.get(index + 1) == Some(&byte) => {
+                if split.is_some() {
+                    return None;
+                }
+                split = Some((index, byte));
+                index += 1;
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+    let (at, op) = split?;
+    let (left, right) = (operand.get(..at)?.trim(), operand.get(at + 2..)?.trim());
+    let identity = if op == b'&' { "true" } else { "false" };
+    if right == identity && !left.is_empty() {
+        Some(left)
+    } else if left == identity && !right.is_empty() {
+        Some(right)
+    } else {
+        None
+    }
+}

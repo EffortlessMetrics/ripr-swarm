@@ -6,11 +6,14 @@ use crate::analysis::classify::owner_pin::OwnerReturnPin;
 pub(in crate::analysis) const ARITHMETIC_FIELD_LIMIT_PREFIX: &str =
     "Transformed-field arithmetic unproved:";
 
-pub(in crate::analysis) fn transformed_field_arithmetic_limitation(
-    context: &ProbeContext<'_>,
+/// The transformed-field arithmetic limitation, with the one test whose
+/// wrapped assertion it names, so a caller can tell whether another related
+/// test independently discriminates the changed field.
+pub(in crate::analysis) fn transformed_field_arithmetic_observer<'t>(
+    context: &ProbeContext<'t>,
     syntax: &OwnerPinSyntax,
     witness: &PropagationWitnessV1,
-) -> Option<String> {
+) -> Option<(String, &'t TestSummary)> {
     let probe = context.probe;
     if probe.family != ProbeFamily::FieldConstruction
         || probe.delta.as_str() != "value"
@@ -105,13 +108,14 @@ pub(in crate::analysis) fn transformed_field_arithmetic_limitation(
         break;
     }
     let (helper, binding, transform, test, assertion) = selected?;
-    Some(format!(
+    let summary = format!(
         "{ARITHMETIC_FIELD_LIMIT_PREFIX} `{}` field `{field}` reaches `{helper}` via `{binding}` and the existing assertion `{}` at {}:{} through `{transform}`; preservation of distinct u32 field values is unestablished because the overflow configuration is unknown (transformed_field_arithmetic_unresolved)",
         owner.name,
         assertion.text,
         test.file.display(),
         assertion.line
-    ))
+    );
+    Some((summary, test))
 }
 
 fn observation<'a>(

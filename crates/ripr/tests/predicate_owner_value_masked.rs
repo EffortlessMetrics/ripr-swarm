@@ -421,16 +421,17 @@ fn repo_unresolved_owner_binding_does_not_preserve_strong_credit() -> Result<(),
     ] {
         assert_repo_grips_with_summary(body, "weakly_gripped", Some("masks the owner"))?;
     }
-    // The assertion compares an unrelated binding, so masking is not claimed
-    // and the return seam keeps its pre-existing kind-match credit. The
-    // predicate seam is held to weak grip by the boundary-pairing rule
+    // The assertion compares an unrelated binding, so masking is not claimed.
+    // The predicate seam is held to weak grip by the boundary-pairing rule
     // (#15664): the owner call here is not paired with this exact assertion,
-    // though the related test's own oracle stays strong.
+    // though the related test's own oracle stays strong. The return seam's
+    // kind-match credit does not survive the #12010 identity gate either:
+    // `other` never holds the owner's value (#17712).
     assert_repo_outcomes(
         "let _got = over(10); let other = false; let other = true; assert_eq!(other, true);",
         [
             ("weakly_gripped", "strong", "weak"),
-            ("strongly_gripped", "strong", "yes"),
+            ("weakly_gripped", "strong", "weak"),
         ],
         None,
     )
@@ -818,9 +819,11 @@ fn all_tuple_and_scalar_assertions_must_allow_the_same_version() -> Result<(), S
 #[test]
 fn option_equality_requires_a_bound_payload_and_a_shared_passing_version() -> Result<(), String> {
     for (body, expected) in [
+        // A glob may rebind `Some`; the #12010 identity gate leaves no
+        // credit, so the reading is weak rather than unknown (#17712).
         (
             "mod other { pub fn Some(_: bool) -> u8 { 7 } } use other::*; assert_eq!(Some(over(10)), Some(true));",
-            "static_unknown",
+            "weakly_exposed",
         ),
         ("assert_eq!(Some(over(10)), Some(true));", "exposed"),
         ("assert_eq!(Some(false), Some(over(10)));", "exposed"),

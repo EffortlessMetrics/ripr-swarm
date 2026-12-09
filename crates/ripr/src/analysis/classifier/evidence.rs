@@ -1818,12 +1818,34 @@ impl ClassifiedProbeEvidence {
         let owner_return_pin_admits = |test: &TestSummary, assertion: &OracleFact| {
             owner_pin_admits(test, assertion) || inline_arm_reached_pin(test, assertion)
         };
+        // Composed with the public associated-glob refusals (RIPR-SPEC-0172):
+        // an impl owner's type reached through a glob (`use meter::*;`) names
+        // this impl only while the glob's root names the owner's library. A
+        // root the test file rebinds (`use spare as meter;`) or one the owner
+        // library itself exports (`pub mod meter {}`) may name another type,
+        // so the bare type path defeats the owner.
+        let owner_is_impl_method = context
+            .probe
+            .owner
+            .as_ref()
+            .is_some_and(|symbol| symbol.0.contains("::impl "));
+        let owner_source = context
+            .owner_fn
+            .and_then(|owner| context.index.files().get(&owner.file))
+            .map(|facts| facts.source.to_string());
+        let glob_import_defeats = |test: &TestSummary, callee: &str| {
+            import_defeats(test, callee)
+                || (owner_is_impl_method
+                    && context.index.files().get(&test.file).is_some_and(|facts| {
+                        glob_root_may_name_another_crate(&facts.source, owner_source.as_deref())
+                    }))
+        };
         let reveal = reveal_outcome(
             context.probe,
             reveal_expression,
             &context.related_tests,
             &owner_locals,
-            &import_defeats,
+            &glob_import_defeats,
             &cross_package_defeats,
             &ReturnOracleAdmission {
                 recording_double_observed: &|test, assertion| {
@@ -3034,16 +3056,36 @@ impl ClassifiedProbeEvidence {
         // A verified arithmetic observer is not an injective field transfer.
         // Keep an independent established discriminator; otherwise name the
         // unresolved distinction instead of prescribing its existing assertion.
-        let propagate = if discriminate.state != StageState::Yes
-            && matches!(propagate.state, StageState::Yes | StageState::Weak)
-        {
+        // Composed with swarm's token reach: a `.field` token on a binding of
+        // the wrapper's result also reads `yes`, so a `yes` discriminator
+        // keeps its credit only when another related test supplies a strong
+        // assertion of its own; the wrapped observer alone stays limited.
+        let propagate = if matches!(propagate.state, StageState::Yes | StageState::Weak) {
             let limit = propagation_witness.as_ref().and_then(|diagnostic| {
                 let PropagationWitnessDiagnostic::Valid(witness) = diagnostic else {
                     return None;
                 };
-                crate::analysis::classify::transformed_field_arithmetic_limitation(
+                crate::analysis::classify::transformed_field_arithmetic_observer(
                     context, pin_syntax, witness,
                 )
+                .filter(|(_, observer)| {
+                    discriminate.state != StageState::Yes
+                        || !context.related_tests.iter().any(|(test, reason)| {
+                            !std::ptr::eq(*test, *observer)
+                                && *reason == RelationReason::DirectOwnerCall
+                                && context.owner_fn.is_some_and(|owner| {
+                                    test.assertions.iter().any(|assertion| {
+                                        assertion.strength == OracleStrength::Strong
+                                            && crate::analysis::classify::contains_as_whole_word(
+                                                &assertion.text,
+                                                &owner.name,
+                                            )
+                                            && assertion.text.contains(&format!("{}(", owner.name))
+                                    })
+                                })
+                        })
+                })
+                .map(|(summary, _)| summary)
             });
             limit.map_or(propagate, |summary| {
                 StageEvidence::new(StageState::Unknown, Confidence::Low, summary)
@@ -4838,3 +4880,45 @@ fn top_level_constant(source: &str, name: &str) -> Option<(String, String)> {
 
 #[cfg(test)]
 mod tests;
+
+/// Whether a file-level glob `use <root>::*;` in `test_source` may name
+/// something other than the owner's library: the same file rebinds `<root>`
+/// (`use spare as meter;`), or the owner's file mentions `<root>` at all
+/// (`pub mod meter {}`, `root!(meter);`).
+/// Comments and strings are masked.
+fn glob_root_may_name_another_crate(test_source: &str, owner_source: Option<&str>) -> bool {
+    let masked = crate::analysis::extract::mask_comments_and_strings(test_source);
+    let owner_masked = owner_source.map(crate::analysis::extract::mask_comments_and_strings);
+    let statements: Vec<String> = masked
+        .split(';')
+        .map(|statement| statement.split_whitespace().collect::<Vec<_>>().join(" "))
+        .collect();
+    statements.iter().any(|statement| {
+        let Some(path) = statement
+            .rsplit(['{', '}'])
+            .next()
+            .map(str::trim)
+            .and_then(|statement| statement.trim_start_matches("pub ").strip_prefix("use "))
+        else {
+            return false;
+        };
+        let Some(root) = path.trim_start_matches("::").strip_suffix("::*") else {
+            return false;
+        };
+        // `super::*`, `self::*` and `crate::*` stay inside the test's crate;
+        // only an external crate root can name another library.
+        if root.is_empty()
+            || matches!(root, "super" | "self" | "crate")
+            || !root.chars().all(|ch| ch == '_' || ch.is_alphanumeric())
+        {
+            return false;
+        }
+        let rebinding = format!(" as {root}");
+        statements.iter().any(|other| other.ends_with(&rebinding))
+            // Any mention of the root in the owner's own file (`mod meter`,
+            // a macro handed `meter`) may declare it there.
+            || owner_masked
+                .as_deref()
+                .is_some_and(|owner| crate::analysis::classify::contains_as_whole_word(owner, root))
+    })
+}

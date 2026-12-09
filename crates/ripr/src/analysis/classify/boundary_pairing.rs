@@ -1905,7 +1905,19 @@ pub(in crate::analysis) fn test_helper_call_arguments(
 /// call transparent: a local trait's `clone` may return anything, so the
 /// call's result is not the receiver's value.
 fn workspace_supplies_nonstandard_clone(index: &RustIndex) -> bool {
-    index.functions().iter().any(|function| {
+    // A `macro_rules!` body can emit a `clone` the function index never
+    // sees (`macro_rules! emit { () => { impl T for bool { fn clone(..) } } }`),
+    // so a file that defines macros and spells `fn clone` counts as one.
+    index.files().iter().any(|(_, file)| {
+        let masked = crate::analysis::extract::mask_comments_and_strings(&file.source);
+        masked.contains("macro_rules!")
+            && masked.match_indices("fn clone").any(|(at, _)| {
+                !masked
+                    .get(at + "fn clone".len()..)
+                    .and_then(|rest| rest.chars().next())
+                    .is_some_and(|ch| ch == '_' || ch.is_alphanumeric())
+            })
+    }) || index.functions().iter().any(|function| {
         if function.name != "clone" {
             return false;
         }

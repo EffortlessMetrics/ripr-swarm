@@ -196,7 +196,7 @@ pub(in crate::analysis) use gap_admission::{
 pub(in crate::analysis) use gated_doctest::withhold_gated_doctest_gap;
 pub(in crate::analysis) use helper_transfer::{
     ARITHMETIC_FIELD_LIMIT_PREFIX, FieldProjectionReceipt, field_projection_receipt,
-    transformed_field_arithmetic_limitation,
+    transformed_field_arithmetic_observer,
 };
 pub(in crate::analysis) use helper_transfer::{
     HELPER_RESULT_NOT_FORWARDED, HelperChain, ReturnedLedger,

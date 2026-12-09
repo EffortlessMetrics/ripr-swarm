@@ -168,18 +168,29 @@ impl Session<'_, '_> {
         let mut remaining = self.limits.source_bytes;
         for path in &self.state.files {
             cancellation::checkpoint()?;
-            if !std::fs::metadata(self.state.workspace_root.join(path))
-                .map_err(|error| error.to_string())?
+            // Check the handle that is read, not the path a second time: a
+            // path stat and the open can see two different files.
+            let file =
+                std::fs::File::open(self.state.workspace_root.join(path)).map_err(|error| {
+                    format!(
+                        "read compact prefill source {}: {error}; retry the run",
+                        path.display()
+                    )
+                })?;
+            if !file
+                .metadata()
+                .map_err(|error| {
+                    format!(
+                        "stat compact prefill source {}: {error}; retry the run",
+                        path.display()
+                    )
+                })?
                 .is_file()
             {
                 return Err(
                     "compact prefill source is no longer a regular file; retry the run".into(),
                 );
             }
-            let file =
-                std::fs::File::open(self.state.workspace_root.join(path)).map_err(|error| {
-                    format!("read compact prefill source {}: {error}", path.display())
-                })?;
             let mut bytes = Vec::new();
             file.take(
                 self.limits

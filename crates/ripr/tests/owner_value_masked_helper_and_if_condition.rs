@@ -253,24 +253,34 @@ fn a_helper_that_never_reads_its_argument_masks_the_owner_value_in_diff_scope() 
 #[test]
 fn a_helper_that_reads_its_argument_or_cannot_be_resolved_keeps_the_forwarding_reading()
 -> Result<(), String> {
+    // The forwarding reading is not masked (#14206). The #12010 identity gate
+    // resolves no helper body, so a value passed through one carries no sink
+    // identity and reads weak without the masked summary (#17712).
     for (body, class) in [
-        ("assert_eq!(keep(over(10)), true);", "exposed"),
-        ("assert_eq!(negate(over(10)), false);", "exposed"),
-        ("assert_eq!(render(over(10)), \"true\");", "exposed"),
-        ("assert_eq!(discard_then_keep(over(10)), true);", "exposed"),
+        ("assert_eq!(keep(over(10)), true);", "weakly_exposed"),
+        ("assert_eq!(negate(over(10)), false);", "weakly_exposed"),
+        ("assert_eq!(render(over(10)), \"true\");", "weakly_exposed"),
+        (
+            "assert_eq!(discard_then_keep(over(10)), true);",
+            "weakly_exposed",
+        ),
         // Two items named `twice` in the file: not resolved, so not masked.
-        ("assert_eq!(twice(over(10)), true);", "exposed"),
+        ("assert_eq!(twice(over(10)), true);", "weakly_exposed"),
         // A local closure shadows the file's helper of the same name.
         (
             "let ignore = |v: bool| v; assert_eq!(ignore(over(10)), true);",
-            "exposed",
+            "weakly_exposed",
         ),
         // A path-qualified call is not read through the file's helper.
-        ("assert_eq!(self::ignore(over(10)), true);", "exposed"),
+        (
+            "assert_eq!(self::ignore(over(10)), true);",
+            "weakly_exposed",
+        ),
         ("assert_eq!(over(10), true);", "exposed"),
     ] {
         let (found, summary) = predicate_finding(TAIL, body)?;
         assert_eq!(found, class, "{body}: {summary}");
+        assert!(!summary.contains(MASKED_SUMMARY), "{body}: {summary}");
     }
     Ok(())
 }
