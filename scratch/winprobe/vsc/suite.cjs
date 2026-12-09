@@ -33,7 +33,7 @@ exports.run = async () => {
     if (mine.length && vscode.window.activeTextEditor) { const p0 = mine[0].range.start; vscode.window.activeTextEditor.selection = new vscode.Selection(p0, p0); }
     res.cmds = {};
     for (const c of ['ripr.refreshDiagnostics', 'ripr.copyTopVerifyCommand', 'ripr.copyContext', 'ripr.copyTopRepairPacket',
-      'ripr.copyTopReceiptCommand', 'ripr.copyAgentRepairCommand', 'ripr.copyFirstPrVerifyCommand', 'ripr.copyRepoGapMap', 'ripr.openRelatedTest', 'ripr.diagnoseSetup']) {
+      'ripr.copyTopReceiptCommand', 'ripr.copyAgentRepairCommand', 'ripr.copyFirstPrVerifyCommand', 'ripr.copyRepoGapMap', 'ripr.copySuggestedAssertion', 'ripr.copyTargetedTestBrief', 'ripr.copyRepairPacketAtCursor', 'ripr.copyCurrentRepairPacket', 'ripr.startCurrentRepair', 'ripr.copyAgentVerifyCommand', 'ripr.copyReceiptCommand', 'ripr.showAttemptStatus', 'ripr.openRelatedTest', 'ripr.diagnoseSetup']) {
       const row = {};
       try {
         await vscode.env.clipboard.writeText('');

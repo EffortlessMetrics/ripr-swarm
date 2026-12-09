@@ -43,21 +43,18 @@ jobs:
           & "$env:RUNNER_TEMP\rbin\ripr.exe" --version
       - name: Seed repos
         shell: pwsh
-        run: python scratch/winprobe/probe.py --bin "$env:RUNNER_TEMP\rbin\ripr.exe" --work "$env:RUNNER_TEMP\wp" --out "$env:RUNNER_TEMP\out" --autocrlf true --seed-only
-      - name: VS Code, explicit server path (Python)
+        run: python scratch/winprobe/probe.py --bin "$env:RUNNER_TEMP\rbin\ripr.exe" --work "$env:RUNNER_TEMP\wp" --out "$env:RUNNER_TEMP\out" --autocrlf true --seed-only --only none
+      - name: VS Code, repair-ready Rust gap in a path with cmd-special characters
         continue-on-error: true
         shell: pwsh
-        run: node scratch/winprobe/vsc/run.cjs "$PWD" "$env:RUNNER_TEMP\ripr.vsix" "$env:RUNNER_TEMP\wp\My Projects (ripr) é\humanize" src/humanize/filesize.py "$env:RUNNER_TEMP\out\vsc-humanize" "$env:RUNNER_TEMP\rbin\ripr.exe"
-      - name: VS Code, explicit server path (Rust)
-        continue-on-error: true
-        shell: pwsh
-        run: node scratch/winprobe/vsc/run.cjs "$PWD" "$env:RUNNER_TEMP\ripr.vsix" "$env:RUNNER_TEMP\wp\My Projects (ripr) é\semver" src/eval.rs "$env:RUNNER_TEMP\out\vsc-semver" "$env:RUNNER_TEMP\rbin\ripr.exe"
-      - name: VS Code, server found on PATH (TypeScript)
-        continue-on-error: true
-        shell: pwsh
+        env:
+          WINPROBE_BASE: HEAD~1
         run: |
           $env:PATH = "$env:RUNNER_TEMP\rbin;$env:PATH"
-          node scratch/winprobe/vsc/run.cjs "$PWD" "$env:RUNNER_TEMP\ripr.vsix" "$env:RUNNER_TEMP\wp\My Projects (ripr) é\ms" src/index.ts "$env:RUNNER_TEMP\out\vsc-ms" PATH
+          $repo = "$env:RUNNER_TEMP\wp\Dev & Test's 100% (x86) é\first test"
+          python scratch/winprobe/probe4.py --bin x --work x --out x --make-first-test "$repo"
+          node scratch/winprobe/vsc/run.cjs "$PWD" "$env:RUNNER_TEMP\ripr.vsix" "$repo" src/lib.rs "$env:RUNNER_TEMP\out\vsc-first" PATH
+          git -C "$repo" status --short
       - uses: actions/upload-artifact@v4
         if: always()
         with:

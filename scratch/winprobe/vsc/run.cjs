@@ -7,7 +7,7 @@ const te = require(path.join(repo, 'editors/vscode/node_modules/@vscode/test-ele
   const tmp = process.env.RUNNER_TEMP || require('os').tmpdir();
   const ext = path.join(tmp, 'vx'); const user = path.join(tmp, 'vu-' + path.basename(outDir));
   fs.mkdirSync(path.join(user, 'User'), { recursive: true }); fs.mkdirSync(outDir, { recursive: true });
-  const settings = { 'ripr.baseRef': 'HEAD', 'ripr.diagnosticProfile': 'full', 'ripr.server.autoDownload': false,
+  const settings = { 'ripr.baseRef': process.env.WINPROBE_BASE || 'HEAD', 'ripr.diagnosticProfile': 'full', 'ripr.server.autoDownload': false,
     'security.workspace.trust.enabled': false, 'telemetry.telemetryLevel': 'off', 'update.mode': 'none' };
   if (server !== 'PATH') settings['ripr.server.path'] = server;
   fs.writeFileSync(path.join(user, 'User', 'settings.json'), JSON.stringify(settings));
