@@ -321,6 +321,7 @@ mod import_adds_binding;
 mod import_identity;
 mod imported_call_operator;
 mod known_equality_helpers;
+mod later_raise;
 mod loop_walk;
 mod match_alternatives;
 mod math_infinity;
