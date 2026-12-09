@@ -1061,7 +1061,11 @@ fn bound_identifiers_from_owner_calls(
     /// `;`) cannot be read as the owner's value, so it fails closed. So do a
     /// control-flow initializer (`match tax(2) { _ => 0 }`) and an owner call
     /// nested in a tuple, array or block (`(tax(2), 0).1`): the bound value is
-    /// then a projection, not the owner's result (#17998).
+    /// then a projection, not the owner's result (#17998). Deliberately
+    /// dropped missed-credit shapes: `{ tax(2) }` (a block initializer) and
+    /// `[tax(2)]` (an array initializer) are no longer read as the owner's
+    /// result; a genuine wrapper projection stays `weakly_exposed` rather than
+    /// risking a false `exposed`.
     fn value_from_owner(initializer: &str, owner_name: &str, free_owner: bool) -> bool {
         let opens = initializer.matches(['(', '[', '{']).count();
         let closes = initializer.matches([')', ']', '}']).count();

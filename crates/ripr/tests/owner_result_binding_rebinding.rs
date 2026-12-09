@@ -76,12 +76,11 @@ fn assert_credited(label: &str, body: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn assert_not_credited(label: &str, body: &str) -> Result<(), String> {
+/// The exact expected class, so a finding that disappears or lands elsewhere
+/// cannot pass as "not credited".
+fn assert_not_credited(label: &str, body: &str, expected: &str) -> Result<(), String> {
     let class = class_of(body)?;
-    assert_ne!(
-        class, "exposed",
-        "{label}: must not be credited, got {class}"
-    );
+    assert_eq!(class, expected, "{label}: must not be credited");
     Ok(())
 }
 
@@ -106,10 +105,12 @@ fn receiver_qualified_same_name_call_is_not_the_free_owner() -> Result<(), Strin
     assert_not_credited(
         "binding from other.tax",
         "        let other = Other;\n        let amount = other.tax(100);\n        assert_eq!(amount, 90);",
+        "no_static_path",
     )?;
     assert_not_credited(
         "assertion calls other.tax",
         "        let other = Other;\n        assert_eq!(other.tax(100), 90);",
+        "no_static_path",
     )
 }
 
@@ -118,10 +119,12 @@ fn match_arm_binding_rebinds_the_name() -> Result<(), String> {
     assert_not_credited(
         "match arm",
         "        let amount = tax(100);\n        match Some(90) {\n            Some(amount) => assert_eq!(amount, 90),\n            None => {}\n        }",
+        "reachable_unrevealed",
     )?;
     assert_not_credited(
         "match arm with guard",
         "        let amount = tax(100);\n        match Some(90) {\n            Some(amount) if amount > 1 => assert_eq!(amount, 90),\n            _ => {}\n        }",
+        "reachable_unrevealed",
     )
 }
 
@@ -130,14 +133,32 @@ fn closure_parameter_rebinds_the_name() -> Result<(), String> {
     assert_not_credited(
         "closure parameter",
         "        let amount = tax(100);\n        let check = |amount: i32| assert_eq!(amount, 90);\n        check(90);",
+        "weakly_exposed",
     )
 }
 
 #[test]
 fn index_write_rebinds_the_name() -> Result<(), String> {
+    // The owner result itself is bound (no array initializer), so only the
+    // `name[..] =` rule can stop the credit.
     assert_not_credited(
         "index write",
-        "        let mut amount = [tax(100)];\n        amount[0] = 90;\n        assert_eq!(amount[0], 90);",
+        "        let mut amount = tax(100);\n        amount[0] = 90;\n        assert_eq!(amount[0], 90);",
+        "weakly_exposed",
+    )?;
+    assert_not_credited(
+        "compound index write",
+        "        let mut amount = tax(100);\n        amount[0] += 1;\n        assert_eq!(amount[0], 90);",
+        "weakly_exposed",
+    )
+}
+
+#[test]
+fn array_initializer_is_not_the_owner_result() -> Result<(), String> {
+    assert_not_credited(
+        "array initializer",
+        "        let amount = [tax(100)];\n        assert_eq!(amount[0], 90);",
+        "weakly_exposed",
     )
 }
 
@@ -146,6 +167,7 @@ fn destructuring_assignment_rebinds_the_name() -> Result<(), String> {
     assert_not_credited(
         "destructuring assignment",
         "        let mut amount = tax(100);\n        let mut other = 0;\n        (amount, other) = (90, 1);\n        assert_eq!(amount, 90);",
+        "weakly_exposed",
     )
 }
 
@@ -154,6 +176,7 @@ fn mutating_method_call_rewrites_the_name() -> Result<(), String> {
     assert_not_credited(
         "mutating method",
         "        let mut amount = tax(100);\n        amount.clear();\n        assert_eq!(amount, 90);",
+        "weakly_exposed",
     )
 }
 
@@ -162,13 +185,16 @@ fn projected_initializers_are_not_the_owner_result() -> Result<(), String> {
     assert_not_credited(
         "tuple index",
         "        let amount = (tax(2), 90).1;\n        assert_eq!(amount, 90);",
+        "weakly_exposed",
     )?;
     assert_not_credited(
         "match initializer",
         "        let amount = match tax(2) {\n            _ => 90,\n        };\n        assert_eq!(amount, 90);",
+        "weakly_exposed",
     )?;
     assert_not_credited(
         "reassigned tuple index",
         "        let mut amount = tax(100);\n        amount = (tax(2), 90).1;\n        assert_eq!(amount, 90);",
+        "weakly_exposed",
     )
 }

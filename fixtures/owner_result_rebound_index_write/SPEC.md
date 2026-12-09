@@ -8,10 +8,11 @@ Issue: #17998
 
 ## Given
 
-The free function `tax` changes from `amount - 5` to `amount - 10`.
-The test binds `let mut amount = [tax(100)];`, then overwrites `amount[0] = 90;`
-and asserts `amount[0] == 90`. The asserted value is the literal written by the
-test, so the assertion passes for any `tax`.
+The free function `tax` returns a `Vec<i64>` and changes from `vec![amount - 5]`
+to `vec![amount - 10]`. The test binds `let mut amount = tax(100);` (the owner's
+result itself, not a projection), then rewrites it with the compound index write
+`amount[0] += 1;` and asserts `amount[0] == 90`. Without the index-write
+rebinding rule the assertion would read the owner's result and be credited.
 
 ## When
 

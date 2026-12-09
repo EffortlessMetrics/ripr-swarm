@@ -1,6 +1,6 @@
 use super::{
     ActivationEvidence, Unconfirmed, annotate_related_test_misses,
-    bound_identifiers_from_owner_calls, exact_oracle_aligns_with_sink,
+    bound_identifiers_from_owner_calls, closure_parameter_at, exact_oracle_aligns_with_sink,
     mark_ok_only_pins_not_observing, oracle_binds_sink_identity, oracle_text_aligns_with_sink,
     sink_kind_corresponds, swaps_one_error_variant_for_another,
 };
@@ -1468,4 +1468,20 @@ fn refused_assertion_next_step_offers_a_static_limit_only_for_a_limit_refusal() 
                 .starts_with("Establish that the test is collected")
         );
     }
+}
+
+/// `|amount|` opens a closure parameter list only after an opener; `a | amount
+/// | b` is a bitwise or and rebinds nothing (#17998).
+#[test]
+fn closure_parameter_at_rejects_bitwise_or_operands() {
+    let locate = |text: &str| {
+        text.find("amount")
+            .is_some_and(|at| closure_parameter_at(text, at, at + "amount".len()))
+    };
+    assert!(locate("|amount| amount + 1"));
+    assert!(locate("let f = |amount: i32| amount;"));
+    assert!(locate("run(1, move |amount| amount)"));
+    assert!(!locate("a | amount | b"));
+    assert!(!locate("let x = a | amount | b;"));
+    assert!(!locate("a || amount || b"));
 }
