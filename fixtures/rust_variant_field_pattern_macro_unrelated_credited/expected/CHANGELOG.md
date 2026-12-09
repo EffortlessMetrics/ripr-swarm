@@ -11,3 +11,15 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — rust_variant_field_pattern_macro_unrelated_credited (2)
+
+Reason:
+RIPR-SPEC-0225: drop the trailing blank context line from the fixture diff (git diff --check)
+
+Command:
+`cargo xtask goldens bless rust_variant_field_pattern_macro_unrelated_credited --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
