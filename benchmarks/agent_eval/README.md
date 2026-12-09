@@ -132,7 +132,7 @@ imported through `index.ts`). `py_redirect_property` keys a `@property` that
 tests read without a call, and `ts_lru_evict_method` a class method.
 
 When the six newest scenarios were added (main `6fb113c7`), `cli-agent-find`
-answered none of them and `check --format agent` missed 7 of their 8 keyed
+answered none of them and `check --format agent` missed 7 of their 9 keyed
 gaps: a false `exposed` on a returned clamp (#17347) and on a tuple member
 added to a computed operand (#18094); `no_static_path` for a receiver built
 as `new C<T>(...)` (#18093); `static_unknown` for a `@property` (#15490); and
