@@ -2147,12 +2147,17 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
     // `python_constant_arithmetic_qualified_import_no_exposed_credit` is the
     // same gap through `import src.lib`; its card aligns through the module
     // and is counted on its own below.
+    // #17971: `python_with_suppress_swallowed_assert` reads an assertion a
+    // `with suppress(AssertionError)` swallows as no oracle, one more
+    // `no_strong_oracle` card; `python_with_raises_dead_assert` reads an
+    // assertion after the raising call as never run, one more
+    // `no_family_relevant_assertion` card that stays packet-ineligible.
     if direct_through_module != 1 {
         return Err(format!(
             "corpus inventory drift: direct_through_module={direct_through_module}"
         ));
     }
-    if (direct, no_strong, orthogonal, family_selection) != (45, 37, 51, 5) {
+    if (direct, no_strong, orthogonal, family_selection) != (45, 38, 51, 6) {
         return Err(format!(
             "corpus inventory drift: direct={direct}, unknown={no_strong}, orthogonal={orthogonal}, family_selection={family_selection}"
         ));
