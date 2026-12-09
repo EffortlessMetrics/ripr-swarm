@@ -11,3 +11,14 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — python_public_method_helper_reach (2)
+
+Reason:
+RIPR-SPEC-0201: diff.patch drops its trailing blank context line; input identity only (#18345)
+
+Command:
+`cargo xtask goldens bless python_public_method_helper_reach --reason "..."`
+
+Updated:
+- `expected/check.json`
