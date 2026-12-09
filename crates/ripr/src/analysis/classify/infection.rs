@@ -687,8 +687,18 @@ pub(in crate::analysis) fn infection_evidence_with_boundary_input(
         unresolved_boundary,
         OwnerInputs::default(),
         true,
-        false,
+        InputAssertionRebinding::default(),
     )
+}
+
+/// Whether assertion tokens may name a replacement macro. Only readings
+/// that withhold credit follow a macro-use module to its indexed definition.
+#[derive(Clone, Copy, Default)]
+pub(in crate::analysis) struct InputAssertionRebinding {
+    /// A matching site, including an unexamined macro-use declaration.
+    pub(in crate::analysis) possible: bool,
+    /// A matching site remains after examining indexed macro-use modules.
+    pub(in crate::analysis) after_module_resolution: bool,
 }
 
 /// The changed owner and the literal byte-length read of its boundary, which
@@ -952,7 +962,7 @@ fn call_arguments(text: &str, owner: &str) -> Vec<String> {
 /// (`owner_has_other_callers`: a wrapper or helper may feed it other inputs),
 /// that reading declines. The truth-table reading (#6488) also declines when
 /// the workspace rebinds `assert`, `assert_eq` or `assert_ne`
-/// (`assertion_macros_rebound`, #10386): it trusts those names to compare, and
+/// (#10386): it trusts those names to compare, and
 /// a shadowing `macro_rules!` compares nothing.
 pub(in crate::analysis) fn infection_evidence_for_owner(
     probe: &Probe,
@@ -961,7 +971,7 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
     unresolved_boundary: Option<&str>,
     owner_inputs: OwnerInputs<'_>,
     owner_has_other_callers: bool,
-    assertion_macros_rebound: bool,
+    assertion_rebinding: InputAssertionRebinding,
 ) -> StageEvidence {
     let OwnerInputs {
         integer_names_rebound,
@@ -1006,7 +1016,7 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
             unresolved_boundary,
             owner_inputs,
             owner_has_other_callers,
-            assertion_macros_rebound,
+            assertion_rebinding,
         );
         let directly_calls_owner = owner.is_some_and(|owner| {
             related_tests
@@ -1101,7 +1111,7 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                     change,
                     related_tests,
                     owner_has_other_callers,
-                    assertion_macros_rebound,
+                    assertion_rebinding.possible,
                 )
             } else if activation
                 .missing_discriminators
@@ -1150,7 +1160,7 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                 && changed_operands.is_none()
                 && unresolved_boundary.is_none()
                 && !owner_has_other_callers
-                && !assertion_macros_rebound
+                && !assertion_rebinding.possible
                 && owner.is_some_and(|owner| {
                     boolean_truth_table_is_exercised(probe, activation, related_tests, owner)
                 })
@@ -1173,7 +1183,7 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                 // A rebound assertion macro may discard the owner call whose
                 // argument is read below (#10386), as the truth-table branch
                 // above also declines.
-                .filter(|()| !owner_has_other_callers && !assertion_macros_rebound)
+                .filter(|()| !owner_has_other_callers && !assertion_rebinding.possible)
                 .and(owner)
                 .and_then(|owner| added_equality_arm_input(probe, activation, owner))
             {
@@ -1330,7 +1340,7 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                     matches!(probe.family, ProbeFamily::ReturnValue)
                         && !integer_names_rebound
                         && !owner_has_other_callers
-                        && !assertion_macros_rebound
+                        && !assertion_rebinding.after_module_resolution
                 })
                 .and_then(|(owner, before)| {
                     crate::analysis::test_grip_evidence::change_is_invisible_to_every_assertion(
@@ -1342,7 +1352,7 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                 })
             {
                 // #8659: every related test fails to tell the changed
-                // expression from its baseline. `assertion_macros_rebound`
+                // expression from its baseline. A possible assertion binding
                 // withholds the reading (#10920 review): both reasons read
                 // assertion macros and comparison tokens by name, and a
                 // rebound `assert!` may compare nothing — or check an exact
@@ -1375,7 +1385,7 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                     change,
                     related_tests,
                     owner_has_other_callers,
-                    assertion_macros_rebound,
+                    assertion_rebinding.possible,
                 )
             } else if let Some((before, after, kind)) = probe.before.as_deref().and_then(|before| {
                 // A match-arm probe carries only the arm head (`_ =>`) even
@@ -1385,7 +1395,7 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                 range_bound_change(before, &after).map(|kind| (before, after, kind))
             }) {
                 range_bound_infection(
-                    owner.filter(|_| !assertion_macros_rebound),
+                    owner.filter(|_| !assertion_rebinding.possible),
                     &aligned_range_texts(before, &after),
                     kind,
                     related_tests,
