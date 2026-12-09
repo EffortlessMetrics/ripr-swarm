@@ -311,3 +311,81 @@ async fn an_unknown_ref_probe_is_retried_on_the_next_analysis() -> Result<(), St
     assert!(watch.ordinary_registered);
     Ok(())
 }
+
+/// #18031: in a reftable linked worktree, Git keeps the worktree's HEAD in its
+/// own stack below `<common>/worktrees/<name>` and branch refs in the common
+/// stack. Both are watched; a switch in the linked worktree refreshes, a
+/// switch in the primary checkout (announced on the common stack) does not.
+/// Git before 2.45 cannot create a reftable repository: the case skips
+/// locally but fails on a hosted Linux runner, so it cannot pass vacuously
+/// there.
+#[tokio::test]
+async fn a_real_reftable_linked_worktree_watches_both_stacks() -> Result<(), String> {
+    let temp = unique_lsp_test_root("git-ref-watch-reftable")?;
+    let primary = temp.path().join("primary");
+    std::fs::create_dir_all(&primary).map_err(|e| e.to_string())?;
+    let init = lsp_scope_git_output(&primary, &["init", "-b", "main", "--ref-format=reftable"])?;
+    if !init.status.success() {
+        let error = String::from_utf8_lossy(&init.stderr).into_owned();
+        if cfg!(target_os = "linux") && std::env::var_os("GITHUB_ACTIONS").is_some() {
+            return Err(format!("hosted Linux Git must support reftable: {error}"));
+        }
+        eprintln!("SKIPPED: installed Git cannot create a reftable repository: {error}");
+        return Ok(());
+    }
+    commit(&primary)?;
+    let linked = temp.path().join("linked");
+    let linked_arg = linked.to_str().ok_or("temp path is not UTF-8")?;
+    run_lsp_scope_git(
+        &primary,
+        &["worktree", "add", "-q", "-b", "topic", linked_arg],
+    )?;
+    let config = LspAnalysisConfig {
+        base_ref: Some("HEAD".into()),
+        ..Default::default()
+    };
+    let paths = ref_watch_paths(&linked, &config)
+        .await
+        .ok_or("the probe must be conclusive")?;
+    let common = primary
+        .join(".git")
+        .canonicalize()
+        .map_err(|e| e.to_string())?;
+    let own = common.join("worktrees").join("linked");
+    if !own.join(REFTABLE_STACK).is_file() {
+        return Err("fixture: Git created no per-worktree stack".to_string());
+    }
+    let resolved = paths
+        .iter()
+        .map(|watched| {
+            watched
+                .base
+                .canonicalize()
+                .map(|base| (base, watched.pattern))
+                .map_err(|e| e.to_string())
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(
+        resolved,
+        vec![
+            (common.clone(), REFTABLE_STACK),
+            (own.clone(), REFTABLE_STACK)
+        ]
+    );
+
+    let service = registered_backend(&linked, config).await?;
+    let backend = service.inner();
+    run_lsp_scope_git(&primary, &["switch", "-q", "-c", "other"])?;
+    let common_event = [changed_event(&paths[0].base.join(REFTABLE_STACK))?];
+    assert!(
+        !backend.git_ref_input_changed(&common_event).await,
+        "a primary switch moved neither the linked HEAD nor its base"
+    );
+    run_lsp_scope_git(&linked, &["switch", "-q", "-c", "feature"])?;
+    let own_event = [changed_event(&paths[1].base.join(REFTABLE_STACK))?];
+    assert!(
+        backend.git_ref_input_changed(&own_event).await,
+        "a linked switch moved the linked HEAD"
+    );
+    Ok(())
+}

@@ -359,7 +359,10 @@ and never the raw capability document or the client name.
   root is not read as a linked worktree; a root Git refuses has nothing to
   watch (an empty answer is kept until the next root transition, so a later
   `git init` needs a root change or restart); an inconclusive probe is
-  retried by the next analysis.
+  retried by the next analysis; a real reftable linked worktree watches its
+  own and the common stack, and only a switch in the linked worktree
+  refreshes (#18031; required on hosted Linux, skipped where Git cannot
+  create reftable repositories).
 - `crates/ripr/src/lsp/tests/git_ref_registration_tests.rs::a_files_checkout_registers_its_loose_and_packed_refs`
   — a files-format checkout registers `packed-refs` and `refs/**` anchored at
   the Git directory, without repeating the root `.git/HEAD`.
