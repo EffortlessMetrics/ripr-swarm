@@ -2740,6 +2740,8 @@ mod dunder_helper_reach_tests;
 mod helper_owner_call_tests;
 
 #[cfg(test)]
+mod body_guard_tests;
+#[cfg(test)]
 mod imported_literal_tests;
 #[cfg(test)]
 mod owner_result_field_tests;

@@ -325,9 +325,47 @@ fn shows_assertion(statements: &[Stmt]) -> bool {
 /// supplies. An expression form outside the plain ones below is not read.
 fn reads_only_outside_names(condition: &Expr, own: &[String]) -> bool {
     let mut names = Vec::new();
-    readable_names(condition, &mut names)
+    !is_settled_version_floor(condition)
+        && readable_names(condition, &mut names)
         && !names.is_empty()
         && !names.iter().any(|name| own.iter().any(|own| own == name))
+}
+
+/// `sys.version_info >= (3, N)` (or `>`) for a Python 3 release every
+/// supported interpreter is past: the usual spelling of a branch that always
+/// runs today, so it is not a guard.
+fn is_settled_version_floor(condition: &Expr) -> bool {
+    /// The newest minor version read as a floor every interpreter passes.
+    const SETTLED_MINOR: u32 = 8;
+    let Expr::Compare(compare) = condition else {
+        return false;
+    };
+    let ([ast::CmpOp::GtE | ast::CmpOp::Gt], [Expr::Tuple(floor)]) =
+        (compare.ops.as_slice(), compare.comparators.as_slice())
+    else {
+        return false;
+    };
+    let integer = |expr: &Expr| match expr {
+        Expr::Constant(ast::ExprConstant {
+            value: ast::Constant::Int(value),
+            ..
+        }) => value.to_string().parse::<u32>().ok(),
+        _ => None,
+    };
+    expr_full_name(&compare.left).as_deref() == Some("sys.version_info")
+        && match floor.elts.as_slice() {
+            [major] => integer(major).is_some_and(|major| major < 3),
+            [major, minor, ..] => {
+                integer(major).is_some_and(|major| major < 3)
+                    || (integer(major) == Some(3)
+                        && integer(minor).is_some_and(|minor| {
+                            minor < SETTLED_MINOR
+                                || (minor == SETTLED_MINOR
+                                    && matches!(compare.ops.as_slice(), [ast::CmpOp::GtE]))
+                        }))
+            }
+            [] => false,
+        }
 }
 
 fn readable_names(expr: &Expr, names: &mut Vec<String>) -> bool {
