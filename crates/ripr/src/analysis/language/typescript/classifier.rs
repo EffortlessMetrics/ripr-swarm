@@ -14353,7 +14353,7 @@ fn ts_collapsed_arm_witnessed(
     owner: &TypeScriptOwner,
     arguments: &[String],
 ) -> bool {
-    let squash = |text: &str| -> String { text.chars().filter(|c| !c.is_whitespace()).collect() };
+    let squash = ts_squash_code_whitespace;
     let (consequent, alternate) = if collapsed.kept_consequent {
         (&collapsed.kept_arm, &collapsed.removed_arm)
     } else {

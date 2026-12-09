@@ -267,3 +267,27 @@ fn a_changed_false_arm_only_is_not_a_collapse() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn arms_that_differ_only_by_whitespace_inside_a_string_are_a_collapse() -> Result<(), String> {
+    // `"a b"` and `"ab"` are different values; stripping all whitespace once
+    // read them as equal arms, so the collapse kept unearned credit.
+    let owner = "export function label(wide: boolean): string {\n  return \"ab\";\n}\n";
+    assert_rows(
+        "label",
+        owner,
+        (2, "  return wide ? \"a b\" : \"ab\";"),
+        &[
+            (
+                "never-enters-removed-arm",
+                &[("label(false)", "\"ab\"")],
+                "weakly_exposed",
+            ),
+            (
+                "enters-removed-arm",
+                &[("label(false)", "\"ab\""), ("label(true)", "\"a b\"")],
+                "exposed",
+            ),
+        ],
+    )
+}

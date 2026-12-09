@@ -43,10 +43,23 @@ fn collapsed_ternary_reads_both_kept_arms_and_positions() {
             "return 3;",
             Some(("a", false, "b ? 1 : 2")),
         ),
+        // Whitespace inside a string literal is part of the value.
+        (
+            "return a ? \"a b\" : \"ab\";",
+            "return \"ab\";",
+            Some(("a", false, "\"a b\"")),
+        ),
+        (
+            "return a  ?  b : c;",
+            "return   c;",
+            Some(("a", false, "b")),
+        ),
         // Not a collapse: a replaced arm, equal arms, a literal condition,
         // an unrelated edit, or a conditional that is not a whole operand.
         ("return a ? b : c;", "return a ? b : d;", None),
         ("return a ? b : b;", "return b;", None),
+        ("return a ? \"x y\" : \"x y\";", "return \"x y\";", None),
+        ("return a ? b : \"x y\";", "return \"xy\";", None),
         ("return true ? a : b;", "return b;", None),
         ("return a ? b : c;", "return d;", None),
         ("return x || a ? b : c;", "return x || c;", None),

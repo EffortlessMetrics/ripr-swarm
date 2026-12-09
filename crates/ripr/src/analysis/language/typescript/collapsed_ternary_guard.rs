@@ -42,8 +42,34 @@ impl CollapsedTernary {
     }
 }
 
+/// `text` without the whitespace outside its literals, so a reformatted line
+/// compares equal while `"a b"` and `"ab"` stay different. Whitespace inside a
+/// quoted or template literal (the span between a quote and its closing quote
+/// in the literal mask) is kept. When the mask does not align with the text,
+/// nothing is removed, so the comparisons below only fail toward no collapse.
+pub(crate) fn ts_squash_code_whitespace(text: &str) -> String {
+    let original: Vec<char> = text.chars().collect();
+    let masked: Vec<char> = ts_mask_literals_and_comments(text).chars().collect();
+    if masked.len() != original.len() {
+        return text.to_string();
+    }
+    let mut quote: Option<char> = None;
+    let mut out = String::with_capacity(text.len());
+    for (&c, &m) in original.iter().zip(&masked) {
+        match quote {
+            Some(open) if m == open => quote = None,
+            Some(_) => {}
+            None if matches!(m, '"' | '\'' | '`') => quote = Some(m),
+            None if c.is_whitespace() => continue,
+            None => {}
+        }
+        out.push(c);
+    }
+    out
+}
+
 fn squash(text: &str) -> String {
-    text.chars().filter(|c| !c.is_whitespace()).collect()
+    ts_squash_code_whitespace(text)
 }
 
 /// The collapsed conditional between `old_line` and `new_line`: the old line
