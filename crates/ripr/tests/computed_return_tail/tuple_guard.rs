@@ -155,5 +155,12 @@ fn a_neighbour_test_that_never_names_the_owner_keeps_the_missed_branch_weak() ->
         free_tests(format!("{missed}{holder}"))?.class,
         ExposureClass::Exposed
     );
+    // A table item holds the owner, so a test calling through it never
+    // spells `f` yet enters the edited branch: credit stays.
+    let table = "    const TABLE: [fn(Money, Money) -> Money; 1] = [f];\n\n    #[test]\n    fn via_table() {\n        assert_eq!(TABLE[0](Money(200), Money(3)), Money(203));\n    }\n";
+    assert_eq!(
+        free_tests(format!("{missed}{table}"))?.class,
+        ExposureClass::Exposed
+    );
     Ok(())
 }

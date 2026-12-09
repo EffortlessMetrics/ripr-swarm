@@ -4066,8 +4066,9 @@ fn whole_body_text(function: &str) -> Option<String> {
 /// #18328: the related tests that may run the owner. A test linked only by
 /// file or by name (not a direct owner call), whose body and attributes never
 /// spell the owner's name, is dropped when the owner has no other holder: no
-/// other function names it, no `macro_rules!` body anywhere mentions it, and
-/// no source spells an `owner as` alias or an `= owner` binding.
+/// other function names it, and every spelling of the owner outside its own
+/// header and plain `use` paths sits in a kept test (the RIPR-SPEC-0263
+/// mention rule), so no alias, table, field or macro body can hold it.
 /// A spelling in a comment or string keeps the test (fail closed), and a
 /// macro-generated test is always kept. Without an owner, or when another
 /// holder exists, every related test is kept.
@@ -4097,27 +4098,20 @@ fn owner_reaching_related_tests<'a>(
     if owner_has_other_callers || related.iter().all(keeps) {
         return related.to_vec();
     }
-    // A `use path::owner as alias;` or a `const`/`static`/`let` holding the
-    // owner lets a test call it without spelling its name.
-    let owner_held_elsewhere = index.files().values().any(|file| {
-        let source = file.source.as_ref();
-        identifier_spellings(source, name).any(|(at, end)| {
-            source[end..].trim_start().starts_with("as ")
-                || source[..at]
-                    .trim_end()
-                    .strip_suffix('=')
-                    .is_some_and(|before| {
-                        !before
-                            .ends_with(['=', '<', '>', '!', '+', '-', '*', '/', '%', '&', '|', '^'])
-                    })
-        }) || macro_rules_bodies(source)
-            .iter()
-            .any(|body| identifier_spellings(body, name).next().is_some())
-    });
-    if owner_held_elsewhere {
+    let kept = related
+        .iter()
+        .filter(|row| keeps(row))
+        .copied()
+        .collect::<Vec<_>>();
+    // Every spelling of the owner outside its own header and plain `use`
+    // paths must sit in a kept test: an alias, a `const`/`static` table or
+    // struct field holding it, or a `macro_rules!` body naming it lets a
+    // dropped test call it without spelling it (#18328 review).
+    let kept_tests = kept.iter().map(|(test, _)| *test).collect::<Vec<_>>();
+    if crate::analysis::classify::owner_named_outside_related_tests(index, name, &kept_tests) {
         return related.to_vec();
     }
-    related.iter().filter(|row| keeps(row)).copied().collect()
+    kept
 }
 
 /// Byte ranges where `name` occurs in `text` bounded by non-identifier

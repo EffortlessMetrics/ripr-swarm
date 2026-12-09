@@ -5405,7 +5405,7 @@ fn may_reach_owner_unread(
 /// ([`unread_mentions`]), nor do mentions inside a function that provably
 /// never runs ([`never_runs`]); every other mention must be one a related
 /// test's body holds, since only those calls are read.
-fn owner_named_outside_related_tests(
+pub(in crate::analysis) fn owner_named_outside_related_tests(
     index: &crate::analysis::rust_index::RustIndex,
     owner: &str,
     related_tests: &[&TestSummary],
