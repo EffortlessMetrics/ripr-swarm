@@ -1561,6 +1561,7 @@ fn build_index_timed(
     Ok((cached, build_started.elapsed()))
 }
 
+#[cfg(test)]
 fn inventory_compact_classified_seams_from_state_with_config(
     state: &OwnedWorkspaceState,
     mut cached: super::facts::CachedRustIndex,
