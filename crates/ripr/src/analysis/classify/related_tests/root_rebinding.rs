@@ -127,21 +127,22 @@ pub(super) fn file_root_rebinds_free_function(index: &RustIndex, file: &Path, na
 }
 
 /// Whether `file` declares a type alias named `ty` outside an `impl`/`trait`
-/// body, or renames another item to `ty`, in any of its scopes.
+/// body, or renames another item to `ty`, in any of its scopes. A file the
+/// index does not hold has nothing to read and respells nothing.
 pub(super) fn file_respells_type(index: &RustIndex, file: &Path, ty: &str) -> bool {
     let Some(source) = index
         .files()
         .get(file)
         .map(|facts| facts.data().source.as_ref())
     else {
-        return true;
+        return false;
     };
     let ty = unraw(ty);
     if !source.contains(ty) || !(source.contains("type") || source.contains(" as ")) {
         return false;
     }
     let Some(tree) = index.source_syntax.get(index, file).and_then(|s| s.tree()) else {
-        return true;
+        return false;
     };
     tree.syntax().descendants().any(|node| {
         if let Some(alias) = ast::TypeAlias::cast(node.clone()) {

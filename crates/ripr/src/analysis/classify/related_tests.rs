@@ -7223,12 +7223,14 @@ fn inherent_receiver_call_resolves_with(
         return false;
     }
     let factory = |ty: &str, name: &str| {
+        // #17874: an annotation's bare type name is the owner's only when
+        // the test file neither aliases nor renames that spelling. With no
+        // index there is no file to read, and the annotation stands.
+        if ty == root_rebinding::ANNOTATION_REQUEST {
+            return index
+                .is_none_or(|index| !root_rebinding::file_respells_type(index, &test.file, name));
+        }
         index.is_some_and(|index| {
-            // #17874: an annotation's bare type name is the owner's only
-            // when the test file neither aliases nor renames that spelling.
-            if ty == root_rebinding::ANNOTATION_REQUEST {
-                return !root_rebinding::file_respells_type(index, &test.file, name);
-            }
             if let Some(element) = tuple_receiver::parse_tuple_element_request(ty) {
                 return !test_module_rebinds_free_function(index, test, name)
                     && free_fn_returns_tuple_element(index, name, impl_type, element);
