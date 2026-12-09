@@ -767,3 +767,57 @@ fn a_glob_under_another_declared_target_does_not_bind_the_test_crate_root() -> R
     assert!(binds(DECLARED, &both, MOUNT, GLOB_READER)?);
     Ok(())
 }
+
+/// #18314: a file under `src/` that no `mod` or `#[path]` mounts is compiled
+/// into no crate, so it neither may belong to a root nor may export a name.
+/// Every unreadable or real mount keeps the conservative answer.
+#[test]
+fn unmounted_src_file_belongs_to_no_crate_and_exports_nothing() -> Result<(), String> {
+    const LIB: &str = "pub struct Gauge;\nimpl Gauge { pub fn reading() -> u32 { 42 } }\n";
+    const CLAIM: &str = "pub const CLAIMED: u32 = 1;\n";
+    let lib = Path::new("src/lib.rs");
+    let orphan = Path::new("src/zz.rs");
+    let probe = |label: &str, lib_source: &str, extra: &[(&str, &str)]| {
+        let mut files = vec![("src/lib.rs", lib_source)];
+        files.extend_from_slice(extra);
+        let fixture = fixture_from_files(label, &files)?;
+        let roots = TargetRoots::new(&fixture);
+        Ok::<_, String>((
+            roots.may_belong(orphan, lib, &fixture),
+            library_may_export_other(&fixture, lib, "CLAIMED"),
+        ))
+    };
+    // An empty undeclared file is no possible owner or exporter.
+    assert_eq!(
+        probe("orphan-empty", LIB, &[("src/zz.rs", "")])?,
+        (false, false)
+    );
+    // Even one that declares an exported name is not compiled anywhere.
+    assert_eq!(
+        probe("orphan-defines", LIB, &[("src/zz.rs", CLAIM)])?,
+        (false, false)
+    );
+    // A `mod`, a `#[path]` mount or a nested inline mount reaches the file.
+    let mounted = format!("{LIB}mod zz;\n");
+    assert_eq!(
+        probe("mod", &mounted, &[("src/zz.rs", CLAIM)])?,
+        (true, true)
+    );
+    let path_mounted = format!("{LIB}#[path = \"zz.rs\"]\nmod q;\n");
+    assert_eq!(
+        probe("path", &path_mounted, &[("src/zz.rs", CLAIM)])?,
+        (true, true)
+    );
+    // Mount spellings the module index cannot read keep the file possible.
+    let cfg_attr = format!("{LIB}#[cfg_attr(all(), path = \"zz.rs\")]\nmod q;\n");
+    assert!(probe("cfg-attr", &cfg_attr, &[("src/zz.rs", CLAIM)])?.0);
+    let macro_mod = format!("{LIB}macro_rules! m {{ () => {{ mod zz; }} }}\nm!();\n");
+    assert!(probe("macro-mod", &macro_mod, &[("src/zz.rs", CLAIM)])?.0);
+    let included = format!("{LIB}include!(concat!(env!(\"OUT_DIR\"), \"/g.rs\"));\n");
+    assert!(probe("include", &included, &[("src/zz.rs", CLAIM)])?.0);
+    // A nested `mod a { mod b; }` mounts `src/a/b.rs`.
+    let nested = format!("{LIB}mod a {{ mod b; }}\n");
+    let fixture = fixture_from_files("nested", &[("src/lib.rs", &nested), ("src/a/b.rs", CLAIM)])?;
+    assert!(TargetRoots::new(&fixture).may_belong(Path::new("src/a/b.rs"), lib, &fixture));
+    Ok(())
+}

@@ -4570,3 +4570,26 @@ constant tail, which the same diff may also have changed; that change has
 its own probe. A deleted guard whose remaining tail returns a different constant
 (`vec![9]`) keeps its credit. The fixture is
 `fixtures/rust_deleted_guard_same_value`.
+
+### An undeclared `src/` file is no possible owner (#18314)
+
+A `.rs` file under a crate's `src/` that no `mod` declaration or `#[path]`
+attribute mounts, and that is not a Cargo target root (a recognized or
+manifest-declared root, `src/bin/*`, `build.rs`, an example, bench or test),
+is compiled into no crate. Its execution context is just itself, so
+`TargetRoots::roots` answers no placement. The two scans that read "no
+placement" as "may be compiled into any crate" (`may_belong`, which feeds the
+macro-hiding and root-rebinding scans, and the library export summary of
+`library_may_export_other`) now skip such a file, so a stray or empty file
+no longer withholds a cross-crate type-path pin's credit.
+
+The skip fails closed. Every case below keeps the file a possible owner:
+placement disabled for the workspace (an unresolved or dynamic `include!`,
+a `#[path]` the index cannot resolve, a lexical-fallback file, an unindexed
+member that may mount it), a file an unindexed member mounts, an `include!`
+fragment or parent, and any file in the workspace holding an inner
+`#![path]`, a `cfg_attr(.., path = ..)`, or a `mod name;` inside a
+`macro_rules!` file. A file a `mod`, a `#[path]` or a nested
+`mod a { mod b; }` mounts has a module edge and keeps its root, so a mounted
+file that declares the owner's name still withholds credit. Tests:
+`crates/ripr/tests/orphan_src_file_owner_pin.rs`.
