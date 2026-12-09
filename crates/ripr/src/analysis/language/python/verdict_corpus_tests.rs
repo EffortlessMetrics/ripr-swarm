@@ -2890,3 +2890,29 @@ fn a_shadowed_module_constant_boundary_is_not_exposed() -> Result<(), String> {
     );
     Ok(())
 }
+
+/// #17850: a constructor dunder is reached by building its class, so the
+/// boundary gate reads `Config(retries=...)` as the input to `self.retries`.
+#[test]
+fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), String> {
+    let dataclass = "from dataclasses import dataclass\n\n\n@dataclass\nclass Config:\n    retries: int = 3\n\n    def __post_init__(self):\n        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n";
+    let init = "class Config:\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n";
+    let old = "        if self.retries < 0:";
+    let imports = "import pytest\n\nfrom src.shop import Config";
+    let off_boundary = "def test_negative():\n    with pytest.raises(ValueError, match=\"retries must be non-negative\"):\n        Config(retries=-1)\n\n\ndef test_kept():\n    assert Config(retries=2).retries == 2\n";
+    let on_boundary =
+        format!("{off_boundary}\n\ndef test_zero():\n    assert Config(retries=0).retries == 0\n");
+    for (owner, line) in [(dataclass, 9), (init, 4)] {
+        assert_eq!(
+            classify(owner, line, old, &test_module(imports, off_boundary))?,
+            ExposureClass::WeaklyExposed,
+            "{owner}"
+        );
+        assert_eq!(
+            classify(owner, line, old, &test_module(imports, &on_boundary))?,
+            ExposureClass::Exposed,
+            "{owner}"
+        );
+    }
+    Ok(())
+}
