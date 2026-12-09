@@ -1,0 +1,26 @@
+# Golden Output Changes
+
+## Pending — owner_result_rebound_index_write (1)
+
+Reason:
+RIPR-SPEC-0108: #17998 an owner-result binding rewritten before the assertion is not credited
+
+Command:
+`cargo xtask goldens bless owner_result_rebound_index_write --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
+
+## Pending — owner_result_rebound_index_write (2)
+
+Reason:
+RIPR-SPEC-0108: #17998 owner-result binding rewritten before the assertion
+
+Command:
+`cargo xtask goldens bless owner_result_rebound_index_write --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

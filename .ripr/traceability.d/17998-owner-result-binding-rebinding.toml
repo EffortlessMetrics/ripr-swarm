@@ -1,0 +1,17 @@
+# Registers the #17998 owner-result binding fixtures and the classified-finding
+# regressions under RIPR-SPEC-0108.
+[[extend]]
+id = "RIPR-SPEC-0108"
+tests = [
+  "crates/ripr/tests/owner_result_binding_rebinding.rs::plain_owner_binding_is_credited",
+  "crates/ripr/tests/owner_result_binding_rebinding.rs::index_write_rebinds_the_name",
+  "crates/ripr/tests/owner_result_binding_rebinding.rs::projected_initializers_are_not_the_owner_result",
+]
+fixtures = [
+  "fixtures/owner_result_rebound_index_write",
+  "fixtures/owner_result_plain_binding_control",
+]
+outputs = [
+  "fixtures/owner_result_rebound_index_write/expected/check.json",
+  "fixtures/owner_result_plain_binding_control/expected/check.json",
+]

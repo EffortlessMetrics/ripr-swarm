@@ -26086,6 +26086,35 @@
         {"type": "must_promote"},
         {"type": "expected_class", "class": "exposed"}
       ]
+    },
+    {
+      "id": "rust_return_value_owner_binding_rewritten_by_index_write_stays_weak",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/owner_result_rebound_index_write",
+      "vector": "owner_bound_name_rewritten_before_the_assertion",
+      "control": "must_stay_weakly_exposed",
+      "probe_family": "return_value",
+      "assertions": [
+        {"type": "must_not_report_clean"},
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_not_promote"},
+        {"type": "expected_class", "class": "weakly_exposed"}
+      ]
+    },
+    {
+      "id": "rust_return_value_plain_owner_binding_promotes",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/owner_result_plain_binding_control",
+      "vector": "owner_bound_name_asserted_without_rewrite",
+      "probe_family": "return_value",
+      "assertions": [
+        {"type": "must_not_report_clean"},
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_promote"},
+        {"type": "expected_class", "class": "exposed"}
+      ]
     }
   ]
 }
