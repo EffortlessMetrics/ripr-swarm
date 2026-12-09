@@ -1,0 +1,12 @@
+# MCP marks the retained snapshot and scope stale after a failed refresh (#17007).
+[[extend]]
+id = "RIPR-SPEC-0211"
+tests = [
+  "crates/ripr/src/mcp/workspace/tests.rs::failed_attempt_marks_retained_snapshot_stale_on_refresh_and_status",
+  "crates/ripr/tests/mcp_stdio.rs::failed_refresh_marks_retained_snapshot_and_scope_stale",
+]
+code = [
+  "crates/ripr/src/mcp/workspace.rs",
+  "crates/ripr/src/mcp/server.rs",
+  "crates/ripr/src/mcp/protocol.rs",
+]

@@ -117,6 +117,7 @@ fn session_with(kind: AnalysisOutcomeKind, findings: u64) -> Result<WorkspaceSes
         in_flight: false,
         last_good: Some(Arc::new(snapshot)),
         last_failure: None,
+        last_failure_base: None,
         workspace_failure: None,
         repairs: std::collections::BTreeMap::new(),
         superseded_attempts: std::collections::BTreeMap::new(),
@@ -334,6 +335,7 @@ fn complete_zero_and_incomplete_zero_stay_distinct() -> Result<(), String> {
         in_flight: false,
         last_good: Some(Arc::new(limited_snapshot)),
         last_failure: None,
+        last_failure_base: None,
         workspace_failure: None,
         repairs: std::collections::BTreeMap::new(),
         superseded_attempts: std::collections::BTreeMap::new(),
@@ -581,6 +583,7 @@ fn session_with_padded_findings(count: usize, id_pad: usize) -> Result<Workspace
         in_flight: false,
         last_good: Some(Arc::new(snapshot)),
         last_failure: None,
+        last_failure_base: None,
         workspace_failure: None,
         repairs: std::collections::BTreeMap::new(),
         superseded_attempts: std::collections::BTreeMap::new(),
@@ -674,6 +677,7 @@ fn session_with_varied_findings_plus(
         in_flight: false,
         last_good: Some(Arc::new(snapshot)),
         last_failure: None,
+        last_failure_base: None,
         workspace_failure: None,
         repairs: std::collections::BTreeMap::new(),
         superseded_attempts: std::collections::BTreeMap::new(),
@@ -3117,7 +3121,7 @@ fn failed_attempt_marks_retained_snapshot_stale_on_refresh_and_status() -> Resul
         ));
     }
     session.last_failure = Some(AttemptFailure::new(CODE_ANALYSIS_FAILED, "hiccup", "retry"));
-    session.desired_base = Some("no-such-base".to_string());
+    session.last_failure_base = Some("no-such-base".to_string());
     let document = refresh_document(&session);
     for pointer in ["/snapshot", "/scope"] {
         let value = document.pointer(pointer).unwrap_or(&Value::Null);
@@ -3125,9 +3129,9 @@ fn failed_attempt_marks_retained_snapshot_stale_on_refresh_and_status() -> Resul
             continue;
         }
         if value.get("stale") != Some(&json!(true))
-            || value.get("freshness") != Some(&json!("stale_after_failed_attempt"))
+            || value.get("freshness_state") != Some(&json!("stale_after_failed_attempt"))
             || value.get("retained_from") != Some(&json!("last_good"))
-            || value.get("requested_base") != Some(&json!("no-such-base"))
+            || value.get("failed_request_base") != Some(&json!("no-such-base"))
         {
             return Err(format!("{pointer} lost its stale marker: {document}"));
         }
@@ -3166,6 +3170,7 @@ fn dirty_tree_refresh_and_status_disclose_the_committed_diff_scope() -> Result<(
         in_flight: false,
         last_good: Some(Arc::new(snapshot)),
         last_failure: None,
+        last_failure_base: None,
         workspace_failure: None,
         repairs: std::collections::BTreeMap::new(),
         superseded_attempts: std::collections::BTreeMap::new(),
@@ -3250,6 +3255,7 @@ fn dirty_tree_refresh_and_status_disclose_the_committed_diff_scope() -> Result<(
         in_flight: false,
         last_good: Some(Arc::new(untracked_snapshot)),
         last_failure: None,
+        last_failure_base: None,
         workspace_failure: None,
         repairs: std::collections::BTreeMap::new(),
         superseded_attempts: std::collections::BTreeMap::new(),
@@ -3652,6 +3658,7 @@ fn snapshot_identity_binds_same_length_evidence_with_the_original_digest() -> Re
             in_flight: false,
             last_good: Some(Arc::new(snapshot)),
             last_failure: None,
+            last_failure_base: None,
             workspace_failure: None,
             repairs: std::collections::BTreeMap::new(),
             superseded_attempts: std::collections::BTreeMap::new(),

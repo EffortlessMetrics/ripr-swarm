@@ -1012,19 +1012,25 @@ fn freshness_state(session: &WorkspaceSession) -> &'static str {
 
 /// Marks a retained last-good summary or scope as unverified when the latest
 /// attempt failed (#17007), on the fields an agent reads first. Additive: the
-/// retained data keeps its shape; `stale`, `freshness` and `retained_from`
-/// say it does not answer the latest request. A null value stays null.
+/// retained data keeps its shape; `stale`, `freshness_state`, `retained_from`
+/// and `failed_request_base` say it does not answer the latest request. A null value stays null.
 fn mark_stale_after_failure(value: &mut Value, session: &WorkspaceSession) {
     if session.last_failure.is_none() || session.last_good.is_none() {
         return;
     }
     if let Some(object) = value.as_object_mut() {
         object.insert("stale".to_string(), json!(true));
-        object.insert("freshness".to_string(), json!(freshness_state(session)));
+        object.insert(
+            "freshness_state".to_string(),
+            json!(freshness_state(session)),
+        );
         object.insert("retained_from".to_string(), json!("last_good"));
-        if let Some(base) = &session.desired_base {
-            object.insert("requested_base".to_string(), json!(base));
-        }
+        // The base the FAILED request named, recorded on the failure itself so
+        // a newer in-flight request cannot relabel it; `default` when none.
+        object.insert(
+            "failed_request_base".to_string(),
+            json!(session.last_failure_base.as_deref().unwrap_or("default")),
+        );
     }
 }
 
@@ -1039,6 +1045,10 @@ pub(crate) struct WorkspaceSession {
     pub(crate) in_flight: bool,
     pub(crate) last_good: Option<Arc<Snapshot>>,
     pub(crate) last_failure: Option<AttemptFailure>,
+    /// The explicit base revision of the request that produced `last_failure`
+    /// (`None` for a default-base request), captured when the failure is
+    /// recorded so a later request cannot relabel it (#17007).
+    pub(crate) last_failure_base: Option<String>,
     /// The explicit base revision of the most recent refresh request, `None`
     /// when it asked for the default branch (or none was requested yet).
     pub(crate) desired_base: Option<String>,
