@@ -4946,13 +4946,7 @@ impl FileSeamIndex {
         seams_from_index_files_with_context(std::slice::from_ref(&file.to_path_buf()), &self.index)
     }
 
-    #[cfg(test)]
-    pub(crate) fn classify_in_file(&self, file: &Path) -> Result<Vec<ClassifiedSeam>, String> {
-        self.classify_in_file_where(file, &|seams| vec![true; seams.len()])
-            .map(|(classified, _)| classified)
-    }
-
-    /// [`Self::classify_in_file`] for the seams `select` keeps, plus the
+    /// Classify the file's seams that `select` keeps, and return them with the
     /// number of seams in the file. `select` sees every seam of the file and
     /// answers one flag per seam, in order; a seam without a `true` flag gets
     /// no evidence pass. Evidence is per seam, so each returned entry equals
