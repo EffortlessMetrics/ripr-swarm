@@ -120,7 +120,7 @@ map is:
 | `ripr diff --json` (`kind: "ripr_diff"`; published as `schemas/ripr/diff.schema.json`) | `schema_version` | `0.1` |
 | `ripr capabilities --json` (`kind: "ripr_language_capabilities"`; published as `schemas/ripr/capabilities.schema.json`, #14067) | `schema_version` | `0.1` |
 | `ripr check --format repo-exposure-json` | `schema_version` | `0.5` |
-| `ripr check --format repo-exposure-summary-json` | `schema_version` | `0.1` |
+| `ripr check --format repo-exposure-summary-json` (published as `schemas/ripr/repo-exposure-summary.schema.json`) | `schema_version` | `0.1` |
 | `ripr check --format repo-seams-json` | `schema_version` | `0.3` |
 | `ripr rerun --json` | `schema_version` | `ripr-targeted-rerun-v1` |
 | `ripr agent packet` and `ripr check --format agent-seam-packets-json` | `schema_version` | `0.5` |
@@ -175,6 +175,7 @@ records that distinction.
 | Published schema | Current version | Version owner and rationale |
 | --- | --- | --- |
 | `schemas/ripr/agent-status.schema.json` | `0.1` | `crates/ripr/src/app/agent_status.rs`; agent status inventory (`ripr agent status --json`; the `--attempt` document is separate) |
+| `schemas/ripr/repo-exposure-summary.schema.json` | `0.1` | `crates/ripr/src/output/repo_exposure.rs` (`REPO_EXPOSURE_SUMMARY_SCHEMA_VERSION`); bounded repository summary (`ripr check --format repo-exposure-summary-json`) and its refusal form |
 | `schemas/ripr/cache-export.schema.json` | `0.1` | `crates/ripr/src/analysis/seam_cache/export.rs`; cache export success report (`ripr cache export`) |
 | `schemas/ripr/cache-status.schema.json` | `0.3` | `crates/ripr/src/cli/commands/cache.rs`; cache status report (`ripr cache status --json`) |
 | `schemas/ripr/capabilities.schema.json` | `0.1` | `crates/ripr-contract/src/domain/language_capability.rs`; language capability registry (`ripr capabilities --json`, #5531, #14067) |
@@ -5950,7 +5951,12 @@ other source or a limited run, so existing ledgers are byte-stable.
 `ripr check --root . --format repo-exposure-summary-json` emits a bounded
 aggregate view over the same classified seam inventory. It does not include the
 full `seams[]` array, per-seam `evidence_record`, `related_tests`,
-`observed_values`, or `missing_discriminators` payloads.
+`observed_values`, or `missing_discriminators` payloads. The document is
+published as
+[`schemas/ripr/repo-exposure-summary.schema.json`](../schemas/ripr/repo-exposure-summary.schema.json)
+(#17458), and `crates/ripr/tests/repo_exposure_summary_json_schema.rs`
+validates real CLI output against it. Breakdown maps list only the tokens that
+occurred, so every value in them is at least 1. An example document:
 
 ```json
 {
@@ -5995,8 +6001,7 @@ full `seams[]` array, per-seam `evidence_record`, `related_tests`,
     },
     "gap_state": {
       "actionable": 46406,
-      "already_observed": 15404,
-      "static_limitation": 0
+      "already_observed": 15404
     },
     "seam_kind": {
       "predicate_boundary": 1200,

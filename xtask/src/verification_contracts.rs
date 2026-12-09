@@ -207,6 +207,16 @@ const VERSION_AUTHORITIES: &[(&str, &[VersionProducer])] = &[
         )],
     ),
     (
+        // `ripr check --format repo-exposure-summary-json`, the bounded
+        // repository summary, and its refusal form.
+        "repo-exposure-summary",
+        &[producer(
+            "crates/ripr/src/output/repo_exposure.rs",
+            "pub(crate) const REPO_EXPOSURE_SUMMARY_SCHEMA_VERSION: &str = \"",
+            1,
+        )],
+    ),
+    (
         // `ripr cache export` success stdout. This versions the export report,
         // not the copied cache layers.
         "cache-export",
@@ -808,6 +818,21 @@ const CONTRACTS: &[VerificationContract] = &[
         subject: ContractSubject::Document,
         doc_path: "docs/OUTPUT_SCHEMA.md",
         doc_markers: &["classified_entries", "logical_file_bytes"],
+    },
+    // `ripr check --format repo-exposure-summary-json` (#17458, #17932). The
+    // fixture is a real capture over a 30-file package: truncated top files
+    // and an owner opt-out disclosure. The producer-byte authority is
+    // `repo_exposure_summary_json_schema.rs`.
+    VerificationContract {
+        schema_path: "schemas/ripr/repo-exposure-summary.schema.json",
+        schema_pointer: None,
+        fixture_path: "tests/fixtures/verification/ripr/repo-exposure-summary.valid.json",
+        subject: ContractSubject::Document,
+        doc_path: "docs/OUTPUT_SCHEMA.md",
+        doc_markers: &[
+            "limits.top_files_truncated",
+            "metrics.raw_actionable_seam_records",
+        ],
     },
     // `ripr cache status --json`. The fixture is hand-written with a portable
     // path. The real document carries a host-specific cache path.
