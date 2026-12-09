@@ -101,11 +101,23 @@ pub(crate) fn parse_metadata(text: &str) -> Result<(PathBuf, PathBuf, Option<Pat
     Ok((workspace_root, target_directory, field("build_directory")))
 }
 
-/// Worktree paths from `git worktree list --porcelain`.
+/// Worktree paths from `git worktree list --porcelain`. Bare entries have no
+/// working tree and prunable entries name a checkout that is gone, so neither
+/// can own a build directory.
 pub(crate) fn parse_worktrees(text: &str) -> Vec<PathBuf> {
-    text.lines()
-        .filter_map(|line| line.strip_prefix("worktree "))
-        .map(PathBuf::from)
+    text.split("\n\n")
+        .filter_map(|block| {
+            let mut path = None;
+            let mut skip = false;
+            for line in block.lines() {
+                if let Some(rest) = line.strip_prefix("worktree ") {
+                    path = Some(PathBuf::from(rest));
+                } else if line == "bare" || line == "prunable" || line.starts_with("prunable ") {
+                    skip = true;
+                }
+            }
+            path.filter(|_| !skip)
+        })
         .collect()
 }
 
@@ -115,26 +127,130 @@ fn read_marker(dir: &Path) -> Option<PathBuf> {
     (!first.is_empty()).then(|| PathBuf::from(first))
 }
 
+/// How a directory's ownership marker relates to this worktree.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum MarkerState {
+    /// No marker, or one with no owner line.
+    Absent,
+    /// The marker names this worktree.
+    Own,
+    /// The marker names a worktree that is unregistered or gone.
+    Stale(PathBuf),
+    /// The marker names another registered worktree that still exists.
+    Foreign(PathBuf),
+}
+
+pub(crate) fn marker_state(
+    marker: &Option<PathBuf>,
+    root: &Path,
+    worktrees: &[PathBuf],
+) -> MarkerState {
+    let Some(raw) = marker else {
+        return MarkerState::Absent;
+    };
+    let owner = canonical(raw);
+    if owner == root {
+        MarkerState::Own
+    } else if owner.exists() && worktrees.contains(&owner) {
+        MarkerState::Foreign(owner)
+    } else {
+        MarkerState::Stale(owner)
+    }
+}
+
+/// What claiming one directory did.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Claim {
+    Claimed,
+    AlreadyOwn,
+    Reclaimed(PathBuf),
+}
+
+/// Claim `dir` for `root` with an exclusive marker create, re-judging the
+/// marker another worktree may have written first.
+pub(crate) fn claim_dir(dir: &Path, root: &Path, worktrees: &[PathBuf]) -> Result<Claim, String> {
+    use std::io::Write;
+
+    fs::create_dir_all(dir)
+        .map_err(|err| format!("create build directory {}: {err}", dir.display()))?;
+    let path = dir.join(OWNER_MARKER);
+    let mut reclaimed = None;
+    for _ in 0..3 {
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(mut file) => {
+                writeln!(file, "{}", root.display())
+                    .map_err(|err| format!("claim build directory {}: {err}", dir.display()))?;
+                return Ok(match reclaimed {
+                    Some(old) => Claim::Reclaimed(old),
+                    None => Claim::Claimed,
+                });
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                match marker_state(&read_marker(dir), root, worktrees) {
+                    MarkerState::Own => return Ok(Claim::AlreadyOwn),
+                    MarkerState::Foreign(owner) => return Err(foreign_message(dir, &owner, root)),
+                    MarkerState::Stale(owner) => {
+                        fs::remove_file(&path).map_err(|err| {
+                            format!("reclaim build directory {}: {err}", dir.display())
+                        })?;
+                        reclaimed = Some(owner);
+                    }
+                    // An empty or half-written marker: remove it and retry.
+                    MarkerState::Absent => {
+                        fs::remove_file(&path).map_err(|err| {
+                            format!("reclaim build directory {}: {err}", dir.display())
+                        })?;
+                    }
+                }
+            }
+            Err(err) => {
+                return Err(format!("claim build directory {}: {err}", dir.display()));
+            }
+        }
+    }
+    Err(format!(
+        "build directory {} marker kept changing during the claim; retry",
+        dir.display()
+    ))
+}
+
+fn foreign_message(dir: &Path, owner: &Path, root: &Path) -> String {
+    format!(
+        "{} is already claimed by live worktree {}, not this worktree {}; \
+         use a different directory, or delete {} if that claim is wrong",
+        dir.display(),
+        owner.display(),
+        root.display(),
+        dir.join(OWNER_MARKER).display()
+    )
+}
+
 fn claim_external_markers(facts: &BuildDirFacts) -> Result<(), String> {
     let root = canonical(&facts.workspace_root);
     let worktrees = canonical_worktrees(facts, &root);
-    let dirs = [
-        (&facts.target_directory, &facts.target_marker),
-        (
-            facts
-                .build_directory
-                .as_ref()
-                .unwrap_or(&facts.target_directory),
-            &facts.build_marker,
-        ),
-    ];
-    for (dir, marker) in dirs {
-        let dir = canonical(dir);
-        if marker.is_none() && owner_of(&dir, &worktrees, path_contains).is_none() {
-            fs::create_dir_all(&dir)
-                .map_err(|err| format!("create build directory {}: {err}", dir.display()))?;
-            fs::write(dir.join(OWNER_MARKER), format!("{}\n", root.display()))
-                .map_err(|err| format!("claim build directory {}: {err}", dir.display()))?;
+    let mut seen: Vec<PathBuf> = Vec::new();
+    for raw in [
+        &facts.target_directory,
+        facts
+            .build_directory
+            .as_ref()
+            .unwrap_or(&facts.target_directory),
+    ] {
+        let dir = canonical(raw);
+        if seen.contains(&dir) || owner_of(&dir, &worktrees, path_contains).is_some() {
+            continue;
+        }
+        seen.push(dir.clone());
+        if let Claim::Reclaimed(old) = claim_dir(&dir, &root, &worktrees)? {
+            println!(
+                "check-parallel-build-dir: reclaimed {} from stale owner {} (no longer a registered worktree)",
+                dir.display(),
+                old.display()
+            );
         }
     }
     Ok(())
@@ -241,15 +357,8 @@ pub(crate) fn judge(
             }
             Some(_) => {}
             None => {
-                if let Some(owner) = marker.as_ref().map(|owner| canonical(owner))
-                    && owner != root
-                {
-                    return Err(format!(
-                        "{label} {} is already claimed by worktree {}, not this worktree {}",
-                        dir.display(),
-                        owner.display(),
-                        root.display()
-                    ));
+                if let MarkerState::Foreign(owner) = marker_state(marker, &root, &worktrees) {
+                    return Err(format!("{label} {}", foreign_message(&dir, &owner, &root)));
                 }
             }
         }

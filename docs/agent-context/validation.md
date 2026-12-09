@@ -82,22 +82,28 @@ from another worktree's revision can look current and produce phantom
 directory on Windows also queues commands behind one file lock that is not
 FIFO, so a deep queue can starve a single waiter for hours.
 
-Allocate one private directory per worktree before the first compile, and bind
-both the final output and the intermediates to it:
+Allocate one private directory per worktree before the first compile:
 
 ```bash
 export CARGO_TARGET_DIR="$HOME/tgt/<worktree-name>"
-export CARGO_BUILD_BUILD_DIR="$CARGO_TARGET_DIR"   # Cargo 1.100; also `build.build-dir`
 cargo xtask check-parallel-build-dir
 ```
 
-`CARGO_TARGET_DIR` (or `build.target-dir`) moves the final artifacts.
-Cargo 1.100 also reports a separate `build_directory` for intermediates
-(`CARGO_BUILD_BUILD_DIR` or `build.build-dir`); setting only the target
-directory can leave intermediates shared, and #5036 reproduced a successful
-binary built against a dependency from the wrong worktree that way. Set both to
-the same private directory. Create the workspace-local `target/` directory too
-when the linker temp redirect applies (see above).
+Verified with `cargo metadata` on Cargo 1.100.0: `CARGO_TARGET_DIR` moves the
+final artifacts, and with no separate `build.build-dir` the reported
+`build_directory` follows it. A separate build directory can exist only when
+one is configured elsewhere (`CARGO_BUILD_BUILD_DIR`, `build.build-dir` in a
+config file such as the global `~/.cargo/config.toml`); in that case also set
+`CARGO_BUILD_BUILD_DIR` to a private directory, and the guard checks both
+reported directories. The `{workspace-path-hash}` template is accepted by that
+setting in 1.100.0 (it expands to a per-workspace-path directory), but this
+guard resolves only the directory Cargo reports. Create the workspace-local
+`target/` directory too when the linker temp redirect applies (see above).
+
+`cargo xtask` compiles the xtask binary into the effective target directory
+before the guard runs, so that first compile already uses whatever directory is
+set. Run the guard from a prebuilt xtask binary, or with the private directory
+already exported, as above.
 
 `cargo xtask check-parallel-build-dir` is the guard. It reads
 `cargo metadata --format-version 1 --no-deps --offline` (`workspace_root`,
@@ -108,7 +114,10 @@ and refuses when the effective target or build directory
 - lies inside another registered worktree, including its default `target/`;
 - contains a registered worktree, such as a shared `~/wt`; or
 - lies outside every worktree and its `.ripr-build-dir-owner` marker names a
-  different worktree. A passing external directory is claimed with that marker
+  different registered worktree that still exists (the message names the marker
+  file to delete if the claim is wrong). A marker naming an unregistered or
+  missing worktree is stale: the directory is re-claimed and the command says
+  so. A passing external directory is claimed with an exclusive marker create,
   so a second worktree pointed at it is refused.
 
 Run it in the same environment as the proof, before compiling. It is an

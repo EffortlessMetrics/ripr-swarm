@@ -146,8 +146,127 @@ fn parallel_build_dir_parses_metadata_and_worktrees() -> Result<(), String> {
     );
     let (_, _, build) = parse_metadata(r#"{"workspace_root":"/w","target_directory":"/t"}"#)?;
     assert_eq!(build, None);
-    let listed =
-        parse_worktrees("worktree /w/a\nHEAD abc\nbranch refs/heads/x\n\nworktree /w/b\nbare\n");
+    let listed = parse_worktrees(
+        "worktree /w/a\nHEAD abc\nbranch refs/heads/x\n\nworktree /w/b\nHEAD def\ndetached\n\n\
+         worktree /w/bare\nbare\n\nworktree /w/gone\nHEAD 123\nbranch refs/heads/y\nprunable gitdir file points to non-existent location\n",
+    );
     assert_eq!(listed, vec![PathBuf::from("/w/a"), PathBuf::from("/w/b")]);
     Ok(())
+}
+
+fn marker_text(dir: &Path) -> String {
+    fs::read_to_string(dir.join(OWNER_MARKER)).unwrap_or_default()
+}
+
+#[test]
+fn parallel_build_dir_stale_marker_is_reclaimed_and_live_foreign_names_marker() -> Result<(), String>
+{
+    let base = temp_dir("pbd-stale");
+    let (a, b, tgt) = (base.join("a"), base.join("b"), base.join("tgt"));
+    mkdirs(&[&a, &b, &tgt])?;
+    let gone = base.join("gone");
+    let root = canonical(&a);
+    let worktrees = canonical_worktrees(&facts(&a, &tgt, &[&b]), &root);
+
+    // Unregistered owner that exists, and a registered owner that is gone.
+    let unregistered = Some(canonical(&base.join("a")).join("x"));
+    mkdirs(&[&a.join("x")])?;
+    assert!(matches!(
+        marker_state(&unregistered, &root, &worktrees),
+        MarkerState::Stale(_)
+    ));
+    let mut with_gone = facts(&a, &tgt, &[&b, &gone]);
+    with_gone.target_marker = Some(gone.clone());
+    judge(&with_gone, path_contains).map_err(|err| format!("stale marker refused: {err}"))?;
+
+    fs::write(tgt.join(OWNER_MARKER), format!("{}\n", gone.display()))
+        .map_err(|err| err.to_string())?;
+    let claim = claim_dir(&canonical(&tgt), &root, &worktrees)?;
+    assert!(matches!(claim, Claim::Reclaimed(_)), "{claim:?}");
+    assert_eq!(marker_text(&tgt), format!("{}\n", root.display()));
+
+    // A live registered foreign owner is refused and the message names the file.
+    let mut live = facts(&a, &tgt, &[&b]);
+    live.target_marker = Some(b.clone());
+    let message = judge(&live, path_contains).expect_err("live foreign owner");
+    assert!(message.contains(OWNER_MARKER), "{message}");
+    fs::write(
+        tgt.join(OWNER_MARKER),
+        format!("{}\n", canonical(&b).display()),
+    )
+    .map_err(|err| err.to_string())?;
+    let message = claim_dir(&canonical(&tgt), &root, &worktrees).expect_err("live claim");
+    assert!(message.contains(OWNER_MARKER), "{message}");
+    assert!(
+        marker_text(&tgt).contains("b"),
+        "foreign marker must survive"
+    );
+    Ok(())
+}
+
+#[test]
+fn parallel_build_dir_claim_writes_marker_once_and_is_idempotent() -> Result<(), String> {
+    let base = temp_dir("pbd-claim");
+    let (a, b) = (base.join("a"), base.join("b"));
+    let tgt = base.join("new").join("tgt");
+    mkdirs(&[&a, &b])?;
+    let root = canonical(&a);
+    let worktrees = canonical_worktrees(&facts(&a, &tgt, &[&b]), &root);
+    assert_eq!(claim_dir(&tgt, &root, &worktrees)?, Claim::Claimed);
+    assert_eq!(marker_text(&tgt), format!("{}\n", root.display()));
+    assert_eq!(claim_dir(&tgt, &root, &worktrees)?, Claim::AlreadyOwn);
+    assert_eq!(marker_text(&tgt), format!("{}\n", root.display()));
+    // A second worktree racing to the same directory loses to the live claim.
+    let other = canonical(&b);
+    let message = claim_dir(&tgt, &other, &worktrees).expect_err("second claimant");
+    assert!(message.contains("already claimed"), "{message}");
+    Ok(())
+}
+
+#[test]
+fn parallel_build_dir_canonical_handles_missing_tail_and_parent_dir() -> Result<(), String> {
+    let base = temp_dir("pbd-canon");
+    let real = canonical(&base);
+    assert_eq!(
+        canonical(&base.join("x").join("y")),
+        real.join("x").join("y")
+    );
+    assert_eq!(
+        canonical(&base.join("x").join("..").join("z")),
+        real.join("z")
+    );
+    mkdirs(&[&base.join("d")])?;
+    assert_eq!(
+        canonical(&base.join("d").join("..").join("e")),
+        real.join("e")
+    );
+    Ok(())
+}
+
+#[test]
+fn parallel_build_dir_main_worktree_with_nested_worktrees_own_target_passes() -> Result<(), String>
+{
+    let base = temp_dir("pbd-main");
+    let main = base.join("main");
+    let nested = main.join(".claude").join("wt");
+    mkdirs(&[&nested, &main.join("target")])?;
+    judge(
+        &facts(&main, &main.join("target"), &[&nested]),
+        path_contains,
+    )
+}
+
+/// Negative control for the marker branch: with a registered live foreign
+/// owner the refusal comes from the marker, not from some other check.
+#[test]
+fn parallel_build_dir_negative_control_marker_branch() -> Result<(), String> {
+    let base = temp_dir("pbd-marker-ctl");
+    let (a, b, tgt) = (base.join("a"), base.join("b"), base.join("tgt"));
+    mkdirs(&[&a, &b, &tgt])?;
+    let mut f = facts(&a, &tgt, &[&b]);
+    judge(&f, path_contains)?;
+    f.target_marker = Some(b.clone());
+    assert!(judge(&f, path_contains).is_err());
+    f.target_marker = Some(base.join("gone"));
+    judge(&f, path_contains)
 }
