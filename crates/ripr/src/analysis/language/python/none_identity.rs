@@ -22,6 +22,28 @@ pub(super) struct Witnesses {
     pub(super) same_result: Option<String>,
 }
 
+impl Witnesses {
+    pub(super) fn credits(
+        &self,
+        assertion: &super::sink_alignment::CreditedAssertion,
+        candidates: &[PythonRelatedCandidate<'_>],
+    ) -> bool {
+        candidates.iter().any(|candidate| {
+            let test = candidate.test;
+            test.file == assertion.test_file
+                && test.name == assertion.test_name
+                && test.assertions.iter().any(|pin| {
+                    pin.text == assertion.text
+                        && self.observed.contains(&(
+                            test.file.clone(),
+                            pin.line,
+                            pin.gate_text.clone(),
+                        ))
+                })
+        })
+    }
+}
+
 fn pin(text: &str) -> Option<Expr> {
     if !text.contains("None") || !text.contains("is") {
         return None;
