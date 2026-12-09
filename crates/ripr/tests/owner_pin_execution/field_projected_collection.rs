@@ -219,6 +219,31 @@ fn field_projected_collection_distinguishes_payload_infection_from_deletion() ->
         "../../../../fixtures/collection_argument_free_vector_contents/input/Cargo.toml"
     );
     let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,3 +1,3 @@\n pub fn fill(x: u32, v: &mut Vec<u32>) {\n-    v.push(x * 2);\n+    v.push(x * 3);\n }\n";
+    let source_for = |input: &str, declaration: &str, expected: u32| {
+        template
+            .replace("    v.push(3);\n", "")
+            .replace("x * 1", "x * 3")
+            .replace("    #[test]", &format!("    {declaration}\n    #[test]"))
+            .replace("fill(11,", &format!("fill({input},"))
+            .replace("vec![3, 11]", &format!("vec![{expected}]"))
+    };
+    let check = |source: &str| {
+        let scratch = Scratch::create()?;
+        let src = scratch.0.join("src");
+        std::fs::create_dir(&src).map_err(|error| error.to_string())?;
+        std::fs::write(src.join("lib.rs"), source).map_err(|error| error.to_string())?;
+        std::fs::write(scratch.0.join("Cargo.toml"), manifest)
+            .map_err(|error| error.to_string())?;
+        let patch = scratch.0.join("diff.patch");
+        std::fs::write(&patch, diff).map_err(|error| error.to_string())?;
+        check_workspace(CheckInput {
+            root: scratch.0.clone(),
+            diff_file: Some(patch),
+            mode: Mode::Fast,
+            include_unchanged_tests: true,
+            ..CheckInput::default()
+        })
+    };
     for (input, declaration, expected, separates) in [
         ("0", "", 0, false),
         ("4", "", 12, true),
@@ -226,27 +251,8 @@ fn field_projected_collection_distinguishes_payload_infection_from_deletion() ->
         ("INPUT", "const INPUT: u32 = 4;", 12, true),
         ("INPUT", "const INPUT: u32 = 1 - 1;", 0, false),
     ] {
-        let source = template
-            .replace("    v.push(3);\n", "")
-            .replace("x * 1", "x * 3")
-            .replace("    #[test]", &format!("    {declaration}\n    #[test]"))
-            .replace("fill(11,", &format!("fill({input},"))
-            .replace("vec![3, 11]", &format!("vec![{expected}]"));
-        let scratch = Scratch::create()?;
-        let src = scratch.0.join("src");
-        std::fs::create_dir(&src).map_err(|error| error.to_string())?;
-        std::fs::write(src.join("lib.rs"), &source).map_err(|error| error.to_string())?;
-        std::fs::write(scratch.0.join("Cargo.toml"), manifest)
-            .map_err(|error| error.to_string())?;
-        let patch = scratch.0.join("diff.patch");
-        std::fs::write(&patch, diff).map_err(|error| error.to_string())?;
-        let report = check_workspace(CheckInput {
-            root: scratch.0.clone(),
-            diff_file: Some(patch),
-            mode: Mode::Fast,
-            include_unchanged_tests: true,
-            ..CheckInput::default()
-        })?;
+        let source = source_for(input, declaration, expected);
+        let report = check(&source)?;
         assert_eq!(report.findings.len(), 2);
         for finding in &report.findings {
             match finding.probe.family {
@@ -267,6 +273,30 @@ fn field_projected_collection_distinguishes_payload_infection_from_deletion() ->
             ("deleted", source.replace("v.push(x * 3);", ""), true),
         ] {
             super::source_runtime_control(&version, &format!("input {input}, {phase}"), 1, fails)?;
+        }
+    }
+    // A second test can activate the multiplier without comparing its
+    // payload. Only a contents assertion at that input separates the versions.
+    for (assertion, exposed) in [
+        ("assert_eq!(more.len(), 1);", false),
+        ("assert_eq!(more, vec![12]);", true),
+    ] {
+        let zero = source_for("0", "", 0);
+        let module = zero
+            .trim_end()
+            .strip_suffix('}')
+            .ok_or("missing test module")?;
+        let source = format!(
+            "{module}\n#[test]\nfn second() {{\n    let mut more = Vec::new();\n    fill(4, &mut more);\n    {assertion}\n}}\n}}\n"
+        );
+        let report = check(&source)?;
+        assert_eq!(report.findings.len(), 2);
+        for finding in &report.findings {
+            assert_eq!(
+                finding.class == ExposureClass::Exposed,
+                finding.probe.family == ProbeFamily::CallDeletion || exposed,
+                "{assertion}"
+            );
         }
     }
     Ok(())
