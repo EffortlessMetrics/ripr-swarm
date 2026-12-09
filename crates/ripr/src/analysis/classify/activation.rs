@@ -7591,7 +7591,7 @@ fn owner_result_field_read(
             return false;
         }
         let before = &assertion[..start];
-        if before.ends_with('.') && !before.ends_with("..") {
+        if before.ends_with(')') {
             return call_before_is_owner(before, owner);
         }
         // Step past the whole non-identifier character: `index + 1` lands
