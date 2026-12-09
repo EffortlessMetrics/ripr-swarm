@@ -1,4 +1,4 @@
-name: scratch 17865 lib tests
+name: scratch 17635 lib tests
 on:
   push:
     branches: [claude/scratch-17635-libtests]
@@ -11,3 +11,4 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - run: cargo test -p ripr --lib 'analysis::language::python::'
+      - run: cargo test -p ripr --lib 'output::gap_decision_ledger'
