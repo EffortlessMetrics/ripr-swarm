@@ -343,13 +343,27 @@ pub(super) fn production_dispatch_caller<'i>(
     callers.next().is_none().then_some(caller)
 }
 
-/// Whether a function body holds an item or import that could rebind a name:
-/// `struct`, `enum`, `union`, `type`, `use` or an `as` rename, read as whole
-/// words of the masked body.
+/// Whether a function body holds an item or import that could rebind a name
+/// or hide uncalled code: `struct`, `enum`, `union`, `type`, `use`, an `as`
+/// rename, an `impl`/`trait`/`mod` item, or a nested `fn` item (a second `fn`
+/// word after the body's own leading `fn`), read as whole words of the masked
+/// body. A nested `fn` body runs only when called, so formatting inside it is
+/// not formatting by the outer function.
 fn body_may_rebind_names(body: &str) -> bool {
-    mask_comments_and_strings(body)
+    let masked = mask_comments_and_strings(body);
+    let mut fn_words = 0usize;
+    masked
         .split(|c: char| !(c.is_alphanumeric() || c == '_'))
-        .any(|token| matches!(token, "struct" | "enum" | "union" | "type" | "use" | "as"))
+        .any(|token| {
+            if token == "fn" {
+                fn_words += 1;
+                return fn_words > 1;
+            }
+            matches!(
+                token,
+                "struct" | "enum" | "union" | "type" | "use" | "as" | "impl" | "trait" | "mod"
+            )
+        })
 }
 
 /// `value.to_string()` where `value` is typed as `self_type` by the strict
