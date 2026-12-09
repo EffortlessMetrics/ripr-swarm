@@ -85,7 +85,7 @@ const IF_CALLING_BRANCH: (&str, &str) = (
 /// #17066 review: branches whose value can panic when the mutant selects
 /// them. A masked assertion still goes red on such a mutant, so these keep
 /// their strong grip. Each pairs the owner with its changed condition.
-const PANICKING_BRANCHES: [(&str, &str); 8] = [
+const PANICKING_BRANCHES: [(&str, &str); 12] = [
     (
         "pub fn over(i: usize) -> bool {\n    if i < 10 { T[i] } else { false }\n}\nconst T: [bool; 10] = [true; 10];\n",
         "i < 10",
@@ -113,6 +113,28 @@ const PANICKING_BRANCHES: [(&str, &str); 8] = [
     ),
     (
         "pub fn over(qty: u32) -> bool {\n    if qty > 10 { PROBE % 2 } else { false }\n}\npub struct Loud;\npub const PROBE: Loud = Loud;\nimpl std::ops::Rem<u32> for Loud {\n    type Output = bool;\n    fn rem(self, _: u32) -> bool {\n        panic!(\"loud\")\n    }\n}\n",
+        "qty > 10",
+    ),
+    // #17711 review: the owner's `LIMIT` comes from an expansion the syntax
+    // does not show, and the file's only `u32` `LIMIT` is out of its scope:
+    // a macro expands the owner's `LIMIT: Loud`; the `u32` one sits in a nested module.
+    (
+        "pub fn over(qty: u32) -> bool {\n    if qty > 10 { qty == LIMIT } else { false }\n}\npub struct Loud;\nimpl PartialEq<Loud> for u32 {\n    fn eq(&self, _: &Loud) -> bool {\n        panic!(\"loud\")\n    }\n}\nmacro_rules! k {\n    () => {\n        pub const LIMIT: Loud = Loud;\n    };\n}\nk!();\npub mod m {\n    pub const LIMIT: u32 = 12;\n}\n",
+        "qty > 10",
+    ),
+    // an associated const.
+    (
+        "pub fn over(qty: u32) -> bool {\n    if qty > 10 { qty == LIMIT } else { false }\n}\npub struct Loud;\nimpl PartialEq<Loud> for u32 {\n    fn eq(&self, _: &Loud) -> bool {\n        panic!(\"loud\")\n    }\n}\nmacro_rules! k {\n    () => {\n        pub const LIMIT: Loud = Loud;\n    };\n}\nk!();\npub struct Other;\nimpl Other {\n    pub const LIMIT: u32 = 1;\n}\n",
+        "qty > 10",
+    ),
+    // `include!` brings `LIMIT: Loud`.
+    (
+        "pub fn over(qty: u32) -> bool {\n    if qty > 10 { qty == LIMIT } else { false }\n}\npub struct Loud;\nimpl PartialEq<Loud> for u32 {\n    fn eq(&self, _: &Loud) -> bool {\n        panic!(\"loud\")\n    }\n}\ninclude!(\"k.in\");\npub mod m {\n    pub const LIMIT: u32 = 12;\n}\n",
+        "qty > 10",
+    ),
+    // a function-local const.
+    (
+        "pub fn over(qty: u32) -> bool {\n    if qty > 10 { qty == LIMIT } else { false }\n}\npub struct Loud;\nimpl PartialEq<Loud> for u32 {\n    fn eq(&self, _: &Loud) -> bool {\n        panic!(\"loud\")\n    }\n}\nmacro_rules! k {\n    () => {\n        pub const LIMIT: Loud = Loud;\n    };\n}\nk!();\npub fn other() -> u32 {\n    const LIMIT: u32 = 3;\n    LIMIT\n}\n",
         "qty > 10",
     ),
     // #17711: a const read as primitive only when its declared type is.

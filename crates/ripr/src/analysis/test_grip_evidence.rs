@@ -6578,7 +6578,7 @@ fn pure_if_chain_condition(seam: &RepoSeam, owner: &FunctionSummary, index: &Rus
     let mut primitive_params = primitive_params;
     if let Some(facts) = index.files().get(&owner.file) {
         primitive_params.extend(
-            primitive_file_constants(facts.data().source.as_ref())
+            primitive_file_constants(facts.data().source.as_ref(), &item)
                 .into_iter()
                 .filter(|name| !param_names.contains(name)),
         );
@@ -6601,17 +6601,134 @@ fn pure_if_chain_condition(seam: &RepoSeam, owner: &FunctionSummary, index: &Rus
         .all(|expr| panic_free_chain_expr(&expr, &primitive_params))
 }
 
-/// #17711: the names `source` declares exactly once as a non-`mut` `const`
-/// or `static` of a [`primitive_type`]. Fail-closed: a file that does not
-/// parse cleanly, a named `use` that binds the name, or any glob `use` other
-/// than `use super::*;` in an inline module (it could bring another item of
-/// that name into the owner's scope) gives no name.
-fn primitive_file_constants(source: &str) -> Vec<String> {
-    use ra_ap_syntax::{AstNode, ast, ast::HasName};
+/// #17711: the names the module that holds `owner` (an item parsed from the
+/// owner's own text) declares exactly once, as one of its own items, as a
+/// non-`mut` `const` or `static` of a [`primitive_type`]. Items of a nested
+/// `mod`, an `impl` or a function body are out of the owner's scope and do
+/// not count.
+///
+/// Fail-closed, giving no name: a file that does not parse cleanly; an owner
+/// that is not found exactly once or sits inside a function; a module with
+/// an item-position macro call (`k!();`, `include!(..)`), or with an item
+/// carrying an attribute that could emit items (an attribute macro or a
+/// derive other than the standard ones), since those items are not in the
+/// syntax; a glob `use` other than `use super::*;` in an inline module. A
+/// name a named `use` binds is dropped.
+fn primitive_file_constants(source: &str, owner: &ra_ap_syntax::ast::Fn) -> Vec<String> {
+    use ra_ap_syntax::{AstNode, SyntaxNode, ast, ast::HasAttrs, ast::HasName};
     let Some(parse) = crate::analysis::syntax::parse_clean_source_file_memoized(source) else {
         return Vec::new();
     };
     let tree = parse.tree();
+    let owner_text = owner.syntax().text().to_string();
+    let owner_text = owner_text.as_str();
+    let mut found = tree
+        .syntax()
+        .descendants()
+        .filter_map(ast::Fn::cast)
+        .filter(|item| {
+            // The owner's stored text starts at its `fn` keyword.
+            let range = item.syntax().text_range();
+            let start = item
+                .fn_token()
+                .map_or(range.start(), |token| token.text_range().start());
+            source
+                .get(usize::from(start)..usize::from(range.end()))
+                .is_some_and(|text| text == owner_text)
+        });
+    let (Some(found), None) = (found.next(), found.next()) else {
+        return Vec::new();
+    };
+    // The module container: the file, or the item list of the inline `mod`
+    // that holds the owner (directly, or through the `impl` it is a method of).
+    let mut container: Option<SyntaxNode> = None;
+    for ancestor in found.syntax().ancestors().skip(1) {
+        if ast::SourceFile::can_cast(ancestor.kind())
+            || (ast::ItemList::can_cast(ancestor.kind())
+                && ancestor
+                    .parent()
+                    .is_some_and(|parent| ast::Module::can_cast(parent.kind())))
+        {
+            container = Some(ancestor);
+            break;
+        }
+        if ast::Fn::can_cast(ancestor.kind()) || ast::BlockExpr::can_cast(ancestor.kind()) {
+            return Vec::new();
+        }
+    }
+    let Some(container) = container else {
+        return Vec::new();
+    };
+    let items = container
+        .children()
+        .filter_map(ast::Item::cast)
+        .collect::<Vec<_>>();
+    const PLAIN_ATTRIBUTES: [&str; 14] = [
+        "doc",
+        "allow",
+        "warn",
+        "deny",
+        "forbid",
+        "expect",
+        "cfg",
+        "inline",
+        "must_use",
+        "repr",
+        "non_exhaustive",
+        "test",
+        "deprecated",
+        "derive",
+    ];
+    const STANDARD_DERIVES: [&str; 9] = [
+        "Debug",
+        "Clone",
+        "Copy",
+        "PartialEq",
+        "Eq",
+        "PartialOrd",
+        "Ord",
+        "Hash",
+        "Default",
+    ];
+    let expands = |item: &ast::Item| {
+        matches!(item, ast::Item::MacroCall(_))
+            || item.attrs().any(|attr| {
+                // `#[cfg(test)]` names `cfg`: the text up to its arguments.
+                let text = attr.syntax().text().to_string();
+                let path = text
+                    .trim_start_matches("#!")
+                    .trim_start_matches('#')
+                    .trim_start()
+                    .trim_start_matches('[')
+                    .split(['(', ']', '='])
+                    .next()
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string();
+                if !PLAIN_ATTRIBUTES.contains(&path.as_str()) {
+                    return true;
+                }
+                path == "derive"
+                    && attr
+                        .syntax()
+                        .descendants()
+                        .find_map(ast::TokenTree::cast)
+                        .is_none_or(|arguments| {
+                            arguments
+                                .syntax()
+                                .text()
+                                .to_string()
+                                .trim_matches(|ch| ch == '(' || ch == ')')
+                                .split(',')
+                                .map(str::trim)
+                                .filter(|name| !name.is_empty())
+                                .any(|name| !STANDARD_DERIVES.contains(&name))
+                        })
+            })
+    };
+    if items.iter().any(expands) {
+        return Vec::new();
+    }
     let uses = tree
         .syntax()
         .descendants()
@@ -6635,28 +6752,25 @@ fn primitive_file_constants(source: &str) -> Vec<String> {
                 }
         })
     };
-    let mut declared: Vec<(String, bool)> = Vec::new();
-    for node in tree.syntax().descendants() {
-        let item = if let Some(constant) = ast::Const::cast(node.clone()) {
-            constant.name().map(|name| {
+    let declared = items
+        .iter()
+        .filter_map(|item| match item {
+            ast::Item::Const(constant) => constant.name().map(|name| {
                 (
                     name.text().to_string(),
                     constant.ty().is_some_and(|ty| primitive_type(&ty)),
                 )
-            })
-        } else if let Some(global) = ast::Static::cast(node) {
-            global.name().map(|name| {
+            }),
+            ast::Item::Static(global) => global.name().map(|name| {
                 (
                     name.text().to_string(),
                     global.mut_token().is_none()
                         && global.ty().is_some_and(|ty| primitive_type(&ty)),
                 )
-            })
-        } else {
-            None
-        };
-        declared.extend(item);
-    }
+            }),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
     declared
         .iter()
         .filter(|(name, primitive)| {
