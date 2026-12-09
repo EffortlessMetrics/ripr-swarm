@@ -1530,10 +1530,10 @@ impl OutsideGates {
                     .insert(MacroScope::of(file, definition.visibility().is_some()));
             }
         }
-        gates.shadows_sysroot = renames_to_sysroot(root, &select);
-        // Both token checks read the same non-trivia tokens: collected at
-        // most once, and only when an item-level check did not decide.
+        // The token checks read the same non-trivia tokens: collected at
+        // most once per file.
         let tokens = std::cell::OnceCell::new();
+        gates.shadows_sysroot = renames_to_sysroot(root, &select, &tokens);
         gates.defines_concat = defines_concat_macro(root, &select, &tokens);
         gates.binds_sysroot = binds_sysroot_name(root, &select, &tokens);
         gates
@@ -1789,12 +1789,15 @@ fn binds_sysroot_name(
     tokens: &std::cell::OnceCell<Vec<SyntaxToken>>,
 ) -> bool {
     const NAMES: [&str; 2] = ["core", "std"];
+    // The item shape is checked before `select`, which may walk the node's
+    // ancestors: asking it of every node of a large changed file first made
+    // this scan quadratic in the file's size.
     let items = root.descendants().any(|node| {
-        select(&node)
-            && (ast::Use::can_cast(node.kind()) && use_leaf_binds(&node, &NAMES)
-                || ast::Module::cast(node.clone())
-                    .and_then(|module| module.name())
-                    .is_some_and(|name| NAMES.contains(&unraw(name.text()))))
+        (ast::Use::can_cast(node.kind()) && use_leaf_binds(&node, &NAMES)
+            || ast::Module::cast(node.clone())
+                .and_then(|module| module.name())
+                .is_some_and(|name| NAMES.contains(&unraw(name.text()))))
+            && select(&node)
     });
     items
         || non_trivia_tokens(root, tokens).windows(2).any(|pair| {
@@ -1871,12 +1874,12 @@ fn string_literal_value(text: &str) -> Option<&str> {
 /// Whether some `extern crate` (an item, or tokens of a macro body or call
 /// spelling one) that `select` keeps renames a crate to a sysroot crate's
 /// name, or to a macro fragment (`as $name`) that may be one.
-fn renames_to_sysroot(root: &SyntaxNode, select: &impl Fn(&SyntaxNode) -> bool) -> bool {
-    let tokens: Vec<_> = root
-        .descendants_with_tokens()
-        .filter_map(|element| element.into_token())
-        .filter(|token| !token.kind().is_trivia())
-        .collect();
+fn renames_to_sysroot(
+    root: &SyntaxNode,
+    select: &impl Fn(&SyntaxNode) -> bool,
+    tokens: &std::cell::OnceCell<Vec<SyntaxToken>>,
+) -> bool {
+    let tokens = non_trivia_tokens(root, tokens);
     tokens.iter().enumerate().any(|(index, token)| {
         if token.text() != "extern"
             || tokens
