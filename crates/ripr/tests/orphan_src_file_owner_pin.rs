@@ -176,8 +176,10 @@ fn an_include_or_unindexed_parent_keeps_the_file_a_possible_owner() -> Result<()
     // A macro call that may bind the owner's name, which only a file some
     // crate compiles can do.
     let binds = ("meter/src/zz.rs", "make_owner!(Gauge);\n");
-    // Premise: the same call in a file nothing mounts gains credit, so each
-    // case below withholds it only through the reach it spells.
+    // Premise: the same call in a file nothing mounts gains credit. The
+    // unindexed-parent case withholds it only through the unresolved module
+    // declaration; the include and `#![path]` cases are regression controls
+    // that earlier include and mount scans already keep conservative.
     assert_eq!(class_of("", &[binds])?, ExposureClass::Exposed);
     for (label, lib, extra) in [
         ("file-level include", "include!(\"zz.rs\");\n", None),
@@ -202,10 +204,31 @@ fn an_include_or_unindexed_parent_keeps_the_file_a_possible_owner() -> Result<()
             )),
         ),
         ("inner path attribute", "#![path = \"x\"]\n", None),
+        // A default `mod foo;` whose file the index does not hold.
+        ("missing default child", "mod foo;\n", None),
     ] {
         let mut files = vec![binds];
         files.extend(extra);
         assert_ne!(class_of(lib, &files)?, ExposureClass::Exposed, "{label}");
     }
+    Ok(())
+}
+
+#[test]
+fn a_crate_without_a_readable_manifest_keeps_its_files_possible_owners() -> Result<(), String> {
+    // Premise: the same tree with a readable `meter/Cargo.toml` credits.
+    let binds = ("meter/src/zz.rs", "make_owner!(Gauge);\n");
+    assert_eq!(class_of("", &[binds])?, ExposureClass::Exposed);
+    // An unparsable package manifest hides any `[lib] path` or `[[bin]]`
+    // entry that could make `zz.rs` a crate root. A regression control: the
+    // manifest read failure already keeps the crate conservative elsewhere,
+    // and the orphan check's own manifest guard is hardening behind it.
+    assert_ne!(
+        class_of(
+            "",
+            &[binds, ("meter/Cargo.toml", "[package\nname = \"meter\"\n")]
+        )?,
+        ExposureClass::Exposed
+    );
     Ok(())
 }

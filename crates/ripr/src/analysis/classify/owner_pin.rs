@@ -3830,7 +3830,8 @@ impl TargetRoots {
     /// closed: every unresolved include, unresolvable `#[path]`, unindexed
     /// mount, lexical fallback and unreadable mount spelling answers no,
     /// as does an `include!` fragment or parent (the module composition
-    /// answers no context for them).
+    /// answers no context for them) and a file without a readable package
+    /// manifest.
     fn is_unmountable_orphan(&self, file: &Path, index: &RustIndex) -> bool {
         if self.disabled
             || self.unreadable_mounts
@@ -3847,6 +3848,9 @@ impl TargetRoots {
                 && context.roots.len() == 1
                 && context.roots.contains(file)
                 && !recognized_target_root(file, &self.src_dirs)
+                // Without a readable package manifest the two target-root
+                // answers below are "no" by default, not by reading.
+                && index.member_crates.has_readable_package_manifest(file)
                 && !index.member_crates.is_custom_lib_path_root(file)
                 && !index.member_crates.is_declared_target_entry(file)
         })

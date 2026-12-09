@@ -4606,4 +4606,8 @@ source ripr reads (an external `x::mods!(zz)`, or a directory-mounting proc
 macro such as `automod::dir!`) is not detected, so a file it mounts reads as
 an orphan. A nested inline `mod a { mod b; }` anywhere in the workspace
 counts as an unparsed lexical `mod name;` and turns the skip off for the
-whole workspace: a recall loss, never a false credit.
+whole workspace, as does any `mod name;` whose file does not exist (a
+platform-gated module missing from this checkout): a recall loss, never a
+false credit. A file whose nearest package manifest does not read or parse
+also stays a possible owner, since its `[lib] path` and target entries are
+unknown.

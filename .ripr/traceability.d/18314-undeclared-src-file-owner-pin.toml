@@ -8,6 +8,7 @@ tests = [
   "crates/ripr/tests/orphan_src_file_owner_pin.rs::a_nested_inline_mount_reaches_its_file",
   "crates/ripr/tests/orphan_src_file_owner_pin.rs::a_macro_mounted_file_that_reexports_the_owner_never_gains_credit",
   "crates/ripr/tests/orphan_src_file_owner_pin.rs::an_include_or_unindexed_parent_keeps_the_file_a_possible_owner",
+  "crates/ripr/tests/orphan_src_file_owner_pin.rs::a_crate_without_a_readable_manifest_keeps_its_files_possible_owners",
   "crates/ripr/src/analysis/classify/owner_pin/tests/shared_target_context.rs::unmounted_src_file_belongs_to_no_crate_and_exports_nothing",
 ]
 code = [
