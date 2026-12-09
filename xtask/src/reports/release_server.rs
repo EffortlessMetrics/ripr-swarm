@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
-use crate::{command_success_owned, run_owned};
+use crate::run_owned;
 
 pub(crate) fn release_server_archive(args: &[String]) -> Result<(), String> {
     if let Some(artifacts) = optional_release_arg(args, "packages-from") {
@@ -129,6 +129,17 @@ pub(crate) fn release_server_archive(args: &[String]) -> Result<(), String> {
             ));
         }
     }
+
+    let archive_size_bytes = payload::check_archive_file_size_budget(&asset_path)?;
+    let size_summary = staged.identity.size_summary()?;
+    eprintln!(
+        "server archive size: {archive_size_bytes} bytes (budget {} bytes)",
+        payload::MAX_ARCHIVE_SIZE_BYTES
+    );
+    eprintln!(
+        "payload total size: {} bytes; executable size: {} bytes",
+        size_summary.total_bytes, size_summary.executable_bytes
+    );
 
     let sha = sha256_file(&asset_path)?;
     fs::write(
@@ -382,33 +393,6 @@ pub(crate) fn bound_descriptor_source(
     ))
 }
 
-pub(crate) fn release_upload_assets(args: &[String]) -> Result<(), String> {
-    let version = normalize_release_version(&required_release_arg(args, "version", "RAW_VERSION")?);
-    let tag = format!("v{version}");
-    if !command_success_owned(
-        "gh",
-        &["release".to_string(), "view".to_string(), tag.clone()],
-    )? {
-        run_owned(
-            "gh",
-            &[
-                "release".to_string(),
-                "create".to_string(),
-                tag.clone(),
-                "--title".to_string(),
-                format!("ripr {version}"),
-            ],
-        )?;
-    }
-
-    let mut upload_args = vec!["release".to_string(), "upload".to_string(), tag];
-    for path in sorted_dist_files(Path::new("dist"))? {
-        upload_args.push(path.to_string_lossy().to_string());
-    }
-    upload_args.push("--clobber".to_string());
-    run_owned("gh", &upload_args)
-}
-
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) struct ReleaseServerAsset {
     pub(crate) target: String,
@@ -495,6 +479,8 @@ pub(crate) fn create_zip_archive(package_dir: &Path, asset_path: &Path) -> Resul
     let mut writer = zip::ZipWriter::new(file);
     let options = zip::write::SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Deflated)
+        // Same bytes on every build host: the crate would record DOS attributes on Windows.
+        .system(zip::System::Unix)
         .unix_permissions(0o644);
 
     let entries = fs::read_dir(package_dir)
@@ -518,12 +504,9 @@ pub(crate) fn create_zip_archive(package_dir: &Path, asset_path: &Path) -> Resul
             .and_then(|name| name.to_str())
             .ok_or_else(|| format!("invalid file name in {}", path.display()))?
             .to_string();
-        let entry_options = if file_name.ends_with(".exe") {
-            options.unix_permissions(0o755)
-        } else if metadata.permissions().readonly() {
-            options
-        } else if !file_name.contains('.') {
-            // Best-effort executable bit for Unix-style binaries (ripr) without an extension.
+        // Only the server executable is runnable; licenses and the notice stay
+        // 0644 so an extraction on Linux/macOS does not mark them executable.
+        let entry_options = if file_name.ends_with(".exe") || file_name == "ripr" {
             options.unix_permissions(0o755)
         } else {
             options
@@ -655,3 +638,6 @@ pub(crate) fn server_asset_name(version: &str, target: &str, archive: &str) -> S
 
 #[cfg(test)]
 mod binstall_metadata;
+
+#[cfg(all(test, target_os = "linux"))]
+mod size_receipt_tests;

@@ -1,0 +1,10 @@
+# The CRLF-only refusal of an `agent verify` snapshot or verify document names
+# the route that keeps ripr's bytes; the encoding test was unmapped (#16530).
+[[extend]]
+id = "RIPR-SPEC-0134"
+tests = [
+  "crates/ripr/tests/json_artifact_encoding_commands.rs::snapshot_readers_accept_powershell_encodings",
+]
+code = [
+  "crates/ripr/src/app/agent_receipt.rs",
+]

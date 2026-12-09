@@ -20,7 +20,7 @@ archive (about a second on Linux). Pick your platform; the
 [release](https://github.com/EffortlessMetrics/ripr/releases/tag/v0.10.0) has
 archives for Linux and macOS on x86-64 and ARM64 and for Windows on x86-64.
 `.github/workflows/first-run-archive.yml` runs exactly these two snippets on
-hosted runners and records the timings (#5311).
+hosted runners when explicitly dispatched and records the timings (#5311).
 
 Linux and macOS (Bash or zsh):
 
@@ -32,9 +32,10 @@ v=0.10.0; case "$(uname -s)-$(uname -m)" in
   *) echo "no prebuilt archive for this platform; install with cargo install ripr or build from source" >&2; exit 1;; esac
 f=ripr-server-v$v-$t.tar.gz
 b=https://github.com/EffortlessMetrics/ripr/releases/download/v$v
-curl -fsSLO $b/$f && curl -fsSLO $b/$f.sha256
-echo "$(cat $f.sha256)  $f" | { sha256sum -c - || shasum -a 256 -c -; } \
-  && tar xzf $f && export PATH="$PWD:$PATH"   # ./ripr is now first on PATH for this shell
+curl -fsSLO "$b/$f" && curl -fsSLO "$b/$f.sha256" && \
+  echo "$(cat $f.sha256)  $f" | { sha256sum -c - || shasum -a 256 -c -; } \
+  && mkdir ripr-bin && tar xzf $f -C ripr-bin \
+  && export PATH="$PWD/ripr-bin:$PATH"   # ripr-bin/ripr is now first on PATH for this shell
 ```
 
 Windows (PowerShell):
@@ -53,6 +54,18 @@ the current session). To keep `ripr` available across sessions, add the
 extracted directory to your permanent PATH — for example move `ripr` to
 `~/.local/bin/` (adding it to PATH in your shell profile if needed) on Linux or
 macOS, or add the directory under Settings → Environment Variables on Windows.
+
+`ripr` writes UTF-8, and its reports use characters such as `—` and `·`.
+Printed straight to a Windows console they display correctly. When you pipe or
+redirect `ripr` in PowerShell (`ripr check | Select-String gap`,
+`ripr check > report.txt`), PowerShell decodes the output through the console
+code page instead, so those characters appear as `ΓÇö` and `┬╖`. Run this once
+in the session first (Windows PowerShell 5.1, and PowerShell 7 unless Windows
+uses UTF-8 as its system code page):
+
+```powershell
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+```
 
 The macOS archives are not signed or notarized. A `curl` and `tar` download like
 the one above normally carries no quarantine attribute, so `./ripr` runs
@@ -103,11 +116,22 @@ To use this guide's development features, install the development build
 cargo install --locked --git https://github.com/EffortlessMetrics/ripr-swarm ripr
 ```
 
+If the Windows Git install reports `error: path too long` during checkout, run
+`git config --global core.longpaths true` and retry. This enables long paths
+for Git repositories used by your Windows account. Some files under `metrics/`
+can exceed the 260-character Windows path limit inside
+`%USERPROFILE%\.cargo\git\checkouts`; the packaged crate
+(`cargo install ripr`) does not include them.
+
 From a `ripr-swarm` checkout, `cargo install --path crates/ripr` does the same.
-Every source route compiles. The git and path installs take about 5 to 6
-minutes cold on a 4-core machine (October 2026 measurement); `cargo install ripr`
-took about 2 minutes for 0.10.0 and is estimated at about 5 for 0.11.0. The prebuilt 0.10.0 archive downloads in
-about a second; there is no prebuilt 0.11 archive until 0.11.0 is published.
+Every source route compiles, and a cold build takes a while: on GitHub-hosted
+runners in December 2026 the git install took about 9 minutes on Linux
+(4 cores) and 27 minutes on macOS (Apple silicon, 3 cores), and a locally
+packaged 0.11.0 candidate crate (not the crates.io release) took about
+8 minutes on Linux, 14 on Windows and 24 on macOS.
+`cargo install ripr` took about 2 minutes for 0.10.0. The prebuilt 0.10.0
+archive downloads in about a second; there is no prebuilt 0.11 archive until
+0.11.0 is published.
 `cargo xtask first-run --install-archive 0.10.0` replays and times the archive
 route; the [first-run scoreboard](../benchmarks/dx_scoreboard/README.md) tracks it.
 
@@ -125,9 +149,9 @@ For another installation method or a pinned server, see
 Not in the 0.10.0 release: `ripr completions` is in 0.11 development builds
 only, so check that `ripr completions --help` works before relying on this.
 It prints a script for `bash`, `zsh`, `fish` or `powershell` that completes
-command names and the word after a command, such as `cache status`. It does
-not complete flags. It prints to your terminal and changes nothing until you
-load it. In Bash:
+command names, subcommands such as `cache status`, per-command flags, and
+closed flag values (such as `--format` and `--ci`). It prints to your terminal
+and changes nothing until you load it. In Bash:
 
 ```bash
 source <(ripr completions bash)
@@ -180,6 +204,9 @@ When a finding is selected, copy its printed `ripr explain` command to inspect
 the evidence, or its `ripr context` command for an agent handoff. Those commands
 retain the root, diff selection, mode, and finding ID. Do not substitute an ID
 from a documentation example.
+If you installed the scoped npm launcher in your project, follow the
+[launcher README](../packaging/npm/launcher/README.md) to run the printed
+`ripr explain` command from another directory.
 
 To expand the output:
 
@@ -204,6 +231,11 @@ standalone — it does not chain with `&&`.) To explore a clean repository
 without making a change, use the separate
 [repository exploration](#explore-the-repository) path,
 `ripr pilot --root .`.
+
+To get this advisory check on every commit or push, add the shipped
+[pre-commit hooks](INTEGRATIONS.md#pre-commit-framework) or a
+[lefthook, husky or plain Git hook](INTEGRATIONS.md#lefthook-husky-and-plain-git-hooks).
+Findings exit 0, so a hook never blocks on them.
 
 ### Reference: output mechanics and terms
 
@@ -392,10 +424,12 @@ has a Python marker (`pyproject.toml`, `setup.py`, `setup.cfg`,
 `requirements.txt`, `pytest.ini`, `tox.ini`, or `noxfile.py`) or Python source
 under `src/` or `tests/`. Work from a Python repository on a branch with a
 change to inspect.
+To try it first on a small project with a known gap, use the
+[Python starter example](../examples/python-bulk-discount/README.md).
 
-First add `/target/ripr/` (or `/target/`) to `.gitignore`: `check`, `pilot` and
-`agent repair` write reports under `target/ripr`, and ignoring it keeps
-`git add -A` from committing them. Then run:
+`check`, `pilot` and `agent repair` write reports under `target/ripr`. That
+folder ignores itself (ripr puts a `.gitignore` inside it), so `git status`
+stays clean and you do not need to edit your own `.gitignore`. Run:
 
 ```bash
 ripr check
@@ -409,9 +443,8 @@ empty, pilot's top recommendation is the Python repair card
 (`language: python (preview)`) and its `Next, in order:` route; run the steps it
 prints.
 
-If the preview is not enabled (no marker, no Python source under `src/` or
-`tests/`, or a `ripr.toml` with `enabled = ["rust"]`), `check` skips Python files
-and prints:
+If the preview is not enabled (no marker and no Python source under `src/` or
+`tests/`), `check` skips Python files and prints:
 
 ```text
 Note: this diff contains 1 Python file. The Python adapter is preview and not enabled, so these files were not analyzed — this is NOT a clean Rust-grade result. Enable it in ripr.toml [languages] to analyze them.
@@ -419,10 +452,18 @@ Note: this diff contains 1 Python file. The Python adapter is preview and not en
 To enable, add to ripr.toml:
 
 [languages]
-enabled = ["python"]
+enabled = ["rust", "python"]
 ```
 
-Enable it exactly as printed. Repair routes and evidence limits are in
+The suggested list keeps Rust enabled. When `ripr.toml` already has an
+`enabled` list (for example `enabled = ["rust"]`), the hint names the adapters to append:
+
+```text
+To enable, append "python" to the existing `languages.enabled` array in the configuration listed above.
+```
+
+Apply it as printed.
+Repair routes and evidence limits are in
 [Known Limits](#known-limits) and [Language adapters](LANGUAGE_ADAPTER_PREVIEW.md).
 The repair route is the [shared preview repair route](#python-and-typescript-repair-route)
 below.
@@ -431,14 +472,19 @@ below.
 
 TypeScript analysis is `preview`: its evidence is advisory, not Rust-grade. No
 `ripr.toml` is needed. The CLI auto-enables the preview when the repository root
-has a `tsconfig.json` or `jsconfig.json` (or TypeScript source under `src/` or
+has a `tsconfig.json`, `jsconfig.json`, `deno.json` or `deno.jsonc` (or TypeScript source under `src/` or
 `tests/`), or a package one level down or under `packages/*`, `apps/*`, `libs/*`
 or `libraries/*` has one. JavaScript-led repositories can also qualify through a
-root `package.json` with eligible JavaScript or TypeScript source; see
+`package.json` with eligible JavaScript or TypeScript source, at the root or in
+one of those workspace packages; see
 [language configuration](CONFIGURATION.md#languages) for the full detection
 rules, including mixed Rust repositories and compiled-adapter requirements.
-Work from a TypeScript repository on a branch with a change to inspect, with
-`/target/ripr/` in `.gitignore` as above, and run:
+Work from a TypeScript repository on a branch with a change to inspect.
+To try it first on a small project with a known gap, use the
+[TypeScript starter example](../examples/typescript-discount-threshold/README.md).
+`check`, `pilot` and `agent repair` write reports under `target/ripr`. That
+folder ignores itself (ripr puts a `.gitignore` inside it), so `git status`
+stays clean and you do not need to edit your own `.gitignore`. Run:
 
 ```bash
 ripr check
@@ -447,7 +493,7 @@ ripr check
 `check` analyzes the changed TypeScript files. The top finding is labeled
 `State: preview language, advisory only` and, when the repair packet is
 complete, names the test file, the missing case and a verify command such as
-`npx --no-install vitest run tests/pricing.test.ts`. It prints the route under
+`npx --no-install vitest run test/pricing.test.ts`. It prints the route under
 `Next: drill into the top finding:`. A repository with a `ripr.toml` that sets
 `enabled = ["rust"]` keeps TypeScript off. Evidence limits are in
 [Known Limits](#known-limits) and [Language adapters](LANGUAGE_ADAPTER_PREVIEW.md).
@@ -503,21 +549,26 @@ extension on the workspace's host. Browser-only VS Code is not supported.
 
 ## CI First Hour
 
-Generate the advisory GitHub workflow:
+For a new GitHub workflow, preview the template with
+`ripr init --ci github --dry-run`. If it pins ripr 0.10.0 and calls
+`ripr reports ci-packet`, stop here. Install a compatible release when
+available and preview again. For an existing workflow, follow the
+[upgrade guide](INSTALL_CHANNELS.md#refresh-generated-ci-without-resetting-configuration).
+
+With a compatible pin, generate the advisory workflow:
 
 ```bash
 ripr init --ci github
 ```
 
-Review the generated files before committing them: `init` writes a `ripr.toml`
-beside the workflow. That file pins `[languages] enabled = ["rust"]`, which
-turns off the Python and TypeScript previews for the repository. `init` warns
-when the root looks like a Python or TypeScript project; add that language to
-`enabled` or delete the `[languages]` section. The workflow
-installs the ripr version that generated it. An unreleased development build
-instead pins the latest release and says so in a note; after
-upgrading ripr, refresh with `ripr init --ci github --force`. Preview the
-files first with `--dry-run`. On a PR, read the summary comment it posts on the
+Review the generated files before committing them. `init` writes a `ripr.toml`
+beside the workflow. Its `[languages] enabled` list starts at `["rust"]` and
+adds `python` or `typescript` when `init` detects that project (for example
+`enabled = ["rust", "python"]`). Once the file exists that list is
+authoritative: a preview language it does not name is no longer auto-enabled.
+Add a language you start using later. Marker-based detection applies
+whenever no `enabled` list is set, so a `ripr.toml` that only tunes other
+settings keeps the detected languages. On a PR, read the summary comment it posts on the
 conversation (one comment, updated on every push; same-repository PRs only), then the job summary
 and the linked artifacts for the evidence and suggested test.
 The generated workflow is non-blocking by default; a policy gate is a separate,
@@ -573,9 +624,14 @@ and stop conditions. Make the focused test edit yourself or delegate that packet
 to an external coding agent, and change only test files. Run the test yourself:
 ripr does not run it. The attempt refuses any new file outside the allowed test
 files, whether Git ignores it or not, except build output under a `target/`
-that was already gitignored when the before phase ran; a `.gitignore` change
-made mid-attempt is itself refused. Redirect ripr output under `target/ripr/` or
-outside the repository.
+that was already gitignored when the before phase ran and, for a Rust repair,
+the untracked workspace `Cargo.lock` that the first `cargo test` writes when
+the project does not commit one; a `.gitignore` change
+made mid-attempt is itself refused. If you redirect stdout or stderr, use files
+outside the repository for both phases. From the repository root, for example, append
+`> ../ripr-continue.out 2> ../ripr-continue.err` to the continuation command,
+using fresh files in the parent directory. Only the before phase supports
+redirecting under `target/ripr/`.
 
 Then run the after-phase command the before phase printed:
 `ripr continue --root ... --attempt <id>` (the advanced spelling is
@@ -645,8 +701,8 @@ Reference details for driving ripr from a coding agent:
   one module; any other change to the file fails the attempt. Build output under a
   gitignored `target/` is the exception. Before starting a repair, make sure
   `target/` is in a committed `.gitignore`; changing `.gitignore` mid-attempt is
-  itself refused. Redirect ripr output under `target/ripr/` or outside the
-  repository.
+  itself refused. Keep redirected stdout and stderr outside the repository when
+  running `ripr continue`, including outside `target/ripr/`.
 - Exit `0` means the command completed and `2` means it could not, which includes
   the file refusal above; `3` means ripr declined: a gate blocked, or it refused a
   request, such as a repair after phase refused for a named cause. See
@@ -689,11 +745,14 @@ It also appears when no repairable PR-local gap was selected; read the printed
 
 ## Troubleshooting
 
+The [troubleshooting guide](TROUBLESHOOTING.md) lists each situation by the
+line `ripr` prints. The common ones:
+
 | Symptom | Next step |
 | --- | --- |
 | Cargo installation fails. | Check the first Cargo error and `rustc --version` (Rust 1.95 or newer). Fix the reported build or download problem before retrying. |
 | ripr is installed, but repository setup fails. | Run `ripr doctor` and inspect its individual capability results. |
-| `check` sees no change after an edit. | Uncommitted tracked edits are included by default in this development build. Confirm the resolved base (`--base REF`). Untracked files stay out of the diff until `git add` or `git add -N`. Pass `--committed` to analyze committed history only. A published 0.10 install still needs `--worktree`. |
+| `check` sees no change after an edit. | Uncommitted tracked edits are included by default in this development build. Confirm the resolved base (`--base REF`). Untracked files stay out of the diff until `git add` or `git add -N`. Pass `--committed` to analyze committed history only. A published 0.10 install has no `--worktree` and reads committed history only: commit the edit (or pass a patch with `--diff PATH`), then run `ripr check --base REF`. |
 | The wrong base is selected. | Use `--base REF` with an existing reference in this repository. |
 | Configuration is rejected. | Run `ripr config validate` and fix the named setting. Configuration is optional, but an invalid file is not ignored. |
 | Editor diagnostics are missing or stale. | Check `ripr: Show Status`, save the file, and use the extension's refresh action. |
@@ -734,7 +793,9 @@ that the change is safe.
 Perl needs a `lang-perl` build and the unpublished `perl-ripr-facts` exporter,
 so it is not usable from a released build/exporter combination.
 
-The CLI does not generate tests, apply code edits, run mutants, or turn an empty
+The CLI does not write the test for you (`ripr agent stub` prints, or with
+`--write` inserts, a Rust test skeleton whose expected values you fill in), apply
+production code edits, run mutants, or turn an empty
 result into proof of correctness. Generated CI is advisory by default.
 See [Support tiers](status/SUPPORT_TIERS.md), [Static limits](STATIC_LIMITS.md),
 and [Language adapters](LANGUAGE_ADAPTER_PREVIEW.md) for supported cases.
@@ -743,4 +804,4 @@ and [Language adapters](LANGUAGE_ADAPTER_PREVIEW.md) for supported cases.
 
 [Command guide](COMMAND_HIERARCHY.md) · [Configuration](CONFIGURATION.md) ·
 [Targeted tests](TARGETED_TEST_WORKFLOW.md) · [Output formats](OUTPUT_SCHEMA.md) ·
-[Terminology](TERMINOLOGY.md)
+[Integrations and Git hooks](INTEGRATIONS.md) · [Terminology](TERMINOLOGY.md)

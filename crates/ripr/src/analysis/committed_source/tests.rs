@@ -499,6 +499,13 @@ fn porcelain_parser_pairs_rename_sources_and_rejects_malformed_records() -> Resu
     assert_eq!(parsed.dirty, vec!["src/lib.rs"]);
     assert_eq!(parsed.ignored_files, vec!["tests/local.rs"]);
     assert_eq!(parsed.ignored_directories, vec!["build"]);
+    // #14315: ripr's self-ignoring output tree, at the top or under a nested
+    // root, is not source; a similarly named authored path still counts.
+    let parsed = parse_porcelain_z(
+        b"!! target/ripr/cache/\0!! target/ripr/.gitignore\0!! app/target/ripr/cache/\0!! app/target/ripr/x.rs\0!! target/ripr-notes/\0!! src/target/riprx.rs\0",
+    )?;
+    assert_eq!(parsed.ignored_directories, vec!["target/ripr-notes"]);
+    assert_eq!(parsed.ignored_files, vec!["src/target/riprx.rs"]);
     // #5258: `??` records are untracked. They stay in the dirty set (the
     // overlay reads them absent at HEAD) and are named for the output layer,
     // so the note can distinguish them from the `--worktree`-visible edits.
@@ -1021,5 +1028,90 @@ fn probe_records_ignored_and_deleted_snapshot_inputs() -> Result<(), String> {
             Path::new("test/__snapshots__")
         ));
     });
+    Ok(())
+}
+
+/// #14104: a bare repository resolves a base but has no work tree, so the
+/// status read fails with Git's "must be run in a work tree". That carries
+/// the bare-repository message and its next action (check out a work tree),
+/// not the raw probe failure. The work tree it was cloned from is the control.
+#[test]
+fn bare_repository_reports_its_work_tree_next_action() -> Result<(), String> {
+    let repo = fixture_root("bare-source")?;
+    write(&repo.0, "src/lib.rs", "pub fn one() -> u8 { 1 }\n")?;
+    commit_all(&repo.0, "base")?;
+    assert!(probe(&repo.0, DEADLINE)?.is_none(), "control: a work tree");
+
+    let bare = RepoGuard(repo.0.with_extension("bare.git"));
+    let bare_arg = bare.0.to_string_lossy().to_string();
+    git(&repo.0, &["clone", "-q", "--bare", ".", &bare_arg])?;
+    // Fixture check: bare, and the committed base resolves there.
+    assert_eq!(
+        git(&bare.0, &["rev-parse", "--is-bare-repository"])?,
+        "true"
+    );
+    git(&bare.0, &["rev-parse", "--verify", "main^{commit}"])?;
+
+    let Err(error) = probe(&bare.0, DEADLINE) else {
+        return Err("a bare repository has no work tree to probe".to_string());
+    };
+    assert!(
+        matches!(
+            error.check_failure_kind(),
+            Some(crate::core_error::CheckFailureKind::RepositoryRootUnusable)
+        ),
+        "{error:?}"
+    );
+    let message = error.to_string();
+    assert_eq!(message, crate::analysis::bare_repository_message(&bare.0));
+    // #15297 review: the route names the bare repository itself, so it works
+    // from any directory, instead of a bare `git worktree add` that would
+    // act on whatever repository the caller stands in.
+    assert!(message.contains("git --git-dir="), "{message}");
+    assert!(message.contains(" worktree add <path>"), "{message}");
+    assert!(!message.contains("committed-source probe"), "{message}");
+    Ok(())
+}
+
+/// Removes the scratch root on every exit path, including a failed setup.
+struct ScratchRoot(std::path::PathBuf);
+
+impl Drop for ScratchRoot {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// #17333: when ripr's `target/ripr` cache creates `target/` before cargo
+/// does, cargo writes no `CACHEDIR.TAG`, so the build output under it was
+/// disclosed as gitignored source with a `git add -f` repair. Cargo's
+/// `.rustc_info.json`, or a profile's `.cargo-lock` when the rustc-info cache
+/// is off, marks the directory as build output too.
+#[test]
+fn cargo_markers_without_cachedir_tag_mark_target_as_build_output() -> Result<(), String> {
+    let out = "target/debug/build/serde-x/out/private.rs";
+    for marker in [".rustc_info.json", "debug/.cargo-lock"] {
+        let scratch = ScratchRoot(std::env::temp_dir().join(format!(
+            "ripr-cargo-build-output-{}",
+            crate::testing::unique_temp_suffix()
+        )));
+        let target = scratch.0.join("target");
+        std::fs::create_dir_all(target.join("ripr"))
+            .map_err(|err| format!("create target/ripr: {err}"))?;
+        std::fs::create_dir_all(target.join("debug"))
+            .map_err(|err| format!("create target/debug: {err}"))?;
+        // Negative control: ripr's cache and an empty profile directory alone
+        // do not make `target/` cargo's.
+        assert!(
+            !is_cargo_build_output(&scratch.0, out),
+            "an unmarked target/ stays authored content"
+        );
+        std::fs::write(target.join(marker), "").map_err(|err| format!("write {marker}: {err}"))?;
+        assert!(is_cargo_build_output(&scratch.0, out), "{marker}");
+        assert!(
+            !is_cargo_build_output(&scratch.0, "crates/alpha/target/gen.rs"),
+            "a nested target/ inside a crate stays disclosed"
+        );
+    }
     Ok(())
 }

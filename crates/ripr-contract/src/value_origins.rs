@@ -3,16 +3,26 @@ use crate::domain::{self, Probe, ValueContext};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+/// A [`domain::ValueFact`] plus the file it was read from. The file stays
+/// producer-side: it is not serialized and is dropped by
+/// [`LocatedValueFact::into_public`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LocatedValueFact {
+    /// The file the value was read from, or `None` when unknown. Skipped by
+    /// serde: never serialized, and `None` after deserializing.
     #[serde(skip)]
     pub file: Option<PathBuf>,
+    /// The test source line the value was read from.
     pub line: usize,
+    /// Retained source or value-transfer provenance for the value.
     pub text: String,
+    /// The value itself, such as `amount = 50`.
     pub value: String,
+    /// Where in test source the value was found.
     pub context: ValueContext,
 }
 impl LocatedValueFact {
+    /// Returns the public four-field fact, dropping the file.
     pub fn into_public(self) -> domain::ValueFact {
         domain::ValueFact {
             line: self.line,
@@ -40,12 +50,17 @@ impl From<domain::ValueFact> for LocatedValueFact {
         }
     }
 }
+/// [`domain::ActivationEvidence`] whose observed values keep their files.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LocatedActivationEvidence {
+    /// Source values related tests supply, with their files.
     pub observed_values: Vec<LocatedValueFact>,
+    /// Discriminating values or checks no related test was seen to supply.
     pub missing_discriminators: Vec<domain::MissingDiscriminatorFact>,
 }
 impl LocatedActivationEvidence {
+    /// Returns the public evidence, plus each observed value's file in the same
+    /// order.
     pub fn into_public(self) -> (domain::ActivationEvidence, Vec<Option<PathBuf>>) {
         let files = self
             .observed_values
@@ -71,6 +86,8 @@ impl LocatedActivationEvidence {
 /// guessed line/token match. Mutable public reports invalidate changed receipts.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ValueOrigins(std::collections::BTreeMap<domain::SourceLocation, Vec<OriginReceipt>>);
+/// Files for one finding's observed values, bound to its complete probe and
+/// ordered value list. Built by [`ValueOrigins::prepare`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OriginReceipt {
     probe: Probe,
@@ -78,7 +95,10 @@ pub struct OriginReceipt {
     files: Vec<Option<PathBuf>>,
 }
 impl ValueOrigins {
-    /// Prepare the immutable snapshot before acquiring any shared collector lock.
+    /// Builds a receipt binding `finding`'s probe and observed values to
+    /// `files`, one entry per observed value (`None` for an unknown file).
+    /// Returns `None` when `files` is empty or its length differs from the
+    /// observed values. Call it before acquiring any shared collector lock.
     pub fn prepare(
         finding: &domain::Finding,
         files: Vec<Option<PathBuf>>,
@@ -92,6 +112,8 @@ impl ValueOrigins {
             files,
         })
     }
+    /// Adds `receipt`, keeping any receipts already recorded for the same
+    /// location.
     pub fn insert_receipt(&mut self, receipt: OriginReceipt) {
         // Location is only a routing bucket. Full probe and ordered facts
         // remain the authority, including when several probes share a line.
@@ -100,17 +122,24 @@ impl ValueOrigins {
             .or_default()
             .push(receipt);
     }
+    /// Runs [`ValueOrigins::prepare`] and inserts the receipt; does nothing when
+    /// `files` is empty or does not hold exactly one entry per observed value.
     pub fn record(&mut self, finding: &domain::Finding, files: Vec<Option<PathBuf>>) {
         if let Some(receipt) = Self::prepare(finding, files) {
             self.insert_receipt(receipt);
         }
     }
+    /// Appends every receipt from `other`. Receipts are never overwritten, so
+    /// conflicting ones stay ambiguous.
     pub fn extend(&mut self, other: Self) {
         for (location, mut receipts) in other.0 {
             // Append, never overwrite: conflicting receipts remain ambiguous.
             self.0.entry(location).or_default().append(&mut receipts);
         }
     }
+    /// Returns the files recorded for `finding`'s observed values, in order.
+    /// Returns `None` when no receipt matches its full probe and value list, or
+    /// when matching receipts disagree on the files.
     pub fn files(&self, finding: &domain::Finding) -> Option<&[Option<PathBuf>]> {
         self.files_for(&finding.probe, &finding.activation.observed_values)
     }
@@ -135,6 +164,7 @@ impl ValueOrigins {
             self.insert_receipt(receipt);
         }
     }
+    /// Rewrites every probe location file and value file through `rebase`.
     pub fn rebase(&mut self, rebase: impl Fn(&Path) -> PathBuf) {
         let receipts = std::mem::take(&mut self.0).into_values().flatten();
         for mut receipt in receipts {
@@ -148,122 +178,4 @@ impl ValueOrigins {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    fn context(receipts: Vec<OriginReceipt>) -> ValueOrigins {
-        let mut context = ValueOrigins::default();
-        for receipt in receipts {
-            context.insert_receipt(receipt);
-        }
-        context
-    }
-    fn probe() -> Probe {
-        Probe {
-            id: domain::ProbeId("p".into()),
-            location: domain::SourceLocation::new("src/lib.rs", 3, 1),
-            owner: None,
-            family: domain::ProbeFamily::Predicate,
-            delta: domain::DeltaKind::Control,
-            before: None,
-            after: None,
-            expression: "x > 5".into(),
-            expected_sinks: vec![],
-            required_oracles: vec![],
-        }
-    }
-    fn values() -> Vec<domain::ValueFact> {
-        [10, 11]
-            .map(|n| domain::ValueFact {
-                line: 4,
-                text: format!("price({n})"),
-                value: n.to_string(),
-                context: ValueContext::FunctionArgument,
-            })
-            .to_vec()
-    }
-    fn receipt(file: &str) -> OriginReceipt {
-        OriginReceipt {
-            probe: probe(),
-            values: values(),
-            files: vec![Some(file.into()), None],
-        }
-    }
-    // Check receipt matching independently of a Finding fixture's narration.
-    fn lookup<'a>(
-        ctx: &'a ValueOrigins,
-        p: &Probe,
-        v: &[domain::ValueFact],
-    ) -> Option<&'a [Option<PathBuf>]> {
-        ctx.files_for(p, v)
-    }
-    #[test]
-    fn clones_keep_occurrences_and_unknown_origins() {
-        let ctx = context(vec![receipt("tests/a.py"), receipt("tests/a.py")]);
-        assert_eq!(
-            lookup(&ctx, &probe(), &values()),
-            Some([Some(PathBuf::from("tests/a.py")), None].as_slice())
-        );
-    }
-    #[test]
-    fn conflicts_are_sticky_under_every_order_and_repeated_receipts() {
-        for order in [["a", "b", "a"], ["a", "a", "b"], ["b", "a", "a"]] {
-            let mut ctx = ValueOrigins::default();
-            for file in order {
-                ctx.extend(context(vec![receipt(file)]));
-            }
-            assert!(lookup(&ctx, &probe(), &values()).is_none());
-        }
-    }
-    #[test]
-    fn changed_payload_order_or_full_probe_invalidates_receipt() {
-        let ctx = context(vec![receipt("tests/a.py")]);
-        let mut v = values();
-        v[0].text.push('!');
-        assert!(lookup(&ctx, &probe(), &v).is_none());
-        v = values();
-        v.reverse();
-        assert!(lookup(&ctx, &probe(), &v).is_none());
-        let mut p = probe();
-        p.expression.push('!');
-        assert!(lookup(&ctx, &p, &values()).is_none());
-    }
-    #[test]
-    fn malformed_occurrence_count_and_same_location_probe_collision_fail_closed() {
-        let mut malformed = receipt("tests/a.py");
-        malformed.files.pop();
-        let ctx = context(vec![malformed]);
-        assert!(lookup(&ctx, &probe(), &values()).is_none());
-        let mut other = receipt("tests/b.py");
-        other.probe.expression = "different expression under the same short ID".into();
-        let ctx = context(vec![receipt("tests/a.py"), other]);
-        assert_eq!(
-            lookup(&ctx, &probe(), &values()).map(|f| f[0].as_deref()),
-            Some(Some(Path::new("tests/a.py")))
-        );
-    }
-    #[test]
-    fn rebase_moves_probe_and_origin_together() {
-        let mut ctx = context(vec![receipt("tests/a.py")]);
-        ctx.rebase(|p| Path::new("repo").join(p));
-        let mut p = probe();
-        p.location.file = PathBuf::from("repo/src/lib.rs");
-        assert_eq!(
-            lookup(&ctx, &p, &values()).map(|files| files[0].as_deref()),
-            Some(Some(Path::new("repo/tests/a.py")))
-        );
-        assert!(lookup(&ctx, &probe(), &values()).is_none());
-    }
-    #[test]
-    fn rebind_probe_follows_a_renamed_probe_and_drops_the_old_one() {
-        let mut ctx = context(vec![receipt("tests/a.py")]);
-        let before = probe();
-        let mut after = probe();
-        after.id = domain::ProbeId("p.2".into());
-        ctx.rebind_probe(&before, &after);
-        assert_eq!(
-            lookup(&ctx, &after, &values()).map(|files| files[0].as_deref()),
-            Some(Some(Path::new("tests/a.py")))
-        );
-        assert!(lookup(&ctx, &before, &values()).is_none());
-    }
-}
+mod tests;

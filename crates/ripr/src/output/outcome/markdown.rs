@@ -1,6 +1,7 @@
 use super::{
     SEAM_GRIP_CLASS_ORDER, TargetedTestOutcomeMovement, TargetedTestOutcomeReport,
-    TargetedTestOutcomeSeam, review, targeted_test_outcome_gap_summary,
+    TargetedTestOutcomeSeam, outcome_owner_opt_outs_line, review,
+    targeted_test_outcome_gap_summary,
 };
 use crate::output::markdown::{code_span, inline_prose};
 use std::collections::BTreeMap;
@@ -22,6 +23,11 @@ pub(crate) fn render_targeted_test_outcome_md(report: &TargetedTestOutcomeReport
     out.push_str(&format!("| regressed | {} |\n", report.regressed.len()));
     out.push_str(&format!("| new | {} |\n", report.new.len()));
     out.push_str(&format!("| removed | {} |\n", report.removed.len()));
+    if let Some(line) = outcome_owner_opt_outs_line(report) {
+        out.push('\n');
+        out.push_str(&line);
+        out.push('\n');
+    }
 
     push_targeted_outcome_gap_summary_md(&mut out, report);
 
@@ -60,8 +66,11 @@ fn count_for_class(counts: &BTreeMap<String, usize>, class: &str) -> usize {
 /// mismatching, and head-less pairs each get the sentence that is true of
 /// them — the markdown receipt must not leave the mismatch on stderr only.
 fn repository_heads_line(report: &TargetedTestOutcomeReport) -> String {
-    match (&report.heads.before_repository_head, &report.heads.after_repository_head) {
-        (Some(before), Some(after)) if before == after => format!(
+    if let Some(problem) = report.heads.problem_disclosure() {
+        return format!("- repository heads: {problem}\n");
+    }
+    match (report.heads.before.commit(), report.heads.after.commit()) {
+        (Some(before), Some(after)) if before.eq_ignore_ascii_case(after) => format!(
             "- repository heads: both snapshots report {}\n",
             code_span(before)
         ),

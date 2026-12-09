@@ -290,6 +290,7 @@ pub(in super::super) fn unowned_change_findings(
                 id: probe_id.clone(),
                 canonical_gap: None,
                 probe: Probe {
+                    before_condition: None,
                     id: ProbeId(probe_id),
                     location: SourceLocation::new(std::path::PathBuf::from(&file.path), line, 1),
                     owner: None,
@@ -336,7 +337,9 @@ pub(in super::super) fn unowned_change_findings(
                 observed_sink: None,
                 oracle_alignment: None,
                 alignment_reason: None,
+                superseded_alignment_reason: None,
                 source_currentness: perl_lines_currentness(root, changed_files, file, line..=line),
+                base_line: None,
             });
         }
     }
@@ -736,6 +739,7 @@ pub(in super::super) fn packet_to_findings_with_currentness(
             continue;
         };
         let probe = Probe {
+            before_condition: None,
             id: ProbeId(probe_id.clone()),
             location: match change_lines.get(&change.change_id) {
                 Some(&line) => SourceLocation::new(std::path::PathBuf::from(&file.path), line, 1),
@@ -885,9 +889,11 @@ pub(in super::super) fn packet_to_findings_with_currentness(
             observed_sink: None,
             oracle_alignment: None,
             alignment_reason: None,
+            superseded_alignment_reason: None,
             // #6586: resolved by the caller from the observed diff; without one
             // the disposition stays the explicit unknown (#3280).
             source_currentness: currentness(file, change),
+            base_line: None,
         });
     }
 

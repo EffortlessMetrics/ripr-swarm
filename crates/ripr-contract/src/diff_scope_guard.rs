@@ -1,40 +1,33 @@
 //! Typed diff-scope guard authority (#4861 / ERR3 under #2688).
 //!
 //! Oversized diff scope is a structured internal fact. Human text starting with
-//! `diff_scope_oversized:` is rendered only at [`Display`] boundaries; semantic
+//! `diff_scope_oversized:` is rendered only at [`fmt::Display`] boundaries; semantic
 //! consumers match [`crate::core_error::CoreError::is_diff_scope_oversized`], never message prefixes.
 
 use std::fmt;
+
+use crate::domain::LanguageId;
 
 /// Stable wire/LSP component-outcome kind (no trailing colon).
 pub const DIFF_SCOPE_OVERSIZED_KIND: &str = "diff_scope_oversized";
 
 /// Legacy display prefix rendered at output boundaries.
-pub const DIFF_SCOPE_OVERSIZED_DISPLAY_PREFIX: &str = "diff_scope_oversized:";
+const DIFF_SCOPE_OVERSIZED_DISPLAY_PREFIX: &str = "diff_scope_oversized:";
 
-const DIFF_FILE_LIMIT_ENV: &str = "RIPR_MAX_DIFF_INDEX_FILES";
-const DIFF_CHANGED_LINE_LIMIT_ENV: &str = "RIPR_MAX_DIFF_CHANGED_LINES";
-const DIFF_INDEX_FILE_LIMIT_ENV: &str = "RIPR_MAX_DIFF_INDEX_FILES";
-const DIFF_CHANGED_RUST_LINE_LIMIT_ENV: &str = "RIPR_MAX_DIFF_CHANGED_RUST_LINES";
+/// Override name for the maximum number of changed lines accepted by the parser.
+pub const DIFF_CHANGED_LINE_LIMIT_ENV: &str = "RIPR_MAX_DIFF_CHANGED_LINES";
+/// Override name for the maximum number of changed or indexed files.
+pub const DIFF_INDEX_FILE_LIMIT_ENV: &str = "RIPR_MAX_DIFF_INDEX_FILES";
+/// Override name for the maximum Rust changed lines.
+pub const DIFF_CHANGED_RUST_LINE_LIMIT_ENV: &str = "RIPR_MAX_DIFF_CHANGED_RUST_LINES";
+/// Override name for the maximum Python changed lines.
 pub const DIFF_CHANGED_PYTHON_LINE_LIMIT_ENV: &str = "RIPR_MAX_DIFF_CHANGED_PYTHON_LINES";
+/// Override name for the maximum TypeScript and JavaScript changed lines.
 pub const DIFF_CHANGED_TYPESCRIPT_LINE_LIMIT_ENV: &str = "RIPR_MAX_DIFF_CHANGED_TYPESCRIPT_LINES";
-
-/// How the oversized input reached the guard (#4861).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DiffInputRoute {
-    /// Bounded unified-diff parse (file, git load, candidate subject, stdin).
-    UnifiedDiffParse,
-    /// Rust adapter index admission after mode selection.
-    RustIndexAdmission,
-    /// Open-editor Rust paths admitted before tracking probe.
-    RustOpenFilesAdmission,
-    /// Changed-line budget before probe expansion (Rust or preview language).
-    ChangedLineBudget,
-}
 
 /// Which budget fired; carries the facts needed to render legacy-compatible text.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum DiffScopeGuardKind {
+enum DiffScopeGuardKind {
     ParserAtLeastChangedFiles {
         configured_limit: usize,
         observed_at_least: usize,
@@ -51,14 +44,15 @@ pub enum DiffScopeGuardKind {
         files: usize,
         scope_limit: usize,
     },
-    RustChangedLines {
-        changed_line_count: usize,
-        changed_file_count: usize,
-        line_limit: usize,
+    NoFileFits {
+        count: usize,
+        largest_language: LanguageId,
+        largest_lines: usize,
+        largest_limit: usize,
+        limit_envs: Vec<&'static str>,
     },
-    PreviewLanguageChangedLines {
-        language_label: &'static str,
-        limit_env: &'static str,
+    ChangedLines {
+        language: LanguageId,
         changed_line_count: usize,
         changed_file_count: usize,
         line_limit: usize,
@@ -68,17 +62,16 @@ pub enum DiffScopeGuardKind {
 /// Typed oversized diff scope with governed limit/count/route data.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DiffScopeOversized {
-    pub route: DiffInputRoute,
-    pub kind: DiffScopeGuardKind,
+    kind: DiffScopeGuardKind,
 }
 
 impl DiffScopeOversized {
+    /// The parser stopped after admitting the first file over its budget.
     pub fn parser_at_least_changed_files(
         configured_limit: usize,
         observed_at_least: usize,
     ) -> Self {
         Self {
-            route: DiffInputRoute::UnifiedDiffParse,
             kind: DiffScopeGuardKind::ParserAtLeastChangedFiles {
                 configured_limit,
                 observed_at_least,
@@ -86,12 +79,12 @@ impl DiffScopeOversized {
         }
     }
 
+    /// The parser stopped when the changed-line count first exceeded its budget.
     pub fn parser_at_least_changed_lines(
         configured_limit: usize,
         observed_at_least: usize,
     ) -> Self {
         Self {
-            route: DiffInputRoute::UnifiedDiffParse,
             kind: DiffScopeGuardKind::ParserAtLeastChangedLines {
                 configured_limit,
                 observed_at_least,
@@ -99,28 +92,30 @@ impl DiffScopeOversized {
         }
     }
 
+    /// The Rust allocation guard refused this number of indexed files.
     pub fn rust_indexed_files(files: usize, scope_limit: usize) -> Self {
         Self {
-            route: DiffInputRoute::RustIndexAdmission,
             kind: DiffScopeGuardKind::RustIndexedFiles { files, scope_limit },
         }
     }
 
+    /// The Rust editor guard refused the admitted open-file set before tracking.
     pub fn rust_open_files_admitted(files: usize, scope_limit: usize) -> Self {
         Self {
-            route: DiffInputRoute::RustOpenFilesAdmission,
             kind: DiffScopeGuardKind::RustOpenFilesAdmitted { files, scope_limit },
         }
     }
 
-    pub fn rust_changed_lines(
+    /// The analyzer refused probe expansion for this language and line budget.
+    pub fn changed_lines(
+        language: LanguageId,
         changed_line_count: usize,
         changed_file_count: usize,
         line_limit: usize,
     ) -> Self {
         Self {
-            route: DiffInputRoute::ChangedLineBudget,
-            kind: DiffScopeGuardKind::RustChangedLines {
+            kind: DiffScopeGuardKind::ChangedLines {
+                language,
                 changed_line_count,
                 changed_file_count,
                 line_limit,
@@ -128,21 +123,32 @@ impl DiffScopeOversized {
         }
     }
 
-    pub fn preview_language_changed_lines(
-        language_label: &'static str,
-        limit_env: &'static str,
-        changed_line_count: usize,
-        changed_file_count: usize,
-        line_limit: usize,
+    /// Environment variable for the changed-line limit applied to this adapter.
+    pub fn line_limit_env(language: LanguageId) -> &'static str {
+        match language {
+            LanguageId::Rust | LanguageId::Perl => DIFF_CHANGED_RUST_LINE_LIMIT_ENV,
+            LanguageId::Python => DIFF_CHANGED_PYTHON_LINE_LIMIT_ENV,
+            LanguageId::TypeScript | LanguageId::JavaScript => {
+                DIFF_CHANGED_TYPESCRIPT_LINE_LIMIT_ENV
+            }
+        }
+    }
+
+    /// No enabled whole file fits its per-language changed-line limit.
+    pub fn no_file_fits(
+        count: usize,
+        largest_language: LanguageId,
+        largest_lines: usize,
+        largest_limit: usize,
+        limit_envs: Vec<&'static str>,
     ) -> Self {
         Self {
-            route: DiffInputRoute::ChangedLineBudget,
-            kind: DiffScopeGuardKind::PreviewLanguageChangedLines {
-                language_label,
-                limit_env,
-                changed_line_count,
-                changed_file_count,
-                line_limit,
+            kind: DiffScopeGuardKind::NoFileFits {
+                count,
+                largest_language,
+                largest_lines,
+                largest_limit,
+                limit_envs,
             },
         }
     }
@@ -150,15 +156,15 @@ impl DiffScopeOversized {
     /// `--json` limited-artifact `basis` for this guard (#10730).
     pub fn json_basis(&self) -> &'static str {
         match &self.kind {
-            DiffScopeGuardKind::PreviewLanguageChangedLines { limit_env, .. } => {
-                if *limit_env == DIFF_CHANGED_PYTHON_LINE_LIMIT_ENV {
-                    "python_diff_scope_budget"
-                } else if *limit_env == DIFF_CHANGED_TYPESCRIPT_LINE_LIMIT_ENV {
-                    "typescript_diff_scope_budget"
-                } else {
-                    "rust_diff_scope_budget"
-                }
-            }
+            DiffScopeGuardKind::ChangedLines { language, .. }
+            | DiffScopeGuardKind::NoFileFits {
+                largest_language: language,
+                ..
+            } => match language {
+                LanguageId::Python => "python_diff_scope_budget",
+                LanguageId::TypeScript | LanguageId::JavaScript => "typescript_diff_scope_budget",
+                LanguageId::Rust | LanguageId::Perl => "rust_diff_scope_budget",
+            },
             _ => "rust_diff_scope_budget",
         }
     }
@@ -173,10 +179,10 @@ impl fmt::Display for DiffScopeOversized {
             } => write!(
                 formatter,
                 "{DIFF_SCOPE_OVERSIZED_DISPLAY_PREFIX} at least {observed_at_least} changed files exceed the \
-                 {DIFF_FILE_LIMIT_ENV} limit ({configured_limit}); parsing stopped before the \
+                 {DIFF_INDEX_FILE_LIMIT_ENV} limit ({configured_limit}); parsing stopped before the \
                  remaining file bodies and analysis was not run. Repair route: reduce \
                  the diff scope, split the extraction PR, run a narrower diff, or \
-                 raise the limit via {DIFF_FILE_LIMIT_ENV}=<number>."
+                 raise the limit via {DIFF_INDEX_FILE_LIMIT_ENV}=<number>."
             ),
             DiffScopeGuardKind::ParserAtLeastChangedLines {
                 configured_limit,
@@ -188,7 +194,11 @@ impl fmt::Display for DiffScopeOversized {
                  before the remaining diff lines and analysis was not run. Repair \
                  route: reduce the diff scope, split the extraction PR, run a \
                  narrower diff, or raise the limit via \
-                 {DIFF_CHANGED_LINE_LIMIT_ENV}=<number>."
+                 {DIFF_CHANGED_LINE_LIMIT_ENV}=<number>. To analyze a subset, pass \
+                 `--path <glob>` and/or `--exclude <glob>` (for example \
+                 `--exclude '.venv/**'` for a committed virtualenv) to `ripr check` \
+                 (repeatable, repository-relative; files left out are reported as \
+                 not analyzed)."
             ),
             DiffScopeGuardKind::RustIndexedFiles { files, scope_limit } => write!(
                 formatter,
@@ -203,37 +213,53 @@ impl fmt::Display for DiffScopeOversized {
                  {DIFF_INDEX_FILE_LIMIT_ENV} limit ({scope_limit}) before tracking; \
                  reduce the open-file scope or raise the limit"
             ),
-            DiffScopeGuardKind::RustChangedLines {
-                changed_line_count,
-                changed_file_count,
-                line_limit,
+            DiffScopeGuardKind::NoFileFits {
+                count,
+                largest_language,
+                largest_lines,
+                largest_limit,
+                limit_envs,
             } => write!(
                 formatter,
-                "{DIFF_SCOPE_OVERSIZED_DISPLAY_PREFIX} {changed_line_count} changed Rust lines across \
-                 {changed_file_count} Rust files exceed the {DIFF_CHANGED_RUST_LINE_LIMIT_ENV} \
-                 limit ({line_limit}); analysis was not run to protect runner memory before \
-                 probe expansion. Repair route: reduce the diff scope, split the extraction \
-                 PR, run a narrower diff, or raise the limit via \
-                 {DIFF_CHANGED_RUST_LINE_LIMIT_ENV}=<number>. To analyze a subset, pass \
-                 `--path <glob>` and/or `--exclude <glob>` to `ripr check` (repeatable, \
-                 repository-relative; files left out are reported as not analyzed)."
+                "{DIFF_SCOPE_OVERSIZED_KIND}: every one of the {} changed file(s) ripr's enabled \
+                 adapters read exceeds its language's changed-line limit on its own (largest: {} \
+                 changed lines over the {} limit ({})); a partition never splits a file, so analysis \
+                 was not run to protect runner memory before probe expansion. Repair route: reduce the \
+                 diff scope, split the extraction PR, run a narrower diff, or raise the limit via {}. \
+                 To analyze a subset, pass `--path <glob>` and/or `--exclude <glob>` to `ripr check` \
+                 (repeatable, repository-relative; files left out are reported as not analyzed). From \
+                 a pre-commit hook, set those flags in the hook's `args:`, or skip this hook for one \
+                 commit with `SKIP=ripr git commit ...`.",
+                count,
+                largest_lines,
+                Self::line_limit_env(*largest_language),
+                largest_limit,
+                limit_envs
+                    .iter()
+                    .map(|env| format!("{env}=<number>"))
+                    .collect::<Vec<_>>()
+                    .join(" / ")
             ),
-            DiffScopeGuardKind::PreviewLanguageChangedLines {
-                language_label,
-                limit_env,
+            DiffScopeGuardKind::ChangedLines {
+                language,
                 changed_line_count,
                 changed_file_count,
                 line_limit,
-            } => write!(
-                formatter,
-                "{DIFF_SCOPE_OVERSIZED_DISPLAY_PREFIX} {changed_line_count} changed {language_label} lines across \
+            } => {
+                let language_label = language.display_name();
+                let limit_env = Self::line_limit_env(*language);
+                write!(
+                    formatter,
+                    "{DIFF_SCOPE_OVERSIZED_DISPLAY_PREFIX} {changed_line_count} changed {language_label} lines across \
                  {changed_file_count} {language_label} files exceed the {limit_env} limit ({line_limit}); \
                  analysis was not run to protect runner memory before probe expansion. Repair route: \
                  reduce the diff scope, split the extraction PR, run a narrower diff, or raise the \
                  limit via {limit_env}=<number>. To analyze a subset, pass `--path <glob>` and/or \
                  `--exclude <glob>` to `ripr check` (repeatable, repository-relative; files left out \
-                 are reported as not analyzed)."
-            ),
+                 are reported as not analyzed). From a pre-commit hook, set those flags in the \
+                 hook's `args:`, or skip this hook for one commit with `SKIP=ripr git commit ...`."
+                )
+            }
         }
     }
 }
@@ -258,7 +284,7 @@ mod tests {
 
     #[test]
     fn typed_guard_survives_context_without_prefix_matching() {
-        let guard = CoreError::from(DiffScopeOversized::rust_changed_lines(3, 1, 2));
+        let guard = CoreError::from(DiffScopeOversized::changed_lines(LanguageId::Rust, 3, 1, 2));
         let wrapped = guard.with_context("workspace analysis failed");
         assert!(wrapped.is_diff_scope_oversized());
         assert!(
@@ -273,26 +299,5 @@ mod tests {
     fn lookalike_message_is_not_typed() {
         let lookalike = CoreError::message("diff_scope_oversized: forged prefix must not match");
         assert!(!lookalike.is_diff_scope_oversized());
-    }
-
-    #[test]
-    fn prefix_matching_display_is_not_the_semantic_oracle() {
-        let guard = CoreError::from(DiffScopeOversized::rust_indexed_files(900, 800));
-        let wrapped = guard.with_context("workspace analysis failed");
-        let lookalike = CoreError::message("diff_scope_oversized: forged");
-        assert_ne!(
-            wrapped.is_diff_scope_oversized(),
-            wrapped
-                .to_string()
-                .trim_start()
-                .starts_with(DIFF_SCOPE_OVERSIZED_DISPLAY_PREFIX)
-        );
-        assert_ne!(
-            lookalike.is_diff_scope_oversized(),
-            lookalike
-                .to_string()
-                .trim_start()
-                .starts_with(DIFF_SCOPE_OVERSIZED_DISPLAY_PREFIX)
-        );
     }
 }

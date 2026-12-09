@@ -1,4 +1,5 @@
-//! Native review-comments → gate → baseline parser-declined control.
+//! Native review-comments → gate → baseline controls for changed files nothing
+//! was judged for: parser-declined, absent from the working tree, static-limited.
 #![cfg(feature = "lang-rust")]
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -15,11 +16,7 @@ impl Drop for Fixture {
 }
 
 fn run(root: &Path, args: &[&str]) -> Result<(), String> {
-    let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
-        .current_dir(root)
-        .args(args)
-        .output()
-        .map_err(|e| e.to_string())?;
+    let output = run_status(root, args)?;
     if output.status.success() {
         Ok(())
     } else {
@@ -77,6 +74,219 @@ fn review_and_gate(root: &Path, base: &str, label: &str) -> Result<(), String> {
             &markdown,
         ],
     )
+}
+
+fn run_status(root: &Path, args: &[&str]) -> Result<std::process::Output, String> {
+    Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .current_dir(root)
+        .args(args)
+        .output()
+        .map_err(|e| e.to_string())
+}
+fn init_fixture(root: &Path) -> Result<String, String> {
+    fixture_git_ok(root, &["init", "-q", "-b", "main"])?;
+    fixture_git_ok(root, &["config", "user.name", "fixture"])?;
+    fixture_git_ok(root, &["config", "user.email", "fixture@example.invalid"])?;
+    fixture_git_ok(root, &["config", "commit.gpgsign", "false"])?;
+    write(
+        root,
+        "Cargo.toml",
+        "[package]\nname=\"parser-proof\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    )?;
+    write(
+        root,
+        "src/lib.rs",
+        "pub fn early(n: i32) -> bool { n > 10 }\n",
+    )?;
+    write(
+        root,
+        "tests/boundary.rs",
+        "#[test] fn boundary() { assert!(parser_proof::early(10)); }\n",
+    )?;
+    fixture_git_ok(root, &["add", "."])?;
+    fixture_git_ok(root, &["commit", "-qm", "base"])?;
+    Ok(fixture_git_output(root, &["rev-parse", "HEAD"])?
+        .trim()
+        .to_owned())
+}
+fn temp_fixture(label: &str) -> Result<PathBuf, String> {
+    let root = std::env::temp_dir().join(format!(
+        "ripr-{label}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|e| e.to_string())?
+            .as_nanos()
+    ));
+    std::fs::create_dir(&root).map_err(|e| e.to_string())?;
+    Ok(root)
+}
+
+/// #14485: `calibrated-gate` exists to stop a merge, so a changed file that
+/// was never parsed (nothing judged for it) blocks there with exit 3, while
+/// the same mode on a diff whose files all parsed is unchanged.
+#[test]
+fn calibrated_gate_blocks_a_changed_file_that_was_not_parsed() -> Result<(), String> {
+    let root = temp_fixture("calibrated-declined")?;
+    let _fixture = Fixture(root.clone());
+    let base = init_fixture(&root)?;
+
+    // Control: a parsed change with nothing to find is not blocked.
+    write(&root, "src/lib.rs", "pub fn unrelated() {}\n")?;
+    fixture_git_ok(&root, &["add", "src/lib.rs"])?;
+    fixture_git_ok(&root, &["commit", "-qm", "parsed"])?;
+    let gate_args = |review: &str, out: &'static str, md: &'static str| -> Vec<String> {
+        [
+            "gate",
+            "evaluate",
+            "--root",
+            ".",
+            "--pr-guidance",
+            review,
+            "--mode",
+            "calibrated-gate",
+            "--baseline",
+            "baseline.json",
+            "--out",
+            out,
+            "--out-md",
+            md,
+        ]
+        .map(String::from)
+        .to_vec()
+    };
+    run(
+        &root,
+        &[
+            "review-comments",
+            "--root",
+            ".",
+            "--base",
+            &base,
+            "--head",
+            "HEAD",
+            "--out",
+            "parsed-review.json",
+        ],
+    )?;
+    // calibrated-gate requires an explicit baseline artifact; an empty one
+    // taken from the clean parsed diff keeps the declined-file result free of
+    // baseline effects.
+    review_and_gate(&root, &base, "parsed-ack")?;
+    run(
+        &root,
+        &[
+            "baseline",
+            "create",
+            "--from",
+            "parsed-ack-gate.json",
+            "--out",
+            "baseline.json",
+        ],
+    )?;
+    let parsed_args = gate_args("parsed-review.json", "parsed-gate.json", "parsed-gate.md");
+    let parsed = run_status(
+        &root,
+        &parsed_args.iter().map(String::as_str).collect::<Vec<_>>(),
+    )?;
+    let parsed_gate = read(&root, "parsed-gate.json")?;
+    assert_eq!(parsed.status.code(), Some(0), "{parsed_gate}");
+    assert_eq!(parsed_gate["status"], "pass", "{parsed_gate}");
+
+    // A file the parser declines: nothing is judged, so the mode blocks.
+    let declined = format!(
+        "pub fn early(n: i32) -> bool {{ n > 10 }}\npub fn deep() {{ {}{} }}\n",
+        "{".repeat(400),
+        "}".repeat(400)
+    );
+    write(&root, "src/lib.rs", &declined)?;
+    fixture_git_ok(&root, &["add", "src/lib.rs"])?;
+    fixture_git_ok(&root, &["commit", "-qm", "declined"])?;
+    run(
+        &root,
+        &[
+            "review-comments",
+            "--root",
+            ".",
+            "--base",
+            &base,
+            "--head",
+            "HEAD",
+            "--out",
+            "declined-review.json",
+        ],
+    )?;
+    let declined_args = gate_args(
+        "declined-review.json",
+        "declined-gate.json",
+        "declined-gate.md",
+    );
+    let blocked = run_status(
+        &root,
+        &declined_args.iter().map(String::as_str).collect::<Vec<_>>(),
+    )?;
+    let blocked_gate = read(&root, "declined-gate.json")?;
+    assert_eq!(blocked_gate["summary"]["evaluated"], 0, "{blocked_gate}");
+    assert_eq!(blocked_gate["status"], "blocked", "{blocked_gate}");
+    assert_eq!(blocked.status.code(), Some(3), "{blocked_gate}");
+    let stderr = String::from_utf8_lossy(&blocked.stderr);
+    assert!(
+        stderr.contains("a changed file was not parsed") && stderr.contains("src/lib.rs"),
+        "{stderr}"
+    );
+    let warnings = blocked_gate["warnings"].to_string();
+    assert!(
+        warnings.contains("calibrated-gate blocks while a changed file was not parsed")
+            && warnings.contains("parser_declined_files"),
+        "{warnings}"
+    );
+    let markdown =
+        std::fs::read_to_string(root.join("declined-gate.md")).map_err(|e| e.to_string())?;
+    assert!(markdown.contains("Decision: blocked"), "{markdown}");
+    // Replay both producer documents against the same candidate source and baseline.
+    write(&root, "records.json", "[]")?;
+    run(
+        &root,
+        &[
+            "reports",
+            "gap-ledger",
+            "--records",
+            "records.json",
+            "--out",
+            "ledger.json",
+        ],
+    )?;
+    let mut malformed = read(&root, "declined-review.json")?;
+    malformed["analysis_scope"]["parser_declined_files"] = serde_json::Value::Null;
+    write(&root, "malformed-review.json", &malformed.to_string())?;
+    for (review, code, status) in [
+        ("parsed-review.json", 0, "pass"),
+        ("declined-review.json", 3, "blocked"),
+        ("malformed-review.json", 3, "blocked"),
+    ] {
+        let mut args = gate_args(review, "combined.json", "combined.md");
+        args.extend(["--gap-ledger".to_owned(), "ledger.json".to_owned()]);
+        let result = run_status(&root, &args.iter().map(String::as_str).collect::<Vec<_>>())?;
+        let report = read(&root, "combined.json")?;
+        assert_eq!(result.status.code(), Some(code), "{report}");
+        assert_eq!(report["status"], status, "{report}");
+        assert_eq!(report["analysis_scope"]["scope"], "gap_ledger_artifact");
+        assert_eq!(report["summary"]["evaluated"], 0);
+        if code == 3 {
+            assert_eq!(
+                report["analysis_scope"].get("parser_declined_files"),
+                read(&root, review)?["analysis_scope"].get("parser_declined_files")
+            );
+            assert!(
+                report["warnings"]
+                    .to_string()
+                    .contains("parser_declined_files")
+            );
+        } else {
+            assert_eq!(report["warnings"], serde_json::json!([]));
+        }
+    }
+    Ok(())
 }
 
 #[test]
@@ -145,6 +355,10 @@ fn parser_decline_keeps_native_baseline_debt() -> Result<(), String> {
     fixture_git_ok(&root, &["add", "src/lib.rs"])?;
     fixture_git_ok(&root, &["commit", "-qm", "fixed"])?;
     review_and_gate(&root, &base, "fixed")?;
+    // #14082 control: every changed file parsed and nothing was found.
+    let fixed_gate = read(&root, "fixed-gate.json")?;
+    assert_eq!(fixed_gate["status"], "pass", "{fixed_gate}");
+    assert_eq!(fixed_gate["warnings"], serde_json::json!([]));
     run(
         &root,
         &[
@@ -195,6 +409,24 @@ fn parser_decline_keeps_native_baseline_debt() -> Result<(), String> {
     fixture_git_ok(&root, &["add", "src/lib.rs"])?;
     fixture_git_ok(&root, &["commit", "-qm", "declined"])?;
     review_and_gate(&root, &base, "declined")?;
+    // #14082: nothing evaluated because the file was not parsed is not `pass`.
+    let declined_gate = read(&root, "declined-gate.json")?;
+    assert_eq!(declined_gate["summary"]["evaluated"], 0, "{declined_gate}");
+    assert_eq!(declined_gate["status"], "advisory", "{declined_gate}");
+    assert!(
+        declined_gate["warnings"][0]
+            .as_str()
+            .is_some_and(|w| w.contains("parser_declined_files") && w.contains("`src/lib.rs`")),
+        "{declined_gate}"
+    );
+    let declined_markdown =
+        std::fs::read_to_string(root.join("declined-gate.md")).map_err(|e| e.to_string())?;
+    assert!(
+        declined_markdown.contains("Decision: advisory")
+            && declined_markdown.contains("## Warnings")
+            && declined_markdown.contains("src/lib.rs"),
+        "{declined_markdown}"
+    );
     run(
         &root,
         &[
@@ -249,5 +481,237 @@ fn parser_decline_keeps_native_baseline_debt() -> Result<(), String> {
         .map(|e| e["identity"].clone())
         .collect::<Vec<_>>();
     assert_eq!(identities, retained);
+    Ok(())
+}
+
+/// #14082: seams withheld as static limitations never become gate candidates,
+/// so a decision that evaluated none of them must not read as `pass`.
+#[test]
+fn static_limited_seams_never_read_as_gate_pass() -> Result<(), String> {
+    let root = std::env::temp_dir().join(format!(
+        "ripr-static-limited-gate-native-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|e| e.to_string())?
+            .as_nanos()
+    ));
+    std::fs::create_dir(&root).map_err(|e| e.to_string())?;
+    let _fixture = Fixture(root.clone());
+    fixture_git_ok(&root, &["init", "-q", "-b", "main"])?;
+    fixture_git_ok(&root, &["config", "user.name", "fixture"])?;
+    fixture_git_ok(&root, &["config", "user.email", "fixture@example.invalid"])?;
+    fixture_git_ok(&root, &["config", "commit.gpgsign", "false"])?;
+    write(
+        &root,
+        "Cargo.toml",
+        "[package]\nname=\"limited-proof\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+    )?;
+    let source = |operator: &str| {
+        (0..4)
+            .map(|i| {
+                format!(
+                    "pub fn f{i}(n: i32) -> bool {{ n {operator} {} }}\n",
+                    i + 10
+                )
+            })
+            .collect::<String>()
+    };
+    write(&root, "src/lib.rs", &source(">"))?;
+    // Each owner is called, and nothing asserts on the result.
+    write(
+        &root,
+        "tests/smoke.rs",
+        &(0..4)
+            .map(|i| format!("#[test] fn t{i}() {{ let _ = limited_proof::f{i}(1); }}\n"))
+            .collect::<String>(),
+    )?;
+    fixture_git_ok(&root, &["add", "."])?;
+    fixture_git_ok(&root, &["commit", "-qm", "base"])?;
+    let base = fixture_git_output(&root, &["rev-parse", "HEAD"])?
+        .trim()
+        .to_owned();
+    write(&root, "src/lib.rs", &source(">="))?;
+    fixture_git_ok(&root, &["add", "src/lib.rs"])?;
+    fixture_git_ok(&root, &["commit", "-qm", "boundaries"])?;
+    review_and_gate(&root, &base, "limited")?;
+
+    // The fixture must really be the withheld case: the producer dropped
+    // every changed seam as a static limitation and offered no candidate.
+    let review = read(&root, "limited-review.json")?;
+    let withheld = review["analysis_scope"]["static_limited_omitted_seams"]
+        .as_u64()
+        .ok_or_else(|| format!("no static-limited omission disclosed: {review}"))?;
+    assert!(withheld >= 4, "{review}");
+    assert_eq!(
+        review["analysis_scope"]["omitted_by_policy"], withheld,
+        "{review}"
+    );
+
+    let gate = read(&root, "limited-gate.json")?;
+    // #13892: each withheld changed-scope gap is listed as a suppressed
+    // decision, never as a blocking or advisory candidate.
+    assert_eq!(gate["summary"]["evaluated"], withheld, "{gate}");
+    assert_eq!(gate["summary"]["suppressed"], withheld, "{gate}");
+    assert_eq!(gate["summary"]["blocking"], 0, "{gate}");
+    assert_eq!(gate["status"], "advisory", "{gate}");
+    assert_eq!(
+        gate["analysis_scope"]["static_limited_omitted_seams"], withheld,
+        "{gate}"
+    );
+    let expected = format!("static_limited_omitted_seams: {withheld} seam(s)");
+    assert!(
+        gate["warnings"][0]
+            .as_str()
+            .is_some_and(|w| w.contains(&expected)),
+        "{gate}"
+    );
+    let markdown =
+        std::fs::read_to_string(root.join("limited-gate.md")).map_err(|e| e.to_string())?;
+    assert!(
+        markdown.contains("Decision: advisory") && markdown.contains("## Warnings"),
+        "{markdown}"
+    );
+    Ok(())
+}
+
+/// #17231: a changed file absent from the working tree the review read
+/// (sparse checkout, local delete) yields zero comments because nothing was
+/// read, so the gate must not read `pass`; `calibrated-gate` blocks it the way
+/// it blocks a file the parser declined, with or without a gap ledger.
+#[test]
+fn a_changed_file_absent_from_the_worktree_never_reads_as_gate_pass() -> Result<(), String> {
+    let root = temp_fixture("absent-changed")?;
+    let _fixture = Fixture(root.clone());
+    let base = init_fixture(&root)?;
+    write(&root, "src/lib.rs", "pub fn unrelated() {}\n")?;
+    fixture_git_ok(&root, &["add", "src/lib.rs"])?;
+    fixture_git_ok(&root, &["commit", "-qm", "change"])?;
+    let review = |out: &str| {
+        run(
+            &root,
+            &[
+                "review-comments",
+                "--root",
+                ".",
+                "--base",
+                &base,
+                "--head",
+                "HEAD",
+                "--out",
+                out,
+            ],
+        )
+    };
+    let gate = |review: &str, mode: &str, extra: &[&str]| {
+        let mut args = vec![
+            "gate",
+            "evaluate",
+            "--root",
+            ".",
+            "--pr-guidance",
+            review,
+            "--mode",
+            mode,
+            "--out",
+            "gate.json",
+            "--out-md",
+            "gate.md",
+        ];
+        args.extend_from_slice(extra);
+        let output = run_status(&root, &args)?;
+        Ok::<_, String>((output, read(&root, "gate.json")?))
+    };
+
+    // Control: the same change with the file present is a clean pass, and its
+    // decision is the empty baseline calibrated-gate needs.
+    review("present-review.json")?;
+    let (present, present_gate) = gate("present-review.json", "acknowledgeable", &[])?;
+    assert_eq!(present.status.code(), Some(0), "{present_gate}");
+    assert_eq!(present_gate["status"], "pass", "{present_gate}");
+    std::fs::copy(root.join("gate.json"), root.join("present-gate.json"))
+        .map_err(|e| e.to_string())?;
+    run(
+        &root,
+        &[
+            "baseline",
+            "create",
+            "--from",
+            "present-gate.json",
+            "--out",
+            "baseline.json",
+        ],
+    )?;
+
+    // The committed change, deleted locally: the producer discloses it and
+    // has no comment to give.
+    std::fs::remove_file(root.join("src/lib.rs")).map_err(|e| e.to_string())?;
+    review("absent-review.json")?;
+    let absent_review = read(&root, "absent-review.json")?;
+    assert_eq!(
+        absent_review["analysis_scope"]["absent_changed_files"],
+        serde_json::json!(["src/lib.rs"]),
+        "{absent_review}"
+    );
+    assert_eq!(
+        absent_review["comments"],
+        serde_json::json!([]),
+        "{absent_review}"
+    );
+
+    let (advisory, advisory_gate) = gate("absent-review.json", "acknowledgeable", &[])?;
+    assert_eq!(advisory_gate["status"], "advisory", "{advisory_gate}");
+    assert_eq!(advisory_gate["summary"]["evaluated"], 0, "{advisory_gate}");
+    assert_ne!(advisory.status.code(), Some(3), "{advisory_gate}");
+    let warnings = advisory_gate["warnings"].to_string();
+    assert!(
+        warnings.contains("absent_changed_files") && warnings.contains("src/lib.rs"),
+        "{warnings}"
+    );
+    let markdown = std::fs::read_to_string(root.join("gate.md")).map_err(|e| e.to_string())?;
+    assert!(markdown.contains("absent_changed_files"), "{markdown}");
+
+    let calibrated = ["--baseline", "baseline.json"];
+    let (blocked, blocked_gate) = gate("absent-review.json", "calibrated-gate", &calibrated)?;
+    assert_eq!(blocked_gate["status"], "blocked", "{blocked_gate}");
+    assert_eq!(blocked.status.code(), Some(3), "{blocked_gate}");
+    let stderr = String::from_utf8_lossy(&blocked.stderr);
+    assert!(
+        stderr.contains("a changed file is absent from the working tree")
+            && stderr.contains("src/lib.rs"),
+        "{stderr}"
+    );
+
+    // With a gap ledger the ledger owns candidates and coverage, but it cannot
+    // have read the absent file either, so the disclosure is carried over.
+    write(&root, "records.json", "[]")?;
+    run(
+        &root,
+        &[
+            "reports",
+            "gap-ledger",
+            "--records",
+            "records.json",
+            "--out",
+            "ledger.json",
+        ],
+    )?;
+    let with_ledger = ["--baseline", "baseline.json", "--gap-ledger", "ledger.json"];
+    let (ledger_blocked, ledger_gate) =
+        gate("absent-review.json", "calibrated-gate", &with_ledger)?;
+    assert_eq!(ledger_blocked.status.code(), Some(3), "{ledger_gate}");
+    assert_eq!(
+        ledger_gate["analysis_scope"]["scope"],
+        "gap_ledger_artifact"
+    );
+    assert_eq!(
+        ledger_gate["analysis_scope"]["absent_changed_files"],
+        serde_json::json!(["src/lib.rs"]),
+        "{ledger_gate}"
+    );
+    let (ledger_clean, ledger_clean_gate) =
+        gate("present-review.json", "calibrated-gate", &with_ledger)?;
+    assert_eq!(ledger_clean.status.code(), Some(0), "{ledger_clean_gate}");
+    assert_eq!(ledger_clean_gate["status"], "pass", "{ledger_clean_gate}");
     Ok(())
 }

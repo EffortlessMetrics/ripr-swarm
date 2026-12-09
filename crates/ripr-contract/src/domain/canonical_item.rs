@@ -21,11 +21,17 @@ impl<'de> serde::Deserialize<'de> for CanonicalItemId {
     }
 }
 
+/// Why a value was refused as a [`CanonicalItemId`].
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CanonicalItemParseError {
+    /// The value was empty or only whitespace.
     Empty,
+    /// The value is not a `gap:rust:` id, a `gap:pr:` id, or `gap:` followed
+    /// by 16 hex digits.
     WrongClass {
+        /// The refused value, trimmed.
         value: String,
+        /// The field being parsed, such as `canonical_gap_id`.
         expected: &'static str,
     },
 }
@@ -54,6 +60,8 @@ impl CanonicalItemId {
         parse_gap_class(value, "gap_id alias")
     }
 
+    /// Returns the id string. An id built by a parser is trimmed, with its
+    /// case kept.
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -76,7 +84,10 @@ fn parse_gap_class(
     if trimmed.starts_with("gap:rust:") || trimmed.starts_with("gap:pr:") {
         return Ok(CanonicalItemId(trimmed.to_string()));
     }
-    // Content-hash canonical gaps: `gap:` + 16 lowercase hex digits.
+    // Content-hash canonical gaps: `gap:` + 16 hex digits. The producer
+    // (`ripr::analysis::canonical_gap`) writes lowercase; uppercase is still
+    // accepted and kept as given, so a hand-copied id is never refused and
+    // never silently rewritten (#14070).
     let digest = trimmed.strip_prefix("gap:").unwrap_or("");
     if digest.len() == 16 && digest.chars().all(|ch| ch.is_ascii_hexdigit()) {
         return Ok(CanonicalItemId(trimmed.to_string()));
@@ -88,60 +99,4 @@ fn parse_gap_class(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn canonical_gap_id_round_trips_hash_and_readable_forms() -> Result<(), String> {
-        let hash = CanonicalItemId::from_canonical_gap_id("gap:67f9714ba37b3967")
-            .map_err(|error| error.to_string())?;
-        assert_eq!(hash.as_str(), "gap:67f9714ba37b3967");
-        let readable = CanonicalItemId::from_canonical_gap_id(
-            "gap:rust:src/lib.rs:demo:return_value:return_value:x",
-        )
-        .map_err(|error| error.to_string())?;
-        assert!(readable.as_str().starts_with("gap:rust:"));
-        Ok(())
-    }
-
-    #[test]
-    fn gap_id_alias_accepts_only_matching_gap_class() -> Result<(), String> {
-        let id = CanonicalItemId::from_gap_id_alias("gap:0102030405060708")
-            .map_err(|error| error.to_string())?;
-        assert_eq!(id.as_str(), "gap:0102030405060708");
-        Ok(())
-    }
-
-    #[test]
-    fn probe_and_action_ids_reject_as_canonical_item() -> Result<(), String> {
-        match CanonicalItemId::from_canonical_gap_id("probe:demo") {
-            Err(_) => {}
-            Ok(value) => {
-                return Err(format!("expected parse failure, got {value:?}"));
-            }
-        }
-        match CanonicalItemId::from_gap_id_alias("action:demo") {
-            Err(_) => {}
-            Ok(value) => {
-                return Err(format!("expected parse failure, got {value:?}"));
-            }
-        }
-        match CanonicalItemId::from_canonical_gap_id("seam:demo") {
-            Err(_) => {}
-            Ok(value) => {
-                return Err(format!("expected failure, got {value:?}"));
-            }
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn formatting_only_changes_do_not_change_parsed_identity() -> Result<(), String> {
-        let first = CanonicalItemId::from_canonical_gap_id("gap:67f9714ba37b3967")
-            .map_err(|error| error.to_string())?;
-        let second = CanonicalItemId::from_canonical_gap_id(" gap:67f9714ba37b3967 ")
-            .map_err(|error| error.to_string())?;
-        assert_eq!(first, second);
-        Ok(())
-    }
-}
+mod tests;

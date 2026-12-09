@@ -207,14 +207,15 @@ fn uncommitted_weak_test_gap_gets_one_cause_on_every_surface() -> Result<(), Str
     assert!(repair.contains("No repair attempt started"), "{repair}");
     assert!(repair.contains("Commit or stash `src/lib.rs`"), "{repair}");
 
-    // Pilot offers the command only behind the same commit-or-stash step.
+    // Pilot offers the command only behind a commit of the same file
+    // (#16409: the shared commit step that clears the held target).
     let steps = pilot
         .split_once("Next, in order:")
         .map(|(_, steps)| steps)
         .ok_or_else(|| format!("pilot printed no ordered steps:\n{pilot}"))?;
     let precondition = steps
-        .find("Before step 1: if `src/lib.rs` has uncommitted edits, commit or stash them")
-        .ok_or_else(|| format!("pilot dropped the commit-or-stash step:\n{pilot}"))?;
+        .find("--literal-pathspecs commit -m \"<message>\" -- src/lib.rs\n")
+        .ok_or_else(|| format!("pilot dropped the commit step for src/lib.rs:\n{pilot}"))?;
     let start = steps
         .find("1. ripr agent repair")
         .ok_or_else(|| format!("pilot printed no repair start step:\n{pilot}"))?;
@@ -290,7 +291,7 @@ fn committed_weak_test_gap_keeps_saying_ready_where_repair_starts() -> Result<()
         "{repair}"
     );
     assert!(
-        repair.contains("write the test, then run `ripr continue"),
+        repair.contains("Next, after the test edit: ripr continue"),
         "{repair}"
     );
     assert!(!repair.contains("no ready command"), "{repair}");

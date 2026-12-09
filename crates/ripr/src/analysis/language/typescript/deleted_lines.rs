@@ -105,6 +105,8 @@ pub(super) fn deleted_line_findings(
         } else {
             SourceCurrentness::BaseDeleted
         };
+        // #15335: the old-file line; the location keeps the current-file position.
+        finding.base_line = Some(removed.line);
         finding.probe.before = Some(removed.text.clone());
         finding.probe.after = None;
         let count = ids.entry(finding.probe.id.0.clone()).or_default();
@@ -159,6 +161,41 @@ fn removed_runs<'a>(
         }
     }
     runs
+}
+
+/// New-side added lines that hold no code: blank, a lone bracket, or comment
+/// text, read with the block comment state the candidate file has where each
+/// added run starts, so the body rows of a block comment count whatever they
+/// start with. A statement after a closed comment (`/* note */ return
+/// value;`) is code, and so is every line of an unreadable candidate file
+/// (#15913).
+pub(super) fn added_lines_without_code(
+    changed: &ChangedFile,
+    new_source: Option<&str>,
+) -> BTreeSet<usize> {
+    let Some(comment_open) = new_source.map(comment_open_at_line_start) else {
+        return BTreeSet::new();
+    };
+    let mut by_line: Vec<&ChangedLine> = changed.added_lines.iter().collect();
+    by_line.sort_by_key(|line| line.line);
+    let mut without_code: BTreeSet<usize> = BTreeSet::new();
+    let mut previous: Option<usize> = None;
+    let mut in_comment = false;
+    for line in by_line {
+        if previous.and_then(|last| last.checked_add(1)) != Some(line.line) {
+            in_comment = line
+                .line
+                .checked_sub(1)
+                .and_then(|index| comment_open.get(index))
+                .copied()
+                .unwrap_or(false);
+        }
+        previous = Some(line.line);
+        if should_ignore_typescript_changed_line(&code_only_from(&line.text, &mut in_comment)) {
+            without_code.insert(line.line);
+        }
+    }
+    without_code
 }
 
 /// For each candidate line, whether a block comment is open where it starts.
@@ -832,48 +869,4 @@ fn strip_leading_modifiers(text: &str) -> &str {
 }
 
 #[cfg(test)]
-mod code_only_regex_tests {
-    use super::{code_only, paren_delta};
-
-    #[test]
-    fn regex_literal_parens_do_not_count() {
-        assert_eq!(paren_delta(&code_only(r"const re = /\(/;")), 0);
-        assert_eq!(paren_delta(&code_only("const re = /[(]/;")), 0);
-        assert!(
-            !code_only(r"const re = /\(/;").contains('('),
-            "escaped paren inside /\\\\(/ must not remain in code: {:?}",
-            code_only(r"const re = /\(/;")
-        );
-        assert!(
-            !code_only("const re = /[(]/;").contains('('),
-            "class paren inside /[(]/ must not remain in code: {:?}",
-            code_only("const re = /[(]/;")
-        );
-    }
-
-    #[test]
-    fn division_parens_stay_in_code() {
-        let code = code_only("total = (a + b) / (c);");
-        assert_eq!(code, "total = (a + b) / (c);");
-        assert_eq!(paren_delta(&code), 0);
-        let after_paren = code_only("total = (a + b) / 2;");
-        assert_eq!(after_paren, "total = (a + b) / 2;");
-    }
-
-    #[test]
-    fn regex_inside_a_string_is_not_stripped_as_a_literal() {
-        let code = code_only(r#"const msg = "/(/";"#);
-        assert_eq!(code, r#"const msg = "";"#);
-        assert_eq!(paren_delta(&code), 0);
-        assert!(
-            code.ends_with(r#"";"#),
-            "string close and semicolon must survive: {code:?}"
-        );
-    }
-
-    #[test]
-    fn keyword_before_slash_opens_a_regex() {
-        assert_eq!(paren_delta(&code_only("return /(/;")), 0);
-        assert_eq!(paren_delta(&code_only("typeof /(/;")), 0);
-    }
-}
+mod code_only_regex_tests;

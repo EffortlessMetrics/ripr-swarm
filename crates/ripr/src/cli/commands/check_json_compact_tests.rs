@@ -76,9 +76,12 @@ fn json_compact_scope_guards_keep_the_frozen_envelope() -> Result<(), String> {
     // The repo guard keeps its String path until a sibling slice types it.
     for (error, status, scope) in [
         (
-            CoreError::from(
-                crate::diff_scope_guard::DiffScopeOversized::rust_changed_lines(3, 1, 2),
-            ),
+            CoreError::from(crate::diff_scope_guard::DiffScopeOversized::changed_lines(
+                crate::domain::LanguageId::Rust,
+                3,
+                1,
+                2,
+            )),
             "diff_scope_oversized",
             "diff",
         ),

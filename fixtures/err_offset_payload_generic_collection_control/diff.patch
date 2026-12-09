@@ -1,0 +1,12 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index 0000000..1111111 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -25,6 +25,6 @@ pub struct Cart {
+ 
+ impl Cart {
+     pub fn add<Vec: Lenny>(&mut self, n: &Vec) -> Result<(), CartError> {
+-        return Err(CartError::Full(n.len() + 1));
++        return Err(CartError::Full(n.len() + 2));
+     }
+ }

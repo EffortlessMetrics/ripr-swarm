@@ -6,7 +6,9 @@
 //!
 //! 1. `.cargo_vcs_info.json`, which `cargo package` writes into every packaged
 //!    crate. A crates.io install or an unpacked `.crate` has no `.git`, so this
-//!    is its only commit record.
+//!    is its only commit record. A publish-stage package (#14198) is recorded
+//!    dirty; its `.ripr-publish-stage` marker naming the same commit makes it
+//!    that commit, clean.
 //! 2. The enclosing Git checkout, but only when it tracks this manifest. A
 //!    crate unpacked inside some unrelated repository must not borrow that
 //!    repository's HEAD.
@@ -21,19 +23,41 @@ use std::process::{Command, Stdio};
 
 #[path = "src/build_commit_record.rs"]
 mod build_commit_record;
+#[path = "src/build_compiler_record.rs"]
+mod build_compiler_record;
 
-use build_commit_record::{is_full_commit_id, parse_cargo_vcs_info};
+use build_commit_record::{
+    PUBLISH_STAGE_MARKER, is_full_commit_id, parse_cargo_vcs_info, publish_stage_identity,
+};
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=src/build_compiler_record.rs");
+    println!("cargo:rerun-if-env-changed=RUSTC");
+    // Cargo passes its resolved compiler, including build.rustc selection.
+    // The scoreboard consumes this record from Cargo's build-script-executed
+    // JSON, which also retains the record for up-to-date build artifacts.
+    // https://doc.rust-lang.org/cargo/reference/environment-variables.html
+    // https://doc.rust-lang.org/cargo/reference/external-tools.html
+    println!(
+        "cargo:rustc-env={}={}",
+        build_compiler_record::ENV,
+        compiler_record().unwrap_or_default()
+    );
     let manifest_dir = std::env::var_os("CARGO_MANIFEST_DIR");
     let identity = manifest_dir.as_deref().map(Path::new).and_then(|dir| {
         let vcs_info = dir.join(".cargo_vcs_info.json");
         if vcs_info.is_file() {
             println!("cargo:rerun-if-changed=.cargo_vcs_info.json");
+            let marker_path = dir.join(PUBLISH_STAGE_MARKER);
+            let marker = fs::read_to_string(&marker_path).ok();
+            if marker.is_some() {
+                println!("cargo:rerun-if-changed={PUBLISH_STAGE_MARKER}");
+            }
             fs::read_to_string(vcs_info)
                 .ok()
                 .and_then(|text| parse_cargo_vcs_info(&text))
+                .map(|(commit, dirty)| publish_stage_identity(commit, dirty, marker.as_deref()))
         } else {
             checkout_identity(dir)
         }
@@ -41,8 +65,11 @@ fn main() {
     let (commit, dirty) = identity.unwrap_or_default();
     // A commit identifies a clean build's code. A dirty or commit-less build
     // is identified by its sources instead, so persisted analysis caches
-    // never serve one such build's results to another.
-    let source_digest = if commit.is_empty() || dirty {
+    // never serve one such build's results to another. Skip the 58+ MB source
+    // digest on non-release profiles (dev/test), where `build_identity` falls
+    // back to a per-process identity.
+    let is_release = std::env::var("PROFILE").as_deref() == Ok("release");
+    let source_digest = if is_release && (commit.is_empty() || dirty) {
         manifest_dir
             .as_deref()
             .map(Path::new)
@@ -54,6 +81,34 @@ fn main() {
     println!("cargo:rustc-env=RIPR_BUILD_COMMIT={commit}");
     println!("cargo:rustc-env=RIPR_BUILD_COMMIT_DIRTY={dirty}");
     println!("cargo:rustc-env=RIPR_BUILD_SOURCE_DIGEST={source_digest}");
+}
+
+fn compiler_record() -> Option<String> {
+    let compiler = std::env::var_os("RUSTC").filter(|path| !path.is_empty())?;
+    let output = Command::new(compiler)
+        .arg("-vV")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() || output.stdout.len() > 8192 {
+        return None;
+    }
+    let text = std::str::from_utf8(&output.stdout).ok()?;
+    let field = |name: &str| {
+        let mut matches = text.lines().filter_map(|line| line.strip_prefix(name));
+        let value = matches.next()?.trim();
+        (matches.next().is_none()).then_some(value)
+    };
+    let record = format!(
+        "rustc-v1|{}|{}|{}|{}",
+        field("release: ")?,
+        field("commit-hash: ")?,
+        field("host: ")?,
+        field("LLVM version: ")?,
+    );
+    build_compiler_record::parse(&record)?;
+    Some(record)
 }
 
 /// FNV-1a over the crate sources and the nearest workspace manifest and

@@ -82,6 +82,7 @@ pub(crate) fn parse_stryker_report(report: &Value) -> Result<(Vec<MutationSource
             parsed.push(SyntheticMutant {
                 id: text("id")?.to_string(),
                 mutator: text("mutatorName")?.to_string(),
+                genre: text("mutatorName")?.to_string(),
                 replacement: text("replacement")?.to_string(),
                 start_line,
                 start_col,
@@ -89,6 +90,7 @@ pub(crate) fn parse_stryker_report(report: &Value) -> Result<(Vec<MutationSource
                 end_col,
                 status: status.to_string(),
                 outcome: outcome_of_status(status),
+                recorded_diff: None,
             });
         }
         parsed.sort_by(|a, b| {

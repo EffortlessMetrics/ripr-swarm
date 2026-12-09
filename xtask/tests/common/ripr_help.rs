@@ -1,5 +1,6 @@
 //! Candidate-bound, offline subprocesses for guide and source-package checks.
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::OnceLock;
@@ -132,81 +133,298 @@ fn cargo() -> Command {
     command
 }
 
+// Only explicitly prepared consumers use this target. Ordinary invocations
+// retain Cargo's existing target selection and can reuse their normal warmup.
+fn guide_candidate_target_dir(root: &Path) -> PathBuf {
+    root.join("target").join("guide-candidate")
+}
+
 pub fn candidate_binary() -> Result<PathBuf, String> {
     static BINARY: OnceLock<Result<PathBuf, String>> = OnceLock::new();
     BINARY
         .get_or_init(|| {
-            // Always ask Cargo to select/build the current candidate. An existing
-            // target/debug/ripr or an ambient PATH binary is not identity evidence.
-            // Windows refuses to replace `ripr.exe` while a test running in
-            // parallel holds it (`Access is denied`, os error 5); the compile
-            // is done by then, so repeat the link step for about a minute.
-            let mut attempt = 1;
-            let output = loop {
-                let mut command = cargo();
-                command.args([
-                    "build",
-                    "-p",
-                    "ripr",
-                    "--bin",
-                    "ripr",
-                    "--locked",
-                    "--offline",
-                    "--jobs",
-                    "1",
-                    "--message-format=json",
-                ]);
-                match require_success(run(command)?, "candidate ripr build") {
-                    Err(error)
-                        if cfg!(windows)
-                            && attempt < 12
-                            && error.contains("failed to remove file")
-                            && error.contains("Access is denied") =>
-                    {
-                        attempt += 1;
-                        std::thread::sleep(Duration::from_secs(5));
-                    }
-                    other => break other?,
-                }
-            };
-            let mut executables = BTreeSet::new();
-            for line in output
-                .stdout
-                .split(|byte| *byte == b'\n')
-                .filter(|line| !line.is_empty())
-            {
-                let value: serde_json::Value =
-                    serde_json::from_slice(line).map_err(|error| error.to_string())?;
-                if value["reason"] == "compiler-artifact"
-                    && value["target"]["name"] == "ripr"
-                    && value["target"]["kind"]
-                        .as_array()
-                        .is_some_and(|kinds| kinds.iter().any(|kind| kind == "bin"))
-                    && let Some(executable) = value["executable"].as_str()
-                {
-                    executables.insert(
-                        PathBuf::from(executable)
-                            .canonicalize()
-                            .map_err(|error| error.to_string())?,
-                    );
-                }
-            }
-            if executables.len() != 1 {
-                return Err(format!(
-                    "Cargo selected {} ripr executables: {executables:?}",
-                    executables.len()
-                ));
-            }
-            executables
-                .into_iter()
-                .next()
-                .ok_or_else(|| "Cargo selected no ripr executable".to_string())
+            let prepared = std::env::var_os("RIPR_GUIDE_CANDIDATE_BINARY");
+            build_candidate(&workspace(), prepared.as_deref(), run)
         })
         .clone()
 }
 
+// The process-contract tests supply an exclusive tiny workspace and run this
+// same Cargo path. No global environment, candidate cache or cwd is changed.
+pub(super) fn build_candidate(
+    root: &Path,
+    prepared: Option<&OsStr>,
+    mut execute: impl FnMut(Command) -> Result<Output, String>,
+) -> Result<PathBuf, String> {
+    let expected = if let Some(prepared) = prepared {
+        let path = Path::new(prepared);
+        if !path.is_file() {
+            return Err(format!(
+                "RIPR_GUIDE_CANDIDATE_BINARY is set to `{}` but that file does not exist; \
+                 build the candidate binary there first (target/guide-candidate/debug) \
+                 or unset the variable to build it here",
+                path.display()
+            ));
+        }
+        let supplied = path.canonicalize().map_err(|error| error.to_string())?;
+        let expected_path = guide_candidate_target_dir(root)
+            .join("debug")
+            .join(format!("ripr{}", std::env::consts::EXE_SUFFIX));
+        let expected = expected_path.canonicalize().map_err(|error| {
+            format!(
+                "RIPR_GUIDE_CANDIDATE_BINARY is set to `{}` but the expected candidate \
+                 binary `{}` does not exist: {error}; build the candidate binary there first \
+                 (target/guide-candidate/debug) or unset the variable to build it here",
+                supplied.display(),
+                expected_path.display()
+            )
+        })?;
+        if supplied != expected {
+            return Err(format!(
+                "RIPR_GUIDE_CANDIDATE_BINARY is set to `{}` but the expected candidate \
+                 binary for this workspace is `{}`; the prepared binary must be the one \
+                 this workspace's private build produces (target/guide-candidate/debug), \
+                 so build it there or unset the variable to build it here",
+                supplied.display(),
+                expected.display()
+            ));
+        }
+        Some(expected)
+    } else {
+        None
+    };
+    // A canonical path is not freshness evidence. Every nextest process asks
+    // Cargo to select/build the current candidate, including prepared consumers.
+    // Windows refuses to replace ripr.exe while another test holds it (os error
+    // 5); retain the existing bounded link retry and owned-process deadline.
+    let started = Instant::now();
+    let mut attempt = 1;
+    let output = loop {
+        let mut command = cargo();
+        command.current_dir(root).args([
+            "build",
+            "-p",
+            "ripr",
+            "--bin",
+            "ripr",
+            "--locked",
+            "--offline",
+            "--jobs",
+            "1",
+            "--message-format=json",
+        ]);
+        if expected.is_some() {
+            command
+                .arg("--target-dir")
+                .arg(guide_candidate_target_dir(root));
+        }
+        match require_success(execute(command)?, "candidate ripr build") {
+            Err(error)
+                if cfg!(windows)
+                    && attempt < 12
+                    && error.contains("failed to remove file")
+                    && error.contains("Access is denied") =>
+            {
+                attempt += 1;
+                std::thread::sleep(Duration::from_secs(5));
+            }
+            other => break other?,
+        }
+    };
+    let selected = cargo_selected_executable(&output.stdout, expected.as_deref())?;
+    record_help_observation(root, "normal_cargo", started, Some(&output.stdout));
+    Ok(selected)
+}
+
+pub(super) fn cargo_selected_executable(
+    stdout: &[u8],
+    expected: Option<&Path>,
+) -> Result<PathBuf, String> {
+    let mut executables = BTreeSet::new();
+    for line in stdout
+        .split(|byte| *byte == b'\n')
+        .filter(|line| !line.is_empty())
+    {
+        let value: serde_json::Value =
+            serde_json::from_slice(line).map_err(|error| error.to_string())?;
+        if value["reason"] == "compiler-artifact"
+            && value["target"]["name"] == "ripr"
+            && value["target"]["kind"]
+                .as_array()
+                .is_some_and(|kinds| kinds.iter().any(|kind| kind == "bin"))
+            && let Some(executable) = value["executable"].as_str()
+        {
+            executables.insert(
+                PathBuf::from(executable)
+                    .canonicalize()
+                    .map_err(|error| error.to_string())?,
+            );
+        }
+    }
+    if executables.len() != 1 {
+        return Err(format!(
+            "Cargo selected {} ripr executables: {executables:?}",
+            executables.len()
+        ));
+    }
+    let executable = executables
+        .into_iter()
+        .next()
+        .ok_or_else(|| "Cargo selected no ripr executable".to_string())?;
+    if let Some(expected) = expected
+        && executable != expected
+    {
+        return Err(format!(
+            "Cargo selected `{}` instead of the prepared guide candidate `{}`",
+            executable.display(),
+            expected.display()
+        ));
+    }
+    Ok(executable)
+}
+
+/// Closed help probes used by the repository guides. Unlisted arguments keep
+/// the normal Cargo-selected route; this is not a product command registry.
+pub fn prepared_help_arguments(args: &[&str]) -> bool {
+    const HELP: &[&[&str]] = &[
+        &[],
+        &["--help"],
+        &["-h"],
+        &["agent", "--help"],
+        &["agent", "brief", "--help"],
+        &["agent", "card", "--help"],
+        &["agent", "packet", "--help"],
+        &["agent", "receipt", "--help"],
+        &["agent", "repair", "--help"],
+        &["agent", "review-summary", "--help"],
+        &["agent", "start", "--help"],
+        &["agent", "status", "--help"],
+        &["agent", "stub", "--help"],
+        &["agent", "verify", "--help"],
+        &["agent", "verify-execute", "--help"],
+        &["cache", "--help"],
+        &["cache", "clear", "--help"],
+        &["calibrate", "--help"],
+        &["calibrate", "cargo-mutants", "--help"],
+        &["check", "--help", "--all"],
+        &["completions", "--help"],
+        &["config", "--help"],
+        &["config", "validate", "--help"],
+        &["context", "--help"],
+        &["continue", "--help"],
+        &["doctor", "--help"],
+        &["explain", "--help"],
+        &["feedback", "--help"],
+        &["feedback", "record", "--help"],
+        &["first-pr", "--help"],
+        &["gate", "--help"],
+        &["gate", "check", "--help"],
+        &["gate", "evaluate", "--help"],
+        &["help"],
+        &["help", "--help"],
+        &["help", "check", "--help"],
+        &["init", "--help"],
+        &["lsp", "--help"],
+        &["mcp", "--help"],
+        &["outcome", "--help"],
+        &["pilot", "--help"],
+        &["pr-summary", "--help"],
+        &["receipt", "--help"],
+        &["receipt", "check", "--help"],
+        &["repair", "--help"],
+        &["reports", "--help"],
+        &["reports", "ci-packet", "--help"],
+        &["reports", "gap-ledger", "--help"],
+        &["reports", "kani", "--help"],
+        &["rerun", "--help"],
+        &["review-comments", "--help"],
+        &["status", "--help"],
+    ];
+    HELP.contains(&args)
+}
+
+fn record_help_observation(root: &Path, route: &str, started: Instant, cargo: Option<&[u8]>) {
+    if std::env::var("RIPR_GUIDE_PREPARED_HELP").as_deref() != Ok("1") {
+        return;
+    }
+    let mut fresh = 0;
+    let mut rebuilt = 0;
+    for line in cargo.unwrap_or_default().split(|byte| *byte == b'\n') {
+        if let Ok(value) = serde_json::from_slice::<serde_json::Value>(line)
+            && value["reason"] == "compiler-artifact"
+        {
+            match value["fresh"].as_bool() {
+                Some(true) => fresh += 1,
+                Some(false) => rebuilt += 1,
+                None => {}
+            }
+        }
+    }
+    let value = serde_json::json!({
+        "route": route, "elapsed_seconds": started.elapsed().as_secs_f64(),
+        "test": std::env::var("NEXTEST_TEST_NAME").ok(),
+        "cargo_records": cargo.map(|_| serde_json::json!({"fresh": fresh, "rebuilt": rebuilt})),
+        "scope": "one process selection; elapsed includes waiting; records are not runner-minutes"
+    });
+    let path = root
+        .join("target/nextest/ci/build-metrics")
+        .join(format!("guide-help-{}-{route}.json", std::process::id()));
+    if let Ok(bytes) = serde_json::to_vec(&value)
+        && let Ok(mut file) = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+    {
+        let _ = std::io::Write::write_all(&mut file, &bytes);
+    }
+}
+
+fn prepared_help_binary() -> Result<Option<PathBuf>, String> {
+    static PREPARED: OnceLock<Result<Option<PathBuf>, String>> = OnceLock::new();
+    PREPARED
+        .get_or_init(|| {
+            let root = workspace();
+            let started = Instant::now();
+            let mut command = Command::new("python3");
+            command
+                .args(["-I"])
+                .arg(root.join("tools/ci/guide-help.py"))
+                .args(["verify", "--root"])
+                .arg(&root)
+                .current_dir(&root);
+            let output = require_success(
+                capture(command, Duration::from_secs(30), true)?,
+                "prepared guide help custody",
+            )?;
+            let selected = String::from_utf8(output.stdout).map_err(|error| error.to_string())?;
+            let selected = selected.trim();
+            if selected.is_empty() {
+                record_help_observation(&root, "prepared_unavailable", started, None);
+                return Ok(None);
+            }
+            if selected.lines().count() != 1 {
+                return Err("prepared guide help selected multiple paths".into());
+            }
+            record_help_observation(&root, "prepared_help", started, None);
+            Ok(Some(PathBuf::from(selected)))
+        })
+        .clone()
+}
+
+fn help_binary(args: &[&str]) -> Result<PathBuf, String> {
+    if cfg!(target_os = "linux")
+        && prepared_help_arguments(args)
+        && std::env::var("RIPR_GUIDE_PREPARED_HELP").as_deref() == Ok("1")
+        && std::env::var_os("RIPR_GUIDE_CANDIDATE_BINARY").is_none()
+        && let Some(binary) = prepared_help_binary()?
+    {
+        return Ok(binary);
+    }
+    candidate_binary()
+}
+
 pub fn run_ripr(args: &[&str]) -> Result<Output, String> {
-    let mut command = Command::new(candidate_binary()?);
+    let mut command = Command::new(help_binary(args)?);
     command.args(args).current_dir(workspace());
     capture(command, Duration::from_secs(30), true)
 }

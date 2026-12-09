@@ -100,9 +100,9 @@ pub(crate) fn evidence_failure(
     None
 }
 
-/// Compares warm wall times taken on one runner in one job, so runner class
-/// and load cancel. Fails on a ratio over the limit that also exceeds the
-/// noise floor, or on a candidate over the absolute ceiling.
+/// Compares warm wall times taken on one runner in one job. Fails on a ratio
+/// over the limit when the difference also exceeds the noise floor, or on a
+/// candidate over the absolute ceiling.
 pub(crate) fn judge(baseline: &[u128], candidate: &[u128], limits: &Limits) -> Judged {
     let (Some(base), Some(cand)) = (median(baseline), median(candidate)) else {
         return fail("a side has no warm samples".to_string());
