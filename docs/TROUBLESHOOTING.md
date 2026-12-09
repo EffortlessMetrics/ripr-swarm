@@ -317,24 +317,22 @@ exists, but this run has no finding anywhere in it
 
 ### `python: command not found` from a Python verify command
 
-The verify command `ripr check` prints for a Python finding starts with
-`python -m pytest` or `python -m unittest`. On a host that has `python3` but
+A verify command that uses Python on PATH starts with `python -m pytest`
+or `python -m unittest`. On a host that has `python3` but
 no `python` on `PATH` (a plain Debian, Ubuntu or macOS shell outside a virtual
 environment), the shell stops with `python: command not found`.
 
 - If the project has a virtual environment, activate it and run the command
   again: an active environment provides `python`. When the environment is a
   `.venv` or `venv` directory at the project root, `ripr check` on Linux and
-  macOS already prints the command with `.venv/bin/python`, which needs no
-  activation.
+  macOS can print the pytest command with `.venv/bin/python` or
+  `venv/bin/python`, which needs no activation.
 - Otherwise run the same command once with `python3` in place of `python`.
-- `ripr doctor` tells you which case you are in: its pytest line reports
-  whether `python -m pytest` can run on this host.
+- The pytest line in `ripr doctor` reports the runtime available to the
+  suggested pytest command.
 
-The command spells the interpreter `python` on every host on purpose. `ripr`
-does not look at your `PATH` when it analyzes code, so the same repository
-gives the same command, in the output and in the saved reports, on a laptop,
-in CI and on Windows, where `python3` is usually not a command. The confidence
+RIPR spells the PATH interpreter `python` on every host, including Windows.
+Your shell resolves that name when you run the suggested command. The confidence
 printed beside the command says how sure `ripr` is that it names the right
 test from the right directory; it does not say the interpreter is installed.
 
