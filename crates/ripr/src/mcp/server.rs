@@ -158,22 +158,6 @@ impl McpServer {
                 return self.typed_failure(failure, workspace::REFRESH_SCHEMA_VERSION);
             }
         };
-        // #13096: an omitted `source` takes `ripr check`'s default through the
-        // one shared selection owner, so an agent that just edited a tracked
-        // file analyzes that edit instead of an empty committed diff.
-        let source_defaulted = source.is_none();
-        let source = match source {
-            Some(source) => source,
-            None => {
-                let probe_root = root.clone();
-                // A probe that could not finish keeps committed history, the
-                // same fallback the selection owner takes for a failed probe;
-                // `requested_source: "default"` still discloses the choice.
-                tokio::task::spawn_blocking(move || default_refresh_source(&probe_root))
-                    .await
-                    .unwrap_or(workspace::RefreshSource::Committed)
-            }
-        };
         let root_identity = self.root_identity.clone();
         let session = self.session.clone();
         {
@@ -195,11 +179,31 @@ impl McpServer {
             session.in_flight = true;
             self.attempt_running.store(true, Ordering::SeqCst);
             session.desired_base = base.clone();
-            session.desired_source = source;
-            session.desired_source_defaulted = source_defaulted;
+            // Expose a worktree source only once requested or selected. Clear
+            // any previous worktree selection while the default probe runs.
+            session.desired_source = source.unwrap_or_default();
+            session.desired_source_defaulted = source.is_none();
         }
         let _attempt_running = AttemptRunning(self.attempt_running.clone());
         let mut attempt = workspace::InFlightAttempt::new(session.clone());
+        // #13096: an omitted `source` takes `ripr check`'s default through the
+        // one shared selection owner, so an agent that just edited a tracked
+        // file analyzes that edit instead of an empty committed diff.
+        let source = match source {
+            Some(source) => source,
+            None => {
+                let probe_root = root.clone();
+                // A probe that could not finish keeps committed history, the
+                // same fallback the selection owner takes for a failed probe;
+                // `requested_source: "default"` still discloses the choice.
+                let selected =
+                    tokio::task::spawn_blocking(move || default_refresh_source(&probe_root))
+                        .await
+                        .unwrap_or(workspace::RefreshSource::Committed);
+                session.lock().await.desired_source = selected;
+                selected
+            }
+        };
         #[cfg(test)]
         super::panic_containment::injected_tool_panic::fire(
             self.analysis_root.as_deref(),

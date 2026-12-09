@@ -25,6 +25,7 @@ crates/ripr/src/analysis/language/python/python_identity_review_controls_tests.r
 crates/ripr/src/analysis/language/python/table_reads_tests.rs
 crates/ripr/src/analysis/language/rust/injected_classify_panic_tests.rs
 crates/ripr/src/analysis/language/typescript/decorated_entries_tests.rs
+crates/ripr/src/analysis/language/typescript/literal_mask_tests.rs
 crates/ripr/src/analysis/language/typescript/parse/injected_worker_panic_tests.rs
 crates/ripr/src/analysis/language/typescript/tests/issue7483_masker_tests.rs
 crates/ripr/src/analysis/language/typescript/tests/issue7813_alias_member_tests.rs
@@ -36,9 +37,11 @@ crates/ripr/src/analysis/language_outcome/diff_aggregate_tests.rs
 crates/ripr/src/analysis/pipeline/injected_adapter_panic_tests.rs
 crates/ripr/src/analysis/scip/generated/scip.rs
 crates/ripr/src/analysis/seam_inventory/between_passes_tests.rs
+crates/ripr/src/analysis/seam_inventory/default_cap_tests.rs
 crates/ripr/src/analysis/seam_inventory/diff_scoped_preparation_probe_tests.rs
 crates/ripr/src/analysis/seam_inventory/evaluation_probe_tests.rs
 crates/ripr/src/analysis/seam_inventory/hash_pass_source_reads_tests.rs
+crates/ripr/src/analysis/seam_inventory/second_stage_budget_tests.rs
 crates/ripr/src/analysis/seam_inventory/source_lifetime_probe_tests.rs
 crates/ripr/src/analysis/workspace/cargo_targets/context_tests.rs
 crates/ripr/src/analysis/workspace/cargo_targets/extraction_tests.rs
@@ -50,6 +53,7 @@ crates/ripr/src/app/test_stub_inventory_tests.rs
 crates/ripr/src/bounded_input_kani.rs
 crates/ripr/src/build_commit_record.rs
 crates/ripr/src/build_commit_record_tests.rs
+crates/ripr/src/build_compiler_record.rs
 crates/ripr/src/cli/commands/agent.rs
 crates/ripr/src/cli/commands/agent_before_phase_stdout_tests.rs
 crates/ripr/src/cli/commands/agent_card.rs
@@ -183,6 +187,7 @@ crates/ripr/src/output/agent_seam_packets_live/render_tests.rs
 crates/ripr/src/output/agent_seam_packets_tests.rs
 crates/ripr/src/output/gap_source_subject/shared.rs
 crates/ripr/src/output/pr_inline_comment_publish_plan/context_transition_regression_tests.rs
+crates/ripr/src/output/review_comments_receipt/completion.rs
 crates/ripr/src/output/suppressions.rs
 crates/ripr/src/output/suppressions/typo_hint_tests.rs
 crates/ripr/src/output/suppressions_audit_controls_tests.rs

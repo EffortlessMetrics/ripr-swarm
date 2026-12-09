@@ -1512,6 +1512,59 @@ fn pilot_terminal_keeps_unchecked_count_guidance_when_limit_cut_an_empty_ranking
     );
 }
 
+/// #16534: with zero actionable seams the Markdown Next Commands names no
+/// focused test to add and prints no snapshot pair, matching the terminal;
+/// a seam limit keeps its unchecked-count guidance, and a ranked gap keeps
+/// the focused-test preamble with its comparison commands.
+#[test]
+fn pilot_markdown_next_commands_prescribe_no_edit_when_nothing_ranked() {
+    let gripped = [
+        classified_in_owner(SeamGripClass::StronglyGripped, "src/a.rs", "a::f", 1),
+        classified_in_owner(SeamGripClass::StronglyGripped, "src/b.rs", "b::g", 2),
+    ];
+    let artifacts = pilot_artifacts();
+
+    let clean = render_pilot_summary_md(&gripped, pilot_context(&artifacts));
+    assert!(
+        clean.contains("No gap was found, so there is no test to add;"),
+        "{clean}"
+    );
+    assert!(!clean.contains("After adding one focused test"), "{clean}");
+    assert!(!clean.contains("```bash"), "{clean}");
+
+    let limit = crate::analysis::SeamLimitInfo {
+        analyzed: 2,
+        total: 9,
+        source: crate::analysis::SeamLimitSource::Configured,
+    };
+    let limited = PilotSummaryContext {
+        seam_limit: Some(&limit),
+        repo_exposure_byte_bound: None,
+        inventory_evidence_limitations: &[],
+        ..pilot_context(&artifacts)
+    };
+    let capped = render_pilot_summary_md(&gripped, limited);
+    assert!(
+        capped.contains("7 of 9 were not checked and may hold gaps"),
+        "{capped}"
+    );
+    assert!(
+        !capped.contains("After adding one focused test"),
+        "{capped}"
+    );
+    assert!(!capped.contains("so there is no test to add"), "{capped}");
+
+    let gap = [classified_in_owner(
+        SeamGripClass::Ungripped,
+        "src/a.rs",
+        "a::f",
+        1,
+    )];
+    let ranked = render_pilot_summary_md(&gap, pilot_context(&artifacts));
+    assert!(!ranked.contains("so there is no test to add"), "{ranked}");
+    assert!(ranked.contains("```bash"), "{ranked}");
+}
+
 /// #10694 review: declined Rust files keep the limited-result closing line.
 #[test]
 fn pilot_terminal_qualifies_empty_ranking_when_rust_files_were_declined() {
@@ -2554,6 +2607,45 @@ fn pilot_offers_no_gap_or_repair_while_an_unreadable_path_was_skipped() -> Resul
             "{name} offered an outcome\n{text}"
         );
         assert!(!text.contains("--phase after"), "{name}\n{text}");
+    }
+    Ok(())
+}
+
+/// #16494: a line break in an unreadable path is spelled, never printed as a
+/// forged output line in either human inventory surface.
+#[test]
+fn pilot_inventory_limitation_spells_line_breaks_in_paths() -> Result<(), String> {
+    const HOSTILE_PATH: &str = "src/x\n```\necho forged\n.rs";
+    const ESCAPED_PATH: &str = "src/x\\n```\\necho forged\\n.rs";
+
+    let artifacts = pilot_artifacts();
+    let entries = [route_ready_entry(&["tests/pricing.rs"])];
+    let limitations = [AnalysisLimitation::new(
+        AnalysisLimitationKind::LanguageScopeUnsupported,
+        AnalysisStage::LanguageAdapter,
+        AnalysisRecovery::new(
+            AnalysisRecoveryKind::Retry,
+            "Restore read access, then re-run.",
+        )?,
+    )
+    .with_path(HOSTILE_PATH)?
+    .with_affected_items(1)?
+    .with_detail("unchanged Rust path could not be read")?];
+    let mut context = pilot_context(&artifacts);
+    context.inventory_evidence_limitations = &limitations;
+
+    for (name, text) in [
+        ("terminal", render_pilot_terminal(&entries, context)),
+        ("markdown", render_pilot_summary_md(&entries, context)),
+    ] {
+        assert!(
+            text.lines().all(|line| line != "echo forged"),
+            "{name} printed the path tail as its own line\n{text}"
+        );
+        assert!(
+            text.contains(ESCAPED_PATH),
+            "{name} must spell the path on one line\n{text}"
+        );
     }
     Ok(())
 }

@@ -19,6 +19,9 @@
 
 use ra_ap_syntax::{Edition, Parse, SourceFile};
 
+#[cfg(all(test, feature = "lang-python"))]
+mod preview_diff_tests;
+
 /// Maximum estimated bracket depth plus prefix-operator run. Real Rust
 /// rarely nests past a few dozen levels; the budget sits well below the
 /// measured debug-build abort depth (about 600 nested blocks on a 2 MiB
@@ -149,7 +152,7 @@ thread_local! {
 /// The memo is thread-local, bounded and holds only texts this process read, so
 /// DoS resistance buys nothing; a collision only costs an equality comparison.
 #[derive(Default)]
-struct WordHasher(u64);
+pub(crate) struct WordHasher(u64);
 
 impl std::hash::Hasher for WordHasher {
     fn finish(&self) -> u64 {
@@ -159,14 +162,11 @@ impl std::hash::Hasher for WordHasher {
     fn write(&mut self, bytes: &[u8]) {
         const K: u64 = 0x517c_c1b7_2722_0a95;
         let mix = |hash: u64, word: u64| (hash.rotate_left(5) ^ word).wrapping_mul(K);
-        let mut chunks = bytes.chunks_exact(8);
-        for chunk in &mut chunks {
-            let mut word = [0u8; 8];
-            word.copy_from_slice(chunk);
-            self.0 = mix(self.0, u64::from_le_bytes(word));
+        let (chunks, rest) = bytes.as_chunks::<8>();
+        for chunk in chunks {
+            self.0 = mix(self.0, u64::from_le_bytes(*chunk));
         }
         let mut tail = [0u8; 8];
-        let rest = chunks.remainder();
         tail[..rest.len()].copy_from_slice(rest);
         self.0 = mix(self.0, u64::from_le_bytes(tail));
     }
@@ -262,6 +262,8 @@ thread_local! {
 
 /// The parse for `text` and the error count of that parse.
 fn parse_source_file_uncached(text: &str) -> (Parse<SourceFile>, usize) {
+    #[cfg(all(test, feature = "lang-python"))]
+    preview_diff_tests::record_parse(text);
     let validated = |parse: &Parse<SourceFile>| {
         #[cfg(test)]
         VALIDATION_PASSES.with(|passes| passes.set(passes.get() + 1));

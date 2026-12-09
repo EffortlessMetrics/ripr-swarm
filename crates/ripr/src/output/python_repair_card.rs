@@ -134,7 +134,7 @@ fn identifier_continue(c: char) -> bool {
     c.is_ascii_alphanumeric()
 }
 
-pub(crate) fn manual_python_raw(finding: &Finding) -> Option<&str> {
+pub(crate) fn manual_python_raw(finding: &Finding) -> Option<String> {
     if finding.language != Some(LanguageId::Python) {
         return None;
     }
@@ -152,8 +152,29 @@ pub(crate) fn manual_python_raw(finding: &Finding) -> Option<&str> {
     if raw.chars().any(char::is_control) {
         return None;
     }
+    // #15500: a nested project's command is spelled relative to its
+    // directory, so it is checked there and shown wrapped in that `cd`.
+    let cwd = if finding.evidence.iter().any(|s| s.starts_with(VERIFY_CWD)) {
+        let dir = unique(VERIFY_CWD)?;
+        if dir.split('/').any(|part| matches!(part, "" | "." | ".."))
+            || dir.chars().any(char::is_control)
+        {
+            return None;
+        }
+        Some(dir)
+    } else {
+        None
+    };
     if let Some(node) = unique("suggested_test_node_id: ") {
-        native_pytest_route_parts_in(".", file, node, raw, &selected.name, cfg!(windows), true)?;
+        native_pytest_route_parts_in(
+            cwd.unwrap_or("."),
+            file,
+            node,
+            raw,
+            &selected.name,
+            cfg!(windows),
+            true,
+        )?;
         let name = node.strip_prefix(file)?.strip_prefix("::")?;
         if name.contains("::") {
             let qualified = unique("suggested_test_qualified_name: ")?;
@@ -169,14 +190,26 @@ pub(crate) fn manual_python_raw(finding: &Finding) -> Option<&str> {
             || Path::new(file)
                 .components()
                 .any(|c| !matches!(c, Component::Normal(_) | Component::CurDir))
-            || crate::domain::python_unittest_verify_display(file, qualified, cfg!(windows))
-                .as_deref()
+            || crate::domain::python_unittest_verify_display(
+                project_relative(cwd, file)?,
+                qualified,
+                cfg!(windows),
+            )
+            .as_deref()
                 != Some(raw)
         {
             return None;
         }
     }
-    Some(raw)
+    Some(rooted_verify_display(cwd, raw))
+}
+
+/// `file` relative to the nested project `cwd`, or unchanged at the root.
+fn project_relative<'a>(cwd: Option<&str>, file: &'a str) -> Option<&'a str> {
+    match cwd {
+        Some(dir) => file.strip_prefix(dir)?.strip_prefix('/'),
+        None => Some(file),
+    }
 }
 
 /// Render the producer's pytest selector as a Bash action at the selected root.

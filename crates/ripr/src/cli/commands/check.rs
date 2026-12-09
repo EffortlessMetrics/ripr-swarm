@@ -1284,6 +1284,9 @@ fn check_inner(
     // format reads no diff, so accepting them there would claim a bound the
     // run never applied; refuse instead. Pattern shape errors surface here,
     // before any analysis starts.
+    // #16956: the outside-root hint names a bare `ripr check --root <top>`,
+    // so it only fits a run that chose no diff source, base or file scope.
+    let file_scope_provided = !scope_include.is_empty() || !scope_exclude.is_empty();
     if !scope_include.is_empty() || !scope_exclude.is_empty() {
         let refusal = if input.format.is_repo_scope() {
             Some(format!(
@@ -1610,6 +1613,9 @@ fn check_inner(
         apply_to_check_input(&mut input, &config, explicit);
         // Post-subject-config snapshot: the candidate tree's config won.
         envelope_input = input.clone();
+    }
+    for warning in &config.deprecation_warnings {
+        eprintln!("ripr: warning: {warning}");
     }
     if let Some(custody) = fanout_custody.as_mut() {
         custody.bind_config(&config).map_err(|error| {
@@ -2207,6 +2213,32 @@ fn check_inner(
             }
         }
     }
+    // #16956: an empty diff at a nested root hides edits made elsewhere in the
+    // same repository. Computed once here; the human render formats it in its
+    // next action, other formats get the same fact as one stderr note. Only a
+    // default-scope run gets it: the suggested `ripr check --root <top>` keeps
+    // the default source and base, so after an explicit --base, --worktree,
+    // --committed or --path it would analyze a different file set.
+    if output.findings.is_empty()
+        && !scope_explicitly_provided
+        && !committed_explicitly_provided
+        && !file_scope_provided
+        && !analyzed_changed_files
+        && !input_diff_file_is_some
+        && candidate_tree.is_none()
+        && !format.is_repo_scope()
+    {
+        output.outside_root_changes = crate::git::outside_root_changes(
+            &limited_check_input.root,
+            output.base.as_deref(),
+            limited_check_input.git_timeout,
+        );
+        if !matches!(format, OutputFormat::Human)
+            && let Some(changes) = output.outside_root_changes.as_ref()
+        {
+            eprintln!("{}", terminal_safe(changes.note()));
+        }
+    }
     // #2425: when --diff was explicitly provided but produced zero findings
     // on a diff-scoped format, disclose on stderr why the result is empty.
     // This does NOT change the exit code or the JSON contract — stderr
@@ -2451,17 +2483,29 @@ fn check_inner(
             err,
         )
     })?;
-    write_stdout_chunked(&rendered).map_err(|err| {
-        super::check_fanout::refuse(
-            super::check_fanout::refusal_destination(
-                fanout_custody.as_ref(),
-                output_dir.as_deref(),
-            ),
-            &envelope_input,
-            effective_format,
-            err,
-        )
-    })?;
+    write_stdout_chunked(&rendered)
+        .inspect_err(|err| {
+            if let Some(sink) = &progress
+                && crate::cli::is_closed_stdout_error(err)
+            {
+                // #17037: the reader closed stdout early; `main` stops quietly
+                // with exit 2 (docs/EXIT_CODES.md), so dropping the held-success
+                // progress sink must not leave a bare `ripr progress: failed`
+                // line on stderr with no accompanying error.
+                sink.suppress_held_failure();
+            }
+        })
+        .map_err(|err| {
+            super::check_fanout::refuse(
+                super::check_fanout::refusal_destination(
+                    fanout_custody.as_ref(),
+                    output_dir.as_deref(),
+                ),
+                &envelope_input,
+                effective_format,
+                err,
+            )
+        })?;
     // Record only a legend that was actually printed: a root whose name echoes
     // a legend line must not count, so match the renderer's whole block.
     // An explicit `--legend` is a lookup, not a first run: it must not write

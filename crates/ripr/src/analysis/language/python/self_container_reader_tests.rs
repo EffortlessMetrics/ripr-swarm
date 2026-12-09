@@ -201,6 +201,119 @@ fn record_assert_message_does_not_observe_private_values() -> Result<(), String>
     Ok(())
 }
 
+#[test]
+fn record_reader_name_in_discarded_string_is_not_an_observation() -> Result<(), String> {
+    let source = format!("{CLOCK_PY}\n    def latest(self):\n        return self._seen[-1:]\n");
+    for (label, after, expected) in [
+        (
+            "reader-name",
+            "    'latest'\n",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "container-name",
+            "    '_seen'\n",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "literal-and-read",
+            "    'latest'; assert c.latest() == [3]\n",
+            ExposureClass::Exposed,
+        ),
+        (
+            "formatted-read",
+            "    f'{(observed := c.latest())}'\n    assert observed == [3]\n",
+            ExposureClass::Exposed,
+        ),
+        (
+            "dynamic-read",
+            "    assert getattr(c, 'latest')() == [3]\n",
+            ExposureClass::Exposed,
+        ),
+    ] {
+        let finding = analyze(label, &source, &tests_then(after))?;
+        assert_eq!(finding.class, expected, "{label}: {finding:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn discarded_private_slice_reader_has_no_value_pin() -> Result<(), String> {
+    let source = format!("{CLOCK_PY}\n    def latest(self):\n        return self._seen[-1:]\n");
+    let finding = analyze("discarded-slice", &source, &tests_then("    c.latest()\n"))?;
+    assert_eq!(finding.class, ExposureClass::StaticUnknown, "{finding:?}");
+    assert!(
+        finding
+            .missing
+            .iter()
+            .any(|reason| reason.contains("discards its return"))
+    );
+    for (label, test) in [
+        ("asserted", "    assert c.latest() == [3]\n"),
+        (
+            "discarded-and-asserted",
+            "    c.latest()\n    assert c.latest() == [3]\n",
+        ),
+        ("bound", "    value = c.latest()\n    assert value == [3]\n"),
+    ] {
+        let finding = analyze(label, &source, &tests_then(test))?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{label}: {finding:?}"
+        );
+    }
+    let side_effect = source.replace(
+        "return self._seen[-1:]",
+        "assert self._seen[-1:] == [3]\n        return self._seen[-1:]",
+    );
+    let finding = analyze(
+        "asserting-reader",
+        &side_effect,
+        &tests_then("    c.latest()\n"),
+    )?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn first_element_of_a_preseeded_list_does_not_pin_the_appended_value() -> Result<(), String> {
+    let seeded = CLOCK_PY.replace("self._seen = []", "self._seen = [17]");
+    let finding = analyze(
+        "seeded-first",
+        &seeded,
+        &tests_then("    assert c._seen[0] == 17\n"),
+    )?;
+    assert_eq!(finding.class, ExposureClass::StaticUnknown, "{finding:?}");
+    assert!(
+        finding
+            .missing
+            .iter()
+            .any(|reason| reason.contains("appended value reaches index zero"))
+    );
+    for (label, source, after) in [
+        (
+            "seeded-last",
+            seeded.as_str(),
+            "    assert c._seen[-1] == 3\n",
+        ),
+        (
+            "seeded-both",
+            seeded.as_str(),
+            "    assert c._seen[0] == 17\n    assert c._seen == [17, 3]\n",
+        ),
+        ("empty-first", CLOCK_PY, "    assert c._seen[0] == 3\n"),
+    ] {
+        let finding = analyze(label, source, &tests_then(after))?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{label}: {finding:?}"
+        );
+    }
+    Ok(())
+}
+
 /// `count` and `total` project only the container's size. The edit appends
 /// one value either way, so a size-only assertion passes on the old and the
 /// new code and must not read `exposed` for the value change (#16569).
@@ -570,6 +683,38 @@ fn public_attribute_hidden_reads_keep_the_oracle_verdict() -> Result<(), String>
             ExposureClass::Exposed,
             "{label}: {finding:?}"
         );
+    }
+    Ok(())
+}
+
+#[test]
+fn public_reader_credit_requires_an_evaluated_operand() -> Result<(), String> {
+    let source = CLOCK_PY.replace("_seen", "seen");
+    for (label, assertion, expected) in [
+        (
+            "public-message",
+            "assert c.tick(2) == 3, c.seen",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "public-string",
+            "assert c.tick(2) == 3\n    'seen'",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "public-value",
+            "assert c.tick(2) == 3, c.seen\n    assert c.seen == [3]",
+            ExposureClass::Exposed,
+        ),
+        (
+            "public-caught",
+            "assert c.tick(2) == 3\n    try:\n        assert False, c.seen\n    except AssertionError as exc:\n        assert '[3]' in str(exc)",
+            ExposureClass::Exposed,
+        ),
+    ] {
+        let test = tests_then("").replace("assert c.tick(2) == 3", assertion);
+        let finding = analyze(label, &source, &test)?;
+        assert_eq!(finding.class, expected, "{label}: {finding:?}");
     }
     Ok(())
 }

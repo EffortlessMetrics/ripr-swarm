@@ -483,6 +483,14 @@ rejected alternative. Any can be reversed later without touching the rest.
     derived default. A captured receiver, owner argument, custom default,
     guard or computed fallback can still carry the changed value.
 
+    A top-level `for` loop may introduce a differently named receiver. Its
+    first assertion can compare a field on that binder with a literal, even
+    when no earlier `let` names the binder. If every array entry constructs
+    that field independently under the same record/default rules, the
+    comparison supplies no changed-field evidence. An owner-fed array,
+    earlier statement in the loop, or comparison with the owner's field
+    keeps its existing credit.
+
 ## Required Evidence
 
 - The reproduction above reads `exposed`.

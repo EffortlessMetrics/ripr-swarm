@@ -2873,7 +2873,7 @@ fn mcp_config_verdict_accepts_what_init_writes_and_names_each_problem() -> Resul
     )?;
     assert!(
         ok.as_ref()
-            .is_some_and(|(ok, text)| *ok && text.contains("runs `ripr mcp --stdio`")),
+            .is_some_and(|(ok, text)| *ok && text.contains("specifies `ripr mcp --stdio`")),
         "{ok:?}"
     );
 
@@ -4530,6 +4530,11 @@ fn doctor_reports_a_missing_root_value_when_a_known_flag_follows() {
     }
 }
 
+/// Doctor on the default root reads this repository's own `ripr.toml`, which
+/// enables TypeScript and Python. A `--no-default-features` build refuses that
+/// config as its own (only an inherited config degrades), so the pass these
+/// tests assert needs both adapters compiled.
+#[cfg(all(feature = "lang-typescript", feature = "lang-python"))]
 #[test]
 fn doctor_accepts_default_root() {
     assert_eq!(doctor(&args(&[])), Ok(()));
@@ -4837,6 +4842,7 @@ fn doctor_json_flag_accepts_explicit_root() -> Result<(), String> {
 /// accepts flags: alongside `--json` it opts into the volatile timing
 /// fields, and alone it leaves the human output (which already prints
 /// its run-time summary) unchanged.
+#[cfg(all(feature = "lang-typescript", feature = "lang-python"))]
 #[test]
 fn doctor_timings_flag_is_accepted_with_and_without_json() -> Result<(), String> {
     doctor(&args(&["--json", "--timings", "--root", "."]))
@@ -5350,10 +5356,28 @@ fn mcp_config_problem_classifies_each_refusal_with_its_repair() {
         ),
         Ok(())
     );
+    assert_eq!(
+        mcp_config_problem(
+            r#"{"mcpServers":{"ripr":{"type":"stdio","command":"ripr","args":["mcp","--stdio"]}}}"#
+        ),
+        Ok(())
+    );
     let problem = |text: &str| mcp_config_problem(text).err();
     let fix_file = "fix or remove the file, then run `ripr init --mcp`";
     let init = "run `ripr init --mcp`";
     let force = "run `ripr init --mcp --force` to replace the customized entry";
+    for entry in [
+        r#"{"mcpServers":{"ripr":{"type":"http","command":"ripr","args":["mcp","--stdio"]}}}"#,
+        r#"{"mcpServers":{"ripr":{"url":"https://example.invalid","command":"ripr","args":["mcp","--stdio"]}}}"#,
+    ] {
+        assert_eq!(
+            problem(entry),
+            Some((
+                "`ripr` server entry specifies a URL or a transport other than stdio".to_string(),
+                force
+            ))
+        );
+    }
     assert_eq!(
         problem("[]"),
         Some(("is not a JSON object".to_string(), fix_file))

@@ -750,6 +750,8 @@ case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_repo_exposure_s
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_repo_exposure_uncalled_sibling_not_promoted
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_repo_exposure_unselected_match_arm_not_promoted
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_repo_exposure_wrapper_fed_error_not_promoted
+case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_repo_owner_value_if_condition_masked
+case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_repo_owner_value_ignoring_helper
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_result_map_async_reader
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_result_map_cfg_reader
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_result_map_opaque_glob
@@ -948,6 +950,7 @@ case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_call_remo
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_call_removal_multiple_calls
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_call_removal_throwing_method
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_call_removal_unbound_argument
+case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_effect_owner_result_local_alias
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_empty_each_registers_no_test_evidence
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_enum_canonical_alias
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_enum_wrong_export
@@ -1474,6 +1477,7 @@ golden fixtures/invisible_change_pow_agreement/expected human-full.txt human.txt
 golden fixtures/invisible_change_qualified_owner_call/expected human-full.txt human.txt
 golden fixtures/invisible_change_relational_sibling/expected human-full.txt human.txt
 golden fixtures/javascript_awaited_registration/expected human.txt
+golden fixtures/javascript_chained_member_function_partial/expected human-full.txt human.txt
 golden fixtures/javascript_js_preview/expected human.txt
 golden fixtures/javascript_jsx_preview/expected human.txt
 golden fixtures/javascript_mock_count_arguments/expected human-full.txt human.txt
@@ -2268,6 +2272,7 @@ golden fixtures/typescript_constructor_callback_no_path/expected human.txt
 golden fixtures/typescript_disabled/expected human.txt
 golden fixtures/typescript_dynamic_assertion_unresolved/expected human-full.txt human.txt
 golden fixtures/typescript_effect_owner_alias/expected human-full.txt human.txt
+golden fixtures/typescript_effect_owner_result_local_alias/expected human-full.txt human.txt
 golden fixtures/typescript_effect_probe_shapes/expected human.txt
 golden fixtures/typescript_empty_each/expected human-full.txt human.txt
 golden fixtures/typescript_enum_canonical_alias/expected human-full.txt human.txt

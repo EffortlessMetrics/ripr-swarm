@@ -171,7 +171,6 @@ pub(super) const NO_SEAM_GRIPPED_SURFACES: &[&str] = &[
     "shared_target_assertion_return/human.txt",
     "source_role_harness_suppression/human.txt",
     "split_test_boundary_oracle/human.txt",
-    "unwrap_err_variant_single_line/human.txt",
     "whole_value_string_from_shadow/human.txt",
 ];
 

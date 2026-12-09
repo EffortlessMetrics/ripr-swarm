@@ -11,7 +11,7 @@
 //!   the producer-side `fix_site_not_established`;
 //! - a gate-admitted weak repair target (named missing discriminator over a
 //!   weak direct test): ready on list, prepare, card and `ripr repair`, all
-//!   naming the one test file the repair extends;
+//!   naming the one test file the repair targets;
 //! - a proposal-only seam (#13538): ready on list and prepare exactly when the
 //!   CLI start gate admits it, naming the CLI edit cage's file; a seam with no
 //!   proposal stays not ready on both;
@@ -220,6 +220,10 @@ struct Observed {
     prepare_detail: String,
     card_code: Option<String>,
     card_detail: String,
+    /// `next.mcp.tool` of a refused prepare (#16978).
+    prepare_next_tool: Option<String>,
+    /// The card failure's structured `remedy` (#16978).
+    card_remedy: Value,
     repair_text: String,
     cli_card_kind: Option<String>,
     cli_card_text: String,
@@ -270,6 +274,8 @@ fn observe_listing(fixture: &Fixture, list_arguments: Value) -> Result<Observed,
         .as_str()
         .unwrap_or_default()
         .to_string();
+    let prepare_next_tool = prepare["next"]["mcp"]["tool"].as_str().map(str::to_string);
+    let card_remedy = card["failure"]["remedy"].clone();
 
     // The CLI on the same fixture: a refused `repair` publishes no attempt.
     let output = ripr()
@@ -317,6 +323,8 @@ fn observe_listing(fixture: &Fixture, list_arguments: Value) -> Result<Observed,
         prepare_detail,
         card_code,
         card_detail,
+        prepare_next_tool,
+        card_remedy,
         repair_text,
         cli_card_kind,
         cli_card_text,
@@ -520,7 +528,7 @@ fn route_not_ready_seam_is_seam_gate_refused_not_a_producer_gate() -> Result<(),
     Ok(())
 }
 
-/// A weakly exposed boundary change whose weak test the repair extends: the
+/// A weakly exposed boundary change whose weak test the repair targets: the
 /// shared gate admits the seam, so every route must call the item ready, name
 /// the same single edit file, and carry no `fix_site_not_established` claim.
 /// Before this, `ripr_list_gaps` / `ripr_prepare_repair` demanded a strong test
@@ -1016,6 +1024,23 @@ fn item_no_seam_resolves_carries_the_cli_cause_on_prepare_and_card() -> Result<(
             seen.card_detail.contains(cause),
             "{name}: card must carry the CLI's cause: {}",
             seen.card_detail
+        );
+        // #16978: the terminal card refusal routes where prepare routes,
+        // never back to re-listing ids and retrying the card forever.
+        assert_eq!(
+            seen.prepare_next_tool.as_deref(),
+            Some("ripr_get_gap"),
+            "{name}: prepare routes to the gap read"
+        );
+        assert_eq!(
+            seen.card_remedy["tool"], "ripr_get_gap",
+            "{name}: card remedy must match prepare's route: {}",
+            seen.card_remedy
+        );
+        assert_eq!(
+            seen.card_remedy["retry_stated"], false,
+            "{name}: a terminal card refusal is not retry-safe: {}",
+            seen.card_remedy
         );
         assert!(
             !seen.check_class.is_empty(),

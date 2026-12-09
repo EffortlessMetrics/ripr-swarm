@@ -156,6 +156,7 @@ pub(in crate::cli) fn doctor(args: &[String]) -> Result<(), CommandError> {
     );
     report.segments = environment.facts.segments.clone();
     let binary = output::doctor_binary::probe_binary_identity(&root);
+    record_mcp_checks(&root, &binary, &mut report);
     ok &= add_language_runtime_probes(
         &root,
         &detected,
@@ -213,7 +214,9 @@ fn doctor_json(
     let evaluation =
         output::doctor::evaluate_doctor_core_with_config_for_profile(root, detected, profile);
     let mut report = evaluation.report;
-    report.binary = Some(output::doctor_binary::probe_binary_identity(root));
+    let binary = output::doctor_binary::probe_binary_identity(root);
+    record_mcp_checks(root, &binary, &mut report);
+    report.binary = Some(binary);
     let enabled_languages = enabled_languages(&evaluation.config);
     let _ = add_language_runtime_probes(
         root,
@@ -233,9 +236,6 @@ fn doctor_json(
         language_detection_elapsed,
     );
     report.apply_environment(environment.facts);
-    if let Some(verdict) = mcp_config_verdict(root) {
-        report.add_mcp_config_check(verdict.ok, verdict.text);
-    }
     if profile == output::doctor::DoctorProfile::SourceBuild
         && let Some(advisory) = linker_temp_redirect_advisory(root)
     {
@@ -686,6 +686,11 @@ fn render_doctor_human_screen(screen: DoctorHumanScreen<'_>) -> Vec<String> {
             lines.push(format!("  error: {}", display_text(&error)));
         }
     }
+    if let Ok(loaded) = config {
+        for warning in &loaded.deprecation_warnings {
+            lines.push(compact_tilde_line(warning));
+        }
+    }
     for tool in output::doctor::DOCTOR_TOOLS {
         let name = format!("tool_{tool}");
         match check_named(report, &name) {
@@ -938,12 +943,19 @@ Point RIPR_CACHE_DIR at a writable directory.",
         lines.push(warning.clone());
     }
 
-    if let Some(verdict) = mcp_config_verdict(root) {
-        lines.push(format!(
-            "{} {}",
-            if verdict.ok { "✓" } else { "~" },
-            verdict.text
-        ));
+    for name in ["mcp_config", "mcp_stdio_executable"] {
+        if let Some(check) = check_named(report, name) {
+            let evidence = check.evidence.as_deref().unwrap_or(name);
+            if binary.compact_path_advisory() == Some(evidence) {
+                continue; // Already rendered with the binary's PATH advisories.
+            }
+            let icon = if check.status == output::doctor::DoctorCheckStatus::Pass {
+                "✓"
+            } else {
+                "~"
+            };
+            lines.push(format!("{icon} {evidence}"));
+        }
     }
 
     lines.extend(preview_language_enable_suggestions(
@@ -1258,9 +1270,14 @@ fn doctor_start_here_lines(
                 // The missing-root recommendation is a recovery action, not a
                 // runnable command (#5252 item 3): sending the reader to "run"
                 // it would prescribe the failure doctor just diagnosed.
+                let fallback = if first == output::doctor::DoctorFirstCommand::NoAnalyzableSource {
+                    output::doctor::SAFE_NEXT_ACTION_NO_ANALYZABLE_SOURCE_LINE
+                } else {
+                    output::doctor::SAFE_NEXT_ACTION_RUN_FIRST_LINE
+                };
                 lines.push(
                     output::doctor::safe_next_action_recovery_line(report, first, root)
-                        .unwrap_or(output::doctor::SAFE_NEXT_ACTION_RUN_FIRST_LINE)
+                        .unwrap_or(fallback)
                         .to_string(),
                 );
             }
@@ -1308,7 +1325,8 @@ fn doctor_start_here_lines(
         | output::doctor::DoctorFirstCommand::BareRepository
         | output::doctor::DoctorFirstCommand::InvalidConfig
         | output::doctor::DoctorFirstCommand::DamagedRefs
-        | output::doctor::DoctorFirstCommand::FailedPrerequisites => {}
+        | output::doctor::DoctorFirstCommand::FailedPrerequisites
+        | output::doctor::DoctorFirstCommand::NoAnalyzableSource => {}
         // #5259: the recommended line above already names the commit-first
         // repair; the advisory `git_head` check line carries the same state.
         output::doctor::DoctorFirstCommand::UnbornHead => {}
@@ -2204,20 +2222,15 @@ fn path_command(name: &str) -> Option<PathBuf> {
 }
 
 fn path_command_exists(path: &Path) -> bool {
-    let Ok(meta) = path.metadata() else {
-        return false;
-    };
-    if !meta.is_file() {
-        return false;
-    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        meta.permissions().mode() & 0o111 != 0
+        path.metadata()
+            .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
     }
     #[cfg(not(unix))]
     {
-        true
+        path.is_file()
     }
 }
 
@@ -3719,6 +3732,34 @@ struct McpConfigVerdict {
     text: String,
 }
 
+/// Record configuration and local executable lookup separately. A matching
+/// command line says nothing about whether the MCP server has started.
+fn record_mcp_checks(
+    root: &Path,
+    binary: &output::doctor_binary::DoctorBinaryIdentity,
+    report: &mut output::doctor::DoctorReport,
+) {
+    let Some(verdict) = mcp_config_verdict(root) else {
+        return;
+    };
+    report.add_mcp_config_check(verdict.ok, verdict.text);
+    if !verdict.ok {
+        return;
+    }
+    if binary.path_ripr.is_some() {
+        report.add_check(
+            "mcp_stdio_executable",
+            output::doctor::DoctorStatus::Pass,
+            Some("MCP stdio: found `ripr` on this shell's PATH".to_string()),
+        );
+    } else {
+        let warning = binary.compact_path_advisory()
+            .filter(|_| binary.missing_path_dependents.iter().any(|file| file == ".mcp.json"))
+            .unwrap_or(".mcp.json specifies `ripr`, which is missing from this shell's PATH; add the directory containing the intended executable to PATH");
+        report.add_advisory_check("mcp_stdio_executable", warning.to_string());
+    }
+}
+
 /// Judges `<root>/.mcp.json`; `None` when the file is absent (or not a regular
 /// file), because a project without MCP config has nothing to verify.
 fn mcp_config_verdict(root: &Path) -> Option<McpConfigVerdict> {
@@ -3737,7 +3778,7 @@ fn mcp_config_verdict(root: &Path) -> Option<McpConfigVerdict> {
     Some(match verdict {
         Ok(()) => McpConfigVerdict {
             ok: true,
-            text: ".mcp.json: `ripr` MCP server runs `ripr mcp --stdio`".to_string(),
+            text: ".mcp.json: `ripr` server entry specifies `ripr mcp --stdio`".to_string(),
         },
         Err((problem, repair)) => McpConfigVerdict {
             ok: false,
@@ -3786,6 +3827,12 @@ fn mcp_config_problem(text: &str) -> Result<(), (String, &'static str)> {
         args.len() == 2 && args[0].as_str() == Some("mcp") && args[1].as_str() == Some("--stdio")
     });
     if command == Some("ripr") && exact {
+        if !output::doctor_binary::mcp_entry_uses_stdio(entry) {
+            return Err((
+                "`ripr` server entry specifies a URL or a transport other than stdio".to_string(),
+                MCP_REPAIR_FORCE,
+            ));
+        }
         return Ok(());
     }
     let shown = args

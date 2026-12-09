@@ -1769,25 +1769,26 @@ pub(super) fn absence_not_evaluated_reason(
             "the current gate decision's analysis scope `{kind}` is not recognized, so file coverage is not established"
         ));
     }
-    // `unevaluated_seams` is emitted only when above zero, so absent means
-    // zero; present must be a nonnegative integer.
-    match scope.get("unevaluated_seams") {
-        None => {}
-        Some(value) => match value.as_u64() {
-            Some(0) => {}
-            Some(_) => {
-                return Some(
-                    "the current analysis did not evaluate every seam in its scope (`unevaluated_seams` > 0), so absence is not evidence of resolution"
-                        .to_string(),
-                );
-            }
-            None => {
-                return Some(
-                    "the current gate decision's analysis scope has a malformed `unevaluated_seams`, so coverage is not established"
-                        .to_string(),
-                );
-            }
-        },
+    // `unevaluated_seams` and `budget_stopped_seams` (#12940) are emitted
+    // only when above zero, so absent means zero; present must be a
+    // nonnegative integer.
+    for key in ["unevaluated_seams", "budget_stopped_seams"] {
+        match scope.get(key) {
+            None => {}
+            Some(value) => match value.as_u64() {
+                Some(0) => {}
+                Some(_) => {
+                    return Some(format!(
+                        "the current analysis did not evaluate every seam in its scope (`{key}` > 0), so absence is not evidence of resolution"
+                    ));
+                }
+                None => {
+                    return Some(format!(
+                        "the current gate decision's analysis scope has a malformed `{key}`, so coverage is not established"
+                    ));
+                }
+            },
+        }
     }
     // These two are always emitted by a current producer (0 when nothing was
     // dropped); a missing key means the document predates the disclosure, so

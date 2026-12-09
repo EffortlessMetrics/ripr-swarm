@@ -2426,10 +2426,31 @@ fn nested_cargo_toml_walk_under_the_cap_is_name_ordered() -> Result<(), String> 
 #[test]
 fn unloadable_config_keeps_rust_toolchain_required() {
     let config: Result<RiprConfig, String> = Err("invalid ripr.toml".to_string());
-    assert_eq!(
-        rust_toolchain_scope(&config, &[LanguageId::TypeScript], false),
-        RustToolchainScope::Required
-    );
+    // Nothing detected, Rust detected, or a manifest found: stay required.
+    for (detected, manifest) in [
+        (vec![], false),
+        (vec![LanguageId::Rust], false),
+        (vec![LanguageId::TypeScript, LanguageId::Rust], false),
+        (vec![LanguageId::TypeScript], true),
+    ] {
+        assert_eq!(
+            rust_toolchain_scope(&config, &detected, manifest),
+            RustToolchainScope::Required
+        );
+    }
+}
+
+#[test]
+fn unloadable_config_falls_back_to_detected_non_rust_languages() {
+    // #16957: a TypeScript- or Python-only root must not demand `cargo init`
+    // just because ripr.toml could not be read.
+    let config: Result<RiprConfig, String> = Err("invalid ripr.toml".to_string());
+    for language in [LanguageId::TypeScript, LanguageId::Python] {
+        assert!(matches!(
+            rust_toolchain_scope(&config, &[language], false),
+            RustToolchainScope::NotInScope(_)
+        ));
+    }
 }
 
 #[test]
@@ -3888,7 +3909,9 @@ fn unborn_head_recommendation_names_commit_first_and_pilot() -> Result<(), Strin
         "no commits yet",
         "has no base to diff",
         "commit once first",
-        "analyzes your branch and uncommitted edits",
+        // #16959: the one route doctor, check and pilot all print.
+        "analyze the files you have `git add`-ed, as they are now in the working tree, with `ripr check --root",
+        "--base HEAD --worktree`, or commit once first",
         // Canonical whole-repo route (domain::next_action): pilot.
         "ripr pilot --root",
     ] {
@@ -4392,8 +4415,8 @@ fn output_location_failure_outranks_the_pilot_routes() {
 #[test]
 fn outside_work_tree_evidence_withholds_pilot_when_output_is_refused() {
     let root = Path::new("/work/my app");
-    let usable = outside_work_tree_evidence(root, false);
-    let refused = outside_work_tree_evidence(root, true);
+    let usable = outside_work_tree_evidence(root, false, false);
+    let refused = outside_work_tree_evidence(root, true, false);
     assert!(usable.contains("not inside a Git work tree"), "{usable}");
     let quoted_root = crate::agent::loop_commands::shell_arg(&human_path(root));
     assert!(
@@ -4426,4 +4449,74 @@ fn output_location_check_fails_when_target_is_a_regular_file() -> Result<(), Str
     );
     std::fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
     Ok(())
+}
+
+/// #17269: a root that holds only source ripr does not analyze gets no
+/// command, ahead of the Git-state routes that would each recommend one
+/// (`--diff PATH` without git, pilot outside a work tree). The Git checks
+/// keep their own lines; root and output-location failures still outrank it.
+#[test]
+fn doctor_no_analyzable_source_outranks_git_state_routes() {
+    let skip = || {
+        format!(
+            "Rust not detected at this root (no Cargo.toml or .rs files); {ONLY_UNANALYZED_SOURCE_MARK}: Go (1 file(s))"
+        )
+    };
+    let mut gitless = DoctorReport::new(".");
+    gitless.add_check("root_directory", DoctorStatus::Pass, Some("ok".to_string()));
+    gitless.add_skipped_check("cargo_toml", skip());
+    assert_eq!(
+        DoctorFirstCommand::resolve_for_report(&gitless, || false),
+        DoctorFirstCommand::NoAnalyzableSource,
+        "no git binary must not turn a Go-only root into a `--diff PATH` recommendation"
+    );
+
+    let mut outside = DoctorReport::new(".");
+    outside.add_check("root_directory", DoctorStatus::Pass, Some("ok".to_string()));
+    outside.add_check(
+        "tool_git",
+        DoctorStatus::Pass,
+        Some("git version 2.43.0".to_string()),
+    );
+    outside.add_check(
+        "git_repository",
+        DoctorStatus::Fail,
+        Some("refused".to_string()),
+    );
+    outside.add_skipped_check("cargo_toml", skip());
+    assert_eq!(
+        DoctorFirstCommand::resolve_for_report(&outside, || false),
+        DoctorFirstCommand::NoAnalyzableSource,
+        "outside Git, a Go-only root has nothing for pilot to analyze either"
+    );
+
+    let mut missing = DoctorReport::new(".");
+    missing.add_check(
+        "root_directory",
+        DoctorStatus::Fail,
+        Some("root directory does not exist".to_string()),
+    );
+    missing.add_skipped_check("cargo_toml", skip());
+    assert_eq!(
+        DoctorFirstCommand::resolve_for_report(&missing, || false),
+        DoctorFirstCommand::MissingRoot,
+        "a root failure still outranks the no-source verdict"
+    );
+}
+
+/// #17269 follow-up: outside Git, a root that holds only source ripr does
+/// not analyze must not be sent to `ripr pilot`, which reads the same source
+/// and has nothing to analyze there. A Rust root keeps the pilot route.
+#[test]
+fn outside_work_tree_evidence_withholds_pilot_for_only_unanalyzed_source() {
+    let root = Path::new("/work/go-app");
+    let go_only = outside_work_tree_evidence(root, false, true);
+    assert!(go_only.contains("not inside a Git work tree"), "{go_only}");
+    assert!(!go_only.contains("ripr pilot --root"), "{go_only}");
+    assert!(
+        go_only.contains("holds only source ripr does not analyze"),
+        "{go_only}"
+    );
+    let rust = outside_work_tree_evidence(root, false, false);
+    assert!(rust.contains("ripr pilot --root"), "{rust}");
 }
