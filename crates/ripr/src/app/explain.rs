@@ -29,6 +29,7 @@ fn render_selected(
     finding: &crate::domain::Finding,
     config: &RiprConfig,
     context_command: &str,
+    full_record_command: &str,
     root: &Path,
     files: Option<&[Option<std::path::PathBuf>]>,
     suppressed: bool,
@@ -38,6 +39,7 @@ fn render_selected(
             finding,
             config,
             context_command,
+            full_record_command,
             root,
             files,
         ),
@@ -162,6 +164,7 @@ pub(crate) fn explain_finding_with_config_navigation_mode_and_progress(
                 finding,
                 config,
                 &context_command,
+                &navigation.full_record_command(),
                 &output.root,
                 output.source_value_files(finding),
                 output.suppression.as_ref().is_some_and(|outcome| {
@@ -894,6 +897,7 @@ pub(crate) fn explain_finding_from_artifact_with_navigation_mode(
                 finding,
                 config,
                 &context_command,
+                &navigation.full_record_command(),
                 // The artifact was identity-verified against this root; the
                 // location renders against it like every fresh route (#5996).
                 &input.root,

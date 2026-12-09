@@ -176,7 +176,8 @@ TypeScript repair packet (advisory)
 `Preview actionability` record. `ripr explain` is the user's drill-in, so for a
 blocked finding (#18348) it prints the `Preview actionability` block as only
 `repair packet ready`, `why not actionable`, any `unlock condition`, and a
-`full record: ripr check --format human-full` pointer. It drops the preview
+`full record:` pointer to `ripr check --format human-full` for the explain run's
+own scope (root, diff or base, `--worktree`, mode). It drops the preview
 card's repeated readiness lines and the blocked repair-packet note (unless that
 note carries a non-delegatable target shape), because `next capability needed`,
 `evidence needed` and the producer's repair route name analyzer work, not a step

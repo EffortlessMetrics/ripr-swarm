@@ -537,6 +537,7 @@ pub(crate) fn render_full_with_config_and_navigation(
             shared_sections,
             output.source_value_files(finding),
             false,
+            None,
         ));
         // #13502: a candidate-tree subject cannot be replayed by `explain`.
         if let Some(FindingDrillIn::Commands(navigation)) = drill_in
@@ -1939,13 +1940,21 @@ pub(crate) fn render_finding_with_context_command(
     context_command: &str,
     root: &Path,
 ) -> String {
-    render_finding_with_context_command_and_files(finding, config, context_command, root, None)
+    render_finding_with_context_command_and_files(
+        finding,
+        config,
+        context_command,
+        "ripr check --format human-full",
+        root,
+        None,
+    )
 }
 
 pub(crate) fn render_finding_with_context_command_and_files(
     finding: &Finding,
     config: &RiprConfig,
     context_command: &str,
+    full_record_command: &str,
     root: &Path,
     files: Option<&[Option<std::path::PathBuf>]>,
 ) -> String {
@@ -1962,6 +1971,7 @@ pub(crate) fn render_finding_with_context_command_and_files(
         None,
         files,
         true,
+        Some(full_record_command),
     );
     // #7796: project the owner's observed call shape (the same producer
     // `ripr agent stub` reads) into the verdict-change recipe. Only when the

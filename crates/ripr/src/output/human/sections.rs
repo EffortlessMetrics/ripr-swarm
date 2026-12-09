@@ -767,7 +767,7 @@ pub(crate) fn render_finding_with_config(
     root: &Path,
     wording: JsonPointerWording,
 ) -> String {
-    render_finding_with_shared_sections(finding, config, root, wording, None, None, true)
+    render_finding_with_shared_sections(finding, config, root, wording, None, None, true, None)
 }
 
 /// #15325: the TypeScript preview adapter also analyzes JavaScript, and its
@@ -904,6 +904,7 @@ pub(super) fn render_finding_with_shared_sections(
     shared: Option<&super::shared::SharedSections>,
     files: Option<&[Option<std::path::PathBuf>]>,
     plain_repair_card_wording: bool,
+    full_record_command: Option<&str>,
 ) -> String {
     name_finding_language(
         finding,
@@ -915,6 +916,7 @@ pub(super) fn render_finding_with_shared_sections(
             shared,
             files,
             plain_repair_card_wording,
+            full_record_command,
         ),
     )
 }
@@ -927,6 +929,7 @@ fn render_finding_block(
     shared: Option<&super::shared::SharedSections>,
     files: Option<&[Option<std::path::PathBuf>]>,
     plain_repair_card_wording: bool,
+    full_record_command: Option<&str>,
 ) -> String {
     let mut out = String::new();
     let severity = display_severity(finding, config);
@@ -1014,15 +1017,15 @@ fn render_finding_block(
     if let Some(actionability) = preview_actionability_for(finding) {
         // #18348 trims the blocked record for TypeScript/JavaScript, the
         // languages its spec note covers; other preview languages keep it.
-        push_preview_actionability(
-            &mut out,
-            &actionability,
+        // The trimmed block points at the explain run's own scoped check.
+        let trimmed_full_record = full_record_command.filter(|_| {
             wording == JsonPointerWording::ExplainNamesCheck
                 && matches!(
                     finding.language,
                     Some(LanguageId::TypeScript | LanguageId::JavaScript)
-                ),
-        );
+                )
+        });
+        push_preview_actionability(&mut out, &actionability, trimmed_full_record);
     }
 
     out.push_str("\nStatic exposure\n");
@@ -1263,13 +1266,17 @@ fn limitation_detail_lines(finding: &Finding) -> Vec<(&'static str, &str)> {
 /// that the packet is not ready and why, and leaves the producer's internal record
 /// (authority token, gap state, category, missing field names, the analyzer's
 /// own next capability, raw evidence refs) to `--format human-full` and JSON.
+/// `trimmed_full_record` is the scoped `ripr check ... --format human-full`
+/// command that prints that record; `None` renders the record in full.
 fn push_preview_actionability(
     out: &mut String,
     actionability: &PreviewActionability,
-    explain: bool,
+    trimmed_full_record: Option<&str>,
 ) {
     out.push_str("\nPreview actionability\n");
-    if explain && !actionability.repair_packet_ready {
+    if let Some(full_record_command) = trimmed_full_record
+        && !actionability.repair_packet_ready
+    {
         out.push_str("  repair packet ready: false\n");
         out.push_str(&format!(
             "  why not actionable: {}\n",
@@ -1278,7 +1285,7 @@ fn push_preview_actionability(
         if let Some(unlock_condition) = &actionability.unlock_condition {
             out.push_str(&format!("  unlock condition: {unlock_condition}\n"));
         }
-        out.push_str(PREVIEW_ACTIONABILITY_FULL_RECORD_POINTER);
+        out.push_str(&format!("  full record: {full_record_command}\n"));
         return;
     }
     out.push_str(&format!(
@@ -1443,10 +1450,6 @@ fn push_python_repair_card(
         out.push_str(&format!("    - {limit}\n"));
     }
 }
-
-/// Where `explain` points for the producer's full actionability record.
-const PREVIEW_ACTIONABILITY_FULL_RECORD_POINTER: &str =
-    "  full record: ripr check --format human-full\n";
 
 fn push_typescript_preview_card(out: &mut String, card: &TypeScriptPreviewCard, explain: bool) {
     out.push_str("\nTypeScript preview card (advisory)\n");
