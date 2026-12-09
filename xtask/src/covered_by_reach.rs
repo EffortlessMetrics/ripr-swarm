@@ -129,7 +129,7 @@ fn external_reach(root: &Path, package_root: &str) -> Option<(BTreeSet<String>, 
                 collect_rust_files(&root.join(directory), &mut files)?;
             }
         }
-        for target in included_paths(&text)? {
+        for (target, splices_code) in included_paths(&text)? {
             for candidate in candidate_targets(relative_file, &target) {
                 let Some(target_text) = slash_path(&candidate) else {
                     continue;
@@ -138,8 +138,9 @@ fn external_reach(root: &Path, package_root: &str) -> Option<(BTreeSet<String>, 
                     continue;
                 }
                 directories.insert(target_text);
+                // Included data is a place, not code to scan.
                 let absolute = root.join(&candidate);
-                if absolute.is_file() {
+                if splices_code && absolute.is_file() {
                     files.push(absolute);
                 }
             }
@@ -219,12 +220,14 @@ fn collect_rust_files_below(directory: &Path, files: &mut Vec<PathBuf>, top: boo
 
 /// The string arguments of `#[path = ".."]`, `#[cfg_attr(.., path = "..")]`,
 /// `include!("..")`, `include_str!("..")` and `include_bytes!("..")` in the
-/// Rust code of `text` (a macro may turn included data into test names); comments and the contents
+/// Rust code of `text` (a macro may turn included data into test names),
+/// each with whether it splices in code (`#[path]`, `include!`) rather than
+/// data; comments and the contents
 /// of string and character literals are not code. `None` when one of those
 /// forms has any other argument (`include!(concat!(..))`, a macro
 /// metavariable, an escaped literal): the caller then treats the package as
 /// reached.
-fn included_paths(text: &str) -> Option<Vec<String>> {
+fn included_paths(text: &str) -> Option<Vec<(String, bool)>> {
     let tokens = tokens(text);
     let mut paths = Vec::new();
     let mut index = 0;
@@ -233,7 +236,7 @@ fn included_paths(text: &str) -> Option<Vec<String>> {
             Token::Punct('#') if tokens.get(index + 1) == Some(&Token::Punct('[')) => {
                 match tokens.get(index + 2) {
                     Some(Token::Ident(name)) if name == "path" => {
-                        paths.push(assigned_literal(&tokens, index + 3)?);
+                        paths.push((assigned_literal(&tokens, index + 3)?, true));
                     }
                     Some(Token::Ident(name)) if name == "cfg_attr" => {
                         let mut depth = 0usize;
@@ -248,7 +251,7 @@ fn included_paths(text: &str) -> Option<Vec<String>> {
                                     }
                                 }
                                 Token::Ident(name) if name == "path" => {
-                                    paths.push(assigned_literal(&tokens, inner + 1)?);
+                                    paths.push((assigned_literal(&tokens, inner + 1)?, true));
                                 }
                                 _ => {}
                             }
@@ -265,7 +268,9 @@ fn included_paths(text: &str) -> Option<Vec<String>> {
                 let opens = matches!(tokens.get(index + 2), Some(Token::Punct('(' | '[' | '{')));
                 let closes = matches!(tokens.get(index + 4), Some(Token::Punct(')' | ']' | '}')));
                 match tokens.get(index + 3) {
-                    Some(Token::Str(Some(value))) if opens && closes => paths.push(value.clone()),
+                    Some(Token::Str(Some(value))) if opens && closes => {
+                        paths.push((value.clone(), name == "include"));
+                    }
                     // Data read through a computed path cannot name tests
                     // unless a macro turns it into code; only `include!`
                     // splices code, so only it is opaque.
@@ -743,16 +748,16 @@ mod tests {
             included_paths(text),
             Some(
                 [
-                    "../x/a.rs",
-                    "b.rs",
-                    "gen/c.rs",
-                    "raw/d.rs",
-                    "hashed/e.rs",
-                    "unix/f.rs",
-                    "data.txt",
-                    "after/i.rs"
+                    ("../x/a.rs", true),
+                    ("b.rs", true),
+                    ("gen/c.rs", true),
+                    ("raw/d.rs", true),
+                    ("hashed/e.rs", true),
+                    ("unix/f.rs", true),
+                    ("data.txt", false),
+                    ("after/i.rs", true)
                 ]
-                .map(String::from)
+                .map(|(path, code)| (path.to_string(), code))
                 .to_vec()
             )
         );
@@ -957,6 +962,27 @@ mod tests {
                     "symlink: unreached {observed:?}, `b` must be reached"
                 ));
             }
+        }
+        Ok(())
+    }
+
+    /// Included data is reach but not code: a document that mentions
+    /// `include!(..)` does not make its includer opaque.
+    #[test]
+    fn included_data_is_a_place_not_code() -> Result<(), String> {
+        let tree = tree("data")?;
+        tree.write(
+            "crates/b/src/main.rs",
+            "const NOTES: &str = include_str!(\"../../../docs/notes.md\");\nfn main() {}\n",
+        )?;
+        tree.write("docs/notes.md", "Use `include!(concat!(..))` with care.\n")?;
+        let observed = unreached(&tree, &["docs/notes.md"]);
+        if observed != ["a", "tool"] {
+            return Err(format!("data change: unreached {observed:?}"));
+        }
+        let observed = unreached(&tree, &["docs/other.md"]);
+        if observed != ["a", "b", "tool"] {
+            return Err(format!("other change: unreached {observed:?}"));
         }
         Ok(())
     }
