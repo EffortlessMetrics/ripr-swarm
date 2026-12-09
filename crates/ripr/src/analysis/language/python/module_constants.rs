@@ -1470,7 +1470,14 @@ fn writes_namespace_dynamically(source: &str) -> bool {
             }
             Tok::String { kind, .. } if kind.is_any_fstring() => {
                 let text = &source[usize::from(range.start())..usize::from(range.end())];
-                if writes_namespace_in_text(text) {
+                // `f"{self.patch}"` reads an attribute; it is a writer only
+                // where `patch` can be mock's.
+                let writes = DYNAMIC_NAMESPACE_WRITERS
+                    .iter()
+                    .filter(|identifier| patch_reachable || **identifier != "patch")
+                    .any(|identifier| mentions_identifier(text, identifier))
+                    || text.contains("sys.modules");
+                if writes {
                     return true;
                 }
             }

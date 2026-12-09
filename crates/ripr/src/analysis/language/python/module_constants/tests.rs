@@ -376,6 +376,8 @@ fn module_bound_patch_is_not_a_dynamic_write_but_mock_patch_is() {
     for source in [
         "class Version:\n    def __init__(self, major, minor, patch=0):\n        self._patch = patch\n\n    @property\n    def patch(self):\n        return self._patch\n\n    def to_dict(self):\n        return {\"patch\": self.patch}\n",
         "def bump(version, patch):\n    return version.patch + patch\n",
+        // An f-string reading the attribute names no writer.
+        "class Ver:\n    def __str__(self):\n        return f\"{self.patch}-{self.pre}\"\n",
         // Accepted gap (#18112): a mock module passed in as a parameter is not
         // seen by this function; the test-side mock-syntax limit covers tests.
         "def f(mock_lib):\n    mock_lib.patch('pkg.X', 5)\n",
@@ -396,6 +398,10 @@ fn module_bound_patch_is_not_a_dynamic_write_but_mock_patch_is() {
         "def test_x(package_mocker):\n    package_mocker.patch('pkg.X', 5)\n",
         "import importlib\n\ndef f():\n    importlib.import_module('unittest.mock').patch('pkg.X', 5)\n",
         "from helpers import patch as p\n",
+        // A source module that patches its own class at import.
+        "from unittest.mock import patch\n\nclass Ver:\n    def f(self):\n        return 1\n\npatch.object(Ver, \"f\", lambda self: 2).start()\n",
+        "from unittest import mock\n\nclass Ver:\n    def f(self):\n        return 1\n\nmock.patch.object(Ver, \"f\", lambda self: 2).start()\n",
+        "from unittest.mock import patch\n\ndef s(v):\n    return f\"{patch.object(v, 'f', 1)}\"\n",
     ] {
         assert!(super::writes_namespace_dynamically(source), "{source}");
     }
