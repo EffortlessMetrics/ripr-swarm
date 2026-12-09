@@ -693,6 +693,9 @@ impl ClassifiedProbeEvidence {
                 "matches",
             ],
         );
+        let owner_file = context
+            .owner_fn
+            .and_then(|owner| context.index.files().get(&owner.file));
         let infect = infection_evidence_for_owner(
             context.probe,
             &test_summaries,
@@ -711,6 +714,7 @@ impl ClassifiedProbeEvidence {
                 slice_counter_boundary: gathered.slice_counter_boundary.as_ref(),
                 unary_tail: context.unary_tail.as_ref(),
                 literal_condition: context.literal_condition.as_ref(),
+                owner_file_source: owner_file.as_ref().map(|file| &*file.source),
             },
             owner_has_other_callers,
             assertion_macros_rebound,

@@ -1,0 +1,91 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/module_const_clamp_separating_input_exposed/input
+
+Summary: 2 changed behavior(s) checked: 1 exposed, 1 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 2 of 2 finding(s) unsuppressed (1 base-side evidence, not candidate edit targets)
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
+
+Analysis outcome: findings below (analysis complete; complete_with_findings)
+  Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 2 changed behavior(s) checked, 2 finding(s)
+
+NOTE ./src/lib.rs:4
+  id: probe:src_lib.rs:call_deletion:5d75f12e
+
+Changed
+  before: BASE_MS * 2u64.pow(attempt)
+  expr:   BASE_MS * 2u64.pow(attempt)
+  source:  base_deleted — base-side evidence, not a candidate edit target (old line 4)
+
+Change type
+  a line that makes a call changed
+  family: call_deletion
+  delta:  effect (changes a side effect)
+  owner:  src/lib.rs::delay_ms
+  gap id (for scripts): gap:rust:src/lib.rs:delay_ms:call_deletion:call_deletion:base_ms*2u64.pow_attempt
+
+Static exposure
+  weakly_exposed (note, confidence 0.92)
+
+Evidence
+  - reach yes: Related tests appear to reach delay_ms: the_delay_is_capped
+  - infection yes: Reachable tests can plausibly activate this changed behavior
+  - propagation yes: Changed behavior appears to influence call effect: BASE_MS * 2u64.pow(attempt)
+  - observation yes: A related test observes a value or effect near the changed behavior
+  - discriminator weak: Discriminator unconfirmed: no assertion text references the changed expression
+  - local flow reaches call effect: BASE_MS * 2u64.pow(attempt) (line 4)
+  - related test tests/backoff.rs:2 the_delay_is_capped uses strong exact value oracle: assert_eq!(module_const_clamp_separating_input_exposed::delay_ms(0), 100); unconfirmed: ripr could not confirm that this assertion observes the changed behavior
+  - related test tests/backoff.rs:2 the_delay_is_capped uses strong exact value oracle: assert_eq!(module_const_clamp_separating_input_exposed::delay_ms(6), 5_000); unconfirmed
+  - source assertion argument value 100 at line 3
+  - source function argument value attempt = 0 at line 3
+  - source assertion argument value 5_000 at line 4
+  - source function argument value attempt = 6 at line 4
+
+Weakness
+  - No strong discriminator was detected
+
+Next step
+  Not a candidate edit target (base_deleted): the changed source is not current on the candidate side, so this finding recommends no test change
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/module_const_clamp_separating_input_exposed/input --diff <cwd>/fixtures/module_const_clamp_separating_input_exposed/diff.patch --mode fast probe:src_lib.rs:call_deletion:5d75f12e
+  ripr context --root <cwd>/fixtures/module_const_clamp_separating_input_exposed/input --diff <cwd>/fixtures/module_const_clamp_separating_input_exposed/diff.patch --mode fast --at probe:src_lib.rs:call_deletion:5d75f12e
+
+INFO ./src/lib.rs:4
+  id: probe:src_lib.rs:return_value:423ffab2
+
+Changed
+  before: BASE_MS * 2u64.pow(attempt)
+  after:  (BASE_MS * 2u64.pow(attempt)).min(5_000)
+
+Change type
+  a returned value changed
+  family: return_value
+  delta:  value (changes a computed value)
+  owner:  src/lib.rs::delay_ms
+  gap id (for scripts): gap:rust:src/lib.rs:delay_ms:return_value:return_value:base_ms*2u64.pow_attempt_.min_5_000
+
+Static exposure
+  exposed (info, confidence 1.00)
+
+Evidence
+  - reach yes: Related tests appear to reach delay_ms: the_delay_is_capped
+  - infection yes: Reachable tests can plausibly activate this changed behavior
+  - propagation yes: Complete propagation witness reaches returned value: (BASE_MS * 2u64.pow(attempt)).min(5_000)
+  - observation yes: A related test observes a value or effect near the changed behavior
+  - discriminator yes: Strong oracle found: exact value or pattern assertion
+  - local flow reaches returned value: (BASE_MS * 2u64.pow(attempt)).min(5_000) (line 4)
+  - related test tests/backoff.rs:2 the_delay_is_capped uses strong exact value oracle: assert_eq!(module_const_clamp_separating_input_exposed::delay_ms(0), 100);
+  - related test tests/backoff.rs:2 the_delay_is_capped uses strong exact value oracle: assert_eq!(module_const_clamp_separating_input_exposed::delay_ms(6), 5_000);
+  - source assertion argument value 100 at line 3
+  - source function argument value attempt = 0 at line 3
+  - source assertion argument value 5_000 at line 4
+  - source function argument value attempt = 6 at line 4
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/module_const_clamp_separating_input_exposed/input --diff <cwd>/fixtures/module_const_clamp_separating_input_exposed/diff.patch --mode fast probe:src_lib.rs:return_value:423ffab2
+  ripr context --root <cwd>/fixtures/module_const_clamp_separating_input_exposed/input --diff <cwd>/fixtures/module_const_clamp_separating_input_exposed/diff.patch --mode fast --at probe:src_lib.rs:return_value:423ffab2

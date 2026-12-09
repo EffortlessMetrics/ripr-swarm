@@ -707,6 +707,9 @@ pub(in crate::analysis) struct OwnerInputs<'a> {
     /// #14816: one `if` condition replaced by a bool literal, with the
     /// base-side owner text the diff establishes.
     pub(in crate::analysis) literal_condition: Option<&'a super::LiteralConditionChange>,
+    /// #17347: the source of the file holding the owner, read only for the
+    /// module integer consts its body names.
+    pub(in crate::analysis) owner_file_source: Option<&'a str>,
 }
 
 const RSTEST_FIXTURE_INPUT: &str = "A related test passes the rstest fixture";
@@ -970,6 +973,7 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
         slice_counter_boundary,
         unary_tail,
         literal_condition,
+        owner_file_source,
     } = owner_inputs;
     // A returned bare comparison with a resolved missing boundary
     // discriminator reads the predicate lens's gap, never a better reading:
@@ -1339,6 +1343,17 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                         &probe.expression,
                         related_tests,
                     )
+                    .or_else(|| {
+                        // #17347: the same reading once the module integer
+                        // consts the owner names are read as their literals.
+                        crate::analysis::test_grip_evidence::change_is_invisible_with_module_constants(
+                            owner,
+                            before,
+                            &probe.expression,
+                            related_tests,
+                            owner_file_source?,
+                        )
+                    })
                 })
             {
                 // #8659: every related test fails to tell the changed
