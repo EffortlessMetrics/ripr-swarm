@@ -53,6 +53,7 @@ use crate::config::RiprConfig;
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -3543,6 +3544,81 @@ impl<'a> DiffScopeInputs<'a> {
     }
 }
 
+/// The identity a shared complete-scope preparation is reused under: the
+/// root, the workspace key (corpus bytes, configuration, providers) and the
+/// build mode.
+#[derive(PartialEq, Eq)]
+struct SharedPreparationKey {
+    root: PathBuf,
+    workspace: super::seam_cache::RepoSeamCacheKey,
+    single_pass: bool,
+}
+
+/// An open sharing scope: `None` until its first complete-scope lookup
+/// prepares a workspace.
+type SharedPreparationSlot = Option<(
+    SharedPreparationKey,
+    Rc<PreparedDiffScopedClassifiedWorkspace>,
+)>;
+
+thread_local! {
+    /// `Some` while [`with_shared_complete_preparation`] runs on this thread.
+    static SHARED_COMPLETE_PREPARATION: std::cell::RefCell<Option<SharedPreparationSlot>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Run `body` with one complete-workspace preparation shared by every
+/// complete-scope inventory it requests on this thread (the `--at` entry,
+/// stub-choice and file-guidance lookups). Each of those lookups otherwise
+/// rebuilt the whole-workspace index and evidence memos for the same corpus:
+/// on a large workspace a `check` with stub routes paid that build once per
+/// lookup. A lookup reuses the preparation only when its root, workspace key
+/// and build mode equal the stored one, so it evaluates against the same
+/// immutable index it would have built; the shared index's own memos are
+/// pure in their keys, as in the multi-scope rerun (#3862). The preparation
+/// is dropped when `body` returns. A nested call joins the open scope.
+pub(crate) fn with_shared_complete_preparation<T>(body: impl FnOnce() -> T) -> T {
+    struct Close;
+    impl Drop for Close {
+        fn drop(&mut self) {
+            SHARED_COMPLETE_PREPARATION.with(|slot| slot.borrow_mut().take());
+        }
+    }
+    let opened = SHARED_COMPLETE_PREPARATION.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let opened = slot.is_none();
+        if opened {
+            *slot = Some(None);
+        }
+        opened
+    });
+    let _close = opened.then_some(Close);
+    body()
+}
+
+fn shared_complete_preparation(
+    key: &SharedPreparationKey,
+) -> Option<Rc<PreparedDiffScopedClassifiedWorkspace>> {
+    SHARED_COMPLETE_PREPARATION.with(|slot| {
+        let slot = slot.borrow();
+        let (stored, prepared) = slot.as_ref()?.as_ref()?;
+        (stored == key).then(|| Rc::clone(prepared))
+    })
+}
+
+/// Keep `prepared` for the open scope, replacing an earlier preparation (a
+/// changed corpus or configuration makes that one unusable anyway).
+fn store_shared_complete_preparation(
+    key: SharedPreparationKey,
+    prepared: &Rc<PreparedDiffScopedClassifiedWorkspace>,
+) {
+    SHARED_COMPLETE_PREPARATION.with(|slot| {
+        if let Some(open) = slot.borrow_mut().as_mut() {
+            *open = Some((key, Rc::clone(prepared)));
+        }
+    });
+}
+
 pub(crate) fn prepare_diff_scoped_classified_workspace(
     root: &Path,
     config: &RiprConfig,
@@ -3868,9 +3944,48 @@ fn inventory_diff_scoped_classified_seams_inner<'a>(
         bound_inventory_reuse::store(key, identity, &persisted);
         return Ok(persisted);
     }
-    let prepared =
-        prepare_diff_scoped_classified_workspace_from_state(state, config, !reuse_requested)?;
-    let inventory = evaluate_diff_scoped_classified_seams_from_prepared(
+    // A complete-scope lookup inside `with_shared_complete_preparation`
+    // evaluates against the one preparation of this exact corpus key that
+    // an earlier lookup in the same pass built, instead of rebuilding it.
+    let share_key = reuse_identity
+        .filter(|_| complete_scope_reuse.is_some())
+        .and(workspace_cache_key.as_ref())
+        .map(|key| SharedPreparationKey {
+            root: root.to_path_buf(),
+            workspace: key.clone(),
+            single_pass: !reuse_requested,
+        });
+    let shared = share_key.as_ref().and_then(shared_complete_preparation);
+    let (prepared, cache_stats, own_observation) = match shared {
+        Some(prepared) => {
+            // As for a reused result: the preparation is for the hashed
+            // corpus; confirm it is still those bytes, and carry this
+            // invocation's own observation of that corpus.
+            state.verify_corpus_unchanged()?;
+            trace_latency_phase(
+                "diff_scoped_inventory",
+                "shared_preparation_reused",
+                Duration::ZERO,
+            );
+            (
+                prepared,
+                DiffScopedCacheStatsAttribution::Omit,
+                Some(state.consumed.clone()),
+            )
+        }
+        None => {
+            let prepared = Rc::new(prepare_diff_scoped_classified_workspace_from_state(
+                state,
+                config,
+                !reuse_requested,
+            )?);
+            if let Some(key) = share_key {
+                store_shared_complete_preparation(key, &prepared);
+            }
+            (prepared, DiffScopedCacheStatsAttribution::Preparation, None)
+        }
+    };
+    let mut inventory = evaluate_diff_scoped_classified_seams_from_prepared(
         &prepared,
         PreparedDiffScopedEvaluationInput {
             changed_files,
@@ -3879,9 +3994,12 @@ fn inventory_diff_scoped_classified_seams_inner<'a>(
             with_repo_seam_limit,
             stages,
             consumer,
-            cache_stats: DiffScopedCacheStatsAttribution::Preparation,
+            cache_stats,
         },
     )?;
+    if let Some(consumed) = own_observation {
+        inventory.consumed_sources = consumed;
+    }
     if let Some(identity) = reuse_identity {
         bound_inventory_reuse::store(&inventory.workspace_cache_key, identity, &inventory);
         if let Some(cache) = persisted_cache.as_ref() {

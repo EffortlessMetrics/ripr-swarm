@@ -1268,6 +1268,20 @@ pub(crate) fn check_stub_routes(
     let Ok(config) = crate::config::load_for_root(root) else {
         return Vec::new();
     };
+    // Every complete-workspace lookup below (entry facts, stub choices)
+    // reads the same corpus: build its index once for the whole pass.
+    analysis::with_shared_complete_preparation(|| {
+        stub_routes_for_subjects(root, &config, selected, hidden, seam_index)
+    })
+}
+
+fn stub_routes_for_subjects(
+    root: &Path,
+    config: &RiprConfig,
+    selected: Option<&Finding>,
+    hidden: Vec<&Finding>,
+    seam_index: &mut Option<analysis::FileSeamIndex>,
+) -> Vec<StubRoute> {
     let plans = selected
         .into_iter()
         .map(|finding| (finding, false))
@@ -1280,12 +1294,12 @@ pub(crate) fn check_stub_routes(
             Some(PendingStubRoute {
                 finding_id: finding.id.clone(),
                 hidden,
-                decision: plan_stub_decision(root, &config, finding, hidden, seam_index)?,
+                decision: plan_stub_decision(root, config, finding, hidden, seam_index)?,
             })
         })
         .collect();
-    let routes = finish_stub_routes(root, &config, plans, |file, ids| {
-        classify_stub_choices(root, &config, file, ids)
+    let routes = finish_stub_routes(root, config, plans, |file, ids| {
+        classify_stub_choices(root, config, file, ids)
     });
     // `ripr check` runs this lookup under what is left of its time budget. A
     // stub's syntax can resolve while the existing-test lookup behind it
