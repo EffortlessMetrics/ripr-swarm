@@ -1678,6 +1678,41 @@ fn malformed_declared_spans_survive_unsupported_language_filtering() -> Result<(
 }
 
 #[test]
+fn failed_run_recovery_names_the_failure_it_has_not_a_perl_exporter() -> Result<(), String> {
+    // #17960: only a failed Perl producer gets the exporter advice.
+    let recovery_for = |language: &str, reason: &str| -> Result<String, String> {
+        let limitations = limitations_from_language_runs(&[LanguageRun {
+            language: language.to_string(),
+            status: LanguageRunStatus::Failed,
+            reason: Some(reason.to_string()),
+        }])?;
+        limitations
+            .first()
+            .map(|limitation| limitation.recovery.detail.clone())
+            .ok_or_else(|| format!("{language}: a failed run must carry a limitation"))
+    };
+    let panicked =
+        format!("{ADAPTER_PANIC_REASON_PREFIX}the typescript adapter stopped on an internal error");
+    for language in ["typescript", "python"] {
+        let recovery = recovery_for(language, &panicked)?;
+        if recovery.contains("Perl") || !recovery.contains("internal error") {
+            return Err(format!("{language} panic recovery: {recovery}"));
+        }
+    }
+    let rust = recovery_for("rust", "the Rust adapter failed")?;
+    if rust.contains("Perl") || !rust.contains("Fix the failure named in the detail") {
+        return Err(format!("rust failure recovery: {rust}"));
+    }
+    let perl = recovery_for("perl", "producer failure: exit status 2")?;
+    if !perl.contains("Perl facts exporter") {
+        return Err(format!(
+            "perl producer recovery lost its exporter advice: {perl}"
+        ));
+    }
+    Ok(())
+}
+
+#[test]
 fn adapter_limitation_details_are_bounded_without_aborting_projection() -> Result<(), String> {
     let limitations = limitations_from_language_runs(&[LanguageRun {
         language: "typescript".to_string(),

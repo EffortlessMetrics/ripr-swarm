@@ -2787,13 +2787,7 @@ fn limitations_from_language_runs(
                 .reason
                 .clone()
                 .unwrap_or_else(|| format!("{} adapter did not complete.", run.language));
-            let recovery_detail = match run.status {
-                LanguageRunStatus::Failed => {
-                    "Fix the failing Perl facts exporter named in the detail (exit status, \
-                     timeout, or spawn error) and re-run the analysis."
-                }
-                _ => "Inspect the adapter result and re-run the analysis.",
-            };
+            let recovery_detail = failed_run_recovery_detail(run, &detail);
             Ok(Some(
                 AnalysisLimitation::new(
                     kind,
@@ -2805,6 +2799,28 @@ fn limitations_from_language_runs(
         })
         .collect::<Result<Vec<_>, String>>()
         .map(|items| items.into_iter().flatten().collect())
+}
+
+/// Recovery text for one non-`Ok` language run (#17960).
+///
+/// Only a configured Perl facts exporter that was invoked and failed
+/// (#6828) gets the exporter advice. A preview adapter that stopped on an
+/// internal error (#11132) names that failure instead, and any other failed
+/// run points at the detail without naming a producer it never had.
+fn failed_run_recovery_detail(run: &LanguageRun, detail: &str) -> &'static str {
+    match run.status {
+        LanguageRunStatus::Failed if detail.starts_with(ADAPTER_PANIC_REASON_PREFIX) => {
+            "The adapter named in the detail stopped on an internal error, so its \
+             findings are missing from this run. Re-run the analysis; if it fails \
+             again, report the failure with this detail."
+        }
+        LanguageRunStatus::Failed if run.language == LanguageId::Perl.as_str() => {
+            "Fix the failing Perl facts exporter named in the detail (exit status, \
+             timeout, or spawn error) and re-run the analysis."
+        }
+        LanguageRunStatus::Failed => "Fix the failure named in the detail and re-run the analysis.",
+        _ => "Inspect the adapter result and re-run the analysis.",
+    }
 }
 
 fn bounded_language_run_detail(language: &str, reason: &str) -> String {
