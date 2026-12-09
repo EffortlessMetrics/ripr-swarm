@@ -1,0 +1,63 @@
+{
+  "coverage_grip_frontier": {
+    "coverage_delta_percent": null,
+    "interpretation": "coverage input in/cov-empty.json has no supported coverage/grip frontier fields",
+    "quadrants": {
+      "covered_with_ripr_gap": 0,
+      "covered_without_ripr_gap": 0,
+      "uncovered_with_ripr_gap": 0,
+      "uncovered_without_ripr_gap": 0
+    },
+    "ripr_visible_unresolved_delta": null,
+    "status": "unsupported"
+  },
+  "gate": {
+    "acknowledgement_label": null,
+    "decision": null,
+    "mode": null,
+    "pass_fail_authority": null
+  },
+  "generated_at": "unix_ms:1796824525748",
+  "history": null,
+  "inputs": {
+    "agent_receipt": null,
+    "baseline_debt_delta": null,
+    "coverage": "in/cov-empty.json",
+    "gate_decision": "in/bad.json",
+    "history": null,
+    "pr_guidance": null,
+    "recommendation_calibration": null,
+    "ripr_zero_status": null
+  },
+  "kind": "pr_evidence_ledger",
+  "limits_note": "Read-only advisory PR evidence ledger over existing static RIPR artifacts; gate-decision remains the pass/fail authority.",
+  "movement": {
+    "acknowledged": 0,
+    "baseline_resolved": 0,
+    "baseline_still_present": 0,
+    "blocking_candidates": 0,
+    "count_source": "not_measured",
+    "new_policy_eligible": 0,
+    "ripr_zero_state": "unknown",
+    "suppressed": 0,
+    "visible_unresolved": 0
+  },
+  "pr": {
+    "base": "main",
+    "head": "HEAD",
+    "labels": [],
+    "number": 9
+  },
+  "repair_receipts": [],
+  "root": ".",
+  "schema_version": "0.1",
+  "status": "incomplete",
+  "suppressions": [],
+  "tool": "ripr",
+  "top_repair_route": null,
+  "waivers": [],
+  "warnings": [
+    "optional gate decision input in/bad.json is invalid: key must be a string at line 1 column 2",
+    "history input not supplied; waiver age and long-term trends are local to this PR"
+  ]
+}
