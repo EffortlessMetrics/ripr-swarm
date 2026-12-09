@@ -541,6 +541,8 @@ fn sinon_style_call_counts_are_mock_counts() {
         "assert.equal(fn[\"callCount\"], 1);",
         "assert.equal(spies.send.callCount, 1);",
         "assert.equal(fn.getCalls().length, 1);",
+        "assert.equal(fn.args.length, 1);",
+        "assert.equal(fn.calls.count(), 1);",
         "const n = fn.callCount; assert.equal(n, 1);",
     ] {
         let tests = extract_tests(Path::new("tests/notify.test.ts"), &sinon_test(assertion));
@@ -562,6 +564,8 @@ fn sinon_style_call_counts_do_not_credit_a_changed_side_effect() -> Result<(), S
         "assert.equal(fn.callCount, 1);",
         "assert.equal(fn.callCount(), 1);",
         "assert.equal(fn.getCalls().length, 1);",
+        "assert.equal(fn.args.length, 1);",
+        "assert.equal(fn.calls.count(), 1);",
     ]
     .into_iter()
     .enumerate()
