@@ -425,6 +425,12 @@ export const nullish = chainable(when(isNullish));
     );
     for (label, from, to) in [
         ("discarded", "Object.assign(p,", "Object.assign({},"),
+        ("primitive-product", "return fn;", "return fn.length;"),
+        (
+            "unrelated-product",
+            "return fn;",
+            "return { match: () => false };",
+        ),
         ("async", "function chainable", "async function chainable"),
         (
             "shadowed-intrinsic",

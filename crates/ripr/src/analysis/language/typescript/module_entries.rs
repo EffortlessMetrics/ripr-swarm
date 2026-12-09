@@ -200,6 +200,8 @@ struct ModuleNode<'s> {
     wrapped_callback: Option<(&'s str, &'s str)>,
     /// A synchronous function which returns Object.assign(its_parameter, methods).
     decorates_argument: bool,
+    /// The returned value is the callback, or an object/closure retaining it.
+    returns_callback_product: bool,
     /// Function texts the declaration returns directly, when it is a factory.
     returned_texts: Vec<CallText<'s>>,
     /// Names the declaration's code references (#13592): every identifier
@@ -563,7 +565,7 @@ pub(crate) fn module_entries_and_outbound<'a>(
                     && !reassigned.contains(inner)
                     && nodes
                         .get(inner)
-                        .is_some_and(|inner| !inner.call_texts.is_empty())
+                        .is_some_and(|inner| inner.returns_callback_product)
                     && *intrinsic_assign.get_or_init(|| object_assign_is_unmodified(source))
                 {
                     callback_factories.extend([outer.to_owned(), inner.to_owned()]);
@@ -804,9 +806,13 @@ fn collect_function_as<'a>(
     let dormant = returned_generators(&body.statements);
     add_function_node(name, func.span, &returned, &dormant, source, nodes);
     if !func.r#async
+        && let [Statement::ReturnStatement(ret)] = body.statements.as_slice()
+        && let Some(result) = ret.argument.as_ref().map(unwrap_type_wrappers)
+        && let Some(param) = sole_parameter(&func.params)
         && let Some(node) = nodes.get_mut(name)
     {
-        node.decorates_argument = decorates_argument(&func.params, body);
+        node.decorates_argument = decorates_argument(param, result);
+        node.returns_callback_product = returns_callback_product(param, result);
     }
     add_function_references(name, &func.params, body, &returned, &dormant, nodes);
     // A named function expression binds its own name inside its body
@@ -826,15 +832,8 @@ fn collect_function_as<'a>(
 /// A one-return decorator preserves the identity of its sole input. A
 /// spread, getter or computed property can run code or replace the
 /// callback protocol, so only plain methods closing over that input count.
-fn decorates_argument<'a>(params: &FormalParameters<'a>, body: &'a FunctionBody<'a>) -> bool {
-    let [parameter] = params.items.as_slice() else {
-        return false;
-    };
-    let [Statement::ReturnStatement(ret)] = body.statements.as_slice() else {
-        return false;
-    };
-    let Some(Expression::CallExpression(call)) = ret.argument.as_ref().map(unwrap_type_wrappers)
-    else {
+fn decorates_argument<'a>(param: &str, result: &'a Expression<'a>) -> bool {
+    let Expression::CallExpression(call) = result else {
         return false;
     };
     let Expression::StaticMemberExpression(member) = &call.callee else {
@@ -851,9 +850,7 @@ fn decorates_argument<'a>(params: &FormalParameters<'a>, body: &'a FunctionBody<
         || member.optional
         || member.property.name != "assign"
         || !matches!(&member.object, Expression::Identifier(id) if id.name == "Object")
-        || params.rest.is_some()
-        || parameter.initializer.is_some()
-        || binding_identifier_name(&parameter.pattern) != Some(target.name.as_str())
+        || target.name != param
     {
         return false;
     }
@@ -870,11 +867,32 @@ fn decorates_argument<'a>(params: &FormalParameters<'a>, body: &'a FunctionBody<
         {
             return false;
         }
-        let mut refs = References::default();
-        refs.visit_expression(&prop.value);
-        refs.referenced.contains(&target.name.as_str())
-            && !refs.bound.contains(target.name.as_str())
+        references_parameter(param, &prop.value)
     })
+}
+
+fn sole_parameter<'a>(params: &'a FormalParameters<'a>) -> Option<&'a str> {
+    let [param] = params.items.as_slice() else {
+        return None;
+    };
+    if params.rest.is_some() || param.initializer.is_some() {
+        return None;
+    }
+    binding_identifier_name(&param.pattern)
+}
+
+/// Object.assign boxes primitives. Require an object that actually captures
+/// the callback, or the callback itself, before relying on the target's identity.
+fn returns_callback_product<'a>(param: &str, result: &'a Expression<'a>) -> bool {
+    matches!(result, Expression::Identifier(id) if id.name == param)
+        || (matches!(result, Expression::ObjectExpression(_)) || function_span(result).is_some())
+            && references_parameter(param, result)
+}
+
+fn references_parameter<'a>(param: &str, expression: &'a Expression<'a>) -> bool {
+    let mut refs = References::default();
+    refs.visit_expression(expression);
+    refs.referenced.contains(&param) && !refs.bound.contains(param)
 }
 
 /// Only direct calls to the intrinsic can use this whole-module shortcut.
@@ -918,6 +936,22 @@ fn collect_arrow_as<'a>(
     };
     add_function_node(name, arrow.span, &returned, &dormant, source, nodes);
     add_function_references(name, &arrow.params, &arrow.body, &returned, &dormant, nodes);
+    if !arrow.r#async
+        && let Some(param) = sole_parameter(&arrow.params)
+    {
+        let result = if arrow.expression {
+            arrow_expression_body(arrow)
+        } else if let [Statement::ReturnStatement(ret)] = arrow.body.statements.as_slice() {
+            ret.argument.as_ref()
+        } else {
+            None
+        };
+        if let Some(result) = result.map(unwrap_type_wrappers)
+            && let Some(node) = nodes.get_mut(name)
+        {
+            node.returns_callback_product = returns_callback_product(param, result);
+        }
+    }
 }
 
 /// A function node: its own calls exclude the functions it returns, which

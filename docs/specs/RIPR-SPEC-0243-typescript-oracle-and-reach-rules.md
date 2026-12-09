@@ -1285,7 +1285,9 @@ Candidates come from the first non-empty tier:
    identity, using it as an array search value, or supplying a method's
    `thisArg` supplies no callback edge. One enclosing same-module function can decorate the product
    with `return Object.assign(input, { method: () => ...input... })`. Its
-   sole return keeps the original input as its target. Only plain named
+   sole return keeps the original input as its target. The inner factory
+   must return the callback itself or an object or closure that captures
+   it, so primitive boxing supplies no path. Only plain named
    arrow properties that capture the input are supported. Rebinding either
    factory, shadowing or replacing the intrinsic, changing the target, or
    computing or spreading the added keys withholds this relation.
