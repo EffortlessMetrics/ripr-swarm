@@ -1,0 +1,38 @@
+# Pins struct-field and table-parameter binding-to-return evaluation (#17825) under RIPR-SPEC-0357 and RIPR-SPEC-0096.
+[[extend]]
+id = "RIPR-SPEC-0357"
+tests = [
+  "crates/ripr/tests/aggregate_binding_return.rs::an_exact_struct_pin_that_differs_at_the_changed_field_is_exposed",
+  "crates/ripr/tests/aggregate_binding_return.rs::a_struct_input_at_which_both_versions_agree_is_not_a_discriminator",
+  "crates/ripr/tests/aggregate_binding_return.rs::struct_shapes_the_reading_does_not_decide_stay_unexposed",
+  "crates/ripr/tests/aggregate_binding_return.rs::an_exact_pin_through_a_table_the_test_passes_is_exposed",
+  "crates/ripr/tests/aggregate_binding_return.rs::a_table_input_at_which_both_versions_agree_is_not_a_discriminator",
+  "crates/ripr/tests/aggregate_binding_return.rs::a_table_name_the_test_resolves_elsewhere_is_not_read",
+  "crates/ripr/tests/aggregate_binding_return.rs::a_test_that_reaches_the_owner_through_a_caller_does_not_hide_a_direct_pin",
+  "crates/ripr/tests/aggregate_binding_return.rs::an_unread_indirect_test_keeps_agreeing_direct_tests_from_a_verdict",
+  "crates/ripr/src/analysis/probes/binding_return/tests.rs::a_binding_that_is_one_struct_tail_field_is_a_struct_field_flow",
+  "crates/ripr/src/analysis/probes/binding_return/tests.rs::a_struct_tail_that_transforms_repeats_or_updates_the_binding_is_not_a_flow",
+  "crates/ripr/src/analysis/probes/binding_return/tests.rs::a_tail_spread_over_lines_that_is_not_a_struct_literal_reads_as_before",
+  "crates/ripr/src/analysis/classify/binding_return_flow/aggregate/tests.rs::a_derived_plain_struct_is_read_field_by_field",
+  "crates/ripr/src/analysis/classify/binding_return_flow/aggregate/tests.rs::a_struct_whose_equality_is_not_plain_field_equality_is_not_read",
+  "crates/ripr/src/analysis/classify/binding_return_flow/aggregate/tests.rs::a_diff_that_touches_the_declaration_is_not_read",
+  "crates/ripr/src/analysis/classify/binding_return_flow/aggregate/tests.rs::another_item_or_import_of_a_name_redeclares_it",
+  "crates/ripr/src/analysis/classify/binding_return_flow/aggregate/tests.rs::only_a_test_that_sees_the_files_own_items_reads_them",
+]
+code = [
+  "crates/ripr/src/analysis/probes/binding_return.rs",
+  "crates/ripr/src/analysis/classify/binding_return_flow.rs",
+  "crates/ripr/src/analysis/classify/binding_return_flow/aggregate.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0096"
+tests = [
+  "crates/ripr/src/analysis/classify/const_flow/tests.rs::the_extended_grammar_reads_struct_literals_whatever_their_field_order",
+  "crates/ripr/src/analysis/classify/const_flow/tests.rs::the_extended_grammar_refuses_struct_shapes_it_cannot_model",
+  "crates/ripr/src/analysis/classify/const_flow/tests.rs::a_declared_field_type_must_hold_the_field_value",
+  "crates/ripr/src/analysis/classify/const_flow/tests.rs::the_base_grammar_reads_no_struct_literal_and_no_byte_table_parameter",
+]
+code = [
+  "crates/ripr/src/analysis/classify/const_flow/expr.rs",
+]
