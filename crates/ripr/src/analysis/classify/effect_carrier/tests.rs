@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::effect_carrier"))]
 use super::*;
 use crate::analysis::facts::SourceText;
 use crate::analysis::rust_index::summarize_file;

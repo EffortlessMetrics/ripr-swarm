@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::transitive_reach"))]
 use super::*;
 use crate::analysis::facts::FunctionSourceRole;
 use crate::analysis::facts::{CallFact, FileFacts, FunctionSummary, RustIndex, TestFact};

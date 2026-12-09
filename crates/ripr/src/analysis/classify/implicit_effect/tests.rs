@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::implicit_effect"))]
 use super::*;
 use crate::analysis::facts::OracleFact;
 use crate::analysis::rust_index::{RustIndex, summarize_file};

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::reveal"))]
 use super::*;
 
 mod self_computed_cap;

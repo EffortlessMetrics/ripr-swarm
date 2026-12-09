@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::propagation_witness"))]
 use super::*;
 use crate::analysis::classify::{OwnerPinSyntax, WithheldMacroBindings};
 use crate::analysis::facts::build_index;

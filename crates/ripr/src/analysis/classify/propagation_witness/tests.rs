@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::propagation_witness"))]
 use super::*;
 use crate::analysis::facts::FunctionSourceRole;
 use crate::analysis::facts::{FunctionSummary, ReturnFact};

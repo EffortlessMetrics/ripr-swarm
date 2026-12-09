@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::scanner_transfer"))]
 use super::*;
 use crate::analysis::facts::FunctionSourceRole;
 use crate::analysis::facts::FunctionSummary;

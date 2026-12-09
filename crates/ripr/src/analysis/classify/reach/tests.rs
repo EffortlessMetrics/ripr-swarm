@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::reach"))]
 use super::*;
 use crate::analysis::facts::{FileFacts, FunctionSourceRole, OwnedRustIndex};
 use crate::domain::SymbolId;

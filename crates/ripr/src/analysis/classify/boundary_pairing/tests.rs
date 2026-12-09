@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::boundary_pairing"))]
 use super::*;
 use crate::analysis::facts::FunctionSourceRole;
 use crate::analysis::rust_index::{CallFact, LiteralFact, OracleFact, extract_identifier_tokens};

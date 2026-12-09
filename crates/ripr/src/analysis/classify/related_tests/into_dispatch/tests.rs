@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::related_tests"))]
 use super::{
     IntoSite, annotated_into_sites, binding_statement, declares_unit_struct, from_trait_source,
     may_leave_early, one_plain_top_level_impl, writes_fn_into,
