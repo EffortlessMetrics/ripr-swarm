@@ -314,6 +314,73 @@ fn adopting_the_committed_digest_lifts_never_analyzed_quarantine_only_for_matchi
     Ok(())
 }
 
+/// #18070: an unchanged Python or TypeScript file opened after the first
+/// analysis adopts its persisted saved bytes as its analyzed basis (the
+/// basis a refresh records for an open non-Rust document), so it is not
+/// paused as never analyzed. A diverging buffer, an unreadable saved
+/// identity and a Rust path still keep the quarantine.
+#[test]
+fn non_rust_clean_open_adopts_persisted_saved_bytes_only() -> Result<(), String> {
+    let never_analyzed = |path: &str, text: &str| -> Result<(Uri, DocumentState), String> {
+        let uri = test_uri(&format!("file://{path}"))?;
+        let mut state = clean_document_state(&uri, text);
+        state.path = PathBuf::from(path);
+        state.analyzed_saved_digest = None;
+        state.analyzed_input_identity = None;
+        if state.refresh_quarantine() != QuarantineTransition::Entered {
+            return Err(format!("{path} must start quarantined as never analyzed"));
+        }
+        Ok((uri, state))
+    };
+    let is_quarantined = |store: &DocumentStore, uri: &Uri| {
+        store
+            .state_for_uri(uri)
+            .is_some_and(DocumentState::is_quarantined)
+    };
+
+    let mut store = DocumentStore::default();
+    let (python, state) = never_analyzed("/workspace/tests/test_utils.py", "def test(): pass\n")?;
+    store.documents.insert(python.clone(), state);
+    if !store.adopt_persisted_non_rust_identity(&python, Some("input:7".to_string())) {
+        return Err("a clean Python open must adopt its persisted bytes".to_string());
+    }
+    let Some(state) = store.state_for_uri(&python) else {
+        return Err("expected the Python document state".to_string());
+    };
+    if state.is_quarantined()
+        || state.analyzed_saved_digest.as_deref() != Some(digest_of("def test(): pass\n").as_str())
+        || state.analyzed_input_identity.as_deref() != Some("input:7")
+    {
+        return Err("adoption must clear quarantine and record the saved basis".to_string());
+    }
+
+    let (typescript, mut state) =
+        never_analyzed("/workspace/src/util.ts", "export const a = 1;\n")?;
+    state.text = "export const a = 2;\n".to_string();
+    store.documents.insert(typescript.clone(), state);
+    if store.adopt_persisted_non_rust_identity(&typescript, None)
+        || !is_quarantined(&store, &typescript)
+    {
+        return Err("a buffer that differs from the saved bytes must stay quarantined".to_string());
+    }
+
+    let (unreadable, mut state) = never_analyzed("/workspace/src/gone.ts", "x\n")?;
+    state.saved_digest = None;
+    store.documents.insert(unreadable.clone(), state);
+    if store.adopt_persisted_non_rust_identity(&unreadable, None)
+        || !is_quarantined(&store, &unreadable)
+    {
+        return Err("an unreadable saved identity must stay quarantined".to_string());
+    }
+
+    let (rust, state) = never_analyzed("/workspace/src/lib.rs", "fn saved() {}")?;
+    store.documents.insert(rust.clone(), state);
+    if store.adopt_persisted_non_rust_identity(&rust, None) || !is_quarantined(&store, &rust) {
+        return Err("a Rust path keeps the producer-captured digest route".to_string());
+    }
+    Ok(())
+}
+
 #[test]
 fn save_lifts_quarantine_when_buffer_matches_analyzed_saved_content() -> Result<(), String> {
     let uri = test_uri("file:///workspace/src/lib.rs")?;

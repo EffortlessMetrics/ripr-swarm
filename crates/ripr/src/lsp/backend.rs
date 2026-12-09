@@ -4389,22 +4389,49 @@ impl Backend {
     /// Rust file the snapshot already analyzed byte-for-byte, so reopening an
     /// unchanged file does not quarantine it as never analyzed. Returns
     /// whether the document is now clean.
+    ///
+    /// A non-Rust file has no producer-captured byte commitment: the Python
+    /// and TypeScript adapters read persisted bytes, and a refresh records an
+    /// open non-Rust document's persisted saved digest as its analyzed basis
+    /// (`pending_analyzed_digests`). A clean open after that refresh committed
+    /// gets the same basis, so an unchanged Python or TypeScript file the
+    /// user opens is not paused as never analyzed (#18070). A disk change to
+    /// it reaches the session as a watched-file event and a refresh; while a
+    /// refresh is running or queued the open keeps the quarantine, because
+    /// that refresh may read bytes the committed snapshot did not.
     fn adopt_committed_snapshot_for_clean_open(&self, uri: &Uri) -> bool {
         let committed = self.latest_analysis.lock().ok().and_then(|latest| {
             let snapshot = latest.as_ref()?;
             let relative = super::uri::file_uri_relative_to_root(&snapshot.root, uri)?;
-            let digest = snapshot.rust_consumed_sources.digest(&relative)?;
-            Some((digest, snapshot.input_identity_id()))
+            let basis = if relative
+                .extension()
+                .is_some_and(|extension| extension == "rs")
+            {
+                CommittedOpenBasis::RustConsumed(snapshot.rust_consumed_sources.digest(&relative)?)
+            } else {
+                CommittedOpenBasis::PersistedNonRust
+            };
+            Some((basis, snapshot.input_identity_id()))
         });
-        let Some((digest, input_identity)) = committed else {
+        let Some((basis, input_identity)) = committed else {
             return false;
         };
+        if matches!(basis, CommittedOpenBasis::PersistedNonRust)
+            && self.refresh_scheduler.has_active_or_pending()
+        {
+            return false;
+        }
         self.quarantine
             .documents
             .lock()
             .ok()
-            .is_some_and(|mut documents| {
-                documents.adopt_committed_identity(uri, &digest, input_identity)
+            .is_some_and(|mut documents| match basis {
+                CommittedOpenBasis::RustConsumed(digest) => {
+                    documents.adopt_committed_identity(uri, &digest, input_identity)
+                }
+                CommittedOpenBasis::PersistedNonRust => {
+                    documents.adopt_persisted_non_rust_identity(uri, input_identity)
+                }
             })
     }
 
@@ -10810,6 +10837,15 @@ fn disk_path_may_be_remote(path: &Path) -> bool {
         let _ = path;
         false
     }
+}
+
+/// The analyzed basis a clean `didOpen` may adopt from the committed snapshot
+/// (#18070): a Rust path's producer-captured digest, or, for a non-Rust path,
+/// its persisted saved bytes, the basis a refresh records for an open
+/// non-Rust document.
+enum CommittedOpenBasis {
+    RustConsumed(String),
+    PersistedNonRust,
 }
 
 type DiskEqualityDigestCache = Mutex<BTreeMap<PathBuf, (DiskContentStatKey, Option<String>)>>;

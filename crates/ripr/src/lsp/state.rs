@@ -2815,6 +2815,41 @@ impl DocumentStore {
         state.quarantine.is_none()
     }
 
+    /// Adopt the persisted saved digest as the analyzed identity of a
+    /// just-opened non-Rust document whose buffer equals those saved bytes
+    /// (#18070). This is the basis `pending_analyzed_digests` records for an
+    /// open non-Rust document at refresh time; the caller has already checked
+    /// that a committed snapshot exists and no refresh is in flight. Returns
+    /// `false`, leaving the state untouched, for a Rust path, an unreadable
+    /// saved identity, an unknown buffer authority, or a buffer that differs
+    /// from the saved bytes.
+    pub(super) fn adopt_persisted_non_rust_identity(
+        &mut self,
+        uri: &Uri,
+        input_identity: Option<String>,
+    ) -> bool {
+        let Some(mut state) = self.documents.get_mut(uri) else {
+            return false;
+        };
+        let Some(saved) = state.saved_digest.clone() else {
+            return false;
+        };
+        if state
+            .path
+            .extension()
+            .is_some_and(|extension| extension == "rs")
+            || state.buffer_authority_unknown
+            || state.buffer_digest() != saved
+        {
+            return false;
+        }
+        state.analyzed_saved_digest = Some(saved);
+        state.saved_after_analysis = false;
+        state.analyzed_input_identity = input_identity;
+        state.refresh_quarantine();
+        state.quarantine.is_none()
+    }
+
     pub(super) fn change(
         &mut self,
         params: DidChangeTextDocumentParams,
