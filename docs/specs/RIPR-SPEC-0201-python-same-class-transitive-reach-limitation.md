@@ -69,9 +69,10 @@ After the Python classifier returns `ExposureClass::NoStaticPath` with empty
    framework runs counts as one in the test body: an attribute that the hook
    binds once to a construction of the class (`self.parser = Parser()` in a
    unittest `setUp`, the receivers of #9417) and that the test body does not
-   rebind; a call of a class method on that attribute path is an entry call
-   (#18160). pytest never runs `setUp` on a plain class, so it constructs
-   nothing there.
+   rebind, whether or not the test then uses the attribute; a call of a
+   class method on that attribute path is an entry call too (#18160). As in
+   the body, the witness names the smallest entry name. pytest never runs
+   `setUp` on a plain class, so it constructs nothing there.
 
 Nested functions, lambdas, `@staticmethod` bodies, `getattr`, `super()`, and
 non-receiver attributes are not edges. A same-named class imported from another

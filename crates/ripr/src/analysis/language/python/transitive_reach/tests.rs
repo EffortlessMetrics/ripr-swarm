@@ -539,9 +539,10 @@ class Table:
 
 const SETUP_TABLE_TESTS: &str = "import unittest\nfrom src.table import Table\n\n\nclass TestTable(unittest.TestCase):\n    def setUp(self):\n        self.table = Table()\n\n    def test_render(self):\n        self.assertEqual(self.table.__rich_console__(None, None), 1)\n";
 
-/// #18160: a unittest `setUp` that builds the owner's class makes the test's
-/// call on that attribute an entry call, as `table = Table()` in the body
-/// does (jmespath's `self.parser = parser.Parser()`).
+/// #18160: a unittest `setUp` that builds the owner's class constructs it for
+/// the test, as `table = Table()` in the body does (jmespath's
+/// `self.parser = parser.Parser()`). The witness keeps the smallest entry
+/// name, so the class (`Table` sorts before `__rich_console__`) is named.
 #[test]
 fn setup_hook_construction_and_attribute_call_names_limitation() -> Result<(), String> {
     let finding = padding_finding(SETUP_TABLE_TESTS)?;
@@ -550,8 +551,8 @@ fn setup_hook_construction_and_attribute_call_names_limitation() -> Result<(), S
         finding
             .evidence
             .iter()
-            .any(|line| line.contains("entry `__rich_console__`")),
-        "the setUp receiver's method call should be the entry: {:?}",
+            .any(|line| line.contains("entry `Table`")),
+        "the setUp construction should be the entry: {:?}",
         finding.evidence
     );
     Ok(())
