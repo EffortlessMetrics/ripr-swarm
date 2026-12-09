@@ -1113,7 +1113,10 @@ module-qualified call or a result local that is an asserted operand
 `await f(..)` or `await(f(..))`, which hands back the value its body returned.
 Balanced parentheses also preserve a synchronous result, as in
 `result = (f(..))`; tuple construction and boolean fallbacks do not, #14803 and #14846); `changed_sink_token` from the changed-line token
-delta; `direct` through the channel a changed write reaches (rule 17);
+delta (when a control-flow edit adds no token, the line's tokens stand in for
+the delta, minus the owner's parameter names: a test local or a pass-through
+field such as `e.doc` for `self.doc = doc` matches a parameter name without
+observing which branch ran, #17434); `direct` through the channel a changed write reaches (rule 17);
 else `orthogonal`. A free-function owner's identity, delta-token and
 effect-channel credit need module identity. An empty owner or changed-sink token
 set does not itself establish observation. All owners, including `<module>` and
