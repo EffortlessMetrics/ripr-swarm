@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "atomic_file"))]
 use super::{
     CreateNewError, STALE_TEMP_GRACE, TEMP_FILE_SEQUENCE, create_new, is_stranded_temp_name,
     sweep_stale_temp_files, write, write_cache,

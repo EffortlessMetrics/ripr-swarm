@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::tests"))]
 use super::*;
 use std::fs;
 

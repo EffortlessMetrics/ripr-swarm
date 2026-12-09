@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "repair_card_budget"))]
 use super::*;
 use crate::domain::{
     CardCurrentnessGoal, EditCageGoal, FixInstructionState, FixInstructionSummary,

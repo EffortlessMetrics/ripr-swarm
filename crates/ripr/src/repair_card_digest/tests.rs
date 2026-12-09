@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "repair_card_digest"))]
 use super::*;
 use crate::domain::{
     FixInstructionState, REPAIR_CARD_CLAIM_BOUNDARY, REPAIR_CARD_SCHEMA_VERSION,

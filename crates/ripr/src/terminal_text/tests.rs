@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "terminal_text"))]
 use super::{json_terminal_safe, single_line, terminal_safe};
 
 #[test]
