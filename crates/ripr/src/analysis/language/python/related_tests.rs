@@ -573,7 +573,25 @@ pub(super) fn helper_owner_call_candidates_indexed<'a>(
         } else if !helper_owner_is_unique_top_level_function(owner, owners) {
             return Vec::new();
         } else {
-            (module_function_callers(owner, owners), true)
+            let mut callers = module_function_callers(owner, owners);
+            // A method that bare-calls the helper is reached through the
+            // operators of its class too: `Version(1) < Version(2)` runs
+            // `__lt__`, which calls `self.compare`, which calls `_cmp`
+            // (#17472). Its same-class dunder entries are callers on the
+            // same path, after every direct caller.
+            let mut dunders: Vec<(&PythonOwner, bool)> = Vec::new();
+            for (caller, crossed) in &callers {
+                for dunder in dunder_entry_callers(caller, owners, by_class).unwrap_or_default() {
+                    if !callers.iter().any(|(seen, _)| std::ptr::eq(*seen, dunder))
+                        && !dunders.iter().any(|(seen, _)| std::ptr::eq(*seen, dunder))
+                    {
+                        dunders.push((dunder, *crossed));
+                    }
+                }
+            }
+            callers.extend(dunders);
+            callers.sort_by_key(|(_, crossed)| *crossed);
+            (callers, true)
         };
     let mut found =
         helper_candidates_from_callers(owner, callers, all_tests, dunder_module_helper, owners);
