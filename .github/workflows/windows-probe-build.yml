@@ -25,3 +25,10 @@ jobs:
           name: ripr-windows-exe
           path: target/release/ripr.exe
           retention-days: 14
+      - name: Windows-only unit tests for the change
+        continue-on-error: true
+        shell: bash
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_PROFILE_TEST_DEBUG: "0"
+        run: cargo test -p ripr --lib --locked -- replace_retry file_write

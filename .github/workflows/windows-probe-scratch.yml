@@ -4,7 +4,7 @@ name: windows probe scratch
 on:
   push:
     branches: [claude/windows-probe-scratch-p3bum8]
-    paths: ['scratch/winprobe/*.py']
+    paths: ['scratch/winprobe/TRIGGER']
 permissions:
   contents: read
   actions: read
