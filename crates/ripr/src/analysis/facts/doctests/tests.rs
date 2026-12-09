@@ -791,10 +791,73 @@ fn a_test_gate_resolves_with_test_as_the_build_flag() {
             expected,
             "{attribute}"
         );
+        // Without the native-host marker no target negation resolves.
+        assert!(
+            !test_gate_is_default_enabled("#[cfg(not(target_family = \"wasm\"))]", Some(&defaults)),
+            "{attribute}"
+        );
         assert!(
             !test_gate_is_default_enabled(attribute, None),
             "no manifest authority: {attribute}"
         );
+    }
+}
+
+#[test]
+fn a_test_gate_negating_a_non_host_target_resolves_on_a_native_host_build() {
+    use super::{NATIVE_HOST_TEST_BUILD, test_gate_is_default_enabled};
+    use std::collections::BTreeSet;
+    let native: BTreeSet<String> = ["a", NATIVE_HOST_TEST_BUILD]
+        .iter()
+        .map(|name| name.to_string())
+        .collect();
+    let configured: BTreeSet<String> = ["a"].iter().map(|name| name.to_string()).collect();
+    for (attribute, expected) in [
+        ("#[cfg(not(target_family = \"wasm\"))]", true),
+        ("#[cfg(not(target_arch = \"wasm32\"))]", true),
+        ("#[cfg(not(target_arch = \"wasm64\"))]", true),
+        (
+            "#![cfg(not(any(target_arch = \"wasm32\", target_arch = \"wasm64\")))]",
+            true,
+        ),
+        (
+            "#[cfg(not(all(target_arch = \"wasm32\", target_os = \"unknown\")))]",
+            true,
+        ),
+        (
+            "#[cfg(all(test, feature = \"a\", not(target_family = \"wasm\")))]",
+            true,
+        ),
+        // Only predicates false on every native host are negated.
+        ("#[cfg(target_family = \"wasm\")]", false),
+        ("#[cfg(not(unix))]", false),
+        ("#[cfg(not(windows))]", false),
+        ("#[cfg(not(target_os = \"linux\"))]", false),
+        ("#[cfg(not(target_family = \"unix\"))]", false),
+        ("#[cfg(not(any(target_arch = \"wasm32\", unix)))]", false),
+        ("#[cfg(not(target_family = \"wasm\", unix))]", false),
+        ("#[cfg(not(not(target_family = \"wasm\")))]", false),
+        ("#[cfg(not(feature = \"absent\"))]", false),
+        ("#[cfg(not(target_family = wasm))]", false),
+        ("#[cfg_attr(not(target_family = \"wasm\"), ignore)]", false),
+        // The marker is not a feature a gate can name.
+        ("#[cfg(feature = \"cfg(native host build)\")]", false),
+    ] {
+        assert_eq!(
+            test_gate_is_default_enabled(attribute, Some(&native)),
+            expected,
+            "{attribute}"
+        );
+        assert!(
+            expected || !test_gate_is_default_enabled(attribute, Some(&configured)),
+            "{attribute}"
+        );
+        if attribute.contains("not(") && !attribute.contains("feature") {
+            assert!(
+                !test_gate_is_default_enabled(attribute, Some(&configured)),
+                "a configured target build resolves no negation: {attribute}"
+            );
+        }
     }
 }
 

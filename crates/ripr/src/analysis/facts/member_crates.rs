@@ -143,6 +143,9 @@ pub(crate) struct MemberCrates {
     /// Per source directory: the crate names its nearest package binds to a
     /// registry or git dependency (#16078).
     foreign_dependencies: Arc<Mutex<BTreeMap<PathBuf, Arc<ForeignDependencies>>>>,
+    /// Whether a plain `cargo test` at the root builds for the host, read
+    /// once per analysis (#17399).
+    native_host_test_build: Arc<OnceLock<bool>>,
 }
 
 impl MemberCrates {
@@ -159,6 +162,7 @@ impl MemberCrates {
             declared_test_only_entries: Arc::default(),
             custom_lib_roots: Arc::default(),
             foreign_dependencies: Arc::default(),
+            native_host_test_build: Arc::default(),
         }
     }
 
@@ -1171,7 +1175,13 @@ impl MemberCrates {
         let root = lexical(self.root.as_ref()?);
         let file = lexical(&root.join(file));
         let (package, _) = nearest_package_snapshot(&root, file.parent()?, true)?;
-        self.package_default_features(&package)
+        let mut features = self.package_default_features(&package)?;
+        if *self.native_host_test_build.get_or_init(|| {
+            !crate::analysis::workspace::cargo_configuration_may_select_a_target(&root)
+        }) {
+            features.insert(crate::analysis::facts::NATIVE_HOST_TEST_BUILD.to_string());
+        }
+        Some(features)
     }
 
     /// The closure of `package`'s `[features] default = [..]`; see
