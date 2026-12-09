@@ -1307,7 +1307,7 @@ owner = "ci"
 surface = "ci"
 classification = "tooling"
 reason = "#4988: EM CI requires a Bash result script; bounded jq policy consumes the centrally authenticated product import without Cargo bootstrap, another uploader or native-auth implementation."
-# The example executes the Linux/Bash contract. The result-policy target
+# The example's `linux_shell_tests` execute the Linux/Bash contract. The result-policy target
 # also retains static controls on macOS, so its Unix applicability is kept.
 covered_by = []
 covered_by_unix = ["cargo test -p xtask --test contabo_result_policy"]
