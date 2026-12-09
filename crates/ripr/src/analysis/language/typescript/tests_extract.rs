@@ -5763,21 +5763,26 @@ impl UnextractedTestFinder<'_> {
         self.undefined_bound == 0
     }
 
-    /// A bare `test(...)`/`it(...)` whose name a relative import binds (`import
-    /// { test } from '..'`) and whose first argument is a function, not a
-    /// title: superstruct's `test/typings/*.ts` type checks call a local no-op
-    /// `test<T>((x) => ...)` helper that no runner collects (#18335). It is
-    /// not a registration the extractor dropped, so it must not mark the whole
-    /// run partial. A runner import, a global `test`, a member callee
-    /// (`test.each`), a titled call and a name a parameter rebinds all keep
-    /// the disclosure. Residual: a relative module that re-exports a runner's
-    /// `test` and is called without a title (node:test and AVA allow it) is not
-    /// disclosed; reading that module would make the verdict depend on
-    /// another file's bytes, which the per-file fact cache forbids.
+    /// A bare generic `test<T>(...)`/`it<T>(...)` whose name a relative import
+    /// binds (`import { test } from '..'`) and whose first argument is a
+    /// function, not a title: superstruct's `test/typings/*.ts` type checks
+    /// call a local no-op `test<T>((x) => ...)` helper that no runner collects
+    /// (#18335). It is not a registration the extractor dropped, so it must
+    /// not mark the whole run partial. A runner import, a global `test`, a
+    /// re-export-only spelling, a member callee (`test.each`), a titled call,
+    /// a call without type arguments and a name a parameter rebinds all keep
+    /// the disclosure. The type arguments are what separate a type-level check
+    /// from a relative module that re-exports a title-optional runner
+    /// (node:test, AVA): their title-less `test(fn)` signatures take none, so
+    /// that shape stays disclosed without reading the other module, which the
+    /// per-file fact cache forbids.
     fn title_less_call_of_local_helper(&self, call: &oxc_ast::ast::CallExpression<'_>) -> bool {
         let Expression::Identifier(callee) = &call.callee else {
             return false;
         };
+        if call.type_arguments.is_none() {
+            return false;
+        }
         let title_less = matches!(
             call.arguments.first(),
             Some(Argument::ArrowFunctionExpression(_) | Argument::FunctionExpression(_))

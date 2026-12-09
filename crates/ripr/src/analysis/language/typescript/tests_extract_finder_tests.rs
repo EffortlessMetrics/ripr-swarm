@@ -237,9 +237,9 @@ fn title_less_call_of_a_relatively_imported_helper_is_not_a_partial_extraction_g
     let file = Path::new("test/typings/any.ts");
     for source in [
         "import { assert, any } from '../../src'\nimport { test } from '..'\n\ntest<any>((x) => {\n  assert(x, any())\n  return x\n})\n",
-        "import { test } from '../helpers'\ntest(function (x: number) { return x })\n",
-        "import test from './check'\ntest((x: number) => x)\n",
-        "const { it } = require('./local')\nit(() => 1)\n",
+        "import { test } from '../helpers'\ntest<number>(function (x: number) { return x })\n",
+        "import test from './check'\ntest<number>((x: number) => x)\n",
+        "const { it } = require('./local')\nit<number>(() => 1)\n",
     ] {
         let tests = extract_tests(file, source);
         assert!(tests.is_empty(), "no runner test is registered: {tests:?}");
@@ -251,22 +251,29 @@ fn title_less_call_of_a_relatively_imported_helper_is_not_a_partial_extraction_g
 }
 
 /// The exemption is narrow: a title-less call of a runner's or the global
-/// `test`, a titled call of the relative helper, a namespace import and a
-/// non-relative path alias keep the disclosure.
+/// `test`, a titled call of the relative helper, a namespace import, a
+/// non-relative path alias, a re-export-only spelling and a call without
+/// type arguments keep the disclosure.
 #[test]
 fn title_less_runner_or_titled_helper_calls_stay_partial_extraction_gaps() {
     let file = Path::new("test/typings/any.ts");
     for source in [
         // Global runner, no import.
-        "test((x) => {\n  return x\n})\n",
+        "test<number>((x) => {\n  return x\n})\n",
         // Runner import.
-        "import { test } from 'node:test'\ntest(() => {\n  return 1\n})\n",
+        "import { test } from 'node:test'\ntest<number>(() => {\n  return 1\n})\n",
         // Titled call of the relative helper inside an unwalked loop.
         "import { test } from '..'\nfor (const r of rows) {\n  test('row', () => {})\n}\n",
         // A namespace import binds a module object, not the helper.
-        "import * as test from './h'\ntest(() => {\n  return 1\n})\n",
+        "import * as test from './h'\ntest<number>(() => {\n  return 1\n})\n",
+        // A relative module may re-export a title-optional runner
+        // (`export { test } from 'node:test'`); without type arguments the
+        // call is not a type-level check.
+        "import { test } from './runner'\ntest(() => {\n  return 1\n})\n",
+        // A graph-only re-export binds nothing; the call is the global runner.
+        "export { helper as test } from './helper'\ntest<number>(() => {\n  return 1\n})\n",
         // An unresolved path alias is not provably relative.
-        "import { test } from '~/helpers'\ntest(() => {\n  return 1\n})\n",
+        "import { test } from '~/helpers'\ntest<number>(() => {\n  return 1\n})\n",
     ] {
         let tests = extract_tests(file, source);
         assert!(
