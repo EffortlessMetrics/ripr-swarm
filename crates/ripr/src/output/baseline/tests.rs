@@ -586,20 +586,24 @@ fn baseline_create_refuses_a_config_error_gate_decision() -> Result<(), String> 
     // a config_error decision with no decisions; it must not become an empty
     // baseline.
     let config_error = r#"{"schema_version":"0.1","mode":"calibrated-gate","status":"config_error","decisions":[]}"#;
-    let message =
-        match baseline_create_report_from_gate_decision_json("gate.json", "unix_ms:8", config_error)
-        {
-            Ok(_) => return Err("a config_error decision must be refused".to_string()),
-            Err(message) => message,
-        };
+    let message = match baseline_create_report_from_gate_decision_json(
+        "gate.json",
+        "unix_ms:8",
+        config_error,
+    ) {
+        Ok(_) => return Err("a config_error decision must be refused".to_string()),
+        Err(message) => message,
+    };
     assert!(message.starts_with(
         "refusing to baseline gate.json: its gate decision has status `config_error`"
     ));
     assert!(message.contains("rerun `ripr gate evaluate`"));
 
     // A completed run with no decisions still writes an empty baseline.
-    let advisory = r#"{"schema_version":"0.1","mode":"visible-only","status":"advisory","decisions":[]}"#;
-    let report = baseline_create_report_from_gate_decision_json("gate.json", "unix_ms:9", advisory)?;
+    let advisory =
+        r#"{"schema_version":"0.1","mode":"visible-only","status":"advisory","decisions":[]}"#;
+    let report =
+        baseline_create_report_from_gate_decision_json("gate.json", "unix_ms:9", advisory)?;
     assert_eq!(super::baseline_entry_count(&report), 0);
     Ok(())
 }
