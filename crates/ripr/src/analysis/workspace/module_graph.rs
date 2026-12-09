@@ -448,14 +448,20 @@ pub(crate) fn target_manifest_directories(workspace_root: &Path) -> Option<Vec<P
 /// Whether a symlink with canonical `target` can neither hide a manifest nor
 /// alias a Rust source from the complete including-targets listing.
 ///
+/// Only a link to a directory can be inert: a file link's own name decides
+/// what Cargo reads through it (`sub/Cargo.toml -> ../tmpl/sub.toml` is a
+/// package manifest, `src/extra.rs -> ../notes/extra.txt` a Rust source),
+/// and neither name is listed (#17720 review).
+///
 /// The walk never follows symlinks, so a listed path has no symlink below
 /// the root and its canonical spelling is the canonical root joined with its
-/// relative path. A target inside the root (and outside any `.git`) was
-/// therefore walked under its own spelling; when no listed manifest or Rust
-/// file lies at or below it, the link adds no manifest owner and no other
-/// spelling of a Rust file. ripgrep's `HomebrewFormula -> pkg/brew` is such
-/// a link. A target outside the root, or one holding a manifest or Rust
-/// file, keeps the inventory open.
+/// relative path. A directory target inside the root (and outside any
+/// `.git`) was therefore walked under its own spelling; when no listed
+/// manifest or Rust file lies at or below it, every path through the link
+/// names a file that is neither, so the link adds no manifest owner and no
+/// spelling of a Rust file. ripgrep's `HomebrewFormula -> pkg/brew` is such a
+/// link. A file target, a target outside the root, or one holding a manifest
+/// or Rust file keeps the inventory open.
 fn symlink_is_inert_for_rust_targets(
     target: &Path,
     listing: &WorkspaceListing,
@@ -468,7 +474,7 @@ fn symlink_is_inert_for_rust_targets(
     if relative
         .components()
         .any(|component| component.as_os_str() == ".git")
-        || target.file_name().is_some_and(|name| name == "Cargo.toml")
+        || !std::fs::metadata(target).is_ok_and(|metadata| metadata.is_dir())
     {
         return false;
     }

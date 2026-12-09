@@ -1313,6 +1313,21 @@ fn only_inert_in_root_symlinks_keep_the_library_inventory_closed() -> Result<(),
             Some("brew/../src/lib.rs"),
             false,
         ),
+        // A file link's own name decides what Cargo reads (#17720 review):
+        // a member manifest or a Rust source the walk never lists.
+        (
+            "sub/Cargo.toml",
+            PathBuf::from("pkg/brew/sub.toml"),
+            None,
+            false,
+        ),
+        (
+            "fuzz/extra.rs",
+            PathBuf::from("pkg/brew/extra.txt"),
+            None,
+            false,
+        ),
+        ("notes.txt", PathBuf::from("pkg/brew/rg.rb"), None, false),
     ] {
         let manifest = match lib {
             Some(path) => {
@@ -1323,12 +1338,18 @@ fn only_inert_in_root_symlinks_keep_the_library_inventory_closed() -> Result<(),
         let root = temp_workspace(
             "inert-symlink-inventory",
             &[
-                ("Cargo.toml", "[workspace]\nmembers=['demo','fuzz']\n"),
+                ("Cargo.toml", "[workspace]\nmembers=['demo','fuzz','sub']\n"),
                 ("demo/Cargo.toml", &manifest),
                 ("demo/src/lib.rs", ""),
                 ("fuzz/Cargo.toml", fuzz),
                 ("fuzz/parse.rs", ""),
                 ("pkg/brew/rg.rb", "class Rg < Formula\nend\n"),
+                (
+                    "pkg/brew/sub.toml",
+                    "[package]\nname='sub'\nversion='0.0.0'\n[lib]\npath='../fuzz/parse.rs'\n",
+                ),
+                ("pkg/brew/extra.txt", "pub fn extra() {}\n"),
+                ("sub/.keep", ""),
             ],
         )?;
         let link_path = if lib.is_some() {
