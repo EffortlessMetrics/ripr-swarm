@@ -8749,6 +8749,50 @@ fn an_unresolvable_callee_fails_closed() {
     ));
 }
 
+/// #18003 re-review: a crate `new` that builds with `Vec::new()` must not
+/// make every call named `new` resolve to itself and read as unresolved.
+#[test]
+fn a_call_resolves_by_its_path_qualifier_not_its_bare_name() {
+    let lib: &[(&str, &str)] = &[
+        (
+            "Bag::new",
+            "fn new() -> Self { Self { items: Vec::new() } }",
+        ),
+        ("new", "fn new() -> Self { Self { items: Vec::new() } }"),
+        (
+            "mk",
+            "fn mk(v: u32) -> Vec<u32> { let mut o = Vec::new(); o.push(v); o }",
+        ),
+        ("make", "fn make() -> Bag { Bag::new() }"),
+    ];
+    let ok = |lines: &str| twin_independent(lines, "d", lib, &["c"]);
+    assert!(ok("    let mut d = Bag::new();\n    d.items.push(21);"));
+    assert!(ok("    let d = Bag { items: mk(21) };"));
+    assert!(ok("    let d = make();"));
+    assert!(ok("    let d = Vec::<u32>::new();"));
+    assert!(ok("    let d = String::from(\"x\");"));
+    // A trait path or method named like the std call still resolves by name.
+    let dependent: &[(&str, &str)] = &[
+        ("Fill::push", "fn push(&mut self, x: u32) { self.add(x) }"),
+        ("push", "fn push(&mut self, x: u32) { self.add(x) }"),
+        ("extend", "fn extend(&mut self, x: u32) { self.add(x) }"),
+    ];
+    assert!(!twin_independent(
+        "    let mut d = Bag::new();\n    Fill::push(&mut d, 1);",
+        "d",
+        dependent,
+        &["c"]
+    ));
+    assert!(!twin_independent(
+        "    let mut d = Bag::new();\n    d.extend(1);",
+        "d",
+        dependent,
+        &["c"]
+    ));
+    // A local named like a longer callee does not hide it (`let dx`).
+    assert!(ok("    let dx = 1;\n    let d = make();"));
+}
+
 #[test]
 fn a_helper_that_names_the_owner_as_a_pointer_is_unresolved() {
     let lib: &[(&str, &str)] = &[

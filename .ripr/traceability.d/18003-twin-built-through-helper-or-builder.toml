@@ -5,6 +5,7 @@ id = "RIPR-SPEC-0228"
 tests = [
   "crates/ripr/src/analysis/classify/reveal/tests.rs::a_twin_built_without_the_owner_is_independent",
   "crates/ripr/src/analysis/classify/reveal/tests.rs::a_twin_built_through_the_owner_out_of_sight_is_unresolved",
+  "crates/ripr/src/analysis/classify/reveal/tests.rs::a_call_resolves_by_its_path_qualifier_not_its_bare_name",
   "crates/ripr/src/analysis/classify/reveal/tests.rs::a_same_named_method_on_another_type_does_not_hide_a_twin",
   "crates/ripr/src/analysis/classify/reveal/tests.rs::an_unresolvable_callee_fails_closed",
   "crates/ripr/src/analysis/classify/reveal/tests.rs::a_helper_that_names_the_owner_as_a_pointer_is_unresolved",

@@ -210,7 +210,12 @@ a single `.` or `::` path or field step is skipped). A pattern `let` that binds 
 closure or a `&mut` borrow handed to a call that reaches the owner (or to no
 call) refuses. A later shadowing `let` replaces an earlier owner-fed one, so
 `let d = Bag::with_items(..)` after an owner-fed `d` is judged by the new
-declaration. The owner is matched by method name, not by type: a same-named
+declaration. A call resolves by its path qualifier: a std-type path (`Vec::new()`,
+`String::from`, `Box::new`) is the std function and never a same-named crate body,
+a crate-type path (`Bag::new()`) resolves to that type's associated function, and
+a call already being judged adds nothing; a method call resolves by name, and a
+method called in a statement that touches the twin must itself never reach the
+owner. The owner is matched by method name, not by type: a same-named
 method of another type (`Other::add`) is a call of the owner's name inside a
 helper, so a helper that calls it refuses, and a binding of that type driven by
 `d.add(..)` is owner-fed by name (a pre-existing name-based limit; the class is

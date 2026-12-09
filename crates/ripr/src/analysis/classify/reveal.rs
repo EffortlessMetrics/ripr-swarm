@@ -167,7 +167,8 @@ pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
     /// lets a read through a method confirm a field-path collection write.
     pub(in crate::analysis) getter_reads_field: &'a dyn Fn(&str, &str, &str) -> bool,
     /// #18003: every same-crate function body (free or associated) with the
-    /// given name; empty when the crate declares none.
+    /// given name (`Type::name` limits it to that type's associated
+    /// functions); empty when the crate declares none.
     pub(in crate::analysis) callee_bodies: &'a dyn Fn(&str) -> Vec<String>,
     /// RIPR-SPEC-0228 keyed getter credit: whether the owner type's method
     /// `(type, getter, field)` looks its one argument up in that field path
@@ -1100,6 +1101,64 @@ struct TwinIndependence<'a> {
     body_cache: std::cell::RefCell<std::collections::BTreeMap<String, std::rc::Rc<Vec<String>>>>,
 }
 
+/// Std types whose associated functions (`Vec::new`) are never a crate body.
+fn twin_std_type(word: &str) -> bool {
+    matches!(
+        word,
+        "Vec"
+            | "String"
+            | "HashMap"
+            | "HashSet"
+            | "BTreeMap"
+            | "BTreeSet"
+            | "VecDeque"
+            | "Box"
+            | "Rc"
+            | "Arc"
+            | "Option"
+            | "Result"
+    )
+}
+
+/// The type a call's path names (`Bag` in `Bag::new(`, also through a
+/// turbofish `Vec::<u32>::new(`) when the identifier at `from` is
+/// path-qualified by a capitalized segment; module qualifiers and method
+/// receivers give `None` and resolve by name.
+fn twin_path_qualifier(text: &str, from: usize) -> Option<&str> {
+    let mut head = text[..from].trim_end().strip_suffix("::")?.trim_end();
+    if head.ends_with('>') {
+        let mut depth = 0usize;
+        let mut cut = None;
+        for (pos, ch) in head.char_indices().rev() {
+            match ch {
+                '>' => depth += 1,
+                '<' if depth == 1 => {
+                    cut = Some(pos);
+                    break;
+                }
+                '<' => depth -= 1,
+                _ => {}
+            }
+        }
+        head = head[..cut?]
+            .trim_end()
+            .strip_suffix("::")
+            .unwrap_or(&head[..cut?]);
+    }
+    let start = head
+        .char_indices()
+        .rev()
+        .take_while(|&(_, c)| twin_ident(c))
+        .last()
+        .map_or(head.len(), |(pos, _)| pos);
+    let segment = &head[start..];
+    segment
+        .chars()
+        .next()
+        .is_some_and(char::is_uppercase)
+        .then_some(segment)
+}
+
 /// Names with no declaration in the crate that are known not to run the
 /// owner: std constructors, conversions and collection mutators. Any other
 /// name without a resolvable body is unresolved.
@@ -1241,6 +1300,19 @@ impl TwinIndependence<'_> {
         if !self.escapes_independent(after_decl, binding) {
             return false;
         }
+        // A method called in a statement that touches the binding may run the
+        // owner (`d.extend(x)` with `fn extend(&mut self, x) { self.add(x) }`).
+        let method_free = after_decl.split(';').all(|stmt| {
+            !mentions(stmt, binding)
+                || twin_tokens(stmt).into_iter().all(|(from, to)| {
+                    let method = stmt[..from].trim_end().ends_with('.')
+                        && stmt[to..].trim_start().starts_with('(');
+                    !method || self.callee_owner_free(&stmt[from..to], None, 0)
+                })
+        });
+        if !method_free {
+            return false;
+        }
         self.rhs_independent(&rhs, depth)
     }
 
@@ -1282,7 +1354,9 @@ impl TwinIndependence<'_> {
                 .into_iter()
                 .rev()
                 .collect();
-            !name.is_empty() && !self.is_local(&name) && self.callee_owner_free(&name, 0)
+            !name.is_empty()
+                && !self.is_local(&name)
+                && self.callee_owner_free(&name, twin_path_qualifier(text, paren - name.len()), 0)
         })
     }
 
@@ -1290,7 +1364,15 @@ impl TwinIndependence<'_> {
     /// pointer), which hides the callee's body.
     fn is_local(&self, name: &str) -> bool {
         let masked = mask_comments_and_strings(&self.test.body);
-        masked.contains(&format!("let {name}")) || masked.contains(&format!("let mut {name}"))
+        ["let ", "let mut "].iter().any(|prefix| {
+            let needle = format!("{prefix}{name}");
+            masked.match_indices(&needle).any(|(at, _)| {
+                !masked[at + needle.len()..]
+                    .chars()
+                    .next()
+                    .is_some_and(twin_ident)
+            })
+        })
     }
 
     fn bodies(&self, name: &str) -> std::rc::Rc<Vec<String>> {
@@ -1304,23 +1386,53 @@ impl TwinIndependence<'_> {
         found
     }
 
-    /// Whether every same-crate function named `name` is free of an owner
-    /// call, itself and (two levels deeper) through the functions it calls.
-    /// A name with no resolvable body (an import alias, an external or
-    /// trait-provided function) is unresolved unless it is a std name. The
-    /// owner named as a bare path (a function pointer) counts as a call.
-    fn callee_owner_free(&self, name: &str, depth: usize) -> bool {
+    /// Whether every same-crate function a call to `name` can reach is free
+    /// of an owner call, itself and (two levels deeper) through the
+    /// functions it calls. `qualifier` is the type named in the call's path
+    /// (`Bag` in `Bag::new()`): a std type's function never maps to a crate
+    /// body, and a crate type resolves to its own associated functions
+    /// (falling back to every same-named function when none is declared on
+    /// it, as for a trait path). A name with no resolvable body (an import
+    /// alias, an external or trait-provided function) is unresolved unless it
+    /// is a std name. The owner named as a bare path (a function pointer)
+    /// counts as a call.
+    fn callee_owner_free(&self, name: &str, qualifier: Option<&str>, depth: usize) -> bool {
+        self.callee_owner_free_on(name, qualifier, depth, &mut Vec::new())
+    }
+
+    fn callee_owner_free_on(
+        &self,
+        name: &str,
+        qualifier: Option<&str>,
+        depth: usize,
+        stack: &mut Vec<String>,
+    ) -> bool {
         if name == self.owner {
             return false;
         }
-        let bodies = self.bodies(name);
+        if qualifier.is_some_and(twin_std_type) {
+            return true;
+        }
+        let key = match qualifier {
+            Some(ty) => format!("{ty}::{name}"),
+            None => name.to_string(),
+        };
+        // A call already being judged adds nothing new.
+        if stack.contains(&key) {
+            return true;
+        }
+        let mut bodies = self.bodies(&key);
+        if bodies.is_empty() && qualifier.is_some() {
+            bodies = self.bodies(name);
+        }
         if bodies.is_empty() {
             return twin_std_name(name);
         }
         if depth >= 2 {
             return false;
         }
-        bodies.iter().all(|body| {
+        stack.push(key);
+        let free = bodies.iter().all(|body| {
             let masked = mask_comments_and_strings(body);
             twin_tokens(&masked).into_iter().all(|(from, to)| {
                 let word = &masked[from..to];
@@ -1331,9 +1443,17 @@ impl TwinIndependence<'_> {
                     return false;
                 }
                 let called = masked[to..].trim_start().starts_with('(');
-                !called || self.callee_owner_free(word, depth + 1)
+                !called
+                    || self.callee_owner_free_on(
+                        word,
+                        twin_path_qualifier(&masked, from),
+                        depth + 1,
+                        stack,
+                    )
             })
-        })
+        });
+        stack.pop();
+        free
     }
 
     /// Whether a right-hand side is a struct literal, `vec![..]` or a call
@@ -1367,7 +1487,8 @@ impl TwinIndependence<'_> {
                 let qualified = before.ends_with("::");
                 // A call through a local (a closure) hides its body.
                 let local_callee = !method && !qualified && self.is_local(word);
-                return !local_callee && self.callee_owner_free(word, 0);
+                return !local_callee
+                    && self.callee_owner_free(word, twin_path_qualifier(rhs, from), 0);
             }
             // The owner named without a call is a function pointer.
             if word == self.owner {
