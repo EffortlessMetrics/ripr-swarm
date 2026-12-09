@@ -1,0 +1,20 @@
+name: js-doctor-scratch
+on:
+  push:
+    branches: ['claude/scratch-js-doctor-1796798075']
+permissions:
+  contents: read
+jobs:
+  lib:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - run: cargo test -p ripr --lib -- 'config::' 'cli::commands::' 'output::doctor' 'output::first_pr' 'lsp::'
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - run: cargo test -p ripr --test non_git_root_routes --test first_pr_nested_preview_project --test typescript_no_config_detection --test installed_python_typescript_journeys
+      - run: cargo test -p ripr --test cli_smoke -- doctor init first_pr
