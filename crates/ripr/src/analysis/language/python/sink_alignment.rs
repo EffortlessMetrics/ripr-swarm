@@ -412,14 +412,75 @@ pub(super) fn oracle_compares_whole_collection(oracle: &str) -> bool {
         {
             return true;
         }
-        // Expected first: `{…} == result`; the display is the whole left operand.
+        // Expected first: `{…} == result`; the display is the whole left operand
+        // and the right operand ends before a message, comment, boolean
+        // connective or conditional; a chained `==` observes only its middle.
         let left = left.trim();
         leading_literal_display(left).is_some_and(|display| {
             display.len() == left.len()
                 && !display_reads_other_data(display)
-                && operand_names_data(right)
+                && leading_operand(right).is_some_and(|operand| {
+                    leading_literal_display(operand).is_none()
+                        && operand_names_data(&strip_string_prefixes(operand))
+                })
         })
     })
+}
+
+/// The comparison operand `text` opens with: up to a depth-0 `,`, `;`,
+/// newline, `#` or ` and `. `None` when a depth-0 comparison follows
+/// (`a == b == c` compares only its middle operand) or an `or` / conditional
+/// tail lets the assertion pass without the equality.
+fn leading_operand(text: &str) -> Option<&str> {
+    let mut depth = 0usize;
+    for (i, c) in text.char_indices() {
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            _ if depth > 0 => {}
+            ',' | ';' | '\n' | '#' => return Some(text[..i].trim()),
+            '=' | '!' | '<' | '>' => return None,
+            ' ' => {
+                let rest = &text[i..];
+                // `== r or x` and `== r if c else d` need not hold.
+                if [" or ", " if ", " in ", " is ", " not "]
+                    .iter()
+                    .any(|word| rest.starts_with(word))
+                {
+                    return None;
+                }
+                if rest.starts_with(" and ") {
+                    return Some(text[..i].trim());
+                }
+            }
+            _ => {}
+        }
+    }
+    Some(text.trim())
+}
+
+/// `operand` without the `f`/`b`/`r`/`u` prefix letters of its (blanked)
+/// string literals, so a bare f-string does not read as named data.
+fn strip_string_prefixes(operand: &str) -> String {
+    let mut out = String::with_capacity(operand.len());
+    let mut word = String::new();
+    for c in operand.chars() {
+        if c.is_alphanumeric() || c == '_' {
+            word.push(c);
+            continue;
+        }
+        let is_prefix = (1..=2).contains(&word.len())
+            && word
+                .chars()
+                .all(|w| matches!(w.to_ascii_lowercase(), 'f' | 'b' | 'r' | 'u'));
+        if !(is_prefix && matches!(c, '"' | '\'')) {
+            out.push_str(&word);
+        }
+        word.clear();
+        out.push(c);
+    }
+    out.push_str(&word);
+    out
 }
 
 /// The balanced `{…}` / `[…]` display that `text` opens with, if any.

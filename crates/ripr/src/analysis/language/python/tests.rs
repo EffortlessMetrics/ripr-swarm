@@ -12145,6 +12145,28 @@ fn whole_collection_compare_reads_expected_first_display_too() {
     ));
     assert!(!oracle_compares_whole_collection("assert [1] != result"));
     assert!(!oracle_compares_whole_collection("assert [1] <= result"));
+    // The right operand ends at a message, comment or connective (#18369 review).
+    assert!(oracle_compares_whole_collection(
+        "assert {'a': 1} == build(), 'msg'"
+    ));
+    assert!(!oracle_compares_whole_collection(
+        "assert {'a': 1} == {'a': 1}, f'mismatch'"
+    ));
+    assert!(!oracle_compares_whole_collection(
+        "assert [1, 2] == [1, 2]  # compare build()"
+    ));
+    assert!(!oracle_compares_whole_collection(
+        "assert {'a': 1} == f'x' or build()"
+    ));
+    assert!(!oracle_compares_whole_collection(
+        "assert {'a': 1} == build() == other()"
+    ));
+    assert!(!oracle_compares_whole_collection(
+        "assert {'a': 1} == build() or ok"
+    ));
+    assert!(oracle_compares_whole_collection(
+        "assert {'a': 1} == build() and ok"
+    ));
 }
 
 #[test]
