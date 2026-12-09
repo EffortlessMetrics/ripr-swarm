@@ -26,7 +26,10 @@ fn scratch() -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-fn run_ripr(dir: &PathBuf, args: &[&str]) -> Result<Output, String> {
+fn run_ripr<S: AsRef<std::ffi::OsStr> + std::fmt::Debug>(
+    dir: &PathBuf,
+    args: &[S],
+) -> Result<Output, String> {
     Command::new(env!("CARGO_BIN_EXE_ripr"))
         .args(args)
         .current_dir(dir)
@@ -258,13 +261,7 @@ fn a_non_utf8_argument_is_refused_as_usage_not_a_panic() -> Result<(), String> {
         ],
         vec![OsString::from_vec(b"chec\xff".to_vec())],
     ] {
-        let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
-            .args(&args)
-            .current_dir(&dir)
-            .env("RUST_BACKTRACE", "1")
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|error| format!("failed to run ripr {args:?}: {error}"))?;
+        let output = run_ripr(&dir, &args)?;
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(2), "{args:?}: {stderr}");
         assert!(output.stdout.is_empty(), "{args:?}: stdout must stay empty");
