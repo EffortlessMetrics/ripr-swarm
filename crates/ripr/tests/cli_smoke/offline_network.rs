@@ -53,6 +53,10 @@ fn network_namespace_available() -> bool {
 }
 
 fn sealed_ripr(cwd: &Path, args: &[&str]) -> std::io::Result<Output> {
+    sealed_ripr_command(cwd, args).output()
+}
+
+fn sealed_ripr_command(cwd: &Path, args: &[&str]) -> Command {
     let ripr = env!("CARGO_BIN_EXE_ripr");
     let mut command = if network_namespace_available() {
         let mut command = Command::new("unshare");
@@ -66,7 +70,7 @@ fn sealed_ripr(cwd: &Path, args: &[&str]) -> std::io::Result<Output> {
         .current_dir(cwd)
         .env("RIPR_CACHE_DIR", "")
         .envs(NETWORK_SEAL);
-    command.output()
+    command
 }
 
 fn git(cwd: &Path, args: &[&str]) -> TestResult {
@@ -255,18 +259,13 @@ fn planted_promisor_transport_program_does_not_run() -> TestResult {
             &format!("touch '{marker_text}'; git-upload-pack"),
         ],
     )?;
-    let without_user_protocol_limit = |command: &mut Command| {
-        command
-            .current_dir(&clone)
-            .env_remove("GIT_ALLOW_PROTOCOL")
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_WORK_TREE");
-    };
-
-    let mut ripr = Command::new(env!("CARGO_BIN_EXE_ripr"));
-    ripr.args(["check", "--base", "HEAD~1"])
-        .env("RIPR_CACHE_DIR", "");
-    without_user_protocol_limit(&mut ripr);
+    // The seal's own `GIT_ALLOW_PROTOCOL=file` would stand in for the user's
+    // limit; without it ripr must supply its own. `file://` needs no network,
+    // so the rest of the seal stays.
+    let mut ripr = sealed_ripr_command(&clone, &["check", "--base", "HEAD~1"]);
+    ripr.env_remove("GIT_ALLOW_PROTOCOL")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE");
     let output = ripr.output()?;
     let stderr = text(&output.stderr);
     assert!(
@@ -278,14 +277,10 @@ fn planted_promisor_transport_program_does_not_run() -> TestResult {
 
     // Control: plain git in the same clone fetches the missing blob through
     // the planted program.
-    let mut plain = Command::new("git");
-    plain.args(["diff", "HEAD~1", "--", "src/lib.rs"]);
-    without_user_protocol_limit(&mut plain);
-    let control = plain.output()?;
+    git(&clone, &["diff", "HEAD~1", "--", "src/lib.rs"])?;
     assert!(
         marker.exists(),
-        "fixture premise: plain git must run the planted program: {}",
-        text(&control.stderr)
+        "fixture premise: plain git must run the planted program"
     );
     Ok(())
 }
