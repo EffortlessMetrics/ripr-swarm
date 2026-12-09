@@ -157,3 +157,18 @@ fn a_comment_inside_the_owner_keeps_the_same_class() -> Result<(), String> {
     assert_eq!(got, vec![ExposureClass::Exposed]);
     Ok(())
 }
+
+#[test]
+fn instanceof_credit_survives_a_line_comment_in_a_crlf_module() -> Result<(), String> {
+    let crlf = |text: &str| format!("// hi\n{text}").replace('\n', "\r\n");
+    let new = ERRORS_OLD.replace("status === 404", "404 === status");
+    let got = classes(
+        "src/errors.ts",
+        &crlf(ERRORS_OLD),
+        &crlf(&new),
+        "test/errors.test.ts",
+        ERRORS_TEST,
+    )?;
+    assert_eq!(got, vec![ExposureClass::Exposed]);
+    Ok(())
+}
