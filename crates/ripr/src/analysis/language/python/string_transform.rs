@@ -40,6 +40,15 @@ enum Step {
     Replace(String, String),
 }
 
+/// A changed line pair read as two chains over one parameter.
+struct ChangedChain {
+    param: String,
+    old_steps: Vec<Step>,
+    new_steps: Vec<Step>,
+    old_text: String,
+    new_text: String,
+}
+
 /// Evidence that every strong related call passes the chain's parameter a
 /// string both versions transform alike, or None.
 pub(super) fn python_string_transform_evidence(
@@ -58,7 +67,13 @@ pub(super) fn python_string_transform_evidence(
     {
         return None;
     }
-    let (param, old_steps, new_steps, old_text, new_text) = changed_chain(old_line, new_line)?;
+    let ChangedChain {
+        param,
+        old_steps,
+        new_steps,
+        old_text,
+        new_text,
+    } = changed_chain(old_line, new_line)?;
     if !owner
         .parameters
         .iter()
@@ -99,10 +114,7 @@ pub(super) fn python_string_transform_evidence(
 /// The parameter, both step lists and both spellings of a line pair whose
 /// only differing tokens are string literals and whose expression is a
 /// readable chain on both sides.
-fn changed_chain(
-    old_line: &str,
-    new_line: &str,
-) -> Option<(String, Vec<Step>, Vec<Step>, String, String)> {
+fn changed_chain(old_line: &str, new_line: &str) -> Option<ChangedChain> {
     let indent = |line: &str| line.len() - line.trim_start().len();
     if old_line.get(..indent(old_line)) != new_line.get(..indent(new_line)) {
         return None;
@@ -133,7 +145,13 @@ fn changed_chain(
     let (old_param, old_steps) = chain(&old_expr)?;
     let (new_param, new_steps) = chain(&new_expr)?;
     (old_param == new_param && !old_steps.is_empty() && old_steps != new_steps)
-        .then_some((old_param, old_steps, new_steps, old_text, new_text))
+        .then_some(ChangedChain {
+            param: old_param,
+            old_steps,
+            new_steps,
+            old_text,
+            new_text,
+        })
 }
 
 /// The root parameter and the steps applied to it, innermost first.
