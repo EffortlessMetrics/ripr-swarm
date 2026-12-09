@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "cli"))]
 #[test]
 fn review_comments_help_discloses_cooperative_budget_boundary() -> Result<(), String> {
     let text = super::help_text_for("review-comments").ok_or("missing review-comments help")?;

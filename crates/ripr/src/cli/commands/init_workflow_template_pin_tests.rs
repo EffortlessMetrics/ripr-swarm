@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "cli"))]
 use super::generated_workflow_template;
 use sha2::{Digest, Sha256};
 

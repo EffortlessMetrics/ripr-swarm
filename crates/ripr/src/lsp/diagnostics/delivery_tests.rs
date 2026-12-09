@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "lsp"))]
 use super::*;
 
 fn diagnostic(id: &str, line: u32) -> Diagnostic {

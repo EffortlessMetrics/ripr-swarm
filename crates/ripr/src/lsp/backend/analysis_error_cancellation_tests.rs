@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "lsp"))]
 use super::analysis_error_was_cancellation;
 use crate::analysis::cancellation::{AnalysisAbortKind, AnalysisCancellationToken};
 

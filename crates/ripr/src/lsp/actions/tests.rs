@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "lsp"))]
 use super::*;
 use crate::agent::command_specs::{agent_receipt_command_spec, agent_verify_command_spec};
 

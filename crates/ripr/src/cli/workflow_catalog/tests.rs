@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "cli"))]
 use super::{
     WORKFLOWS, WorkflowCatalogEntry, WorkflowNext, WorkflowResultFamily, WorkflowStep,
     render_workflow, render_workflow_listing, workflow_catalog, workflow_catalog_violations,

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "agent"))]
 use super::*;
 
 /// The restated fold must keep `output::path::fold_verbatim_for_host`'s

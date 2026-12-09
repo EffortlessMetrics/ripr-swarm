@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "cli"))]
 use super::*;
 use crate::config::CONFIG_FILE_NAME;
 use std::fs;

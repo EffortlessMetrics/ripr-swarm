@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "lsp"))]
 //! Ordinary production-path parity for the bounded diagnostic-budget claims.
 
 use super::*;

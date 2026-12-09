@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "cli"))]
 use super::super::tests::{
     args, copy_sample_workspace_to_temp, repo_root, unique_command_test_dir,
     unique_repo_relative_test_dir,
