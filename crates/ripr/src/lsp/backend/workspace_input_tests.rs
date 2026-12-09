@@ -110,7 +110,7 @@ fn typescript_detection_inputs_classify_like_the_detector() {
         "src/types.d.ts",
         "src/node_modules/p/i.ts",
         "src/vendor/lib.ts",
-        "lib/app.ts",
+        "scripts/app.ts",
     ] {
         assert_eq!(
             workspace_input_kind(&root, &root.join(non_input)),
@@ -153,6 +153,9 @@ fn package_led_javascript_inputs_classify_like_the_detector() {
         "test/a.cjs",
         "test/a.ts",
         "tests/a.js",
+        "lib/app.js",
+        "lib/deep/app.ts",
+        "__tests__/price.test.js",
     ] {
         assert_eq!(
             workspace_input_kind(&root, &root.join(source)),
@@ -172,7 +175,7 @@ fn package_led_javascript_inputs_classify_like_the_detector() {
         "src/webpack.config.mjs",
         "src/node_modules/p/i.js",
         "src/.cache/i.js",
-        "lib/app.js",
+        "assets/app.js",
         "scripts/app.js",
         "README.md",
     ] {
