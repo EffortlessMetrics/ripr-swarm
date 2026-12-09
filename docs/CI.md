@@ -2595,6 +2595,11 @@ configure the workflow, so changing a mode never means editing the file:
   stays green: the **Explain failed SARIF upload** step then adds a
   `RIPR SARIF upload failed` warning to the run page. Set `"false"` to stop
   trying; the job summary, annotations and artifacts do not depend on it.
+  When the upload works, GitHub code scanning adds a `ripr` check and turns
+  each diff finding on a changed line into a pull request review comment from
+  `github-advanced-security[bot]`, including findings ripr could not judge.
+  `RIPR_COMMENT_MODE` does not control those comments; `"false"` here is the
+  switch that stops them.
 
 Pilot deadline (#11205). Set the optional `RIPR_PILOT_TIMEOUT_MS` repository
 variable (positive milliseconds) when `ripr pilot` stops at its deadline on a
