@@ -1081,6 +1081,14 @@ fn invoke_perl_lsp_producer(
             ))
         );
     }
+    let cache_dir = perl_facts_cache_dir(perl_config, &input.root);
+
+    // `[perl].cache_dir` is only lexically repository-relative; a committed
+    // directory link inside it would still redirect staging and the packet.
+    crate::atomic_file::ensure_path_within_root(&input.root, &cache_dir, "Perl facts cache")?;
+    std::fs::create_dir_all(&cache_dir)
+        .map_err(|e| format!("failed to create Perl facts cache dir: {e}"))?;
+
     let executable = match perl_config.executable() {
         // Only present when the user opted in to a repository-chosen program.
         Some(explicit) => explicit.to_path_buf(),
@@ -1089,14 +1097,6 @@ fn invoke_perl_lsp_producer(
             &input.root,
         )?,
     };
-
-    let cache_dir = perl_facts_cache_dir(perl_config, &input.root);
-
-    // `[perl].cache_dir` is only lexically repository-relative; a committed
-    // directory link inside it would still redirect staging and the packet.
-    crate::atomic_file::ensure_path_within_root(&input.root, &cache_dir, "Perl facts cache")?;
-    std::fs::create_dir_all(&cache_dir)
-        .map_err(|e| format!("failed to create Perl facts cache dir: {e}"))?;
 
     let root_str = input.root.display().to_string();
     let base = input.base.as_deref();

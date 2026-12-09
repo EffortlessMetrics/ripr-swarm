@@ -623,8 +623,11 @@ fn invoke_perl_lsp_producer_surfaces_missing_producer_clearly() -> Result<(), St
     // In an environment WITHOUT a Perl facts exporter, this must be an
     // Err naming the missing producer.
     if let Err(reason) = result {
+        // #17514: the exporter is resolved on PATH before the spawn, so an
+        // absent one is named there, with the same recovery.
         assert!(
-            reason.contains("failed to spawn Perl facts exporter"),
+            reason.contains("was not found on PATH") && reason.contains("[perl].executable")
+                || reason.contains("failed to spawn Perl facts exporter"),
             "missing producer must surface a clear message: {reason}"
         );
     }
