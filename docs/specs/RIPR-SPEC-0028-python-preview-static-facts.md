@@ -2374,15 +2374,29 @@ Tests: `positional_only_marker_tests.rs::positional_calls_do_not_expose_a_marker
 A one-line call edit that only drops a forwarded argument (`name=p` or the
 last positional `p`) or replaces it with `None`, where `p` is a defaulted
 parameter of a free-function owner (#17976), changes behavior only for a call
-that passes `p` to the owner. Unless a related test with a strong oracle binds
-`p` (by keyword or position, under the owner's name, an import alias or a module
-receiver), the edit reads `weakly_exposed` and the missing discriminator names
-the call to add. A call the reader cannot account for (`**options`) does not
-count as binding. Methods and every other call edit keep their ordinary reading.
+that passes `p` to the owner. When no test passes `p`, the old line forwards the
+owner's default and the new line uses the callee's (or `None`); the tests cannot
+tell them apart unless those defaults differ, which the reader cannot know for a
+drop. Unless a related test with a strong oracle binds `p` (by keyword or
+position, under the owner's name, an import alias or a module receiver), the
+edit reads `weakly_exposed` and the missing discriminator names the call to add.
+A `None` replacement is withheld only when the owner's default for `p` is
+literally `None`; with any other default a test that omits `p` already sees the
+change and the ordinary reading stands. A call the reader cannot account for
+(`**options`) does not count as binding; a keyword-only parameter passed
+positionally does not bind. Known residue: a bind in a call the test does not
+assert on still counts when the test has a strong oracle elsewhere. Stated
+limit: only one-line call edits are read, so a multi-line call edit keeps its
+ordinary reading. Methods and every other call edit keep their ordinary
+reading.
 
 Tests: `forwarded_param_tests.rs::a_dropped_forward_no_test_binds_reads_weakly_exposed`,
 `forwarded_param_tests.rs::a_test_passing_the_parameter_keeps_exposed`,
-`forwarded_param_tests.rs::a_forward_replaced_by_none_reads_weakly_exposed`,
+`forwarded_param_tests.rs::a_forward_replaced_by_none_reads_weakly_exposed_when_the_owner_default_is_none`,
+`forwarded_param_tests.rs::a_forward_replaced_by_none_is_not_withheld_when_the_owner_default_is_not_none`,
+`forwarded_param_tests.rs::a_positional_bind_keeps_exposed_and_an_omitting_call_does_not`,
+`forwarded_param_tests.rs::a_keyword_only_parameter_passed_positionally_is_not_a_bind`,
+`forwarded_param_tests.rs::a_kwargs_splat_call_does_not_count_as_a_bind`,
 `forwarded_param_tests.rs::only_the_forwarding_shape_matches`.
 
 A one-line `return`, `if` or `elif` condition whose only edit swaps its one

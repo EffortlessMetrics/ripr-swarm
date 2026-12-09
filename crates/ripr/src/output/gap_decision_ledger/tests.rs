@@ -2152,7 +2152,10 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
             "corpus inventory drift: direct_through_module={direct_through_module}"
         ));
     }
-    if (direct, no_strong, orthogonal, family_selection) != (45, 37, 51, 5) {
+    // #17976: `python_forwarded_param_dropped` keeps a dropped forwarded
+    // parameter no related test binds weakly exposed; its card stays
+    // direct-aligned, one more direct card.
+    if (direct, no_strong, orthogonal, family_selection) != (46, 37, 51, 5) {
         return Err(format!(
             "corpus inventory drift: direct={direct}, unknown={no_strong}, orthogonal={orthogonal}, family_selection={family_selection}"
         ));

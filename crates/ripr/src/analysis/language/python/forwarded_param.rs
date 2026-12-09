@@ -3,8 +3,9 @@
 //! `return loads(text, parse_float=parse_float)` to `return loads(text)` changes
 //! behavior only for a call that passes `parse_float` to the owner: a call that
 //! omits it forwards the owner's default on the old line and the callee's
-//! default on the new one, which a thin wrapper keeps equal. A strong oracle on
-//! calls that all omit the parameter therefore cannot tell the two lines apart.
+//! default on the new one, which tests cannot tell apart unless those defaults
+//! differ. A strong oracle on calls that all omit the parameter therefore
+//! cannot separate the two lines.
 //! This is the mirror of `changed_default_overridden_params`: that gate
 //! withholds `exposed` when every test binds a changed default, this one when
 //! no test binds a changed forwarding.
@@ -12,7 +13,9 @@
 //! The rule is a whitelist. It applies only when the old and new line are the
 //! same call spelled the same outside its argument list, and the arguments
 //! differ only by dropping `p` / `name=p`, or replacing it with `None` /
-//! `name=None`, where `p` is a defaulted parameter of a free-function owner.
+//! `name=None` when the owner's default for `p` is literally `None` (otherwise
+//! a test that omits `p` already sees the change), where `p` is a defaulted
+//! parameter of a free-function owner.
 //! Anything else keeps the ordinary verdict. Inside that shape the credit has
 //! to be earned: `exposed` stays only when some strong related call provably
 //! binds a dropped parameter. A call this reader cannot account for
@@ -50,6 +53,7 @@ pub(super) fn forwarded_param_edit(
     let old_segments = segments(old_args)?;
     let new_segments = segments(new_args)?;
     let mut forwarded: Vec<&str> = Vec::new();
+    let mut nulled = false;
     if new_segments.len() == old_segments.len() {
         for (old, new) in old_segments.iter().zip(&new_segments) {
             if old == new {
@@ -61,6 +65,7 @@ pub(super) fn forwarded_param_edit(
                 return None;
             }
             forwarded.push(old_value);
+            nulled = true;
         }
     } else if new_segments.len() < old_segments.len() {
         // The new list is the old one minus whole arguments. Only a keyword
@@ -98,7 +103,12 @@ pub(super) fn forwarded_param_edit(
             .iter()
             .enumerate()
             .find(|(_, declared)| declared.name == value)?;
-        declared.default.as_ref()?;
+        let default = declared.default.as_deref()?;
+        // A `None` replacement differs from the old forward whenever the owner's
+        // default is not `None`: a test that omits the parameter sees it.
+        if nulled && default.trim() != "None" {
+            return None;
+        }
         params.push(ChangedDefaultParam {
             name: declared.name.clone(),
             index,

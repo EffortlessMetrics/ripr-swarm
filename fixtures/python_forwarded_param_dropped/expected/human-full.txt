@@ -48,7 +48,7 @@ Evidence
   - related test tests/test_lib.py:6 test_load uses strong exact value oracle: assert load(io.StringIO('{"one": 1, "two": "two"}')) == {"one": 1, "two": "two"}
 
 Weakness
-  - A strong Python oracle reaches `load`, but the edit stops forwarding `parse_float` and no related call passes it, so both lines forward the default; static evidence cannot confirm the changed forwarding is discriminated. Add a test that calls `load` with `parse_float` set to a non-default value
+  - A strong Python oracle reaches `load`, but the edit stops forwarding `parse_float` and no related call passes it, so the old line forwards the owner's default and the new line uses the callee's, which the tests cannot tell apart unless those defaults differ. Add a test that calls `load` with `parse_float` set to a non-default value
   - missing discriminator call `load` with `parse_float` set to a non-default value: the change at line 10 stops forwarding `parse_float`, and no related call passes it
 
 Next step

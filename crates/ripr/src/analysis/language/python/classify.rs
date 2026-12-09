@@ -2114,15 +2114,15 @@ fn classify_change_for_owner_inner<'a>(
         && alignment.observes()
         && let Some(params) = &forwarded_gap
     {
-        // No strong related call passes a dropped parameter, so both lines
-        // forward the same default (#17976).
+        // No strong related call passes a dropped parameter, so the tests cannot
+        // tell the owner's default from the callee's (#17976).
         (
             ExposureClass::WeaklyExposed,
             StageState::Yes,
             StageState::Weak,
             StageState::Weak,
             vec![format!(
-                "A strong Python oracle reaches `{}`, but the edit stops forwarding {} and no related call passes {}, so both lines forward the default; static evidence cannot confirm the changed forwarding is discriminated. Add a test that calls `{}` with {} set to a non-default value.",
+                "A strong Python oracle reaches `{}`, but the edit stops forwarding {} and no related call passes {}, so the old line forwards the owner's default and the new line uses the callee's, which the tests cannot tell apart unless those defaults differ. Add a test that calls `{}` with {} set to a non-default value.",
                 owner.name,
                 format_param_name_list(params),
                 if params.len() == 1 {

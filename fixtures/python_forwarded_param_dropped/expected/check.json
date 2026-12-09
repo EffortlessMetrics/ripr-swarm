@@ -61,7 +61,7 @@
         {"kind":"return_value","text":"return loads(text)","line":10}
       ],
       "evidence": ["owner: load", "owner_kind: function", "missing_discriminator: call `load` with `parse_float` set to a non-default value", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_lib.py", "suggested_test_name: test_load", "suggested_test_node_id: tests/test_lib.py::test_load", "suggested_verify_command: python -m pytest tests/test_lib.py::test_load", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_load)", "test_verify_command: python -m pytest tests/test_lib.py::test_load (test_load)", "related_test_relation: syntactic_call (test_load)", "test_oracle: exact_value strong (test_load)"],
-      "missing": ["A strong Python oracle reaches `load`, but the edit stops forwarding `parse_float` and no related call passes it, so both lines forward the default; static evidence cannot confirm the changed forwarding is discriminated. Add a test that calls `load` with `parse_float` set to a non-default value."],
+      "missing": ["A strong Python oracle reaches `load`, but the edit stops forwarding `parse_float` and no related call passes it, so the old line forwards the owner's default and the new line uses the callee's, which the tests cannot tell apart unless those defaults differ. Add a test that calls `load` with `parse_float` set to a non-default value."],
       "assertion_texts": {
       },
       "activation": {
