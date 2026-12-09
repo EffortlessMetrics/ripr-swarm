@@ -3771,6 +3771,28 @@ keys); do not take the next number.
   positives and negatives, and the honesty-corpus fixture
   `typescript_guard_skipped_beside_test_constants` refuses promotion
   independently.
+- #17977: the #8569 reader, the rounding-mode reader and the boundary-input
+  miss read CommonJS spellings like their ES-module twins. In the test file, an
+  unindented one-line `const name = require('<literal>')` or
+  `const { a, b: c } = require('<literal>')` whose every local is a binding
+  the import reader recorded from that module is dropped like an `import`
+  statement; its bindings are then judged as imports (owner module, test
+  framework, or keep the verdict). An indented or multi-line binding,
+  `let`/`var`, a computed or template path, a member read off the call, a
+  default in the pattern, a second statement or a comment on the line, and a
+  file that rebinds `require` keep the existing verdict, as does any other
+  `require(` outside the test bodies. In the owner module, the owner-named-once
+  count skips an unindented one-line statement that only exports the owner
+  under its own name: `module.exports = { a, price }` (shorthand members
+  only), `module.exports = price`, `exports.price = price`,
+  `module.exports.price = price`, `export { a, price }` and
+  `export default price`. A renamed member, a wrapped value, a sibling that
+  calls the owner and a re-export with `from` still count as a second use.
+  `crates/ripr/tests/javascript_commonjs_untaken_branch.rs` holds the
+  production-path positives and negatives, and the honesty-corpus fixtures
+  `javascript_commonjs_untaken_branch` (must not promote) and
+  `javascript_commonjs_entered_branch` (must stay `exposed`) refuse a
+  re-blessed promotion or demotion independently.
 - #15306: a changed one-line `return <literal>` whose owner returns only
   distinct scalar literals (a switch or if-chain lookup) is credited only when
   some strong related assertion expects the arm's old or new literal (either
