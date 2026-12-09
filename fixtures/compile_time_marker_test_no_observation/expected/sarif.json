@@ -37,7 +37,7 @@
           "fingerprints": {
             "riprFingerprintV1": "ripr.finding.reachable_unrevealed|probe:src_lib.rs:return_value:d2732503|probe:src_lib.rs:return_value:d2732503|fixtures/compile_time_marker_test_no_observation/input/src/lib.rs"
           },
-          "level": "warning",
+          "level": "note",
           "locations": [
             {
               "physicalLocation": {
@@ -126,7 +126,7 @@
                 "summary": "No test is seen calling get; tests share only its file or a name token: wrapper_is_send"
               }
             },
-            "severity": "warning",
+            "severity": "note",
             "stop_reasons": [],
             "suggested_next_action": "The indexed related tests do not establish a call to the changed owner. Inspect existing tests, doctests and examples before changing assertions; they may already constrain the changed behavior. Add or strengthen a test only if that inspection finds a gap.",
             "tool": "ripr"
