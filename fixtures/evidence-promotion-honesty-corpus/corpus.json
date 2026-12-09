@@ -26115,6 +26115,20 @@
         {"type": "must_not_promote"},
         {"type": "expected_class", "class": "weakly_exposed"}
       ]
+    },
+    {
+      "id": "rust_unit_variant_tail_change_custom_partial_eq_withholds",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_unit_variant_tail_change_custom_eq_control",
+      "vector": "unit_variant_tail_change_on_an_enum_with_a_hand_written_partial_eq_that_always_answers_true",
+      "probe_family": "return_value",
+      "assertions": [
+        {"type": "must_not_report_clean"},
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_not_promote"},
+        {"type": "expected_class", "class": "propagation_unknown"}
+      ]
     }
   ]
 }

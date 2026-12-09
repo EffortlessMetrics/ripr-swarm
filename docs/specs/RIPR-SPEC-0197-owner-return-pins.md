@@ -884,9 +884,14 @@ that could give the name another meaning (another item of the name, a
 rename, a non-local import or glob, or an item-position macro naming it,
 the shared `test_stub::match_inputs::unit_variants` reading). No `const`,
 `static` or `fn` in the file may be spelled like either variant, so an
-associated item cannot stand behind the path. A variant replaced by a
-literal or by another enum's variant, a tuple variant, an enum declared in
-another file and `Self::Variant` refuse.
+associated item cannot stand behind the path. The enum must also carry a
+plain `#[derive(..)]` naming both `PartialEq` and `Debug` (bare or as a
+`std`/`core` path), with no `use` in the file importing either name: a
+derived `PartialEq` compares variants and excludes any hand-written
+`impl PartialEq for Enum`, whose `eq` could answer `true` for every pair
+(the RIPR-SPEC-0228 hazard). A variant replaced by a literal or by another
+enum's variant, a tuple variant, an enum declared in another file, a
+hand-written or `cfg_attr`-gated equality, and `Self::Variant` refuse.
 Unit tail statement block (#15459). An owner with no `->` return type whose
 tail is a block (plain, `unsafe`, `async`, `const` or labelled) with no tail
 expression, because its last item is a `;`-terminated statement, yields `()`

@@ -9,6 +9,7 @@ tests = [
 fixtures = [
   "fixtures/rust_unit_variant_tail_change",
   "fixtures/rust_unit_variant_tail_change_matches_control",
+  "fixtures/rust_unit_variant_tail_change_custom_eq_control",
 ]
 code = [
   "crates/ripr/src/analysis/classify/constant_tail_change.rs",
@@ -19,4 +20,6 @@ outputs = [
   "fixtures/rust_unit_variant_tail_change/expected/human.txt",
   "fixtures/rust_unit_variant_tail_change_matches_control/expected/check.json",
   "fixtures/rust_unit_variant_tail_change_matches_control/expected/human.txt",
+  "fixtures/rust_unit_variant_tail_change_custom_eq_control/expected/check.json",
+  "fixtures/rust_unit_variant_tail_change_custom_eq_control/expected/human.txt",
 ]

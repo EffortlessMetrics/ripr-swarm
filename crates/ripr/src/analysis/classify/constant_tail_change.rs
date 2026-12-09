@@ -610,6 +610,56 @@ fn unit_variant_change_verified(new_source: &str, old: &Const, new: &Const) -> b
         && declared(new_variant)
         && !shadowed(old_variant)
         && !shadowed(new_variant)
+        && derives_equality(&file, owner)
+}
+
+/// #15274: whether the file's one enum named `owner` carries a plain
+/// `#[derive(..)]` listing both `PartialEq` and `Debug`, with no `use` in
+/// the file importing either name. A derived `PartialEq` compares variants,
+/// and it rules out any hand-written `impl PartialEq for owner` (in any
+/// file: the two would conflict), so an exact `assert_eq!` or `{:?}` read
+/// of the result tells the two variants apart. A hand-written `eq` that
+/// answers `true` for every pair (RIPR-SPEC-0228's hazard) or a
+/// `cfg_attr`-gated derive keeps the tail unread.
+fn derives_equality(file: &ast::SourceFile, owner: &str) -> bool {
+    use ast::{HasAttrs, HasName};
+    let imports_derive_name = file.syntax().descendants().any(|node| {
+        ast::UseTree::cast(node)
+            .and_then(|tree| tree.path())
+            .and_then(|path| path.segment())
+            .is_some_and(|segment| {
+                let text = segment.syntax().text().to_string();
+                text == "PartialEq" || text == "Debug"
+            })
+    });
+    if imports_derive_name {
+        return false;
+    }
+    let Some(item) = file
+        .syntax()
+        .descendants()
+        .filter_map(ast::Enum::cast)
+        .find(|item| item.name().is_some_and(|name| name.text() == owner))
+    else {
+        return false;
+    };
+    let derived: Vec<String> = item
+        .attrs()
+        .filter_map(|attr| {
+            let text: String = attr
+                .syntax()
+                .text()
+                .to_string()
+                .split_whitespace()
+                .collect();
+            let list = text.strip_prefix("#[derive(")?.strip_suffix(")]")?;
+            Some(list.split(',').map(str::to_string).collect::<Vec<_>>())
+        })
+        .flatten()
+        .collect();
+    let has = |names: &[&str]| derived.iter().any(|entry| names.contains(&entry.as_str()));
+    has(&["PartialEq", "std::cmp::PartialEq", "core::cmp::PartialEq"])
+        && has(&["Debug", "std::fmt::Debug", "core::fmt::Debug"])
 }
 
 fn fold(expr: &ast::Expr, depth: usize, uses_vec: &mut bool) -> Option<Const> {

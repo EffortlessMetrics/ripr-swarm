@@ -241,6 +241,10 @@ fn a_name_in_the_new_tail_is_refused() -> Result<(), String> {
 fn a_unit_variant_replaced_by_a_sibling_variant_is_admitted() -> Result<(), String> {
     let enum_decl =
         "#[derive(Debug, PartialEq)]\npub enum Lv {\n    Off,\n    Debug,\n    Trace,\n}\n";
+    let spaced = "#[derive(Clone, std::fmt::Debug,\n    core::cmp::PartialEq)]\npub enum Lv {\n    Debug,\n    Trace,\n}\n";
+    let old = format!("{spaced}pub fn maxf() -> Lv {{\n    Lv::Trace\n}}\n");
+    let new = format!("{spaced}pub fn maxf() -> Lv {{\n    Lv::Debug\n}}\n");
+    read(&old, &new, "maxf", "Lv::Debug")?.ok_or("path-spelled derive refused")?;
     let old = format!("{enum_decl}pub fn maxf() -> Lv {{\n    Lv::Trace\n}}\n");
     let new = format!("{enum_decl}pub fn maxf() -> Lv {{\n    Lv::Debug\n}}\n");
     let change = read(&old, &new, "maxf", "Lv::Debug")?.ok_or("free fn variant refused")?;
@@ -304,6 +308,36 @@ fn a_variant_tail_without_a_proven_local_unit_enum_is_refused() -> Result<(), St
         tail(
             "pub enum Lv {\n    Debug,\n    Trace,\n}\n",
             "0",
+            "Lv::Debug",
+        ),
+        // A hand-written `PartialEq` may answer `true` for every pair.
+        tail(
+            "#[derive(Debug)]\npub enum Lv {\n    Debug,\n    Trace,\n}\nimpl PartialEq for Lv {\n    fn eq(&self, _: &Lv) -> bool {\n        true\n    }\n}\n",
+            "Lv::Trace",
+            "Lv::Debug",
+        ),
+        // No derive at all.
+        tail(
+            "pub enum Lv {\n    Debug,\n    Trace,\n}\n",
+            "Lv::Trace",
+            "Lv::Debug",
+        ),
+        // A derive gated behind `cfg_attr` may be absent.
+        tail(
+            "#[cfg_attr(test, derive(Debug, PartialEq))]\npub enum Lv {\n    Debug,\n    Trace,\n}\n",
+            "Lv::Trace",
+            "Lv::Debug",
+        ),
+        // `PartialEq` derived without `Debug` leaves a hand-written `{:?}`.
+        tail(
+            "#[derive(PartialEq)]\npub enum Lv {\n    Debug,\n    Trace,\n}\n",
+            "Lv::Trace",
+            "Lv::Debug",
+        ),
+        // An imported `PartialEq` may be another derive macro.
+        tail(
+            "use my_derives::PartialEq;\n#[derive(Debug, PartialEq)]\npub enum Lv {\n    Debug,\n    Trace,\n}\n",
+            "Lv::Trace",
             "Lv::Debug",
         ),
     ] {
