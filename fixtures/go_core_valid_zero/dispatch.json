@@ -1,0 +1,37 @@
+{
+  "enabled": {
+    "dispatch": "invoked",
+    "diff": {
+      "changed": 1,
+      "skipped": 0,
+      "findings": 0,
+      "limits": [
+        {
+          "kind": "language_scope_unsupported",
+          "stage": "language_adapter",
+          "path": null,
+          "files": 1,
+          "detail": "Go syntax was inspected. Behavioral analysis is unavailable."
+        }
+      ]
+    },
+    "repo": {
+      "discovered": 1,
+      "selected": 1,
+      "production": 1,
+      "skipped": 0,
+      "omitted": 0,
+      "findings": 0,
+      "limits": [
+        {
+          "kind": "language_scope_unsupported",
+          "stage": "language_adapter",
+          "path": null,
+          "files": 1,
+          "detail": "Go syntax was inspected. Behavioral analysis is unavailable."
+        }
+      ],
+      "partial": true
+    }
+  }
+}

@@ -1,0 +1,18 @@
+[[extend]]
+id = "RIPR-SPEC-0414"
+tests = [
+  "crates/ripr/src/app/check/tests/go_core.rs::absent_dispatch_falsifies_the_enabled_fixture",
+  "crates/ripr/src/app/check/tests/go_core.rs::explicit_selection_uses_the_compiled_adapter",
+  "crates/ripr/src/app/check/tests/go_core.rs::explicit_exclusion_skips_the_adapter",
+  "crates/ripr/src/app/check/tests/go_core.rs::package_only_source_has_measured_syntax_inspection",
+  "crates/ripr/src/app/check/tests/go_core.rs::malformed_source_has_a_file_local_partial_result",
+  "crates/ripr/src/app/check/tests/go_core.rs::missing_go_source_is_a_read_failure_in_diff_and_absent_from_discovery",
+]
+fixtures = [
+  "fixtures/go_core_module/dispatch.json",
+  "fixtures/go_core_malformed_mixed/dispatch.json",
+  "fixtures/go_core_valid_zero/dispatch.json",
+  "fixtures/go_core_module/subject.json",
+  "fixtures/go_core_malformed_mixed/subject.json",
+  "fixtures/go_core_valid_zero/subject.json",
+]
