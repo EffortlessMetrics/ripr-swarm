@@ -560,6 +560,10 @@ fn committed_go_check_reads_git_blobs_when_a_clean_filter_changes_syntax()
         "sed 's/^ambient source$/package sample/'",
     ])?;
     std::fs::write(root.join(".gitattributes"), "*.go filter=go-source\n")?;
+    std::fs::write(root.join(".gitignore"), "/hidden/\n/target/\n")?;
+    std::fs::create_dir(root.join("hidden"))?;
+    std::fs::write(root.join("hidden/tracked.go"), "package nested\n")?;
+    git(&["add", "-f", "hidden/tracked.go"])?;
     std::fs::write(root.join("ripr.toml"), GO_ONLY)?;
     git(&["add", "."])?;
     git(&["commit", "-qm", "base"])?;
@@ -572,11 +576,11 @@ fn committed_go_check_reads_git_blobs_when_a_clean_filter_changes_syntax()
         std::fs::read_to_string(root.join("main.go"))?,
         "ambient source\n"
     );
-    let check = || -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    let check = |source: &str| -> Result<serde_json::Value, Box<dyn std::error::Error>> {
         let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
             .current_dir(root)
             .args([
-                "check", "--root", ".", "--base", "HEAD^", "--mode", "fast", "--json",
+                "check", "--root", ".", "--base", "HEAD^", source, "--mode", "fast", "--json",
             ])
             .output()?;
         assert!(
@@ -584,7 +588,41 @@ fn committed_go_check_reads_git_blobs_when_a_clean_filter_changes_syntax()
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        let report: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+        Ok(serde_json::from_slice(&output.stdout)?)
+    };
+    let working = check("--worktree")?;
+    let child = go_row(&working, "/language_completeness/languages");
+    assert!(
+        !child["limitations"]
+            .as_array()
+            .ok_or("missing child limitations")?
+            .iter()
+            .any(|entry| entry
+                .as_str()
+                .is_some_and(|label| label.starts_with("generated_files_skipped"))),
+        "{child:#}"
+    );
+    assert!(
+        working
+            .pointer("/canonical_next_action/subject/diff_source/working_tree")
+            .is_some()
+    );
+    assert!(
+        working
+            .pointer("/analysis_outcome/outcome/limitations")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|rows| rows.iter().any(|row| row["path"] == "main.go"
+                && row["bounded_detail"]
+                    .as_str()
+                    .is_some_and(|detail| detail.contains("invalid syntax"))))
+    );
+    let committed = || -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+        let report = check("--committed")?;
+        assert!(
+            report
+                .pointer("/canonical_next_action/subject/diff_source/committed")
+                .is_some()
+        );
         let limits = report
             .pointer("/analysis_outcome/outcome/limitations")
             .and_then(serde_json::Value::as_array)
@@ -598,14 +636,23 @@ fn committed_go_check_reads_git_blobs_when_a_clean_filter_changes_syntax()
         );
         Ok(report)
     };
-    check()?;
+    committed()?;
     std::fs::remove_file(root.join("main.go"))?;
     std::fs::write(root.join("local.go"), "untracked invalid syntax\n")?;
-    let report = check()?;
+    std::fs::write(root.join("hidden/local.go"), "package nested\n")?;
+    std::fs::create_dir_all(root.join("target"))?;
+    std::fs::write(root.join("target/build.go"), "package generated\n")?;
+    let report = committed()?;
     assert_eq!(report["unanalyzed_working_tree"], true);
-    assert_eq!(
-        report["untracked_working_tree_source_paths"],
-        serde_json::json!(["local.go"])
-    );
+    for result in [report, check("--worktree")?] {
+        assert_eq!(
+            result["untracked_working_tree_source_paths"],
+            serde_json::json!(["local.go"])
+        );
+        assert_eq!(
+            result["ignored_working_tree_source_paths"],
+            serde_json::json!(["hidden/local.go"])
+        );
+    }
     Ok(())
 }
