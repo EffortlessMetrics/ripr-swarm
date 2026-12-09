@@ -127,9 +127,12 @@ acknowledge it visibly as the baseline ledger workflow describes.
 
 ## Reproduce the CI gate locally
 
-`ripr gate check` is the one-command form of the workflow's gate: it runs
+`ripr gate check` is the one-command local form of the workflow's gate: it runs
 `ripr review-comments` for `--base..--head`, then `ripr gate evaluate` over that
-guidance, so a failing CI gate can be reproduced before pushing. Commit your
+guidance, so a failing CI gate can be approximated before pushing. It is an
+approximation: the workflow's `gate evaluate` also reads the repo-exposure report,
+PR labels JSON, SARIF policy, agent verify/receipt evidence and calibration
+files, which `gate check` does not take. Commit your
 change first; it reads committed history only. The workflow's settings map to
 flags:
 
@@ -152,7 +155,7 @@ repair route), and 2 for `config_error` (for example a missing baseline). The
 decision is written to `target/ripr/reports/gate-decision.json` and `.md`, the
 same files the workflow uploads. `gate check` defaults to `--mode
 acknowledgeable` when `--mode` is omitted, which differs from the workflow, where
-an unset `RIPR_GATE_MODE` is advisory. In `acknowledgeable` mode a blocked run
+an unset `RIPR_GATE_MODE` skips the gate step entirely. In `acknowledgeable` mode a blocked run
 passes once the pull request carries the waiver label:
 
 ```bash
