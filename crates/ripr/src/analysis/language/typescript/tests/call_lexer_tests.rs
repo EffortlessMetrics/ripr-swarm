@@ -42,6 +42,8 @@ fn call_arguments_keep_nested_templates_in_one_slot() {
         "`${typeof /[)]/}`",
         "`${(() => { return /[)]/.test(s) })()}`",
         "`${é / 2}`",
+        "`${await /[)]/}`",
+        "`${(() => { if (x) /[)]/.test(x); return x })()}`",
     ] {
         let input = format!("{template}, 3, j / 4).next()");
         assert_eq!(

@@ -8043,6 +8043,8 @@ pub(crate) fn balanced_call_arguments(inner: &str) -> Option<Vec<String>> {
     let chars: Vec<char> = inner.chars().collect();
     let mut closers = Vec::new();
     let mut quote: Option<char> = None;
+    let mut template_start = 0;
+    let mut template_end = 0;
     let mut escaped = false;
     let mut block_comment = false;
     let mut line_comment = false;
@@ -8057,7 +8059,10 @@ pub(crate) fn balanced_call_arguments(inner: &str) -> Option<Vec<String>> {
     let mut bare_word_start = None;
     let mut current = String::new();
     let mut arguments = Vec::new();
-    for (index, &ch) in chars.iter().enumerate() {
+    for (index, (byte, ch)) in inner.char_indices().enumerate() {
+        if byte < template_end {
+            continue;
+        }
         if skip_next {
             // The second character of an opener has already been handled.
             current.push(ch);
@@ -8110,18 +8115,24 @@ pub(crate) fn balanced_call_arguments(inner: &str) -> Option<Vec<String>> {
                 quote = None;
                 last_significant = open;
             } else if open == '`' && ch == '$' && chars.get(index + 1) == Some(&'{') {
-                // Read the expression as code. Its closing brace resumes this
-                // template, even if the expression itself contains a template.
-                closers.push('`');
+                // Let the TypeScript grammar distinguish regexes, division and
+                // nested templates inside the substitution.
+                template_end =
+                    template_start + interpolated_template_len(&inner[template_start..])?;
+                current.push_str(&inner[byte + 1..template_end]);
                 quote = None;
-                last_significant = '{';
-                skip_next = true;
+                last_significant = '`';
+                previous = '`';
+                continue;
             }
             previous = ch;
             continue;
         }
         match ch {
             '"' | '\'' | '`' => {
+                if ch == '`' {
+                    template_start = byte;
+                }
                 quote = Some(ch);
                 current.push(ch);
             }
@@ -8160,10 +8171,8 @@ pub(crate) fn balanced_call_arguments(inner: &str) -> Option<Vec<String>> {
                 return Some(arguments);
             }
             ')' | ']' | '}' => {
-                match closers.pop()? {
-                    '`' if ch == '}' => quote = Some('`'),
-                    closer if closer == ch => {}
-                    _ => return None,
+                if closers.pop()? != ch {
+                    return None;
                 }
                 current.push(ch);
             }
@@ -8220,6 +8229,27 @@ pub(crate) fn balanced_call_arguments(inner: &str) -> Option<Vec<String>> {
             };
         }
         previous = ch;
+    }
+    None
+}
+
+/// Find the first backtick that completes this template. A call reader receives
+/// a source fragment that may continue past the call, so parse only candidate
+/// prefixes. Cap retries on fragments containing many nested or stray backticks.
+fn interpolated_template_len(source: &str) -> Option<usize> {
+    for (index, _) in source.match_indices('`').skip(1).take(32) {
+        let end = index + 1;
+        let allocator = Allocator::default();
+        let parsed = Parser::new(
+            &allocator,
+            &source[..end],
+            SourceType::ts().with_module(true),
+        )
+        .parse_expression();
+        if matches!(parsed, Ok(Expression::TemplateLiteral(template)) if template.span.end as usize == end)
+        {
+            return Some(end);
+        }
     }
     None
 }
