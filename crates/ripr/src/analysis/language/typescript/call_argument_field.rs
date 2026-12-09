@@ -248,7 +248,11 @@ struct Finder {
     line_start: usize,
     line_end: usize,
     frames: Vec<Frame>,
-    /// The answer for the first property that starts on the line.
+    /// `Some(true)` while every property that starts on the line is a call
+    /// argument of an effect global; `Some(false)` once one is not. A line
+    /// whose properties answer differently (`fetch(u, { h }).then(r => ({
+    /// ...r, mode }))`) cannot say which one changed, so it keeps the old
+    /// reading.
     found: Option<bool>,
 }
 
@@ -315,14 +319,14 @@ impl<'a> Visit<'a> for Finder {
 
     fn visit_object_property(&mut self, property: &ObjectProperty<'a>) {
         let start = property.span.start as usize;
-        if self.found.is_none() && start >= self.line_start && start < self.line_end {
+        if start >= self.line_start && start < self.line_end {
             let answer = self
                 .frames
                 .iter()
                 .rev()
                 .find(|frame| **frame != Frame::Literal)
                 .is_some_and(|frame| *frame == Frame::CallArgument(true));
-            self.found = Some(answer);
+            self.found = Some(self.found.unwrap_or(true) && answer);
         }
         // The property's value is still part of the same literal.
         walk::walk_object_property(self, property);
@@ -342,10 +346,12 @@ impl<'a> Visit<'a> for Finder {
 }
 
 /// Unbound globals whose call sends its arguments out of the program (I/O,
-/// scheduling, logging) rather than building a value from them. Only these
+/// messaging, logging) rather than building a value from them. Only these
 /// count: a global that builds a value (`JSON.stringify`, `Intl.*`,
 /// `Buffer.from`, constructors) can return the field, so it keeps the old
-/// reading (graphite review on #17659).
+/// reading (graphite review on #17659). Timers are left out: `setTimeout(
+/// resolve, 0, { .. })` forwards its extra arguments to the callback, which
+/// can return them (second final review on #17659).
 const EFFECT_GLOBALS: &[&str] = &[
     "EventSource",
     "WebSocket",
@@ -355,11 +361,7 @@ const EFFECT_GLOBALS: &[&str] = &[
     "localStorage",
     "navigator",
     "postMessage",
-    "queueMicrotask",
-    "requestAnimationFrame",
     "sessionStorage",
-    "setInterval",
-    "setTimeout",
 ];
 
 /// Every name the file binds: declarations, parameters, catch bindings and

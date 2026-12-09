@@ -189,3 +189,63 @@ fn a_literal_called_with_in_a_test_body_observes_the_argument() {
         assert!(!observes(&body(assertion), old, new), "{assertion}");
     }
 }
+
+#[test]
+fn an_effect_global_name_the_file_binds_keeps_the_old_reading() {
+    // `fetch` is on the effect list, so only the bound-name check keeps these.
+    let declared = "function fetch(u: string, o: { h: string }) {
+  return o.h;
+}
+export function header() {
+  return fetch(\"/x\", {
+    h: \"a\",
+  });
+}
+";
+    assert!(!reads(declared, 6));
+    let imported = "import fetch from \"node-fetch\";
+export function header() {
+  return fetch(\"/x\", {
+    h: \"a\",
+  });
+}
+";
+    assert!(!reads(imported, 4));
+    let destructured = "export function header(deps: { fetch: (u: string, o: object) => string }) {
+  const { fetch } = deps;
+  return fetch(\"/x\", {
+    h: \"a\",
+  });
+}
+";
+    assert!(!reads(destructured, 4));
+    // The same shape with the global `fetch` is read as a call argument.
+    let global = "export function header() {
+  return fetch(\"/x\", {
+    h: \"a\",
+  });
+}
+";
+    assert!(reads(global, 3));
+}
+
+#[test]
+fn a_timer_argument_keeps_the_old_reading() {
+    // A timer forwards extra arguments to its callback, which can return them.
+    let source = "export function later() {
+  return new Promise((resolve) => setTimeout(resolve, 0, {
+    value: 1,
+  }));
+}
+";
+    assert!(!reads(source, 3));
+}
+
+#[test]
+fn a_line_whose_properties_disagree_keeps_the_old_reading() {
+    let source = "export function load(u: string, h: string) {
+  return fetch(u, { h }).then((r) => ({ ...r, mode: \"x\" }));
+}
+";
+    assert!(!reads(source, 2));
+}
