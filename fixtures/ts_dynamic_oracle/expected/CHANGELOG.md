@@ -768,3 +768,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — ts_dynamic_oracle (47)
+
+Reason:
+RIPR-SPEC-0122: on a changed comparison the unresolved-expected-value advice names the boundary case (#17780)
+
+Command:
+`cargo xtask goldens bless ts_dynamic_oracle --reason "..."`
+
+Updated:
+- `expected/human.txt`
