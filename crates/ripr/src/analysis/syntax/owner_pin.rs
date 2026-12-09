@@ -3504,6 +3504,8 @@ struct BindingFreeFileIndex {
     use_names: BTreeSet<String>,
     rules: Vec<ast::MacroRules>,
     modules: Vec<SyntaxNode>,
+    /// Every macro call, in source order (a preorder walk), which
+    /// [`binding_free_local_wrapper`] relies on to bound its scan by offset.
     calls: Vec<ast::MacroCall>,
     /// Every node a binding-site scan can react to, in source order. The scan
     /// runs once per queried name set over the same tree, so it walks this
