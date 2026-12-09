@@ -200,6 +200,7 @@ mod rounding_mode_guard;
 mod row_miss;
 #[cfg(test)]
 mod row_miss_tests;
+mod runner_test_exclude;
 #[cfg(test)]
 mod self_comparing_assertion_tests;
 mod setup_file_mocks;
@@ -729,6 +730,23 @@ impl TypeScriptAdapter {
             workspace_read_budget,
         );
         let source_cache = workspace_read.sources;
+        // #17556: a file named like a test (`src/scripts/test.js`) that a
+        // readable Jest config excludes is production code, so its edits are
+        // probed.
+        let runner_excluded = runner_test_exclude::jest_excluded_name_only_tests(
+            &options.root,
+            &workspace_files,
+            &source_cache,
+        );
+        let is_test = |path: &Path| {
+            is_test_file(path)
+                && (runner_excluded.is_empty()
+                    || !runner_excluded.contains(&normalized_path(path)))
+        };
+        // Changed files skipped as tests only by name whose source shows no
+        // test shape: when they hold every changed line, say so (#17556).
+        let mut name_only_test_skips: Vec<PathBuf> = Vec::new();
+        let mut probed_changed_files = 0usize;
         // Normalized-key view of the cache so Phase 2 can look a changed
         // file's source up regardless of path-separator spelling (the
         // `parse_limit_for_file` convention).
@@ -861,7 +879,7 @@ impl TypeScriptAdapter {
                         Some(fact_prefetch::PrefetchRequest {
                             relative,
                             source,
-                            tests: is_test_file(relative)
+                            tests: is_test(relative)
                                 && !extraction_cache::test_extraction_in_memory(relative, source),
                         })
                     })
@@ -893,7 +911,7 @@ impl TypeScriptAdapter {
                 source,
                 &options.root,
                 alias_map_ref,
-            ) && (!is_test_file(relative)
+            ) && (!is_test(relative)
                 || extraction_cache::test_extraction_in_memory(relative, source));
             // An envelope is named by the normalized path, but a test
             // extraction embeds the exact one; a Unix filename with a literal
@@ -1004,7 +1022,7 @@ impl TypeScriptAdapter {
                 }
                 continue;
             }
-            if is_test_file(relative) {
+            if is_test(relative) {
                 // #10017: extraction is a pure function of (path, source) and
                 // is served from the content-keyed cache; the clone below is
                 // what snapshot promotion mutates, so promotion still reads
@@ -1155,7 +1173,7 @@ impl TypeScriptAdapter {
             &source_cache,
             &options.root,
             alias_map_ref,
-            is_test_file,
+            &is_test,
             &export_facts_by_file,
         );
 
@@ -1314,7 +1332,16 @@ impl TypeScriptAdapter {
             // Skip test-file changes for finding generation; classifier
             // operates on production owners. Test file edits are still
             // counted in the file tally.
-            if is_test_file(&changed.path) {
+            if is_test(&changed.path) {
+                if discovery::is_name_only_test_file(&changed.path)
+                    && source_by_normalized
+                        .get(&normalized_path(&changed.path))
+                        .is_some_and(|source| {
+                            !runner_test_exclude::looks_like_test_source(source)
+                        })
+                {
+                    name_only_test_skips.push(changed.path.clone());
+                }
                 continue;
             }
             // Declaration files are counted but never probed: they are
@@ -1322,6 +1349,7 @@ impl TypeScriptAdapter {
             if is_typescript_declaration_file(&changed.path) {
                 continue;
             }
+            probed_changed_files += 1;
 
             let private_boundaries = source_by_normalized
                 .get(&normalized_path(&changed.path))
@@ -2047,6 +2075,29 @@ impl TypeScriptAdapter {
                     gap.shape, limitation.sample_source
                 ))?,
             );
+        }
+        // #17556: every changed line sat in files read as tests only by
+        // name, with no test shape in their source. When no readable runner
+        // config says so, they may be production code, so the zero is not a
+        // complete answer.
+        if probed_changed_files == 0 {
+            for file in &name_only_test_skips {
+                limitations.push(
+                    AnalysisLimitation::new(
+                        AnalysisLimitationKind::LanguageScopeUnsupported,
+                        AnalysisStage::LanguageAdapter,
+                        AnalysisRecovery::new(
+                            AnalysisRecoveryKind::Retry,
+                            "Rename the file, or set a literal Jest testMatch that excludes it, then re-run the analysis.",
+                        )?,
+                    )
+                    .with_path(normalized_path(file))?
+                    .with_affected_items(1)?
+                    .with_detail(
+                        "typescript_name_only_test_classification: the file was read as a test by its name alone and its source shows no test call; no readable runner config excludes it, so its changed lines were not probed",
+                    )?,
+                );
+            }
         }
         // Capped-read bounds are named limitations, never silent skips. The
         // recovery names the env knobs so operators can raise the bounds.
