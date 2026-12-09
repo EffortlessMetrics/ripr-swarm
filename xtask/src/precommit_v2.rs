@@ -1110,29 +1110,22 @@ fn unreached_coverage_packages(
     crate::covered_by_reach::unreached_packages(root, &paths, &packages)
 }
 
-/// Whether the changed Rust source `path` (`.rs`, or an `.inc`/`.in` file
-/// `include!` may splice in) defines an exported macro now or at the merge
-/// base, so removing one counts too. A file readable in neither
-/// place may have, so it counts as well.
+/// Whether the changed file `path` defines an exported macro now or at the
+/// merge base, so removing one counts too. Any file is read, since `include!`
+/// can splice in any extension. A `.rs` file readable in neither place may
+/// have, so it counts as well.
 fn may_change_exported_macro(root: &Path, merge_base: Option<&str>, path: &str) -> bool {
-    // `include!` can splice in any file; these are the Rust-source shapes.
-    if ![".rs", ".inc", ".in"]
-        .iter()
-        .any(|extension| path.ends_with(extension))
-    {
-        return false;
-    }
     let current = fs::read_to_string(root.join(path)).ok();
     let base = merge_base.and_then(|base| {
         git_text(
             root,
             &["show", &format!("{base}:{path}")],
-            "read merge-base Rust file",
+            "read merge-base file",
         )
         .ok()
     });
     if current.is_none() && base.is_none() {
-        return true;
+        return path.ends_with(".rs");
     }
     [current, base]
         .iter()
@@ -2395,6 +2388,10 @@ mod tests {
             )?;
         }
         fixture.write(
+            "crates/a/src/macros.inc",
+            "#[macro_export]\nmacro_rules! spliced { () => {} }\n",
+        )?;
+        fixture.write(
             "crates/a/src/macros.rs",
             "#[macro_export]\nmacro_rules! cases { () => {} }\n",
         )?;
@@ -2440,6 +2437,10 @@ mod tests {
             (
                 "exported macro",
                 single_path_change_set("crates/a/src/macros.rs", None, true),
+            ),
+            (
+                "spliced non-Rust file",
+                single_path_change_set("crates/a/src/macros.inc", None, true),
             ),
             (
                 "deleted Rust file",
