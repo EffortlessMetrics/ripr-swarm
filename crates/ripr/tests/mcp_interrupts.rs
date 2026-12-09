@@ -466,6 +466,38 @@ impl Session {
         completed_document(self.receive(id)?)
     }
 
+    fn cancel(&mut self, request_id: &str) -> Result<(), String> {
+        self.send(json!({
+            "jsonrpc":"2.0","method":"notifications/cancelled",
+            "params":{"requestId":request_id,"reason":"fixture cancel"}
+        }))
+    }
+
+    /// Polls `ripr_workspace_status` until the attempt leaves `in_flight`,
+    /// bounded by `REAP_BUDGET`, and returns the settled status document.
+    fn settled_status(&mut self, label: &str) -> Result<Value, String> {
+        let deadline = Instant::now() + REAP_BUDGET;
+        for round in 0.. {
+            let reply = self.exchange(
+                &format!("{label}-status-{round}"),
+                "tools/call",
+                json!({"name":"ripr_workspace_status","arguments":{}}),
+            )?;
+            let document = reply
+                .pointer("/result/structuredContent/session")
+                .cloned()
+                .ok_or_else(|| format!("status lost its session document: {reply}"))?;
+            if document["attempt_state"] != "in_flight" {
+                return Ok(document);
+            }
+            if Instant::now() >= deadline {
+                return Err(format!("{label}: attempt still in flight after cancel"));
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Err("unreachable".into())
+    }
+
     fn ping(&mut self, id: &str) -> Result<(), String> {
         let response = self.exchange(id, "ping", json!({}))?;
         if response.get("result") != Some(&json!({})) {
@@ -917,6 +949,58 @@ impl Harness {
             }
             Self::trace_children(&mut self.trace, &format!("after-{name}-recoveries"));
         }
+        // #18022: `notifications/cancelled` for the running refresh aborts the
+        // analysis through the bounded cancellation a signal uses. The blocked
+        // git tree is terminated and reaped by the product, the attempt
+        // settles as failed (cancelled) with the last-good snapshot kept, a
+        // following status reports it, and the same session recovers.
+        arm(&self.control, "block")?;
+        session.begin_refresh("cancel", json!({}))?;
+        self.trees.push(FixtureTree {
+            primary: pin_marker(&self.control, "primary", &session.process.pinned)?,
+            descendant: None,
+        });
+        let tree = self.trees.last_mut().ok_or("cancel tree missing")?;
+        tree.descendant = Some(pin_marker(&self.control, "descendant", &tree.primary)?);
+        let cancelled_at = Instant::now();
+        session.cancel("cancel")?;
+        tree.require_product_settlement()?;
+        let status = session.settled_status("cancel")?;
+        if cancelled_at.elapsed() > REAP_BUDGET + Duration::from_secs(2) {
+            return Err("cancel did not abort the analysis within its bound".into());
+        }
+        if status["attempt_state"] != "failed"
+            || status.pointer("/last_failure/code") != Some(&json!("analysis_failed"))
+            || !status
+                .pointer("/last_failure/detail")
+                .and_then(Value::as_str)
+                .is_some_and(|detail| detail.contains("cancelled"))
+            || status
+                .pointer("/last_known_good/snapshot_id")
+                .and_then(Value::as_str)
+                != Some(baseline.as_str())
+        {
+            return Err(format!(
+                "status did not report the cancelled attempt: {status}"
+            ));
+        }
+        std::fs::remove_file(self.control.join("mode")).map_err(|error| error.to_string())?;
+        successful_snapshot(&session.refresh("cancel-recovery", json!({}))?)?;
+        // Control: a cancellation naming another request stops nothing; the
+        // refresh commits unchanged.
+        arm(&self.control, "early")?;
+        session.begin_refresh("other-cancel", json!({}))?;
+        self.trees.push(FixtureTree {
+            primary: pin_marker(&self.control, "primary", &session.process.pinned)?,
+            descendant: None,
+        });
+        let tree = self.trees.last_mut().ok_or("other-cancel tree missing")?;
+        tree.descendant = Some(pin_marker(&self.control, "descendant", &tree.primary)?);
+        session.cancel("someone-else")?;
+        release_primary(&self.control)?;
+        successful_snapshot(&completed_document(session.receive("other-cancel")?)?)?;
+        tree.require_product_settlement()?;
+        std::fs::remove_file(self.control.join("mode")).map_err(|error| error.to_string())?;
         arm(&self.control, "early")?;
         session.begin_refresh("early-primary", json!({}))?;
         self.trees.push(FixtureTree {
@@ -982,6 +1066,45 @@ impl Harness {
             .ok_or("sentinel missing")?
             .pinned
             .require_live()?;
+
+        // #18022: end of input during a running refresh aborts the analysis
+        // and the process exits promptly instead of computing past the close.
+        let eof_logs = self.root.join("eof");
+        std::fs::create_dir(&eof_logs).map_err(|error| error.to_string())?;
+        self.stderr_paths.push(eof_logs.join("stderr.log"));
+        self.session = Some(Session::spawn(
+            &self.root.join("repo"),
+            &self.control,
+            &eof_logs,
+        )?);
+        let session = self.session.as_mut().ok_or("eof session missing")?;
+        arm(&self.control, "block")?;
+        session.begin_refresh("eof", json!({}))?;
+        self.trees.push(FixtureTree {
+            primary: pin_marker(&self.control, "primary", &session.process.pinned)?,
+            descendant: None,
+        });
+        let tree = self.trees.last_mut().ok_or("eof tree missing")?;
+        tree.descendant = Some(pin_marker(&self.control, "descendant", &tree.primary)?);
+        let closed_at = Instant::now();
+        session.stdin = None;
+        let status = bounded_wait(&mut session.process.child, REAP_BUDGET)?
+            .ok_or("end of input did not end the server while a refresh ran")?;
+        session.process.pinned.reaped = true;
+        if !status.success() || closed_at.elapsed() > REAP_BUDGET {
+            return Err(format!(
+                "end-of-input exit was {status} after {:?}",
+                closed_at.elapsed()
+            ));
+        }
+        tree.require_product_settlement()?;
+        let reply = completed_document(session.receive("eof")?)?;
+        if reply["attempt"]["state"] != "failed" {
+            return Err(format!(
+                "end of input did not settle the attempt as failed: {reply}"
+            ));
+        }
+        Self::trace_children(&mut self.trace, "after-eof");
         Ok(())
     }
 

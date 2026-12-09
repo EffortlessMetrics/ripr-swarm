@@ -134,6 +134,7 @@ async fn actual_sdk_held_stdout_preserves_serial_request_admission() -> Result<(
             writer_needs_drain: false,
             held: None,
             attempt_running: Arc::new(AtomicBool::new(false)),
+            attempt_cancel: Default::default(),
             input_closed: Arc::new(AtomicBool::new(false)),
             idle_interrupt: None,
         },
@@ -227,6 +228,7 @@ fn direct_transport<W: AsyncWrite + Unpin>(writer: W) -> BoundedTransport<&'stat
         writer_needs_drain: false,
         held: None,
         attempt_running: Arc::new(AtomicBool::new(false)),
+        attempt_cancel: Default::default(),
         input_closed: Arc::new(AtomicBool::new(false)),
         idle_interrupt: None,
     }
@@ -464,6 +466,7 @@ fn refresh_lane_transport(input: &'static [u8]) -> BoundedTransport<&'static [u8
         reader: Arc::new(Mutex::new(FrameReader::new(input))),
         // These tests model a refresh whose attempt is running.
         attempt_running: Arc::new(AtomicBool::new(true)),
+        attempt_cancel: Default::default(),
         ..direct_transport(Vec::<u8>::new())
     }
 }

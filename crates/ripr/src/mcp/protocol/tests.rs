@@ -1336,7 +1336,7 @@ fn tool_descriptions_state_positive_contracts_and_bounds() -> Result<(), String>
                 // #15983: what an agent must know before a client-side
                 // timeout: status answers, and a repeat is not the fix.
                 "Can take minutes; ripr_workspace_status still answers. After a timeout do not re-send: poll status.",
-                "cancelled attempt still commits as a completed snapshot when it finishes",
+                "aborts the analysis: the attempt settles as failed (analysis cancelled), commits nothing, keeps the last-known-good snapshot",
                 "a superseded attempt is never committed",
                 "workspace_unavailable",
                 "unsupported_profile",

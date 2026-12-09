@@ -121,6 +121,11 @@ impl Admission {
         self.slots()
             .map(|slots| slots.serial.is_none() && slots.refresh.is_none())
     }
+    /// Whether `id` is the request holding the refresh slot.
+    fn is_refresh(&self, id: &RequestId) -> bool {
+        self.slots()
+            .is_ok_and(|slots| slots.refresh.as_ref() == Some(id))
+    }
     fn admit(&self, id: RequestId, lane: Lane) -> Result<(), Error> {
         let mut slots = self.slots()?;
         if slots.serial.is_some() {
@@ -244,6 +249,21 @@ fn request_lane(request: &ClientRequest) -> Lane {
         _ => Lane::Ordered,
     }
 }
+/// The running refresh attempt's cancellation token, published by the
+/// handler while it runs and cleared when it returns (#18022).
+pub(super) type AttemptCancel =
+    Arc<std::sync::Mutex<Option<crate::analysis::cancellation::AnalysisCancellationToken>>>;
+/// Stops the running attempt through the cancellation a termination signal
+/// takes: bounded child waits end, owned process trees are terminated, and
+/// the attempt settles as a failed (cancelled) attempt that commits nothing.
+/// Harmless when no attempt holds the slot or it already finished.
+fn cancel_running_attempt(attempt_cancel: &AttemptCancel) {
+    if let Ok(slot) = attempt_cancel.lock()
+        && let Some(token) = slot.as_ref()
+    {
+        let _recorded = token.cancel(crate::analysis::cancellation::AnalysisAbortKind::Cancelled);
+    }
+}
 /// The request a typed `notifications/cancelled` names.
 ///
 /// The SDK drops the reply of a request it cancelled, so no reply frame would
@@ -321,6 +341,8 @@ struct BoundedTransport<R, W> {
     held: Option<ClientJsonRpcMessage>,
     /// The serving session's attempt flag (see [`BesideRunningRefresh`]).
     attempt_running: Arc<AtomicBool>,
+    /// The running attempt's cancellation (#18022).
+    attempt_cancel: AttemptCancel,
     /// Input reached EOF while a request was still admitted. Shared across
     /// handshake attempts like the reader it describes.
     input_closed: Arc<AtomicBool>,
@@ -629,6 +651,11 @@ impl<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send + 'static> Transp
             let frame = match read {
                 Ok(FrameRead::Eof) => {
                     self.input_closed.store(true, Ordering::SeqCst);
+                    // The reply is still owed, but nobody will read the
+                    // analysis: stop it instead of computing past EOF.
+                    if self.attempt_running.load(Ordering::SeqCst) {
+                        cancel_running_attempt(&self.attempt_cancel);
+                    }
                     continue;
                 }
                 Ok(FrameRead::Empty) => continue,
@@ -736,9 +763,19 @@ impl<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send + 'static> Transp
                             Err(error) => Err(error),
                         },
                         None => match &message {
-                            ClientJsonRpcMessage::Notification(notification) => self
-                                .admission
-                                .complete(cancelled_request_id(&notification.notification)),
+                            ClientJsonRpcMessage::Notification(notification) => {
+                                let cancelled = cancelled_request_id(&notification.notification);
+                                // Only the running refresh's own cancellation
+                                // stops the analysis (#18022); a cancel naming
+                                // any other request leaves it running.
+                                if let Some(id) = &cancelled
+                                    && self.attempt_running.load(Ordering::SeqCst)
+                                    && self.admission.is_refresh(id)
+                                {
+                                    cancel_running_attempt(&self.attempt_cancel);
+                                }
+                                self.admission.complete(cancelled)
+                            }
                             _ => Ok(()),
                         },
                     };
@@ -933,6 +970,7 @@ where
         let server = InitializeSessionService::new(status.clone(), analysis_root.clone())
             .map_err(|_error| "MCP status projection failed; restart `ripr mcp --stdio`, or report this as a ripr bug with the MCP client and ripr version".to_owned())?;
         let attempt_running = server.attempt_running();
+        let attempt_cancel = server.attempt_cancel();
         let transport = BoundedTransport {
             reader: reader.clone(),
             writer: writer.clone(),
@@ -942,6 +980,7 @@ where
             writer_needs_drain: false,
             held: None,
             attempt_running,
+            attempt_cancel,
             input_closed: input_closed.clone(),
             idle_interrupt: idle_interrupt.clone(),
         };

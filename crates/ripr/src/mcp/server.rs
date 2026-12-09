@@ -41,13 +41,20 @@ pub(super) struct McpServer {
     /// returns. The transport reads it when it admits a repeated refresh
     /// (#15983); the session's own `in_flight` sits behind an async lock.
     attempt_running: Arc<AtomicBool>,
+    /// The running attempt's cancellation token (#18022). The transport
+    /// cancels it on `notifications/cancelled` for the refresh and on stdin
+    /// EOF, the same bounded path a termination signal takes.
+    attempt_cancel: super::transport::AttemptCancel,
 }
 
-/// Clears the transport-visible attempt flag on every exit of `refresh_tool`,
-/// unwind and dropped handler included.
-struct AttemptRunning(Arc<AtomicBool>);
+/// Clears the transport-visible attempt flag and cancellation token on every
+/// exit of `refresh_tool`, unwind and dropped handler included.
+struct AttemptRunning(Arc<AtomicBool>, super::transport::AttemptCancel);
 impl Drop for AttemptRunning {
     fn drop(&mut self) {
+        if let Ok(mut slot) = self.1.lock() {
+            *slot = None;
+        }
         self.0.store(false, Ordering::SeqCst);
     }
 }
@@ -79,6 +86,7 @@ impl McpServer {
             status,
             session: Arc::new(Mutex::new(session)),
             attempt_running: Arc::new(AtomicBool::new(false)),
+            attempt_cancel: Default::default(),
         };
         // Domain JSON carries status/catalog data, not version-dependent SDK
         // result metadata. SDK constructors supply current result fields and
@@ -160,6 +168,7 @@ impl McpServer {
         };
         let root_identity = self.root_identity.clone();
         let session = self.session.clone();
+        let attempt_token = workspace::new_attempt_token();
         {
             let mut session = session.lock().await;
             // A refresh the transport admitted beside a running one is
@@ -178,13 +187,19 @@ impl McpServer {
             }
             session.in_flight = true;
             self.attempt_running.store(true, Ordering::SeqCst);
+            // Published before the default-source probe so a cancellation
+            // that arrives during it still stops the attempt.
+            if let Ok(mut slot) = self.attempt_cancel.lock() {
+                *slot = Some(attempt_token.clone());
+            }
             session.desired_base = base.clone();
             // Expose a worktree source only once requested or selected. Clear
             // any previous worktree selection while the default probe runs.
             session.desired_source = source.unwrap_or_default();
             session.desired_source_defaulted = source.is_none();
         }
-        let _attempt_running = AttemptRunning(self.attempt_running.clone());
+        let _attempt_running =
+            AttemptRunning(self.attempt_running.clone(), self.attempt_cancel.clone());
         let mut attempt = workspace::InFlightAttempt::new(session.clone());
         // #13096: an omitted `source` takes `ripr check`'s default through the
         // one shared selection owner, so an agent that just edited a tracked
@@ -210,7 +225,13 @@ impl McpServer {
             protocol::REFRESH_TOOL_NAME,
         );
         let worker = tokio::task::spawn_blocking(move || {
-            workspace::run_check(&root, root_identity.as_deref(), base.as_deref(), source)
+            workspace::run_check_cancellable(
+                &root,
+                root_identity.as_deref(),
+                base.as_deref(),
+                source,
+                Some(&attempt_token),
+            )
         });
         let outcome = match worker.await {
             Ok(outcome) => outcome,
@@ -1999,6 +2020,10 @@ impl InitializeSessionService {
     /// The flag the transport reads when it admits a repeated refresh.
     pub(super) fn attempt_running(&self) -> Arc<AtomicBool> {
         self.inner.attempt_running.clone()
+    }
+    /// The slot the transport cancels the running attempt through (#18022).
+    pub(super) fn attempt_cancel(&self) -> super::transport::AttemptCancel {
+        self.inner.attempt_cancel.clone()
     }
 }
 
