@@ -37,6 +37,7 @@ mod adjudication;
 mod cli;
 mod judgment_semantics;
 mod publish;
+pub(crate) use publish::write_report_generation;
 mod replay_records;
 mod report;
 mod threshold;
