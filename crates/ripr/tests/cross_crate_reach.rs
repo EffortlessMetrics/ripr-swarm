@@ -1794,11 +1794,9 @@ fn a_method_call_in_a_closure_the_test_never_invokes_or_cannot_type_stays_name_o
         "    let m = mk::Meta::new(1);\n    let check = || m.is_event();\n    let check = || true;\n    assert!(check());\n",
         // Called only from a closure that never runs.
         "    let m = mk::Meta::new(1);\n    let check = || m.is_event();\n    let _outer = || check();\n    assert!(true);\n",
-        // An unannotated parameter typed only by the callee's bound.
-        "    assert!(with(1, |m| m.is_event()));\n",
     ] {
         let test = format!(
-            "fn run<F: Fn() -> bool>(_f: F) -> bool {{\n    true\n}}\n\nfn with<F: Fn(&mk::Meta) -> bool>(kind: u8, f: F) -> bool {{\n    f(&mk::Meta::new(kind))\n}}\n\n#[test]\nfn method_call() {{\n{body}}}\n"
+            "fn run<F: Fn() -> bool>(_f: F) -> bool {{\n    true\n}}\n\n#[test]\nfn method_call() {{\n{body}}}\n"
         );
         let case = member_method_case(member_other_lib("Flag"), &test);
         let (reach, reason) = member_method_reach(&case, "method_call")?;
@@ -1808,4 +1806,301 @@ fn a_method_call_in_a_closure_the_test_never_invokes_or_cannot_type_stays_name_o
         );
     }
     Ok(())
+}
+
+/// #17528 callee-bound closures: a `Runner` beside `Meta` in `mk`, whose
+/// `check` calls the closure it is given and whose `keep` only stores it.
+const CALLBACK_RUNNER: &str = "\npub struct Runner;\n\nimpl Runner {\n    pub fn new() -> Self {\n        Runner\n    }\n\n    pub fn check<F: Fn(&Meta) -> bool>(&self, kind: u8, f: F) -> bool {\n        f(&Meta::new(kind))\n    }\n\n    pub fn keep<F: Fn(&Meta) -> bool>(&self, _kind: u8, f: F) -> bool {\n        let _stored = f;\n        true\n    }\n}\n";
+
+/// `other` beside `mk`: a `Flag` with its own `is_event`, a `Probe` whose
+/// `probe` hands the closure a `Flag`, and a `Visit` trait doing the same.
+const CALLBACK_OTHER: &str = "pub struct Flag {\n    kind: u8,\n}\n\nimpl Flag {\n    pub fn new(kind: u8) -> Self {\n        Flag { kind }\n    }\n\n    pub fn is_event(&self) -> bool {\n        self.kind > 0\n    }\n}\n\npub struct Probe;\n\nimpl Probe {\n    pub fn new() -> Self {\n        Probe\n    }\n\n    pub fn probe<F: Fn(&Flag) -> bool>(&self, kind: u8, f: F) -> bool {\n        f(&Flag::new(kind))\n    }\n}\n\npub trait Visit {\n    fn visit<F: Fn(&Flag) -> bool>(&self, f: F) -> bool;\n}\n\nimpl Visit for Flag {\n    fn visit<F: Fn(&Flag) -> bool>(&self, f: F) -> bool {\n        f(self)\n    }\n}\n";
+
+/// The helper most rows share: it hands the closure an `mk::Meta`.
+const CALLBACK_WITH: &str =
+    "fn with<F: Fn(&mk::Meta) -> bool>(kind: u8, f: F) -> bool {\n    f(&mk::Meta::new(kind))\n}\n";
+
+/// `test_file` is the whole text of `crates/mk/tests/it.rs`.
+fn callback_case(other_lib: String, test_file: String) -> Case {
+    let lib = |kind| format!("{}{CALLBACK_RUNNER}", member_meta_lib(kind));
+    Case {
+        files: vec![
+            ("Cargo.toml", MEMBER_ROOT_TOML.to_string()),
+            ("crates/mk/Cargo.toml", MEMBER_MK_TOML.to_string()),
+            ("crates/mk/src/lib.rs", lib(1)),
+            ("crates/mk/tests/it.rs", test_file),
+            ("crates/other/Cargo.toml", MEMBER_OTHER_TOML.to_string()),
+            ("crates/other/src/lib.rs", other_lib),
+        ],
+        changed: ("crates/mk/src/lib.rs", lib(3)),
+        location: "./crates/mk/src/lib.rs:11",
+    }
+}
+
+/// The test file of one row: `items` before a `method_call` test of `body`.
+fn callback_test(items: &str, body: &str) -> String {
+    let gap = if items.is_empty() { "" } else { "\n" };
+    format!("{items}{gap}#[test]\nfn method_call() {{\n{body}}}\n")
+}
+
+/// #17528 callee-bound closures: the closure is an inline argument of a
+/// callee whose own signature says what it receives and whose body calls it.
+/// `cargo test` fails on the seeded `== 3` in every row.
+#[test]
+fn a_closure_passed_to_a_callee_that_declares_and_calls_it_reaches_the_owner() -> Result<(), String>
+{
+    let with_imported = "use mk::Meta;\n\nfn with<F>(kind: u8, f: F) -> bool\nwhere\n    F: FnOnce(&Meta) -> bool,\n{\n    f(&Meta::new(kind))\n}\n";
+    let with_impl = "fn with(kind: u8, mut f: impl FnMut(&mk::Meta) -> bool) -> bool {\n    f(&mk::Meta::new(kind))\n}\n";
+    let with_second =
+        "fn with<F: Fn(u8, &mk::Meta) -> bool>(f: F) -> bool {\n    f(0, &mk::Meta::new(1))\n}\n";
+    let run = "fn run<F: Fn() -> bool>(f: F) -> bool {\n    f()\n}\n";
+    for (items, body) in [
+        // The bound spells the type through the crate.
+        (CALLBACK_WITH, "    assert!(with(1, |m| m.is_event()));\n"),
+        // A `where` bound on an imported name, `FnOnce`.
+        (with_imported, "    assert!(with(1, |m| m.is_event()));\n"),
+        // `impl FnMut(..)` in parameter position.
+        (with_impl, "    assert!(with(1, |m| m.is_event()));\n"),
+        // The owner's type is the bound's second argument.
+        (with_second, "    assert!(with(|_, m| m.is_event()));\n"),
+        // A captured receiver: only the callee's call of the closure matters.
+        (
+            run,
+            "    let m = mk::Meta::new(1);\n    assert!(run(|| m.is_event()));\n",
+        ),
+        // Outside an assertion, block-bodied.
+        (
+            CALLBACK_WITH,
+            "    let ok = with(1, |m| {\n        let got = m.is_event();\n        got\n    });\n    assert!(ok);\n",
+        ),
+        // The second evaluated operand of `assert_eq!`.
+        (
+            CALLBACK_WITH,
+            "    assert_eq!(true, with(1, |m| m.is_event()), \"kind 1 is an event\");\n",
+        ),
+        // An inherent method of the owner's own file, typed by its receiver.
+        (
+            "",
+            "    let runner = mk::Runner::new();\n    assert!(runner.check(1, |m| m.is_event()));\n",
+        ),
+    ] {
+        let case = callback_case(CALLBACK_OTHER.to_string(), callback_test(items, body));
+        let (reach, reason) = member_method_reach(&case, "method_call")?;
+        assert_eq!(
+            (reach.as_str(), reason.as_str()),
+            ("yes", "direct_owner_call"),
+            "{items}{body}"
+        );
+    }
+    Ok(())
+}
+
+/// The seeded `== 3` survives `cargo test` in every row: the closure
+/// receives another type, never runs, or runs something else.
+#[test]
+fn a_closure_passed_to_a_callee_stays_name_only_without_a_bound_and_a_call_of_it()
+-> Result<(), String> {
+    let other_type = "fn with<F: Fn(&other::Flag) -> bool>(kind: u8, f: F) -> bool {\n    f(&other::Flag::new(kind))\n}\n";
+    let two_callees = "mod a {\n    pub fn with<F: Fn(&mk::Meta) -> bool>(kind: u8, f: F) -> bool {\n        f(&mk::Meta::new(kind))\n    }\n}\n\nmod b {\n    pub fn with<F: Fn(&other::Flag) -> bool>(kind: u8, f: F) -> bool {\n        f(&other::Flag::new(kind))\n    }\n}\n\nuse b::with;\n\npub fn keep() -> bool {\n    a::with(0, |_| true)\n}\n";
+    let other_position = "fn with<F: Fn(&other::Flag, &mk::Meta) -> bool>(f: F) -> bool {\n    f(&other::Flag::new(1), &mk::Meta::new(1))\n}\n";
+    let never_called =
+        "fn with<F: Fn(&mk::Meta) -> bool>(_kind: u8, _f: F) -> bool {\n    true\n}\n";
+    let stored = "fn with<F: Fn(&mk::Meta) -> bool>(_kind: u8, f: F) -> bool {\n    let _stored = f;\n    true\n}\n";
+    let type_parameter =
+        "fn with<Meta, F: Fn(&Meta) -> bool>(value: Meta, f: F) -> bool {\n    f(&value)\n}\n";
+    let renamed = "use other::Flag as Meta;\n\nfn with<F: Fn(&Meta) -> bool>(kind: u8, f: F) -> bool {\n    f(&Meta::new(kind))\n}\n";
+    let rebound = "fn with<F: Fn(&mk::Meta) -> bool>(kind: u8, f: F) -> bool {\n    let _ = f;\n    let f = |_: &mk::Meta| true;\n    f(&mk::Meta::new(kind))\n}\n";
+    let dead_call = "fn with<F: Fn(&mk::Meta) -> bool>(kind: u8, f: F) -> bool {\n    let _dead = || f(&mk::Meta::new(kind));\n    true\n}\n";
+    let by_name = "fn with<F: Fn(&mk::Meta) -> bool>(kind: u8, f: F) -> bool {\n    f(&mk::Meta::new(kind))\n}\n\nfn flag() -> other::Flag {\n    other::Flag::new(1)\n}\n";
+    let other_argument = "fn with<F: Fn(&mk::Meta) -> bool, G: Fn(&other::Flag) -> bool>(_f: F, g: G) -> bool {\n    g(&other::Flag::new(1))\n}\n";
+    let with_call = "    assert!(with(1, |m| m.is_event()));\n";
+    for (items, body) in [
+        // The bound hands the closure another type with the same method.
+        (other_type, with_call),
+        // Two `with` in the file; the import picks the other one.
+        (two_callees, with_call),
+        // The owner's type is at the other argument position.
+        (other_position, "    assert!(with(|m, _| m.is_event()));\n"),
+        // The closure rebinds its parameter to another type.
+        (
+            CALLBACK_WITH,
+            "    assert!(with(1, |m| {\n        let _ = m;\n        let m = other::Flag::new(1);\n        m.is_event()\n    }));\n",
+        ),
+        // The callee never calls the closure, or only stores it.
+        (never_called, with_call),
+        (stored, with_call),
+        (
+            "",
+            "    let runner = mk::Runner::new();\n    assert!(runner.keep(1, |m| m.is_event()));\n",
+        ),
+        // A trait method and a standard-library method have no one declaration.
+        (
+            "use other::Visit;\n",
+            "    let flag = other::Flag::new(1);\n    assert!(flag.visit(|m| m.is_event()));\n",
+        ),
+        (
+            "",
+            "    let all = vec![other::Flag::new(1)];\n    assert!(all.iter().all(|m| m.is_event()));\n",
+        ),
+        // A type parameter of the callee is spelled like the owner's type.
+        (
+            type_parameter,
+            "    assert!(with(other::Flag::new(1), |m| m.is_event()));\n",
+        ),
+        // An import renames another type to the owner's name.
+        (renamed, with_call),
+        // The callee rebinds the parameter, or calls it only in a closure
+        // that never runs.
+        (rebound, with_call),
+        (dead_call, with_call),
+        // The call sits in a closure the passed closure never invokes.
+        (
+            CALLBACK_WITH,
+            "    assert!(with(1, |m| {\n        let _dead = || m.is_event();\n        true\n    }));\n",
+        ),
+        // An inherent method of another type, whose bound names that type.
+        (
+            "",
+            "    let probe = other::Probe::new();\n    assert!(probe.probe(1, |m| m.is_event()));\n",
+        ),
+        // A closure handed over by name is not read.
+        (
+            by_name,
+            "    let m = flag();\n    let check = |_: &mk::Meta| m.is_event();\n    assert!(with(1, check));\n",
+        ),
+        // A format argument of a passing assertion is never evaluated.
+        (
+            CALLBACK_WITH,
+            "    assert!(true, \"{}\", with(1, |m| m.is_event()));\n",
+        ),
+        // Only the other closure argument runs.
+        (
+            other_argument,
+            "    assert!(with(|m| m.is_event(), |_| true));\n",
+        ),
+    ] {
+        let case = callback_case(CALLBACK_OTHER.to_string(), callback_test(items, body));
+        let (reach, reason) = member_method_reach(&case, "method_call")?;
+        assert!(
+            reason != "direct_owner_call",
+            "{items}{body}: reach {reach}, relation {reason}"
+        );
+    }
+    // A nested module's glob import shadows nothing, but the test there is
+    // in another item scope than the root `with`, which a glob could feed.
+    let glob = "mod b {\n    pub fn with<F: Fn(&other::Flag) -> bool>(kind: u8, f: F) -> bool {\n        f(&other::Flag::new(kind))\n    }\n}\n\nmod inner {\n    use super::b::*;\n\n    #[test]\n    fn method_call() {\n        assert!(with(1, |m| m.is_event()));\n    }\n}\n\npub fn with<F: Fn(&mk::Meta) -> bool>(kind: u8, f: F) -> bool {\n    f(&mk::Meta::new(kind))\n}\n\n#[test]\nfn keep() {\n    assert!(with(0, |_| true));\n}\n";
+    // `other` declares a second `Meta`, which the import names.
+    let second_meta = callback_test(
+        "use other::Meta;\n\nfn with<F: Fn(&Meta) -> bool>(kind: u8, f: F) -> bool {\n    f(&Meta::new(kind))\n}\n",
+        with_call,
+    );
+    for (other_lib, test_file) in [
+        (CALLBACK_OTHER.to_string(), glob.to_string()),
+        (member_other_lib("Meta"), second_meta),
+    ] {
+        let case = callback_case(other_lib, test_file.clone());
+        let (reach, reason) = member_method_reach(&case, "method_call")?;
+        assert!(
+            reason != "direct_owner_call",
+            "{test_file}: reach {reach}, relation {reason}"
+        );
+    }
+    Ok(())
+}
+
+/// The callee sits in another module of the owner's library and imports the
+/// bound's type by a `crate` path: the owner's module credits, a module
+/// declaring its own `Meta` does not. A unit test's helper beside the owner
+/// spells the type bare.
+#[test]
+fn a_callee_bound_names_the_owner_type_only_by_its_own_crate_path() -> Result<(), String> {
+    let decoy = "pub struct Meta {\n    kind: u8,\n}\n\nimpl Meta {\n    pub fn new(kind: u8) -> Self {\n        Meta { kind }\n    }\n\n    pub fn is_event(&self) -> bool {\n        self.kind > 0\n    }\n}\n";
+    let test = "#[test]\nfn method_call() {\n    let runner = mk::Runner::new();\n    assert!(runner.check(1, |m| m.is_event()));\n}\n";
+    for (module, credited) in [("meta", true), ("decoy", false)] {
+        let runner = format!(
+            "use crate::{module}::Meta;\n\npub struct Runner;\n\nimpl Runner {{\n    pub fn new() -> Self {{\n        Runner\n    }}\n\n    pub fn check<F: Fn(&Meta) -> bool>(&self, kind: u8, f: F) -> bool {{\n        f(&Meta::new(kind))\n    }}\n}}\n"
+        );
+        let case = Case {
+            files: vec![
+                ("Cargo.toml", MEMBER_ROOT_TOML.to_string()),
+                ("crates/mk/Cargo.toml", MEMBER_MK_TOML.to_string()),
+                (
+                    "crates/mk/src/lib.rs",
+                    "pub mod decoy;\npub mod meta;\npub mod runner;\n\npub use meta::Meta;\npub use runner::Runner;\n"
+                        .to_string(),
+                ),
+                ("crates/mk/src/meta.rs", member_meta_lib(1)),
+                ("crates/mk/src/decoy.rs", decoy.to_string()),
+                ("crates/mk/src/runner.rs", runner),
+                ("crates/mk/tests/it.rs", test.to_string()),
+                ("crates/other/Cargo.toml", MEMBER_OTHER_TOML.to_string()),
+                ("crates/other/src/lib.rs", member_other_lib("Flag")),
+            ],
+            changed: ("crates/mk/src/meta.rs", member_meta_lib(3)),
+            location: "./crates/mk/src/meta.rs:11",
+        };
+        let (reach, reason) = callback_reach(&case, "crates/mk/src/meta.rs")?;
+        assert_eq!(
+            reason == "direct_owner_call",
+            credited,
+            "crate::{module}::Meta: reach {reach}, relation {reason}"
+        );
+    }
+    let unit = |kind| {
+        format!(
+            "{}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    fn with<F: Fn(&Meta) -> bool>(kind: u8, f: F) -> bool {{\n        f(&Meta::new(kind))\n    }}\n\n    #[test]\n    fn method_call() {{\n        assert!(with(1, |m| m.is_event()));\n    }}\n}}\n",
+            member_meta_lib(kind)
+        )
+    };
+    let case = Case {
+        files: vec![
+            ("Cargo.toml", MEMBER_ROOT_TOML.to_string()),
+            ("crates/mk/Cargo.toml", MEMBER_MK_TOML.to_string()),
+            ("crates/mk/src/lib.rs", unit(1)),
+            ("crates/other/Cargo.toml", MEMBER_OTHER_TOML.to_string()),
+            ("crates/other/src/lib.rs", member_other_lib("Flag")),
+        ],
+        changed: ("crates/mk/src/lib.rs", unit(3)),
+        location: "./crates/mk/src/lib.rs:11",
+    };
+    let (reach, reason) = callback_reach(&case, "crates/mk/src/lib.rs")?;
+    assert_eq!(
+        (reach.as_str(), reason.as_str()),
+        ("yes", "direct_owner_call"),
+        "unit-test helper"
+    );
+    Ok(())
+}
+
+/// [`member_method_reach`] for an owner in `owner_file`, for the test named
+/// `method_call`.
+fn callback_reach(case: &Case, owner_file: &str) -> Result<(String, String), String> {
+    let repo = Repo::create(case)?;
+    let output = repo.ripr(&["check", "--base", "main", "--format", "json"])?;
+    let json: serde_json::Value =
+        serde_json::from_slice(&output.stdout).map_err(|e| format!("{e}: {}", text(&output)))?;
+    let findings = json["findings"].as_array().cloned().unwrap_or_default();
+    let Some(finding) = findings.iter().find(|finding| {
+        finding["canonical_gap"]["owner"] == "impl Meta::is_event"
+            && finding["canonical_gap"]["file"] == owner_file
+            && finding["probe"]["expression"] == "self.kind == 3"
+    }) else {
+        return Err(format!(
+            "the fixture must produce the changed `self.kind == 3` in {owner_file}:\n{}",
+            text(&output)
+        ));
+    };
+    let reach = finding["ripr"]["reach"]["state"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let reason = finding["related_tests"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|related| related["name"] == "method_call")
+        .and_then(|related| related["relation_reason"].as_str())
+        .unwrap_or("unrelated")
+        .to_string();
+    Ok((reach, reason))
 }

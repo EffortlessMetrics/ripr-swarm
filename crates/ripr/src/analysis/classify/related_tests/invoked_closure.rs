@@ -15,11 +15,14 @@
 //!   depth), or as an operand of a standard assertion macro
 //!   (`assert!(check())`) whose tokens spell `name (`.
 //!
-//! A closure passed to a callee (`run(check)`, `v.iter().all(|m| ..)`), one
-//! returned or stored, a shadowed name and an unparsed macro invocation all
-//! stay unexecuted, so the existing refusal holds. Receiver typing is
-//! unchanged: a closure parameter is typed only by its annotation, and a
-//! captured binding by the `let` visible around the closure.
+//! A closure handed to a callee by name (`run(check)`), one returned or
+//! stored, a shadowed name and an unparsed macro invocation all stay
+//! unexecuted, so the existing refusal holds. A closure written inline as a
+//! call argument runs only when the caller's `callee_runs` probe says the
+//! callee invokes it ([`super::callback_closure`]); `v.iter().all(|m| ..)`
+//! has no such callee. A closure parameter is typed by its annotation or by
+//! that same callee's bound, and a captured binding by the `let` visible
+//! around the closure.
 
 use ra_ap_syntax::ast::HasName;
 use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode, ast};
@@ -37,29 +40,67 @@ const ASSERTION_MACROS: &[&str] = &[
     "debug_assert_ne",
 ];
 
+/// Whether the callee of the call a closure is an inline argument of
+/// invokes that argument.
+pub(super) type CalleeRuns<'a> = &'a dyn Fn(&ast::ClosureExpr) -> bool;
+
 /// [`super::node_executes_in`] that also runs through a closure the
-/// function binds by `let` and then calls by name.
+/// function binds by `let` and then calls by name, and through a closure
+/// passed inline to a call that executes and whose callee `callee_runs` it.
 pub(super) fn node_executes_through_invoked_closures(
     node: &SyntaxNode,
     function: &SyntaxNode,
+    callee_runs: CalleeRuns<'_>,
 ) -> bool {
-    executes(node, function, MAX_CLOSURE_DEPTH)
+    executes(node, function, MAX_CLOSURE_DEPTH, callee_runs)
 }
 
-fn executes(node: &SyntaxNode, function: &SyntaxNode, depth: usize) -> bool {
+fn executes(
+    node: &SyntaxNode,
+    function: &SyntaxNode,
+    depth: usize,
+    callee_runs: CalleeRuns<'_>,
+) -> bool {
     node.ancestors()
         .skip(1)
         .take_while(|scope| scope != function)
         .all(|scope| {
             if let Some(closure) = ast::ClosureExpr::cast(scope.clone()) {
-                return depth > 0 && closure_is_invoked(&closure, function, depth - 1);
+                return depth > 0
+                    && (closure_is_invoked(&closure, function, depth - 1, callee_runs)
+                        || closure_is_run_by_callee(&closure, function, depth - 1, callee_runs));
             }
             !ast::Item::can_cast(scope.kind())
                 && ast::BlockExpr::cast(scope).is_none_or(|block| block.async_token().is_none())
         })
 }
 
-fn closure_is_invoked(closure: &ast::ClosureExpr, function: &SyntaxNode, depth: usize) -> bool {
+/// The closure is a direct argument of a call (`with(1, |m| ..)`,
+/// `value.with(|m| ..)`) that itself executes, and the callee invokes it.
+fn closure_is_run_by_callee(
+    closure: &ast::ClosureExpr,
+    function: &SyntaxNode,
+    depth: usize,
+    callee_runs: CalleeRuns<'_>,
+) -> bool {
+    let Some(call) = closure
+        .syntax()
+        .parent()
+        .filter(|arguments| ast::ArgList::can_cast(arguments.kind()))
+        .and_then(|arguments| arguments.parent())
+    else {
+        return false;
+    };
+    // The call's own position decides first: the probe reads declarations.
+    executes(&call, function, depth, callee_runs) && callee_runs(closure)
+}
+
+fn closure_is_invoked(
+    closure: &ast::ClosureExpr,
+    function: &SyntaxNode,
+    depth: usize,
+    callee_runs: CalleeRuns<'_>,
+) -> bool {
     let Some(binding) = closure.syntax().parent().and_then(ast::LetStmt::cast) else {
         return false;
     };
@@ -87,13 +128,13 @@ fn closure_is_invoked(closure: &ast::ClosureExpr, function: &SyntaxNode, depth: 
     block.descendants().any(|node| {
         node.text_range().start() >= after
             && (direct_call_of(&node, &name) || assertion_spells_call(&node, &name))
-            && executes(&node, function, depth)
+            && executes(&node, function, depth, callee_runs)
     })
 }
 
 /// How many identifier patterns or named items in `function` spell `name`.
 /// Any macro definition or item-position macro counts as unknowable.
-fn bindings_of(function: &SyntaxNode, name: &str) -> usize {
+pub(super) fn bindings_of(function: &SyntaxNode, name: &str) -> usize {
     let mut count = 0usize;
     for node in function.descendants() {
         if let Some(pattern) = ast::IdentPat::cast(node.clone()) {

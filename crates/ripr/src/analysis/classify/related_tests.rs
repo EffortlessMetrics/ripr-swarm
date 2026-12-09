@@ -31,6 +31,7 @@ use ra_ap_syntax::{
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+mod callback_closure;
 mod dependent_test_hosts;
 mod dispatch_target;
 pub(in crate::analysis::classify) use dispatch_target::{
@@ -7283,6 +7284,14 @@ fn inherent_receiver_call_resolves_with(
     // #15277: the one `Deref` wrapper of the owner's type, read only when a
     // call is not otherwise resolved.
     let deref_wrapper = std::cell::OnceCell::new();
+    // #17528: an unannotated closure parameter is typed by the bound of the
+    // callee the closure is passed to.
+    let callback_typed = |closure: &ast::ClosureExpr, position: usize| {
+        index.zip(owner).is_some_and(|(index, owner)| {
+            callback_closure::Callbacks { test, index }
+                .types_parameter(closure, position, impl_type, owner)
+        })
+    };
     let resolve = |node: SyntaxNode, scope: Option<&SyntaxNode>, variant: &dyn Fn(&str) -> bool| {
         inherent_call_node_resolves(
             node.clone(),
@@ -7291,7 +7300,7 @@ fn inherent_receiver_call_resolves_with(
             impl_type,
             (&unit_struct, variant),
             &factory,
-            &owner_unrebound,
+            (&owner_unrebound, &callback_typed),
         ) || (ast::MethodCallExpr::cast(node.clone())
             .and_then(|call| call.name_ref())
             .is_some_and(|name| name.text() == method)
@@ -7660,34 +7669,47 @@ fn function_calls_resolve(
     // #17528: a call inside a closure the test binds and then invokes by name
     // runs too. Only plain calls take this wider scope; assertion operands
     // keep the strict boundary below.
-    let invoked = |node: &SyntaxNode| {
-        invoked_closure::node_executes_through_invoked_closures(node, function.syntax())
+    // A closure passed inline to a callee that invokes it runs as well
+    // (`callback_closure`), read only for the test's own body: a copied
+    // helper body has another item scope.
+    let own_body = std::ptr::eq(body, test.body.as_str());
+    let callee_runs = |closure: &ast::ClosureExpr| {
+        index.is_some_and(|index| {
+            own_body && callback_closure::Callbacks { test, index }.runs(closure)
+        })
     };
+    let invoked = |node: &SyntaxNode| {
+        invoked_closure::node_executes_through_invoked_closures(
+            node,
+            function.syntax(),
+            &callee_runs,
+        )
+    };
+    let binding_admitted = |call: &ast::MacroCall| {
+        index.is_none_or(|index| {
+            let offset = u32::from(call.syntax().text_range().start()) as usize;
+            let line = first_line + body[..offset].bytes().filter(|byte| *byte == b'\n').count();
+            call.path().is_some_and(|path| {
+                let name = path.syntax().text().to_string();
+                if trust_unplaced_standard_root {
+                    pin_syntax.macro_binding_is_unambiguous_if_unplaced(test, line, &name, index)
+                } else {
+                    pin_syntax.targeted_macro_binding_is_unambiguous(test, line, &name, index)
+                }
+            })
+        })
+    };
+    // The call is typed before its scope is judged: the callee probe types a
+    // receiver through this same walk, and only a typed call may ask it.
     syntax
         .descendants()
-        .filter(invoked)
-        .any(|node| resolves(node, None))
+        .any(|node| resolves(node.clone(), None) && invoked(&node))
         || syntax
             .descendants()
             .filter(executable)
             .filter_map(ast::MacroCall::cast)
             .any(|call| {
-                let binding_admitted = index.is_none_or(|index| {
-                    let offset = u32::from(call.syntax().text_range().start()) as usize;
-                    let line =
-                        first_line + body[..offset].bytes().filter(|byte| *byte == b'\n').count();
-                    call.path().is_some_and(|path| {
-                        let name = path.syntax().text().to_string();
-                        if trust_unplaced_standard_root {
-                            pin_syntax
-                                .macro_binding_is_unambiguous_if_unplaced(test, line, &name, index)
-                        } else {
-                            pin_syntax
-                                .targeted_macro_binding_is_unambiguous(test, line, &name, index)
-                        }
-                    })
-                });
-                binding_admitted
+                binding_admitted(&call)
                     && assertion_arguments_resolve(
                         &call,
                         index,
@@ -7695,6 +7717,20 @@ fn function_calls_resolve(
                         resolves,
                     )
             })
+        // #17528: an assertion operand that holds a closure is refused above
+        // (its scopes are not the invocation's); `callback_closure` re-reads
+        // it in the test's own scope.
+        || index.is_some_and(|index| {
+            own_body
+                && callback_closure::assertion_closure_operands_resolve(
+                    body,
+                    &function,
+                    index,
+                    &|call| executable(call.syntax()) && binding_admitted(call),
+                    resolves,
+                    &callee_runs,
+                )
+        })
 }
 
 /// Both source and synthetic assertion trees obey the same execution boundary.
@@ -7713,6 +7749,15 @@ pub(super) fn node_executes_in(node: &SyntaxNode, function: &SyntaxNode) -> bool
 /// A bare-spelling probe: whether the name is a value of the owner's type.
 type BareValueProbe<'a> = &'a dyn Fn(&str) -> bool;
 
+/// How a parameter that binds the receiver is typed: `.0` says the owner's
+/// type name is unrebound where an annotation spells it; `.1` says the callee
+/// a closure is passed to types the closure's parameter at a position as the
+/// owner's type (#17528).
+type ParamTyping<'a> = (
+    &'a dyn Fn() -> bool,
+    &'a dyn Fn(&ast::ClosureExpr, usize) -> bool,
+);
+
 fn inherent_call_node_resolves(
     node: SyntaxNode,
     original_scope: Option<&SyntaxNode>,
@@ -7720,7 +7765,7 @@ fn inherent_call_node_resolves(
     impl_type: &str,
     (unit_struct, unit_variant): (BareValueProbe<'_>, BareValueProbe<'_>),
     factory: &dyn Fn(&str, &str) -> bool,
-    owner_unrebound: &dyn Fn() -> bool,
+    param_typing: ParamTyping<'_>,
 ) -> bool {
     if !ast::MethodCallExpr::can_cast(node.kind()) && !ast::CallExpr::can_cast(node.kind()) {
         return false;
@@ -7747,7 +7792,7 @@ fn inherent_call_node_resolves(
                     unit_struct,
                     unit_variant,
                     factory,
-                    owner_unrebound,
+                    param_typing,
                 )
             });
     }
@@ -7772,7 +7817,7 @@ fn inherent_call_node_resolves(
                     unit_struct,
                     unit_variant,
                     factory,
-                    owner_unrebound,
+                    param_typing,
                 )
             })
 }
@@ -7808,7 +7853,7 @@ fn deref_wrapper_call_resolves(
             wrapper,
             (&refuse, &refuse),
             &constructor,
-            &|| false,
+            (&|| false, &|_, _| false),
         )
 }
 
@@ -7990,7 +8035,7 @@ fn scoped_receiver_names_type(
     unit_struct: &dyn Fn(&str) -> bool,
     unit_variant: &dyn Fn(&str) -> bool,
     factory: &dyn Fn(&str, &str) -> bool,
-    owner_unrebound: &dyn Fn() -> bool,
+    param_typing: ParamTyping<'_>,
 ) -> bool {
     // Parentheses and borrows preserve this bounded receiver identity.
     for _ in 0..32 {
@@ -8022,7 +8067,7 @@ fn scoped_receiver_names_type(
                     impl_type,
                     unit_struct,
                     factory,
-                    owner_unrebound,
+                    param_typing,
                 );
             }
         }
@@ -8164,8 +8209,9 @@ fn visible_receiver_binding_names_type(
     impl_type: &str,
     unit_struct: &dyn Fn(&str) -> bool,
     factory: &dyn Fn(&str, &str) -> bool,
-    owner_unrebound: &dyn Fn() -> bool,
+    param_typing: ParamTyping<'_>,
 ) -> bool {
+    let (owner_unrebound, callback_typed) = param_typing;
     for ancestor in call.ancestors().skip(1) {
         // #17528: a closure binds only its own parameters. When none spells
         // the receiver, the receiver is a captured binding visible around the
@@ -8173,8 +8219,8 @@ fn visible_receiver_binding_names_type(
         // continues outward, as a call outside any closure would. A parameter
         // that does spell it is typed only by a plain annotation, read as an
         // enclosing fn's parameter is (`|m: &Meta| m.is_event()`); an
-        // unannotated or destructured one is inferred from a callee this
-        // admission does not read, and still refuses.
+        // unannotated one only by the bound of the callee the closure is
+        // passed to (`callback_closure`); a destructured one still refuses.
         if let Some(closure) = ast::ClosureExpr::cast(ancestor.clone()) {
             let Some(params) = closure.param_list() else {
                 return false;
@@ -8190,7 +8236,11 @@ fn visible_receiver_binding_names_type(
             match (binding.next(), binding.next()) {
                 (None, _) => continue,
                 (Some(param), None) => {
-                    return owner_unrebound() && param_names_type(&param, name, impl_type);
+                    return (owner_unrebound() && param_names_type(&param, name, impl_type))
+                        || params
+                            .params()
+                            .position(|candidate| candidate.syntax() == param.syntax())
+                            .is_some_and(|position| callback_typed(&closure, position));
                 }
                 _ => return false,
             }
