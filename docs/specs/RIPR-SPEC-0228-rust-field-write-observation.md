@@ -191,7 +191,8 @@ side is owner-fed and the other side is a binding that is not, the comparison
 refuses and the credit is withheld unless ripr can show that other side
 independent of the owner. The binding is judged by its live `let` and by any
 later plain reassignment (`d = make_bag(20)`). It is independent only when
-that right-hand side is a struct literal, `vec![..]` or a call whose callee
+that right-hand side is a plain numeric literal (`20`, `1_000u64`; not a range
+`0..n`), a struct literal, `vec![..]` or a call whose callee
 is resolvable and owner-free: every same-named same-crate body (a same-file
 fixture helper `expected()`, `Bag::with_items(vec![21])`) contains no call or
 bare path (a function pointer such as `Bag::add`) naming the owner and calls
