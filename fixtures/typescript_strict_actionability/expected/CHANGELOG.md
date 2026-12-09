@@ -943,3 +943,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_strict_actionability (50)
+
+Reason:
+RIPR-SPEC-0088: runner-neutral no-related-test reason; projects on mocha/node:test are not told Jest/Vitest (#18348)
+
+Command:
+`cargo xtask goldens bless typescript_strict_actionability --reason "..."`
+
+Updated:
+- `expected/check.json`

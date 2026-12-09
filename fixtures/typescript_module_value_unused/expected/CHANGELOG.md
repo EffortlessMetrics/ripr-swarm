@@ -273,3 +273,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_module_value_unused (24)
+
+Reason:
+RIPR-SPEC-0088: runner-neutral no-related-test reason; projects on mocha/node:test are not told Jest/Vitest (#18348)
+
+Command:
+`cargo xtask goldens bless typescript_module_value_unused --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
