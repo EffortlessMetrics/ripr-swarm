@@ -234,7 +234,13 @@ fn assert_owner_class(
     (call, expected): (&str, &str),
     class: &str,
 ) -> Result<(), String> {
-    let found = owner_finding(label, owner, (line, old), "wrap", &test_file(call, expected))?;
+    let found = owner_finding(
+        label,
+        owner,
+        (line, old),
+        "wrap",
+        &test_file(call, expected),
+    )?;
     let limited = found.text.contains(LIMITATION);
     if found.class != class || limited != (class == "weakly_exposed") {
         return Err(format!(
@@ -313,9 +319,8 @@ fn an_assertion_call_before_the_changed_line_may_throw() -> Result<(), String> {
 
 #[test]
 fn crlf_owners_read_their_early_exits() -> Result<(), String> {
-    let crlf = |guard: &str| {
-        format!("{HEAD}{guard}\n  return x + n + n;\n}}\n").replace('\n', "\r\n")
-    };
+    let crlf =
+        |guard: &str| format!("{HEAD}{guard}\n  return x + n + n;\n}}\n").replace('\n', "\r\n");
     let guard = "  if (n === 5) { return x; }";
     assert_owner_class(
         "crlf-taken",
