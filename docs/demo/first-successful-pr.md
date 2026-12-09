@@ -30,9 +30,11 @@ ripr first-pr \
   --output-dir target/ripr/demo/boundary-gap
 ```
 
-The root must be a Cargo workspace on a branch whose diff against
-`origin/main` is not empty; otherwise the packet is a blocked or no-action
-recovery page instead of the top-gap page below.
+The root must be a Cargo workspace where `origin/main` resolves. With
+`--gap-ledger`, `first-pr` selects from the ledger you pass and does not
+re-read the branch diff, so the fixture ledger gives the top-gap page below
+even on a branch with no changes. A ledger with no actionable gap gives a
+blocked or no-action recovery page instead.
 
 Open:
 

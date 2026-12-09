@@ -44,8 +44,12 @@ attributions remain visible but non-blocking. Missing, ambiguous, or low
 coverage comparison evidence is disclosed and fails closed rather than being
 treated as a complete causal comparison.
 
-Only `--pr-guidance`, `--mode`, `--out`, and `--out-md` are required for the
-smallest local run. Other inputs refine the decision when available:
+The smallest local run needs only `--pr-guidance` (or `--gap-ledger`); without
+either, `gate evaluate` exits 2. `--mode` defaults to `visible-only`, and `--out`
+and `--out-md` default to `target/ripr/reports/gate-decision.{json,md}`.
+`ripr gate check --base REV` runs `review-comments` and `gate evaluate` in one
+command and defaults to `acknowledgeable`. Other inputs refine the decision
+when available:
 
 | Input | Effect |
 | --- | --- |

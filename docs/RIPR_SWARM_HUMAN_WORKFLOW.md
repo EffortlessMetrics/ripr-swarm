@@ -238,7 +238,8 @@ Common repair kinds:
 | `add_boundary_assertion` | Add or strengthen one equality-boundary assertion in the related test. |
 | `add_exact_error_variant` | Replace broad `is_err` style checks with an exact error variant assertion. |
 | `add_output_observer` | Add or update a help-output, report, snapshot, or golden observer. |
-| `add_snapshot_or_golden` | Add or update the named snapshot or golden output. |
+| `add_call_observer` | Add an assertion that the named call or collaborator is made. |
+| `add_focused_test` | Add one focused test that observes the changed behavior. |
 | `add_side_effect_observer` | Add an assertion for the named event, state, mock, or effect. |
 | `inspect_visibility` | Inspect the named path and either add observer proof or leave a limitation. |
 

@@ -260,7 +260,8 @@ safe workflow is shrink-only.
 
 Baseline refresh guardrails:
 
-- `ripr baseline update` only supports `--remove-resolved`.
+- `ripr baseline update` only supports the shrink-only `--remove-resolved`
+  and `--migrate-legacy-identities`; it never adopts new debt.
 - `--adopt-new` is not a supported CLI argument.
 - generated CI may run `ripr baseline diff`, but it must not run
   `ripr baseline update`;
@@ -293,7 +294,9 @@ disclosure (an older build) fails closed the same way. Seams dropped by the brie
 scoped seams, entries in non-Rust changed files, a scope missing the
 `cap_omitted_seams`/`omitted_by_policy` disclosure, and any malformed scope
 fail closed too. A gate decision whose review-comments source drops any seam by
-policy keeps every absent entry `not_evaluated`. A gate decision built from
+policy keeps every absent entry `not_evaluated`. The default configuration turns
+`strongly_gripped` seams off, so a fix PR whose new test makes the seam
+strongly gripped also leaves the entry `not_evaluated` today (#18050). A gate decision built from
 `--gap-ledger` yields `not_evaluated` unless the ledger carries an
 `analysis_coverage` disclosure: `ripr reports gap-ledger --repo-exposure` over a
 complete `ripr check --format repo-exposure-json` run (no seam limit, no
