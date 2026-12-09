@@ -424,15 +424,60 @@ struct WorkspaceListing {
 /// Complete manifest-directory inventory for negative target-identity checks.
 /// Reuse the bounded module-graph listing, including normally skipped source
 /// directories and the committed-source missing-file guard. A symlink can
-/// hide another manifest owner, so it cannot establish a closed inventory.
+/// hide another manifest owner or give a Rust file another spelling, so the
+/// inventory is closed only when every symlink is inert for it (#17451):
+/// see [`symlink_is_inert_for_rust_targets`].
 pub(crate) fn target_manifest_directories(workspace_root: &Path) -> Option<Vec<PathBuf>> {
     // A declared Cargo package may itself live below `target/`; generated
     // output exclusions cannot establish absence of an importable owner.
     let listing = list_workspace_including_targets(workspace_root, true)?;
+    if listing.symlink_targets.is_empty() {
+        return Some(listing.manifest_dirs);
+    }
+    let lexical_root = lexical(&normalize(workspace_root));
+    let canonical_root = std::fs::canonicalize(workspace_root).ok()?;
     listing
         .symlink_targets
-        .is_empty()
+        .iter()
+        .all(|target| {
+            symlink_is_inert_for_rust_targets(target, &listing, &lexical_root, &canonical_root)
+        })
         .then_some(listing.manifest_dirs)
+}
+
+/// Whether a symlink with canonical `target` can neither hide a manifest nor
+/// alias a Rust source from the complete including-targets listing.
+///
+/// The walk never follows symlinks, so a listed path has no symlink below
+/// the root and its canonical spelling is the canonical root joined with its
+/// relative path. A target inside the root (and outside any `.git`) was
+/// therefore walked under its own spelling; when no listed manifest or Rust
+/// file lies at or below it, the link adds no manifest owner and no other
+/// spelling of a Rust file. ripgrep's `HomebrewFormula -> pkg/brew` is such
+/// a link. A target outside the root, or one holding a manifest or Rust
+/// file, keeps the inventory open.
+fn symlink_is_inert_for_rust_targets(
+    target: &Path,
+    listing: &WorkspaceListing,
+    lexical_root: &Path,
+    canonical_root: &Path,
+) -> bool {
+    let Ok(relative) = target.strip_prefix(canonical_root) else {
+        return false;
+    };
+    if relative
+        .components()
+        .any(|component| component.as_os_str() == ".git")
+        || target.file_name().is_some_and(|name| name == "Cargo.toml")
+    {
+        return false;
+    }
+    let reaches = |listed: &PathBuf| {
+        listed
+            .strip_prefix(lexical_root)
+            .is_ok_and(|listed| canonical_root.join(listed).starts_with(target))
+    };
+    !listing.manifest_dirs.iter().any(reaches) && !listing.rust_files.iter().any(reaches)
 }
 
 /// Manifest directories in the requested Cargo workspaces when the bounded
