@@ -179,6 +179,45 @@ fn given_an_empty_parametrize_table_then_the_test_is_activation_controlled() {
     assert_eq!(activation_control(&first(filled)), None);
 }
 
+/// #17845 follow-up: a table whose every row carries an unconditional
+/// `pytest.mark.skip` runs no case (pytest reports `2 skipped`), so the test is
+/// activation-controlled like a skipped test. A table with any row that runs,
+/// or with an xfail row (its body still runs), is not.
+#[test]
+fn given_a_table_whose_every_row_is_skipped_then_the_test_is_activation_controlled() {
+    let skip = "pytest.param(3, 7, 21, marks=pytest.mark.skip)";
+    let skip_reason = "pytest.param(2, 2, 4, marks=pytest.mark.skip(reason='later'))";
+    for rows in [
+        format!("[{skip}]"),
+        format!("[{skip}, {skip_reason}]"),
+        format!("({skip}, pytest.param(1, 1, 1, marks=[pytest.mark.slow, pytest.mark.skip]))"),
+    ] {
+        let source = format!(
+            "import pytest\n\n@pytest.mark.parametrize('a,b,want', {rows})\ndef test_x(a, b, want):\n    assert a * b == want\n"
+        );
+        assert!(activation_control(&first(&source)).is_some(), "{rows}");
+        let method = format!(
+            "import pytest\n\n\nclass TestX:\n    @pytest.mark.parametrize('a,b,want', {rows})\n    def test_x(self, a, b, want):\n        assert a * b == want\n"
+        );
+        assert!(
+            activation_control(&first(&method)).is_some(),
+            "method {rows}"
+        );
+    }
+    for rows in [
+        format!("[{skip}, (2, 2, 4)]"),
+        format!("[{skip}, pytest.param(2, 2, 4, marks=pytest.mark.xfail)]"),
+        "[pytest.param(2, 2, 4, marks=pytest.mark.xfail)]".to_string(),
+        "[pytest.param(2, 2, 4, marks=pytest.mark.skipif(X, reason='r'))]".to_string(),
+        format!("[{skip}, ROW]"),
+    ] {
+        let source = format!(
+            "import pytest\n\n@pytest.mark.parametrize('a,b,want', {rows})\ndef test_x(a, b, want):\n    assert a * b == want\n"
+        );
+        assert_eq!(activation_control(&first(&source)), None, "{rows}");
+    }
+}
+
 #[test]
 fn given_a_module_level_skip_then_every_test_in_the_file_is_activation_controlled() {
     for header in [
