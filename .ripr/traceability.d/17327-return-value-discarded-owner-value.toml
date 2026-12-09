@@ -1,0 +1,27 @@
+# Registers the #17327 return-value shared-name fixtures, their control and
+# the public-API test under RIPR-SPEC-0094 and the honesty corpus.
+[[extend]]
+id = "RIPR-SPEC-0094"
+tests = [
+  "crates/ripr/tests/return_value_discarded_owner_value.rs::a_shared_name_beside_a_discarded_owner_value_is_not_exposed",
+  "crates/ripr/tests/return_value_discarded_owner_value.rs::a_shared_name_that_carries_the_owner_value_stays_exposed",
+  "crates/ripr/tests/return_value_discarded_owner_value.rs::an_unrelated_field_beside_a_discarded_owner_value_keeps_its_verdict",
+]
+code = [
+  "crates/ripr/src/analysis/classify/discarded_owner_value.rs",
+]
+fixtures = [
+  "fixtures/return_value_discarded_shared_field_name",
+  "fixtures/return_value_bound_shared_field_name_control",
+]
+outputs = [
+  "fixtures/return_value_discarded_shared_field_name/expected/check.json",
+  "fixtures/return_value_bound_shared_field_name_control/expected/check.json",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/return_value_discarded_shared_field_name",
+  "fixtures/return_value_bound_shared_field_name_control",
+]
