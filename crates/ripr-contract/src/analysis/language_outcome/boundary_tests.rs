@@ -61,6 +61,26 @@ fn diff_input_preserves_family_labels_partial_scope_and_generated_disclosure() {
     }
 }
 
+#[cfg(feature = "go-identity-preview")]
+#[test]
+fn go_skipped_file_count_preserves_the_adapters_reported_reason() {
+    let children = LanguageAnalysisOutcomeV1::from_preview_diff_result(
+        PreviewLanguageId::Go,
+        DiffOutcomeInput {
+            findings: &[],
+            skipped_files: 1,
+            partial_run_status: None,
+        },
+        &["language_scope_unsupported".to_owned()],
+        &BTreeSet::from(["go".to_owned()]),
+        "diff",
+    );
+    assert_eq!(children.len(), 1);
+    assert_eq!(children[0].resources.files_skipped, Some(1));
+    assert_eq!(children[0].status, LanguageOutcomeStatus::Partial);
+    assert_eq!(children[0].limitations, ["language_scope_unsupported"]);
+}
+
 #[test]
 fn accounting_projection_keeps_unknown_separate_without_changing_identity() {
     let measured = RepoFileAccounting {

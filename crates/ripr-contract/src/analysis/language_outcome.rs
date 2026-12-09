@@ -427,6 +427,7 @@ impl LanguageAnalysisOutcomeV1 {
         Self::diff_result_for(
             language.as_str(),
             family,
+            Some("generated_files_skipped"),
             result.into(),
             kept_limitations,
             touched,
@@ -448,6 +449,7 @@ impl LanguageAnalysisOutcomeV1 {
         Self::diff_result_for(
             label,
             &[label],
+            None,
             result.into(),
             kept_limitations,
             touched,
@@ -458,6 +460,7 @@ impl LanguageAnalysisOutcomeV1 {
     fn diff_result_for(
         own: &str,
         family: &[&str],
+        skip_reason: Option<&str>,
         result: DiffOutcomeInput<'_>,
         kept_limitations: &[String],
         touched: &std::collections::BTreeSet<String>,
@@ -474,8 +477,12 @@ impl LanguageAnalysisOutcomeV1 {
         if let Some(partial) = result.partial_run_status {
             limitations.push(format!("limited_partial_scope: {partial}"));
         }
-        if result.skipped_files > 0 {
-            limitations.push(format!("generated_files_skipped: {}", result.skipped_files));
+        // A skipped preview input may be unreadable or malformed. Its adapter
+        // reports the actual reason and the shared file counts retain the skip.
+        if let Some(reason) = skip_reason
+            && result.skipped_files > 0
+        {
+            limitations.push(format!("{reason}: {}", result.skipped_files));
         }
         let mut labels = std::collections::BTreeSet::from([own]);
         labels.extend(
