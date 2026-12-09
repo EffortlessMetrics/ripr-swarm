@@ -19,6 +19,11 @@ pub(super) fn evidence(
     candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
 ) -> Option<PythonBoundaryEvidence> {
+    if old.get(..old.len() - old.trim_start().len())
+        != new.get(..new.len() - new.trim_start().len())
+    {
+        return None;
+    }
     let old = Comparison::parse(if_condition(old)?)?;
     let new = Comparison::parse(if_condition(new)?)?;
     let direction = match (old.op, new.op) {
