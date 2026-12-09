@@ -1020,8 +1020,12 @@ Candidates come from the first non-empty tier:
    `small = SMALL` or `{ small = SMALL } = options`) is instead a closure
    target (#18431): its readers reach it as closure entries, so a change to
    it reads `static_unknown` with the readers' tests related, never
-   `exposed` or `weakly_exposed`, and a module-wide write or alias keeps that
-   reading unknown rather than removing it. Limits: an exported value, a value mutated
+   `exposed` or `weakly_exposed`. A mutation through the value or an alias
+   (`SMALL.add(x)`, `const s = SMALL`) keeps that reading unknown; a bare
+   rebinding of the name anywhere in the module (`SMALL = ...` on a
+   same-named `let` or parameter) removes the edge, failing closed to
+   `no_static_path`. Type-only, string and comment mentions and exported
+   `let`/`var` bindings add no edge. Limits: an exported value, a value mutated
    through an alias held by another module, and a keyword-prefixed index
    (`const[X]`, `for (const[X] of ...)`, which is a pattern, not a read) are
    not read edges; the scan is textual, so a mutation hidden behind dynamic
@@ -3224,8 +3228,9 @@ keys); do not take the next number.
 - #18431 (exported `const` read by a same-module function): `tests/exported_value_read_tests.rs`
   pins the body, default-parameter and destructured-option readers as closure
   entries, the called-reader `static_unknown` reading, the uncalled-reader and
-  unexported-alias `no_static_path` controls, and the shadowing, member and
-  `export { X }` refusals.
+  unexported-alias `no_static_path` controls, and the shadowing, member,
+  `export { X }`, type-only, string/comment, `export let`/`var` and
+  same-name rebinding refusals.
 
 - #15928 (built values and function references): `tests/built_value_entry_tests.rs`
   pins the constructing entry, the class's callees, the arrow form, the

@@ -150,3 +150,55 @@ fn an_export_list_keeps_the_read_only_value_rule() {
         "{entries:?}"
     );
 }
+
+#[test]
+fn a_type_text_or_non_const_mention_relates_nothing() {
+    for (label, text) in [
+        (
+            "type position",
+            source(
+                "export function title(input: typeof SMALL): boolean {\n  return input.size > 0;\n}\n",
+            ),
+        ),
+        (
+            "string and comment",
+            source(
+                "export function title(input: string): boolean {\n  // SMALL is read elsewhere\n  return input === \"SMALL\";\n}\n",
+            ),
+        ),
+        (
+            "export let",
+            source(BODY_READER).replacen("export const SMALL", "export let SMALL", 1),
+        ),
+        (
+            "export var",
+            source(BODY_READER).replacen("export const SMALL", "export var SMALL", 1),
+        ),
+    ] {
+        assert!(small_entries(&text).is_empty(), "{label}");
+    }
+}
+
+#[test]
+fn a_same_name_rebinding_in_the_module_fails_closed() {
+    // A bare rebinding of the name anywhere in the module may make the
+    // reader see another value, so the closure edge is removed rather than
+    // kept: the finding falls back to `no_static_path`.
+    let rebinding = format!(
+        "{}export function reset(): number {{\n  let SMALL = 1;\n  SMALL = 2;\n  return SMALL;\n}}\n",
+        source(BODY_READER)
+    );
+    assert!(small_entries(&rebinding).is_empty());
+    // A mutation through the value is no rebinding: the reader stays a
+    // closure entry, which never reads stronger than unknown.
+    let mutated = format!(
+        "{}export function add(word: string): void {{\n  SMALL.add(word);\n}}\n",
+        source(BODY_READER)
+    );
+    let entries = small_entries(&mutated);
+    assert!(
+        entries.iter().any(|(name, closure)| name == "title" && *closure),
+        "{entries:?}"
+    );
+    assert!(entries.iter().all(|(_, closure)| *closure), "{entries:?}");
+}
