@@ -34,6 +34,10 @@
       "sha256": "b33481307d5f9b396ea37d5cda2dfb00980dd499a0b120aeed0c274388e8f515"
     },
     {
+      "path": "routeclients/stock.py",
+      "sha256": "f2eca1786d48a32c1c05b1bd2afcd810fdd99e1ec1e90410d99256a13de04808"
+    },
+    {
       "path": "tests/conftest.py",
       "sha256": "9d9ef4b6e40fa0cf7b14c58de779f795bf85348e94f880743f2ff96b9163b836"
     },
@@ -44,6 +48,14 @@
     {
       "path": "tests/invoices/test_invoices.py",
       "sha256": "cb48afdc956c688dca2d30e35d41c92d4013de32ef7c7ef1acf58edd6025df3e"
+    },
+    {
+      "path": "tests/stock/conftest.py",
+      "sha256": "f69e008a3a17508eb9d3f6ce30aaca51921d192cd070635378a402eded832a85"
+    },
+    {
+      "path": "tests/stock/test_stock.py",
+      "sha256": "b403e4407cabe66e6f4af11855e02159b3e34416290dd8a7c26017726de8d10c"
     },
     {
       "path": "tests/test_orders.py",
