@@ -712,14 +712,19 @@ impl ManifestInventory {
     /// seven times (about 0.45 s each plus a 3.5 MB JSON parse). The probe
     /// reads the worktree manifests whatever source overlay the run uses,
     /// so every batch of one run would get the same answer; a later run (or
-    /// LSP refresh) opens a new scope and probes again. The key is the
-    /// root's real path: callers spell one root differently (`.` and the
-    /// canonical workspace authority), and the probe runs in that directory
-    /// either way.
+    /// LSP refresh) opens a new scope and probes again. On Unix the key is
+    /// the root's real path: callers spell one root differently (`.` and the
+    /// canonical workspace authority), and cargo reports the same keys from
+    /// that directory either way. On Windows cargo echoes the path family it
+    /// was given (see [`Self::lookup_in`]), so each spelling keeps its own
+    /// probe there.
     fn ensure_workspace_metadata(&mut self, workspace_root: &Path) {
         if matches!(self.metadata, MetadataState::Unloaded) {
-            let real_root =
-                std::fs::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.into());
+            let real_root = if cfg!(windows) {
+                workspace_root.to_path_buf()
+            } else {
+                std::fs::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.into())
+            };
             self.metadata = crate::analysis::syntax::run_memo::memoize(
                 crate::analysis::syntax::run_memo::Product::CargoMetadataProbe,
                 0,

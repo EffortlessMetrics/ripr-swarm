@@ -2024,6 +2024,8 @@ fn one_run_probes_cargo_metadata_once_per_workspace_root() -> Result<(), String>
             .cargo_test_collection_skipped(root, Path::new("pkg/tests/gate.rs"))
     };
 
+    // Windows keeps one probe per spelling (cargo echoes the family).
+    let spellings = if cfg!(windows) { 2 } else { 1 };
     let start = probes();
     {
         let _run = crate::analysis::syntax::run_memo::enter();
@@ -2041,17 +2043,21 @@ fn one_run_probes_cargo_metadata_once_per_workspace_root() -> Result<(), String>
         assert!(skipped(&spelled), "another spelling of the root");
         assert_eq!(
             probes() - start,
-            1,
-            "another spelling of one root shares its probe"
+            spellings,
+            "another spelling of one root shares its probe off Windows"
         );
         assert!(!skipped(&other), "a root without a manifest fails closed");
-        assert_eq!(probes() - start, 2, "another root probes on its own");
+        assert_eq!(
+            probes() - start,
+            spellings + 1,
+            "another root probes on its own"
+        );
     }
     assert!(skipped(&dir));
     assert!(skipped(&dir));
     assert_eq!(
         probes() - start,
-        4,
+        spellings + 3,
         "outside a run scope every batch probes, as before"
     );
 
