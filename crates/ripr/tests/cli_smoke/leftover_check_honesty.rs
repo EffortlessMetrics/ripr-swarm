@@ -122,12 +122,20 @@ fn empty_diff_and_tests_only_ranges_name_the_real_cause_and_command()
         on_base_err.contains("analyzed the last commit (--base HEAD~1)"),
         "{on_base_err}"
     );
+    // #18038 supersedes the #13036 hint for a tests-only range: the
+    // `evidence_only_change` disclosure names the files and carries the same
+    // base route, and the summary says no production behavior was examined.
     assert!(
-        tests_only_out.contains("choose a base before that change"),
+        tests_only_out.contains("rerun with a base before that change"),
         "{tests_only_out}"
     );
     assert!(
-        tests_only_out.contains("No findings: ripr checked no changed behavior"),
+        tests_only_out
+            .contains("Nothing to check: every changed source file in scope is test code"),
+        "{tests_only_out}"
+    );
+    assert!(
+        !tests_only_out.contains("No findings: ripr checked no changed behavior"),
         "{tests_only_out}"
     );
     Ok(())

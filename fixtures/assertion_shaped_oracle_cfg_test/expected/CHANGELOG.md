@@ -191,3 +191,15 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — assertion_shaped_oracle_cfg_test (8)
+
+Reason:
+RIPR-SPEC-0147: #18055 names an edit confined to an inline test module as evidence_only_change
+
+Command:
+`cargo xtask goldens bless assertion_shaped_oracle_cfg_test --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
