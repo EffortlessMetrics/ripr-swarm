@@ -12270,6 +12270,18 @@ fn ts_apply_post_ladder_rules(
         )];
         return;
     }
+    // #18457: a changed line inside a closure the owner only hands to a call
+    // that need not invoke it runs only if that callee calls it, which no
+    // related test establishes.
+    if let Some(passed) = ts_passed_closure(context) {
+        verdict.class = ExposureClass::WeaklyExposed;
+        verdict.discriminate_state = StageState::Weak;
+        verdict.missing = vec![format!(
+            "The change to `{}` sits inside {} that `{}` hands to `{}`, and nothing shows that call invokes it under the related tests. The assertion can pass without the changed line running. Add a test whose input makes `{}` call it, and assert on what it produces.",
+            context.owner.name, passed.closure, context.owner.name, passed.callee, passed.callee
+        )];
+        return;
+    }
     // A value seam only: an error message, a mock payload or a state write
     // is observed by matchers the fold cannot read, and demoting it would
     // ask for a repair the test does not need.
@@ -12447,6 +12459,26 @@ fn ts_apply_post_ladder_rules(
         "The change to `{}` only adds or drops the additive term `{term}`, which {reason}. Add a case whose input makes `{term}` non-zero.",
         context.owner.name
     )];
+}
+
+/// #18457: the closure the changed line sits in when the owner only passes
+/// it to a call that need not invoke it (`passed_closure_guard`).
+fn ts_passed_closure(
+    context: &TsPostLadderContext<'_>,
+) -> Option<super::passed_closure_guard::PassedClosure> {
+    let root = context.workspace_root?;
+    if context.candidates.is_empty() {
+        return None;
+    }
+    let owner = context.owner;
+    let source = std::fs::read_to_string(root.join(&owner.file)).ok()?;
+    super::passed_closure_guard::changed_line_in_passed_closure(
+        &owner.file,
+        &source,
+        (owner.start_line, owner.end_line),
+        context.line,
+        context.line_text,
+    )
 }
 
 /// RIPR-SPEC-0246 rule 6: `true` only when the changed line is located in a
