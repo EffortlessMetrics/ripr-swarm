@@ -45,9 +45,11 @@ object's public surface (another method, a protocol method such as
 the analogous situation (`rust_transitive_reach_unresolved`, SPEC-0114). Python
 says nothing, so the finding reads as "no test reaches this".
 
-Relating those tests as `helper_owner_call` is a later slice and depends on
-[#4568](https://github.com/EffortlessMetrics/ripr-swarm/issues/4568)
-(function-to-helper / cross-module façade). This spec names the limitation only.
+Slice 1 named the limitation only. Slice 2 (#18332, "Same-class caller
+relation" below) relates the tests that call a same-class caller as
+`helper_owner_call`; the limitation now attaches only where that relation
+relates no test (a test that only constructs the class, a guard withholds the
+relation, or the instance is built in a fixture or `setUp`).
 
 ## Behavior
 
@@ -64,6 +66,10 @@ After the Python classifier returns `ExposureClass::NoStaticPath` with empty
    module path, not a coincidental file stem) and either:
    - constructs it (`Class(` / alias / `module.Class(`), or
    - calls a class method that itself BFS-reaches the owner.
+
+Since slice 2, a test that calls a reaching method is usually related through
+`helper_owner_call` first, so the second bullet names the limitation only when
+that relation is withheld (see "Same-class caller relation").
 
 Nested functions, lambdas, `@staticmethod` bodies, `getattr`, `super()`, and
 non-receiver attributes are not edges. A same-named class imported from another
@@ -115,7 +121,8 @@ relates through that dunder (#13776, example 7):
    module, names no other workspace class that defines a method of the
    owner's name (a subclass or namesake whose method may run instead), and
    does not replace that name (a patch helper, `setattr`/`delattr`,
-   `obj.name = ...`, or its own `def name(`). The same filter applies to a
+   `obj.name = ...`, or its own `def name(` in the body; any patch decorator
+   on the test withholds it too). The same filter applies to a
    method owner reached from a protocol dunder (example 7), so a test that
    patches the owner no longer relates through the dunder.
 
@@ -131,9 +138,9 @@ never `exposed`, and the limitation below does not attach because a test is
 related. A test that only constructs the class still relates nothing when
 `__init__` does not reach the owner (example 1 keeps the limitation).
 
-Measured on real mutmut outcomes (main `18b27468`): 500 killed parse mutants and
-344 killed jmespath.py mutants moved from `no_static_path` to `weakly_exposed`;
-59 surviving parse mutants moved with them, so the reading stays weak.
+Measured on real mutmut outcomes in #18332: killed mutants in parse and
+jmespath.py move from `no_static_path` to `weakly_exposed`, and surviving ones
+move with them, so the reading stays weak.
 
 ## Required Evidence
 

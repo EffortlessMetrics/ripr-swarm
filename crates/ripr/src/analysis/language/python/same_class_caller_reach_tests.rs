@@ -362,3 +362,46 @@ fn given_subclass_defined_in_the_test_overrides_helper_then_unrelated() -> Resul
     assert_unrelated(&finding);
     Ok(())
 }
+
+#[test]
+fn given_test_decorator_patches_the_helper_when_it_changes_then_no_same_class_reach()
+-> Result<(), String> {
+    let tests = "from unittest import mock\nfrom pkg.parser import Parser\n\n\n@mock.patch.object(Parser, '_strip', return_value=['x'])\ndef test_parse(strip):\n    assert Parser('a').parse('x') == ['x']\n";
+
+    let finding = finding_at(PARSER_PY, tests, "return [part.strip() for part in parts]")?;
+
+    assert!(
+        !finding
+            .evidence
+            .iter()
+            .any(|line| line.starts_with("helper_owner_call:")),
+        "{:?}",
+        finding.evidence
+    );
+    Ok(())
+}
+
+#[test]
+fn given_test_names_an_overriding_subclass_beside_the_owner_class_then_no_same_class_reach()
+-> Result<(), String> {
+    // The call is on a `Parser` receiver, so only the namesake guard withholds
+    // the reach: the test also runs `CsvParser`, whose `_split` overrides it.
+    let tests = "from pkg.parser import Parser\nfrom pkg.csv import CsvParser\n\n\ndef test_parse():\n    assert Parser('a').parse('x, y') == ['x', 'y']\n    assert CsvParser('a') is not None\n";
+
+    let finding = finding_with_extra_module(
+        "src/pkg/csv.py",
+        "from pkg.parser import Parser\n\n\nclass CsvParser(Parser):\n    def _split(self, text):\n        return text.split(';')\n",
+        tests,
+        "return self._strip(text.split(','))",
+    )?;
+
+    assert!(
+        !finding
+            .evidence
+            .iter()
+            .any(|line| line.starts_with("helper_owner_call:")),
+        "{:?}",
+        finding.evidence
+    );
+    Ok(())
+}

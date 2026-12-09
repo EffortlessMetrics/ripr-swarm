@@ -20,7 +20,8 @@
 //! - the test body must name the owner's class through an import of its
 //!   module, must not name another workspace class that defines a method of
 //!   the owner's name, and must not replace that name (a patch helper,
-//!   `setattr`/`delattr`, `obj.name = ...`, or its own `def name(`).
+//!   `setattr`/`delattr`, `obj.name = ...`, or its own `def name(` in the
+//!   body), and must carry no patch decorator.
 //!
 //! The reference is read from the test body only, so a test that builds the
 //! instance in a pytest fixture or a unittest `setUp` relates nothing through
@@ -118,7 +119,14 @@ pub(super) fn test_keeps_same_class_reach(
         return false;
     }
     let body = test.body_text.as_str();
-    if replaces_owner_name(body, &owner.name) {
+    // A `@mock.patch.object(Class, "name")` decorator is kept apart from the
+    // body text, and only by name, so any patch decorator withholds the reach.
+    if replaces_owner_name(body, &owner.name)
+        || test
+            .decorators
+            .iter()
+            .any(|decorator| decorator.contains("patch"))
+    {
         return false;
     }
     !owners.iter().any(|other| {
