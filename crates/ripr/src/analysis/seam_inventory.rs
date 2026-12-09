@@ -4958,7 +4958,9 @@ impl FileSeamIndex {
     /// no evidence pass. Evidence is per seam, so each returned entry equals
     /// its entry in the whole-file result. Every seam still goes through the
     /// same seam walk and admission, so the count is the whole-file result's
-    /// length.
+    /// length whenever every seam receives evidence. When the evidence
+    /// context cannot be built (no seam receives evidence), the count still
+    /// reports the seams found rather than zero.
     pub(crate) fn classify_in_file_where(
         &self,
         file: &Path,

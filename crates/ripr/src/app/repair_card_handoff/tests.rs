@@ -2033,13 +2033,13 @@ fn seams_a_finding_join_reads_keeps_every_seam_the_route_can_read() -> Result<()
     // seam must never bind to the selected finding. Mixed `file::owner`
     // spellings make a competing finding name a seam the selected one does
     // not.
-    let seam = |owner: &str, offset: usize| {
+    let seam = |owner: &str, offset: usize, line: usize| {
         RepoSeam::new(
             "src/pricing.rs",
             owner,
             SeamKind::PredicateBoundary,
             offset,
-            2,
+            line,
             "amount >= discount_threshold",
             RequiredDiscriminator::BoundaryValue {
                 description: "amount >= discount_threshold".to_string(),
@@ -2048,13 +2048,14 @@ fn seams_a_finding_join_reads_keeps_every_seam_the_route_can_read() -> Result<()
         )
     };
     let seams = vec![
-        seam("pricing::discounted_total", 10),
-        seam("src/pricing.rs::pricing::discounted_total", 20),
+        seam("pricing::discounted_total", 10, 2),
+        seam("src/pricing.rs::pricing::discounted_total", 20, 5),
         seam(
             "src/pricing.rs::src/pricing.rs::pricing::discounted_total",
             30,
+            5,
         ),
-        seam("pricing::other", 40),
+        seam("pricing::other", 40, 2),
     ];
     let selected = producer_gap_finding(
         "probe:selected",
@@ -2107,11 +2108,25 @@ fn seams_a_finding_join_reads_keeps_every_seam_the_route_can_read() -> Result<()
         .filter(|(_, keep)| **keep)
         .map(|(entry, _)| entry.clone())
         .collect();
+    // The route passes each entry's canonical gap id; any `Some` id reaches
+    // the producer branch, which is the join this selection mirrors.
+    let gap_id = |entry: &ClassifiedSeam| {
+        crate::analysis::canonical_gap::canonical_gap_identity(entry)
+            .map(|identity| identity.id)
+            .unwrap_or_else(|| "gap:none".to_string())
+    };
+    let mut selected_bound = 0;
     for (entry, keep) in whole.iter().zip(&kept) {
-        let on_whole = finding_for_seam(&findings, entry, None, &whole).map(|f| f.id.clone());
+        let id = gap_id(entry);
+        let on_whole =
+            finding_for_seam(&findings, entry, Some(id.as_str()), &whole).map(|f| f.id.clone());
+        if on_whole.as_deref() == Some("probe:selected") {
+            selected_bound += 1;
+        }
         let by_location = finding_names_seam_by_location(&selected, entry, &whole);
         if *keep {
-            let on_kept = finding_for_seam(&findings, entry, None, &filtered).map(|f| f.id.clone());
+            let on_kept = finding_for_seam(&findings, entry, Some(id.as_str()), &filtered)
+                .map(|f| f.id.clone());
             if on_whole != on_kept {
                 return Err(format!(
                     "{}: binding differs, whole {on_whole:?} kept {on_kept:?}",
@@ -2127,6 +2142,11 @@ fn seams_a_finding_join_reads_keeps_every_seam_the_route_can_read() -> Result<()
                 entry.seam.owner()
             ));
         }
+    }
+    if selected_bound != 1 {
+        return Err(format!(
+            "the fixture must bind exactly one seam to the selected finding, got {selected_bound}"
+        ));
     }
     let tied_owners = |candidates: &[ClassifiedSeam]| -> Vec<String> {
         seams_tied_on_finding_line(&selected, candidates)
