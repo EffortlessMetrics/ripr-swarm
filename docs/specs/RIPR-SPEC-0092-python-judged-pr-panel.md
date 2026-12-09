@@ -156,6 +156,11 @@ rejects output that overlaps accepted state under `fixtures/`, including a
 symlinked output path, and rejects the repository root or an ancestor of it.
 The `replay/` child must be the dedicated directory itself: a `replay` link
 that resolves elsewhere (for example to an adjudications directory) is refused.
+Offline replay passes `--root head --diff input.diff` relative to its private
+working directory. Its input is the same snapshot used to calculate the
+retained diff digest and reconstruct the source. A record's portable
+`command` uses `<ripr-bin>` for the explicit executable identified under
+`binary`. The random checkout location does not change the recorded argv.
 Live network materialization remains deferred and `--network` remains a typed
 refusal.
 

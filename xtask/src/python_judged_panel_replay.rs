@@ -430,7 +430,7 @@ pub(crate) fn replay_inventory_at(
         match &case.plan {
             CasePlanKind::Replay(subject) if replay_budget > 0 => {
                 replay_budget -= 1;
-                let record = replay_materialized_case(root, &binary, case, subject);
+                let record = replay_materialized_case(&binary, case, subject);
                 write_record(records_dir, &record)?;
                 records.push(record);
             }
@@ -504,6 +504,7 @@ enum CasePlanKind {
 /// A replayable subject: every file the diff proves, plus the anchor identity
 /// the candidate classification is read against.
 struct SubjectMaterialization {
+    diff_body: String,
     anchor_file: String,
     anchor_line: Option<u64>,
     anchor_owner: String,
@@ -564,8 +565,25 @@ fn build_case_plan(
     item: &PythonJudgedPanelItem,
     judged_against: Option<&str>,
 ) -> CasePlan {
-    let diff_sha256 = sha256_file_or_blank(&root.join(&item.diff_path));
-    let (plan, workspace_files) = plan_case(root, item);
+    let mut violations = Vec::new();
+    let diff_body = crate::python_judged_panel::load_diff_body(
+        root,
+        &item.diff_path,
+        &format!("item `{}`", item.id),
+        &mut violations,
+    );
+    let (plan, workspace_files, diff_sha256) = match diff_body {
+        Some(body) => {
+            let digest = sha256_hex(body.as_bytes());
+            let (plan, files) = plan_case(item, body);
+            (plan, files, digest)
+        }
+        None => (
+            CasePlanKind::NotRun(format!("retained diff unusable: {}", violations.join("; "))),
+            Vec::new(),
+            String::new(),
+        ),
+    };
     CasePlan {
         case_id: item.id.clone(),
         source_envelope: display.to_string(),
@@ -588,20 +606,10 @@ fn build_case_plan(
     }
 }
 
-/// Plans one row from retained content only: confined diff load, strict parse,
+/// Plans one row from the validated diff snapshot: strict parse,
 /// anchor-section resolution, and proved-extent reconstruction.
-fn plan_case(root: &Path, item: &PythonJudgedPanelItem) -> (CasePlanKind, Vec<String>) {
-    // Every insufficiency below is a typed not_run outcome, never an error.
+fn plan_case(item: &PythonJudgedPanelItem, diff_body: String) -> (CasePlanKind, Vec<String>) {
     let not_run = |reason: String| (CasePlanKind::NotRun(reason), Vec::new());
-    let mut violations = Vec::new();
-    let Some(diff_body) = crate::python_judged_panel::load_diff_body(
-        root,
-        &item.diff_path,
-        &format!("item `{}`", item.id),
-        &mut violations,
-    ) else {
-        return not_run(format!("retained diff unusable: {}", violations.join("; ")));
-    };
     let parsed = match crate::python_judged_panel::parse_unified_diff(&diff_body) {
         Ok(parsed) => parsed,
         Err(error) => {
@@ -692,6 +700,7 @@ fn plan_case(root: &Path, item: &PythonJudgedPanelItem) -> (CasePlanKind, Vec<St
     workspace_files.sort();
     (
         CasePlanKind::Replay(SubjectMaterialization {
+            diff_body,
             anchor_file: anchor_file.to_string(),
             anchor_line: item.anchor.line.value().copied(),
             anchor_owner: item.anchor.owner.clone(),
@@ -811,7 +820,6 @@ impl BinaryIdentity {
 
 /// Materializes the bounded temp workspace and runs the real binary over it.
 fn replay_materialized_case(
-    root: &Path,
     binary: &BinaryIdentity,
     case: &CasePlan,
     subject: &SubjectMaterialization,
@@ -822,44 +830,35 @@ fn replay_materialized_case(
             return not_run_record(case, binary, &format!("materialization failed: {error}"));
         }
     };
-    let outcome = match std::path::absolute(root.join(&case.diff_path)) {
-        Err(error) => not_run_record(
-            case,
-            binary,
-            &format!("resolve retained diff path: {error}"),
-        ),
-        Ok(diff_absolute) => {
-            let cache_dir = workspace.cache.display().to_string();
-            let args: Vec<String> = [
-                "check",
-                "--root",
-                workspace.head.display().to_string().as_str(),
-                "--diff",
-                diff_absolute.display().to_string().as_str(),
-                "--mode",
-                "fast",
-                "--json",
-            ]
-            .iter()
-            .map(|part| (*part).to_string())
-            .collect();
-
-            let mut command = vec![binary.path.clone()];
-            command.extend(args.iter().cloned());
-            match capture_bytes_in_dir_with_timeout(
-                Path::new(&binary.path),
-                &args,
-                &workspace.root,
-                &[("RIPR_CACHE_DIR", cache_dir.as_str())],
-                &[],
-                REPLAY_CHECK_TIMEOUT,
-                &format!("ripr check replay for case `{}`", case.case_id),
-            ) {
-                Err(error) => {
-                    not_run_record(case, binary, &format!("binary invocation failed: {error}"))
-                }
-                Ok(timed) => build_run_record(case, binary, subject, &workspace, &command, timed),
-            }
+    // The child runs in this case's private workspace. Its argv stays the
+    // same across workspaces and the diff bytes match the recorded digest.
+    let args = [
+        "check",
+        "--root",
+        "head",
+        "--diff",
+        "input.diff",
+        "--mode",
+        "fast",
+        "--json",
+    ]
+    .map(str::to_string);
+    let cache_dir = workspace.cache.display().to_string();
+    let outcome = match capture_bytes_in_dir_with_timeout(
+        Path::new(&binary.path),
+        &args,
+        &workspace.root,
+        &[("RIPR_CACHE_DIR", cache_dir.as_str())],
+        &[],
+        REPLAY_CHECK_TIMEOUT,
+        &format!("ripr check replay for case `{}`", case.case_id),
+    ) {
+        Err(error) => not_run_record(case, binary, &format!("binary invocation failed: {error}")),
+        Ok(timed) => {
+            // Executable identity and the observed path live under `binary`.
+            let mut command = vec!["<ripr-bin>".to_string()];
+            command.extend(args);
+            build_run_record(case, binary, subject, &workspace, &command, timed)
         }
     };
     workspace.discard();
@@ -1425,7 +1424,6 @@ pub(crate) fn stable_case_slug(case_id: &str) -> String {
 
 struct MaterializedWorkspace {
     root: PathBuf,
-    head: PathBuf,
     cache: PathBuf,
     head_digest: String,
     base_digest: String,
@@ -1449,6 +1447,7 @@ impl MaterializedWorkspace {
 
     fn populate(subject: &SubjectMaterialization, root: &Path) -> Result<Self, String> {
         let base = root.join("base");
+        write_workspace_file(root, "input.diff", &subject.diff_body)?;
         let head = root.join("head");
         let cache = root.join("cache");
         fs::create_dir_all(&base).map_err(|error| format!("create base tree: {error}"))?;
@@ -1485,7 +1484,6 @@ impl MaterializedWorkspace {
         };
         Ok(Self {
             root: root.to_path_buf(),
-            head,
             cache,
             head_digest: tree_digest(&head_entries),
             base_digest: tree_digest(&base_entries),
@@ -2126,11 +2124,27 @@ mod tests {
                 ));
             }
         }
-        let command = record["command"]
-            .as_array()
-            .ok_or("replay must record the real check command")?;
-        if !command.contains(&json!("--mode")) || !command.contains(&json!("fast")) {
-            return Err(format!("recorded command lost mode binding: {command:?}"));
+        if record["command"]
+            != json!([
+                "<ripr-bin>",
+                "check",
+                "--root",
+                "head",
+                "--diff",
+                "input.diff",
+                "--mode",
+                "fast",
+                "--json"
+            ])
+        {
+            return Err(format!(
+                "unexpected portable replay command: {}",
+                record["command"]
+            ));
+        }
+        let (_, repeat_dir) = replay(&fixture, &envelopes, None)?;
+        if record != read_record(&repeat_dir, "replay-gap-row")? {
+            return Err("equivalent offline replay changed the case record".to_string());
         }
         expect_comparison_consistent(&record, "expected_classification")?;
 
@@ -2714,6 +2728,7 @@ mod tests {
     #[test]
     fn candidate_binds_exposed_findings_by_owner_identity() -> Result<(), String> {
         let subject = super::SubjectMaterialization {
+            diff_body: String::new(),
             anchor_file: "pricing.py".to_string(),
             anchor_line: Some(2),
             anchor_owner: "apply_discount".to_string(),
@@ -2787,6 +2802,7 @@ mod tests {
     #[test]
     fn outcome_parse_failure_uses_producer_facts() -> Result<(), String> {
         let subject = super::SubjectMaterialization {
+            diff_body: String::new(),
             anchor_file: "pricing.py".to_string(),
             anchor_line: Some(2),
             anchor_owner: "apply_discount".to_string(),
