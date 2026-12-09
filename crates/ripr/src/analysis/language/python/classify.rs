@@ -2903,7 +2903,7 @@ fn classify_change_for_owner_inner<'a>(
     let repair_placement = (!unproven_list_equality
         && !imported_literal_gap
         && uncredited_boundary_assertion.is_none())
-    .then(|| python_repair_placement(&class, &related_candidates))
+    .then(|| python_repair_placement(&class, &related_candidates, &repair_family))
     .flatten();
     let confidence_value = if matches!(class, ExposureClass::Exposed) {
         0.6
