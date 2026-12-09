@@ -365,9 +365,6 @@ enum Receivers<'a> {
     Members(&'a [String], &'a str),
 }
 
-/// The class of an inline receiver whose expression ends the text: `new Cls(…)`
-/// or `(new Cls(…))`. A `new` nested in the constructor arguments, or a call
-/// that merely receives a constructed value (`wrap(new Cls())`), is not it.
 /// The callee of a receiver that is one plain call (`match(1)`,
 /// `shop.makeCart<T>()`), for the inline factory receivers
 /// `owner_method_receiver_names` lists as `callee()` (#18389). A call
@@ -390,6 +387,9 @@ fn inline_called_factory(receiver: &str) -> Option<&str> {
     if head.ends_with('>') && !head.ends_with("=>") {
         let mut depth = 0usize;
         let lt = head.char_indices().rev().find_map(|(i, ch)| match ch {
+            // The `>` of an arrow type inside the type arguments
+            // (`<() => void>`) closes nothing.
+            '>' if head[..i].ends_with('=') => None,
             '>' => {
                 depth += 1;
                 None
@@ -416,6 +416,9 @@ fn inline_called_factory(receiver: &str) -> Option<&str> {
         .then_some(callee)
 }
 
+/// The class of an inline receiver whose expression ends the text: `new Cls(…)`
+/// or `(new Cls(…))`. A `new` nested in the constructor arguments, or a call
+/// that merely receives a constructed value (`wrap(new Cls())`), is not it.
 fn inline_constructed_class(receiver: &str) -> Option<&str> {
     inline_class_within(receiver, 16)
 }
@@ -453,6 +456,9 @@ fn inline_class_within(receiver: &str, groups_left: usize) -> Option<&str> {
     if head.ends_with('>') {
         let mut depth = 0usize;
         let lt = head.char_indices().rev().find_map(|(i, ch)| match ch {
+            // The `>` of an arrow type inside the type arguments
+            // (`<() => void>`) closes nothing.
+            '>' if head[..i].ends_with('=') => None,
             '>' => {
                 depth += 1;
                 None

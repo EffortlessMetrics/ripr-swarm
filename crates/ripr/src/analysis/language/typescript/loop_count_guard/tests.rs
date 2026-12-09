@@ -107,6 +107,7 @@ fn an_inline_receiver_names_the_class_it_ends_with() {
         ("(new Svc(new Map()))", Some("Svc")),
         ("await (new Svc())", Some("Svc")),
         ("new Svc<Map<string, number>>(1)", Some("Svc")),
+        ("new Svc<() => void>(1)", Some("Svc")),
         ("(new Svc() as any)", Some("Svc")),
         ("(new Svc())!", Some("Svc")),
         ("wrap(new Svc())", None),
@@ -387,6 +388,8 @@ fn a_method_called_on_an_inline_factory_call_runs_the_owner() {
     for call in [
         "makeSvc().retry(fn, 2);",
         "makeSvc<number>(1)\n  .retry(fn, 2);",
+        "makeSvc<() => void>(1).retry(fn, 2);",
+        "makeSvc<Map<string, () => number>>(1).retry(fn, 2);",
         "expect(makeSvc(opts).retry(fn, 2));",
         "shop.makeSvc().retry(fn, 2);",
     ] {
