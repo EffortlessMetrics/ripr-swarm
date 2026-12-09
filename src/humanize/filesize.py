@@ -91,7 +91,7 @@ def naturalsize(
     bytes_ = float(value)
     abs_bytes = abs(bytes_)
 
-    if abs_bytes == 1 and not gnu:
+    if abs_bytes <= 1 and not gnu:
         return _("%d Byte") % int(bytes_)
 
     if abs_bytes <= base:
