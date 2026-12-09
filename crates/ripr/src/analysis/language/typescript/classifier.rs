@@ -1628,7 +1628,7 @@ fn ts_effect_local_derives_from_owner_result(
 /// - it calls a member named as the owner outside every bracket
 ///   (`c.apply(..)`, `new Cart().apply(..)`, `makeCart().apply(..)`,
 ///   `match(x).with(..).with(..).exhaustive()`), whatever the receiver and
-///   whatever the chain continues with: no link is proven to be another
+///   whatever the chain continues with: no link is established as another
 ///   class's method, so the result is read as the owner's;
 /// - or its leading identifier is the owner itself, called
 ///   (`owner(..).toFixed()`);
