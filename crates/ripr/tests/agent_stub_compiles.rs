@@ -944,6 +944,66 @@ fn check_prints_the_stub_route_only_when_the_printed_command_yields_a_stub() -> 
     scratch.cleanup()
 }
 
+/// #17996 (#6689 items 8 and 13): the stale-diff guard compares the finding's
+/// expression with the resolved seam's text, not with the whole owner
+/// function. `n > cap` is not inside `n > capacity` and `a > 10` is not inside
+/// `b - a > 10`; both patches disagree with the disk and must not route. A
+/// hunk header one line off, whose text equals a seam of the function, still
+/// routes to that seam.
+#[test]
+fn stale_diff_guard_matches_the_seam_text_not_a_function_substring() -> Result<(), String> {
+    const CAPACITY: &str =
+        "pub fn fee(n: u32, capacity: u32) -> bool {\n    let _unused = 1;\n    n > capacity\n}\n";
+    const CHAIN: &str =
+        "pub fn chain(a: u32, b: u32) -> bool {\n    let _unused = 1;\n    b - a > 10\n}\n";
+    const SHIFTED: &str = "pub fn shifted(a: u32) -> bool {\n    let _unused = 1;\n    a > 10\n}\n";
+    let scratch = Scratch::new()?;
+    let root = scratch.directory.clone();
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"stub_guard\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .map_err(|error| error.to_string())?;
+    std::fs::write(
+        root.join("src/lib.rs"),
+        "pub mod capacity;\npub mod chain;\npub mod shifted;\n",
+    )
+    .map_err(|error| error.to_string())?;
+    for (file, text) in [
+        ("src/capacity.rs", CAPACITY),
+        ("src/chain.rs", CHAIN),
+        ("src/shifted.rs", SHIFTED),
+    ] {
+        std::fs::write(root.join(file), text).map_err(|error| error.to_string())?;
+    }
+    for (file, old, new) in [
+        ("src/capacity.rs", "    n >= cap", "    n > cap"),
+        ("src/chain.rs", "    a >= 10", "    a > 10"),
+    ] {
+        let diff = one_line_diff(&scratch, file, old, new)?;
+        let stdout = check_human(&root, &diff)?;
+        assert!(
+            stdout.contains(&format!("{file}:2")),
+            "the finding is the patch's line 2: {stdout}"
+        );
+        assert!(
+            !stdout.contains("Write a test for it:") && !stdout.contains("No test stub here"),
+            "{new}: text that is only a substring of the disk's seam must not route: {stdout}"
+        );
+    }
+    // Control: the patch's line 2 is one line off the disk's `a > 10` on line
+    // 3, the same seam text, so the route names the seam the resolver picks.
+    let diff = one_line_diff(&scratch, "src/shifted.rs", "    a >= 10", "    a > 10")?;
+    let stdout = check_human(&root, &diff)?;
+    let args = printed_stub_args(&stdout)
+        .ok_or_else(|| format!("a one-line-off hunk header still routes: {stdout}"))?;
+    assert!(
+        args.iter().any(|arg| arg == "src/shifted.rs:3"),
+        "the route names the seam's own line: {args:?}"
+    );
+    scratch.cleanup()
+}
+
 /// #8361: families beyond predicate/return_value/error_path/match_arm used to
 /// print neither a route nor a reason. A field_construction finding whose
 /// owner takes `impl Display` now prints the stub producer's refusal.

@@ -1298,31 +1298,83 @@ pub(crate) fn check_stub_routes(
     routes
 }
 
-/// Whether the finding's expression is still on disk in the function the
-/// resolver will search (the finding line alone outside a function). A
-/// `--diff` patch (a file or stdin) can disagree with the checkout, and a
-/// removed-only finding names text the disk no longer holds; the resolver
-/// reads the disk, so either would route to a seam the finding never named.
-/// The function, not the exact line, is the scope because hunk headers can
-/// be off by a line while the text is the same; whitespace is ignored so a
-/// multi-line expression still matches.
+/// Whether the finding's expression is still written on disk where the
+/// resolver will look. A `--diff` patch (a file or stdin) can disagree with
+/// the checkout, and a removed-only finding names text the disk no longer
+/// holds; the resolver reads the disk, so either would route to a seam the
+/// finding never named.
+///
+/// After whitespace normalization at token boundaries, the expression must
+/// equal one syntax node at the finding's line or a neighbor (hunk headers
+/// can be one line off), or open one of those lines (a finding expression is
+/// often a line fragment such as `None =>` or `if x > 3 {`). Never a
+/// substring of the owner function: `n > cap` is not `n > capacity`, `a > 10`
+/// neither is a node of nor opens `b - a > 10`, and the same text on a
+/// distant line of the function does not vouch for this one (#17996,
+/// #6689 item 8).
 fn finding_text_is_on_disk(root: &Path, file: &str, line: usize, expression: &str) -> bool {
-    let squash = |text: &str| text.split_whitespace().collect::<String>();
-    let wanted = squash(expression);
+    let wanted = normalize_tokens(expression);
     if wanted.is_empty() || line == 0 {
         return false;
     }
     let Ok(source) = std::fs::read_to_string(root.join(file)) else {
         return false;
     };
-    let (start, end) = owner_fn_line_span(&source, line).unwrap_or((line, line));
-    let scope = source
-        .lines()
-        .skip(start.saturating_sub(1))
-        .take(end.saturating_sub(start) + 1)
-        .collect::<Vec<_>>()
-        .join(" ");
-    squash(&scope).contains(&wanted)
+    // An expression read off a list element or statement keeps its trailing
+    // `,` or `;`, which an expression node does not.
+    let bare = wanted.trim_end_matches([',', ';']);
+    if analysis::syntax_node_texts_near_line(&source, line).is_some_and(|nodes| {
+        nodes.iter().any(|node| {
+            let node = normalize_tokens(node);
+            node == wanted || node == bare
+        })
+    }) {
+        return true;
+    }
+    let lines = source.lines().collect::<Vec<_>>();
+    let span = expression.lines().count().max(1);
+    [line.saturating_sub(1).max(1), line, line + 1]
+        .into_iter()
+        .filter_map(|start| lines.get(start - 1..start - 1 + span))
+        .any(|window| opens_with_tokens(&normalize_tokens(&window.join(" ")), &wanted))
+}
+
+/// Whether normalized `text` starts with normalized `wanted` and the match
+/// ends on a token boundary: `n > cap` does not open `n > capacity`, and
+/// `n >` does not open `n >= cap`.
+fn opens_with_tokens(text: &str, wanted: &str) -> bool {
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let is_operator = |c: char| "=<>!&|+-*/%^:.?".contains(c);
+    let Some(rest) = text.strip_prefix(wanted) else {
+        return false;
+    };
+    match (wanted.chars().next_back(), rest.chars().next()) {
+        (Some(last), Some(next)) => {
+            !(is_word(last) && is_word(next)) && !(is_operator(last) && is_operator(next))
+        }
+        _ => true,
+    }
+}
+
+/// `text` with each whitespace run dropped, except where it separates two
+/// identifier characters (`let x`, `a as u8`), where it stays one space so
+/// `a b` and `ab` differ.
+fn normalize_tokens(text: &str) -> String {
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut out = String::new();
+    let mut pending_space = false;
+    for c in text.chars() {
+        if c.is_whitespace() {
+            pending_space = true;
+            continue;
+        }
+        if pending_space && is_word(c) && out.chars().next_back().is_some_and(is_word) {
+            out.push(' ');
+        }
+        pending_space = false;
+        out.push(c);
+    }
+    out
 }
 
 /// Byte offset of the start of a 1-based `line` in `source`.
@@ -1458,7 +1510,10 @@ fn resolve_at(
     let Some(first) = in_file.first() else {
         // Name the parse failure: a file ripr cannot parse has no seams,
         // which is a static limit, not evidence that nothing changed.
-        let unparsed = std::fs::read_to_string(root.join(file))
+        // Read the path the lookup scoped to: the raw `--at` text can differ
+        // from it (`src\lib.rs`, `./src/lib.rs`, a `%`-encoded name).
+        let read_path = scoped_file(root, file).unwrap_or_else(|| PathBuf::from(file));
+        let unparsed = std::fs::read_to_string(root.join(read_path))
             .is_ok_and(|source| !analysis::rust_source_parses_cleanly(&source));
         let why = if unparsed {
             "; the file did not parse cleanly as current-edition Rust, so ripr has no seams for it"

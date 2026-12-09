@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- `ripr check` no longer prints a `Write a test for it:` route for a patch whose expression is only a substring of the checkout's text (`n > cap` against `n > capacity`, `a > 10` against `b - a > 10`) or sits on a distant line of the same function; the expression must equal one syntax node at the finding's line or a neighbor. `ripr agent stub --at` now reads the path it scoped to when it says a file did not parse cleanly, so a `src\lib.rs` spelling gets the same diagnostic as `src/lib.rs` (#17996, #6689).
