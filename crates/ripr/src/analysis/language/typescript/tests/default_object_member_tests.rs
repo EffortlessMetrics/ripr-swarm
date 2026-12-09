@@ -163,10 +163,12 @@ fn another_use_of_the_default_object_retains_only_the_possible_member_path() -> 
         })
         .ok_or("missing merge finding")?;
     assert!(!finding.related_tests.is_empty());
-    assert!(!matches!(
-        finding.class,
-        ExposureClass::NoStaticPath | ExposureClass::Exposed
-    ));
+    assert_eq!(finding.class, ExposureClass::StaticUnknown);
+    assert!(
+        finding
+            .stop_reasons
+            .contains(&StopReason::TransitiveReachUnresolved)
+    );
     Ok(())
 }
 

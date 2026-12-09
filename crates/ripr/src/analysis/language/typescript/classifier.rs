@@ -10611,6 +10611,10 @@ pub(crate) fn classify_resolved_owner(
     let has_oracle_eligible_relation = related_candidates
         .iter()
         .any(|candidate| candidate.relation.uses_oracle());
+    let unresolved_default_object = !related_candidates.is_empty()
+        && related_candidates.iter().all(|candidate| {
+            candidate.relation == TypeScriptRelationKind::UnresolvedDefaultObjectCall
+        });
     // Reach only through a same-module entry (an exported wrapper or factory
     // product that calls the owner) is indirect: the entry's assertions see
     // the owner's effect only after the entry's own code. Such reach is never
@@ -11084,6 +11088,17 @@ pub(crate) fn classify_resolved_owner(
                 Some(gap) => gap.no_static_path_missing(&owner.name),
                 None => no_static_path_missing(owner),
             }],
+        )
+    } else if unresolved_default_object {
+        (
+            ExposureClass::StaticUnknown,
+            StageState::Unknown,
+            StageState::Unknown,
+            StageState::Unknown,
+            vec![format!(
+                "The related test calls an exported property bound to `{}`. Other uses of the object leave the called implementation unresolved.",
+                owner.name
+            )],
         )
     } else if !has_oracle_eligible_relation {
         (
@@ -11716,6 +11731,8 @@ pub(crate) fn classify_resolved_owner(
         )
     } else if conditional_registration_unknown {
         "TypeScript preview adapter: every related test is registered under a condition or loop static analysis cannot evaluate; discriminate unknown (RIPR-SPEC-0243).".to_string()
+    } else if unresolved_default_object {
+        "The test calls the exported property, but its runtime binding is unresolved.".to_string()
     } else if ladder_unresolved_unknown {
         "TypeScript preview adapter: the related tests hold assertion-like code in a callback the extractor cannot resolve; discriminate unknown (RIPR-SPEC-0246 rule 4).".to_string()
     } else if ladder_exposed && !matches!(class, ExposureClass::Exposed) {
@@ -11835,6 +11852,9 @@ pub(crate) fn classify_resolved_owner(
         }
         ExposureClass::StaticUnknown if conditional_registration_unknown => {
             "TypeScript preview advisory: every related test is registered under a condition or loop static analysis cannot evaluate, so whether it runs is not established; that evidence cannot show whether a new assertion is needed, so check it by hand. No repair packet is emitted.".to_string()
+        }
+        ExposureClass::StaticUnknown if unresolved_default_object => {
+            "Check which implementation the related test calls through the default export and whether its assertion observes the changed behavior.".to_string()
         }
         ExposureClass::StaticUnknown if ladder_unresolved_unknown => {
             "TypeScript preview advisory: the related test asserts inside a callback the extractor cannot resolve (a `.then` with a rejection handler or an async `forEach`); that evidence cannot show whether a new assertion is needed, so check it by hand. No repair packet is emitted.".to_string()
@@ -12125,7 +12145,7 @@ pub(crate) fn classify_resolved_owner(
             vec![StopReason::InfectionEvidenceUnknown]
         } else if static_unknown_by_mock {
             vec![StopReason::StaticProbeUnknown]
-        } else if private_reach_unknown {
+        } else if private_reach_unknown || unresolved_default_object {
             vec![StopReason::TransitiveReachUnresolved]
         } else if unresolved_callback_unknown || loop_count_unknown {
             vec![StopReason::GapEvidenceUnresolved]
