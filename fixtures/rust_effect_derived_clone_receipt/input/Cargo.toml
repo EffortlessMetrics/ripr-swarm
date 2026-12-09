@@ -1,0 +1,4 @@
+[package]
+name = "rust_effect_derived_clone_receipt"
+version = "0.1.0"
+edition = "2024"

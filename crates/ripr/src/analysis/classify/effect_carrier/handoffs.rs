@@ -1,6 +1,8 @@
 //! Follow a test helper's argument to the read that could observe its effects.
 //! Snapshot local initializers at their statement, before any later hand-off.
 
+mod cloned_receipt;
+
 use super::{EffectStateCarrier, Tok, ident, matching_close, punct, tokenize};
 use crate::analysis::classify::reveal::assertion_comparison_operands;
 use crate::analysis::rust_index::TestSummary;
@@ -121,7 +123,7 @@ pub(super) fn observers(
         }
         let expr = ast::ExprStmt::cast(node.clone())
             .and_then(|stmt| stmt.expr())
-            .or_else(|| ast::Expr::cast(node));
+            .or_else(|| ast::Expr::cast(node.clone()));
         match expr {
             Some(ast::Expr::BinExpr(assign))
                 if matches!(
@@ -133,6 +135,12 @@ pub(super) fn observers(
                     locals = Locals::default();
                     continue;
                 };
+                if locals.called(&name)
+                    && let Some((line, text)) =
+                        cloned_receipt::observation(&assign, &name, &node, carrier, test)
+                {
+                    found.entry(line).or_default().insert(text);
+                }
                 let returned = assign.rhs().is_some_and(|value| {
                     locals.called(&name)
                         && arguments(&value, carrier)
@@ -140,9 +148,8 @@ pub(super) fn observers(
                             .any(|(position, arg, access)| {
                                 *arg == name
                                     && *access == Access::Value
-                                    && helper_transfers_written_state(
-                                        test, &value, *position, *access, carrier,
-                                    )
+                                    && helper_transfer(test, &value, *position, *access, carrier)
+                                        .is_some()
                             })
                 });
                 locals.bind(name, returned.then_some(Binding::AfterHelper));
@@ -226,7 +233,7 @@ impl Locals {
             } else {
                 continue;
             };
-            if helper_transfers_written_state(test, expr, position, Access::Mutable, carrier) {
+            if helper_transfer(test, expr, position, Access::Mutable, carrier).is_some() {
                 self.0.insert(receiver, Binding::AfterHelper);
             }
         }
@@ -294,26 +301,20 @@ fn arguments(expr: &ast::Expr, carrier: &EffectStateCarrier) -> Vec<(usize, Stri
 /// A mutable reference grants permission to write; the resolved helper still
 /// has to move the owner's written state. Recognize a direct mutating reader,
 /// or a write guarded by a read of that state, on this very parameter.
-fn helper_transfers_written_state(
+fn helper_transfer(
     test: &TestSummary,
     call: &ast::Expr,
     position: usize,
     access: Access,
     carrier: &EffectStateCarrier,
-) -> bool {
+) -> Option<ast::Expr> {
     let ast::Expr::CallExpr(call) = call else {
-        return false;
+        return None;
     };
-    let Some(name) = call.expr().as_ref().and_then(bare_name) else {
-        return false;
-    };
-    let Some(file) = carrier.index.files().get(&test.file) else {
-        return false;
-    };
+    let name = call.expr().as_ref().and_then(bare_name)?;
+    let file = carrier.index.files().get(&test.file)?;
     let mut definitions = file.functions.iter().filter(|func| func.name == name);
-    let Some(helper) = definitions.next() else {
-        return false;
-    };
+    let helper = definitions.next()?;
     if definitions.next().is_some()
         || !crate::analysis::classify::owner_pin::same_file_free_helper_call_reaches_owner(
             test,
@@ -323,40 +324,33 @@ fn helper_transfers_written_state(
             &Default::default(),
         )
     {
-        return false;
+        return None;
     }
-    let Some(parse) = parse_clean_source_file_memoized(&helper.body) else {
-        return false;
+    let parsed = parse_clean_source_file_memoized(&helper.body)?;
+    let function = parsed
+        .tree()
+        .syntax()
+        .descendants()
+        .find_map(ast::Fn::cast)?;
+    let parameter = function.param_list()?.params().nth(position)?;
+    let ast::Pat::IdentPat(pat) = parameter.pat()? else {
+        return None;
     };
-    let Some(fun) = parse.tree().syntax().descendants().find_map(ast::Fn::cast) else {
-        return false;
-    };
-    let Some(parameter) = fun
-        .param_list()
-        .and_then(|list| list.params().nth(position))
-    else {
-        return false;
-    };
-    let Some(ast::Pat::IdentPat(pat)) = parameter.pat() else {
-        return false;
-    };
-    let (Some(name), Some(ty), Some(body)) = (pat.name(), parameter.ty(), fun.body()) else {
-        return false;
-    };
-    let Some(stmts) = body.stmt_list() else {
-        return false;
-    };
+    let name = pat.name()?;
+    let ty = parameter.ty()?;
+    let body = function.body()?;
+    let stmts = body.stmt_list()?;
     if body
         .syntax()
         .descendants()
         .any(|node| ast::Attr::can_cast(node.kind()))
     {
-        return false;
+        return None;
     }
     let mut statements = stmts.statements();
     let first = statements.next();
     if statements.next().is_some() {
-        return false;
+        return None;
     }
     let tail = stmts.tail_expr();
     let action = match (access, ty) {
@@ -383,7 +377,7 @@ fn helper_transfers_written_state(
         }
         _ => None,
     };
-    action.is_some_and(|expr| state_transfer(&expr, name.text(), carrier))
+    state_transfer(&action?, name.text(), carrier)
 }
 
 fn receiver_method(expr: &ast::Expr, receiver: &str) -> Option<String> {
@@ -411,18 +405,25 @@ fn receiver_field(expr: &ast::Expr, receiver: &str) -> Option<String> {
     Some(field.name_ref()?.text().to_string())
 }
 
-fn state_transfer(expr: &ast::Expr, receiver: &str, carrier: &EffectStateCarrier) -> bool {
+fn state_transfer(
+    expr: &ast::Expr,
+    receiver: &str,
+    carrier: &EffectStateCarrier,
+) -> Option<ast::Expr> {
     if let Some(method) = receiver_method(expr, receiver) {
-        return carrier.mutating_readers.contains(&method);
+        return carrier
+            .mutating_readers
+            .contains(&method)
+            .then(|| expr.clone());
     }
     let ast::Expr::IfExpr(branch) = expr else {
-        return false;
+        return None;
     };
     let (Some(condition), Some(action)) = (
         branch.condition(),
         branch.then_branch().and_then(|b| b.stmt_list()),
     ) else {
-        return false;
+        return None;
     };
     // A guarded text match inside an early return, an unreachable branch,
     // or a disabled statement cannot establish an executed write.
@@ -432,7 +433,7 @@ fn state_transfer(expr: &ast::Expr, receiver: &str, carrier: &EffectStateCarrier
             || receiver_field(&condition, receiver)
                 .is_some_and(|f| carrier.written_fields.contains(&f)))
     {
-        return false;
+        return None;
     }
     let mut inner = action.statements();
     let write = match (inner.next(), inner.next(), action.tail_expr()) {
@@ -440,8 +441,9 @@ fn state_transfer(expr: &ast::Expr, receiver: &str, carrier: &EffectStateCarrier
         (None, None, tail) => tail,
         _ => None,
     };
-    match write {
-        Some(ast::Expr::BinExpr(assign))
+    let write = write?;
+    let transfers = match &write {
+        ast::Expr::BinExpr(assign)
             if matches!(assign.op_kind(), Some(ast::BinaryOp::Assignment { .. })) =>
         {
             assign
@@ -453,8 +455,8 @@ fn state_transfer(expr: &ast::Expr, receiver: &str, carrier: &EffectStateCarrier
                     matches!(rhs, ast::Expr::Literal(_)) || bare_name(&rhs).is_some()
                 })
         }
-        Some(expr) => receiver_method(&expr, receiver)
+        expr => receiver_method(expr, receiver)
             .is_some_and(|m| m == carrier.owner_name || carrier.mutating_readers.contains(&m)),
-        None => false,
-    }
+    };
+    transfers.then_some(write)
 }
