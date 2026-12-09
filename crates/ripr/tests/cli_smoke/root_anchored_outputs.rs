@@ -449,8 +449,8 @@ fn rolling_previous_readiness_is_root_anchored_from_a_subdirectory() -> Result<(
     let after = std::fs::read_to_string(fixture.root.join("roll.json"))
         .map_err(|error| format!("read roll.json: {error}"))?;
     assert!(
-        after.contains("roll.json") || after != before,
-        "the roll-forward read the root's previous report and rewrote it"
+        !before.contains("roll.json") && after.contains("roll.json"),
+        "the roll-forward read the root's previous report: {after}"
     );
     Ok(())
 }
