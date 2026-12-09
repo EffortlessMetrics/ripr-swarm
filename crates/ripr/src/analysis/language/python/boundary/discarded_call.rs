@@ -1,0 +1,124 @@
+//! Owner calls whose result no strong assertion reads (#18243).
+//!
+//! The boundary rule lists every owner call of a test whose selected
+//! assertion is strong. A call on the boundary whose result is thrown away
+//! (`cache.expire(3, 3)` as a bare statement), bound to a name no strong
+//! assertion mentions, or read only by a weaker assertion
+//! (`assertIsNotNone(cache.expire(3, 3))`) places the boundary input without
+//! observing what the owner returns there, so it must not activate the
+//! boundary for the exact assertion on another call.
+//!
+//! The reading is syntactic. It reads only statements of the test body
+//! itself (a call nested in a `with pytest.raises(...)`, a loop or any other
+//! block keeps its earlier reading) and keeps the call as a witness whenever
+//! the statement is anything else: an assertion that is strong, a call nested in
+//! a `with`, a loop or another call, an attribute or subscript target, an
+//! unpacking the assertions mention, or text that does not parse alone.
+
+use super::super::admission::mentions_word;
+use super::super::related_tests::PythonRelatedCandidate;
+use super::super::source_facts::parse_module_result;
+use super::super::{PythonAssertion, PythonTest};
+use super::{CallRow, PARAMETRIZE_ROW_MARKER};
+use crate::domain::OracleStrength;
+use rustpython_parser::ast::{Expr, Mod, Stmt};
+use std::path::Path;
+
+/// Whether the result of the call in `row` is read by no strong assertion of
+/// the test that makes it.
+pub(super) fn result_is_discarded(
+    row: &CallRow,
+    related_candidates: &[PythonRelatedCandidate<'_>],
+) -> bool {
+    let statement = row
+        .text
+        .split(PARAMETRIZE_ROW_MARKER)
+        .next()
+        .unwrap_or(row.text.as_str())
+        .trim();
+    related_candidates
+        .iter()
+        .map(|candidate| candidate.test)
+        .find(|test| {
+            test.file == row.file
+                && (test.line..test.line + test.body_text.lines().count()).contains(&row.line)
+        })
+        .is_some_and(|test| {
+            !nested_in_a_block(test, row.line)
+                && statement_discards_result(test, row.line, statement)
+        })
+}
+
+/// Whether the line sits deeper than the test body's own statements: inside
+/// a `with pytest.raises(...)`, a loop, a `try` or any other block, whose
+/// observer the statement text alone does not show.
+fn nested_in_a_block(test: &PythonTest, line: usize) -> bool {
+    let indent = |text: &str| text.len() - text.trim_start().len();
+    let mut lines = test
+        .body_text
+        .lines()
+        .filter(|text| !text.trim().is_empty() && !text.trim_start().starts_with('#'));
+    let Some(def_indent) = lines
+        .by_ref()
+        .find(|text| {
+            let text = text.trim_start();
+            text.starts_with("def ") || text.starts_with("async def ")
+        })
+        .map(indent)
+    else {
+        return true;
+    };
+    let Some(body_indent) = lines.map(indent).filter(|depth| *depth > def_indent).min() else {
+        return true;
+    };
+    test.body_text
+        .lines()
+        .nth(line.saturating_sub(test.line))
+        .is_none_or(|text| indent(text) > body_indent)
+}
+
+fn is_strong(assertion: &PythonAssertion) -> bool {
+    assertion.oracle_strength.rank() >= OracleStrength::Strong.rank()
+}
+
+fn statement_discards_result(test: &PythonTest, line: usize, statement: &str) -> bool {
+    // The statement is one of the test's assertions, or the call a
+    // callable-form exception assertion makes (`assertRaises(E, owner, 20)`):
+    // that assertion's own strength decides.
+    if let Some(assertion) = test.assertions.iter().find(|assertion| {
+        assertion.line == line
+            && (assertion.text.trim() == statement
+                || assertion.callable_call.as_deref().map(str::trim) == Some(statement))
+    }) {
+        return !is_strong(assertion);
+    }
+    let Ok(Mod::Module(module)) = parse_module_result(Path::new("<call-row>"), statement) else {
+        return false;
+    };
+    let [stmt] = module.body.as_slice() else {
+        return false;
+    };
+    let unread = |name: &str| {
+        !test
+            .assertions
+            .iter()
+            .any(|assertion| is_strong(assertion) && mentions_word(&assertion.text, name))
+    };
+    match stmt {
+        // A bare call statement throws its result away.
+        Stmt::Expr(expr) => matches!(expr.value.as_ref(), Expr::Call(_)),
+        // A result bound to plain names none of which a strong assertion
+        // mentions.
+        Stmt::Assign(assign) => {
+            matches!(assign.value.as_ref(), Expr::Call(_))
+                && assign.targets.iter().all(|target| match target {
+                    Expr::Name(name) => unread(name.id.as_str()),
+                    _ => false,
+                })
+        }
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests;
