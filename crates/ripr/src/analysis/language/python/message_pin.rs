@@ -30,14 +30,18 @@
 //! open.
 //!
 //! A literal pattern that matches NEITHER message cannot pass against the
-//! changed raise before or after the edit, so it pins a different raise of the
-//! owner (#16972: a sibling `raise` whose `assertRaisesRegex` shares the
-//! owner) and counts as not discriminating, alongside the match-both
-//! patterns. That reading needs `str()` of the raised exception to be its one
-//! message argument, so it applies only to an untouched builtin class other
-//! than `KeyError`, and only when the owner holds another `raise` and no
-//! `try` / `with` that could re-raise the message wrapped; otherwise it fails
-//! open as before.
+//! changed raise before or after the edit. The related test passes before the
+//! edit, so it pins a different raise (#16972: a sibling `raise` whose
+//! `assertRaisesRegex` shares the owner; #17580: a raise in a callee) and
+//! counts as not discriminating, alongside the match-both patterns. That
+//! reading needs `str()` of the raised exception to be its one message
+//! argument, so it applies only to an untouched builtin class other than
+//! `KeyError`, and only when no `try` / `with` of the owner encloses the
+//! changed raise (it could re-raise the message wrapped); otherwise it fails
+//! open as before. Under the same conditions, an assertion that expects only
+//! builtin classes the raised class is not an instance of
+//! (`pytest.raises(IndexError)` against `raise ValueError(..)`) never catches
+//! the changed raise and counts as not discriminating as well (#17580).
 //!
 //! The same reading covers the two-step form `msg = "..."` then
 //! `raise Exc(msg)` (the attrs `default_if_none` instance of #9185). The
@@ -55,8 +59,9 @@
 use super::admission::nested_blocks;
 use super::assertion_selection::PythonAssertionFocus;
 use super::exception_variant::{
-    builtin_exception_parent, builtin_new_outside_local_old, expected_classes, known_not_subclass,
-    old_class_outside, owner_scope_leaves_unbound, raised_type_name,
+    builtin_exception_ancestors, builtin_exception_parent, builtin_new_outside_local_old,
+    expected_classes, known_not_subclass, old_class_outside, owner_scope_leaves_unbound,
+    raised_type_name,
 };
 use super::module_constants::{ModuleBindingFacts, assigned_attributes};
 use super::related_tests::{
@@ -64,7 +69,7 @@ use super::related_tests::{
     module_name_identifies_owner_for,
 };
 use super::source_facts::parse_module_result;
-use super::source_utils::{SourceText, line_for_range_start};
+use super::source_utils::{SourceText, line_for_range_end, line_for_range_start};
 use super::{PythonAssertion, PythonOwner};
 use crate::domain::{OracleKind, OracleStrength};
 use rustpython_parser::ast::{self, Expr, Mod, Stmt};
@@ -104,13 +109,44 @@ pub(super) fn python_message_pin_gap(
     }
     let mut both: Vec<String> = Vec::new();
     let mut neither: Vec<String> = Vec::new();
-    let mut message_is_str: Option<bool> = None;
+    let mut other_class: Vec<String> = Vec::new();
+    // `str()` of the changed raise is its one message argument, the raise
+    // reaches the owner's caller unwrapped, and no related test rebinds the
+    // class. The matches-neither and other-class readings below both need it.
+    let mut str_memo: Option<bool> = None;
+    let mut message_is_str = || {
+        *str_memo.get_or_insert_with(|| {
+            builtin_str_is_message(owner, owner_source, &new_exception)
+                && owner_raise_unwrapped(owner, owner_source, line)
+                && !related_tests_may_rebind(related_candidates, &new_exception)
+        })
+    };
     for candidate in related_candidates
         .iter()
         .filter(|candidate| candidate.relation.uses_oracle())
     {
         for assertion in &candidate.test.assertions {
             if !is_strong_error_variant(assertion) || !focus.admits(assertion) {
+                continue;
+            }
+            // An assertion that expects only builtin classes the changed raise
+            // is not an instance of (`pytest.raises(IndexError)` against a
+            // `raise ValueError(..)`) never catches that raise, with the old
+            // message or the new one, so it observes a different raise
+            // whatever its pattern or joined comparison (#17580). Each
+            // expected name must be an untouched builtin in the test module.
+            if let Some(classes) = expected_classes(&assertion.text)
+                && !classes.is_empty()
+                && classes.iter().all(|class| {
+                    builtin_class_cannot_catch(class, &new_exception)
+                        && builtin_unbound_in_test(candidate, class)
+                })
+                && message_is_str()
+            {
+                let shown = classes.join(", ");
+                if !other_class.contains(&shown) {
+                    other_class.push(shown);
+                }
                 continue;
             }
             // A comparison joined after the `with` (rule 14, `assert
@@ -136,22 +172,18 @@ pub(super) fn python_message_pin_gap(
             ) {
                 (PatternReading::Matches, PatternReading::Matches) => &mut both,
                 // #16972: a pattern that matches neither message cannot pass
-                // against this raise before or after the edit, so it pins a
-                // different raise of the owner (a sibling `raise` whose
-                // `assertRaisesRegex` happens to share the owner). It is read
-                // only when the raised class is an untouched builtin whose
-                // `str()` is its one message argument; anything else (a
-                // custom `__str__`, `KeyError`'s quoting) fails open. The owner
-                // must also hold another `raise` for the pattern to pin, and
-                // no `try` / `with` that could catch the changed raise and
-                // re-raise it with text the pattern does match.
-                (PatternReading::MissesText, PatternReading::MissesText)
-                    if *message_is_str.get_or_insert_with(|| {
-                        builtin_str_is_message(owner, owner_source, &new_exception)
-                            && owner_raises_unwrapped_siblings(owner, owner_source)
-                            && !related_tests_may_rebind(related_candidates, &new_exception)
-                    }) =>
-                {
+                // against this raise before or after the edit. The related
+                // test passes before the edit, so the exception it catches
+                // comes from a different raise (a sibling of the owner or one
+                // in a callee). It is read only when the raised class is an
+                // untouched builtin whose `str()` is its one message argument;
+                // anything else (a custom `__str__`, `KeyError`'s quoting)
+                // fails open. No `try` / `with` of the owner may enclose the
+                // changed raise, since it could catch it and re-raise it with
+                // text the pattern does match (#17580 dropped the earlier
+                // sibling-raise requirement: a callee's raise is pinned the
+                // same way).
+                (PatternReading::MissesText, PatternReading::MissesText) if message_is_str() => {
                     &mut neither
                 }
                 // One message matches and the other does not: the assertion
@@ -163,7 +195,7 @@ pub(super) fn python_message_pin_gap(
             }
         }
     }
-    if both.is_empty() && neither.is_empty() {
+    if both.is_empty() && neither.is_empty() && other_class.is_empty() {
         return None;
     }
     let interpolated = old_message.contains(HOLE) || new_message.contains(HOLE);
@@ -181,19 +213,31 @@ pub(super) fn python_message_pin_gap(
             .collect::<Vec<_>>()
             .join(", ")
     };
-    let reason = match (both.is_empty(), neither.is_empty()) {
-        (false, true) => format!(
+    let pattern_reason = match (both.is_empty(), neither.is_empty()) {
+        (true, true) => None,
+        (false, true) => Some(format!(
             "every strong related error assertion pins `{new_exception}` with a literal message pattern ({}) that matches the old message {old_message:?} and the new message {new_message:?} alike, so it pins only the exception class",
             names(&both)
-        ),
-        (true, false) => format!(
+        )),
+        (true, false) => Some(format!(
             "no strong related error assertion pins this `{new_exception}` message: every literal message pattern ({}) matches neither the old message {old_message:?} nor the new message {new_message:?}{text}, so it observes a different raise",
             names(&neither)
-        ),
-        _ => format!(
+        )),
+        (false, false) => Some(format!(
             "no strong related error assertion tells the messages apart: the literal message patterns ({}) match the old message {old_message:?} and the new message {new_message:?} alike, and ({}) match neither{text}, so each pins only the exception class or a different raise",
             names(&both),
             names(&neither)
+        )),
+    };
+    let reason = match (pattern_reason, other_class.is_empty()) {
+        (Some(reason), true) => reason,
+        (Some(reason), false) => format!(
+            "{reason}; other strong related error assertions expect only another exception class ({}), which never catches this `{new_exception}` raise",
+            names(&other_class)
+        ),
+        (None, _) => format!(
+            "no strong related error assertion pins this `{new_exception}` message: every one expects another exception class ({}), which never catches this raise",
+            names(&other_class)
         ),
     };
     Some(MessagePinGap {
@@ -343,13 +387,15 @@ fn writer_call_names(text: &str, exception: &str) -> bool {
     false
 }
 
-/// Whether the owner's own body (not a nested `def` or `class`) holds at
-/// least two `raise` statements, the changed one and a sibling a
-/// matches-neither pattern can pin, and no `try` or `with` block. A `try` /
-/// `with` in the owner may catch the changed raise and re-raise it with text
-/// that wraps the message, so a pattern matching neither raw message may still
-/// tell the two apart; that shape fails open (#16972).
-fn owner_raises_unwrapped_siblings(owner: &PythonOwner, owner_source: Option<&str>) -> bool {
+/// Whether the changed raise on `line` leaves the owner unwrapped: the line
+/// lies in the owner's own body, outside any nested `def` / `class` and any
+/// `try` or `with` block of the owner. A `try` / `with` around the raise may
+/// catch it and re-raise it with text that wraps the message, so a pattern
+/// matching neither raw message may still tell the two apart, and a raise in a
+/// nested `def` may be called from such a block; both shapes fail open
+/// (#16972). A `try` / `with` elsewhere in the owner cannot catch this raise
+/// (#17580).
+fn owner_raise_unwrapped(owner: &PythonOwner, owner_source: Option<&str>, line: usize) -> bool {
     let Some(source) = owner_source else {
         return false;
     };
@@ -372,16 +418,32 @@ fn owner_raises_unwrapped_siblings(owner: &PythonOwner, owner_source: Option<&st
         }),
         _ => None,
     });
-    let Some(body) = function.map(|function| function.body.as_slice()) else {
+    let Some(function) = function else {
         return false;
     };
-    let mut raises = 0_usize;
-    let mut pending = vec![body];
+    let encloses = |range| {
+        line_for_range_start(&text, range) <= line && line <= line_for_range_end(&text, range)
+    };
+    if !function
+        .body
+        .iter()
+        .any(|stmt| encloses(ast::Ranged::range(stmt)))
+    {
+        return false;
+    }
+    let mut pending = vec![function.body.as_slice()];
     while let Some(block) = pending.pop() {
         for stmt in block {
             match stmt {
-                Stmt::Raise(_) => raises += 1,
-                Stmt::Try(_) | Stmt::TryStar(_) | Stmt::With(_) | Stmt::AsyncWith(_) => {
+                Stmt::Try(_)
+                | Stmt::TryStar(_)
+                | Stmt::With(_)
+                | Stmt::AsyncWith(_)
+                | Stmt::FunctionDef(_)
+                | Stmt::AsyncFunctionDef(_)
+                | Stmt::ClassDef(_)
+                    if encloses(ast::Ranged::range(stmt)) =>
+                {
                     return false;
                 }
                 Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_) | Stmt::ClassDef(_) => {}
@@ -389,7 +451,41 @@ fn owner_raises_unwrapped_siblings(owner: &PythonOwner, owner_source: Option<&st
             }
         }
     }
-    raises >= 2
+    true
+}
+
+/// Whether `pytest.raises(expected)` / `assertRaises(expected)` never catches
+/// a raised `raised`: both are listed builtin classes (an exception context
+/// catches an instance of its class or a subclass), and `expected` is neither
+/// `raised` nor one of its builtin ancestors (#17580).
+fn builtin_class_cannot_catch(expected: &str, raised: &str) -> bool {
+    let (Some(_), Some(raised_ancestors)) = (
+        builtin_exception_ancestors(expected),
+        builtin_exception_ancestors(raised),
+    ) else {
+        return false;
+    };
+    expected != raised && !raised_ancestors.contains(&expected)
+}
+
+/// Whether `name` resolves to the builtin in the related test: neither the
+/// test nor its module binds or imports it, the module has no star import,
+/// and the test, its decorators and its requested fixtures write no
+/// attribute of that name ([`related_tests_may_rebind`]). Module-level writer
+/// calls are not read, as for the raised class; a missed binding can only
+/// skip an assertion that does catch the raise, a missed credit, never an
+/// `exposed` reading for one that does not.
+fn builtin_unbound_in_test(candidate: &PythonRelatedCandidate<'_>, name: &str) -> bool {
+    let test = candidate.test;
+    let rebinding = &test.constant_rebinding;
+    !rebinding.names.iter().any(|bound| bound == name)
+        && !rebinding.module_names.iter().any(|bound| bound == name)
+        && !rebinding.module_bound.iter().any(|bound| bound == name)
+        && test
+            .imports
+            .iter()
+            .all(|import| import.alias != name && import.imported != "*")
+        && !related_tests_may_rebind(std::slice::from_ref(candidate), name)
 }
 
 /// A raised-type replacement (`raise Old(..)` -> `raise New(..)`) whose strong

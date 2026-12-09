@@ -1,0 +1,18 @@
+# A Python raise-message edit whose strong error assertions pin a callee's
+# raise or expect another builtin exception class reads `weakly_exposed`
+# (#17580).
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/classify/tests.rs::matches_neither_pattern_reads_without_a_sibling_raise_or_with_an_unrelated_try",
+  "crates/ripr/src/analysis/language/python/classify/tests.rs::sibling_raise_pattern_fails_open_when_the_changed_raise_may_be_wrapped",
+  "crates/ripr/src/analysis/language/python/classify/tests.rs::other_class_assertion_does_not_credit_a_message_edit",
+  "crates/ripr/src/analysis/language/python/classify/tests.rs::class_that_may_catch_the_raise_keeps_its_credit",
+]
+fixtures = [
+  "fixtures/python_callee_and_other_class_raise_no_credit",
+  "fixtures/evidence-promotion-honesty-corpus/cases/17580-python-callee-and-other-class-raise.json",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/message_pin.rs",
+]

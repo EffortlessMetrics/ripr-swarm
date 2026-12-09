@@ -2152,7 +2152,13 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
             "corpus inventory drift: direct_through_module={direct_through_module}"
         ));
     }
-    if (direct, no_strong, orthogonal, family_selection) != (45, 37, 51, 5) {
+    // #17760: `python_fstring_message_pin_no_exposed_credit` and
+    // `python_fstring_sibling_raise_message_no_credit` keep an f-string
+    // message edit under a non-discriminating pattern weakly exposed; each
+    // card reads `no_family_relevant_assertion`, two more family-selection
+    // cards. #17580: `python_callee_and_other_class_raise_no_credit` (a
+    // callee-raise pattern and an other-class assertion) is one more.
+    if (direct, no_strong, orthogonal, family_selection) != (45, 37, 51, 8) {
         return Err(format!(
             "corpus inventory drift: direct={direct}, unknown={no_strong}, orthogonal={orthogonal}, family_selection={family_selection}"
         ));
