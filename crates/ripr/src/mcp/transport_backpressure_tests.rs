@@ -907,7 +907,7 @@ fn a_late_cancel_for_a_finished_refresh_never_reaches_the_next_one() {
     state.publish(Some(request_id(1)), first.clone());
     state.clear(Some(&request_id(1)));
     assert!(state.token.is_none() && state.running.is_none());
-    state.request(&request_id(1), &[request_id(1)]);
+    state.request(&request_id(1));
     assert!(
         !cancelled(&first),
         "a cleared attempt's token is not cancelled"
@@ -918,15 +918,39 @@ fn a_late_cancel_for_a_finished_refresh_never_reaches_the_next_one() {
         !cancelled(&second),
         "refresh 2 inherited refresh 1's cancel"
     );
-    state.request(&request_id(2), &[request_id(2)]);
+    state.request(&request_id(2));
     assert!(
         cancelled(&second),
         "a cancel naming the running refresh stops it"
     );
 }
 
-/// Recorded cancels whose handler never ran stay bounded, a record for an id
-/// no longer admitted cannot evict a live one, and a re-admitted id starts
+/// A cancel releases the refresh's admission slot at once, so its record must
+/// outlive the admission: end of input read after the cancel, before the
+/// handler publishes, must not drop it (#18022 review).
+#[tokio::test]
+async fn a_recorded_cancel_survives_end_of_input_until_its_handler_publishes() -> Result<(), String>
+{
+    let mut transport = refresh_lane_transport(
+        b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"ripr_refresh\",\"arguments\":{}}}\n\
+{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":1}}\n",
+    );
+    transport.attempt_running.store(false, Ordering::SeqCst);
+    require_request(&mut transport, 1).await?;
+    require_notification(&mut transport).await?;
+    // The cancel released the only slot, so end of input ends the session.
+    require_end_of_input(&mut transport).await?;
+    if !recorded_for(&transport, 1) {
+        return Err("end of input dropped the recorded cancel".into());
+    }
+    if !cancelled(&publish_token_for(&transport, 1)) {
+        return Err("the cancelled refresh's handler ran uncancelled".into());
+    }
+    Ok(())
+}
+
+/// Recorded cancels whose handler never ran stay bounded, a cancel naming a
+/// handler that already exited is not recorded, and a re-admitted id starts
 /// clean.
 #[test]
 fn recorded_cancels_are_bounded_and_forgotten_on_readmission() {
@@ -937,31 +961,31 @@ fn recorded_cancels_are_bounded_and_forgotten_on_readmission() {
             .map(|state| state.requested.clone())
             .unwrap_or_default()
     };
-    // Leftovers: each id was admitted when its cancel arrived, then released.
-    for id in 0..10 {
-        cancel_refresh(&attempt_cancel, &request_id(id), &[request_id(id)]);
+    // A late cancel for a refresh whose handler exited records nothing.
+    if let Ok(mut state) = attempt_cancel.lock() {
+        state.publish(
+            Some(request_id(5)),
+            crate::analysis::cancellation::AnalysisCancellationToken::new(),
+        );
+        state.clear(Some(&request_id(5)));
     }
-    // Two live refreshes are admitted; 20 is cancelled before its handler runs.
-    let live = [request_id(20), request_id(21)];
-    cancel_refresh(&attempt_cancel, &request_id(20), &live);
-    assert_eq!(
-        recorded(&attempt_cancel),
-        vec![request_id(20)],
-        "records for released ids are dropped before a live one is recorded"
+    cancel_refresh(&attempt_cancel, &request_id(5));
+    assert!(
+        recorded(&attempt_cancel).is_empty(),
+        "a cancel for an exited handler was recorded"
     );
-    for id in 30..40 {
-        let mut admitted = live.to_vec();
-        admitted.push(request_id(id));
-        cancel_refresh(&attempt_cancel, &request_id(id), &admitted);
+    for id in 0..20 {
+        cancel_refresh(&attempt_cancel, &request_id(id));
     }
+    assert_eq!(recorded(&attempt_cancel).len(), MAX_RECORDED_CANCELS);
+    assert!(recorded(&attempt_cancel).contains(&request_id(19)));
+    forget_recorded_cancel(&attempt_cancel, &request_id(19));
     assert!(
-        recorded(&attempt_cancel).contains(&request_id(20)),
-        "the live record survives later cancels"
-    );
-    assert!(recorded(&attempt_cancel).len() <= MAX_RECORDED_CANCELS);
-    forget_recorded_cancel(&attempt_cancel, &request_id(20));
-    assert!(
-        !recorded(&attempt_cancel).contains(&request_id(20)),
+        !recorded(&attempt_cancel).contains(&request_id(19)),
         "re-admission forgets its own id"
     );
+    // A re-admitted id whose earlier handler exited is recordable again.
+    forget_recorded_cancel(&attempt_cancel, &request_id(5));
+    cancel_refresh(&attempt_cancel, &request_id(5));
+    assert!(recorded(&attempt_cancel).contains(&request_id(5)));
 }

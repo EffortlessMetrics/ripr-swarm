@@ -275,14 +275,28 @@ pub(super) struct AttemptCancelState {
     pub(super) token: Option<crate::analysis::cancellation::AnalysisCancellationToken>,
     /// The request whose handler published `token`.
     pub(super) running: Option<RequestId>,
-    /// Admitted refreshes cancelled before their handler started. Consumed at
+    /// Refreshes cancelled before their handler started. Consumed at
     /// publication, removed when the handler exits or the id is admitted
     /// again, and capped so ids whose handler never ran cannot accumulate.
+    /// A record outlives its admission: the transport releases a cancelled
+    /// request's slot at once, before its handler may have published.
     pub(super) requested: Vec<RequestId>,
+    /// Recently exited handlers. A cancel naming one (read while its reply
+    /// was still flushing) is not recorded, so such leftovers cannot crowd a
+    /// live record out of the cap.
+    pub(super) finished: Vec<RequestId>,
 }
 /// At most two refreshes are admitted at once (refresh and serial slots);
 /// the cap leaves room for ids the SDK dropped before their handler ran.
-const MAX_RECORDED_CANCELS: usize = 4;
+const MAX_RECORDED_CANCELS: usize = 8;
+fn push_capped(ids: &mut Vec<RequestId>, id: RequestId) {
+    if !ids.contains(&id) {
+        if ids.len() >= MAX_RECORDED_CANCELS {
+            ids.remove(0);
+        }
+        ids.push(id);
+    }
+}
 pub(super) type AttemptCancel = Arc<std::sync::Mutex<AttemptCancelState>>;
 impl AttemptCancelState {
     /// Publishes the handler's token, honouring a cancel recorded for `id`.
@@ -309,16 +323,13 @@ impl AttemptCancelState {
         }
         if let Some(id) = id {
             self.requested.retain(|recorded| recorded != id);
+            push_capped(&mut self.finished, id.clone());
         }
     }
     /// Stops the attempt for `id` when its handler is running, otherwise
-    /// records the request for its handler to apply at publication. Records
-    /// for ids no longer `admitted` are dropped first, so leftovers (a cancel
-    /// read while a finished refresh's reply flushed, or a request the SDK
-    /// dropped) cannot evict a live record.
-    fn request(&mut self, id: &RequestId, admitted: &[RequestId]) {
-        self.requested
-            .retain(|recorded| admitted.contains(recorded));
+    /// records the request for its handler to apply at publication, unless
+    /// that handler already exited.
+    fn request(&mut self, id: &RequestId) {
         if self.running.as_ref() == Some(id) {
             if let Some(token) = &self.token {
                 let _recorded =
@@ -326,11 +337,8 @@ impl AttemptCancelState {
             }
             return;
         }
-        if !self.requested.contains(id) {
-            if self.requested.len() >= MAX_RECORDED_CANCELS {
-                self.requested.remove(0);
-            }
-            self.requested.push(id.clone());
+        if !self.finished.contains(id) {
+            push_capped(&mut self.requested, id.clone());
         }
     }
 }
@@ -339,9 +347,9 @@ impl AttemptCancelState {
 /// the attempt settles as a failed (cancelled) attempt that commits nothing.
 /// When its handler has not published a token yet the request is recorded
 /// and applied at publication. Callers pass only admitted refresh ids.
-fn cancel_refresh(attempt_cancel: &AttemptCancel, id: &RequestId, admitted: &[RequestId]) {
+fn cancel_refresh(attempt_cancel: &AttemptCancel, id: &RequestId) {
     if let Ok(mut state) = attempt_cancel.lock() {
-        state.request(id, admitted);
+        state.request(id);
     }
 }
 /// Input ended: stop the running attempt and every admitted refresh that has
@@ -357,7 +365,7 @@ fn cancel_on_end_of_input(
                 token.cancel(crate::analysis::cancellation::AnalysisAbortKind::Cancelled);
         }
         for id in admitted {
-            state.request(id, admitted);
+            state.request(id);
         }
     }
 }
@@ -366,6 +374,7 @@ fn cancel_on_end_of_input(
 fn forget_recorded_cancel(attempt_cancel: &AttemptCancel, id: &RequestId) {
     if let Ok(mut state) = attempt_cancel.lock() {
         state.requested.retain(|recorded| recorded != id);
+        state.finished.retain(|finished| finished != id);
     }
 }
 /// The request a typed `notifications/cancelled` names.
@@ -881,7 +890,7 @@ impl<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send + 'static> Transp
                                 if let Some(id) = &cancelled
                                     && admitted.contains(id)
                                 {
-                                    cancel_refresh(&self.attempt_cancel, id, &admitted);
+                                    cancel_refresh(&self.attempt_cancel, id);
                                 }
                                 self.admission.complete(cancelled)
                             }
