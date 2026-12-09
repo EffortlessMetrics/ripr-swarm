@@ -1080,7 +1080,8 @@ to one seam that the shared repair gate refuses, or to several seams, but that
 no seam owner-discriminated binds, keeps `seam_not_found` with the detail
 `ripr agent card` gives: the refused seam and the gate's reason (the item's
 list row reads `seam_gate_refused`), or the candidate seams (`seam_ambiguous`),
-never a bare "no seam binds" (#18039). Every such
+never a bare "no seam binds"; a refused seam the existing tests already check
+says the gap is closed and nothing remains to do (#18039). Every other such
 `seam_not_found` routes to `ripr_get_gap` and a test written by hand, the same
 route `ripr_prepare_repair` gives as `write_test_by_hand`, and states that
 re-listing or calling the card again changes nothing

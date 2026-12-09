@@ -563,9 +563,16 @@ fn unbound_item_refusal(item: &GapItem, producers: &SnapshotCardProducers) -> At
                 return failure;
             }
             // An already-gripped seam the policy still lists is a closed gap,
-            // not a test to write; keep the binding-failure wording for it.
+            // not a test to write (`seam_already_gripped` on the list).
             if matches!(kind, crate::app::task_first::RefusalKind::AlreadyGripped) {
-                return unbound();
+                return AttemptFailure::new(
+                    AgentCardRefusalKind::SeamNotFound.as_str(),
+                    format!(
+                        "agent card: canonical item {} resolves to seam `{seam_id}`, which existing tests already check, so there is no repair card to read and nothing to repair: {reason}",
+                        item.canonical_id
+                    ),
+                    "none: the gap is closed; ripr_refresh only after further edits",
+                );
             }
             // The shared gate names one seam and refuses it. Say so in the
             // gate's own words, as `ripr agent card` and ripr_prepare_repair
@@ -642,7 +649,7 @@ fn unbound_item_refusal(item: &GapItem, producers: &SnapshotCardProducers) -> At
 const GATE_REFUSED_CARD_RECOVERY: &str = "read the item's evidence with ripr_get_gap (its `missing` and `recommended_next_step`), add or tighten the test by hand, then re-check with ripr_refresh using source worktree; the shared repair gate refuses this seam, so calling ripr_get_repair_card or ripr_prepare_repair again changes nothing";
 
 /// The recovery for a card read of an item several seams name (#18039).
-const AMBIGUOUS_CARD_RECOVERY: &str = "read the item's evidence with ripr_get_gap (its `missing` and `recommended_next_step`), add or tighten the test by hand, then re-check with ripr_refresh using source worktree; to read one candidate's card, run `ripr agent card --seam-id <seam>` in the repository with a seam named above. Calling ripr_get_repair_card again with this id changes nothing";
+const AMBIGUOUS_CARD_RECOVERY: &str = "read the item's evidence with ripr_get_gap (its `missing` and `recommended_next_step`), add or tighten the test by hand, then re-check with ripr_refresh using source worktree; for one candidate's card, the CLI's agent card command takes --seam-id with a seam named above. Calling ripr_get_repair_card again with this id changes nothing";
 
 /// The recovery for a `seam_not_found` card refusal of an item the current
 /// snapshot holds but no seam resolves (#16996): the manual route

@@ -2062,8 +2062,67 @@ fn gate_refused_unbound_item_card_names_the_refused_seam() -> Result<(), String>
             detail.contains("could not establish which test runs this code"),
             "the card must carry the gate's own reason: {detail}"
         );
+        assert_eq!(failure["remedy"]["kind"], "mcp_tool", "{card}");
         assert_eq!(failure["remedy"]["tool"], "ripr_get_gap", "{card}");
         assert_eq!(failure["remedy"]["retry_stated"], false, "{card}");
     }
+    Ok(())
+}
+
+/// #18039: two same-text `None =>` arms in one owner make the changed arm's
+/// probe id name both arm seams, so the list reads `seam_ambiguous`. The card
+/// refusal must name both candidate seams (as `ripr_prepare_repair`'s count
+/// and `ripr agent card` do) and route to `ripr_get_gap` as an MCP tool
+/// remedy, never a CLI command with a placeholder to fill.
+#[test]
+fn ambiguous_unbound_item_card_names_the_candidate_seams() -> Result<(), String> {
+    let lib = |arm: &str| {
+        format!(
+            "pub struct Cmp {{\n    pub major: u64,\n    pub minor: Option<u64>,\n    pub patch: Option<u64>,\n}}\n\npub fn matches(cmp: &Cmp, major: u64, minor: u64) -> bool {{\n    greater(cmp, major, minor)\n}}\n\nfn greater(cmp: &Cmp, major: u64, minor: u64) -> bool {{\n    if major != cmp.major {{\n        return major > cmp.major;\n    }}\n    match cmp.minor {{\n        None => return {arm},\n        Some(m) => {{\n            if minor != m {{\n                return minor > m;\n            }}\n        }}\n    }}\n    match cmp.patch {{\n        None => return false,\n        Some(p) => p > 0,\n    }}\n}}\n"
+        )
+    };
+    let test = "fn assert_all(cmp: &fx::Cmp, cases: &[(u64, u64)]) {\n    for (a, b) in cases {\n        assert!(fx::matches(cmp, *a, *b));\n    }\n}\n\n#[test]\nfn basic() {\n    assert_all(&fx::Cmp { major: 1, minor: Some(0), patch: None }, &[(2, 0)]);\n}\n";
+    let fixture = Fixture::create(
+        "ambiguous-card",
+        &[
+            ("Cargo.toml", CARGO_TOML.to_string()),
+            ("src/lib.rs", lib("false")),
+            ("tests/req.rs", test.to_string()),
+            (".gitignore", "target/\n.ripr/\n".to_string()),
+        ],
+        &[("src/lib.rs", lib("true"))],
+    )?;
+    let mut mcp = Mcp::spawn(&fixture.0)?;
+    let refresh = mcp.tool("ripr_refresh", json!({}))?;
+    if refresh["attempt"]["state"] != "completed" {
+        return Err(format!("refresh did not complete: {refresh}"));
+    }
+    let gaps = mcp.tool("ripr_list_gaps", json!({}))?;
+    let items = gaps["items"].as_array().ok_or("gap list omitted items")?;
+    let ambiguous = items
+        .iter()
+        .find(|item| item["repair_ineligibility"] == "seam_ambiguous")
+        .ok_or_else(|| format!("precondition: one item must read seam_ambiguous: {gaps}"))?;
+    let canonical_id = ambiguous["canonical_id"]
+        .as_str()
+        .ok_or("item omitted id")?;
+    let card = mcp.tool(
+        "ripr_get_repair_card",
+        json!({ "canonical_id": canonical_id }),
+    )?;
+    let failure = &card["failure"];
+    let detail = failure["detail"].as_str().unwrap_or_default();
+    assert_eq!(failure["code"], "seam_not_found", "{card}");
+    assert!(
+        !detail.contains("no classified seam"),
+        "the card must not deny the seams the list names: {detail}"
+    );
+    assert!(
+        detail.contains("names 2 seams") && detail.matches("match_arm `None =>`").count() == 2,
+        "the card must name both candidate seams: {detail}"
+    );
+    assert_eq!(failure["remedy"]["kind"], "mcp_tool", "{card}");
+    assert_eq!(failure["remedy"]["tool"], "ripr_get_gap", "{card}");
+    assert_eq!(failure["remedy"]["retry_stated"], false, "{card}");
     Ok(())
 }
