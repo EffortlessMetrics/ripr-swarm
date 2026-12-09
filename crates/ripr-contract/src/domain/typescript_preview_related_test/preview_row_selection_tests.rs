@@ -1,4 +1,7 @@
-use super::{observed_call_matches_missing_check, typescript_script_preview_related_test};
+use super::{
+    observed_call_matches_missing_check, typescript_headline_related_test,
+    typescript_script_preview_related_test,
+};
 use crate::domain::{
     ActivationEvidence, AnalysisScope, Confidence, DeltaKind, DiscriminatorShape, ExposureClass,
     Finding, LanguageId, MissingDiscriminatorFact, OracleKind, OracleStrength, Probe, ProbeFamily,
@@ -295,4 +298,53 @@ fn an_observed_argument_named_in_the_missing_check_matches_it() {
         "amount > 3"
     ));
     assert!(observed_call_matches_missing_check("same(1, 2)", "x == x"));
+}
+
+fn headline(finding: &Finding) -> Option<(&str, usize)> {
+    typescript_headline_related_test(finding).map(|test| (test.name.as_str(), test.line))
+}
+
+#[test]
+fn an_exposed_headline_abstains_only_when_distinct_rows_tie_on_rank() {
+    let exposed = |rows: Vec<RelatedTest>| {
+        let mut subject = finding(rows, &[]);
+        subject.class = ExposureClass::Exposed;
+        subject
+    };
+    let strong = || OracleStrength::Strong;
+
+    // Two equally strong family rows: neither can be named the observer.
+    let tie = exposed(vec![
+        exact("checks_low", 5, strong()),
+        exact("checks_high", 9, strong()),
+    ]);
+    assert_eq!(headline(&tie), None);
+    // The same tie when the rows differ only by line (one parameterized
+    // test name reported at two cases) still abstains.
+    let same_name = exposed(vec![
+        exact("checks", 5, strong()),
+        exact("checks", 9, strong()),
+    ]);
+    assert_eq!(headline(&same_name), None);
+
+    // A lone row is never in a tie with itself.
+    let lone = exposed(vec![exact("checks_low", 5, strong())]);
+    assert_eq!(headline(&lone), Some(("checks_low", 5)));
+    // A strictly stronger row is not tied with a weaker one.
+    let ranked = exposed(vec![
+        exact("checks_low", 5, OracleStrength::Medium),
+        exact("checks_high", 9, strong()),
+    ]);
+    assert_eq!(headline(&ranked), Some(("checks_high", 9)));
+    // Below `exposed` the tie keeps the first listed row as the place to
+    // add the missing check.
+    let weak = finding(
+        vec![
+            exact("checks_low", 5, strong()),
+            exact("checks_high", 9, strong()),
+        ],
+        &[],
+    );
+    assert_eq!(weak.class, ExposureClass::WeaklyExposed);
+    assert_eq!(headline(&weak), Some(("checks_low", 5)));
 }
