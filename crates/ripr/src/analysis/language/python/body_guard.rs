@@ -57,8 +57,41 @@ pub(super) fn body_guard_control(test: &PythonTest) -> Option<&'static str> {
     body_guard(test).map(|guard| guard.control)
 }
 
+/// Most bodies a run asks about are asked about many times (one activation
+/// query per rule per changed line), so the last answers are kept per thread.
+const MEMO_LIMIT: usize = 4096;
+
+type MemoKey = (std::path::PathBuf, usize, u64);
+
+thread_local! {
+    static MEMO: std::cell::RefCell<std::collections::HashMap<MemoKey, Option<BodyGuard>>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
 /// The first guard behind which every assertion of the test sits, or None.
 pub(super) fn body_guard(test: &PythonTest) -> Option<BodyGuard> {
+    // Nearly every test has no `if` at all; answer those without a lookup.
+    if !test.body_text.contains("if ") {
+        return None;
+    }
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    test.body_text.hash(&mut hasher);
+    let key = (test.file.clone(), test.line, hasher.finish());
+    if let Some(known) = MEMO.with_borrow(|memo| memo.get(&key).cloned()) {
+        return known;
+    }
+    let guard = read_body_guard(test);
+    MEMO.with_borrow_mut(|memo| {
+        if memo.len() >= MEMO_LIMIT {
+            memo.clear();
+        }
+        memo.insert(key, guard.clone());
+    });
+    guard
+}
+
+fn read_body_guard(test: &PythonTest) -> Option<BodyGuard> {
     let text = test.body_text.as_str();
     // A walrus, `global` or `match` can bind a name the scan below would not
     // see as the test's own.
