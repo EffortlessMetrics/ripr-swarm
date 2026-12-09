@@ -327,6 +327,8 @@ pub(crate) const WITHHELD_CHANGED_GAP_REASON: &str = "static_limitation";
 /// this record only carries fixed-size identity plus the named limitation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct AgentBriefWithheldChangedGap {
+    pub(crate) on_changed_line: bool,
+    pub(crate) owner: String,
     pub(crate) seam_id: String,
     pub(crate) file: PathBuf,
     pub(crate) line: usize,
@@ -346,9 +348,8 @@ impl AgentBriefWithheldChangedGap {
         // Membership is checked directly, not through the ranked why-now
         // reason: a changed related-test line outranks a changed owner there,
         // and must not hide a changed owner's withheld gap.
-        if matching_changed_line(&entry.seam, working_set).is_none()
-            && matching_changed_owner(&entry.seam, working_set).is_none()
-        {
+        let on_changed_line = matching_changed_line(&entry.seam, working_set).is_some();
+        if !on_changed_line && matching_changed_owner(&entry.seam, working_set).is_none() {
             return None;
         }
         let class = match omission {
@@ -370,6 +371,8 @@ impl AgentBriefWithheldChangedGap {
             categories.join(", ")
         };
         Some(Self {
+            on_changed_line,
+            owner: entry.seam.owner().to_string(),
             seam_id: entry.seam.id().as_str().to_string(),
             file: entry.seam.file().to_path_buf(),
             line: entry.seam.display_line(),

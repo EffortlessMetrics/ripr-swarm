@@ -1,7 +1,7 @@
 # Agent quickstart
 
 Wire `ripr` into a coding agent in one step. `ripr` is a static test-gap finder:
-it reads your diff and names the changed behavior no current test would notice.
+it reads your diff and names the changed behavior no current test appears to check.
 It never runs tests or mutants, never edits files, and its answers are static
 evidence, not proof that tests catch real bugs.
 
@@ -68,7 +68,7 @@ loop, so you can paste it by hand into any agent instruction file.
 
 ```markdown
 ## ripr: static test-gap finder (Rust). Run it after you change behavior.
-ripr reads your diff and says which changed lines no test would notice. It never runs
+ripr reads your diff and says which changed lines no test appears to check. It never runs
 tests or mutants; "exposed" is static evidence only. It does not edit files.
 
 Before you start: save the source change in the worktree; do not commit it just for this loop.
@@ -106,7 +106,7 @@ Optional guided repair (Rust seams ripr can bind to one test file; it needs comm
   If it refuses (exit 2 or 3), fall back to steps 3-5. `ripr status --root .` resumes an attempt.
 
 Do not read target/ripr/pilot/*.json (2-4 MB).
-MCP is optional and read-only; the CLI above is cheaper. Setup: ripr init --mcp
+MCP is optional and read-only; the CLI above is cheaper. Setup: ripr init --mcp (Codex: --agents codex --mcp)
 ```
 
 ## Optional: register the MCP server
@@ -133,7 +133,7 @@ Register the server if your agent prefers tools. `ripr` must be on `PATH`.
 | Agent | Register |
 | --- | --- |
 | Claude Code | `ripr init --mcp` writes `.mcp.json` (keeps your other servers), or `claude mcp add --scope project ripr -- ripr mcp --stdio`. Claude Code asks you to approve the project server. |
-| Codex | `codex mcp add ripr -- ripr mcp --stdio` (user-global config; `init` never writes it). |
+| Codex | `ripr init --agents codex --mcp` writes `.codex/config.toml` (keeps your other settings); Codex loads it once you trust the project. Or `codex mcp add ripr -- ripr mcp --stdio` for every project (user-global config). |
 | Cursor | `ripr init --agents cursor --mcp` writes `.cursor/mcp.json` (keeps your other servers), or add the entry below by hand. |
 
 Cursor and Claude Code share one entry shape:
