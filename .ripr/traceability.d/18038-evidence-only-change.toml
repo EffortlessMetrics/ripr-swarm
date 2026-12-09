@@ -1,4 +1,5 @@
-# #18038: a run whose changed Rust files are all test, bench or example code
+# #18038: a run whose changed Rust files in scope are all test, bench, example
+# or non-`src` code
 # carries an advisory `evidence_only_change` disclosure, and the agent format
 # prints complete-run advisory disclosures as `note=` lines.
 [[extend]]
