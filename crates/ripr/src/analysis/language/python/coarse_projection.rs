@@ -21,7 +21,12 @@
 //! `len(f(3).attr)`, `len(set(..))`) can change length and keeps its verdict.
 //! Only the operands of a top-level `assert` (or the sole argument of
 //! `assertTrue`/`assertFalse`) are the asserted values; a comparison there
-//! is a genuine pin. A comparison passed as a value (`assertEqual(f(2) > 0,
+//! is a genuine pin. `sorted(<owner call>)` and `assertCountEqual` hide the
+//! order of a returned sequence literal, and `set`/`frozenset` also hide how
+//! often an element repeats, so they are coarse for an edit that only reorders
+//! (or only repeats) the elements of a one-line `return` display (#17968). A
+//! bool-returning `str` test (`startswith`, `isdigit`, ...) reads one bit of
+//! its receiver whatever the edit. A comparison passed as a value (`assertEqual(f(2) > 0,
 //! True)`) is a coarse projection. `%` with a string left operand is string
 //! formatting, not a remainder.
 
@@ -65,12 +70,102 @@ pub(super) fn element_only_change(old: Option<&str>, new: &str) -> bool {
     }
 }
 
+/// `str` methods that answer with a `bool`: the assertion reads one bit of
+/// the receiver, as a comparison consumed as a value does.
+const BOOL_TESTS: &[&str] = &[
+    "startswith",
+    "endswith",
+    "isalnum",
+    "isalpha",
+    "isascii",
+    "isdecimal",
+    "isdigit",
+    "isidentifier",
+    "islower",
+    "isnumeric",
+    "isprintable",
+    "isspace",
+    "istitle",
+    "isupper",
+];
+
+/// What the edit leaves unchanged about the owner's result, as far as the
+/// changed line alone shows it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct EditShape {
+    /// Only a `yield` or comprehension element changed: the count stays.
+    pub(super) element_only: bool,
+    /// A returned list or tuple display kept its elements in another order.
+    pub(super) order_only: bool,
+    /// A returned list or tuple display kept its distinct elements: only
+    /// their order or how often each repeats changed.
+    pub(super) repeats_only: bool,
+}
+
+impl EditShape {
+    pub(super) fn of(old: Option<&str>, new: &str) -> Self {
+        let (order_only, repeats_only) = old
+            .and_then(|old| returned_display_change(old, new))
+            .unwrap_or_default();
+        Self {
+            element_only: element_only_change(old, new),
+            order_only,
+            repeats_only,
+        }
+    }
+}
+
+/// The element texts of `return [a, b]`, `return (a, b)` or `return a, b` on
+/// one line. `None` for any other statement, a starred element or a display
+/// that does not close on the line.
+fn returned_display_elements(line: &str) -> Option<Vec<String>> {
+    let source = line.trim();
+    let Ok(Mod::Module(module)) = parse_module_result(Path::new("<changed-line>"), source) else {
+        return None;
+    };
+    let [Stmt::Return(statement)] = module.body.as_slice() else {
+        return None;
+    };
+    let elements = match statement.value.as_deref()? {
+        Expr::List(list) => &list.elts,
+        Expr::Tuple(tuple) => &tuple.elts,
+        _ => return None,
+    };
+    elements
+        .iter()
+        .map(|element| {
+            (!matches!(element, Expr::Starred(_)))
+                .then(|| text_for_range(source, element.range()).trim().to_string())
+        })
+        .collect()
+}
+
+/// `(order_only, repeats_only)` for an edit between two one-line returned
+/// displays; `None` when either line is not one or nothing changed.
+fn returned_display_change(old: &str, new: &str) -> Option<(bool, bool)> {
+    let old = returned_display_elements(old)?;
+    let new = returned_display_elements(new)?;
+    if old == new {
+        return None;
+    }
+    let sorted = |elements: &[String]| {
+        let mut sorted = elements.to_vec();
+        sorted.sort();
+        sorted
+    };
+    let (mut old_sorted, mut new_sorted) = (sorted(&old), sorted(&new));
+    let order_only = old_sorted == new_sorted;
+    old_sorted.dedup();
+    new_sorted.dedup();
+    Some((order_only, old_sorted == new_sorted))
+}
+
 /// True when the assertion `text` calls one of `names` and every such call is
 /// read only through a coarse projection of its result.
 pub(super) fn owner_call_only_in_coarse_projection(
     text: &str,
     names: &[String],
-    element_only: bool,
+    edit: EditShape,
 ) -> bool {
     let source = text.trim();
     let Ok(Mod::Module(module)) = parse_module_result(Path::new("<assertion>"), source) else {
@@ -82,7 +177,7 @@ pub(super) fn owner_call_only_in_coarse_projection(
     let mut walk = Walk {
         source,
         names,
-        element_only,
+        edit,
         precise: 0,
         coarse: 0,
     };
@@ -96,11 +191,16 @@ pub(super) fn owner_call_only_in_coarse_projection(
                         "assertTrue" | "assertFalse"
                     )
                 });
+                // `assertCountEqual` compares its operands as multisets, so
+                // it cannot see an edit that only reorders the result.
+                let ignores_order = edit.order_only
+                    && expr_full_name(call.func.as_ref())
+                        .is_some_and(|name| name.rsplit('.').next() == Some("assertCountEqual"));
                 for argument in &call.args {
                     if asserts_truth {
                         walk.operands(argument);
                     } else {
-                        walk.visit(argument, false);
+                        walk.visit(argument, ignores_order);
                     }
                 }
                 for keyword in &call.keywords {
@@ -117,7 +217,7 @@ pub(super) fn owner_call_only_in_coarse_projection(
 struct Walk<'a> {
     source: &'a str,
     names: &'a [String],
-    element_only: bool,
+    edit: EditShape,
     precise: usize,
     coarse: usize,
 }
@@ -187,9 +287,17 @@ impl Walk<'_> {
                     // `len(str(f(x)))` measures text; `len(list(gen(n)))` of an
                     // element-only edit counts elements the edit did not change.
                     (Some("len"), [argument]) => coarse || self.len_is_coarse(argument),
+                    // `sorted(f(x))` cannot see an edit that only reorders the
+                    // returned elements;
+                    // `set(f(x))` cannot see a changed repeat count either.
+                    (Some("sorted"), [_]) => coarse || self.edit.order_only,
+                    (Some("set" | "frozenset"), [_]) => coarse || self.edit.repeats_only,
                     _ => coarse,
                 };
-                self.visit(call.func.as_ref(), coarse);
+                // A bool-returning `str` test reads one bit of its receiver.
+                let bool_test = matches!(call.func.as_ref(), Expr::Attribute(_))
+                    && name.is_some_and(|name| BOOL_TESTS.contains(&name));
+                self.visit(call.func.as_ref(), coarse || bool_test);
                 // `all(f(x) == 6 for x in xs)` asserts each element's equality
                 // just as a top-level `assert` does, so its operands are the
                 // asserted values and a `==` there is a pin. Any other element
@@ -320,7 +428,7 @@ impl Walk<'_> {
                 _ => break,
             }
         }
-        self.element_only && matches!(inner, Expr::Call(call) if self.is_owner_call(call))
+        self.edit.element_only && matches!(inner, Expr::Call(call) if self.is_owner_call(call))
     }
 }
 

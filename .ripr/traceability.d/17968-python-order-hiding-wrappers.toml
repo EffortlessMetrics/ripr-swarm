@@ -1,0 +1,15 @@
+# RIPR-SPEC-0238 rule 30: order-hiding wrappers and bool string tests (#17968).
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/coarse_projection/tests.rs::edit_shape_reads_reordered_and_repeated_returned_displays",
+  "crates/ripr/src/analysis/language/python/coarse_projection/tests.rs::order_hiding_wrappers_are_coarse_only_for_a_reorder",
+  "crates/ripr/src/analysis/language/python/coarse_projection/tests.rs::set_wrappers_are_coarse_for_a_changed_repeat_count_and_sorted_is_not",
+  "crates/ripr/src/analysis/language/python/coarse_projection/tests.rs::bool_returning_string_tests_are_coarse",
+]
+fixtures = [
+  "fixtures/python_sorted_reorder_no_exposed_credit",
+  "fixtures/python_sorted_element_change_control",
+  "fixtures/python_set_repeat_no_exposed_credit",
+  "fixtures/python_bool_string_test_no_exposed_credit",
+]
