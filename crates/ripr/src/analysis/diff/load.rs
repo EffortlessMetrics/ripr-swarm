@@ -3150,11 +3150,21 @@ enum GitOperation {
     CherryPick,
 }
 
-/// Doctor's advisory for an interrupted Git operation, or `None` when none is
-/// in progress (or Git did not answer). It shares the marker probe with the
-/// check-time warning so the two surfaces cannot disagree, and states the next
-/// step once: finish or abort the operation, then rerun.
-pub(crate) fn git_operation_advisory(root: &Path, git_timeout: Option<Duration>) -> Option<String> {
+/// The interrupted Git operation and its finish/abort commands, shared by the
+/// doctor advisory and the human `Start here` block so both name one next step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct GitOperationStep {
+    pub(crate) name: &'static str,
+    pub(crate) finish: &'static str,
+    pub(crate) abort: &'static str,
+}
+
+/// The operation in progress with its finish/abort commands, or `None` when
+/// none is in progress (or Git did not answer).
+pub(crate) fn git_operation_step(
+    root: &Path,
+    git_timeout: Option<Duration>,
+) -> Option<GitOperationStep> {
     let operation = git_operation_in_progress(root, git_timeout)?;
     let (name, finish, abort) = match operation {
         GitOperation::RebaseMerge | GitOperation::RebaseApply => {
@@ -3167,6 +3177,23 @@ pub(crate) fn git_operation_advisory(root: &Path, git_timeout: Option<Duration>)
             "git cherry-pick --abort",
         ),
     };
+    Some(GitOperationStep {
+        name,
+        finish,
+        abort,
+    })
+}
+
+/// Doctor's advisory for an interrupted Git operation, or `None` when none is
+/// in progress (or Git did not answer). It shares the marker probe with the
+/// check-time warning so the two surfaces cannot disagree, and states the next
+/// step once: finish or abort the operation, then rerun.
+pub(crate) fn git_operation_advisory(root: &Path, git_timeout: Option<Duration>) -> Option<String> {
+    let GitOperationStep {
+        name,
+        finish,
+        abort,
+    } = git_operation_step(root, git_timeout)?;
     Some(format!(
         "this repository is mid-{name}: while conflict markers remain, `ripr check` does not read \
          their regions as changes and exits 2 (analysis incomplete); \
