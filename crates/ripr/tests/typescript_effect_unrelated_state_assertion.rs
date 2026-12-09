@@ -195,7 +195,8 @@ fn helper_case(helper: &str) -> Result<String, String> {
 }
 
 #[test]
-fn an_unresolvable_method_inside_a_helper_does_not_reach_the_asserted_state() -> Result<(), String> {
+fn an_unresolvable_method_inside_a_helper_does_not_reach_the_asserted_state() -> Result<(), String>
+{
     // `console.info`, `forEach` and `trim` are unresolvable methods whose
     // receivers and arguments do not name `log`.
     for helper in [

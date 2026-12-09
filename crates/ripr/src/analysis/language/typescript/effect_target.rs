@@ -65,21 +65,8 @@ const PURE_METHODS: &[&str] = &[
 
 /// Receivers that are never test-supplied state.
 const BUILTIN_RECEIVERS: &[&str] = &[
-    "console",
-    "Math",
-    "JSON",
-    "Object",
-    "Array",
-    "String",
-    "Number",
-    "Date",
-    "Promise",
-    "process",
-    "Reflect",
-    "Symbol",
-    "Intl",
-    "this",
-    "super",
+    "console", "Math", "JSON", "Object", "Array", "String", "Number", "Date", "Promise", "process",
+    "Reflect", "Symbol", "Intl", "this", "super",
 ];
 
 const KEYWORDS: &[&str] = &[
@@ -393,7 +380,8 @@ fn skip_group(source: &str, at: usize) -> Option<usize> {
         let index = at + offset;
         if b == open {
             depth += 1;
-        } else if b == close && !(open == b'<' && index > 0 && bytes.get(index - 1) == Some(&b'=')) {
+        } else if b == close && !(open == b'<' && index > 0 && bytes.get(index - 1) == Some(&b'='))
+        {
             depth -= 1;
             if depth == 0 {
                 return Some(index + 1);
@@ -429,7 +417,8 @@ fn function_body(source: &str, at: usize) -> Option<&str> {
     if source.as_bytes().get(at) == Some(&b'<') {
         at = skip_spaces(source, skip_group(source, at)?);
     }
-    let after_params = skip_group(source, at).filter(|_| source.as_bytes().get(at) == Some(&b'('))?;
+    let after_params =
+        skip_group(source, at).filter(|_| source.as_bytes().get(at) == Some(&b'('))?;
     let brace = source.get(after_params..)?.find('{')? + after_params;
     let header = source.get(after_params..brace)?;
     if header.trim().is_empty() {
@@ -458,7 +447,10 @@ fn expression_body(source: &str, at: usize) -> Option<&str> {
     let rest = rest.strip_prefix("async ").map_or(rest, str::trim_start);
     let at = source.len() - rest.len();
     if let Some(after) = rest.strip_prefix("function") {
-        let after = after.trim_start().trim_start_matches(ident_char).trim_start();
+        let after = after
+            .trim_start()
+            .trim_start_matches(ident_char)
+            .trim_start();
         return function_body(source, source.len() - after.len());
     }
     let arrow = if rest.starts_with('(') {
