@@ -238,3 +238,72 @@ fn utf16_that_cannot_be_decoded_exactly_is_refused_by_name() -> Result<(), Strin
     }
     Ok(())
 }
+
+/// #17739: input that holds no diff text must be refused with a next step,
+/// never reported as a complete run over an empty scope. A bare UTF-16 mark
+/// decodes to an empty diff; bytes that are not UTF-8 and carry no mark
+/// decode to text with no diff line.
+#[test]
+fn input_with_no_decodable_diff_is_refused_not_reported_complete() -> Result<(), String> {
+    let root = write_workspace()?;
+    let _guard = FixtureGuard { root: root.clone() };
+
+    let cases: [(&str, &[u8], bool, &str); 7] = [
+        (
+            "bom-le.diff",
+            &[0xFF, 0xFE],
+            false,
+            "only a UTF-16 byte-order mark",
+        ),
+        (
+            "bom-be.diff",
+            &[0xFE, 0xFF],
+            false,
+            "only a UTF-16 byte-order mark",
+        ),
+        (
+            "bom-le on stdin",
+            &[0xFF, 0xFE],
+            true,
+            "only a UTF-16 byte-order mark",
+        ),
+        (
+            "latin1.diff",
+            &[0xFF, 0xFF, 0xFF],
+            false,
+            "valid unified diff",
+        ),
+        (
+            "bad-after-header.diff",
+            b"diff --git a/x b/x\n\xff\n",
+            false,
+            "valid unified diff",
+        ),
+        ("not-a-diff.diff", b"hello\n", false, "valid unified diff"),
+        (
+            "utf16-no-bom.diff",
+            b"d\0i\0f\0f\0 \0-\0-\0g\0i\0t\0 \0a\0/\0x\0 \0b\0/\0x\0\n\0",
+            false,
+            "valid unified diff",
+        ),
+    ];
+    for (name, diff, from_stdin, needle) in cases {
+        let output = run_check(&root, name, diff, from_stdin)?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let said = format!("{stdout}\n{stderr}");
+        if output.status.code() != Some(2) {
+            return Err(format!(
+                "{name}: expected exit 2, got {:?}\n{said}",
+                output.status
+            ));
+        }
+        if !said.contains(needle) {
+            return Err(format!("{name}: refusal does not say {needle:?}\n{said}"));
+        }
+        if said.contains("analysis complete") || said.contains("\"kind\": \"complete") {
+            return Err(format!("{name}: refusal reads as a complete run\n{said}"));
+        }
+    }
+    Ok(())
+}
