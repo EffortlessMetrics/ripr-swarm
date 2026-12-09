@@ -270,11 +270,35 @@ pub(crate) fn workspace_preview_language_files(
 /// Source files in languages no ripr adapter reads, counted per language
 /// name in stable name order; see `workspace::discover_unanalyzed_source_files`.
 pub(crate) fn workspace_unanalyzed_source_languages(root: &Path) -> Vec<(&'static str, usize)> {
+    workspace_source_scope(root, None).unanalyzed
+}
+
+/// Go shares the historical unsupported-source discovery walk. Once the
+/// syntax adapter is selected it owns exact `.go` paths on configured surfaces.
+pub(crate) struct WorkspaceSourceScope {
+    pub(crate) selected_go_files: usize,
+    pub(crate) unanalyzed: Vec<(&'static str, usize)>,
+}
+
+pub(crate) fn workspace_source_scope(
+    root: &Path,
+    languages: Option<&crate::config::LanguagesConfig>,
+) -> WorkspaceSourceScope {
+    let go_selected = languages
+        .is_some_and(|config| config.go_selection() == crate::config::GoSelection::Enabled);
+    let mut selected_go_files = 0;
     let mut counts = std::collections::BTreeMap::<&'static str, usize>::new();
-    for (language, _) in workspace::discover_unanalyzed_source_files(root) {
-        *counts.entry(language).or_default() += 1;
+    for (name, path) in workspace::discover_unanalyzed_source_files(root) {
+        if go_selected && language::is_go_source_path(&path) {
+            selected_go_files += 1;
+        } else {
+            *counts.entry(name).or_default() += 1;
+        }
     }
-    counts.into_iter().collect()
+    WorkspaceSourceScope {
+        selected_go_files,
+        unanalyzed: counts.into_iter().collect(),
+    }
 }
 
 /// Whether the root holds any regular source file ripr reads, routes to a
