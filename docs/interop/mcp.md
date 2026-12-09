@@ -426,11 +426,13 @@ catalog. A refresh that omits `source` is already in flight while Git checks
 for saved tracked edits. A `ripr_refresh` written while another runs is refused with
 `analysis_in_flight` and starts no second analysis, even when the first
 attempt ends before the repeat is dispatched. Every other request (a snapshot
-or repair read) is held, with nothing read behind it, until the refresh reply
-is flushed, so a request written straight after `ripr_refresh` reads the
-state that refresh leaves: its snapshot on success. Nothing written behind a
-held request is answered early, a status call included, so poll status before
-sending evidence reads. A client-side timeout stops nothing: the attempt
+or repair read) is held until the refresh reply is flushed, so a request
+written straight after `ripr_refresh` reads the state that refresh leaves: its
+snapshot on success. Input is still read behind one held request: a status
+call, `ping`, a repeated refresh or a `notifications/cancelled` written after
+it is answered (or applied) beside the refresh, and a cancelled held read gets
+no reply (#17790). A second held request stops reading until the refresh
+ends, so poll status rather than queueing evidence reads. A client-side timeout stops nothing: the attempt
 still runs to its end. Do not re-send `ripr_refresh` while it runs; poll
 `ripr_workspace_status` until `attempt_state` leaves `in_flight`. It then
 reports that attempt's outcome: the committed snapshot, or the typed failure
