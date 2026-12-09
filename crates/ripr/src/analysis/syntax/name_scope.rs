@@ -109,13 +109,21 @@ impl NameScope {
             .map(|import| &import.binding)
     }
 
-    /// Whether a nested block of this function body, or an item-position
-    /// macro invocation in this scope, may bind `name`.
+    /// Whether a nested block of this function body may bind `name`.
     pub(crate) fn block_binds(&self, name: &str) -> bool {
-        self.block_globs
-            || self.block_bindings.contains(name)
-            || self.macro_binds_any
-            || self.macro_binds.contains(name)
+        self.block_globs || self.block_bindings.contains(name)
+    }
+
+    /// Whether an item-position macro invocation in this scope may emit or
+    /// import `name` (#14087 shape C). Deliberately separate from
+    /// [`Self::block_binds`], whose many consumers (insta recognition, poll
+    /// helpers, crate-name rebinding) must not be unsettled by an unrelated
+    /// `include!` or `use x::*` inside a macro. Used only where a bare call
+    /// of the owner's name is resolved. A scope that itself declares `name`
+    /// cannot also receive it from a macro (a duplicate definition does not
+    /// compile), so the macro is no rival there.
+    pub(crate) fn macro_may_bind(&self, name: &str) -> bool {
+        !self.defines.contains(name) && (self.macro_binds_any || self.macro_binds.contains(name))
     }
 }
 

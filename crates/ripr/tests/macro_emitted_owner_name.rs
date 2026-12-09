@@ -85,7 +85,10 @@ fn a_control_without_a_macro_is_exposed() -> Result<(), String> {
 
 #[test]
 fn a_macro_that_emits_a_fn_of_the_owner_name_is_not_exposed() -> Result<(), String> {
-    assert_ne!(class_of("", DEFINES_RENDER, CALLS)?, ExposureClass::Exposed);
+    assert_eq!(
+        class_of("", DEFINES_RENDER, CALLS)?,
+        ExposureClass::WeaklyExposed
+    );
     Ok(())
 }
 
@@ -94,7 +97,7 @@ fn a_macro_in_the_test_body_that_emits_the_name_is_not_exposed() -> Result<(), S
     let body = format!(
         "macro_rules! def {{ () => {{ fn render(x: i32) -> i32 {{ x }} }} }}\n        def!();\n        {CALLS}"
     );
-    assert_ne!(class_of("", "", &body)?, ExposureClass::Exposed);
+    assert_eq!(class_of("", "", &body)?, ExposureClass::WeaklyExposed);
     Ok(())
 }
 
@@ -102,29 +105,32 @@ fn a_macro_in_the_test_body_that_emits_the_name_is_not_exposed() -> Result<(), S
 fn a_macro_that_emits_a_use_of_another_render_is_not_exposed() -> Result<(), String> {
     let extra = "pub mod b { pub fn render(x: i32) -> i32 { x } }\n";
     let items = "    macro_rules! imp { () => { use crate::b::render; } }\n    imp!();\n";
-    assert_ne!(class_of(extra, items, CALLS)?, ExposureClass::Exposed);
+    assert_eq!(
+        class_of(extra, items, CALLS)?,
+        ExposureClass::InfectionUnknown
+    );
     Ok(())
 }
 
 #[test]
 fn a_macro_handed_the_name_as_an_argument_is_not_exposed() -> Result<(), String> {
     let items = "    macro_rules! def { ($n:ident) => { fn $n(x: i32) -> i32 { x } } }\n    def!(render);\n";
-    assert_ne!(class_of("", items, CALLS)?, ExposureClass::Exposed);
+    assert_eq!(class_of("", items, CALLS)?, ExposureClass::WeaklyExposed);
     Ok(())
 }
 
 #[test]
 fn a_local_macro_reaching_the_name_through_another_macro_is_not_exposed() -> Result<(), String> {
     let items = "    macro_rules! inner { () => { fn render(x: i32) -> i32 { x } } }\n    macro_rules! outer { () => { inner!(); } }\n    outer!();\n";
-    assert_ne!(class_of("", items, CALLS)?, ExposureClass::Exposed);
+    assert_eq!(class_of("", items, CALLS)?, ExposureClass::WeaklyExposed);
     Ok(())
 }
 
 #[test]
 fn an_unseen_macro_with_no_input_is_not_exposed() -> Result<(), String> {
-    assert_ne!(
+    assert_eq!(
         class_of("", "    emit_helpers!();\n", CALLS)?,
-        ExposureClass::Exposed
+        ExposureClass::WeaklyExposed
     );
     Ok(())
 }
@@ -138,6 +144,54 @@ fn std_and_unrelated_macros_keep_the_credit() -> Result<(), String> {
     let body = format!("let v = vec![1, 2];\n        assert!(!v.is_empty());\n        {CALLS}");
     assert_eq!(class_of("", items, &body)?, ExposureClass::Exposed);
     assert_eq!(class_of("", "", &body)?, ExposureClass::Exposed);
+    Ok(())
+}
+
+/// Over-refusal controls: each macro below cannot bind the owner's name, so
+/// the call keeps its credit and the finding stays `exposed`.
+#[test]
+fn a_file_level_include_keeps_the_class_it_had_before() -> Result<(), String> {
+    // A file-level `include!` already makes the whole file's tests
+    // `static_unknown` through the existing include handling, with or
+    // without this guard. The owner is declared in the same scope as the
+    // `include!`, so the guard adds nothing (a macro cannot also emit it).
+    let extra = "include!(concat!(env!(\"OUT_DIR\"), \"/gen.rs\"));\n";
+    assert_eq!(class_of(extra, "", CALLS)?, ExposureClass::StaticUnknown);
+    Ok(())
+}
+
+#[test]
+fn an_include_in_a_non_test_module_keeps_the_credit() -> Result<(), String> {
+    let extra = "mod generated { include!(\"gen.rs\"); }\n";
+    assert_eq!(class_of(extra, "", CALLS)?, ExposureClass::Exposed);
+    Ok(())
+}
+
+#[test]
+fn an_unseen_macro_handed_another_name_keeps_the_credit() -> Result<(), String> {
+    // A function pointer of an unrelated name handed to a macro in the test
+    // module: the input never spells `render`.
+    let items = "    fn helper() {}\n    run_with!(helper);\n";
+    assert_eq!(class_of("", items, CALLS)?, ExposureClass::Exposed);
+    Ok(())
+}
+
+#[test]
+fn macro_calls_in_the_test_body_keep_the_class_the_body_scan_gives_them() -> Result<(), String> {
+    // A path-qualified or non-std statement macro in the body is already
+    // opaque to the generated-body handling (#12320), independent of this
+    // guard: `reachable_unrevealed` before and after. Pinned so a drift in
+    // either direction shows.
+    let qualified = format!("std::println!();\n        {CALLS}");
+    assert_eq!(
+        class_of("", "", &qualified)?,
+        ExposureClass::ReachableUnrevealed
+    );
+    let handed = format!("run_with!(helper);\n        {CALLS}");
+    assert_eq!(
+        class_of("", "    fn helper() {}\n", &handed)?,
+        ExposureClass::ReachableUnrevealed
+    );
     Ok(())
 }
 

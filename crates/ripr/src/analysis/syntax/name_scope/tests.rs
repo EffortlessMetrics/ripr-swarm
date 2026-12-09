@@ -470,7 +470,7 @@ mod tests {
     }
 }
 ";
-    let found = scopes(source, 10, "probe");
+    let found = scopes(source, 7, "probe");
     let module = &found.scopes[1];
     for name in ["render", "fast", "other", "slow"] {
         assert!(module.macro_binds.contains(name), "{name}");

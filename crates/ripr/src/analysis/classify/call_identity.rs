@@ -1336,7 +1336,7 @@ impl OwnerCallIdentity {
         for scope in &scopes.scopes {
             let base = file_segments.map(|file| join(file, &scope.modules));
             let base = base.as_deref();
-            if scope.block_binds(name) {
+            if scope.block_binds(name) || scope.macro_may_bind(name) {
                 return Matches::Any;
             }
             let imports: Vec<&UseBinding> = scope.imports_of(name).collect();
@@ -4214,8 +4214,11 @@ pub(super) fn test_calls_only_name_other_crates(
 fn macro_may_bind_bare_name(scopes: &[Arc<NameScope>], name: &str) -> bool {
     let name = name.trim_start_matches("r#");
     for scope in scopes {
-        if scope.macro_binds_any || scope.macro_binds.contains(name) {
+        if scope.macro_may_bind(name) {
             return true;
+        }
+        if scope.defines.contains(name) {
+            return false;
         }
         if !scope.fn_body
             && !scope
