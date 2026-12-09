@@ -839,6 +839,11 @@ pub(crate) struct TypeScriptCreditSite {
     /// Start lines of the calls enclosing the branch, outermost first. A
     /// registered test reports its call's start line as its own line.
     pub(crate) enclosing_call_lines: Vec<usize>,
+    /// #17987: the assertions under this site were withheld from credit (an
+    /// environment condition or a loop over an empty array literal,
+    /// `environment_gate`). `false` for a site that keeps its credit.
+    #[serde(default)]
+    pub(crate) withheld: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
