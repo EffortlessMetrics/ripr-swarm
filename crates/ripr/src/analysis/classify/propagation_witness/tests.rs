@@ -2123,6 +2123,30 @@ fn direct_collection_push_completes_effect_target_and_rejects_wrong_observer() -
         "assert!(result);",
         "items"
     ));
+    // #18369: an expected-first literal leaves the second operand as the
+    // observed subject; a binding, a const or the receiver itself on the
+    // first side does not.
+    assert!(assertion_observes_direct_collection(
+        "assert_eq!(vec![11], items);",
+        "items"
+    ));
+    assert!(assertion_observes_direct_collection(
+        "assert_eq!(1, items.len());",
+        "items"
+    ));
+    for refused in [
+        "assert_eq!(expected, items);",
+        "assert_eq!(EXPECTED, items);",
+        "assert_eq!(vec![items[0]], items);",
+        "assert_eq!(vec![11], other);",
+        "assert_ne!(vec![11], items);",
+        "assert_eq!(vec![11], vec![11]);",
+    ] {
+        assert!(
+            !assertion_observes_direct_collection(refused, "items"),
+            "{refused}"
+        );
+    }
     assert!(!assertion_observes_direct_collection(
         "assert!(label.contains(\"record_effect\"));",
         "items"
