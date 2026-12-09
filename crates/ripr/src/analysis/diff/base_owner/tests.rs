@@ -1338,7 +1338,9 @@ fn an_enclosing_attribute_gate_stays_linear_in_the_file() -> Result<(), String> 
     }
     assert!(small_steps > 0, "fixture premise: the gate inspected nodes");
     // Four times the items: a linear gate inspects about four times the
-    // nodes; the quadratic walk inspected about sixteen times.
+    // nodes. Reading each ancestor's children for a touched attribute (the
+    // old gate) inspects every top-level item once per node, about sixteen
+    // times as many.
     assert!(
         large_steps <= 6 * small_steps,
         "{small_steps} steps at 200 items each side, {large_steps} at 800"

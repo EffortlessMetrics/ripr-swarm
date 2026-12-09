@@ -1075,7 +1075,11 @@ impl ModuleDeclarations {
         // many items (#11738).
         let attr_touched_owners: std::collections::HashSet<SyntaxNode> = root
             .descendants()
-            .filter(|node| node.kind() == SyntaxKind::ATTR)
+            .filter(|node| {
+                #[cfg(test)]
+                ATTR_GATE_STEPS.with(|steps| steps.set(steps.get() + 1));
+                node.kind() == SyntaxKind::ATTR
+            })
             .filter(|attr| {
                 let range = attr.text_range();
                 touches(usize::from(range.start()), usize::from(range.end()))
@@ -2307,8 +2311,10 @@ fn is_cfg_attr(attr: &ast::Attr) -> bool {
 #[cfg(test)]
 thread_local! {
     /// Test-only count of the nodes the touched-attribute gate in
-    /// [`ModuleDeclarations::note_touched`] inspects, so a test can pin that
-    /// it stays linear in the file (#11738).
+    /// [`ModuleDeclarations::note_touched`] inspects: each node read for a
+    /// touched attribute, and each ancestor asked about one. A test pins
+    /// that it grows linearly with the file (#11738); asking each ancestor's
+    /// children instead counts every top-level item once per node.
     static ATTR_GATE_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
