@@ -81,7 +81,11 @@ const CALLS_PARSE: &str = "from pkg.parser import Parser\n\n\ndef test_parse():\
 #[test]
 fn given_test_calls_public_method_when_private_callee_changes_then_weakly_exposed_without_oracle()
 -> Result<(), String> {
-    let finding = finding_at(PARSER_PY, CALLS_PARSE, "return self._strip(text.split(','))")?;
+    let finding = finding_at(
+        PARSER_PY,
+        CALLS_PARSE,
+        "return self._strip(text.split(','))",
+    )?;
 
     assert_related_through(&finding, "Parser.parse");
     Ok(())
@@ -176,8 +180,8 @@ fn given_getattr_dispatch_when_helper_changes_then_unrelated() -> Result<(), Str
 }
 
 #[test]
-fn given_call_only_inside_nested_function_when_helper_changes_then_unrelated()
--> Result<(), String> {
+fn given_call_only_inside_nested_function_when_helper_changes_then_unrelated() -> Result<(), String>
+{
     let source = "class Parser:
     def parse(self, text):
         def later():
@@ -219,7 +223,8 @@ fn given_six_self_hops_when_innermost_method_changes_then_unrelated() -> Result<
     def _f(self):
         return 42
 ";
-    let tests = "from pkg.parser import Chain\n\n\ndef test_run():\n    assert Chain().run() == 42\n";
+    let tests =
+        "from pkg.parser import Chain\n\n\ndef test_run():\n    assert Chain().run() == 42\n";
 
     let six = finding_at(source, tests, "return 42")?;
     assert_unrelated(&six);
@@ -311,10 +316,11 @@ fn given_test_patches_the_helper_when_it_changes_then_unrelated() -> Result<(), 
 }
 
 #[test]
-fn given_namesake_caller_on_another_class_when_helper_changes_then_unrelated()
--> Result<(), String> {
+fn given_namesake_caller_on_another_class_when_helper_changes_then_unrelated() -> Result<(), String>
+{
     // #18332 review: `Other().parse` shares the caller's name only.
-    let tests = "from pkg.other import Other\n\n\ndef test_parse():\n    assert Other().parse('x') == 5\n";
+    let tests =
+        "from pkg.other import Other\n\n\ndef test_parse():\n    assert Other().parse('x') == 5\n";
 
     let finding = finding_with_extra_module(
         "src/pkg/other.py",

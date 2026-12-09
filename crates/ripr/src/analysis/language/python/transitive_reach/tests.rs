@@ -383,7 +383,11 @@ fn depth_five_relates_and_depth_six_stays_silent() -> Result<(), String> {
         "        if True:",
     )?;
     // Five `cls.` hops relate the test through `Box.m0` (#18332).
-    assert_eq!(depth_five.class, ExposureClass::WeaklyExposed, "{depth_five:?}");
+    assert_eq!(
+        depth_five.class,
+        ExposureClass::WeaklyExposed,
+        "{depth_five:?}"
+    );
     assert!(
         depth_five
             .evidence
