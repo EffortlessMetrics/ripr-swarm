@@ -32,6 +32,9 @@ use std::time::Duration;
 /// output fails closed with a named limit instead of an unbounded allocation.
 const MAX_GIT_OUTPUT_BYTES: usize = 256 * 1024 * 1024;
 
+mod go_disclosure;
+pub(super) use go_disclosure::GoWorktreePaths;
+
 /// Paths per `git ls-tree` invocation, keeping argument lists bounded.
 const LS_TREE_CHUNK: usize = 256;
 
@@ -121,7 +124,7 @@ impl CommittedSourceOverlay {
     /// stay out of the set. Neither diff source analyzes these paths, so the
     /// output layer names them instead of letting a result read as covering
     /// them; the exclusion itself is unchanged.
-    pub(crate) fn ignored_source_paths(&self) -> Vec<String> {
+    pub(crate) fn ignored_source_paths(&self, go_selected: bool) -> Vec<String> {
         let mut out: BTreeSet<String> = self
             .ignored
             .files
@@ -143,6 +146,7 @@ impl CommittedSourceOverlay {
             &self.root,
             &directories,
             &self.ignored.tracked_within,
+            go_selected,
         ));
         out.into_iter().collect()
     }
@@ -299,6 +303,16 @@ pub(crate) fn with_overlay<T>(
     let previous = CURRENT_OVERLAY.with(|slot| slot.replace(overlay));
     let _guard = OverlayGuard(previous);
     work()
+}
+
+/// Adapter callers without a bound tree cannot read ambient files under this overlay.
+#[cfg(feature = "lang-go")]
+pub(crate) fn installed_for_root(root: &Path) -> bool {
+    CURRENT_OVERLAY.with(|slot| {
+        slot.borrow().as_ref().is_some_and(|overlay| {
+            overlay.root == root || overlay.canonical_root.as_deref() == Some(root)
+        })
+    })
 }
 
 /// Capture this thread's overlay before dispatching work to another thread,
@@ -512,6 +526,14 @@ pub(crate) fn probe(
     root: &Path,
     git_timeout: Option<Duration>,
 ) -> Result<Option<CommittedSourceOverlay>, CoreError> {
+    probe_with_go_disclosures(root, git_timeout, None)
+}
+
+pub(super) fn probe_with_go_disclosures(
+    root: &Path,
+    git_timeout: Option<Duration>,
+    mut go_paths: Option<&mut GoWorktreePaths>,
+) -> Result<Option<CommittedSourceOverlay>, CoreError> {
     // `None` is the caller's "no deadline" (`--git-timeout 0`), as for the
     // diff loader; output stays bounded either way.
     let deadline = git_timeout;
@@ -530,8 +552,9 @@ pub(crate) fn probe(
         ],
         deadline,
     )?;
-    let records = parse_porcelain_z(&status)?;
-    if records.dirty.is_empty()
+    let records = parse_porcelain_z(&status, go_paths.as_deref_mut())?;
+    if go_paths.as_deref().is_none_or(GoWorktreePaths::is_empty)
+        && records.dirty.is_empty()
         && records.ignored_files.is_empty()
         && records.ignored_directories.is_empty()
         && records.snapshot_inputs.is_empty()
@@ -551,6 +574,9 @@ pub(crate) fn probe(
             .filter(|path| !path.is_empty())
             .collect::<BTreeSet<_>>()
     };
+    if let Some(paths) = go_paths {
+        paths.relative_to(prefix);
+    }
     let dirty = below_root(records.dirty);
     let mut ignored = IgnoredPaths {
         files: below_root(records.ignored_files),
@@ -637,6 +663,7 @@ pub(crate) fn probe(
 pub(crate) fn untracked_and_ignored_routed_paths(
     root: &Path,
     git_timeout: Option<Duration>,
+    go_selected: bool,
 ) -> Result<(Vec<String>, Vec<String>), CoreError> {
     let status = git_bytes(
         root,
@@ -653,8 +680,10 @@ pub(crate) fn untracked_and_ignored_routed_paths(
         ],
         git_timeout,
     )?;
-    let records = parse_porcelain_z(&status)?;
-    if records.untracked.is_empty()
+    let mut go = GoWorktreePaths::default();
+    let records = parse_porcelain_z(&status, go_selected.then_some(&mut go))?;
+    if go.exclusions().next().is_none()
+        && records.untracked.is_empty()
         && records.ignored_files.is_empty()
         && records.ignored_directories.is_empty()
     {
@@ -677,13 +706,21 @@ pub(crate) fn untracked_and_ignored_routed_paths(
             .filter(|path| !path.is_empty())
             .collect::<BTreeSet<_>>()
     };
-    let untracked = below_root(records.untracked).into_iter().collect();
+    let mut untracked = below_root(records.untracked);
     let mut ignored: BTreeSet<String> = below_root(records.ignored_files)
         .into_iter()
         .filter(|path| super::language::route(Path::new(path)).is_some())
         .filter(|path| !is_cargo_build_output(root, path))
         .filter(|path| !is_vendored_dependency_path(path))
         .collect();
+    go.relative_to(prefix);
+    for (status, path) in go.exclusions() {
+        if status == b'?' {
+            untracked.insert(path.to_owned());
+        } else {
+            ignored.insert(path.to_owned());
+        }
+    }
     // Tracked force-added files inside ignored directories keep their
     // working-tree reads; resolve them the same way [`probe`] does so they
     // stay out of the disclosed set.
@@ -706,8 +743,12 @@ pub(crate) fn untracked_and_ignored_routed_paths(
         root,
         &directories,
         &tracked_within,
+        go_selected,
     ));
-    Ok((untracked, ignored.into_iter().collect()))
+    Ok((
+        untracked.into_iter().collect(),
+        ignored.into_iter().collect(),
+    ))
 }
 
 /// Cargo's root-level `target/` build directory. Generated build output there
@@ -775,6 +816,7 @@ fn expand_ignored_directories(
     root: &Path,
     directories: &[String],
     tracked_within: &BTreeSet<String>,
+    go_selected: bool,
 ) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     let mut visited = 0usize;
@@ -807,7 +849,8 @@ fn expand_ignored_directories(
                 stack.push((entry.path(), child_key));
             } else if kind.is_file()
                 && !tracked_within.contains(&child_key)
-                && super::language::route(Path::new(&child_key)).is_some()
+                && (super::language::route(Path::new(&child_key)).is_some()
+                    || (go_selected && go_disclosure::excluded_go_input(&child_key)))
             {
                 out.insert(child_key);
             }
@@ -946,7 +989,10 @@ fn ripr_output_path(path: &[u8]) -> bool {
             .any(|window| window == b"/target/ripr/")
 }
 
-fn parse_porcelain_z(bytes: &[u8]) -> Result<StatusRecords, String> {
+fn parse_porcelain_z(
+    bytes: &[u8],
+    mut go: Option<&mut GoWorktreePaths>,
+) -> Result<StatusRecords, String> {
     let mut out = StatusRecords::default();
     let mut records = bytes.split(|byte| *byte == 0);
     while let Some(record) = records.next() {
@@ -963,6 +1009,11 @@ fn parse_porcelain_z(bytes: &[u8]) -> Result<StatusRecords, String> {
         let has_original =
             matches!(index_status, b'R' | b'C') || matches!(worktree_status, b'R' | b'C');
         let original = if has_original { records.next() } else { None };
+        if let Some(go) = go.as_deref_mut() {
+            for item in std::iter::once(path).chain(original) {
+                go.observe(*index_status, item);
+            }
+        }
         if *index_status == b'!' {
             // ripr's own disposable output is never a source a diff could
             // miss; once it ignores itself (#14315) it must not cost a walk

@@ -250,6 +250,69 @@ fn materialize(
     candidate_tree: &str,
     deadline: Option<Duration>,
 ) -> Result<(PathBuf, TempRootGuard), SubjectError> {
+    materialize_selected(
+        root,
+        candidate_tree,
+        deadline,
+        MAX_ARCHIVE_BYTES,
+        usize::MAX,
+        |_, _| Ok(true),
+    )
+}
+
+/// Read only Go inputs from the commit used to generate this diff. Git scopes
+/// ls-tree paths to its working directory, including a nested analysis root.
+#[cfg(feature = "lang-go")]
+pub(crate) fn materialize_go_inputs(
+    root: &Path,
+    commit: &str,
+    deadline: Option<Duration>,
+) -> Result<(PathBuf, TempRootGuard), SubjectError> {
+    use super::go_package::selection::{
+        GO_SYNTAX_MAX_BYTES, GO_SYNTAX_MAX_ENTRIES, is_project_file,
+    };
+    let commit = crate::domain::GitObjectId::parse(commit)?;
+    materialize_selected(
+        root,
+        commit.as_str(),
+        deadline,
+        GO_SYNTAX_MAX_BYTES,
+        GO_SYNTAX_MAX_ENTRIES,
+        |path, kind| {
+            let mut components = path.split('/');
+            let name = components.next_back().unwrap_or_default();
+            for parent in components {
+                if super::workspace::is_ignored_dir_name(parent) {
+                    return Ok(false);
+                }
+                if is_project_file(parent) {
+                    return Err(failed(format!(
+                        "Go project file is a directory in the selected tree: `{path}`"
+                    )));
+                }
+            }
+            if kind == "commit" {
+                return if super::workspace::is_ignored_dir_name(name) {
+                    Ok(false)
+                } else {
+                    Err(failed(format!(
+                        "Go inputs below Git link `{path}` are unavailable in the selected tree"
+                    )))
+                };
+            }
+            Ok(super::language::is_go_source_path(Path::new(path)) || is_project_file(name))
+        },
+    )
+}
+
+fn materialize_selected(
+    root: &Path,
+    candidate_tree: &str,
+    deadline: Option<Duration>,
+    max_bytes: usize,
+    max_entries: usize,
+    includes: impl Fn(&str, &str) -> Result<bool, SubjectError>,
+) -> Result<(PathBuf, TempRootGuard), SubjectError> {
     // Unique per invocation: concurrent runs (or racing tests) never
     // share a materialization directory, and a stale directory from a
     // crashed run can never be silently reused.
@@ -298,7 +361,7 @@ fn materialize(
         root,
         &["ls-tree", "-r", "-z", candidate_tree],
         budget.saturating_sub(budget_started.elapsed()),
-        MAX_ARCHIVE_BYTES,
+        max_bytes,
     )
     .map_err(|error| failed(format!("git ls-tree failed: {error}")))?;
     if !listing.status.success() {
@@ -333,6 +396,14 @@ fn materialize(
         let mode = meta_parts.next().unwrap_or_default();
         let kind = meta_parts.next().unwrap_or_default();
         let object = meta_parts.next().unwrap_or_default();
+        if !includes(path, kind)? {
+            continue;
+        }
+        if entries.len() >= max_entries {
+            return Err(failed(format!(
+                "candidate tree materialization exceeded the {max_entries}-entry limit"
+            )));
+        }
         if kind != "blob" || !(mode == "100644" || mode == "100755") {
             return Err(failed(format!(
                 "unsupported tree entry mode `{mode}` (`{kind}`) for `{path}`: the candidate tree contains a non-file object ripr cannot faithfully materialize"
@@ -368,9 +439,9 @@ fn materialize(
         total_bytes = total_bytes.checked_add(size).ok_or_else(|| {
             failed("candidate tree materialization byte total overflowed".to_string())
         })?;
-        if total_bytes > MAX_ARCHIVE_BYTES as u64 {
+        if total_bytes > max_bytes as u64 {
             return Err(failed(format!(
-                "candidate tree materialization exceeded the {MAX_ARCHIVE_BYTES}-byte total limit"
+                "candidate tree materialization exceeded the {max_bytes}-byte total limit"
             )));
         }
         let mut file = std::fs::File::create(&destination)

@@ -92,6 +92,7 @@ pub fn ripr::app::render_check
 pub fn ripr::cli::run
 # Explicit once-per-process standalone signal ownership (#7618); ordinary run preserves caller policy.
 pub fn ripr::cli::run_with_interrupt_handling
+pub fn ripr::config::load_for_root
 pub fn ripr::domain::guarded_edit::client_supports_guarded_edit
 pub fn ripr::domain::guarded_edit::is_recognized_rust_test_source_file
 pub fn ripr::domain::guarded_edit::sha256_digest

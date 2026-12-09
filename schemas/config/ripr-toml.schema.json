@@ -391,7 +391,8 @@
               "typescript",
               "javascript",
               "python",
-              "perl"
+              "perl",
+              "go"
             ]
           },
           "description": "Enabled languages."

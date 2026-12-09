@@ -5700,3 +5700,50 @@ fn node_modules_probe_accepts_pnp_and_hoisted_workspace_dependencies() -> Result
     std::fs::remove_dir_all(&outer).map_err(|err| format!("remove: {err}"))?;
     Ok(())
 }
+
+#[cfg(feature = "lang-go")]
+#[test]
+fn selected_go_source_is_a_detected_preview_and_other_files_stay_unanalyzed()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = tempfile::tempdir()?;
+    std::fs::write(root.path().join("source.go"), "package example\n")?;
+    std::fs::write(root.path().join("App.java"), "class App {}\n")?;
+    std::fs::write(
+        root.path().join("ripr.toml"),
+        "[languages]\nenabled = [\"go\"]\n",
+    )?;
+    let config = crate::config::load_for_root(root.path());
+    let environment = DoctorEnvironment::probe(root.path(), &[], &config, Default::default());
+    let detected = &environment.facts.detected_languages;
+    assert_eq!(detected.len(), 1);
+    assert_eq!(detected[0].language, "go");
+    assert!(detected[0].adapter_available);
+    assert_eq!(detected[0].enabled, Some(true));
+    assert_eq!(detected[0].status, LanguageStatus::Preview);
+    let unanalyzed = &environment.facts.unanalyzed_source_languages;
+    assert_eq!(unanalyzed.len(), 1);
+    assert_eq!(unanalyzed[0].language, "Java");
+    assert_eq!(unanalyzed[0].file_count, 1);
+    Ok(())
+}
+
+#[cfg(all(feature = "lang-rust", feature = "lang-go"))]
+#[test]
+fn selected_go_and_rust_scope_requires_cargo_only_for_a_rust_project()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::output::doctor::{RustToolchainScope, rust_toolchain_scope};
+    let root = tempfile::tempdir()?;
+    std::fs::write(
+        root.path().join("ripr.toml"),
+        "[languages]\nenabled = [\"rust\", \"go\"]\n",
+    )?;
+    let mixed = crate::config::load_for_root(root.path());
+    assert!(
+        matches!(rust_toolchain_scope(&mixed, &[], false), RustToolchainScope::NotInScope(reason) if reason.contains("in scope: go"))
+    );
+    assert_eq!(
+        rust_toolchain_scope(&mixed, &[], true),
+        RustToolchainScope::Required
+    );
+    Ok(())
+}

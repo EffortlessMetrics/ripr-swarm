@@ -14,8 +14,9 @@ use std::{
 };
 
 const GENERATION: &str = "ripr.go.syntax-role.v1";
-const MAX_ENTRIES: usize = 50_000;
-const MAX_SNAPSHOT_BYTES: usize = 16 * 1024 * 1024;
+use go_package::selection::{
+    GO_SYNTAX_MAX_BYTES as MAX_SNAPSHOT_BYTES, GO_SYNTAX_MAX_ENTRIES as MAX_ENTRIES,
+};
 
 pub(super) fn roles(root: &Path) -> Result<BTreeMap<PathBuf, FileRoleFact>, SelectionError> {
     let files = read_files(root)?;

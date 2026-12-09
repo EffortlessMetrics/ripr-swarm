@@ -513,6 +513,7 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
     // not rank so an empty ranking is never read as a clean result for them;
     // when an enabled supported language is present, the headline names its
     // `ripr check` route instead of "none".
+    let scope = analysis::workspace_source_scope(&input.root, Some(config.languages()));
     let language_routes = output::pilot::PilotLanguageRoutes::from_discovered(
         &input.root,
         !classified.is_empty(),
@@ -520,10 +521,8 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
         config.source_text().is_none(),
         &analysis::workspace_preview_language_files(&input.root),
     )
-    .with_unanalyzed(
-        analysis::workspace_unanalyzed_source_languages(&input.root),
-        !rust_files.is_empty(),
-    )
+    .with_selected_go(&input.root, scope.selected_go_files)
+    .with_unanalyzed(scope.unanalyzed, !rust_files.is_empty())
     .with_rust_exclusion(rust_excluded)
     .with_declined_rust_files(declined_rust_files.clone());
     let language_routes = withhold_check_routes_without_work_tree(language_routes, &input.root);

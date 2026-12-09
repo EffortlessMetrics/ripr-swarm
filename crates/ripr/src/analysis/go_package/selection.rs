@@ -274,6 +274,11 @@ fn usable_module<'a>(facts: &PackageFacts<'a>, path: &str) -> Option<&'a str> {
         .then_some(module.path)
 }
 
+#[cfg(feature = "lang-go")]
+pub(crate) const GO_SYNTAX_MAX_ENTRIES: usize = 50_000;
+#[cfg(feature = "lang-go")]
+pub(crate) const GO_SYNTAX_MAX_BYTES: usize = 16 * 1024 * 1024;
+
 pub(crate) fn is_project_file(name: &str) -> bool {
     matches!(name, "go.mod" | "go.sum" | "go.work" | "go.work.sum")
 }

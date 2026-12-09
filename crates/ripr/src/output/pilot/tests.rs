@@ -3227,7 +3227,7 @@ fn pilot_language_routes_split_real_discovery_javascript_files() {
             (LanguageId::TypeScript, "web/c.cjs"),
             (LanguageId::TypeScript, "web/d.jsx"),
         ]),
-        vec![(LanguageId::JavaScript, 4)],
+        vec![("javascript", 4)],
         "a JS-only repository gets only the javascript route"
     );
     assert_eq!(
@@ -3237,12 +3237,12 @@ fn pilot_language_routes_split_real_discovery_javascript_files() {
             (LanguageId::TypeScript, "web/c.mts"),
             (LanguageId::TypeScript, "web/types.d.ts"),
         ]),
-        vec![(LanguageId::TypeScript, 3), (LanguageId::JavaScript, 1)],
+        vec![("typescript", 3), ("javascript", 1)],
         "a mixed repository keeps both routes with each file counted once"
     );
     assert_eq!(
         routes_of(&[(LanguageId::TypeScript, "web/b.ts")]),
-        vec![(LanguageId::TypeScript, 1)],
+        vec![("typescript", 1)],
         "a TypeScript-only repository is unchanged"
     );
 }
@@ -3295,17 +3295,20 @@ fn pilot_language_routes_state_follows_rust_seams_and_discovered_languages() {
     assert_eq!(
         summary,
         vec![
-            (LanguageId::TypeScript, 2, typescript_available),
+            ("typescript", 2, typescript_available),
             // JavaScript runs through the TypeScript-family adapter.
-            (LanguageId::JavaScript, 1, typescript_available),
-            (LanguageId::Python, 1, false),
-            (LanguageId::Perl, 1, false),
+            ("javascript", 1, typescript_available),
+            ("python", 1, false),
+            ("perl", 1, false),
         ]
     );
-    for route in &required.routes[..2] {
+    for (route, expected_language) in required.routes[..2]
+        .iter()
+        .zip([LanguageId::TypeScript, LanguageId::JavaScript])
+    {
         if !typescript_available {
             let report = availability_report_for_detected(
-                route.language,
+                expected_language,
                 route.file_count,
                 Some(&enabled),
                 false,
@@ -3315,7 +3318,10 @@ fn pilot_language_routes_state_follows_rust_seams_and_discovered_languages() {
                 AvailabilityState::ConfiguredEnabledButUnavailable
             );
             assert_unavailable(route, true);
-            assert_eq!(route.guidance, route.language.unavailable_adapter_notice());
+            assert_eq!(
+                route.guidance,
+                expected_language.unavailable_adapter_notice()
+            );
             continue;
         }
         assert_eq!(route.command.as_deref(), Some(route_command().as_str()));
@@ -3364,8 +3370,7 @@ fn pilot_language_routes_state_follows_rust_seams_and_discovered_languages() {
         assert!(
             required
                 .supported_headline_route()
-                .is_some_and(|(route, _)| route.language == LanguageId::TypeScript
-                    && route.enabled),
+                .is_some_and(|(route, _)| route.language == "typescript" && route.enabled),
             "enabled TypeScript is a supported headline route: {required:?}"
         );
     } else {
@@ -3411,14 +3416,14 @@ fn pilot_terminal_route_label_has_one_shape_for_every_language() {
         .collect();
     assert!(
         runnable.iter().any(|route| {
-            route.language == LanguageId::TypeScript
+            route.language == "typescript"
                 && route.guidance_category == Some(TsFullRepoGuidance::CATEGORY)
         }),
         "{routes:?}"
     );
     assert!(
         runnable.iter().any(|route| {
-            route.language == LanguageId::Python
+            route.language == "python"
                 && route.guidance_category == Some(PythonRepoExposureGuidance::CATEGORY)
         }),
         "{routes:?}"
@@ -3433,7 +3438,7 @@ fn pilot_terminal_route_label_has_one_shape_for_every_language() {
     };
     let terminal = render_pilot_terminal(&[], context);
     for route in &runnable {
-        let header = format!("  {}: ", route.language.as_str());
+        let header = format!("  {}: ", route.language);
         let route_line = terminal
             .lines()
             .skip_while(|line| !line.starts_with(&header))
@@ -3443,7 +3448,7 @@ fn pilot_terminal_route_label_has_one_shape_for_every_language() {
             route_line,
             format!("    route: {}", route_command()),
             "{} route label differs:\n{terminal}",
-            route.language.as_str()
+            route.language
         );
     }
 }
@@ -4418,7 +4423,7 @@ fn pilot_renderers_disclose_language_routes_with_or_without_rust_seams() -> Resu
         let disabled_guidance = required
             .routes
             .iter()
-            .find(|route| route.language == LanguageId::TypeScript)
+            .find(|route| route.language == "typescript")
             .and_then(|route| route.guidance.clone());
         if let Some(guidance) = disabled_guidance {
             assert!(
@@ -4767,7 +4772,7 @@ fn pilot_headline_names_supported_language_check_route_when_no_rust_seams() -> R
             "enabled Python is the supported headline when TypeScript is disabled".to_string(),
         );
     };
-    assert_eq!(headline_route.language, LanguageId::Python);
+    assert_eq!(headline_route.language, "python");
     let mixed_context = PilotSummaryContext {
         language_routes: Some(&mixed),
         python_first_use: Some(&python),
@@ -6549,7 +6554,7 @@ fn check_blockers_withhold_the_refused_check_and_name_a_working_route() {
         let python = routes
             .routes
             .iter()
-            .find(|route| route.language == LanguageId::Python);
+            .find(|route| route.language == "python");
         assert!(
             python.is_some_and(|route| route.route() == "needs_git_work_tree"),
             "{blocker:?}"

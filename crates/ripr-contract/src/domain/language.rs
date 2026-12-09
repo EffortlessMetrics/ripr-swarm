@@ -86,9 +86,7 @@ pub enum PreviewLanguageId {
 #[cfg(feature = "go-identity-preview")]
 impl serde::Serialize for PreviewLanguageId {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        match self {
-            Self::Go => serializer.serialize_str("go"),
-        }
+        serializer.serialize_str(self.as_str())
     }
 }
 
@@ -118,6 +116,13 @@ impl<'de> serde::Deserialize<'de> for PreviewLanguageId {
 
 #[cfg(feature = "go-identity-preview")]
 impl PreviewLanguageId {
+    /// Canonical wire identity used by adapter selection and language run summaries.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Go => "go",
+        }
+    }
+
     /// Human-facing name of the reserved language.
     pub fn display_name(self) -> &'static str {
         match self {

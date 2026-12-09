@@ -66,8 +66,8 @@ pub(super) fn validate(workspace: &Path, fixture: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Replay the same Go-only bytes with the two explicit policies. Until #6358
-/// the public config parser refuses Go before it can test adapter availability.
+/// Replay the same Go-only bytes through the fixture runner’s default-feature
+/// binary. Inherited and direct requests for the uncompiled adapter differ.
 pub(super) fn validate_public_policies(workspace: &Path, fixture: &Path) -> Result<(), String> {
     let subject = workspace.join(fixture);
     let input = subject.join("input");
@@ -128,23 +128,47 @@ pub(super) fn validate_public_policies(workspace: &Path, fixture: &Path) -> Resu
         ));
     }
     std::fs::remove_file(&local).map_err(|e| e.to_string())?;
-    for config in [&inherited, &local] {
-        if config == &local {
-            install("disabled.toml", &inherited)?;
-            install("enabled.toml", config)?;
-        }
-        let output = check()?;
-        if output.status.code() != Some(2)
-            || !output.stderr.contains("unknown language `go`")
-            || !output.stderr.contains("ripr.toml")
-        {
-            return Err(format!(
-                "explicit Go selection at {}: {:?}: {}",
-                config.display(),
-                output.status.code(),
-                output.stderr
-            ));
-        }
+    let output = check()?;
+    if !output.status.success() {
+        return Err(format!("inherited Go selection: {}", output.stderr));
+    }
+    let json: serde_json::Value =
+        serde_json::from_str(&output.stdout).map_err(|error| error.to_string())?;
+    let limits = json["analysis_outcome"]["outcome"]["limitations"]
+        .as_array()
+        .ok_or("missing inherited selection limitations")?;
+    if json["analysis_outcome"]["analysis_complete"] != false
+        || json["findings"] != serde_json::json!([])
+        || !limits.iter().any(|limit| {
+            limit["kind"] == "language_adapter_unavailable"
+                && limit["affected_items"] == 2
+                && limit["bounded_detail"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("value.go, value_test.go"))
+                && limit["recovery"]["detail"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("lang-go"))
+        })
+    {
+        return Err(format!(
+            "inherited Go selection lost unavailable files or feature recovery: {json}"
+        ));
+    }
+
+    install("disabled.toml", &inherited)?;
+    install("enabled.toml", &local)?;
+    let output = check()?;
+    if output.status.code() != Some(2)
+        || !output
+            .stderr
+            .contains("built without Cargo feature `lang-go`")
+        || !output.stderr.contains("ripr.toml")
+    {
+        return Err(format!(
+            "local Go selection: {:?}: {}",
+            output.status.code(),
+            output.stderr
+        ));
     }
     Ok(())
 }

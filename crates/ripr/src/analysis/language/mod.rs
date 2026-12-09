@@ -91,8 +91,8 @@ pub(crate) use python::{
 #[cfg(test)]
 pub(crate) use router::UNANALYZED_SOURCE_LANGUAGES_FOR_TESTS;
 pub(crate) use router::{
-    JAVASCRIPT_SOURCE_EXTENSIONS, TYPESCRIPT_SOURCE_EXTENSIONS, TsJsSourceKind, is_script_language,
-    is_ts_js_source_extension, route, snapshot_input, ts_js_source_kind,
+    JAVASCRIPT_SOURCE_EXTENSIONS, TYPESCRIPT_SOURCE_EXTENSIONS, TsJsSourceKind, is_go_source_path,
+    is_script_language, is_ts_js_source_extension, route, snapshot_input, ts_js_source_kind,
     unanalyzed_source_language,
 };
 #[cfg(test)]

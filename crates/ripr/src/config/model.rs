@@ -496,6 +496,15 @@ impl TypescriptConfig {
     }
 }
 
+/// The Go preview has no `LanguageId` variant. An inherited request still has
+/// to be remembered when the adapter is absent from this build.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum GoSelection {
+    Disabled,
+    Enabled,
+    Unavailable,
+}
+
 /// `[languages]` repository configuration per RIPR-SPEC-0026.
 ///
 /// `enabled` is the ordered list of source languages the analysis pipeline
@@ -512,6 +521,8 @@ pub struct LanguagesConfig {
     /// their changed files in a `language_adapter_unavailable` limitation so
     /// the run does not read as complete over them.
     pub(crate) uncompiled_configured: Vec<LanguageId>,
+    /// Position of an explicit Go request among the effective legacy languages.
+    pub(crate) go_position: Option<usize>,
 }
 
 impl Default for LanguagesConfig {
@@ -522,11 +533,37 @@ impl Default for LanguagesConfig {
             python: PythonLanguageConfig::default(),
             typescript: TypescriptLanguageConfig::default(),
             uncompiled_configured: Vec::new(),
+            go_position: None,
         }
     }
 }
 
 impl LanguagesConfig {
+    pub(crate) fn go_selection(&self) -> GoSelection {
+        if self.go_position.is_none() {
+            GoSelection::Disabled
+        } else if cfg!(feature = "lang-go") {
+            GoSelection::Enabled
+        } else {
+            GoSelection::Unavailable
+        }
+    }
+
+    /// Wire names for surfaces that can represent syntax-only preview adapters.
+    pub(crate) fn enabled_names(&self) -> Vec<String> {
+        let mut names: Vec<_> = self
+            .enabled
+            .iter()
+            .map(|id| id.as_str().to_owned())
+            .collect();
+        if let Some(index) = self.go_position
+            && self.go_selection() == GoSelection::Enabled
+        {
+            names.insert(index.min(names.len()), "go".to_owned());
+        }
+        names
+    }
+
     pub(crate) fn enabled(&self) -> &[LanguageId] {
         &self.enabled
     }
@@ -1010,6 +1047,7 @@ impl RiprConfig {
             // `uncompiled_configured_languages` (#16130), beside the resolved
             // `enabled_languages`.
             uncompiled_configured: _,
+            go_position: _, // captured in the same resolved or unavailable wire-name list
             rust:
                 RustLanguageConfig {
                     generated_file_patterns,

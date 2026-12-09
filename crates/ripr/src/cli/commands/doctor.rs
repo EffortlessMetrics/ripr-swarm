@@ -288,7 +288,23 @@ impl DoctorEnvironment {
             elapsed_ms: language_detection_elapsed.as_millis() as u64,
         }];
         let segment_started = std::time::Instant::now();
-        let unanalyzed_source_languages = unanalyzed_language_entries(root);
+        let scope = analysis::workspace_source_scope(root, loaded.map(|config| config.languages()));
+        let unanalyzed_source_languages = unanalyzed_language_entries(scope.unanalyzed);
+        let mut detected_languages = detected_language_entries(
+            detected,
+            loaded.map(|config| config.languages().enabled()),
+            loaded.is_some_and(|config| config.source_text().is_none()),
+        );
+        if scope.selected_go_files > 0 {
+            detected_languages.push(output::doctor::DoctorDetectedLanguage {
+                language: "go".to_owned(),
+                status: LanguageStatus::Preview,
+                adapter_available: true,
+                enabled: Some(true),
+                availability_state: Some(crate::domain::language_availability::AvailabilityState::DetectedCompiledEnabled.as_str()),
+                remediation: Vec::new(),
+            });
+        }
         segments.push(output::doctor::DoctorSegmentTiming {
             name: "unanalyzed_source_scan".to_string(),
             elapsed_ms: segment_started.elapsed().as_millis() as u64,
@@ -314,11 +330,7 @@ impl DoctorEnvironment {
         });
         Self {
             facts: output::doctor::DoctorEnvironmentFacts {
-                detected_languages: detected_language_entries(
-                    detected,
-                    loaded.map(|config| config.languages().enabled()),
-                    loaded.is_some_and(|config| config.source_text().is_none()),
-                ),
+                detected_languages,
                 unanalyzed_source_languages,
                 preview_language_gaps: preview_language_gaps(preview_enablement.as_ref()),
                 config_defaults: config_defaults(config),
@@ -372,8 +384,10 @@ fn detected_language_entries(
         .collect()
 }
 
-fn unanalyzed_language_entries(root: &Path) -> Vec<output::doctor::DoctorUnanalyzedLanguage> {
-    crate::analysis::workspace_unanalyzed_source_languages(root)
+fn unanalyzed_language_entries(
+    counts: Vec<(&str, usize)>,
+) -> Vec<output::doctor::DoctorUnanalyzedLanguage> {
+    counts
         .into_iter()
         .map(
             |(language, file_count)| output::doctor::DoctorUnanalyzedLanguage {

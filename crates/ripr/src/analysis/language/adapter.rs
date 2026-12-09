@@ -189,10 +189,15 @@ pub(crate) trait LanguageAdapter {
     /// subset it accepts, building any language-specific index, applying
     /// oracle policy, generating probes, and classifying them.
     #[cfg_attr(
-        not(any(test, feature = "lang-perl", feature = "lang-typescript")),
+        not(any(
+            test,
+            feature = "lang-perl",
+            feature = "lang-typescript",
+            feature = "lang-go"
+        )),
         expect(
             dead_code,
-            reason = "the pipeline dispatches diffs through this trait only for Perl and TypeScript"
+            reason = "the pipeline dispatches diffs through this trait for Perl, TypeScript, and Go"
         )
     )]
     fn analyze_diff(
@@ -208,10 +213,15 @@ pub(crate) trait LanguageAdapter {
     /// classifies production vs. test/example files, builds its index,
     /// generates probes, and classifies them.
     #[cfg_attr(
-        not(any(test, feature = "lang-perl", feature = "lang-python")),
+        not(any(
+            test,
+            feature = "lang-perl",
+            feature = "lang-python",
+            feature = "lang-go"
+        )),
         expect(
             dead_code,
-            reason = "the pipeline dispatches repo scans through this trait only for Perl and Python"
+            reason = "the pipeline dispatches repo scans through this trait for Perl, Python, and Go"
         )
     )]
     fn analyze_repo(

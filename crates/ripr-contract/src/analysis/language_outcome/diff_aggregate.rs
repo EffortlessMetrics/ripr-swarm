@@ -158,7 +158,9 @@ impl LanguageAggregate {
         {
             return None;
         }
-        let language = LanguageId::from_wire(&outcome.language)?;
+        let Some(language) = LanguageId::from_wire(&outcome.language) else {
+            return Some("not_proven");
+        };
         repo_static_facts_limit(language)
     }
 

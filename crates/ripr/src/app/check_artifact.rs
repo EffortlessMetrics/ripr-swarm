@@ -21,7 +21,7 @@ use super::check::options_builder::analysis_options_from_input_and_config;
 use crate::analysis::AnalysisOptions;
 use crate::analysis::owner_opt_out::OwnerOptOut;
 use crate::config::{
-    CHECK_ARTIFACT_CONFIG_IDENTITY_VERSION, RiprConfig, bytes_fingerprint,
+    CHECK_ARTIFACT_CONFIG_IDENTITY_VERSION, GoSelection, RiprConfig, bytes_fingerprint,
     check_artifact_config_identity_hash, config_fingerprint,
 };
 use crate::domain::{Finding, LanguageId};
@@ -617,6 +617,9 @@ fn uncompiled_configured_languages(config: &RiprConfig) -> Vec<String> {
         .iter()
         .map(|language| language.as_str().to_string())
         .collect::<Vec<_>>();
+    if config.languages().go_selection() == GoSelection::Unavailable {
+        languages.push("go".to_owned());
+    }
     languages.sort_unstable();
     languages.dedup();
     languages
@@ -625,12 +628,7 @@ fn uncompiled_configured_languages(config: &RiprConfig) -> Vec<String> {
 /// Resolved enabled languages (sorted, deduplicated), mirroring the
 /// `run_check` rule that an explicit `--perl-facts` packet opts Perl in.
 fn resolved_enabled_languages(config: &RiprConfig, perl_facts_present: bool) -> Vec<String> {
-    let mut languages = config
-        .languages()
-        .enabled()
-        .iter()
-        .map(|language| language.as_str().to_string())
-        .collect::<Vec<_>>();
+    let mut languages = config.languages().enabled_names();
     let perl = LanguageId::Perl.as_str().to_string();
     if perl_facts_present && !languages.contains(&perl) {
         languages.push(perl);

@@ -5,7 +5,6 @@ use super::render_helpers::{
 use super::why_line;
 use crate::agent::loop_commands::shell_path;
 use crate::analysis::ClassifiedSeam;
-use crate::domain::LanguageId;
 use crate::output::agent_seam_packets::{
     suggested_assertion_for_classified_seam, targeted_test_brief_outline_for_classified_seam,
 };
@@ -928,7 +927,7 @@ fn render_pilot_summary_md_with_target(
         } else if let Some((route, command)) = supported_headline_route(context) {
             out.push_str(&format!(
                 "Analyze the {} diff: `{command}`\n\n",
-                route.language.display_name(),
+                route.display_name(),
             ));
             if no_rust_source(context) {
                 out.push_str(
@@ -1567,7 +1566,7 @@ fn render_pilot_terminal_unescaped(
         out.push_str("Top recommendation:\n");
         out.push_str(&format!(
             "  analyze the {} diff: {command}\n",
-            route.language.display_name(),
+            route.display_name(),
         ));
         if !no_rust_source(context) {
             out.push_str(
@@ -2626,7 +2625,7 @@ fn python_preview_is_unscanned(
     first_use.status == PilotPythonFirstUseStatus::NoPythonFindings
         && unanalyzed_routes(context)
             .iter()
-            .any(|route| route.language == LanguageId::Python)
+            .any(|route| route.language == "python")
 }
 
 /// Disclosed routes minus languages pilot actually analyzed: a Python run that
@@ -2642,7 +2641,7 @@ fn unanalyzed_routes(context: PilotSummaryContext<'_>) -> Vec<PilotLanguageRoute
     disclosure_routes(context)
         .unwrap_or_default()
         .iter()
-        .filter(|route| !(python_analyzed && route.language == LanguageId::Python))
+        .filter(|route| !(python_analyzed && route.language == "python"))
         .cloned()
         .collect()
 }
@@ -2954,13 +2953,9 @@ fn file_count_label(count: usize) -> String {
 
 fn language_file_count_label(route: &PilotLanguageRoute) -> String {
     if route.file_count == 1 {
-        format!("1 {} file", route.language.display_name())
+        format!("1 {} file", route.display_name())
     } else {
-        format!(
-            "{} {} files",
-            route.file_count,
-            route.language.display_name()
-        )
+        format!("{} {} files", route.file_count, route.display_name())
     }
 }
 
@@ -3007,7 +3002,7 @@ fn push_language_routes_terminal(
         let withheld = withheld_language_route_label(route, incomplete_scope);
         out.push_str(&format!(
             "  {}: {} ({})\n",
-            route.language.as_str(),
+            route.language,
             file_count_label(route.file_count),
             withheld.unwrap_or_else(|| terminal_route_status_label(route))
         ));
@@ -3023,7 +3018,7 @@ fn push_language_routes_terminal(
         // to the check route, since `ripr check` skips it until it is enabled.
         let show_guidance = route.command.is_none()
             || (route.available && !route.enabled)
-            || route.language == LanguageId::Perl;
+            || matches!(route.language, "perl" | "go");
         if let Some(guidance) = route.guidance.as_deref().filter(|_| show_guidance) {
             out.push_str(&format!("    {guidance}\n"));
         }
@@ -3065,7 +3060,7 @@ fn push_language_routes_md(
         let withheld = withheld_language_route_label(route, incomplete_scope);
         out.push_str(&format!(
             "- `{}`: {} ({})\n",
-            route.language.as_str(),
+            route.language,
             file_count_label(route.file_count),
             withheld.unwrap_or_else(|| route_status_label(route))
         ));
@@ -3104,7 +3099,7 @@ fn push_language_routes_json(out: &mut String, routes: Option<&PilotLanguageRout
     for (idx, route) in routes.routes.iter().enumerate() {
         out.push_str(if idx == 0 { "\n" } else { ",\n" });
         out.push_str("      {\n");
-        json_string_field(out, 8, "language", route.language.as_str(), true);
+        json_string_field(out, 8, "language", route.language, true);
         out.push_str(&format!("        \"file_count\": {},\n", route.file_count));
         json_string_field(out, 8, "language_status", route.language_status(), true);
         out.push_str(&format!("        \"enabled\": {},\n", route.enabled));

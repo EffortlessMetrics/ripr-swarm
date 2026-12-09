@@ -661,6 +661,22 @@ fn load_fails_closed_on_analyzer_version_mismatch() -> Result<(), String> {
 }
 
 #[test]
+fn go_selection_changes_artifact_identity_in_both_feature_modes() {
+    let mut config = RiprConfig::default();
+    let base_enabled = resolved_enabled_languages(&config, false);
+    assert!(!base_enabled.iter().any(|id| id == "go"));
+    assert!(uncompiled_configured_languages(&config).is_empty());
+    config.languages.go_position = Some(1);
+    if cfg!(feature = "lang-go") {
+        assert_eq!(resolved_enabled_languages(&config, false), ["go", "rust"]);
+        assert!(uncompiled_configured_languages(&config).is_empty());
+    } else {
+        assert_eq!(resolved_enabled_languages(&config, false), base_enabled);
+        assert_eq!(uncompiled_configured_languages(&config), ["go"]);
+    }
+}
+
+#[test]
 fn load_fails_closed_on_enabled_languages_mismatch() -> Result<(), String> {
     let dir = unique_temp_dir("languages-mismatch")?;
     let result = (|| {

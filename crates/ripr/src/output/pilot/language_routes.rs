@@ -68,7 +68,7 @@ impl PilotLanguageRoutesState {
 /// One language pilot did not rank, and where the user should go instead.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PilotLanguageRoute {
-    pub(crate) language: LanguageId,
+    pub(crate) language: &'static str,
     pub(crate) file_count: usize,
     /// The adapter is compiled into this binary.
     pub(crate) available: bool,
@@ -91,6 +91,14 @@ pub(crate) struct PilotLanguageRoute {
 }
 
 impl PilotLanguageRoute {
+    pub(crate) fn display_name(&self) -> &'static str {
+        if self.language == "go" {
+            "Go"
+        } else {
+            LanguageId::display_name_for_wire(self.language).unwrap_or(self.language)
+        }
+    }
+
     pub(crate) fn language_status(&self) -> &'static str {
         if self.available {
             "preview"
@@ -179,6 +187,27 @@ impl PilotLanguageRoutes {
             rust_seams_present,
             no_rust_source: false,
         }
+    }
+
+    pub(crate) fn with_selected_go(mut self, root: &Path, file_count: usize) -> Self {
+        if file_count > 0 {
+            self.routes.push(PilotLanguageRoute {
+                language: "go",
+                file_count,
+                available: true,
+                enabled: true,
+                command: Some(check_command(root)),
+                guidance_category: None,
+                guidance: Some("ripr check inspects Go syntax only.".to_owned()),
+                blocked_by_work_tree: false,
+            });
+            self.state = if self.rust_seams_present {
+                PilotLanguageRoutesState::Supplementary
+            } else {
+                PilotLanguageRoutesState::Required
+            };
+        }
+        self
     }
 
     /// Record source in languages no adapter reads
@@ -341,7 +370,7 @@ fn route_for(
     let available = report.compiled_available;
     if !available {
         return PilotLanguageRoute {
-            language,
+            language: language.as_str(),
             file_count,
             available,
             enabled: false,
@@ -380,20 +409,24 @@ fn route_for(
             (None, remediation)
         };
     PilotLanguageRoute {
-        language,
+        language: language.as_str(),
         file_count,
         available,
         enabled,
         // The route is pasted after the pilot report, often from another
         // directory, so it names the repository pilot analyzed (#4000).
-        command: Some(format!(
-            "ripr check --root {}",
-            shell_arg(&root_path_display(&bound_root_path(root)))
-        )),
+        command: Some(check_command(root)),
         guidance_category,
         guidance,
         blocked_by_work_tree: false,
     }
+}
+
+fn check_command(root: &Path) -> String {
+    format!(
+        "ripr check --root {}",
+        shell_arg(&root_path_display(&bound_root_path(root)))
+    )
 }
 
 /// Why `ripr check` cannot run at the pilot root (#15297).

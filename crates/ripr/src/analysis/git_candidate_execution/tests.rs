@@ -640,3 +640,100 @@ fn derive_diff_keeps_non_utf8_paths_distinct_under_hostile_quote_path() -> Resul
     assert!(!diff.contains('\u{fffd}'), "{diff}");
     Ok(())
 }
+
+#[cfg(all(unix, feature = "lang-go"))]
+#[test]
+fn committed_go_inputs_bind_raw_blobs_across_clean_filters_and_dirty_overlays()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (guard, _, _) = fixture_repo("go-blob-inputs")?;
+    let root = &guard.0;
+    // Author the fixture as a normal checkout. RIPR's analysis subprocesses
+    // deliberately disable repository-configured content filters.
+    let git = |args: &[&str]| -> Result<String, Box<dyn std::error::Error>> {
+        let output = std::process::Command::new("git")
+            .current_dir(root)
+            .args(args)
+            .output()?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(String::from_utf8(output.stdout)?)
+    };
+    git(&[
+        "config",
+        "filter.go-source.clean",
+        "sed s/ambient/committed/g",
+    ])?;
+    git(&[
+        "config",
+        "filter.go-source.smudge",
+        "sed s/committed/ambient/g",
+    ])?;
+    std::fs::write(root.join(".gitattributes"), "*.go filter=go-source\n")?;
+    let member = root.join("member");
+    std::fs::create_dir(&member)?;
+    std::fs::write(member.join("main.go"), "package ambient\n")?;
+    std::fs::write(member.join("go.mod"), "module example.org/member\n")?;
+    std::fs::write(root.join("outside.go"), "package outside\n")?;
+    git(&["add", "."])?;
+    git(&["commit", "-m", "filtered Go workspace"])?;
+    let head = git(&["rev-parse", "HEAD"])?;
+    assert_eq!(git(&["status", "--porcelain"])?.trim(), "");
+    assert_eq!(
+        candidate_blob(root, head.trim(), "member/main.go")?,
+        b"package committed\n"
+    );
+    assert_eq!(std::fs::read(member.join("main.go"))?, b"package ambient\n");
+    let verify = || -> Result<(), Box<dyn std::error::Error>> {
+        let (tree, _cleanup) =
+            materialize_go_inputs(&member, head.trim(), GIT_DEADLINE).map_err(|e| e.to_string())?;
+        assert_eq!(std::fs::read(tree.join("main.go"))?, b"package committed\n");
+        assert_eq!(
+            std::fs::read(tree.join("go.mod"))?,
+            b"module example.org/member\n"
+        );
+        assert_eq!(std::fs::read_dir(&tree)?.count(), 2);
+        Ok(())
+    };
+    verify()?;
+    git(&["update-index", "--assume-unchanged", "member/main.go"])?;
+    std::fs::write(member.join("main.go"), "package changed\n")?;
+    std::fs::remove_file(member.join("go.mod"))?;
+    std::fs::write(member.join("untracked.go"), "package extra\n")?;
+    verify()?;
+    git(&["update-index", "--no-assume-unchanged", "member/main.go"])?;
+    git(&["add", "-A"])?;
+    git(&["commit", "-m", "advance HEAD"])?;
+    verify()?;
+    Ok(())
+}
+
+#[cfg(feature = "lang-go")]
+#[test]
+fn committed_go_inventory_preserves_manifest_and_ignored_directory_order()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (guard, _, _) = fixture_repo("go-dir-order")?;
+    let root = &guard.0;
+    let git = |args: &[&str]| super::git(root, args, GIT_DEADLINE).map_err(|e| e.to_string());
+    std::fs::create_dir_all(root.join("target/go.mod"))?;
+    std::fs::write(root.join("target/go.mod/keep"), "ignored")?;
+    git(&["add", "-f", "target/go.mod/keep"])?;
+    git(&["commit", "-m", "ignored parent"])?;
+    let head = git(&["rev-parse", "HEAD"])?;
+    let (tree, _cleanup) = materialize_go_inputs(root, head.trim(), GIT_DEADLINE)
+        .map_err(|error| error.to_string())?;
+    assert!(!tree.join("target").exists());
+
+    std::fs::create_dir_all(root.join("go.mod/target"))?;
+    std::fs::write(root.join("go.mod/target/keep"), "malformed module")?;
+    git(&["add", "-f", "go.mod/target/keep"])?;
+    git(&["commit", "-m", "malformed parent"])?;
+    let head = git(&["rev-parse", "HEAD"])?;
+    let error = materialize_go_inputs(root, head.trim(), GIT_DEADLINE)
+        .err()
+        .ok_or("a directory named go.mod must be refused")?;
+    assert!(error.to_string().contains("Go project file is a directory"));
+    Ok(())
+}

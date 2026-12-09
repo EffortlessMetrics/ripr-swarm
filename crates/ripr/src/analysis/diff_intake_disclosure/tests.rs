@@ -2,6 +2,7 @@ use super::{
     binary_rendered_source_paths, binary_source_detail, deleted_files_disclosure,
     deletion_only_scope_sentence, is_lfs_pointer_line, is_lfs_pointer_source,
 };
+use crate::config::GoSelection;
 use std::path::{Path, PathBuf};
 
 #[test]
@@ -83,7 +84,9 @@ fn only_unread_routed_sources_are_named() {
         "src/café.rs",
     ]
     .map(PathBuf::from);
-    let named = binary_rendered_source_paths(&paths, |path| path == Path::new("src/copied.rs"));
+    let named = binary_rendered_source_paths(&paths, GoSelection::Disabled, |path| {
+        path == Path::new("src/copied.rs")
+    });
     assert_eq!(
         named,
         vec![
@@ -92,7 +95,7 @@ fn only_unread_routed_sources_are_named() {
             "src/café.rs".to_string(),
         ]
     );
-    assert!(binary_rendered_source_paths(&[], |_| false).is_empty());
+    assert!(binary_rendered_source_paths(&[], GoSelection::Disabled, |_| false).is_empty());
 }
 
 #[test]
@@ -165,19 +168,17 @@ fn only_routed_source_files_with_pointer_lines_are_lfs_pointer_sources() {
         oid.as_str(),
         "size 183",
     ];
-    assert!(is_lfs_pointer_source(&file("src/lib.rs", &whole)));
-    assert!(is_lfs_pointer_source(&file(
-        "src/lib.rs",
-        &[&oid, "size 12\r"]
-    )));
-    assert!(is_lfs_pointer_source(&file("pkg/mod.py", &[&oid])));
-    assert!(!is_lfs_pointer_source(&file("model.bin", &[&oid])));
-    assert!(!is_lfs_pointer_source(&file("src/lib.rs", &["    x + 1"])));
+    let is_pointer = |file: &ChangedFile| is_lfs_pointer_source(file, GoSelection::Disabled);
+    assert!(is_pointer(&file("src/lib.rs", &whole)));
+    assert!(is_pointer(&file("src/lib.rs", &[&oid, "size 12\r"])));
+    assert!(is_pointer(&file("pkg/mod.py", &[&oid])));
+    assert!(!is_pointer(&file("model.bin", &[&oid])));
+    assert!(!is_pointer(&file("src/lib.rs", &["    x + 1"])));
     // A size line alone is not a pointer change.
-    assert!(!is_lfs_pointer_source(&file("src/lib.rs", &["size 183"])));
+    assert!(!is_pointer(&file("src/lib.rs", &["size 183"])));
     // A source file that quotes a pointer in a raw string also changes code,
     // so it stays analyzed.
-    assert!(!is_lfs_pointer_source(&file(
+    assert!(!is_pointer(&file(
         "src/lfs_tests.rs",
         &["const POINTER: &str = r#\"", &oid, "\"#;"]
     )));

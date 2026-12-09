@@ -17,6 +17,8 @@
 //! attributed.
 
 use crate::analysis::language_run::{LanguageRun, LanguageRunStatus};
+#[cfg(feature = "go-identity-preview")]
+use crate::domain::language::PreviewLanguageId;
 use crate::domain::{Finding, LanguageId};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -280,7 +282,31 @@ impl LanguageAnalysisOutcomeV1 {
         result: impl Into<RepoOutcomeInput<'a>>,
         extra_partial_reason: Option<String>,
     ) -> Self {
-        let result = result.into();
+        Self::repo_result_for(
+            language.as_str(),
+            repo_static_facts_limit(language),
+            result.into(),
+            extra_partial_reason,
+        )
+    }
+
+    /// Repo observation for a separately selected preview adapter. The adapter
+    /// supplies its measured scope and limitations through the ordinary result.
+    #[cfg(feature = "go-identity-preview")]
+    pub fn from_preview_repo_result<'a>(
+        language: PreviewLanguageId,
+        result: impl Into<RepoOutcomeInput<'a>>,
+        extra_partial_reason: Option<String>,
+    ) -> Self {
+        Self::repo_result_for(language.as_str(), None, result.into(), extra_partial_reason)
+    }
+
+    fn repo_result_for(
+        label: &str,
+        static_facts_limit: Option<&str>,
+        result: RepoOutcomeInput<'_>,
+        extra_partial_reason: Option<String>,
+    ) -> Self {
         let mut limitations = Vec::new();
         limitations.extend(result.partial_reason.map(str::to_string));
         limitations.extend(extra_partial_reason);
@@ -301,11 +327,11 @@ impl LanguageAnalysisOutcomeV1 {
         // compatibility row, so the public projection is unchanged.
         if result.findings.is_empty()
             && status != LanguageOutcomeStatus::Partial
-            && let Some(limit) = repo_static_facts_limit(language)
+            && let Some(limit) = static_facts_limit
         {
             limitations = vec![limit.to_string()];
             return Self::new(
-                language.as_str().to_string(),
+                label.to_string(),
                 OutcomeMode::Repo,
                 None,
                 LanguageOutcomeStatus::Unsupported,
@@ -324,7 +350,7 @@ impl LanguageAnalysisOutcomeV1 {
             files: result.file_accounting,
         };
         Self::new(
-            language.as_str().to_string(),
+            label.to_string(),
             OutcomeMode::Repo,
             None,
             status,
@@ -394,12 +420,52 @@ impl LanguageAnalysisOutcomeV1 {
         touched: &std::collections::BTreeSet<String>,
         scope: &str,
     ) -> Vec<Self> {
-        let result = result.into();
         let family: &[&str] = match language {
             LanguageId::TypeScript | LanguageId::JavaScript => &["typescript", "javascript"],
             other => &[other.as_str()],
         };
-        let own = language.as_str();
+        Self::diff_result_for(
+            language.as_str(),
+            family,
+            Some("generated_files_skipped"),
+            result.into(),
+            kept_limitations,
+            touched,
+            scope,
+        )
+    }
+
+    /// Diff observations for a preview adapter whose identity is reserved
+    /// outside the published findings enum.
+    #[cfg(feature = "go-identity-preview")]
+    pub fn from_preview_diff_result<'a>(
+        language: PreviewLanguageId,
+        result: impl Into<DiffOutcomeInput<'a>>,
+        kept_limitations: &[String],
+        touched: &std::collections::BTreeSet<String>,
+        scope: &str,
+    ) -> Vec<Self> {
+        let label = language.as_str();
+        Self::diff_result_for(
+            label,
+            &[label],
+            None,
+            result.into(),
+            kept_limitations,
+            touched,
+            scope,
+        )
+    }
+
+    fn diff_result_for(
+        own: &str,
+        family: &[&str],
+        skip_reason: Option<&str>,
+        result: DiffOutcomeInput<'_>,
+        kept_limitations: &[String],
+        touched: &std::collections::BTreeSet<String>,
+        scope: &str,
+    ) -> Vec<Self> {
         let label_of = |finding: &Finding| {
             finding
                 .language
@@ -411,8 +477,12 @@ impl LanguageAnalysisOutcomeV1 {
         if let Some(partial) = result.partial_run_status {
             limitations.push(format!("limited_partial_scope: {partial}"));
         }
-        if result.skipped_files > 0 {
-            limitations.push(format!("generated_files_skipped: {}", result.skipped_files));
+        // A skipped preview input may be unreadable or malformed. Its adapter
+        // reports the actual reason and the shared file counts retain the skip.
+        if let Some(reason) = skip_reason
+            && result.skipped_files > 0
+        {
+            limitations.push(format!("{reason}: {}", result.skipped_files));
         }
         let mut labels = std::collections::BTreeSet::from([own]);
         labels.extend(
