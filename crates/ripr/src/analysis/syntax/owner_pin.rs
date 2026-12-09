@@ -1316,9 +1316,14 @@ pub(crate) fn take_logging_root_checks() -> usize {
 /// read as `_`). Every `use` item of every per-name scan asks it (#18222),
 /// so it reads only the packages whose names start with the root's text
 /// before its first `_`: a matching package name must carry exactly those
-/// bytes, since only `_` can stand for `-`. Normalizing every package name
+/// bytes, since only a root's `_` can stand for a package's `-`. Normalizing every package name
 /// per ask cost one allocation per package per `use` item per scan.
 fn names_workspace_package(packages: &BTreeSet<String>, root: &str) -> bool {
+    // A normalized package name holds no `-`, so a root spelling one never
+    // matches.
+    if root.contains('-') {
+        return false;
+    }
     let prefix = root.split('_').next().unwrap_or(root);
     packages
         .range::<str, _>((

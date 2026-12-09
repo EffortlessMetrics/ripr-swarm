@@ -163,6 +163,11 @@ fn workspace_package_lookup_matches_normalized_names() {
         "",
         "_",
         "a__b",
+        "a-b",
+        "sp-runtime",
+        "x-y_z",
+        "-",
+        "a_-b",
     ];
     for root in roots {
         let normalized = packages
@@ -178,4 +183,7 @@ fn workspace_package_lookup_matches_normalized_names() {
     assert!(names_workspace_package(&packages, "sp_runtime"));
     assert!(names_workspace_package(&packages, "x_y_z"));
     assert!(!names_workspace_package(&packages, "sp_runtim"));
+    // A root spelling `-` matches no normalized name, even the package
+    // spelled the same way.
+    assert!(!names_workspace_package(&packages, "sp-runtime"));
 }
