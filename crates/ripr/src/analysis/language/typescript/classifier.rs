@@ -12528,7 +12528,14 @@ fn ts_unentered_guard(context: &TsPostLadderContext<'_>) -> Option<TsUnenteredGu
     if context.candidates.is_empty() {
         return None;
     }
-    let enclosing = enclosing_conditions(source, owner.start_line, context.line, context.line_text);
+    // An early exit is read only when the diff is this one line: in a wider
+    // hunk the exit's own condition may be what changed, and a call that
+    // returns early on the new side could have reached this line on the old.
+    let enclosing = enclosing_conditions(source, owner.start_line, context.line, context.line_text)
+        .filter(|conditions| {
+            context.single_line_replacement
+                || !conditions.iter().any(|condition| condition.early_exit)
+        });
     let after_nonzero_return = enclosing.is_none();
     let conditions = enclosing.or_else(|| {
         let error = context.ladder.error_facts;
