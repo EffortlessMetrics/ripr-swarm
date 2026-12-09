@@ -35,11 +35,12 @@ fn generated_gitlab_ci_pin_comment_is_indented_and_complete() {
         "released pin comment:\n{released}"
     );
 
+    let latest = super::super::LATEST_RELEASED_VERSION;
     let fallback = generated_gitlab_ci_for_version("9.9.9");
     assert!(
-        fallback.contains(
-            "    - mkdir -p target/ripr/pr target/ripr/review .ripr-ci-bin\n    # Pinned to released ripr 0.10.0: this pipeline's generator, ripr 9.9.9, is unreleased.\n    - |\n      version=\"0.10.0\"\n"
-        ),
+        fallback.contains(&format!(
+            "    - mkdir -p target/ripr/pr target/ripr/review .ripr-ci-bin\n    # Pinned to released ripr {latest}: this pipeline's generator, ripr 9.9.9, is unreleased.\n    - |\n      version=\"{latest}\"\n"
+        )),
         "fallback pin comment:\n{fallback}"
     );
 
