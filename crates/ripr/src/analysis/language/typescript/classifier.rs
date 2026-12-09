@@ -11488,6 +11488,20 @@ pub(crate) fn classify_resolved_owner(
             boundary_text,
             flow_sink.as_ref(),
         );
+        // #17566: on a one-line object literal the line-text reader names the
+        // first field (`tag == 'div'`); when the old and new lines tell which
+        // single field changed, name that field instead.
+        if let (ProbeFamily::FieldConstruction, Some(field), false) = (
+            &probe_shape.family,
+            changed_field.as_ref(),
+            facts.is_empty(),
+        ) {
+            facts = vec![MissingDiscriminatorFact::equality_spelled(
+                format!("{} == {}", field.key, field.value),
+                typescript_missing_discriminator_reason(&probe_shape.family, line),
+                flow_sink.clone(),
+            )];
+        }
         if facts.is_empty() {
             let change = old_line_text
                 .and_then(|old| NullishChainChange::read(old, line_text, &owner.params));
