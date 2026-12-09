@@ -429,9 +429,10 @@ attempt ends before the repeat is dispatched. Every other request (a snapshot
 or repair read) is held until the refresh reply is flushed, so a request
 written straight after `ripr_refresh` reads the state that refresh leaves: its
 snapshot on success. Input is still read behind one held request: a status
-call, `ping`, a repeated refresh or a `notifications/cancelled` written after
-it is answered (or applied) beside the refresh, and a cancelled held read gets
-no reply (#17790). A second held request stops reading until the refresh
+call, `ping` or a `notifications/cancelled` written after it is answered (or
+applied) beside the refresh, a repeated refresh is refused in flight while the
+attempt runs (and held in order once it has ended), and a cancelled held read
+gets no reply (#17790). A second held request stops reading until the refresh
 ends, so poll status rather than queueing evidence reads. A client-side timeout stops nothing: the attempt
 still runs to its end. Do not re-send `ripr_refresh` while it runs; poll
 `ripr_workspace_status` until `attempt_state` leaves `in_flight`. It then

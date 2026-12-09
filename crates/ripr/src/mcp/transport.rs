@@ -247,13 +247,6 @@ fn request_lane(request: &ClientRequest) -> Lane {
         _ => Lane::Ordered,
     }
 }
-/// The request a typed `notifications/cancelled` names.
-///
-/// The SDK drops the reply of a request it cancelled, so no reply frame would
-/// ever release that request's slot. Only the SDK-typed notification counts:
-/// one whose params do not type (and which the SDK therefore does not act on)
-/// releases nothing. Only reachable while a refresh runs: input is not read
-/// while the serial slot is occupied.
 /// The id of a request message, `None` for anything else.
 fn request_id(message: Option<&ClientJsonRpcMessage>) -> Option<&RequestId> {
     match message {
@@ -261,6 +254,13 @@ fn request_id(message: Option<&ClientJsonRpcMessage>) -> Option<&RequestId> {
         _ => None,
     }
 }
+/// The request a typed `notifications/cancelled` names.
+///
+/// The SDK drops the reply of a request it cancelled, so no reply frame would
+/// ever release that request's slot. Only the SDK-typed notification counts:
+/// one whose params do not type (and which the SDK therefore does not act on)
+/// releases nothing. Only reachable while a refresh runs or a request is
+/// held behind one: input is not read while the serial slot is occupied.
 fn cancelled_request_id(notification: &ClientNotification) -> Option<RequestId> {
     match notification {
         ClientNotification::CancelledNotification(cancelled) => cancelled.params.request_id.clone(),
@@ -739,17 +739,21 @@ impl<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send + 'static> Transp
                             // One reading for both arms below.
                             let running = self.attempt_running.load(Ordering::SeqCst);
                             match self.admission.refresh_pending() {
-                                // A refresh read behind a held read, once the
-                                // attempt has ended but before its reply flushed,
-                                // would otherwise start a successor analysis that
-                                // the held read then binds. Hold it in order
-                                // instead (#17790); beside a running attempt it is
-                                // still refused in flight below.
-                                Ok(true)
-                                    if lane == Lane::Ordered
-                                        || (lane == Lane::Refresh
-                                            && self.held.is_some()
-                                            && !running) =>
+                                // A held read keeps its place (#17790): while
+                                // one is held, every later request except an
+                                // observer, or a refresh refused in flight
+                                // beside a running attempt, is held behind it.
+                                // That covers a read arriving just after the
+                                // refresh reply flushed (the slot is already
+                                // free, so it would otherwise overtake), and a
+                                // refresh after the attempt ended, which would
+                                // otherwise start a successor analysis the held
+                                // read then binds.
+                                Ok(pending)
+                                    if (pending && lane == Lane::Ordered)
+                                        || (self.held.is_some()
+                                            && lane != Lane::Observer
+                                            && !(pending && running && lane == Lane::Refresh)) =>
                                 {
                                     if self.held.is_some() {
                                         self.held_next = Some(message);
