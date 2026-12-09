@@ -6,7 +6,7 @@ tests = [
   "crates/ripr/src/analysis/language/python/membership_activation_tests.rs::a_computed_operand_evaluates_with_python_floor_semantics",
   "crates/ripr/src/analysis/language/python/membership_activation_tests.rs::simple_integer_arithmetic_subjects_evaluate_through_the_expression",
   "crates/ripr/src/analysis/language/python/membership_activation_tests.rs::an_unevaluable_computed_operand_withholds_credit",
-  "crates/ripr/src/analysis/language/python/membership_activation_tests.rs::a_computed_operand_over_two_parameters_does_not_engage",
+  "crates/ripr/src/analysis/language/python/membership_activation_tests.rs::a_computed_operand_over_two_parameters_withholds_credit",
 ]
 fixtures = [
   "fixtures/python_membership_computed_operand",
