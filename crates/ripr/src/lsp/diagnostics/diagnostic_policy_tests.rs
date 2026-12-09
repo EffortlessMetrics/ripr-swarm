@@ -216,6 +216,7 @@ fn complete_gap_record() -> GapRecord {
         authority_boundary: "advisory".to_string(),
         typescript_package_root: None,
         verify_cwd: None,
+        project_verify: None,
     }
 }
 

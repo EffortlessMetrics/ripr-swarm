@@ -643,6 +643,16 @@ pub(crate) fn selected_nested_verify_command_context(
             }),
         );
     }
+    if record.get("project_verify").is_some()
+        && let Ok(typed) =
+            serde_json::from_value::<crate::output::gap_decision_ledger::GapRecord>(record.clone())
+        && typed.verification_commands.first().map(String::as_str) == Some(verify)
+        && let Some(project) =
+            crate::output::python_repair_card::ProjectPytestRoute::from_record(&typed)
+                .and_then(|route| route.bound(workspace_root))
+    {
+        context["project_verify"] = project;
+    }
     let receipt_context = selected_command_context(workspace_root, receipt, receipt);
     if let Some(object) = context.as_object_mut() {
         object.insert(

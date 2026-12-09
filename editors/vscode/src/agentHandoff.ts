@@ -4,6 +4,7 @@
 import { promises as fs } from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
+import { copiedProjectPytestCommand } from './projectPytest';
 import {
   cockpitUnavailableMessage,
   interpretCockpitObjectResponse,
@@ -1105,7 +1106,10 @@ export class AgentHandoffController {
     }
 
     const generation = this.host.getStartGeneration();
-    const command = validatedAgentLoopCommand(target, await workspaceRedirectRoots(this.host.getWorkspaceRoot()));
+    const roots = await workspaceRedirectRoots(this.host.getWorkspaceRoot());
+    const command = target.label === 'gap_project_verify'
+      ? await copiedProjectPytestCommand(target, roots)
+      : validatedAgentLoopCommand(target, roots);
     if (!this.host.actionRootStillCurrent(generation, uriFromTarget(target), (checkTarget) => this.host.copyActionRootBlocker(checkTarget))) {
       return;
     }

@@ -234,6 +234,7 @@ pub(crate) fn perl_gap_record_for(finding: &Finding) -> Option<GapRecord> {
         authority_boundary: PERL_AUTHORITY_BOUNDARY.to_string(),
         typescript_package_root: None,
         verify_cwd: None,
+        project_verify: None,
     })
 }
 
