@@ -1558,6 +1558,15 @@ an accessor, which calls its setter. As for rules 26 and 28, a same-named
 package import in a test does not replace this guidance with an
 unresolved-alias disclosure.
 
+Rule 29 also applies to the test file (#18227): a class-method relation is
+withheld (`no_static_path`) when the related test file, anywhere including
+hooks and top level, names the method in a `.NAME =` write, or mentions
+`prototype` and also writes members without a named target
+(`Object.defineProperty`, `Object.assign`, `Reflect.*`, `__proto__`,
+`setPrototypeOf` or an index assignment `p[key] = ...`). The scan is raw text
+(comments and strings included), so it can only withhold. A file that only
+reads `Array.prototype` keeps its relation.
+
 ### Observation guard
 
 The guard runs at ladder step 4. Predicate, MatchArm, ErrorPath and
