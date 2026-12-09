@@ -1546,6 +1546,7 @@ pub(crate) fn test_calls_method_entry(
                 .iter()
                 .chain(&entry.impl_attrs)
                 .any(|attr| attr.replace(' ', "").contains("cfg(test)"))
+            && inherent_entry_type_is_unambiguous(index, entry)
             && test.calls.iter().any(|call| {
                 call.name == entry.name
                     && mentions_only_as_receiver_call(&call.text, &entry.name)
@@ -1565,6 +1566,31 @@ pub(crate) fn test_calls_method_entry(
                     && receivers_are_entry_type(index, test, entry, &call.text)
             })
     })
+}
+
+/// #18017: the receiver reader compares bare impl type names
+/// (`impl_self_type` strips generics and module paths), so two inherent
+/// functions of this name on the same bare type (`impl Foo<u8>` and
+/// `impl Foo<u16>`, `a::Marks` and `b::Marks`, cfg-duplicated impls) cannot be
+/// told apart by a declared receiver type. Refuse, fail closed, unless the
+/// entry is the only inherent function of its name on that bare type.
+fn inherent_entry_type_is_unambiguous(index: &RustIndex, entry: &FunctionSummary) -> bool {
+    let Some(entry_type) = impl_self_type(entry) else {
+        return false;
+    };
+    index
+        .functions()
+        .iter()
+        .filter(|function| {
+            function.name == entry.name
+                && matches!(
+                    function.item.container,
+                    crate::analysis::facts::FunctionContainer::Inherent { .. }
+                )
+                && impl_self_type(function).as_deref() == Some(entry_type.as_str())
+        })
+        .count()
+        == 1
 }
 
 /// #9638 (false-credit review F1): every `.<entry>(` on the call line has a
