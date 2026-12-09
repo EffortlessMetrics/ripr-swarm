@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- `ripr check` spends less time on the stub-route evidence for a changed Rust gap in a large workspace: the workspace macro-site scan no longer repeats name-independent work for every queried macro name, and the per-package call-identity read runs in parallel. On a cold polkadot-sdk `HEAD~1` check that evidence dropped from about 10 s to about 6 s with identical output (#18222).
