@@ -157,6 +157,7 @@ pub(crate) fn assign_instance_factories(
                     cross_module: None,
                     closure: false,
                     commonjs_whole: false,
+                    object_property: None,
                 });
             }
         }
@@ -178,6 +179,7 @@ pub(crate) fn assign_instance_factories(
                 cross_module: None,
                 closure: false,
                 commonjs_whole: false,
+                object_property: None,
             });
         }
         statics.sort();

@@ -253,7 +253,11 @@ pub(crate) struct TypeScriptTest {
     /// Also holds, for each ES namespace import (`import * as local`) the
     /// whole file uses only as a member receiver it never writes, one pair
     /// per directly called member (#15923); read those through
-    /// [`TypeScriptTest::namespace_member_calls_in_file`].
+    /// [`TypeScriptTest::namespace_member_calls_in_file`]. Also holds, for
+    /// each named ES import (`import { util }`) the whole file uses only as
+    /// its import binding and as direct `local.member(` calls, one pair per
+    /// called member (#18333, object property entries). The three never
+    /// share a local, so a consumer selects its family by the import kind.
     /// Populated once per file by `extract_tests`.
     pub(crate) default_member_only_locals_in_file: Shared<(String, String)>,
     /// What each member the file calls on an ES namespace import of a BARREL
