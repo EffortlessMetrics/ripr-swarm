@@ -74,27 +74,18 @@ mod tests {
     };
 
     #[test]
-    fn windows_pytest_forms_quote_raw_values_and_omit_unrepresentable_routes() {
+    fn windows_pytest_forms_quote_raw_values_and_omit_unrepresentable_routes()
+    -> Result<(), Box<dyn Error>> {
         let selector = "tests/Pat’s 20% [A].py::test_totals";
-        let forms = windows_python_pytest_forms("'odd'", selector).expect("literal route");
-        assert!(
-            forms["powershell"]
-                .as_str()
-                .unwrap()
-                .contains("-LiteralPath './''odd'''")
-        );
-        assert!(
-            forms["powershell"]
-                .as_str()
-                .unwrap()
-                .contains("Pat’’s 20% [A]")
-        );
-        assert!(
-            forms["bash"]
-                .as_str()
-                .unwrap()
-                .contains("MSYS2_ARG_CONV_EXCL='*'")
-        );
+        let forms =
+            windows_python_pytest_forms("'odd'", selector).ok_or("missing literal route")?;
+        let powershell = forms["powershell"]
+            .as_str()
+            .ok_or("missing PowerShell form")?;
+        assert!(powershell.contains("-LiteralPath './''odd'''"));
+        assert!(powershell.contains("Pat’’s 20% [A]"));
+        let bash = forms["bash"].as_str().ok_or("missing Bash form")?;
+        assert!(bash.contains("MSYS2_ARG_CONV_EXCL='*'"));
         for cwd in [
             "",
             "C:drive-relative",
@@ -116,13 +107,15 @@ mod tests {
                 "{selector:?}"
             );
         }
-        let absolute = windows_python_pytest_forms(r"\\?\C:\a b\tests", selector).unwrap();
+        let absolute = windows_python_pytest_forms(r"\\?\C:\a b\tests", selector)
+            .ok_or("missing absolute route")?;
         assert!(
             absolute["powershell"]
                 .as_str()
-                .unwrap()
+                .ok_or("missing absolute PowerShell form")?
                 .contains("-LiteralPath 'C:/a b/tests'")
         );
+        Ok(())
     }
 
     fn run_from(root: &Path, mut command: Command) -> Result<i32, Box<dyn Error>> {
