@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- A Rust integration test in one workspace member that calls a method on a value of another member's type (`mk::Meta::new(1).is_event()` in `crates/app/tests/`) keeps reaching the changed method when another type declares a method of the same name. Before, a second `is_event` anywhere in the workspace made the change read "no test path". A call on the other type, and a test whose package has no dependency on that crate, stay unrelated (#17528).
