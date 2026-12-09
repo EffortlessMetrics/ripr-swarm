@@ -4588,8 +4588,10 @@ placement disabled for the workspace (an unresolved or dynamic `include!`,
 a `#[path]` the index cannot resolve, a lexical-fallback file, an unindexed
 member that may mount it), a file an unindexed member mounts, an `include!`
 fragment or parent, and any file in the workspace holding an inner
-`#![path]`, a `cfg_attr(.., path = ..)`, or a `mod name;` inside a
-`macro_rules!` file. A file a `mod`, a `#[path]` or a nested
+`#![path]`, a `cfg_attr(.., path = ..)`, or a `mod name;` the module index
+did not parse (the file holds more lexical `mod name;` than parsed module
+declarations, as inside a `cfg_if!`, an external `items!` or a `macro_rules!`
+body; a workspace-wide fallback, not per file). A file a `mod`, a `#[path]` or a nested
 `mod a { mod b; }` mounts has a module edge and keeps its root, so a mounted
 file that declares the owner's name still withholds credit. Tests:
 `crates/ripr/tests/orphan_src_file_owner_pin.rs`.

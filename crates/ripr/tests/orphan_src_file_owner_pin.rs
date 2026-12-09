@@ -115,6 +115,11 @@ fn a_mounted_or_unreadably_mounted_file_stays_conservative() -> Result<(), Strin
             "macro_rules! m { () => { mod zz; } }\nm!();\n",
         ),
         (
+            "cfg_if mod",
+            "cfg_if::cfg_if! { if #[cfg(unix)] { mod zz; } else { } }\n",
+        ),
+        ("external macro mod", "other_crate::items! { mod zz; }\n"),
+        (
             "generated include",
             "include!(concat!(env!(\"OUT_DIR\"), \"/gen.rs\"));\n",
         ),
@@ -147,5 +152,21 @@ fn a_nested_inline_mount_reaches_its_file() -> Result<(), String> {
         )?,
         ExposureClass::Exposed
     );
+    Ok(())
+}
+
+#[test]
+fn a_macro_mounted_file_that_reexports_the_owner_never_gains_credit() -> Result<(), String> {
+    let reexport = [("meter/src/zz.rs", "pub use other::Thing as Gauge;\n")];
+    for (label, lib) in [
+        ("plain mod", "mod zz;\n"),
+        (
+            "cfg_if",
+            "cfg_if::cfg_if! { if #[cfg(unix)] { mod zz; } else { } }\n",
+        ),
+        ("external items", "other_crate::items! { mod zz; }\n"),
+    ] {
+        assert_ne!(class_of(lib, &reexport)?, ExposureClass::Exposed, "{label}");
+    }
     Ok(())
 }

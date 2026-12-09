@@ -3419,8 +3419,10 @@ struct TargetRoots {
     /// `examples/` and `build.rs` roots beside one.
     src_dirs: BTreeSet<PathBuf>,
     /// #18314: some file may mount a module the module index cannot read (a
-    /// macro-emitted `mod name;`, a `cfg_attr(.., path = ..)` or an inner
-    /// `#![path]`), so no undeclared file is known to be unmountable.
+    /// `mod name;` spelled in any macro body, so more lexical `mod name;` than
+    /// parsed declarations, a `cfg_attr(.., path = ..)` or an inner
+    /// `#![path]`), so no undeclared file is known to be unmountable. A
+    /// workspace-wide fallback, not per file.
     unreadable_mounts: bool,
     /// Per-file answers, so repeated admissions do not recompute them.
     memo: SyncMemo<BTreeMap<PathBuf, Option<BTreeSet<PathBuf>>>>,
@@ -3640,17 +3642,27 @@ fn root_is_unimportable_target(index: &RustIndex, root: &Path) -> bool {
 /// Whether source text may hold an out-of-line `mod name;`, read lexically
 /// so a declaration inside a macro body counts too.
 fn source_may_declare_file_module(source: &str) -> bool {
+    lexical_file_module_count(source) > 0
+}
+
+/// How many `mod name;` spellings `source` holds lexically (comments and
+/// strings masked), whether or not the module index parsed them. A name
+/// spelled `$name` or `r#name` counts.
+fn lexical_file_module_count(source: &str) -> usize {
     let masked = mask_comments_and_strings(source);
     whole_word_offsets(&masked, "mod")
         .into_iter()
-        .any(|offset| {
+        .filter(|offset| {
             masked.get(offset + "mod".len()..).is_some_and(|rest| {
                 rest.trim_start()
-                    .trim_start_matches(|ch: char| ch.is_alphanumeric() || ch == '_' || ch == '#')
+                    .trim_start_matches(|ch: char| {
+                        ch.is_alphanumeric() || ch == '_' || ch == '#' || ch == '$'
+                    })
                     .trim_start()
                     .starts_with(';')
             })
         })
+        .count()
 }
 
 impl TargetRoots {
@@ -3692,8 +3704,11 @@ impl TargetRoots {
             let compact: String = masked.chars().filter(|ch| !ch.is_whitespace()).collect();
             compact.contains("#![path")
                 || cfg_attr_may_introduce_path(&compact)
-                || (compact.contains("macro_rules!")
-                    && source_may_declare_file_module(&facts.source))
+                // A `mod name;` the module index did not parse sits inside a
+                // macro body (`cfg_if! { .. }`, an external `items! { .. }`,
+                // `macro_rules!`): its edge is unknown, so the file it mounts
+                // looks orphaned.
+                || lexical_file_module_count(&facts.source) > facts.module_declarations.len()
         });
         Self {
             unreadable_mounts,
