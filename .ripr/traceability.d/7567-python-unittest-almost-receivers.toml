@@ -1,0 +1,9 @@
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/verdict_corpus_tests.rs::assert_almost_equal_at_its_default_tolerance_pins_the_value",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/oracles.rs",
+  "crates/ripr/src/analysis/language/python/owners_tests.rs",
+]

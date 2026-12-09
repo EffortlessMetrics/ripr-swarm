@@ -1210,9 +1210,14 @@ the rule; ripr still reports only what the static shape shows.
     Decision 6 accepts for `pytest.approx`, whose default relative
     tolerance of `1e-6` is coarser. A literal `None` in either position
     counts as absent, since `unittest` then uses the default. The
-    receiver must be `self`: `checks.assertAlmostEqual(...)` may be a
-    project helper with its own tolerance, so it stays unrecorded, and
-    `assertNotAlmostEqual` stays unrecorded.
+    call must use a bound instance method of a directly imported stock
+    `unittest.TestCase`. An undecorated test's instance argument can be
+    called `self` or `cls`; zero-argument `super()` on that instance also
+    binds the method. A classmethod receives the class and leaves the
+    inherited assertion unbound. An undefined receiver, an arbitrary helper,
+    a replaced method, or a class or function whose binding cannot be
+    established receives no rule-12 credit (#7567). `assertNotAlmostEqual`
+    stays unrecorded.
 13. **The callable of an exception assertion is called.** In a call
     statement whose last segment is `assertRaises` or `assertRaisesRegex`,
     or `raises` read as `pytest.raises`, the positional argument right

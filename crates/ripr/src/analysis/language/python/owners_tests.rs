@@ -986,15 +986,66 @@ pub(super) struct TestImportContext<'a> {
     pub(super) async_case: bool,
 }
 
+/// The spelling `cls` is a valid instance parameter. A classmethod or
+/// staticmethod cannot obtain TestCase's bound assertion through it or super().
+fn almost_receiver<'a>(
+    context: TestImportContext<'_>,
+    function: &'a ast::StmtFunctionDef,
+    source: &SourceText<'_>,
+) -> Option<&'a str> {
+    if !context.standard_unittest_list
+        || context.subclassed
+        || !function.decorator_list.is_empty()
+        || !source
+            .get(std::ops::Range::<usize>::from(function.range))?
+            .contains("assertAlmostEqual")
+        || context.module_values.binds("super")
+        || !(context.module_values.holds("unittest") || context.module_values.holds("TestCase"))
+    {
+        return None;
+    }
+    let mut positional = function.args.posonlyargs.iter().chain(&function.args.args);
+    let receiver = positional.next()?.def.arg.as_str();
+    if !matches!(receiver, "self" | "cls")
+        || positional.next().is_some()
+        || !function.args.kwonlyargs.is_empty()
+        || function.args.vararg.is_some()
+        || function.args.kwarg.is_some()
+    {
+        return None;
+    }
+    let bindings = super::module_constants::body_bound_names(&function.body)?;
+    if bindings
+        .iter()
+        .any(|name| name == receiver || name == "super")
+        || super::module_constants::assigned_attribute_names(&function.body)
+            .iter()
+            .any(|name| {
+                matches!(
+                    name.as_str(),
+                    "assertAlmostEqual" | "fail" | "failureException" | "__class__"
+                )
+            })
+    {
+        return None;
+    }
+    Some(receiver)
+}
+
 /// Preserve each assertion's native byte position inside the exact test slice.
 fn test_assertions(
     statements: &[Stmt],
     source: &SourceText<'_>,
     test_range: TextRange,
     standard_unittest_list: bool,
+    almost_receiver: Option<&str>,
 ) -> Vec<super::PythonAssertion> {
-    let mut assertions =
-        collect_assertions_from_statements(statements, source, standard_unittest_list);
+    let mut assertions = collect_assertions_from_statements(
+        statements,
+        source,
+        standard_unittest_list,
+        almost_receiver,
+    );
     for assertion in &mut assertions {
         assertion.source_range = assertion.source_range.and_then(|range| {
             (range.start() >= test_range.start() && range.end() <= test_range.end()).then(|| {
@@ -1117,6 +1168,7 @@ pub(super) fn collect_tests_from_statements(
                             &function.args,
                             &function.decorator_list,
                         ),
+                    almost_receiver(import_context, function, source),
                 );
                 // pytest does not parametrize unittest methods; Hypothesis
                 // `@example` rows run only when settings still include
@@ -1266,7 +1318,8 @@ pub(super) fn collect_tests_from_statements(
                     .into_iter()
                     .filter(|name| !generated_inputs.contains(name))
                     .collect();
-                let mut assertions = test_assertions(&function.body, source, function.range, false);
+                let mut assertions =
+                    test_assertions(&function.body, source, function.range, false, None);
                 // pytest does not parametrize unittest methods; Hypothesis
                 // `@example` rows run only when settings still include
                 // `Phase.explicit`.

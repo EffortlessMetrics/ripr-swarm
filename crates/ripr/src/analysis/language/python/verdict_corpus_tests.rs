@@ -1004,17 +1004,35 @@ fn assert_almost_equal_at_its_default_tolerance_pins_the_value() -> Result<(), S
         "self.assertAlmostEqual(fee(10), 30.0)",
         "self.assertAlmostEqual(fee(10), 30.0, places=None)",
         "self.assertAlmostEqual(fee(10), 30.0, None, \"msg\", None)",
-        "cls.assertAlmostEqual(fee(10), 30.0)",
         "super().assertAlmostEqual(fee(10), 30.0)",
     ] {
         assert_eq!(unittest_fee_class(body)?, ExposureClass::Exposed, "{body}");
+    }
+    let instance_named_cls = "import unittest\n\nclass FeeTest(unittest.TestCase):\n    def test_fee(cls):\n        cls.assertAlmostEqual(fee(10), 30.0)\n";
+    assert_eq!(fee_class(instance_named_cls)?, ExposureClass::Exposed);
+    for method in [
+        "def test_fee(self):\n        cls.assertAlmostEqual(fee(10), 30.0)",
+        "@classmethod\n    def test_fee(cls):\n        cls.assertAlmostEqual(fee(10), 30.0)",
+        "@classmethod\n    def test_fee(cls):\n        super().assertAlmostEqual(fee(10), 30.0)",
+        "@staticmethod\n    def test_fee():\n        super().assertAlmostEqual(fee(10), 30.0)",
+        "def test_fee(cls):\n        cls = object()\n        cls.assertAlmostEqual(fee(10), 30.0)",
+        "def test_fee(cls):\n        cls.assertAlmostEqual(fee(10), 30.0, delta=2)",
+        "def assertAlmostEqual(self, *args):\n        pass\n    def test_fee(self):\n        self.assertAlmostEqual(fee(10), 30.0)",
+        "@classmethod\n    def test_fee(cls):\n        try:\n            cls.assertAlmostEqual(fee(10), 30.0)\n        except TypeError:\n            pass",
+    ] {
+        assert_ne!(
+            fee_class(&format!(
+                "import unittest\n\nclass FeeTest(unittest.TestCase):\n    {method}\n"
+            ))?,
+            ExposureClass::Exposed,
+            "{method}"
+        );
     }
     for body in [
         "self.assertAlmostEqual(fee(10), 30.0, places=0)",
         "self.assertAlmostEqual(fee(10), 30.0, delta=100)",
         "self.assertAlmostEqual(fee(10), 30.0, 0)",
         "self.assertAlmostEqual(fee(10), 30.0, None, \"msg\", 100)",
-        "cls.assertAlmostEqual(fee(10), 30.0, places=0)",
         "super().assertAlmostEqual(fee(10), 30.0, delta=100)",
         "checks.assertAlmostEqual(fee(10), 30.0)",
         "self.checks.assertAlmostEqual(fee(10), 30.0)",
