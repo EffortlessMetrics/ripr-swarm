@@ -27,7 +27,7 @@
 //! - the file uses `eval`, `with` or `\u` escapes, or starts with `#!`;
 //! - the call is at module level (the existing `const f = require(..).f`
 //!   reading owns those), has a non-literal or extra argument, is optional,
-//!   or reads `.default` or a computed member.
+//!   spans more than one line, or reads `.default` or a computed member.
 
 use super::tests_extract::{byte_preserving_code_mask, file_is_opaque};
 use oxc_ast::ast::{
@@ -55,7 +55,17 @@ pub(crate) fn hoist_inline_requires(program: &Program<'_>, source: &str) -> Opti
     }
     let mut finder = Finder::default();
     finder.visit_program(program);
-    if finder.binds_require || finder.sites.is_empty() {
+    if finder.binds_require {
+        return None;
+    }
+    // A call spread over several lines would lose its line breaks in the
+    // one-line rewrite and move every later line (#17719); keep it as is.
+    finder.sites.retain(|site| {
+        source
+            .get(site.call.clone())
+            .is_some_and(|call| !call.contains('\n'))
+    });
+    if finder.sites.is_empty() {
         return None;
     }
     // One binding per distinct specifier text, named after its last segment
