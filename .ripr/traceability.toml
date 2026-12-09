@@ -14317,7 +14317,7 @@ tests = [
   "crates/ripr/tests/macro_emitted_owner_name.rs::a_macro_that_emits_a_fn_of_the_owner_name_is_not_exposed",
   "crates/ripr/tests/macro_emitted_owner_name.rs::a_macro_that_emits_a_use_of_another_render_is_not_exposed",
   "crates/ripr/tests/macro_emitted_owner_name.rs::std_and_unrelated_macros_keep_the_credit",
-  "crates/ripr/tests/macro_emitted_owner_name.rs::an_item_producing_test_macro_with_input_keeps_the_credit",
+  "crates/ripr/tests/macro_emitted_owner_name.rs::a_proptest_shaped_macro_stays_unknown_as_before",
   "crates/ripr/src/analysis/syntax/name_scope/tests.rs::item_position_macros_record_the_names_they_may_emit",
   "crates/ripr/src/analysis/classify/call_identity/tests.rs::a_use_import_settles_a_bare_call",
   "crates/ripr/src/analysis/classify/call_identity/tests.rs::a_bare_call_binds_its_own_files_definition_through_use_super_glob",

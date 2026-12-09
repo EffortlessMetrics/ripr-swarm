@@ -206,12 +206,12 @@ share one rule in `analysis/classify/call_identity.rs`:
   that never spells the name bind nothing here. A third-party macro that
   builds the name itself (`paste!`) or one reached only through a glob of
   another module is a residual of this syntax scan. An item-producing test
-  macro with input (`proptest! { #[test] fn p(x in 0..9) { render(x) } }`,
-  `thread_local!`, `rstest!`) is read by its input like any other unseen
-  macro: it binds only a name its input declares after an item keyword, in a
-  `use`, or hands over as a sole argument, so a call of the owner inside such a
-  test body keeps its credit; the same macros with an empty input cannot be
-  told from an emitter and bind any name. The reading follows the
+  macro (`proptest!`, `rstest!`, `thread_local!`) is read by its input like any
+  other unseen macro: it binds only a name its input declares after an item
+  keyword, in a `use`, or hands over as a sole argument, and an empty input
+  binds any name. A `#[test]` declared inside `proptest!` is not read by this
+  scan: the existing macro-generated-test handling already reads a call in it
+  `static_unknown`, unchanged. The reading follows the
   scopes a bare name sees (the body, the first module, then each module a
   `use super::*;` reaches);
 - a test whose every call of the name settles on another definition is not

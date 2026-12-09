@@ -143,10 +143,10 @@ fn std_and_unrelated_macros_keep_the_credit() -> Result<(), String> {
 }
 
 #[test]
-fn an_item_producing_test_macro_with_input_keeps_the_credit() -> Result<(), String> {
-    // `proptest!`-shaped: unseen macro, non-empty input that declares only its
-    // own test fn and never spells `render` as a declaration.
+fn a_proptest_shaped_macro_stays_unknown_as_before() -> Result<(), String> {
+    // A test declared inside an unseen item macro was already withheld by the
+    // macro-generated-test handling; this change neither adds nor lifts that.
     let items = "    proptest! { #[test] fn p(x in 0..9) { assert_eq!(render(x), render(x)); } }\n";
-    assert_eq!(class_of("", items, CALLS)?, ExposureClass::Exposed);
+    assert_eq!(class_of("", items, CALLS)?, ExposureClass::StaticUnknown);
     Ok(())
 }
