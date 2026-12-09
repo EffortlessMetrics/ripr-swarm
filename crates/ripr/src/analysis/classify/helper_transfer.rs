@@ -1567,6 +1567,29 @@ pub(in crate::analysis) fn receivers_are_entry_type(
     entry: &FunctionSummary,
     line: &str,
 ) -> bool {
+    receivers_are_entry_type_with(index, test, entry, line, false)
+}
+
+/// [`receivers_are_entry_type`] for a reader that also reads the UFCS call
+/// `Type::method(&value, ..)` (#18029): only the repo seam arm selector, which
+/// reads that form, opts in. Every other caller keeps the `.method(` reading,
+/// where a UFCS mention leaves the line unproven.
+pub(in crate::analysis) fn receivers_are_entry_type_reading_ufcs(
+    index: &RustIndex,
+    test: &crate::analysis::facts::TestSummary,
+    entry: &FunctionSummary,
+    line: &str,
+) -> bool {
+    receivers_are_entry_type_with(index, test, entry, line, true)
+}
+
+fn receivers_are_entry_type_with(
+    index: &RustIndex,
+    test: &crate::analysis::facts::TestSummary,
+    entry: &FunctionSummary,
+    line: &str,
+    read_ufcs: bool,
+) -> bool {
     let Some(entry_type) = impl_self_type(entry) else {
         return false;
     };
@@ -1584,7 +1607,11 @@ pub(in crate::analysis) fn receivers_are_entry_type(
         })
         .count();
     let dots: Vec<usize> = masked.match_indices(&needle).map(|(at, _)| at).collect();
-    let ufcs = ufcs_call_offsets(&masked, &entry_type, &entry.name);
+    let ufcs = if read_ufcs {
+        ufcs_call_offsets(&masked, &entry_type, &entry.name)
+    } else {
+        Vec::new()
+    };
     if dots.len() + ufcs.len() != mentions || dots.len() + ufcs.len() == 0 {
         return false;
     }
@@ -1598,14 +1625,20 @@ pub(in crate::analysis) fn receivers_are_entry_type(
     }) && ufcs.into_iter().all(|open| {
         // #18029: `Type::method(&value, ..)` passes the receiver first; it
         // must be a value of the entry's own type, as for `value.method(..)`.
-        ufcs_first_argument(&masked, open).is_some_and(|receiver| {
-            named_entry_type(
-                receiver
-                    .trim_start_matches('&')
-                    .trim_start_matches("mut ")
-                    .trim(),
-            )
-        })
+        ufcs_first_argument(&masked, open)
+            .map(strip_borrow_prefix)
+            .is_some_and(|receiver| named_entry_type(receiver))
+    })
+}
+
+/// A UFCS first argument without one leading borrow (`&` or `&mut `): the one
+/// trimming the UFCS gate and the arm reading's receiver read share, so they
+/// cannot disagree on which receiver spelling is read.
+pub(in crate::analysis) fn strip_borrow_prefix(argument: &str) -> &str {
+    let argument = argument.trim();
+    argument.strip_prefix('&').map_or(argument, |rest| {
+        let rest = rest.trim_start();
+        rest.strip_prefix("mut ").map_or(rest, str::trim_start)
     })
 }
 

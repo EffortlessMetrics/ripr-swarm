@@ -3489,11 +3489,7 @@ fn matching_open_parenthesis(masked: &str, close: usize) -> Option<usize> {
 /// constructor call, optionally behind `&`/`&mut`. Anything else (a cast,
 /// a field, a method chain) is not read.
 fn ufcs_receiver(argument: &str) -> Option<&str> {
-    let argument = argument.trim();
-    let argument = argument.strip_prefix('&').map_or(argument, |rest| {
-        let rest = rest.trim_start();
-        rest.strip_prefix("mut ").map_or(rest, str::trim_start)
-    });
+    let argument = super::helper_transfer::strip_borrow_prefix(argument);
     (!argument.is_empty()).then_some(argument)
 }
 

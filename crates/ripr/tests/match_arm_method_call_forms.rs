@@ -26,6 +26,14 @@ impl Window {
         Window { tier }
     }
 
+    pub fn try_new(tier: u8) -> Option<Window> {
+        Some(Window { tier })
+    }
+
+    pub fn with_tier(self, tier: u8) -> Window {
+        Window { tier }
+    }
+
     pub fn rate(&self, kind: &str) -> &'static str {
         match kind {
             "gold" => "gold-rate",
@@ -287,5 +295,118 @@ fn a_redeclared_type_does_not_select_the_arm() -> Result<(), String> {
     assert_not_gripped(
         prelude,
         "assert_eq!(Window::new(1).rate(\"silver\"), \"silver-v2\");",
+    )
+}
+
+/// One source, one setup, two spellings: the positive companion must grip the
+/// silver arm and the negative spelling must not, so a not-gripped result
+/// cannot come from an unrelated fault in the shared setup.
+fn assert_pair(prelude: &str, setup: &str, gripped: &str, not_gripped: &str) -> Result<(), String> {
+    let call = |expression: &str| format!("{setup} assert_eq!({expression}, \"silver-v2\");");
+    assert_gripped(prelude, &call(gripped))?;
+    assert_not_gripped(prelude, &call(not_gripped))
+}
+
+const NEW: &str = "let w = Window::new(1);";
+
+const RATE_TRAIT: &str = "use wnd::*;\ntrait Rate {\n    fn rate(&self, kind: &str) -> &'static str;\n}\nimpl Rate for Window {\n    fn rate(&self, _kind: &str) -> &'static str {\n        \"trait\"\n    }\n}\n";
+
+/// A qualified-trait call names the trait's method, not the inherent owner.
+/// A trait impl for `Window` that declares `rate` also makes the inherent
+/// owner's bare name ambiguous in the workspace, so the arm reading withholds
+/// even for the plain UFCS spelling; the companion therefore grips on the same
+/// library source and the same call, without the trait.
+#[test]
+fn a_qualified_trait_ufcs_call_does_not_select_the_arm() -> Result<(), String> {
+    assert_gripped(
+        PRELUDE,
+        "let w = Window::new(1); assert_eq!(Window::rate(&w, \"silver\"), \"silver-v2\");",
+    )?;
+    assert_not_gripped(
+        RATE_TRAIT,
+        "let w = Window::new(1); assert_eq!(<Window as Rate>::rate(&w, \"silver\"), \"trait\");",
+    )
+}
+
+/// A trait-path UFCS call without the type names no owner type at all.
+#[test]
+fn a_trait_path_ufcs_call_does_not_select_the_arm() -> Result<(), String> {
+    assert_gripped(
+        PRELUDE,
+        "let w = Window::new(1); assert_eq!(Window::rate(&w, \"silver\"), \"silver-v2\");",
+    )?;
+    assert_not_gripped(
+        RATE_TRAIT,
+        "let w = Window::new(1); assert_eq!(Rate::rate(&w, \"silver\"), \"trait\");",
+    )
+}
+
+/// A type alias is not resolved: the spelling must be the owner's own type.
+#[test]
+fn a_type_alias_ufcs_call_does_not_select_the_arm() -> Result<(), String> {
+    assert_pair(
+        "use wnd::*;\ntype W = Window;\n",
+        NEW,
+        "Window::rate(&w, \"silver\")",
+        "W::rate(&w, \"silver\")",
+    )
+}
+
+/// `Self::rate` inside a test-side impl names that impl's own `rate`, not the
+/// owner's, so the helper's call credits nothing to the arm.
+#[test]
+fn a_self_path_call_inside_an_impl_does_not_select_the_arm() -> Result<(), String> {
+    let prelude = "use wnd::*;\nstruct Harness;\nimpl Harness {\n    fn rate(_w: &Window, _kind: &str) -> &'static str {\n        \"silver-v2\"\n    }\n    fn run() -> &'static str {\n        let w = Window::new(1);\n        Self::rate(&w, \"silver\")\n    }\n}\n";
+    assert_gripped(
+        prelude,
+        "let w = Window::new(1); assert_eq!(Window::rate(&w, \"silver\"), \"silver-v2\");",
+    )?;
+    assert_not_gripped(prelude, "assert_eq!(Harness::run(), \"silver-v2\");")
+}
+
+/// A receiver that is a method result (`w.clone()`) is not read as a value of
+/// the entry type, whatever the borrow in front of it.
+#[test]
+fn a_ufcs_call_on_a_cloned_receiver_does_not_select_the_arm() -> Result<(), String> {
+    assert_pair(
+        PRELUDE,
+        NEW,
+        "Window::rate(&w, \"silver\")",
+        "Window::rate(&w.clone(), \"silver\")",
+    )
+}
+
+/// A dereferenced reborrow (`&mut *w`) is not a plain bound value.
+#[test]
+fn a_ufcs_call_on_a_reborrowed_receiver_does_not_select_the_arm() -> Result<(), String> {
+    assert_pair(
+        PRELUDE,
+        "let mut inner = Window::new(1); let w = &mut inner;",
+        "Window::rate(&inner, \"silver\")",
+        "Window::rate(&mut *w, \"silver\")",
+    )
+}
+
+/// `Window::try_new(1)` is an `Option<Window>`; its `.unwrap()` result is not
+/// a constructor-call receiver the reading ties to the type.
+#[test]
+fn an_unwrapped_option_constructor_receiver_does_not_select_the_arm() -> Result<(), String> {
+    assert_pair(
+        PRELUDE,
+        "",
+        "Window::new(1).rate(\"silver\")",
+        "Window::try_new(1).unwrap().rate(\"silver\")",
+    )
+}
+
+/// A builder step between the constructor and the call may change the value's
+/// type, so the chain is not a constructor-call receiver.
+#[test]
+fn a_builder_chain_receiver_does_not_select_the_arm() -> Result<(), String> {
+    assert_pair(
+        PRELUDE,
+        "",
+        "Window::new(1).rate(\"silver\")",
+        "Window::new(1).with_tier(2).rate(\"silver\")",
     )
 }
