@@ -11,8 +11,8 @@
 //! the same answer again, so the scan would have taken the same path to the
 //! same result; any difference recomputes from source.
 //!
-//! The file name is a SHA-256 over the text and the name inputs, so only the
-//! same inputs find an entry; the analyzer identity and the semantic payload
+//! The file name is a SHA-256 over the analyzer identity, the text and the
+//! name inputs, so only the same build and inputs find an entry; the analyzer identity and the semantic payload
 //! digest must also match, and the recorded questions must replay. Entries are written
 //! once and never rewritten: a context change that invalidates a stored trace
 //! recomputes without storing, so an existing cache file never changes bytes
@@ -75,8 +75,27 @@ impl MacroSiteScanEnvelope {
 }
 
 /// The name an entry for `source` scanned with these name inputs is stored
-/// under: a SHA-256 over a length-framed encoding of all of them.
+/// under by this build: a SHA-256 over a length-framed encoding of the
+/// analyzer identity and all of them. The identity is part of the name so a
+/// rebuilt or upgraded ripr writes its own entry instead of finding the old
+/// build's file in place, which it can neither read nor (write-once) replace.
 pub(crate) fn macro_site_scan_key(
+    source: &str,
+    packages: &[&str],
+    trusted: &[&str],
+    singleton_names: &[&str],
+) -> String {
+    macro_site_scan_key_for(
+        crate::build_identity::cache_identity(),
+        source,
+        packages,
+        trusted,
+        singleton_names,
+    )
+}
+
+fn macro_site_scan_key_for(
+    analyzer_identity: &str,
     source: &str,
     packages: &[&str],
     trusted: &[&str],
@@ -88,6 +107,7 @@ pub(crate) fn macro_site_scan_key(
         hasher.update(bytes);
     };
     frame(MACRO_SITE_SCAN_DIGEST_DOMAIN.as_bytes());
+    frame(analyzer_identity.as_bytes());
     frame(source.as_bytes());
     for list in [packages, trusted, singleton_names] {
         frame(&(list.len() as u64).to_le_bytes());

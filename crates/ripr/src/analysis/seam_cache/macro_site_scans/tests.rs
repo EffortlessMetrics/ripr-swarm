@@ -112,3 +112,31 @@ fn the_key_separates_text_and_every_name_input() {
     assert_ne!(base, macro_site_scan_key("ab", &["c", "d"], &[], &[]));
     assert_eq!(base, macro_site_scan_key("ab", &["c"], &[], &[]));
 }
+
+#[test]
+fn a_new_build_stores_and_hits_beside_an_older_builds_entry() -> Result<(), String> {
+    let dir = scratch("rebuild")?;
+    let cache = RepoMacroSiteScanCache::at_dir(dir.clone());
+    let source = "fn main() {}";
+    // What an earlier build left under its own name.
+    let old_key = macro_site_scan_key_for("another-build", source, &[], &[], &[]);
+    let envelope = MacroSiteScanEnvelope {
+        payload_digest: None,
+        macro_site_scan_cache_schema_version: MACRO_SITE_SCAN_CACHE_SCHEMA_VERSION.to_owned(),
+        analyzer_version: "another-build".to_owned(),
+        scan: scan(),
+    };
+    let bytes = encode_integrity_body_compact(&envelope, envelope.expected_digest()?)?;
+    std::fs::write(cache.entry_path(&old_key), &bytes).map_err(|error| error.to_string())?;
+    let key = macro_site_scan_key(source, &[], &[], &[]);
+    let before = cache.load(&key);
+    cache.store_new(&key, &scan())?;
+    let after = cache.load(&key);
+    let old_bytes = std::fs::read(cache.entry_path(&old_key)).map_err(|error| error.to_string())?;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_ne!(key, old_key, "the build identity is part of the entry name");
+    assert_eq!(before, None);
+    assert_eq!(after, Some(scan()), "the new build's store is served");
+    assert_eq!(old_bytes, bytes, "the older entry is left as it was");
+    Ok(())
+}
