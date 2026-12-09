@@ -30142,6 +30142,7 @@ __version__ = version = '1.0'\n",
     for expected in [
         "are not in the working-tree diff",
         "crates/alpha/src/ignored_gen.rs",
+        "src/pkg/mentions.py",
         "git add -f -N <path>",
     ] {
         if !dirty.contains(expected) {
@@ -30173,13 +30174,19 @@ __version__ = version = '1.0'\n",
         .as_array()
         .cloned()
         .unwrap_or_default();
-    if !dirty_ignored
-        .iter()
-        .any(|path| path == "crates/alpha/src/ignored_gen.rs")
-    {
-        return Err(format!(
-            "worktree JSON must name the ignored source; got:\n{dirty_report}"
-        ));
+    for expected in ["crates/alpha/src/ignored_gen.rs", "src/pkg/mentions.py"] {
+        if !dirty_ignored.iter().any(|path| path == expected) {
+            return Err(format!(
+                "worktree JSON must name the ignored source {expected}; got:\n{dirty_report}"
+            ));
+        }
+    }
+    for generated in ["src/pkg/_version.py", "crates/alpha/src/proto_out.rs"] {
+        if dirty_ignored.iter().any(|path| path == generated) {
+            return Err(format!(
+                "worktree JSON must not name the generator-marked ignored file {generated}; got:\n{dirty_report}"
+            ));
+        }
     }
     if dirty_ignored.iter().any(|path| {
         path.as_str()
