@@ -1334,30 +1334,52 @@ fn a_missing_test_script_cannot_take_a_file() {
 
 #[test]
 fn manifest_names_an_unrecognised_runner_only_without_a_recognised_one() {
-    let cases: [(&str, Option<&str>); 9] = [
-        (r#"{"devDependencies":{"uvu":"^0.5.0"}}"#, Some("uvu")),
-        (r#"{"scripts":{"test":"c8 uvu tests"}}"#, Some("uvu")),
+    let cases: [(&str, Option<&str>); 20] = [
+        (r#"{"devDependencies":{"qunit":"^2"}}"#, Some("qunit")),
+        (r#"{"scripts":{"test":"c8 zora tests"}}"#, Some("zora")),
         (
             r#"{"devDependencies":{"@playwright/experimental-ct-react":"1"}}"#,
             Some("@playwright/experimental-ct-react"),
         ),
         (
-            r#"{"scripts":{"test":"node_modules/.bin/tape t/*.js"}}"#,
-            Some("tape"),
+            r#"{"scripts":{"test":"node_modules/.bin/qunit t/*.js"}}"#,
+            Some("qunit"),
         ),
+        // Runners ripr already models never downgrade.
+        (r#"{"devDependencies":{"uvu":"^0.5.0"}}"#, None),
+        (r#"{"scripts":{"test":"c8 uvu tests"}}"#, None),
+        (r#"{"devDependencies":{"tape":"5"}}"#, None),
+        (r#"{"devDependencies":{"@playwright/test":"1"}}"#, None),
+        (r#"{"devDependencies":{"cypress":"13"}}"#, None),
+        (r#"{"devDependencies":{"jasmine":"5"}}"#, None),
+        (r#"{"devDependencies":{"tap":"18"}}"#, None),
+        (r#"{"devDependencies":{"@tapjs/core":"1"}}"#, None),
         // A recognised runner beside it may own the reaching tests.
-        (r#"{"devDependencies":{"uvu":"1","jest":"29"}}"#, None),
+        (r#"{"devDependencies":{"qunit":"1","jest":"29"}}"#, None),
         (
-            r#"{"scripts":{"test":"node --test"},"devDependencies":{"uvu":"1"}}"#,
+            r#"{"scripts":{"test":"node --test"},"devDependencies":{"qunit":"1"}}"#,
             None,
         ),
-        // `@types/node` is typings, not a runner.
+        // `@types/node` is typings, not a runner, and must not hide a
+        // recognised runner named only by the test script (or add one).
         (
-            r#"{"devDependencies":{"uvu":"1","@types/node":"20"}}"#,
-            Some("uvu"),
+            r#"{"devDependencies":{"qunit":"1","@types/node":"20"}}"#,
+            Some("qunit"),
+        ),
+        (
+            r#"{"scripts":{"test":"vitest run"},"devDependencies":{"@types/node":"20","qunit":"1"}}"#,
+            None,
+        ),
+        (
+            r#"{"devDependencies":{"@vitest/coverage-v8":"1","qunit":"1"}}"#,
+            None,
+        ),
+        (
+            r#"{"devDependencies":{"@jest/globals":"29","zora":"1"}}"#,
+            None,
         ),
         // Free text is not evidence.
-        (r#"{"description":"uvu tests"}"#, None),
+        (r#"{"description":"qunit tests"}"#, None),
         ("not json", None),
     ];
     for (manifest, expected) in cases {

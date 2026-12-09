@@ -11523,7 +11523,7 @@ pub(crate) fn classify_resolved_owner(
     // caller, not an assertion in an unresolved callback.
     // #16962: an unrecognised runner's reach is likewise unresolved, not an
     // assertion in a callback.
-    let private_reach_unknown = matches!(class, ExposureClass::StaticUnknown)
+    let unmodelled_reach_unknown = matches!(class, ExposureClass::StaticUnknown)
         && (private_member_unknown || unrecognized_runner_unknown);
     let unresolved_callback_unknown = matches!(class, ExposureClass::StaticUnknown)
         && !private_member_unknown
@@ -12141,7 +12141,7 @@ pub(crate) fn classify_resolved_owner(
             vec![StopReason::InfectionEvidenceUnknown]
         } else if static_unknown_by_mock {
             vec![StopReason::StaticProbeUnknown]
-        } else if private_reach_unknown {
+        } else if unmodelled_reach_unknown {
             vec![StopReason::TransitiveReachUnresolved]
         } else if unresolved_callback_unknown || loop_count_unknown {
             vec![StopReason::GapEvidenceUnresolved]
@@ -15361,7 +15361,7 @@ pub(crate) fn cross_module_fan_in_limit_missing(owner: &TypeScriptOwner) -> Stri
 /// recognise (#16962, RIPR-SPEC-0243).
 pub(crate) fn unrecognized_runner_missing(owner: &TypeScriptOwner, runner: &str) -> String {
     format!(
-        "This package's tests run under `{runner}`, which ripr does not recognise (recognised: Jest, Vitest, Bun, Mocha, Ava, `node --test`), so whether a test reaches `{}` is not established either way; run the suite or inspect its test files by hand.",
+        "This package's tests run under `{runner}`, which ripr does not recognise (recognised: Jest, Vitest, Bun, Mocha, Ava, `node --test`, and the runners ripr reads such as uvu, tape, tap and Playwright), so whether a test reaches `{}` is not established either way; run the suite or inspect its test files by hand.",
         owner.name
     )
 }
