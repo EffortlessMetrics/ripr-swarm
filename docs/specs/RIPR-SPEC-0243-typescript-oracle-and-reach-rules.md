@@ -2781,9 +2781,11 @@ the masker.
     Adopted: for a changed side-effect call (a probe whose
     change is to what the owner's call sends), an assertion whose observed
     expression ends in `.mock.callCount()` or `.mock.calls.length`, or in the
-    bounded Sinon spy forms `.callCount`, `.callCount()` and
-    `.getCalls().length` (any receiver; no `.mock` segment exists to bind, so
-    the rule fails closed),
+    bounded Sinon/Jasmine spy forms `.callCount`, `.callCount()`,
+    `.getCalls().length`, `.args.length` and `.calls.count()` (#13766; any receiver; no `.mock` segment exists to bind, so
+    the rule fails closed; `.args.length` needs a receiver that is not a
+    one-call record such as `firstCall`, `lastCall` or `getCall(n)`, whose
+    `args.length` is that call's arity),
     including optional chains, literal computed keys, and unambiguously bound
     callback-local `const` aliases of those paths, counts calls and reads
     `mock_expectation` / weak (#10174),
@@ -2805,7 +2807,7 @@ the masker.
     pins do not trigger repeated whole-test parsing. Mutable, destructured,
     outer-scope and ambiguous aliases, dynamic keys within the count
     suffix, arithmetic on a count, and other count APIs (for example Sinon
-    `spy.args.length` or `calledOnce`) retain their existing reading; they are
+    `calledOnce`) retain their existing reading; they are
     not covered by this bounded recognizer. A Sinon-named receiver that is
     merely a plain counter with a `callCount` member also loses argument credit,
     a deliberate miss rather than wrong credit. Ambiguous alias spellings and a

@@ -3398,8 +3398,9 @@ pub(crate) fn mock_call_count_assertions(test: &TypeScriptTest) -> Vec<bool> {
     .unwrap_or(fallback)
 }
 
-/// `<path>.mock.callCount()`, `<path>.mock.calls.length` or a sinon-style
-/// `<path>.callCount` / `.callCount()` / `.getCalls().length` on a plain
+/// `<path>.mock.callCount()`, `<path>.mock.calls.length` or a sinon/jasmine-style
+/// `<path>.callCount` / `.callCount()` / `.getCalls().length` / `.args.length` /
+/// `.calls.count()` on a plain
 /// identifier path (no optional chaining, indexing or alias). Used only
 /// when the parse worker refuses, so a worker failure cannot restore the
 /// exact argument credit this demotion exists to withhold.
@@ -3411,6 +3412,12 @@ fn is_mock_call_count_expression(text: &str) -> bool {
         .or_else(|| text.strip_suffix(".callCount()"))
         .or_else(|| text.strip_suffix(".callCount"))
         .or_else(|| text.strip_suffix(".getCalls().length"))
+        .or_else(|| {
+            text.strip_suffix(".args.length").filter(|receiver| {
+                !is_single_call_record(receiver.rsplit('.').next().unwrap_or(receiver))
+            })
+        })
+        .or_else(|| text.strip_suffix(".calls.count()"))
     else {
         return false;
     };
@@ -3620,6 +3627,21 @@ fn mock_count_suffix(path: &[MockCountPart]) -> bool {
         || matches!(path, [.., Property(count)] if count == "callCount")
         || matches!(path, [.., Property(count), Call] if count == "callCount")
         || matches!(path, [.., Property(calls), Call, Property(length)] if calls == "getCalls" && length == "length")
+        // Sinon `spy.args.length` and Jasmine `spy.calls.count()` (#13766).
+        || matches!(path, [.., Property(receiver), Property(args), Property(length)]
+            if args == "args" && length == "length" && !is_single_call_record(receiver))
+        || matches!(path, [.., Property(calls), Property(count), Call] if calls == "calls" && count == "count")
+}
+
+/// Sinon's one-call records (`spy.firstCall.args.length`): their `args.length`
+/// is one call's arity, which discriminates an added or dropped argument, not
+/// a call count (#13766). A `getCall(n)` / `mostRecent()` receiver ends in a
+/// call, so the `args.length` rule above never matches it.
+fn is_single_call_record(receiver: &str) -> bool {
+    matches!(
+        receiver,
+        "firstCall" | "secondCall" | "thirdCall" | "lastCall"
+    )
 }
 
 /// Retain a bounded suffix, rather than refusing long receiver paths and
