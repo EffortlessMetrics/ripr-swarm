@@ -750,7 +750,7 @@ impl WithheldMacroBindings {
             &assertion_context_macros(),
             &drop_in_verified,
         ) {
-            let binary = *binary_root.get_or_init(|| members.is_binary_target_root(path));
+            let binary = *binary_root.get_or_init(|| members.is_non_importable_target_root(path));
             let local_root = if binary {
                 Some(path)
             } else {
@@ -3758,6 +3758,9 @@ impl TargetRoots {
         self.binary_roots(file, index)
     }
 
+    /// The roots of a file whose every crate is one nothing can depend on: a
+    /// binary, or an integration test, bench or example (#17106). Even an
+    /// exported macro there stays in those crates.
     fn binary_roots(&self, file: &Path, index: &RustIndex) -> Option<BTreeSet<PathBuf>> {
         if self.disabled || self.is_mounted(file) {
             return None;
@@ -3771,7 +3774,7 @@ impl TargetRoots {
                 && context
                     .roots
                     .iter()
-                    .all(|root| index.member_crates.is_binary_target_root(root)))
+                    .all(|root| index.member_crates.is_non_importable_target_root(root)))
             .then_some(context.roots)
         });
         self.binary_macro_roots
@@ -5934,6 +5937,7 @@ impl OwnerReturnPin {
                                 changed_line,
                                 &probe.expression,
                                 probe.before.as_deref(),
+                                (probe.location.column > 1).then_some(probe.location.column),
                             )
                         })?
                 }
@@ -9993,6 +9997,7 @@ fn closed_guard_return(
     changed_line: usize,
     expression: &str,
     before: Option<&str>,
+    column: Option<usize>,
 ) -> Option<ReturnPathGate> {
     let (expression, before) = (expression.trim(), before?.trim());
     let value = |text: &str| !text.trim().is_empty() && !text.contains([';', '{', '}']);
@@ -10015,13 +10020,31 @@ fn closed_guard_return(
     // #15274: a value arm of a one-line tail `if` (`if c { None } else
     // { Some(0) }`) is read like the same arm on a line of its own, when the
     // line spells the value exactly once, so the old line is unambiguous.
-    let inline_arm = !returned(expression)
-        && super::flow::inline_tail_if_has_arm(after, &statement)
-        && after.matches(statement.as_str()).count() == 1;
-    if after.trim() != statement && !inline_arm {
+    // #17463: when the value repeats on the line (`if v > top { v } else { v
+    // }`), the producer's arm column places the changed one instead.
+    let inline_arm =
+        !returned(expression) && super::flow::inline_tail_if_has_arm(after, &statement);
+    let arm_at = if !inline_arm {
+        None
+    } else if after.matches(statement.as_str()).count() == 1 {
+        after.find(statement.as_str())
+    } else {
+        column.and_then(|column| {
+            let at = after.char_indices().nth(column.checked_sub(1)?)?.0;
+            after[at..].starts_with(statement.as_str()).then_some(at)
+        })
+    };
+    if after.trim() != statement && arm_at.is_none() {
         return None;
     }
-    let old_line = after.replacen(&statement, &old_statement, 1);
+    let old_line = match arm_at {
+        Some(at) => format!(
+            "{}{old_statement}{}",
+            &after[..at],
+            &after[at + statement.len()..]
+        ),
+        None => after.replacen(&statement, &old_statement, 1),
+    };
     let change = super::owner_value::ClosedChange::read(body, name, changed_line, &old_line)?;
     Some(ReturnPathGate::ClosedGuardReturn { change, old_line })
 }
@@ -10038,7 +10061,7 @@ pub(in crate::analysis) fn closed_guard_return_reads(
     before: Option<&str>,
 ) -> bool {
     expression.trim_start().starts_with("return ")
-        && closed_guard_return(body, name, changed_line, expression, before).is_some()
+        && closed_guard_return(body, name, changed_line, expression, before, None).is_some()
 }
 
 /// Whether the owner's return value can only have come through the changed
@@ -18224,6 +18247,13 @@ pub(super) fn unit_struct_value(
                             .strip_suffix('(')
                             .is_some_and(|call| call.trim_end().ends_with("Box::new"))
                             && after.starts_with(')'))
+                        // #17538: a test module's `use super::name;` in the
+                        // declaring file. With the one workspace declaration
+                        // and every other spelling inert, `super::name` can
+                        // only be that struct; it names no new item.
+                        || (file.as_path() == test_file
+                            && after.starts_with(';')
+                            && is_plain_super_import(before))
                 }
                 _ => false,
             };
@@ -18233,6 +18263,29 @@ pub(super) fn unit_struct_value(
         }
     }
     declared_in_test_file == 1
+}
+
+/// Whether the masked text `before` a name ends in exactly `use super::` (no
+/// `pub`, braces, rename or longer path): the import statement
+/// `use super::name;` once the caller has seen the `;` after the name.
+fn is_plain_super_import(before: &str) -> bool {
+    let Some(head) = before.strip_suffix("::") else {
+        return false;
+    };
+    let Some(head) = head.trim_end().strip_suffix("super") else {
+        return false;
+    };
+    let Some(head) = head.trim_end().strip_suffix("use") else {
+        return false;
+    };
+    // `use` is a whole word that starts a statement or item.
+    head.is_empty()
+        || head
+            .trim_end()
+            .chars()
+            .next_back()
+            .is_none_or(|ch| matches!(ch, ';' | '{' | '}' | ']'))
+            && head.chars().next_back().is_some_and(char::is_whitespace)
 }
 
 /// Whether bare `name` in the test's module is a variant of the one workspace enum
