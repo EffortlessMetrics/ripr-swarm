@@ -722,3 +722,35 @@ fn given_a_raises_block_when_an_assert_follows_the_raising_statement_then_it_is_
     let before = "    with pytest.raises(ZeroDivisionError):\n        value = 3\n        assert f(3) == 21\n        1 / 0\n";
     assert_eq!(strong_exact_count("import pytest\n", before), 1);
 }
+
+#[test]
+fn given_a_raises_block_when_the_first_raising_statement_is_compound_then_its_asserts_are_not_read()
+{
+    // #17971 review: a raise nested in the first compound statement ends the
+    // block there, so the assert after it in the same body never runs.
+    for body in [
+        "        if True:\n            1 / 0\n            assert f(3) == 21\n",
+        "        with open('x'):\n            1 / 0\n            assert f(3) == 21\n",
+        "        try:\n            1 / 0\n            assert f(3) == 21\n        finally:\n            pass\n",
+        "        for _ in range(1):\n            1 / 0\n            assert f(3) == 21\n",
+    ] {
+        let source = format!("    with pytest.raises(ZeroDivisionError):\n{body}");
+        assert_eq!(strong_exact_count("import pytest\n", &source), 0, "{body}");
+    }
+}
+
+#[test]
+fn given_a_raises_block_when_a_binding_can_raise_then_it_ends_the_read_prefix() {
+    // `d[5] = 1` can raise IndexError and `x = y` can raise NameError.
+    for line in [
+        "        d[5] = 1\n",
+        "        x = y\n",
+        "        x: int = y\n",
+    ] {
+        let source =
+            format!("    with pytest.raises(IndexError):\n{line}        assert f(3) == 21\n");
+        assert_eq!(strong_exact_count("import pytest\n", &source), 0, "{line}");
+    }
+    let literal = "    with pytest.raises(IndexError):\n        x = 3\n        y: int = 4\n        assert f(3) == 21\n";
+    assert_eq!(strong_exact_count("import pytest\n", literal), 1);
+}

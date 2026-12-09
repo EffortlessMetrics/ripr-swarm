@@ -1618,7 +1618,10 @@ mutant calibrates the rule; ripr reports only the static shape.
     the failure is swallowed or required; an unbounded exception type keeps
     them as unresolved oracles. Under a `raises` of another type only the
     statements up to the first one that can raise are read, since later ones
-    never run (#17971). Other context managers (`open`, `patch`) are read
+    never run; only `pass` and binding a literal to plain names count as unable
+    to raise, and when the first statement that can raise is compound
+    (`if`, `for`, `while`, `try`, `with`, `match`, a definition) none of its
+    nested assertions are read (#17971). Other context managers (`open`, `patch`) are read
     in full. The `else` and `finally` blocks
     are still read. A swallowed or dead assertion cannot notice a change, so
     it must not credit one (`py-trap-dead-branch`,
