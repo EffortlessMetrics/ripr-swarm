@@ -259,6 +259,14 @@ fn workspace_and_direct_adapter_use_the_same_scoped_declarations() -> Result<(),
     let policy = OraclePolicy::default();
     let diff = adapter.analyze_diff(&options, &policy, &[changed("p_test.go")])?;
     let repo = adapter.analyze_repo(&options, &policy)?;
+    let limited = adapter.analyze_diff(&options, &policy, &[changed("damaged_test.go")])?;
+    assert_eq!(limited.skipped_files, 1);
+    assert!(limited.limitations.iter().any(|l| {
+        l.affected_items.is_none()
+            && l.bounded_detail
+                .as_deref()
+                .is_some_and(|s| s.contains("1 top-level"))
+    }));
     assert!(diff.limitations.iter().any(|l| {
         l.bounded_detail
             .as_ref()

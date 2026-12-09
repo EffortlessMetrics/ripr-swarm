@@ -288,3 +288,54 @@ func ExampleWrongResult() int {return 1}
     );
     Ok(())
 }
+
+#[test]
+fn last_comment_group_follows_go_example_output_rules() -> Result<(), String> {
+    use declarations::ExampleOutput;
+    let source = r#"package p
+func Example_block() { /* Unordered output: B
+A */ }
+func Example_inline() {
+  println("x") // explanation
+  // Output: x
+}
+func Example_merged() {
+  // explanation
+  // Output: ignored
+}
+func Example_directive() {
+  //go:noinline
+  // Output: x
+}
+func Example_earlier() {
+  // Output: x
+  println("x")
+}
+"#;
+    let FileResult::Discovered(facts) = discover("demo_test.go", source)? else {
+        return Err("missing examples".into());
+    };
+    assert_eq!(facts.rows.len(), 5);
+    for (row, expected) in facts.rows.iter().zip([
+        Some((true, "B\nA\n")),
+        Some((false, "x\n")),
+        None,
+        Some((false, "x\n")),
+        Some((false, "x\n")),
+    ]) {
+        let Kind::Example(output) = &row.kind else {
+            return Err("wrong declaration kind".into());
+        };
+        let got = match output {
+            ExampleOutput::Directive {
+                unordered,
+                expected,
+                ..
+            } => Some((*unordered, expected.as_str())),
+            ExampleOutput::Absent => None,
+            ExampleOutput::Unresolved(_) => return Err("unexpected limited comment group".into()),
+        };
+        assert_eq!(got, expected, "{}", row.name);
+    }
+    Ok(())
+}
