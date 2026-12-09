@@ -2972,6 +2972,8 @@ fn test_body_after_header(text: &str) -> Option<&str> {
 
 mod constructor_rows;
 
+pub(in crate::analysis::language::python) use constructor_rows::construction_runs_owner;
+
 #[cfg(test)]
 mod numeric_coercion_tests;
 
