@@ -170,3 +170,7 @@ fn read_files(root: &Path) -> Result<BTreeMap<String, Vec<u8>>, SelectionError> 
 fn read_files(_: &Path) -> Result<BTreeMap<String, Vec<u8>>, SelectionError> {
     Err(SelectionError::Io(std::io::ErrorKind::Unsupported))
 }
+
+#[cfg(all(test, unix))]
+#[path = "workspace_tests.rs"]
+mod tests;

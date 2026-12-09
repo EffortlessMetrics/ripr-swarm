@@ -189,3 +189,81 @@ pub(super) fn damage_in_body(node: Node<'_>) -> bool {
             .children(&mut node.walk())
             .all(|child| child == body || !child.has_error())
 }
+
+/// Recover independent statements only if every damaged statement is a direct
+/// Run call with damage inside a delimited callback body. Its intact parameter
+/// must shadow the outer parameter: malformed code inside this skipped closure
+/// cannot then reassign the outer binding. Every edge enclosing the damage is checked.
+pub(super) fn damaged_test_callbacks(
+    function: Node<'_>,
+    source: &str,
+) -> Option<Vec<Range<usize>>> {
+    if function.kind() != "function_declaration" {
+        return None;
+    }
+    let parameter = single_name(function.child_by_field_name("parameters")?)?;
+    let name = &source[parameter.byte_range()];
+    let body = damaged_child(function, "block")?;
+    let statements = damaged_child(body, "statement_list")?;
+    let mut result = Vec::new();
+    for stmt in statements
+        .children(&mut statements.walk())
+        .filter(Node::has_error)
+    {
+        if stmt.kind() != "expression_statement" {
+            return None;
+        }
+        let call = damaged_child(stmt, "call_expression")?;
+        let args = damaged_child(call, "argument_list")?;
+        let function = call.child_by_field_name("function")?;
+        let operand = function.child_by_field_name("operand")?;
+        let field = function.child_by_field_name("field")?;
+        if function.kind() != "selector_expression"
+            || operand.kind() != "identifier"
+            || &source[operand.byte_range()] != name
+            || &source[field.byte_range()] != "Run"
+        {
+            return None;
+        }
+        let literal = damaged_child(args, "func_literal")?;
+        let params = literal.child_by_field_name("parameters")?;
+        if &source[single_name(params)?.byte_range()] != name {
+            return None;
+        }
+        let inner = damaged_child(literal, "block")?;
+        let first = inner.child(0)?;
+        let last = inner.child(inner.child_count().checked_sub(1)?)?;
+        if first.kind() != "{" || first.is_missing() || last.kind() != "}" || last.is_missing() {
+            return None;
+        }
+        result.push(literal.byte_range());
+        if result.len() > MAX_REGIONS {
+            return None;
+        }
+    }
+    (!result.is_empty()).then_some(result)
+}
+
+fn damaged_child<'a>(parent: Node<'a>, kind: &str) -> Option<Node<'a>> {
+    let mut cursor = parent.walk();
+    let mut damaged = parent.children(&mut cursor).filter(Node::has_error);
+    let child = damaged.next()?;
+    (child.kind() == kind && damaged.next().is_none()).then_some(child)
+}
+
+fn single_name(parameters: Node<'_>) -> Option<Node<'_>> {
+    let mut cursor = parameters.walk();
+    let mut items = parameters
+        .named_children(&mut cursor)
+        .filter(|n| n.kind() != "comment");
+    let parameter = items.next()?;
+    if items.next().is_some() || parameter.kind() != "parameter_declaration" {
+        return None;
+    }
+    let mut cursor = parameter.walk();
+    let mut names = parameter
+        .children_by_field_name("name", &mut cursor)
+        .filter(|n| n.kind() == "identifier");
+    let name = names.next()?;
+    names.next().is_none().then_some(name)
+}

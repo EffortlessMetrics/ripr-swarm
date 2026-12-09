@@ -280,7 +280,7 @@ func ExampleWrongResult() int {return 1}
     assert_eq!(expected, "B\nA\n");
     assert!(unordered);
     assert_eq!(actual.rows[3].kind, Kind::Example(ExampleOutput::Absent));
-    assert_eq!(actual.schema_version, 1);
+    assert_eq!(actual.schema_version, 2);
     assert!(!actual.project_revision.is_empty() && !actual.source_digest.is_empty());
     assert_eq!(
         FileResult::Discovered(actual),
@@ -344,3 +344,6 @@ func Example_earlier() {
     }
     Ok(())
 }
+
+#[path = "subtest_tests.rs"]
+mod subtest_tests;

@@ -38,6 +38,7 @@ crates/ripr/src/**|tree_sitter::|#6352: native Go syntax types belong inside the
 !crates/ripr/src/analysis/language/go/parser.rs|tree_sitter::|#6352: private parser boundary
 !crates/ripr/src/analysis/language/go/declarations.rs|tree_sitter::|#6425: bounded top-level declarations inside the private Go adapter
 !crates/ripr/src/analysis/language/go/declarations/example_output.rs|tree_sitter::|#6425: example comment spans inside the private Go adapter
+!crates/ripr/src/analysis/language/go/declarations/subtests.rs|tree_sitter::|#6432: bounded registration-tree projection inside the private Go adapter
 !crates/ripr/src/analysis/language/go/scope.rs|tree_sitter::|#6425: reuse the bounded file tree for lexical projection
 !crates/ripr/src/analysis/language/go/imports.rs|tree_sitter::|#6406: project import specs inside the private Go adapter
 !crates/ripr/src/analysis/language/go/scope/project.rs|tree_sitter::|#6409: bounded lexical projection inside the Go adapter

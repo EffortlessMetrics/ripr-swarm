@@ -16,6 +16,7 @@ pub(super) fn collect<'s>(
                 ..Block::default()
             }],
             damage: Vec::new(),
+            damaged_callbacks: Default::default(),
             ambiguous_keys: BTreeSet::new(),
             incomplete_package: false,
             uses: BTreeSet::new(),
@@ -43,7 +44,15 @@ pub(super) fn collect<'s>(
                 _ => false,
             };
             package_seen |= node.kind() == "package_clause" && !node.has_error();
-            if !legal_item || node.has_error() {
+            if legal_item
+                && node.has_error()
+                && let Some(callbacks) = super::super::parser::damaged_test_callbacks(node, source)
+            {
+                collector
+                    .facts
+                    .damaged_callbacks
+                    .insert(node.start_byte(), callbacks);
+            } else if !legal_item || node.has_error() {
                 collector.damaged_item(node);
                 if !legal_item {
                     collector.facts.incomplete_package = true;
@@ -53,6 +62,14 @@ pub(super) fn collect<'s>(
                 }
                 continue;
             }
+        } else if node.kind() == "func_literal" && node.has_error() {
+            // Only a top-level function with isolated, independently scoped
+            // callback bodies reaches this branch. Never inspect its damaged closure.
+            collector.facts.damage.push(node.byte_range());
+            if collector.facts.damage.len() > super::parser::MAX_REGIONS {
+                return Err(Limit::Regions);
+            }
+            continue;
         }
         let block = collector.visit(node, parent);
         if matches!(
