@@ -4843,6 +4843,140 @@ fn table_and_builder_lines_skip_computed_arguments() {
 }
 
 #[test]
+fn escaped_char_literals_are_one_value_with_no_digits_read_from_inside() {
+    // #17997: `scalar_values` assumed every `'\..'` literal closes three
+    // characters in, so `'\u{2C}'` fell through and its `2` was read as an
+    // input, and `'\x41'` was dropped.
+    let strings = |values: &[&str]| values.iter().map(|v| (*v).to_string()).collect::<Vec<_>>();
+    assert_eq!(scalar_values("'\\u{2C}'"), strings(&["'\\u{2C}'"]));
+    assert_eq!(scalar_values("'\\x41'"), strings(&["'\\x41'"]));
+    assert_eq!(
+        spelled_scalar_values("('\\u{2C}', 7, true),"),
+        strings(&["'\\u{2C}'", "7", "true"])
+    );
+    // Controls: the short escapes, a plain char, an escaped quote and a
+    // lifetime keep their old reading.
+    assert_eq!(scalar_values("'\\n'"), strings(&["'\\n'"]));
+    assert_eq!(scalar_values("'\\''"), strings(&["'\\''"]));
+    assert_eq!(scalar_values("','"), strings(&["','"]));
+    assert_eq!(scalar_values("'a"), Vec::<String>::new());
+}
+
+#[test]
+fn a_row_array_inside_a_lowercase_wrapper_is_not_a_table_row() {
+    // #17997: `looks_like_table_row` matched any line holding `[(`.
+    assert!(!looks_like_table_row(
+        "normalize(&[(10, true), (20, false)]);"
+    ));
+    assert!(!looks_like_table_row("let r = normalize(&[(10, true)]);"));
+    assert!(!looks_like_table_row("let r = rows[(1, 2)];"));
+    assert!(!looks_like_table_row(
+        "let a = [(1, 2)]; let b = f(&[(3, 4)]);"
+    ));
+    // Plain rows, a `vec!` table, a loop over an array and a constructor
+    // wrapper keep reading as rows.
+    assert!(looks_like_table_row("(10, true),"));
+    assert!(looks_like_table_row(
+        "let rows = [(10, true), (20, false)];"
+    ));
+    assert!(looks_like_table_row("let rows = vec![(10, true)];"));
+    assert!(looks_like_table_row("for (n, ok) in [(10, true)] {"));
+    assert!(looks_like_table_row(
+        "let rows = Some([(10, true), (1, 2)]);"
+    ));
+    // A quoted `[(` is not a row array.
+    assert!(!looks_like_table_row("let s = \"[(1\"; let t = (5, 6);"));
+    // The deep-row guard keeps its broad reading.
+    assert!(looks_like_table_row_loose("normalize(&[(10, true)]);"));
+}
+
+#[test]
+fn a_non_ascii_callee_computes_its_argument() {
+    // #17997: `last.is_ascii_alphanumeric()` sent `café(10)` into the
+    // bare-tuple branch, so its `10` was credited as an input.
+    assert!(spelled_scalar_values(".amount(café(10))").is_empty());
+    assert!(spelled_scalar_values(".amount(naïve_parse(10))").is_empty());
+    let strings = |values: &[&str]| values.iter().map(|v| (*v).to_string()).collect::<Vec<_>>();
+    assert_eq!(spelled_scalar_values(".amount(Some(10))"), strings(&["10"]));
+    assert_eq!(
+        spelled_scalar_values("(Ok(4), Token::Num(5)),"),
+        strings(&["4", "5"])
+    );
+    assert!(!group_is_transparent("café", b'('));
+    assert!(group_is_transparent("Some", b'('));
+}
+
+#[test]
+fn a_builder_argument_continued_on_the_next_line_is_unresolved_not_a_gap() {
+    // #17997: `.amount(base` / `+ 10)` was read one line at a time, so the
+    // computed argument was missed and a weak gap was emitted.
+    let owner = function("pub fn score(amount: u32) -> bool {\n    amount > 10\n}");
+    let gap = probe(ProbeFamily::Predicate, "amount > 10");
+    for body in [
+        "let req = Request::new()\n    .amount(base\n        + 10);\nfor n in inputs() { assert!(score(n)); }",
+        "let req = Request::new()\n    .amount(\n        10);\nfor n in inputs() { assert!(score(n)); }",
+    ] {
+        let test = test_with_body_calls(body, &[(14, "for n in inputs() { assert!(score(n)); }")]);
+        let gathered = boundary_input(&owner, &gap, &[&test]);
+        assert!(
+            gathered
+                .unresolved_boundary
+                .as_deref()
+                .is_some_and(|reason| reason.contains("continues its argument list")),
+            "{body}: {:?}",
+            gathered.unresolved_boundary
+        );
+    }
+    // A closed builder line is read as before, and a multi-line assertion
+    // is no builder continuation.
+    assert!(builder_line_continues(".amount(base"));
+    assert!(!builder_line_continues(".amount(base + 10)"));
+    assert!(!builder_line_continues("assert_eq!(req.with_x(1),"));
+    assert!(!builder_line_continues("let req = Request::builder()"));
+}
+
+#[test]
+fn an_owner_passed_as_a_path_keeps_the_deep_row_guard() {
+    // #17997: a sibling exact call (`score(n)` after `let n = 20`) cleared the
+    // test, though `rows.into_iter().all(score)` feeds the owner the deep
+    // row's inputs.
+    let line = format!("{}{}", "(1, ".repeat(40), ")".repeat(40));
+    let owner = function("pub fn score(amount: u32) -> bool {\n    amount > 10\n}");
+    let gap = probe(ProbeFamily::Predicate, "amount > 10");
+    let body = format!(
+        "let n = 20;\nassert!(score(n));\nlet rows = vec![\n{line},\n];\nassert!(rows.into_iter().all(score));"
+    );
+    let test = test_with_body_calls(&body, &[(11, "assert!(score(n));")]);
+    let gathered = boundary_input(&owner, &gap, &[&test]);
+    assert!(
+        gathered
+            .unresolved_boundary
+            .as_deref()
+            .is_some_and(|reason| reason.contains("nests deeper than")),
+        "{:?}",
+        gathered.unresolved_boundary
+    );
+    // Without the path use the deep row feeds something else and the exact
+    // call is read as before.
+    let body =
+        format!("let n = 20;\nassert!(score(n));\nlet rows = vec![\n{line},\n];\nother(rows);");
+    let test = test_with_body_calls(&body, &[(11, "assert!(score(n));")]);
+    let gathered = boundary_input(&owner, &gap, &[&test]);
+    assert!(
+        gathered.unresolved_boundary.is_none(),
+        "{:?}",
+        gathered.unresolved_boundary
+    );
+    assert!(passed_as_path("xs.all(score)", "score"));
+    assert!(passed_as_path("let f = p::score;", "score"));
+    assert!(!passed_as_path(
+        "score(1); xs.score(2); score_all(3)",
+        "score"
+    ));
+    assert!(!passed_as_path("fn score() {}", "score"));
+}
+
+#[test]
 fn deeply_nested_table_line_is_unreadable_not_a_crash() {
     // Exact-head review on #6796: the recursive split once had no depth
     // bound, so one hostile line overflowed the stack.

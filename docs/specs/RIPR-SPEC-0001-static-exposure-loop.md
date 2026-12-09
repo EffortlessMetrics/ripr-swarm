@@ -801,7 +801,19 @@ index, block or `?`, as in `name.len() + 10`, `{ x } + 1` or `parse(s)? - 1`)
 or repeats an array element (`&[b'f'; 16]`, whose `16` is a length) yields no
 input value. A table-row or builder line is split at top-level commas with
 full `()`/`[]`/`{}` depth, and a char or byte literal such as `','` or `b'('`
-is one value, never a delimiter, so `(',', true)` passes `','`. Below the
+is one value, never a delimiter, so `(',', true)` passes `','`. An escaped
+char literal (`'\n'`, `'\x41'`, `'\u{2C}'`) closes where the shared
+char-literal reader closes it and is exactly one value: no digit inside the
+escape is read as an input (#17997). A line holding `[(` is a table row only
+when nothing computes around that array: `normalize(&[(10, true)])` hands its
+rows to a lowercase call, so its `10` is not a row, while `for (n, ok) in
+[(10, true)]`, `vec![(10, true)]` and `Some([(10, true)])` stay rows. A callee
+spelled with non-ASCII identifier characters (`café(10)`) is a call like any
+other. A builder call whose argument list is still open at the end of a line
+(`.amount(base` then `+ 10)`) is not read line by line: it leaves the changed
+boundary unresolved, not a weak gap, under the same condition as a deep line.
+That condition also holds when the owner is passed as a path
+(`rows.into_iter().all(score)`), whose rows no call argument shows. Below the
 line itself, only a constructor or variant whose last path segment is
 UpperCamel (`Some(10)`, `Token::Num(5)`, `Case { n: 1 }`), `vec![..]`, or a
 bare tuple or array passes its contents through; a method call

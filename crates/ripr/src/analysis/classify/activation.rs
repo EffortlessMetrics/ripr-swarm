@@ -11604,26 +11604,97 @@ fn unreadable_spelled_line_reason(
     related_tests
         .iter()
         .filter(|test| {
-            test.body_calls().any(|call| {
-                (call.name == owner.name || Some(call.name.as_str()) == entry_name)
-                    && call_arguments(&call.text, &call.name).is_some_and(|arguments| {
-                        arguments
-                            .iter()
-                            .any(|argument| owner_argument_values(test, argument).is_empty())
-                    })
-            })
+            // #17997: an owner passed as a path (`rows.all(score)`) is fed
+            // by rows no call argument shows, so a sibling exact call
+            // (`score(n)` after `let n = 20`) does not clear the test.
+            [Some(owner.name.as_str()), entry_name]
+                .into_iter()
+                .flatten()
+                .any(|name| passed_as_path(&test.body, name))
+                || test.body_calls().any(|call| {
+                    (call.name == owner.name || Some(call.name.as_str()) == entry_name)
+                        && call_arguments(&call.text, &call.name).is_some_and(|arguments| {
+                            arguments
+                                .iter()
+                                .any(|argument| owner_argument_values(test, argument).is_empty())
+                        })
+                })
         })
         .flat_map(|test| test.body.lines())
         .map(str::trim)
-        .any(|line| {
-            (looks_like_table_row(line) || looks_like_builder_method(line))
+        .find_map(|line| {
+            if (looks_like_table_row_loose(line) || looks_like_builder_method(line))
                 && spelled_line_is_unreadable(line)
+            {
+                return Some(format!(
+                    "a related test's table row or builder line nests deeper than {MAX_SPELLED_DEPTH} levels, so ripr cannot read the inputs it passes"
+                ));
+            }
+            // #17997: a builder call whose argument list continues on the
+            // next line (`.amount(base` / `+ 10)`) is read one line at a
+            // time, so its operator tail is never seen as part of one
+            // computed argument. Its value is not read, so a missing input
+            // there is unresolved, not a named gap.
+            builder_line_continues(line).then(|| {
+                "a related test's builder call continues its argument list on the next line, so ripr cannot read the input it passes".to_string()
+            })
         })
-        .then(|| {
-            format!(
-                "a related test's table row or builder line nests deeper than {MAX_SPELLED_DEPTH} levels, so ripr cannot read the inputs it passes"
-            )
-        })
+}
+
+/// Whether `name` is used in `body` as a value rather than called: a whole
+/// word not followed by `(` or `!` (or a field `:`) and not preceded by `.`,
+/// `fn` or `let` (`.all(score)`, `.map(score)`, `let f = p::score;`).
+fn passed_as_path(body: &str, name: &str) -> bool {
+    let structure = structural_bytes(body);
+    let bytes = structure.as_slice();
+    let is_ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_' || byte >= 0x80;
+    body.match_indices(name).any(|(start, _)| {
+        let end = start + name.len();
+        let before = &bytes[..start];
+        let after = &bytes[end..];
+        if before.last().copied().is_some_and(is_ident)
+            || after.first().copied().is_some_and(is_ident)
+            || bytes.get(start..end) != Some(name.as_bytes())
+        {
+            return false;
+        }
+        let before = String::from_utf8_lossy(before);
+        let before = before.trim_end();
+        let after = String::from_utf8_lossy(after);
+        let after = after.trim_start();
+        let called = after.starts_with(['(', '!']);
+        let field = after.starts_with(':') && !after.starts_with("::");
+        !(called
+            || field
+            || before.ends_with('.')
+            || before.ends_with("fn")
+            || before.ends_with("let"))
+    })
+}
+
+/// Whether a builder-style line ends inside an unclosed method-call argument
+/// list (`.amount(base`), so the argument continues on a following line.
+fn builder_line_continues(line: &str) -> bool {
+    if !looks_like_builder_method(line) {
+        return false;
+    }
+    let mut open: Vec<usize> = Vec::new();
+    for (pos, byte) in structural_bytes(line).into_iter().enumerate() {
+        match byte {
+            b'(' | b'[' | b'{' => open.push(pos),
+            b')' | b']' | b'}' => {
+                open.pop();
+            }
+            _ => {}
+        }
+    }
+    open.last().is_some_and(|&pos| {
+        let prefix = line.get(..pos).unwrap_or_default().trim_end();
+        let name = prefix.trim_end_matches(|ch: char| ch.is_alphanumeric() || ch == '_');
+        line.as_bytes().get(pos) == Some(&b'(')
+            && name.len() < prefix.len()
+            && name.trim_end().ends_with('.')
+    })
 }
 
 fn collect_spelled_values(text: &str, values: &mut Vec<String>, depth: usize) {
@@ -11750,7 +11821,9 @@ fn group_is_transparent(prefix: &str, opener: u8) -> bool {
             .unwrap_or_default();
         return name == "vec" && opener != b'{';
     }
-    if !(last.is_ascii_alphanumeric() || last == '_') {
+    // Identifier characters are Unicode (`café(10)`): an ASCII-only test
+    // sent a non-ASCII callee into the bare-tuple branch (#17997).
+    if !(last.is_alphanumeric() || last == '_') {
         // `(`, `,`, `&`, `=` before the group: a bare tuple or array. A
         // call on a call (`f(x)(1)`, `rows[0](1)`), a generic call
         // (`f::<T>(1)`) or a bare block is not.
@@ -11759,7 +11832,7 @@ fn group_is_transparent(prefix: &str, opener: u8) -> bool {
     let ident_start = prefix
         .char_indices()
         .rev()
-        .take_while(|(_, ch)| ch.is_ascii_alphanumeric() || *ch == '_')
+        .take_while(|(_, ch)| ch.is_alphanumeric() || *ch == '_')
         .last()
         .map_or(prefix.len(), |(idx, _)| idx);
     let ident = &prefix[ident_start..];
@@ -11849,24 +11922,16 @@ fn scalar_values(text: &str) -> Vec<String> {
             // A char literal `'x'` / `'\n'` / `'\''`; a lifetime
             // (`'a`, never closed by a quote on its own) is not a
             // value. #3295: char arguments are exact inputs.
-            let closing = if chars
-                .get(idx + 1)
-                .is_some_and(|(_, next_ch)| *next_ch == '\\')
-            {
-                chars.get(idx + 3)
-            } else {
-                chars.get(idx + 2)
-            };
-            if let Some((end_byte, end_ch)) = closing
-                && *end_ch == '\''
-                && let Some(value) = text.get(byte_idx..end_byte + end_ch.len_utf8())
-            {
-                values.push(value.to_string());
-                idx = chars
-                    .iter()
-                    .position(|(scan_byte, _)| *scan_byte == *end_byte)
-                    .map_or(idx + 1, |position| position.saturating_add(1));
-                continue;
+            // The close comes from `char_literal_close`, the one char-literal
+            // reader: `'\u{2C}'` and `'\x41'` are each one value, not a
+            // literal whose inner digits are read separately (#17997).
+            if let Some(close) = char_literal_close(&chars, idx) {
+                let (end_byte, end_ch) = chars[close];
+                if let Some(value) = text.get(byte_idx..end_byte + end_ch.len_utf8()) {
+                    values.push(value.to_string());
+                    idx = close + 1;
+                    continue;
+                }
             }
         }
         // Boolean literals are exact inputs too (#3295). Both edges
@@ -12120,7 +12185,54 @@ fn radix_literal_end(chars: &[(usize, char)], start: usize) -> Option<usize> {
 }
 
 fn looks_like_table_row(line: &str) -> bool {
+    (line.starts_with('(') || line.starts_with('[') || has_row_array(line)) && line.contains(',')
+}
+
+/// The broad pre-#17997 reading: any line holding `[(`. Only the unreadable
+/// deep-row guard uses it, so a deep row inside a wrapper stays fail-closed.
+fn looks_like_table_row_loose(line: &str) -> bool {
     (line.starts_with('(') || line.starts_with('[') || line.contains("[(")) && line.contains(',')
+}
+
+/// Whether `line` holds a `[(` row array and every one is clean: every
+/// group enclosing it, and the array itself, passes its contents through
+/// ([`group_is_transparent`]). `normalize(&[(10, true)])` hands its rows to a
+/// lowercase call, so `10` is that call's operand, not a row (#17997). A
+/// quoted `"[("` or char literal is masked and never matches.
+fn has_row_array(line: &str) -> bool {
+    let structure = structural_bytes(line);
+    // One entry per open group: whether it passes its contents through.
+    let mut open: Vec<bool> = Vec::new();
+    let mut opaque = 0usize;
+    let mut found = false;
+    for (pos, byte) in structure.iter().enumerate() {
+        match byte {
+            b'(' | b'[' | b'{' => {
+                let prefix = line.get(..pos).unwrap_or_default();
+                // `for x in [(1, 2)]` iterates the rows: `in` is no callee.
+                let transparent = group_is_transparent(prefix, *byte)
+                    || prefix
+                        .trim_end()
+                        .strip_suffix("in")
+                        .is_some_and(|rest| rest.ends_with(char::is_whitespace));
+                if *byte == b'[' && structure.get(pos + 1) == Some(&b'(') {
+                    if opaque > 0 || !transparent {
+                        return false;
+                    }
+                    found = true;
+                }
+                opaque += usize::from(!transparent);
+                open.push(transparent);
+            }
+            b')' | b']' | b'}' => {
+                if let Some(transparent) = open.pop() {
+                    opaque -= usize::from(!transparent);
+                }
+            }
+            _ => {}
+        }
+    }
+    found
 }
 
 /// The spelled shape of a builder-style setter line, recognised before
