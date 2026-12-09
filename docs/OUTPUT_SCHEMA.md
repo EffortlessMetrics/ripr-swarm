@@ -1387,9 +1387,12 @@ verify=complete|outcome=O|findings=N|exposed=N
   limited to a producer-established discriminator on preview-limited evidence
   that is not also static-limited. A limited finding without one prints
   `CLASS|FILE:LINE|EXPR|limit=KIND|test=tK|id=ID` (`KIND` is the producer's
-  static-limit kind, `-` when it named none; never `missing=`), then its
-  `stages=` row and an `owner=NAME` line. Discriminator-bearing records print
-  first. `next=` drills into the first printed record (#13594).
+  static-limit kind; the `limit=` field is omitted when it named none, so the
+  row carries neither `missing=` nor `limit=`; never `missing=-`), then its
+  `stages=` row and an `owner=NAME` line, printed only when the owner differs
+  from the previous printed row's. Rows here carry `limit=` inline, while
+  `explain --format agent` prints it as its own line. Discriminator-bearing
+  records print first. `next=` drills into the first printed record (#13594).
 - Terminal states are one explicit line: `done=` (no weak or unobserved gap is
   left to fix from the test side, no changed behavior was found in scope, or
   the selected preview finding already reads `exposed`),

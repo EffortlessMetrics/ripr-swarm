@@ -29190,15 +29190,15 @@ fn check_format_agent_all_static_limited_names_each_finding_without_missing() ->
         ));
     }
     // Static-limited findings carry no concrete discriminator, so their rows
-    // name `limit=` and the owner instead of `missing=` (#13594): the agent
+    // name the owner instead of `missing=` (#13594): the agent
     // learns each finding exists and which function it is in.
     if stdout.contains("missing=")
-        || !stdout.contains("no_static_path|src/lib.rs:5|pct >= 50|limit=-|test=-|id=")
+        || !stdout.contains("no_static_path|src/lib.rs:5|pct >= 50|test=-|id=")
         || !stdout.contains("\nowner=levy\n")
         || !stdout.contains("\nowner=fee\n")
     {
         return Err(format!(
-            "the all-limited run must name each finding with limit= and owner=, never missing=:\n{stdout}"
+            "the all-limited run must name each finding with an owner= line, never missing=:\n{stdout}"
         ));
     }
     if !stdout.contains("next=ripr explain ") {

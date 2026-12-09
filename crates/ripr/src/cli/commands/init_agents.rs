@@ -53,7 +53,7 @@ Loop (max 3 rounds per gap):
 
 STOP and report instead of looping when:
 - the outcome names empty scope, no changed behavior, partial analysis, unsupported input or failed analysis;
-- verify is refused with `gaps=0`: only `limits=` remain (analyzer limits; human output says "Analyzer limit"); report them as unproven;
+- verify is refused with `gaps=0`: only `limits=` remain (analyzer limits; human output says "Analyzer limit"); report them as unproven; `stop=` rows without `missing=` are those limits, not gaps;
 - the same gap remains after 3 exact-assert tests (it may be an equivalent change, e.g. `>` vs
   `>=` where both branches return the same value); or `ripr check` exits 2 or 3.
 
@@ -221,7 +221,7 @@ Loop (max 3 rounds per gap):
 
 STOP and report instead of looping when:
 - the outcome names empty scope, no changed behavior, partial analysis, unsupported input or failed analysis;
-- verify is refused with `gaps=0`: only `limits=` remain (analyzer limits; human output says "Analyzer limit"); report them as unproven;
+- verify is refused with `gaps=0`: only `limits=` remain (analyzer limits; human output says "Analyzer limit"); report them as unproven; `stop=` rows without `missing=` are those limits, not gaps;
 - the same gap remains after 3 exact-assert tests (it may be an equivalent change, e.g. `>` vs
   `>=` where both branches return the same value); or `ripr check` exits 2 or 3.
 

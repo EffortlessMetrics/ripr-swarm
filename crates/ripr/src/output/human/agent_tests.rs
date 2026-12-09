@@ -648,11 +648,10 @@ fn static_limited_run_stops_and_names_the_limit_instead_of_a_gap() {
     // The all-limited run still carries a bounded route to the evidence: the
     // ripr explain drill-in.
     // The finding is named on a row so an agent learns it exists, but the
-    // row carries no `missing=` (nothing concrete to assert): `limit=-`
-    // stands in because the producer named no limit kind.
+    // row carries neither `missing=` (nothing concrete to assert) nor
+    // `limit=` (the producer named no limit kind).
     assert!(
-        text.contains("no_static_path|src/lib.rs:7|")
-            && text.contains("|limit=-|test=-|id=probe:np"),
+        text.contains("no_static_path|src/lib.rs:7|") && text.contains("|test=-|id=probe:np"),
         "{text}"
     );
     assert!(!text.contains("missing="), "{text}");
@@ -885,6 +884,25 @@ fn all_limited_records_cap_over_the_floor_and_count_the_rest() {
             .any(|line| line == "next=ripr explain --format agent probe:lim0"),
         "{text}"
     );
+}
+
+/// Findings on one owner print one `owner=` line; a new owner prints its own.
+#[test]
+fn limited_rows_print_owner_only_when_it_changes() {
+    let mut findings = Vec::new();
+    for (id, line, owner) in [
+        ("probe:o1", 1, "src/lib.rs::levy"),
+        ("probe:o2", 2, "src/lib.rs::levy"),
+        ("probe:o3", 3, "src/lib.rs::fee"),
+    ] {
+        let mut f = finding(id, ExposureClass::NoStaticPath, line);
+        f.probe.owner = Some(crate::domain::SymbolId(owner.to_string()));
+        findings.push(f);
+    }
+    let text = rendered(&output(findings));
+    assert_eq!(text.matches("\nowner=levy\n").count(), 1, "{text}");
+    assert_eq!(text.matches("\nowner=fee\n").count(), 1, "{text}");
+    assert_eq!(text.matches("|limit=").count(), 0, "{text}");
 }
 
 /// #13238 measured repro: two no_static_path findings and no gaps. The agent
@@ -1870,7 +1888,7 @@ fn check_agent_preview_finding_without_a_discriminator_prints_a_limit_row() {
     bare.activation.missing_discriminators.clear();
     let text = rendered(&output(vec![bare]));
     assert!(
-        text.contains("weakly_exposed|src/lib.rs:2|") && text.contains("|limit=-|"),
+        text.contains("weakly_exposed|src/lib.rs:2|") && !text.contains("limit="),
         "{text}"
     );
     assert!(!text.contains("missing="), "{text}");
@@ -1923,7 +1941,7 @@ fn mixed_limited_run_orders_discriminator_rows_first() {
         let pv = text.find("|id=probe:pv").unwrap_or(usize::MAX);
         let np = text.find("|id=probe:np").unwrap_or(0);
         assert!(pv < np, "{text}");
-        assert!(text.contains("|limit=-|test=-|id=probe:np"), "{text}");
+        assert!(text.contains("|test=-|id=probe:np"), "{text}");
         assert!(
             text.lines()
                 .any(|line| line == "next=ripr explain --format agent probe:pv"),

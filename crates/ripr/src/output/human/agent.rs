@@ -817,6 +817,8 @@ fn render_limited_records(
     let mut records: Vec<&Finding> = limited.to_vec();
     records.sort_by_key(|finding| !limited_record_projects_missing(finding));
     let mut tests: Vec<TestRef> = Vec::new();
+    // Findings on one owner print one `owner=` line, not one per row.
+    let mut last_owner: Option<String> = None;
     for finding in records.iter().take(MIN_GAP_LINES) {
         let test_ref = finding
             .headline_related_test()
@@ -830,9 +832,13 @@ fn render_limited_records(
         out.push_str(&row);
         out.push('\n');
         push_stage_rows(&mut out, finding);
-        if !with_missing && let Some(line) = owner_line(finding) {
+        if !with_missing
+            && let Some(line) = owner_line(finding)
+            && last_owner.as_deref() != Some(line.as_str())
+        {
             out.push_str(&line);
             out.push('\n');
+            last_owner = Some(line);
         }
     }
     for (index, test) in tests.iter().enumerate() {
@@ -1396,7 +1402,7 @@ fn test_and_stages_key(root: &Path, finding: &Finding) -> (Option<String>, Strin
 }
 
 fn gap_line(root: &Path, finding: &Finding, test_ref: Option<usize>, with_missing: bool) -> String {
-    gap_row(root, finding, test_ref, with_missing, None)
+    gap_row(root, finding, test_ref, with_missing, None, true)
 }
 
 /// The `stop=` record for a limited finding that has no concrete
@@ -1405,9 +1411,8 @@ fn limit_row(root: &Path, finding: &Finding, test_ref: Option<usize>) -> String 
     let kind = finding
         .static_limit_kind
         .and_then(|kind| serde_json::to_value(kind).ok())
-        .and_then(|value| value.as_str().map(str::to_string))
-        .unwrap_or_else(|| "-".to_string());
-    gap_row(root, finding, test_ref, false, Some(kind))
+        .and_then(|value| value.as_str().map(str::to_string));
+    gap_row(root, finding, test_ref, false, kind, false)
 }
 
 fn gap_row(
@@ -1416,6 +1421,7 @@ fn gap_row(
     test_ref: Option<usize>,
     with_missing: bool,
     limit: Option<String>,
+    show_missing: bool,
 ) -> String {
     let location = format!(
         "{}:{}",
@@ -1453,15 +1459,16 @@ fn gap_row(
         clip(missing)
     };
     let test = test_ref.map_or_else(|| "-".to_string(), |index| format!("t{index}"));
-    // A limited row with no concrete discriminator names the producer's
-    // limit kind (its serde spelling, `-` when it named none) instead of
-    // `missing=-`, which would claim a discriminator slot ripr never filled.
-    let gap = match limit {
-        Some(kind) => format!("limit={}", field(&kind)),
-        None => format!("missing={}", field(&missing)),
+    // A limited row with no concrete discriminator names the producer's limit kind (its serde spelling) instead of
+    // `missing=-`; with no kind named the row carries neither field, as
+    // `explain` prints `limit=` only for a named kind.
+    let gap = match (limit, show_missing) {
+        (Some(kind), _) => format!("limit={}|", field(&kind)),
+        (None, true) => format!("missing={}|", field(&missing)),
+        (None, false) => String::new(),
     };
     format!(
-        "{}|{}|{}|{}|test={}|id={}",
+        "{}|{}|{}|{}test={}|id={}",
         finding.class.as_str(),
         field(&location),
         field(&clip(&crate::output::flow_sink_line::with_arm_result(
