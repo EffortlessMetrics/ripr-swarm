@@ -116,19 +116,59 @@ pub(crate) fn runner_included_test_files(
     out
 }
 
-/// Cheap shape gate: the file calls a test registration function.
+/// Cheap shape gate: the file calls a test registration function. The name
+/// must stand alone at a call position: `it(`, `test.each(`, ``it.each` ``
+/// or `describe.only(` match, while `split(`, `emit(`, `latest(`, `x.it(` and
+/// a declaration `function test(` do not, so a broad include pattern cannot
+/// turn production code that merely contains those letters into tests.
 fn registers_tests(source: &str) -> bool {
-    [
-        "test(",
-        "it(",
-        "describe(",
-        "test.each",
-        "it.each",
-        "test.only",
-        "it.only",
-    ]
-    .iter()
-    .any(|call| source.contains(call))
+    ["test", "it", "describe"]
+        .iter()
+        .any(|name| registration_call_at(source, name))
+}
+
+fn registration_call_at(source: &str, name: &str) -> bool {
+    let is_ident = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    source.match_indices(name).any(|(at, _)| {
+        let before = &source[..at];
+        if before
+            .chars()
+            .next_back()
+            .is_some_and(|c| is_ident(c) || c == '.')
+        {
+            return false;
+        }
+        if before.trim_end().ends_with("function")
+            && before
+                .trim_end()
+                .strip_suffix("function")
+                .is_some_and(|head| !head.chars().next_back().is_some_and(is_ident))
+        {
+            return false;
+        }
+        let mut rest = &source[at + name.len()..];
+        let mut hopped = false;
+        // `it.each(`, `test.only(`, `describe.skip.each(`: member hops on the
+        // registration name before the call.
+        while let Some(tail) = rest.strip_prefix('.') {
+            let len = tail
+                .chars()
+                .take_while(|c| is_ident(*c))
+                .map(char::len_utf8)
+                .sum::<usize>();
+            if len == 0 {
+                return false;
+            }
+            rest = &tail[len..];
+            hopped = true;
+        }
+        if rest.chars().next().is_some_and(is_ident) {
+            return false;
+        }
+        let rest = rest.trim_start();
+        // A tagged template registers only through a member (`test.each`).
+        rest.starts_with('(') || (hopped && rest.starts_with('`'))
+    })
 }
 
 /// Expanded include patterns of one config source, relative to its

@@ -152,3 +152,45 @@ fn configs_whose_matching_cannot_be_bounded_add_nothing() {
         );
     }
 }
+
+#[test]
+fn a_broad_include_does_not_turn_production_code_into_tests() {
+    let config = (
+        "vitest.config.ts",
+        "export default { test: { include: ['src/**/*.ts'] } };",
+    );
+    assert_eq!(
+        added(
+            config,
+            &[
+                // Letters of `it(`/`test(` inside other calls and names.
+                (
+                    "src/split.ts",
+                    "export const parts = (s: string) => s.split(',');\n"
+                ),
+                (
+                    "src/init.ts",
+                    "export function init() { emit(); wait(); submit(); }\n"
+                ),
+                ("src/latest.ts", "export const v = latest(attest(1));\n"),
+                // A member named like a registration, and a declaration.
+                ("src/member.ts", "export const r = runner.it('x');\n"),
+                (
+                    "src/decl.ts",
+                    "export function test(x: number) { return x; }\n"
+                ),
+                // Real registrations in several spellings.
+                ("src/a.ts", "it('a', () => {});\n"),
+                ("src/b.ts", "test.each([1])('b %d', () => {});\n"),
+                ("src/c.ts", "describe.only('c', () => {});\n"),
+                ("src/d.ts", "test.each`\n  a\n  ${1}\n`('d', () => {});\n"),
+            ],
+        ),
+        vec![
+            "src/a.ts".to_string(),
+            "src/b.ts".to_string(),
+            "src/c.ts".to_string(),
+            "src/d.ts".to_string(),
+        ]
+    );
+}
