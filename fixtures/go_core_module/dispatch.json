@@ -1,0 +1,85 @@
+{
+  "enabled": {
+    "dispatch": "invoked",
+    "diff": {
+      "changed": 2,
+      "skipped": 0,
+      "findings": 0,
+      "limits": [
+        {
+          "kind": "language_scope_unsupported",
+          "stage": "language_adapter",
+          "path": null,
+          "files": 2,
+          "detail": "Go syntax was inspected. Behavioral analysis is unavailable."
+        }
+      ]
+    },
+    "repo": {
+      "discovered": 2,
+      "selected": 2,
+      "production": 1,
+      "skipped": 0,
+      "omitted": 0,
+      "findings": 0,
+      "limits": [
+        {
+          "kind": "language_scope_unsupported",
+          "stage": "language_adapter",
+          "path": null,
+          "files": 2,
+          "detail": "Go syntax was inspected. Behavioral analysis is unavailable."
+        }
+      ],
+      "partial": true
+    }
+  },
+  "disabled": {
+    "dispatch": "disabled"
+  },
+  "unavailable": {
+    "dispatch": "feature_unavailable"
+  },
+  "missing_source": {
+    "dispatch": "invoked",
+    "diff": {
+      "changed": 2,
+      "skipped": 1,
+      "findings": 0,
+      "limits": [
+        {
+          "kind": "producer_failure",
+          "stage": "language_adapter",
+          "path": "value_test.go",
+          "files": 1,
+          "detail": "Go source was unavailable as complete UTF-8 workspace input."
+        },
+        {
+          "kind": "language_scope_unsupported",
+          "stage": "language_adapter",
+          "path": null,
+          "files": 1,
+          "detail": "Go syntax was inspected. Behavioral analysis is unavailable."
+        }
+      ]
+    },
+    "repo": {
+      "discovered": 1,
+      "selected": 1,
+      "production": 1,
+      "skipped": 0,
+      "omitted": 0,
+      "findings": 0,
+      "limits": [
+        {
+          "kind": "language_scope_unsupported",
+          "stage": "language_adapter",
+          "path": null,
+          "files": 1,
+          "detail": "Go syntax was inspected. Behavioral analysis is unavailable."
+        }
+      ],
+      "partial": true
+    }
+  }
+}
