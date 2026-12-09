@@ -10,3 +10,10 @@ The same owner and diff as `python_raises_earlier_guard`, but `test_ok` pins the
 ## Then
 
 The finding stays `exposed`: the exact-value assertion fails after the edit.
+
+The expected static class per finding (machine-checked against
+`expected/check.json` by `check-fixture-contracts`, #12928):
+
+```expected-classes
+probe:src_lib.py:python_preview:8b05c305 -> exposed
+```
