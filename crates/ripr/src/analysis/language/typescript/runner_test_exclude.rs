@@ -241,8 +241,6 @@ fn call_at(source: &str, name: &str) -> bool {
     })
 }
 
-/// A `jest*config*` source other than `jest.config.<ext>`: a config only a
-/// `--config` flag (perhaps outside any manifest) selects.
 /// A `tsd`/`vitest --typecheck` type test (`*.test-d.ts`). Its assertions
 /// are type-level calls `looks_like_test_source` does not read, and Jest's
 /// config never decides whether it is a test, so it is never reclassified.
@@ -252,6 +250,8 @@ fn is_type_test_file(file: &Path) -> bool {
         .is_some_and(|stem| stem.ends_with(".test-d") || stem.ends_with(".spec-d"))
 }
 
+/// A `jest*config*` source other than `jest.config.<ext>`: a config only a
+/// `--config` flag (perhaps outside any manifest) selects.
 fn is_extra_jest_config(file: &Path) -> bool {
     let Some(name) = file.file_name().and_then(|name| name.to_str()) else {
         return false;
