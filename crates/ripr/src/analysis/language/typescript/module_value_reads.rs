@@ -307,8 +307,7 @@ fn is_template_interpolation(before: &str, after: &str) -> bool {
         return false;
     }
     let opener = head[..tick].trim_end();
-    let tagged = opener.ends_with([')', ']', '>', '}'])
-        && !opener.ends_with("=>")
+    let tagged = opener.ends_with([')', ']', '>', '}']) && !opener.ends_with("=>")
         || opener
             .chars()
             .next_back()

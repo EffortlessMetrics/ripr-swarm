@@ -58,7 +58,10 @@ fn classification(
         ),
     )?;
     let lines: Vec<&str> = lib.lines().collect();
-    let mut body = format!("-{old_first}\n+{}\n", lines.first().copied().unwrap_or_default());
+    let mut body = format!(
+        "-{old_first}\n+{}\n",
+        lines.first().copied().unwrap_or_default()
+    );
     for text in lines.iter().skip(1) {
         body.push_str(&format!(" {text}\n"));
     }
@@ -122,13 +125,19 @@ fn a_plus_concatenated_constant_reads_weak_not_no_path() -> Result<(), String> {
     let class = classification("concat", "export const GREETING = 'hello';", lib, WEAK)?;
     assert_eq!(class, "weakly_exposed");
     let lib = "export const GREETING = 'hi';\n\nexport function greet(name: string): string {\n  return name + ': ' + GREETING;\n}\n";
-    let class = classification("concat-right", "export const GREETING = 'hello';", lib, WEAK)?;
+    let class = classification(
+        "concat-right",
+        "export const GREETING = 'hello';",
+        lib,
+        WEAK,
+    )?;
     assert_eq!(class, "weakly_exposed");
     Ok(())
 }
 
 #[test]
-fn a_full_value_assertion_is_never_worse_than_the_weak_one_and_not_unreached() -> Result<(), String> {
+fn a_full_value_assertion_is_never_worse_than_the_weak_one_and_not_unreached() -> Result<(), String>
+{
     let lib = template("export const GREETING = 'hi';");
     for (label, assertion) in [
         ("old-pin", "expect(greet('bob')).toBe('hello, bob');"),
@@ -159,8 +168,16 @@ fn a_tagged_template_is_not_a_read() -> Result<(), String> {
 #[test]
 fn an_exported_value_another_module_could_mutate_is_not_followed() -> Result<(), String> {
     for (label, declaration, old) in [
-        ("object", "export const GREETING = { text: 'hi' };", "export const GREETING = { text: 'hello' };"),
-        ("let", "export let GREETING = 'hi';", "export let GREETING = 'hello';"),
+        (
+            "object",
+            "export const GREETING = { text: 'hi' };",
+            "export const GREETING = { text: 'hello' };",
+        ),
+        (
+            "let",
+            "export let GREETING = 'hi';",
+            "export let GREETING = 'hello';",
+        ),
     ] {
         let lib = template(declaration);
         let class = classification(label, old, &lib, WEAK)?;
