@@ -18,3 +18,7 @@ The named export constructs Other. Its method returns 45 on both versions. The c
 ```expected-classes
 probe:shop_src_cart.js:typescript_preview:f1c538a8 -> no_static_path
 ```
+
+## Must Not
+
+Crediting the same-named declaration would assign the test to the wrong method.

@@ -18,3 +18,7 @@ The named export constructs the changed declaration. The boundary assertion read
 ```expected-classes
 probe:shop_src_cart.js:typescript_preview:f1c538a8 -> exposed
 ```
+
+## Must Not
+
+Dropping the constructor relation would hide a discriminating assertion.
