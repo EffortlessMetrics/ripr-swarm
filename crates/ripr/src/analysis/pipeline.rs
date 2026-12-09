@@ -850,7 +850,7 @@ fn non_source_disclosure_message(changed_files: &[diff::ChangedFile]) -> Option<
         let languages = unanalyzed.into_iter().collect::<Vec<_>>().join(", ");
         return Some(format!(
             "ripr: diff changed source in languages ripr does not analyze ({languages}); \
-             no analyzable Rust, TypeScript, Python, or Perl files found. Those changes were \
+             no analyzable Rust, TypeScript/JavaScript or Python files found. Those changes were \
              not analyzed, so this empty result is not a clean pass."
         ));
     }
@@ -911,7 +911,7 @@ fn non_source_disclosure_message(changed_files: &[diff::ChangedFile]) -> Option<
     );
     Some(format!(
         "ripr: diff contained {non_source_count} non-source file(s) ({summary}); \
-         no analyzable Rust, TypeScript, Python, or Perl files found. {verdict}"
+         no analyzable Rust, TypeScript/JavaScript or Python files found. {verdict}"
     ))
 }
 

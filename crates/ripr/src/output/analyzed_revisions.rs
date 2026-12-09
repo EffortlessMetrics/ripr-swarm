@@ -2,7 +2,7 @@
 //!
 //! Every diff-scoped check format names the base and head it analyzed, so a
 //! reader can tell a committed-history run (`HEAD <sha>`) from a working-tree
-//! run (`working tree (uncommitted changes on HEAD <sha>)`) without
+//! run (`working tree (HEAD <sha> plus any uncommitted changes)`) without
 //! re-deriving it from flags. Human and GitHub text use these labels; JSON and
 //! SARIF carry the same facts as fields ([`head_source`], full commits).
 
@@ -30,19 +30,21 @@ pub(crate) fn base_label(revisions: &AnalyzedRevisions) -> String {
 }
 
 /// `HEAD 5d6e7f8` for a committed-history run, or
-/// `working tree (uncommitted changes on HEAD 5d6e7f8)` for a working-tree
+/// `working tree (HEAD 5d6e7f8 plus any uncommitted changes)` for a working-tree
 /// run.
 pub(crate) fn head_label(revisions: &AnalyzedRevisions) -> String {
     match (revisions.head_commit.as_deref(), revisions.working_tree) {
         (Some(commit), false) => format!("HEAD {}", short(commit)),
         (Some(commit), true) => {
             format!(
-                "working tree (uncommitted changes on HEAD {})",
+                "working tree (HEAD {} plus any uncommitted changes)",
                 short(commit)
             )
         }
         (None, false) => "HEAD (commit unresolved)".to_string(),
-        (None, true) => "working tree (uncommitted changes; HEAD commit unresolved)".to_string(),
+        (None, true) => {
+            "working tree (HEAD commit unresolved, plus any uncommitted changes)".to_string()
+        }
     }
 }
 
