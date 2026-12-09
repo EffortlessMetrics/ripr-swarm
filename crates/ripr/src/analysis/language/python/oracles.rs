@@ -352,11 +352,12 @@ fn with_item_credit(item: &ast::WithItem, source: &SourceText<'_>) -> WithBodyCr
     {
         return WithBodyCredit::Unknown;
     }
-    let mut credit = if is_suppress {
-        WithBodyCredit::Full
-    } else {
-        WithBodyCredit::UntilFirstRaise
-    };
+    if is_suppress && kinds.is_empty() {
+        return WithBodyCredit::Full;
+    }
+    // A suppressed or expected raise leaves the block, so nothing after the
+    // first statement that can raise runs (#17971).
+    let mut credit = WithBodyCredit::UntilFirstRaise;
     for kind in kinds {
         match handler_types::catches(kind, source) {
             Some(true) => return WithBodyCredit::Swallowed,

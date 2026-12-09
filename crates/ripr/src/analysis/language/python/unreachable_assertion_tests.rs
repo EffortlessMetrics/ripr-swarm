@@ -754,3 +754,19 @@ fn given_a_raises_block_when_a_binding_can_raise_then_it_ends_the_read_prefix() 
     let literal = "    with pytest.raises(IndexError):\n        x = 3\n        y: int = 4\n        assert f(3) == 21\n";
     assert_eq!(strong_exact_count("import pytest\n", literal), 1);
 }
+
+#[test]
+fn given_a_suppress_block_when_an_assert_follows_a_raising_statement_then_it_is_not_read() {
+    // #17971 review: a suppressed raise leaves the block, so the assert after
+    // `1 / 0` or a call never runs.
+    for line in ["        1 / 0\n", "        g()\n"] {
+        let source = format!(
+            "    with contextlib.suppress(ZeroDivisionError):\n{line}        assert f(3) == 21\n"
+        );
+        assert_eq!(
+            strong_exact_count("import contextlib\n", &source),
+            0,
+            "{line}"
+        );
+    }
+}

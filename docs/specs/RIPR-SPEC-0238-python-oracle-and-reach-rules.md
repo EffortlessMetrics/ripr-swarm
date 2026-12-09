@@ -1616,7 +1616,7 @@ mutant calibrates the rule; ripr reports only the static shape.
     `contextlib.suppress(...)` or `raises`/`assertRaises` of `AssertionError`,
     `Exception` or `BaseException`: its body assertions are not read, because
     the failure is swallowed or required; an unbounded exception type keeps
-    them as unresolved oracles. Under a `raises` of another type only the
+    them as unresolved oracles. Under a `raises` or `suppress` of another type only the
     statements up to the first one that can raise are read, since later ones
     never run; only `pass` and binding a literal to plain names count as unable
     to raise, and when the first statement that can raise is compound
