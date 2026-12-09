@@ -1518,9 +1518,13 @@ pub(crate) fn chain_has_method_hop(chain: &HelperChain) -> bool {
 ///   impl or unplaced function shares the name
 ///   (`inherent_entry_type_is_unambiguous`).
 ///
+/// Upstream chain construction records a uniqueness `stop_above` for a shared
+/// entry name; this route deliberately relates the test anyway, and the
+/// readers of that stop edge still abstain on their own paths.
+///
 /// Not decided here (upstream chain construction, not pinned by a negative in
-/// this rule): that each hop is a direct or identity-bound `self.` call. The in-package
-/// condition is applied by `find_related_tests`, and a test in another
+/// this rule): that each hop is a direct or identity-bound `self.` call. The
+/// in-package condition is applied by `find_related_tests`, and a test in another
 /// package is refused end to end (`forwarder_method_called_from_another_package_is_not_related`),
 /// though no single guard of it is mutation-pinned.
 ///

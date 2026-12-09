@@ -499,15 +499,20 @@ const MARKS_TEST: &str = "fn updates_marks() {
 }
 ";
 
+fn trait_tests() -> String {
+    format!("use marks::Touch;\n{}", api_tests(MARKS_TEST))
+}
+
 #[test]
 fn a_same_named_trait_impl_on_the_type_fails_closed() -> Result<(), String> {
-    // `m.update()` may resolve to `<Marks as Touch>::update` (by-reference
-    // probing comes before `&mut self`), so the declared type is not identity.
+    // With `Touch` in scope, `m.update()` resolves to `<Marks as Touch>::update`
+    // (the `&self` probe step comes before `&mut self`), so the declared type
+    // is not identity.
     let lib = format!(
         "{}\npub trait Touch {{\n    fn update(&self);\n}}\n\nimpl Touch for Marks {{\n    fn update(&self) {{}}\n}}\n",
         lib_source("!pick(self.0)")
     );
-    let repo = TempRepo::create_with(&lib, &api_tests(MARKS_TEST))?;
+    let repo = TempRepo::create_with(&lib, &trait_tests())?;
     assert_unrelated(&repo.findings()?);
     Ok(())
 }
@@ -518,7 +523,7 @@ fn a_same_named_trait_default_method_fails_closed() -> Result<(), String> {
         "{}\npub trait Touch {{\n    fn update(&self) {{}}\n}}\n\nimpl Touch for Marks {{}}\n",
         lib_source("!pick(self.0)")
     );
-    let repo = TempRepo::create_with(&lib, &api_tests(MARKS_TEST))?;
+    let repo = TempRepo::create_with(&lib, &trait_tests())?;
     assert_unrelated(&repo.findings()?);
     Ok(())
 }
