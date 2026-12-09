@@ -4455,7 +4455,10 @@ impl Backend {
     /// changed when their timestamps do not clearly predate the committed
     /// analysis's start (#18070), the same bound non-Rust adoption uses, so
     /// a file created or rewritten on disk since then gets a refresh instead
-    /// of a lasting "paused" marker.
+    /// of a lasting "paused" marker. A non-Rust source opened while a refresh
+    /// is running or queued also keeps its refresh, which coalesces with the
+    /// queued one. Only Python and TypeScript/JavaScript sources, the files
+    /// the non-Rust adapters read, take this route.
     fn opened_file_differs_from_committed_snapshot(&self, uri: &Uri) -> bool {
         let committed = self.latest_analysis.lock().ok().and_then(|latest| {
             let snapshot = latest.as_ref()?;
@@ -4464,6 +4467,9 @@ impl Backend {
                 .extension()
                 .is_some_and(|extension| extension == "rs")
             {
+                if !path_is_analyzed_non_rust_source(&relative) {
+                    return None;
+                }
                 let analysis_started = snapshot
                     .refresh
                     .duration
@@ -4479,10 +4485,16 @@ impl Backend {
         });
         let analyzed_digest = match committed {
             Some(CommittedOpenCheck::RustConsumed(digest)) => digest,
+            // A refresh in flight may already have prepared its analyzed
+            // digests without this document, so it cannot be relied on to
+            // cover the open; queue one that will.
             Some(CommittedOpenCheck::PersistedNonRust {
                 path,
                 analysis_started,
-            }) => return !super::state::persisted_file_predates(&path, analysis_started),
+            }) => {
+                return self.refresh_scheduler.has_active_or_pending()
+                    || !super::state::persisted_file_predates(&path, analysis_started);
+            }
             None => return false,
         };
         let saved_digest_matches = self
@@ -10640,6 +10652,9 @@ mod empty_scope_retry_route_tests;
 mod quarantine_message_tests;
 
 #[cfg(test)]
+mod non_rust_clean_open_tests;
+
+#[cfg(test)]
 mod list_actionable_items_tests;
 
 #[cfg(test)]
@@ -10868,6 +10883,16 @@ fn disk_path_may_be_remote(path: &Path) -> bool {
         let _ = path;
         false
     }
+}
+
+/// Whether `path` has an extension the Python or TypeScript/JavaScript
+/// adapters analyze. Other non-Rust files (Markdown, TOML, JSON) open
+/// without a refresh, as before #18070.
+fn path_is_analyzed_non_rust_source(path: &Path) -> bool {
+    matches!(
+        path.extension().and_then(|extension| extension.to_str()),
+        Some("py" | "pyi" | "ts" | "tsx" | "mts" | "cts" | "js" | "jsx" | "mjs" | "cjs")
+    )
 }
 
 /// What a clean `didOpen` compares against the committed snapshot to decide
