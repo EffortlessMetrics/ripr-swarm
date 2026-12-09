@@ -23,6 +23,17 @@ pub struct GoBuildContext {
 }
 
 impl GoBuildContext {
+    // Config validation excludes these separators from each component.
+    pub(crate) fn identity(&self) -> String {
+        let tags = self
+            .tags
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(",");
+        format!("{}/{}:{tags}", self.goos, self.goarch)
+    }
+
     /// Go 1.27's known filename suffixes include historical ports.
     pub fn is_goos(name: &str) -> bool {
         matches!(
@@ -195,15 +206,7 @@ impl GoLanguageConfig {
         // All components are validated identifiers that exclude these separators.
         self.contexts
             .iter()
-            .map(|row| {
-                let tags = row
-                    .tags
-                    .iter()
-                    .map(String::as_str)
-                    .collect::<Vec<_>>()
-                    .join(",");
-                format!("{}/{}:{tags}", row.goos, row.goarch)
-            })
+            .map(GoBuildContext::identity)
             .collect::<Vec<_>>()
             .join(";")
     }

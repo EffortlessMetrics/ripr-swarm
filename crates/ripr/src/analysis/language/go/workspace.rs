@@ -61,21 +61,10 @@ pub(super) fn roles(
         };
         inputs.insert(path.as_str(), input);
     }
-    let generation = match context {
-        Some(context) => format!(
-            "{GENERATION}/{}/{}/{}",
-            context.goos,
-            context.goarch,
-            context
-                .tags
-                .iter()
-                .map(String::as_str)
-                .collect::<Vec<_>>()
-                .join(",")
-        ),
-        None => GENERATION.to_owned(),
-    };
-    let generation = format!("{generation}/{:x}", population.finalize());
+    let selection = context
+        .map(|selected| selected.identity())
+        .unwrap_or_default();
+    let generation = format!("{GENERATION}/{selection}/{:x}", population.finalize());
     let packages = go_package::resolve(&inputs, &generation, MAX_ENTRIES, MAX_SNAPSHOT_BYTES)
         .map_err(SelectionError::Snapshot)?;
     let mut roles = BTreeMap::new();

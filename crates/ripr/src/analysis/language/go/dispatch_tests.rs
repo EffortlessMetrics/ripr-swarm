@@ -306,12 +306,17 @@ fn mutually_exclusive_packages_do_not_conflict_in_the_same_directory() -> Result
     let config = crate::config::load_for_root(root.path())?;
     let paths = [changed("a_linux.go"), changed("b_windows.go")];
     assert_eq!(config.languages().go.contexts.len(), 2);
-    for context in &config.languages().go.contexts {
+    for context in config.languages().go.contexts() {
         let adapter = preview_adapter_in_context(PreviewLanguageId::Go, Some(context))
             .ok_or("no Go adapter")?;
         let result =
             adapter.analyze_diff(&options(root.path()), &OraclePolicy::default(), &paths)?;
         assert_eq!((result.changed_files, result.skipped_files), (2, 1));
+        assert!(result.limitations.iter().all(|row| {
+            row.bounded_detail
+                .as_deref()
+                .is_some_and(|detail| detail.contains(&context.identity()))
+        }));
         let excluded = if context.goos == "linux" {
             "b_windows.go"
         } else {

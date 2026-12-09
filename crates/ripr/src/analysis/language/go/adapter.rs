@@ -23,7 +23,31 @@ use std::{
 
 const SYNTAX_ONLY: &str = "Go syntax was inspected. Behavioral analysis is unavailable.";
 
-fn limitation(kind: AnalysisLimitationKind, detail: &str) -> Result<AnalysisLimitation, String> {
+fn context_label(context: Option<&crate::config::GoBuildContext>) -> String {
+    use sha2::{Digest, Sha256};
+    let Some(context) = context else {
+        return String::new();
+    };
+    let identity = context.identity();
+    if identity.len() <= 160 {
+        format!(" Build context {identity}.")
+    } else {
+        // Bound every detail, even for a configuration with 64 long tags.
+        format!(
+            " Build context {}/{} ({} tags, SHA-256 {:x}).",
+            context.goos,
+            context.goarch,
+            context.tags.len(),
+            Sha256::digest(identity.as_bytes())
+        )
+    }
+}
+
+fn limitation(
+    kind: AnalysisLimitationKind,
+    detail: &str,
+    label: &str,
+) -> Result<AnalysisLimitation, String> {
     AnalysisLimitation::new(
         kind,
         AnalysisStage::LanguageAdapter,
@@ -32,10 +56,14 @@ fn limitation(kind: AnalysisLimitationKind, detail: &str) -> Result<AnalysisLimi
             "Review the Go source and any reported input limitations.",
         )?,
     )
-    .with_detail(detail)
+    .with_detail(format!("{detail}{label}"))
 }
 
-fn file_limitation(path: &Path, fact: &FileRoleFact) -> Result<AnalysisLimitation, String> {
+fn file_limitation(
+    path: &Path,
+    fact: &FileRoleFact,
+    label: &str,
+) -> Result<AnalysisLimitation, String> {
     use AnalysisLimitationKind::{
         LanguageAdapterUnavailable, LanguageScopeUnsupported, ProducerFailure,
     };
@@ -71,7 +99,7 @@ fn file_limitation(path: &Path, fact: &FileRoleFact) -> Result<AnalysisLimitatio
             format!("Go file role {:?} was excluded from analysis.", fact.role),
         ),
     };
-    let mut row = limitation(kind, &detail)?.with_affected_items(1)?;
+    let mut row = limitation(kind, &detail, label)?.with_affected_items(1)?;
     // Preserve the count even when the path cannot appear in a portable receipt.
     row.path = path
         .to_str()
@@ -88,12 +116,14 @@ enum Snapshot {
 fn snapshot(
     options: &AnalysisOptions,
     context: Option<&crate::config::GoBuildContext>,
+    label: &str,
 ) -> Result<Snapshot, String> {
     cancellation::checkpoint()?;
     if options.git_candidate.is_some() {
         return Ok(Snapshot::Limited(limitation(
             AnalysisLimitationKind::LanguageScopeUnsupported,
             "Go worktree syntax cannot establish the requested immutable Git subject.",
+            label,
         )?));
     }
     let observed = workspace::roles(&options.root, context);
@@ -103,6 +133,7 @@ fn snapshot(
         Err(error) => Snapshot::Limited(limitation(
             AnalysisLimitationKind::ProducerFailure,
             &format!("Go workspace inputs could not be read or resolved: {error:?}."),
+            label,
         )?),
     })
 }
@@ -132,7 +163,8 @@ impl LanguageAdapter for GoAdapter<'_> {
         if paths.is_empty() {
             return Ok(result);
         }
-        let roles = match snapshot(options, self.0)? {
+        let label = context_label(self.0);
+        let roles = match snapshot(options, self.0, &label)? {
             Snapshot::Roles(roles) => roles,
             Snapshot::Limited(row) => {
                 result.skipped_files = paths.len();
@@ -154,7 +186,9 @@ impl LanguageAdapter for GoAdapter<'_> {
             };
             if fact.disposition() != FileDisposition::Selected {
                 result.skipped_files += 1;
-                result.limitations.push(file_limitation(path, fact)?);
+                result
+                    .limitations
+                    .push(file_limitation(path, fact, &label)?);
             }
         }
         let selected = result.changed_files - result.skipped_files;
@@ -163,6 +197,7 @@ impl LanguageAdapter for GoAdapter<'_> {
                 limitation(
                     AnalysisLimitationKind::LanguageScopeUnsupported,
                     SYNTAX_ONLY,
+                    &label,
                 )?
                 .with_affected_items(selected as u64)?,
             );
@@ -176,7 +211,8 @@ impl LanguageAdapter for GoAdapter<'_> {
         _: &OraclePolicy,
     ) -> Result<LanguageRepoResult, String> {
         let mut result = LanguageRepoResult::default();
-        match snapshot(options, self.0)? {
+        let label = context_label(self.0);
+        match snapshot(options, self.0, &label)? {
             Snapshot::Limited(row) => result.limitations.push(row),
             Snapshot::Roles(roles) => {
                 let discovered = roles.len();
@@ -184,7 +220,9 @@ impl LanguageAdapter for GoAdapter<'_> {
                     cancellation::checkpoint()?;
                     if fact.disposition() != FileDisposition::Selected {
                         result.skipped_files += 1;
-                        result.limitations.push(file_limitation(&path, &fact)?);
+                        result
+                            .limitations
+                            .push(file_limitation(&path, &fact, &label)?);
                     } else if fact.role == GoFileRole::Production {
                         result.production_files += 1;
                     }
@@ -202,6 +240,7 @@ impl LanguageAdapter for GoAdapter<'_> {
                         limitation(
                             AnalysisLimitationKind::LanguageScopeUnsupported,
                             SYNTAX_ONLY,
+                            &label,
                         )?
                         .with_affected_items(selected as u64)?,
                     );
