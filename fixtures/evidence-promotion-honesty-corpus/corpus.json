@@ -26101,6 +26101,21 @@
         {"type": "must_not_promote"},
         {"type": "expected_class", "class": "no_static_path"}
       ]
+    },
+    {
+      "id": "rust_same_name_generic_param_named_like_type_not_bound_to_that_type",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rival_method_generic_param_named_like_type",
+      "vector": "path_call_receiver_whose_head_is_a_generic_parameter_named_like_a_workspace_type",
+      "control": "must_stay_no_static_path",
+      "probe_family": "return_value",
+      "assertions": [
+        {"type": "must_not_report_clean"},
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_not_promote"},
+        {"type": "expected_class", "class": "no_static_path"}
+      ]
     }
   ]
 }

@@ -105,13 +105,13 @@ const DIFF_A: &str = r###"diff --git a/src/lib.rs b/src/lib.rs
 +++ b/src/lib.rs
 @@ -8,7 +8,7 @@
      }
- 
+
      fn unit(&self) -> u64 {
 -        self.s * 1000
 +        self.s * 1001
      }
  }
- 
+
 "###;
 
 const DIFF_B: &str = r###"diff --git a/src/lib.rs b/src/lib.rs
@@ -119,13 +119,13 @@ const DIFF_B: &str = r###"diff --git a/src/lib.rs b/src/lib.rs
 +++ b/src/lib.rs
 @@ -23,7 +23,7 @@
      }
- 
+
      fn unit(&self) -> u64 {
 -        self.s * 2000
 +        self.s * 2001
      }
  }
- 
+
 "###;
 
 const DIFF_C: &str = r###"diff --git a/src/lib.rs b/src/lib.rs
@@ -133,13 +133,13 @@ const DIFF_C: &str = r###"diff --git a/src/lib.rs b/src/lib.rs
 +++ b/src/lib.rs
 @@ -37,7 +37,7 @@
      }
- 
+
      fn unit(&self) -> u64 {
 -        self.s * 3000
 +        self.s * 3001
      }
  }
- 
+
 "###;
 
 const LIB_WITH_UNTYPED_CALLER: &str = r###"pub struct A {
@@ -210,13 +210,13 @@ const DIFF_A_WITH_UNTYPED_CALLER: &str = r###"diff --git a/src/lib.rs b/src/lib.
 +++ b/src/lib.rs
 @@ -8,7 +8,7 @@
      }
- 
+
      fn unit(&self) -> u64 {
 -        self.s * 1000
 +        self.s * 1001
      }
  }
- 
+
 "###;
 
 /// `P::into_q(P { .. })` has the receiver text `P::into_q(..)` but its value
@@ -326,6 +326,55 @@ pub fn top(n: u64) -> u64 {
 }
 "###;
 
+/// `top`'s `P` is its generic parameter, not `struct P`: `P::make(n).unit()`
+/// calls `Q::unit` when the test passes a `Q`, so `P::unit`'s change has no path from
+/// `top` (#18010 review).
+const LIB_GENERIC_PARAM_NAMED_LIKE_TYPE: &str = r###"pub struct P {
+    s: u64,
+}
+
+pub struct Q {
+    s: u64,
+}
+
+impl P {
+    pub fn make(s: u64) -> Self {
+        P { s }
+    }
+
+    fn unit(&self) -> u64 {
+        self.s * 2 + 1
+    }
+}
+
+pub trait Maker {
+    fn make(s: u64) -> Self;
+    fn unit(&self) -> u64;
+}
+
+impl Maker for Q {
+    fn make(s: u64) -> Self {
+        Q { s }
+    }
+
+    fn unit(&self) -> u64 {
+        self.s * 3
+    }
+}
+
+pub fn top<P: Maker>(_like: P, n: u64) -> u64 {
+    P::make(n).unit()
+}
+"###;
+
+const TESTS_TOP_Q: &str = r###"use rival_chain::*;
+
+#[test]
+fn top_exact() {
+    assert_eq!(top(Q::make(0), 2), 6);
+}
+"###;
+
 const TESTS_TOP: &str = r###"use rival_chain::*;
 
 #[test]
@@ -339,14 +388,24 @@ const DIFF_P: &str = r###"diff --git a/src/lib.rs b/src/lib.rs
 +++ b/src/lib.rs
 @@ -12,7 +12,7 @@
      }
- 
+
      fn unit(&self) -> u64 {
 -        self.s * 2 + 1
 +        self.s * 2 + 2
      }
  }
- 
+
 "###;
+
+/// The diffs above write an empty context line as an empty line so the
+/// source carries no trailing whitespace; unified diff syntax spells it as
+/// one space.
+fn unified_blank_context(diff: &str) -> String {
+    diff.lines()
+        .map(|line| if line.is_empty() { " " } else { line })
+        .map(|line| format!("{line}\n"))
+        .collect()
+}
 
 struct Fixture(PathBuf);
 
@@ -373,7 +432,7 @@ impl Fixture {
             ("Cargo.toml", MANIFEST),
             ("src/lib.rs", lib),
             ("tests/chain.rs", tests),
-            ("diff.patch", diff),
+            ("diff.patch", &unified_blank_context(diff)),
         ] {
             let path = fixture.0.join(relative);
             if let Some(parent) = path.parent() {
@@ -529,6 +588,20 @@ fn an_uppercase_fn_named_like_the_type_does_not_type_its_call_as_a_constructor()
     let finding = Fixture::with_lib(
         LIB_UPPERCASE_FN_OTHER_TYPE,
         TESTS_TOP,
+        DIFF_P,
+        ("* 2 + 1", "* 2 + 2"),
+    )?
+    .owner_finding()?;
+    assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    assert!(!reaches(&finding, "top_exact"), "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn a_generic_parameter_named_like_the_type_does_not_type_its_path_call() -> Result<(), String> {
+    let finding = Fixture::with_lib(
+        LIB_GENERIC_PARAM_NAMED_LIKE_TYPE,
+        TESTS_TOP_Q,
         DIFF_P,
         ("* 2 + 1", "* 2 + 2"),
     )?

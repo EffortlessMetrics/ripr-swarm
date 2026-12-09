@@ -22,3 +22,14 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — rival_method_path_call_other_type (3)
+
+Reason:
+RIPR-SPEC-0114: #18010 drop the trailing blank context line from the fixture diff (input identity only)
+
+Command:
+`cargo xtask goldens bless rival_method_path_call_other_type --reason "..."`
+
+Updated:
+- `expected/check.json`

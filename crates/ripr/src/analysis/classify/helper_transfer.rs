@@ -890,9 +890,15 @@ fn literal_receiver_type(
     if head[..head.len() - token.len()].ends_with('.') {
         return None;
     }
+    // A generic parameter named like a workspace type (`fn top<P: Maker>`)
+    // is not that type: `P { .. }` or `P::make(..)` there is unknown.
     let resolve = |name: &str| -> Option<String> {
         if name == "Self" {
             impl_self_type(caller)
+        } else if crate::analysis::test_grip_evidence::generic_parameter_may_shadow(
+            caller, name, index,
+        ) {
+            None
         } else {
             Some(name.to_string())
         }
