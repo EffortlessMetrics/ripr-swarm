@@ -2464,6 +2464,7 @@ pub fn queue_preflight_contract_violations(workflow: &str) -> Vec<String> {
     {
         violations.push("queue preflight must retain its closed product-free G-only body".into());
     }
+    const DOCS_JOB_IF: &str = "    if: ${{ !cancelled() && (github.event_name != 'merge_group' || needs.policy-preflight.result == 'success') && needs.admission.result == 'success' && needs.admission.outputs.proof_phase == 'qualification' && (github.event_name == 'pull_request' || github.event_name == 'merge_group') && needs.admission.outputs.docs_only == 'true' }}";
     for (job, needs) in [
         (
             "rust-github",
@@ -2480,13 +2481,16 @@ pub fn queue_preflight_contract_violations(workflow: &str) -> Vec<String> {
         ("vscode-e2e", "needs: [vscode-select, policy-preflight]"),
     ] {
         let lines = body(job);
-        if lines.iter().filter(|line| line.as_str() == needs).count() != 1
-            || !lines.iter().any(|line| {
+        let guard_present = if job == "docs-gate" {
+            routed_rust_job_block_any(&source, job, |line| line == DOCS_JOB_IF)
+        } else {
+            lines.iter().any(|line| {
                 line.contains(
                     "(github.event_name != 'merge_group' || needs.policy-preflight.result == 'success')",
                 )
             })
-        {
+        };
+        if lines.iter().filter(|line| line.as_str() == needs).count() != 1 || !guard_present {
             violations.push(format!("queue preflight must directly gate `{job}` for G"));
         }
     }

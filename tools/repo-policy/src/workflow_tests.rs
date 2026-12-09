@@ -2536,3 +2536,29 @@ fn queue_preflight_cannot_be_softened_or_detached_from_product_allocation() {
         );
     }
 }
+
+#[test]
+fn docs_preflight_is_mandatory_in_the_job_condition() -> Result<(), String> {
+    let workflow = include_str!("../../../.github/workflows/routed-rust.yml");
+    let (prefix, docs) = workflow
+        .split_once("  docs-gate:\n")
+        .ok_or("docs-gate job missing")?;
+    let gate = "(github.event_name != 'merge_group' || needs.policy-preflight.result == 'success')";
+    let required = format!(" && {gate}");
+    let moved = docs.replacen(&required, "", 1).replacen(
+        "    steps:\n",
+        &format!("    steps:\n      - if: {gate}\n        run: true\n"),
+        1,
+    );
+    for changed in [docs.replacen(&required, &format!(" || {gate}"), 1), moved] {
+        assert_ne!(changed, docs);
+        let findings =
+            queue_preflight_contract_violations(&format!("{prefix}  docs-gate:\n{changed}"));
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.contains("directly gate `docs-gate`"))
+        );
+    }
+    Ok(())
+}

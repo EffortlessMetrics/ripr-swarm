@@ -193,6 +193,10 @@ pub fn exit_literals_in_text(text: &str) -> Vec<(usize, i32)> {
         }
         let token = &masked[token_start..at];
         skip_space(&mut at);
+        if bytes.get(at) == Some(&b',') {
+            at += 1;
+            skip_space(&mut at);
+        }
         if bytes.get(at) != Some(&b')') {
             continue;
         }
@@ -358,7 +362,13 @@ fn mask_comments_and_literals(text: &str) -> String {
 /// Number of `#` after `r` when `chars[at..]` opens a raw string (`r"`,
 /// `r#"`), so an identifier ending in `r` is not mistaken for one.
 fn raw_string_hashes(chars: &[char], at: usize) -> Option<usize> {
-    if at > 0 && (chars[at - 1].is_alphanumeric() || chars[at - 1] == '_') {
+    // Include the optional byte/C prefix in the token-boundary check.
+    let start = if at > 0 && matches!(chars[at - 1], 'b' | 'c') {
+        at - 1
+    } else {
+        at
+    };
+    if start > 0 && (chars[start - 1].is_alphanumeric() || chars[start - 1] == '_') {
         return None;
     }
     let mut hashes = 0;
@@ -430,4 +440,27 @@ pub fn parse_allowlist(text: &str) -> Result<Vec<AllowEntry>, String> {
             })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod regression_tests {
+    use super::exit_literals_in_text;
+
+    #[test]
+    fn counts_literal_exit_with_one_trailing_comma() {
+        assert_eq!(
+            exit_literals_in_text("process::exit(7, ); process::exit(7 + offset,);"),
+            [(1, 7)]
+        );
+    }
+
+    #[test]
+    fn skips_raw_byte_and_c_literal_examples_before_real_exit() {
+        for prefix in ["br", "cr"] {
+            let source = format!(
+                "{prefix}##\"example \" process::exit(7) \"# still raw\"##;\nprocess::exit(9)"
+            );
+            assert_eq!(exit_literals_in_text(&source), [(2, 9)], "{prefix}");
+        }
+    }
 }
