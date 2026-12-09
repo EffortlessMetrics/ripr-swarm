@@ -150,6 +150,7 @@ mod method_replacement_guard;
 mod mock_payload_guard;
 mod module_class_nodes;
 mod module_entries;
+mod module_load_reach;
 mod module_value_reads;
 #[cfg(test)]
 mod negated_jest_assertion_tests;
