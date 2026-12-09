@@ -119,7 +119,30 @@ fn deletion_only_worktree_json_names_the_deleted_file() -> Result<(), String> {
     repo.git(&["rm", "-q", "src/old.rs"])?;
     let json = repo.check(&["--format", "json"])?;
     require(&json, DELETED_FACT, true)?;
-    require(&json, "has no analyzable changed files", false)
+    require(&json, "has no analyzable changed files", false)?;
+    require(&json, "\"scope_status\": \"no_scope_provided\"", true)
+}
+
+#[test]
+fn deletion_only_committed_range_json_names_the_deleted_file() -> Result<(), String> {
+    let repo = Repo::create()?;
+    repo.git(&["rm", "-q", "src/old.rs"])?;
+    repo.git(&["commit", "-q", "--no-gpg-sign", "-m", "delete"])?;
+    let json = repo.check(&["--base", "HEAD~1", "--format", "json"])?;
+    require(&json, "\"scope_disclosures\"", true)?;
+    require(
+        &json,
+        "\"scope_status\": \"deleted_files_not_analyzed\"",
+        true,
+    )?;
+    require(&json, "\"category\": \"deleted_files_disclosure\"", true)?;
+    require(
+        &json,
+        "against HEAD~1, the diff deleted 1 file(s), first `src/old.rs`",
+        true,
+    )?;
+    require(&json, "not an all-clear for the deleted behavior", true)?;
+    require(&json, "no_scope_disclosure", false)
 }
 
 #[test]
@@ -129,7 +152,29 @@ fn deletion_only_committed_range_names_the_deleted_file() -> Result<(), String> 
     repo.git(&["commit", "-q", "--no-gpg-sign", "-m", "delete"])?;
     let human = repo.check(&["--base", "HEAD~1"])?;
     require(&human, DELETED_FACT, true)?;
-    require(&human, "no changed files", false)
+    require(&human, "no changed files", false)?;
+    // The committed range reaches the deleted-files Safe next action, and the
+    // range note (`empty_scope_note`) names the deleted file after its
+    // category list.
+    require(
+        &human,
+        "Safe next action: against `HEAD~1`, the diff deleted 1 file(s)",
+        true,
+    )?;
+    require(
+        &human,
+        "does NOT mean no behavior changed. Here the diff deleted 1 file(s), first `src/old.rs`",
+        true,
+    )?;
+    // The behavior parenthetical is stated once, in the headline.
+    if human
+        .matches("deleted behavior has no new-side code")
+        .count()
+        != 1
+    {
+        return Err(format!("parenthetical must appear once:\n{human}"));
+    }
+    Ok(())
 }
 
 #[test]
@@ -141,5 +186,8 @@ fn actually_empty_diff_keeps_its_wording() -> Result<(), String> {
     require(&human, "the diff deleted", false)?;
     let json = repo.check(&["--format", "json"])?;
     require(&json, "has no analyzable changed files", true)?;
-    require(&json, "the diff deleted", false)
+    require(&json, "the diff deleted", false)?;
+    // An explicit empty range discloses no deleted files either.
+    let ranged = repo.check(&["--base", "HEAD", "--format", "json"])?;
+    require(&ranged, "deleted_files_not_analyzed", false)
 }

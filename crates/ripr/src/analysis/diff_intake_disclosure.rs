@@ -78,7 +78,7 @@ pub(crate) fn deleted_files_scope_fact(
     let first = names.next()?;
     let count = 1 + names.count();
     Some(format!(
-        "the diff deleted {count} file(s), first `{}`; deleted files are not analyzed (deleted behavior has no new-side code to analyze)",
+        "the diff deleted {count} file(s), first `{}`; deleted files are not analyzed",
         terminal_safe(first.to_string())
     ))
 }

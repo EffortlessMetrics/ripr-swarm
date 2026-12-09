@@ -533,11 +533,29 @@ pub(crate) fn render_with_config(
     // provided and the result is empty. Absent when scope was given (real
     // analyzed-empty is honest) or when findings are non-empty.
     // See RIPR-SPEC-0083.
-    if output.no_scope_provided {
+    // #17931: a deletion-only diff analyzes nothing even when the scope was
+    // explicit (`--base`), so the deleted files are disclosed there too, under
+    // their own status so `no_scope_provided` filters keep their meaning.
+    let deleted_only_scope = !output.no_scope_provided
+        && output.findings.is_empty()
+        && crate::output::human::no_source_examined(output)
+        && crate::analysis::deleted_files_scope_fact(output.analysis_outcome.as_ref()).is_some();
+    if output.no_scope_provided || deleted_only_scope {
         out.push_str(",\n  \"scope_disclosures\": [\n");
         out.push_str("    {\n");
-        field(&mut out, 3, "scope_status", "no_scope_provided", true);
-        field(&mut out, 3, "category", "no_scope_disclosure", true);
+        if deleted_only_scope {
+            field(
+                &mut out,
+                3,
+                "scope_status",
+                "deleted_files_not_analyzed",
+                true,
+            );
+            field(&mut out, 3, "category", "deleted_files_disclosure", true);
+        } else {
+            field(&mut out, 3, "scope_status", "no_scope_provided", true);
+            field(&mut out, 3, "category", "no_scope_disclosure", true);
+        }
         // #4012: on an established-but-empty range the why names the
         // compared base instead of claiming no scope was provided.
         // RIPR-SPEC-0116: a working-tree read diffs the merge base against

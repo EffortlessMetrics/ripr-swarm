@@ -389,7 +389,7 @@ fn no_findings_line(output: &CheckOutput) -> std::borrow::Cow<'static, str> {
                 crate::analysis::deleted_files_scope_fact(output.analysis_outcome.as_ref()) =>
         {
             Cow::Owned(format!(
-                "Nothing to check: {deleted}, and no changed source file in a language ripr analyzes was available, so ripr examined no behavior.\n"
+                "Nothing to check: {deleted} (deleted behavior has no new-side code to analyze), and no changed source file in a language ripr analyzes was available, so ripr examined no behavior.\n"
             ))
         }
         _ if no_source_examined(output) && head_already_in_base(output) => Cow::Borrowed(
