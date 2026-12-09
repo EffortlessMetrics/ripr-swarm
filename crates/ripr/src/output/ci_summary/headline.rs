@@ -95,34 +95,56 @@ fn preview_lines(check: Option<&Value>) -> Vec<String> {
                 .into(),
         ];
     };
+    let preview = |finding: &&Value| {
+        finding["language"]
+            .as_str()
+            .is_some_and(|language| language != "rust")
+    };
+    let class = |finding: &Value| finding["classification"].as_str().unwrap_or("").to_owned();
     let weak: Vec<&Value> = findings
         .iter()
+        .filter(preview)
         .filter(|finding| {
-            finding["language"]
-                .as_str()
-                .is_some_and(|language| language != "rust")
-                && finding["classification"] != "exposed"
+            matches!(
+                class(finding).as_str(),
+                "weakly_exposed" | "reachable_unrevealed" | "no_static_path"
+            )
         })
         .collect();
-    let Some(first) = weak.first() else {
+    // Anything else that is not `exposed` is a finding ripr could not judge:
+    // counted, never called a weak spot.
+    let unjudged = findings
+        .iter()
+        .filter(preview)
+        .filter(|finding| class(finding) != "exposed")
+        .count()
+        .saturating_sub(weak.len());
+    if weak.is_empty() && unjudged == 0 {
         return vec!["- The diff check report (`ripr/pr/check.json`) lists no weak spot in those files. That analysis is a preview and may be incomplete.".into()];
-    };
-    let noun = if weak.len() == 1 { "spot" } else { "spots" };
-    vec![
-        format!(
+    }
+    let mut lines = Vec::new();
+    if let Some(first) = weak.first() {
+        let noun = if weak.len() == 1 { "spot" } else { "spots" };
+        lines.push(format!(
             "**{} changed-behavior {noun} in those files where the tests may not notice a wrong result (preview analysis, advisory).**",
             weak.len()
-        ),
-        format!(
+        ));
+        lines.push(format!(
             "- First: {}",
             code_span(&format!(
                 "{}:{}",
                 text(&first["probe"]["file"]),
                 first["probe"]["line"].as_u64().unwrap_or(0)
             ))
-        ),
-        "- Next step: open `ripr/pr/check.json` in the `ripr-reports` artifact, or run `ripr check` on the pull request branch, for the reason and the test to add.".into(),
-    ]
+        ));
+    }
+    if unjudged > 0 {
+        lines.push(format!(
+            "- Changed behaviors in those files that ripr could not judge: {unjudged}."
+        ));
+    }
+    lines.push("- Next step: open `ripr/pr/check.json` in the `ripr-reports` artifact, or run `ripr check` on the pull request branch, for the reason and the test to add.".into());
+    lines
 }
 
 fn text(value: &Value) -> String {
