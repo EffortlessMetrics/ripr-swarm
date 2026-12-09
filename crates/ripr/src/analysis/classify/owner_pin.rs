@@ -8191,7 +8191,9 @@ impl OwnerReturnPin {
                 return false;
             }
             if declarations.top_level == 1 {
-                if *file != root {
+                // The glob reaches only a plain `pub` trait; a private or
+                // `pub(crate)` root trait is not imported into a test crate.
+                if *file != root || !declarations.public {
                     return false;
                 }
                 declared_at_root = true;
@@ -8202,10 +8204,12 @@ impl OwnerReturnPin {
 }
 
 /// How often a source declares a trait: at brace depth 0, and anywhere
-/// deeper (an inline module or a function body).
+/// deeper (an inline module or a function body). `public` records whether
+/// every depth-0 declaration is plain `pub` (optionally `pub unsafe`).
 struct TraitDeclarations {
     top_level: usize,
     nested: usize,
+    public: bool,
 }
 
 fn top_level_trait_declarations(source: &str, trait_name: &str) -> TraitDeclarations {
@@ -8213,6 +8217,7 @@ fn top_level_trait_declarations(source: &str, trait_name: &str) -> TraitDeclarat
     let mut declarations = TraitDeclarations {
         top_level: 0,
         nested: 0,
+        public: true,
     };
     for offset in whole_word_offsets(&masked, "trait") {
         let names_trait = masked[offset + "trait".len()..]
@@ -8235,11 +8240,26 @@ fn top_level_trait_declarations(source: &str, trait_name: &str) -> TraitDeclarat
             });
         if depth == 0 {
             declarations.top_level += 1;
+            declarations.public &= declared_plain_pub(&masked[..offset]);
         } else {
             declarations.nested += 1;
         }
     }
     declarations
+}
+
+/// Whether the text before a `trait` keyword ends in a plain `pub`
+/// visibility, allowing one `unsafe` between them. `pub(crate)` and a
+/// missing visibility both answer false.
+fn declared_plain_pub(before: &str) -> bool {
+    let before = before.trim_end();
+    let before = before
+        .strip_suffix("unsafe")
+        .filter(|rest| rest.ends_with(char::is_whitespace))
+        .map_or(before, str::trim_end);
+    before.strip_suffix("pub").is_some_and(|rest| {
+        !rest.ends_with(|character: char| character.is_ascii_alphanumeric() || character == '_')
+    })
 }
 
 /// Identity-only view shared by return pins and targeted owner selection.

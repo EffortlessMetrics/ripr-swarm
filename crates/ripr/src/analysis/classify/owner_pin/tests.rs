@@ -1089,6 +1089,19 @@ fn crate_root_glob_trait_pin_stays_bound_to_the_owner_receiver_type() {
     // A second trait of the same name makes the glob's delivery ambiguous.
     let twin = format!("{ROOT_GLOB_TRAIT_LIB}\npub mod other {{\n    pub trait T2 {{}}\n}}\n");
     assert!(root_glob_admitted(&twin, tests).is_empty());
+    // A private or `pub(crate)` root trait is not imported by the glob.
+    for visibility in ["", "pub(crate) "] {
+        let hidden = ROOT_GLOB_TRAIT_LIB.replace("pub trait T2", &format!("{visibility}trait T2"));
+        assert!(
+            root_glob_admitted(&hidden, tests).is_empty(),
+            "{visibility:?}"
+        );
+    }
+    // `pub unsafe trait` is still public.
+    let unsafe_trait = ROOT_GLOB_TRAIT_LIB
+        .replace("pub trait T2", "pub unsafe trait T2")
+        .replace("impl T2 for", "unsafe impl T2 for");
+    assert_eq!(root_glob_admitted(&unsafe_trait, tests).len(), 1);
 }
 
 #[test]

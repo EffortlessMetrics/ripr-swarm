@@ -783,8 +783,9 @@ wrong credits.
      method also needs its trait in scope: the test's file imports it by
      name from a workspace path (`crate`, `self`, `super`, a workspace
      package, or its `::`-rooted form), declares it, or globs the owner
-     crate's root (`use krate::*;`) while that trait is declared at the top
-     level of the root file and nowhere else in the workspace (#17762). A
+     crate's root (`use krate::*;`) while that trait is declared plain `pub`
+     at the top level of the root file and nowhere else in the workspace
+     (#17762); a private or `pub(crate)` root trait is not delivered. A
      byte-slice
      receiver never credits a name `&[u8]` itself resolves (slice methods,
      prelude and `std::io` trait methods). A named receiver never credits
