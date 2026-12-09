@@ -3541,6 +3541,8 @@ keys); do not take the next number.
   reads `weakly_exposed`, and every unreadable shape (spread, defaulted or
   rebound parameter, helper or member call, file-level call, CRLF, deleted
   line) keeps the ladder verdict.
+  A renamed default import can identify the owner in this check when export,
+  module path and local binding resolve to that owner (#18256).
   For a single literal message edit in a final `throw new Error(...)`, a
   one-parameter function can also exclude the throw with a preceding
   `if (b !== 0) return b;`. When every related call supplies a numeric
