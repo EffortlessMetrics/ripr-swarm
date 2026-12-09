@@ -1620,8 +1620,8 @@ renders the owner as a JSX element; `screen` or `render` is imported from
 `@testing-library/*`; the literal is rendered text of the changed line (a
 quoted literal that is not an attribute value, or a JSX text child) that
 one of the old and new lines renders and the other does not; and the literal appears
-nowhere else in the owner source, and in the test body only on assertion
-lines that write no JSX. The query throws
+nowhere else in the owner source; the test body names it on no JSX line
+and quotes it exactly only on `expect(` lines. The query throws
 unless one element's whole text is the literal, so it fails on one side of
 the diff. Child components the owner renders and module-scope values of the
 test file are not read: either one supplying the same literal is a known

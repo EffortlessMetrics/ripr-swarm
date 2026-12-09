@@ -24,7 +24,8 @@
 //! - the literal is rendered text of the changed line (a quoted literal that
 //!   is not an attribute value, or a JSX text child) whose count differs
 //!   between the old and the new line (absent on one side), and it appears nowhere else in the
-//!   owner source, and in the test body only on assertion lines that write no JSX. A literal for
+//!   owner source; the test body names it on no JSX line and quotes it exactly only inside
+//!   `expect(` lines. A literal for
 //!   another arm (`"3"` while the edit moves the
 //!   `"9+"` arm) is not credited.
 //!
@@ -159,19 +160,22 @@ pub(crate) fn ts_component_text_recommendation(
     })
 }
 
-/// Whether the test body names `text` anywhere but an assertion line: a
-/// line that holds JSX (`<Tag`, `<>`) or that does not call `expect(` can
-/// hand the literal to the rendered tree (a sibling element, a prop object).
+/// Whether the test body can hand `text` to the rendered tree: a line that
+/// holds JSX (`<Tag`, `<>`) and names it (a sibling element, a JSX prop), or
+/// a line that quotes it exactly (`"9+"`) outside an `expect(` call (a prop
+/// object built before `render`). The test's own name (`test("caps at 9+",`)
+/// quotes a longer string and is not a supply.
 fn test_supplies_text(body: &str, text: &str) -> bool {
+    let quoted = ['"', '\'', '`'].map(|quote| format!("{quote}{text}{quote}"));
     body.lines().any(|line| {
-        line.contains(text)
-            && (!line.contains("expect(")
-                || line.match_indices('<').any(|(idx, _)| {
-                    line[idx + 1..]
-                        .chars()
-                        .next()
-                        .is_some_and(|ch| ch.is_ascii_alphabetic() || ch == '>')
-                }))
+        let holds_jsx = line.match_indices('<').any(|(idx, _)| {
+            line[idx + 1..]
+                .chars()
+                .next()
+                .is_some_and(|ch| ch.is_ascii_alphabetic() || ch == '>')
+        });
+        (holds_jsx && line.contains(text))
+            || (!line.contains("expect(") && quoted.iter().any(|q| line.contains(q.as_str())))
     })
 }
 
