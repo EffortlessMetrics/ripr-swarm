@@ -80,6 +80,19 @@ another test, a different or longer-named local, a `should_panic` test, an
 unresolved receiver) stays uncredited. The helper decides only that the
 assertion reads the call's out-parameter; it grants no strength or reach.
 
+### Free-function vector argument read by contents (#17496)
+
+A free function can append to an integer vector through a parameter whose
+name differs from the local passed by the test. An exact equality against an
+independent, nonempty literal vector observes the contents when the test
+creates an empty vector, passes it by mutable reference at the indexed
+parameter position, then immediately compares it. The owner may make one or
+more unconditional pushes to that parameter. Each pushes a value that reaches
+the collection, so the comparison can notice a changed payload or a removed
+push. The function, the integer vector's equality, and both assertion and
+vector macros must resolve. A replacement binding, an intervening write, or
+a count-only read supplies no contents evidence.
+
 ### Free-function collection argument read by count (#11402)
 
 The rule above credits an exact assertion for a method owner. A plain free

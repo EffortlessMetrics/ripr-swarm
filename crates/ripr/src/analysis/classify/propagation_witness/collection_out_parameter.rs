@@ -6,7 +6,7 @@
 //! value is followed to something the test holds, even though a count read
 //! cannot tell a changed pushed value apart.
 //!
-//! This module only says the value is followed. It grants no assertion
+//! For count-only reads this module says the value is followed. It grants no assertion
 //! strength: a count read stays a weak check. Every link must be exact, and
 //! anything else fails closed:
 //! - the owner is a plain free function (not async, const, unsafe, generic
@@ -22,7 +22,9 @@
 //!   recorded `assert!`, `assert_eq!` or `assert_ne!` whose every mention of
 //!   `b` is `b.len()` or `b.is_empty()`, and the body's tail expression
 //!   does not mention `b`. Any other read may already check the contents,
-//!   so it is not this module's to grade.
+//!   so it is not a count witness.
+//! #17496 also admits an independent exact literal-vector comparison for
+//! a nonempty sequence of unconditional pushes into a primitive integer vector.
 
 use crate::analysis::classify::OwnerPinSyntax;
 use crate::analysis::classify::call_identity::{CallTarget, shared_owner_call_identity};
@@ -107,6 +109,142 @@ fn followed_by_count(
     test: &TestSummary,
     syntax: &OwnerPinSyntax,
 ) -> Option<Vec<CountRead>> {
+    let CollectionCall {
+        parameter,
+        statements,
+        body,
+        call_at,
+        local,
+        ..
+    } = fresh_collection_call(receiver, owner, index, test, syntax)?;
+    if parameter.pushes != 1 {
+        return None;
+    }
+    // After the call, every mention is a count read inside a recorded check.
+    // A final check written without `;` is the block's tail, not a
+    // statement, so it is refused rather than left unread.
+    if body
+        .tail_expr()
+        .is_some_and(|tail| mentions_word(tail.syntax(), &local) > 0)
+    {
+        return None;
+    }
+    let mut reads = Vec::new();
+    let mut last_read = call_at;
+    for (at, statement) in statements.iter().enumerate().skip(call_at + 1) {
+        if mentions_word(statement.syntax(), &local) == 0 {
+            continue;
+        }
+        let line = count_read_assertion(statement, &local, test, index, syntax)?;
+        let text = compact(&statement.syntax().text().to_string())
+            .trim_end_matches(';')
+            .to_string();
+        reads.push(CountRead {
+            pins_push: pins_single_push(&text, &local),
+            line,
+            text,
+        });
+        last_read = at;
+    }
+    // Straight line up to the last read: nothing but the definition, the
+    // call and the count reads, so no `return`, `?`, branch or other
+    // statement can end the test before a read or stand between them.
+    let straight = statements
+        .get(..=last_read)?
+        .iter()
+        .enumerate()
+        .all(|(at, statement)| {
+            at == call_at
+                || matches!(statement, ast::Stmt::LetStmt(definition)
+                    if fresh_empty_definition(definition, &local, parameter.string))
+                || (at > call_at && mentions_word(statement.syntax(), &local) > 0)
+        });
+    (!reads.is_empty() && straight).then_some(reads)
+}
+
+/// An exact equality on the local is also an observation of the contents.
+pub(super) fn assertion_pins_vector_contents(
+    receiver: &str,
+    owner: &FunctionSummary,
+    index: &RustIndex,
+    test: &TestSummary,
+    assertion: &OracleFact,
+    syntax: &OwnerPinSyntax,
+) -> bool {
+    use crate::analysis::classify::reveal::assertion_comparison_operands;
+    if !assertion.text.trim_start().starts_with("assert_eq!") {
+        return false;
+    }
+    let Some([left, right]) = assertion_comparison_operands(&assertion.text) else {
+        return false;
+    };
+    let shape = |name: &str, expected: &str| {
+        super::is_bare_ident(name.trim())
+            && name.trim() != receiver
+            && super::collection_argument::literal_vec(expected)
+            && compact(expected) != "vec![]"
+    };
+    let local = if shape(left, right) {
+        left.trim()
+    } else if shape(right, left) {
+        right.trim()
+    } else {
+        return false;
+    };
+    if !syntax.admits(test, assertion, index)
+        || !["assert_eq", "vec"].iter().all(|name| {
+            syntax.targeted_macro_binding_is_unambiguous(test, assertion.line, name, index)
+        })
+    {
+        return false;
+    }
+    let Some(call) = fresh_collection_call(receiver, owner, index, test, syntax) else {
+        return false;
+    };
+    if call.local != local || call.call_at != 1 || call.parameter.string {
+        return false;
+    }
+    // No intervening statement can replace the local, escape the test, or
+    // borrow the pushed vector before the comparison.
+    let Some(read) = call.statements.get(call.call_at + 1) else {
+        return false;
+    };
+    let at = usize::from(read.syntax().text_range().start());
+    let same_assertion = test.start_line + test.body[..at].matches('\n').count() == assertion.line
+        && compact(&read.syntax().text().to_string()).trim_end_matches(';')
+            == compact(&assertion.text).trim_end_matches(';');
+    same_assertion
+        && call.call.arg_list().is_some_and(|args| {
+            args.args().enumerate().all(|(at, arg)| {
+                at == call.parameter.at
+                    || (arg.attrs().next().is_none()
+                        && matches!(arg, ast::Expr::Literal(_) | ast::Expr::PathExpr(_)))
+            })
+        })
+        && crate::analysis::classify::owner_pin::integer_vec_compares_by_value(
+            &call.parameter.ty,
+            owner,
+            index,
+            syntax,
+        )
+}
+
+struct CollectionCall {
+    local: String,
+    parameter: PushedParameter,
+    call_at: usize,
+    call: ast::CallExpr,
+    statements: Vec<ast::Stmt>,
+    body: ast::StmtList,
+}
+
+fn fresh_collection_call(
+    receiver: &str,
+    owner: &FunctionSummary,
+    index: &RustIndex,
+    test: &TestSummary,
+    syntax: &OwnerPinSyntax,
+) -> Option<CollectionCall> {
     // Cheap text gates first: this runs per (seam, related test).
     if owner.item.has_self_param
         || !owner.body.contains("&mut")
@@ -116,7 +254,11 @@ fn followed_by_count(
     {
         return None;
     }
-    let parameter = sole_pushed_parameter(receiver, owner, index)?;
+    let function = index
+        .source_syntax
+        .get(index, &owner.file)?
+        .declaration(owner)?;
+    let parameter = pushed_parameter_of(receiver, &function)?;
     if [&owner.file, &test.file].into_iter().any(|file| {
         index.files().get(file).is_none_or(|facts| {
             crate::analysis::classify::out_parameter::file_shadows_buffer_types(&facts.source)
@@ -186,46 +328,14 @@ fn followed_by_count(
     if !fresh_empty_definition(definition, &local, parameter.string) {
         return None;
     }
-    // After the call, every mention is a count read inside a recorded check.
-    // A final check written without `;` is the block's tail, not a
-    // statement, so it is refused rather than left unread.
-    if body
-        .tail_expr()
-        .is_some_and(|tail| mentions_word(tail.syntax(), &local) > 0)
-    {
-        return None;
-    }
-    let mut reads = Vec::new();
-    let mut last_read = *call_at;
-    for (at, statement) in statements.iter().enumerate().skip(call_at + 1) {
-        if mentions_word(statement.syntax(), &local) == 0 {
-            continue;
-        }
-        let line = count_read_assertion(statement, &local, test, index, syntax)?;
-        let text = compact(&statement.syntax().text().to_string())
-            .trim_end_matches(';')
-            .to_string();
-        reads.push(CountRead {
-            pins_push: pins_single_push(&text, &local),
-            line,
-            text,
-        });
-        last_read = at;
-    }
-    // Straight line up to the last read: nothing but the definition, the
-    // call and the count reads, so no `return`, `?`, branch or other
-    // statement can end the test before a read or stand between them.
-    let straight = statements
-        .get(..=last_read)?
-        .iter()
-        .enumerate()
-        .all(|(at, statement)| {
-            at == *call_at
-                || matches!(statement, ast::Stmt::LetStmt(definition)
-                    if fresh_empty_definition(definition, &local, parameter.string))
-                || (at > *call_at && mentions_word(statement.syntax(), &local) > 0)
-        });
-    (!reads.is_empty() && straight).then_some(reads)
+    Some(CollectionCall {
+        local,
+        parameter,
+        call_at: *call_at,
+        call: call.clone(),
+        statements,
+        body,
+    })
 }
 
 /// Whether the compact read `text` is `assert_eq!(b.len(), N)` (either
@@ -256,20 +366,8 @@ struct PushedParameter {
     at: usize,
     count: usize,
     string: bool,
-}
-
-fn sole_pushed_parameter(
-    receiver: &str,
-    owner: &FunctionSummary,
-    index: &RustIndex,
-) -> Option<PushedParameter> {
-    // The full source declaration: the indexed body slice starts at `fn`
-    // and drops qualifiers such as `async` or `const`.
-    let function = index
-        .source_syntax
-        .get(index, &owner.file)?
-        .declaration(owner)?;
-    pushed_parameter_of(receiver, &function)
+    ty: String,
+    pushes: usize,
 }
 
 /// Whether the innermost function in `source` that holds `byte_offset` is a
@@ -292,7 +390,9 @@ pub(in crate::analysis) fn sole_pushed_buffer_at(
         .filter_map(ast::Fn::cast)
         .filter(|function| function.syntax().text_range().contains_inclusive(offset))
         .max_by_key(|function| function.syntax().text_range().start())?;
-    pushed_parameter_of(receiver, &function).map(|parameter| parameter.string)
+    pushed_parameter_of(receiver, &function)
+        .filter(|parameter| parameter.pushes == 1)
+        .map(|parameter| parameter.string)
 }
 
 fn pushed_parameter_of(receiver: &str, function: &ast::Fn) -> Option<PushedParameter> {
@@ -331,30 +431,38 @@ fn pushed_parameter_of(receiver: &str, function: &ast::Fn) -> Option<PushedParam
     } else {
         return None;
     };
-    // The body is exactly one statement: the unconditional push.
+    // Each statement is an unconditional push into this same parameter.
     let body = function.body()?.stmt_list()?;
-    let mut statements = body.statements();
-    let (Some(only), None, None) = (statements.next(), statements.next(), body.tail_expr()) else {
+    if body.attrs().next().is_some() || body.tail_expr().is_some() {
         return None;
-    };
-    let ast::Expr::MethodCallExpr(push) = statement_expression(&only)? else {
-        return None;
-    };
-    if push.attrs().next().is_some()
-        || push.name_ref()?.text() != "push"
-        || push.generic_arg_list().is_some()
-        || compact(&push.receiver()?.syntax().text().to_string()) != receiver
-        || push.arg_list()?.args().count() != 1
-        || push.arg_list()?.args().any(|argument| {
-            mentions_word(argument.syntax(), receiver) > 0 || !straight_line_argument(&argument)
-        })
-    {
+    }
+    let mut pushes = 0;
+    for statement in body.statements() {
+        let ast::Expr::MethodCallExpr(push) = statement_expression(&statement)? else {
+            return None;
+        };
+        if push.attrs().next().is_some()
+            || push.name_ref()?.text() != "push"
+            || push.generic_arg_list().is_some()
+            || compact(&push.receiver()?.syntax().text().to_string()) != receiver
+            || push.arg_list()?.args().count() != 1
+            || push.arg_list()?.args().any(|argument| {
+                mentions_word(argument.syntax(), receiver) > 0 || !straight_line_argument(&argument)
+            })
+        {
+            return None;
+        }
+        pushes += 1;
+    }
+    if pushes == 0 {
         return None;
     }
     Some(PushedParameter {
         at,
         count: parameters.len(),
         string,
+        ty: pointee,
+        pushes,
     })
 }
 

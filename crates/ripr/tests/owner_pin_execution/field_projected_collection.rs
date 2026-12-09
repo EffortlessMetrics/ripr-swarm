@@ -11,6 +11,8 @@ use std::path::Path;
 const CASES: &[(&str, bool, bool, bool)] = &[
     ("tuple", true, true, true),
     ("named", true, true, true),
+    ("free_vector_contents", true, true, true),
+    ("free_vector_rebound", false, false, false),
     ("plain", true, true, true),
     ("wrong_field", false, false, false),
     ("wrong_receiver", false, false, false),
