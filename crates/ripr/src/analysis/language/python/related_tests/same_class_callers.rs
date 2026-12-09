@@ -1,0 +1,100 @@
+//! Same-class method callers of a changed method (RIPR-SPEC-0201 slice 2).
+//!
+//! A private method that tests reach only through another method of its class
+//! (`Parser.parse` calls `self._parse`, which calls `self._expression`) has
+//! no direct relation. The tests that call such a caller relate to the owner
+//! through the weak, reach-only `helper_owner_call` relation, exactly as a
+//! module helper relates through the functions that call it (#4568). The
+//! relation never carries an oracle, so it never reads `exposed`.
+//!
+//! Fail-closed:
+//! - an edge is a `self.` / `cls.` call or bound-method alias the extractor
+//!   records in `same_class_callees` (no `getattr`, `super()`, nested function
+//!   or lambda edges);
+//! - the owner's name is defined once in its class body, and no other class in
+//!   the owner's file defines a method of that name: a subclass override would
+//!   take the `self.` call when the test's receiver is a subclass instance;
+//! - the test must relate to the caller through an oracle-eligible relation
+//!   of its own (a call on a receiver bound to the class, or construction for
+//!   `__init__`), so a test that only mentions the class relates nothing.
+
+use super::super::PythonOwner;
+use crate::domain::OwnerKind;
+
+/// Most `self.` hops followed backwards from the owner, the bound RIPR-SPEC-0201
+/// and the dunder-entry search use.
+const MAX_SAME_CLASS_CALL_DEPTH: usize = 5;
+
+/// Dunders that never run as part of an instance call a test makes.
+const NON_CALLER_DUNDERS: [&str; 2] = ["__init_subclass__", "__del__"];
+
+/// Same-class methods whose `self.` / `cls.` call path reaches `owner` within
+/// [`MAX_SAME_CLASS_CALL_DEPTH`] hops, nearest first, then by name. Empty for
+/// a non-method owner, a dunder owner, or an owner whose name another method
+/// of its file may also bind.
+pub(super) fn same_class_method_callers<'o>(
+    owner: &PythonOwner,
+    owners: &'o [PythonOwner],
+) -> Vec<&'o PythonOwner> {
+    if !is_method(owner) || owner.class_path.is_empty() || is_dunder(&owner.name) {
+        return Vec::new();
+    }
+    let mut defined_once = 0usize;
+    for other in owners {
+        if other.file != owner.file || !is_method(other) || other.name != owner.name {
+            continue;
+        }
+        if other.class_path != owner.class_path {
+            // Another class of the file may subclass the owner's class and
+            // override the method the `self.` call dispatches to.
+            return Vec::new();
+        }
+        defined_once += 1;
+    }
+    if defined_once != 1 {
+        return Vec::new();
+    }
+    let methods: Vec<&'o PythonOwner> = owners
+        .iter()
+        .filter(|other| {
+            other.file == owner.file
+                && other.class_path == owner.class_path
+                && is_method(other)
+                && other.name != owner.name
+                && !NON_CALLER_DUNDERS.contains(&other.name.as_str())
+        })
+        .collect();
+    let mut callers: Vec<&'o PythonOwner> = Vec::new();
+    let mut frontier: Vec<&str> = vec![owner.name.as_str()];
+    for _ in 0..MAX_SAME_CLASS_CALL_DEPTH {
+        let mut hop: Vec<&'o PythonOwner> = methods
+            .iter()
+            .copied()
+            .filter(|method| {
+                !callers.iter().any(|seen| std::ptr::eq(*seen, *method))
+                    && method
+                        .same_class_callees
+                        .iter()
+                        .any(|callee| frontier.contains(&callee.as_str()))
+            })
+            .collect();
+        if hop.is_empty() {
+            break;
+        }
+        hop.sort_by(|left, right| left.name.cmp(&right.name));
+        frontier = hop.iter().map(|method| method.name.as_str()).collect();
+        callers.extend(hop);
+    }
+    callers
+}
+
+fn is_method(owner: &PythonOwner) -> bool {
+    matches!(
+        owner.owner_kind,
+        Some(OwnerKind::Method | OwnerKind::ClassMethod)
+    )
+}
+
+fn is_dunder(name: &str) -> bool {
+    name.len() > 4 && name.starts_with("__") && name.ends_with("__")
+}

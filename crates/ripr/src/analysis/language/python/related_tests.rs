@@ -24,6 +24,7 @@ mod dunder_protocol;
 mod project_names;
 mod route_response;
 mod route_response_bindings;
+mod same_class_callers;
 mod test_local_shadow;
 pub(super) use dunder_entries::{
     PythonClassFacts, apply_class_facts, operator_entry_in_text_with_factories, with_entry,
@@ -564,8 +565,18 @@ pub(super) fn helper_owner_call_candidates_indexed<'a>(
     all_tests: &'a [PythonTest],
     by_class: Option<&DunderOwnerIndex>,
 ) -> Vec<HelperOwnerCallCandidate<'a>> {
+    // A method owner relates through the same-class methods that call it
+    // (RIPR-SPEC-0201 slice 2), after any protocol dunder that reaches it.
+    let same_class = same_class_callers::same_class_method_callers(owner, owners);
+    let dunders = dunder_entry_callers(owner, owners, by_class);
     let (callers, dunder_module_helper): (Vec<(&PythonOwner, bool)>, bool) =
-        if let Some(callers) = dunder_entry_callers(owner, owners, by_class) {
+        if dunders.is_some() || !same_class.is_empty() {
+            let mut callers: Vec<&PythonOwner> = dunders.unwrap_or_default();
+            for caller in same_class {
+                if !callers.iter().any(|seen| std::ptr::eq(*seen, caller)) {
+                    callers.push(caller);
+                }
+            }
             (
                 callers.into_iter().map(|caller| (caller, false)).collect(),
                 false,

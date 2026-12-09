@@ -2736,6 +2736,8 @@ mod cross_module_caller_tests;
 #[cfg(test)]
 mod dunder_helper_reach_tests;
 #[cfg(test)]
+mod same_class_caller_reach_tests;
+#[cfg(test)]
 mod helper_owner_call_tests;
 
 #[cfg(test)]
