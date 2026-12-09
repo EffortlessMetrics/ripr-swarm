@@ -133,10 +133,23 @@ pub(super) fn witnesses(
                     let raw = test
                         .body_text
                         .get(std::ops::Range::<usize>::from(arg.range()))?;
+                    // The guard reader compares scalar literal spellings. Use
+                    // the Python value of a string (including joined/escaped
+                    // literals) only if that reader can represent it exactly.
+                    let value = if let Expr::Constant(c) = arg
+                        && let Constant::Str(decoded) = &c.value
+                    {
+                        let spelling = serde_json::to_string(decoded).ok()?;
+                        (super::discriminators::python_string_literal_value(&spelling).as_ref()
+                            == Some(decoded))
+                        .then_some(spelling)?
+                    } else {
+                        literal_value(raw)?
+                    };
                     Some((
                         parameter.def.arg.to_string(),
                         Binding {
-                            value: literal_value(raw)?,
+                            value,
                             from_default: false,
                         },
                     ))

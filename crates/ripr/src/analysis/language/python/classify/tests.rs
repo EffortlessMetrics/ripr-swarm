@@ -8054,6 +8054,8 @@ fn direct_none_identity_uses_the_actual_return_or_raise() -> Result<(), String> 
         assert_eq!(finding.related_tests[0].oracle_strength, strength, "{pin}");
     }
     for pin in [
+        r#"assert validate("\x78") is None"#,
+        "assert validate('' 'x') is None",
         "assert validate('') is None  # normal return",
         "assert (\n        validate('')\n        is None\n    )",
         "assert validate(\n        ''\n    ) is None",
