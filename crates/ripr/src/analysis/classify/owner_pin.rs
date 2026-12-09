@@ -5944,6 +5944,7 @@ impl OwnerReturnPin {
                                 changed_line,
                                 &probe.expression,
                                 probe.before.as_deref(),
+                                (probe.location.column > 1).then_some(probe.location.column),
                             )
                         })?
                 }
@@ -10018,6 +10019,7 @@ fn closed_guard_return(
     changed_line: usize,
     expression: &str,
     before: Option<&str>,
+    column: Option<usize>,
 ) -> Option<ReturnPathGate> {
     let (expression, before) = (expression.trim(), before?.trim());
     let value = |text: &str| !text.trim().is_empty() && !text.contains([';', '{', '}']);
@@ -10040,13 +10042,31 @@ fn closed_guard_return(
     // #15274: a value arm of a one-line tail `if` (`if c { None } else
     // { Some(0) }`) is read like the same arm on a line of its own, when the
     // line spells the value exactly once, so the old line is unambiguous.
-    let inline_arm = !returned(expression)
-        && super::flow::inline_tail_if_has_arm(after, &statement)
-        && after.matches(statement.as_str()).count() == 1;
-    if after.trim() != statement && !inline_arm {
+    // #17463: when the value repeats on the line (`if v > top { v } else { v
+    // }`), the producer's arm column places the changed one instead.
+    let inline_arm =
+        !returned(expression) && super::flow::inline_tail_if_has_arm(after, &statement);
+    let arm_at = if !inline_arm {
+        None
+    } else if after.matches(statement.as_str()).count() == 1 {
+        after.find(statement.as_str())
+    } else {
+        column.and_then(|column| {
+            let at = after.char_indices().nth(column.checked_sub(1)?)?.0;
+            after[at..].starts_with(statement.as_str()).then_some(at)
+        })
+    };
+    if after.trim() != statement && arm_at.is_none() {
         return None;
     }
-    let old_line = after.replacen(&statement, &old_statement, 1);
+    let old_line = match arm_at {
+        Some(at) => format!(
+            "{}{old_statement}{}",
+            &after[..at],
+            &after[at + statement.len()..]
+        ),
+        None => after.replacen(&statement, &old_statement, 1),
+    };
     let change = super::owner_value::ClosedChange::read(body, name, changed_line, &old_line)?;
     Some(ReturnPathGate::ClosedGuardReturn { change, old_line })
 }
@@ -10063,7 +10083,7 @@ pub(in crate::analysis) fn closed_guard_return_reads(
     before: Option<&str>,
 ) -> bool {
     expression.trim_start().starts_with("return ")
-        && closed_guard_return(body, name, changed_line, expression, before).is_some()
+        && closed_guard_return(body, name, changed_line, expression, before, None).is_some()
 }
 
 /// Whether the owner's return value can only have come through the changed
