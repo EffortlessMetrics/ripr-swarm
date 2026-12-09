@@ -1,6 +1,6 @@
 {
   "id": "javascript_module_value_loaded_module_mocked",
-  "language": "typescript",
+  "language": "javascript",
   "tier": "pure",
   "source_fixture": "fixtures/javascript_module_value_loaded_module_mocked",
   "vector": "loading_a_mocked_module_does_not_run_the_changed_initializer",
