@@ -362,7 +362,7 @@ fn mock_payload_through_a_module_entry_is_not_credited() -> Result<(), String> {
         hops: 0,
         cross_module: None,
         closure: false,
-        callback_factory: None,
+        callback_factories: Vec::new(),
         commonjs_whole: false,
     }];
     let tests = extract_tests(

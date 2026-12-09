@@ -106,11 +106,9 @@ pub(crate) struct TypeScriptModuleEntry {
     /// modeled, so such reach is never more than unknown.
     #[serde(default)]
     pub(crate) closure: bool,
-    /// The local factory in `export const entry = factory(owner)` (#18334).
-    /// A test can pass the product on without ever calling it by name.
-    // A null field records a checked non-product. Missing metadata is stale.
-    #[serde(deserialize_with = "serde::Deserialize::deserialize")]
-    pub(crate) callback_factory: Option<String>,
+    /// Local factories crossed by a callback product (#18334). An optional
+    /// outer wrapper returns its argument with additional methods.
+    pub(crate) callback_factories: Vec<String>,
     /// `true` when the entry is the module's CommonJS whole export
     /// (`module.exports = other`, `export = other`, #16369): a test binds it
     /// with `const other = require(...)`, so its stand-in is a CommonJS whole
@@ -198,6 +196,10 @@ struct ModuleNode<'s> {
     factory: Option<&'s str>,
     /// Bare arguments of a call that initializes a constant.
     callback_arguments: Vec<&'s str>,
+    /// The inner factory and callback in `wrapper(factory(callback))`.
+    wrapped_callback: Option<(&'s str, &'s str)>,
+    /// A synchronous function which returns Object.assign(its_parameter, methods).
+    decorates_argument: bool,
     /// Function texts the declaration returns directly, when it is a factory.
     returned_texts: Vec<CallText<'s>>,
     /// Names the declaration's code references (#13592): every identifier
@@ -535,6 +537,7 @@ pub(crate) fn module_entries_and_outbound<'a>(
     // Owners reached from an export only along a path with a closure edge:
     // an entry of their own, marked so it reads unknown and never chains
     // like a call (#13592).
+    let intrinsic_assign = std::cell::OnceCell::new();
     for (local, exported) in &exports {
         for (reached, hops) in reachable_through_closures(local, &callees, &closure_callees) {
             if reached == local.as_str() {
@@ -544,20 +547,32 @@ pub(crate) fn module_entries_and_outbound<'a>(
             // export already reaches by calls, and each export is visited
             // once, so no entry here duplicates another.
             let owner_entries = entries.entry(reached.to_string()).or_default();
-            let callback_factory = nodes.get(local.as_str()).and_then(|node| {
-                node.factory.filter(|factory| {
-                    node.callback_arguments.contains(&reached)
-                        && nodes
-                            .get(factory)
-                            .is_some_and(|node| !node.call_texts.is_empty())
-                        && !reassigned.contains(factory)
-                        && !reassigned.contains(local.as_str())
-                })
-            });
+            let mut callback_factories = Vec::new();
+            if let Some(node) = nodes.get(local.as_str())
+                && !reassigned.contains(local.as_str())
+                && let Some(outer) = node.factory
+                && !reassigned.contains(outer)
+                && let Some(wrapper) = nodes.get(outer)
+                && !wrapper.call_texts.is_empty()
+            {
+                if node.callback_arguments.contains(&reached) {
+                    callback_factories.push(outer.to_owned());
+                } else if let Some((inner, callback)) = node.wrapped_callback
+                    && callback == reached
+                    && wrapper.decorates_argument
+                    && !reassigned.contains(inner)
+                    && nodes
+                        .get(inner)
+                        .is_some_and(|inner| !inner.call_texts.is_empty())
+                    && *intrinsic_assign.get_or_init(|| object_assign_is_unmodified(source))
+                {
+                    callback_factories.extend([outer.to_owned(), inner.to_owned()]);
+                }
+            }
             owner_entries.extend(exported.iter().map(|entry| TypeScriptModuleEntry {
                 hops: u8::try_from(hops).unwrap_or(u8::MAX),
                 closure: true,
-                callback_factory: callback_factory.map(str::to_owned),
+                callback_factories: callback_factories.clone(),
                 ..entry.clone()
             }));
         }
@@ -755,7 +770,7 @@ fn export_entry(exported: &str) -> TypeScriptModuleEntry {
         hops: 0,
         cross_module: None,
         closure: false,
-        callback_factory: None,
+        callback_factories: Vec::new(),
         commonjs_whole: false,
     }
 }
@@ -788,6 +803,11 @@ fn collect_function_as<'a>(
     let returned = returned_functions(&body.statements);
     let dormant = returned_generators(&body.statements);
     add_function_node(name, func.span, &returned, &dormant, source, nodes);
+    if !func.r#async
+        && let Some(node) = nodes.get_mut(name)
+    {
+        node.decorates_argument = decorates_argument(&func.params, body);
+    }
     add_function_references(name, &func.params, body, &returned, &dormant, nodes);
     // A named function expression binds its own name inside its body
     // (`const label = function helper() { return helper.name; }`): a
@@ -801,6 +821,80 @@ fn collect_function_as<'a>(
         node.returned_references.retain(|target| *target != own);
     }
     true
+}
+
+/// A one-return decorator preserves the identity of its sole input. A
+/// spread, getter or computed property can run code or replace the
+/// callback protocol, so only plain methods closing over that input count.
+fn decorates_argument<'a>(params: &FormalParameters<'a>, body: &'a FunctionBody<'a>) -> bool {
+    let [parameter] = params.items.as_slice() else {
+        return false;
+    };
+    let [Statement::ReturnStatement(ret)] = body.statements.as_slice() else {
+        return false;
+    };
+    let Some(Expression::CallExpression(call)) = ret.argument.as_ref().map(unwrap_type_wrappers)
+    else {
+        return false;
+    };
+    let Expression::StaticMemberExpression(member) = &call.callee else {
+        return false;
+    };
+    let [
+        Argument::Identifier(target),
+        Argument::ObjectExpression(methods),
+    ] = call.arguments.as_slice()
+    else {
+        return false;
+    };
+    if call.optional
+        || member.optional
+        || member.property.name != "assign"
+        || !matches!(&member.object, Expression::Identifier(id) if id.name == "Object")
+        || params.rest.is_some()
+        || parameter.initializer.is_some()
+        || binding_identifier_name(&parameter.pattern) != Some(target.name.as_str())
+    {
+        return false;
+    }
+    methods.properties.iter().all(|item| {
+        let ObjectPropertyKind::ObjectProperty(prop) = item else {
+            return false;
+        };
+        let PropertyKey::StaticIdentifier(key) = &prop.key else {
+            return false;
+        };
+        if prop.computed
+            || key.name == "__proto__"
+            || !matches!(&prop.value, Expression::ArrowFunctionExpression(_))
+        {
+            return false;
+        }
+        let mut refs = References::default();
+        refs.visit_expression(&prop.value);
+        refs.referenced.contains(&target.name.as_str())
+            && !refs.bound.contains(target.name.as_str())
+    })
+}
+
+/// Only direct calls to the intrinsic can use this whole-module shortcut.
+/// Aliasing, shadowing, replacing or reaching Object through a global
+/// object makes the decorator's return identity uncertain.
+fn object_assign_is_unmodified(source: &str) -> bool {
+    let masked = ts_mask_literals_and_comments(source);
+    !runs_dynamic_or_escaped_code(&masked)
+        && !masked
+            .split(|ch: char| !is_javascript_identifier_char(ch))
+            .any(|token| matches!(token, "globalThis" | "global" | "window" | "self"))
+        && super::mock_payload_guard::identifier_offsets(&masked, "Object")
+            .into_iter()
+            .all(|at| {
+                masked[at + "Object".len()..]
+                    .trim_start()
+                    .strip_prefix('.')
+                    .and_then(|tail| tail.trim_start().strip_prefix("assign"))
+                    .is_some_and(|tail| tail.trim_start().starts_with('('))
+            })
 }
 
 fn collect_arrow_as<'a>(
@@ -945,6 +1039,14 @@ fn collect_variables<'a>(
                 let node = nodes.entry(name).or_default();
                 node.factory = Some(callee.name.as_str());
                 if is_const && !call.optional {
+                    if let [Argument::CallExpression(inner)] = call.arguments.as_slice()
+                        && !inner.optional
+                        && let Expression::Identifier(factory) = &inner.callee
+                        && let [Argument::Identifier(callback)] = inner.arguments.as_slice()
+                    {
+                        node.wrapped_callback =
+                            Some((factory.name.as_str(), callback.name.as_str()));
+                    }
                     node.callback_arguments
                         .extend(call.arguments.iter().filter_map(|arg| {
                             if let Argument::Identifier(id) = arg {

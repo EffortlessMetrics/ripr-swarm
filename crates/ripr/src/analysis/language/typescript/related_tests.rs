@@ -636,7 +636,7 @@ impl ReExportIndex {
                             chain_names: names.iter().cloned().collect(),
                         }),
                         closure: frame.closure,
-                        callback_factory: None,
+                        callback_factories: Vec::new(),
                         commonjs_whole: false,
                     };
                     best.insert(key, entry.clone());
@@ -795,7 +795,7 @@ impl ReExportIndex {
                             chain_names: Vec::new(),
                         }),
                         closure: false,
-                        callback_factory: None,
+                        callback_factories: Vec::new(),
                         commonjs_whole: false,
                     });
                 }
@@ -3769,17 +3769,16 @@ fn reaching_module_entry_positions(
             }
             owner_call_relation(test, stand_in, reexport_index, alias_map, workspace_root)
                 .is_some_and(TypeScriptRelationKind::uses_oracle)
-                || entry.callback_factory.as_deref().is_some_and(|factory| {
-                    callback_product_passed(
+                || !entry.callback_factories.is_empty()
+                    && callback_product_passed(
                         test,
                         owner,
                         stand_in,
-                        factory,
+                        &entry.callback_factories,
                         reexport_index,
                         alias_map,
                         workspace_root,
                     )
-                })
         })
         .collect()
 }
@@ -3790,7 +3789,7 @@ fn callback_product_passed(
     test: &TypeScriptTest,
     owner: &TypeScriptOwner,
     entry: &TypeScriptOwner,
-    factory: &str,
+    factories: &[String],
     reexport_index: &ReExportIndex,
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
@@ -3803,7 +3802,8 @@ fn callback_product_passed(
             name == super::tests_extract::MEMBER_REPLACEMENT_ANY
                 || name == &owner.name
                 || name == &entry.name
-                || name == factory
+                || factories.contains(name)
+                || (factories.len() > 1 && name == "assign")
         })
     {
         return false;

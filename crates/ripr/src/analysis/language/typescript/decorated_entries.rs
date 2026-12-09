@@ -117,7 +117,7 @@ pub(crate) fn assign_decorated_entries(
                     hops: 0,
                     cross_module: None,
                     closure: false,
-                    callback_factory: None,
+                    callback_factories: Vec::new(),
                     commonjs_whole: false,
                     decorated: Some(TypeScriptDecoratedMethod {
                         class_name: class_name.clone(),

@@ -1283,9 +1283,12 @@ Candidates come from the first non-empty tier:
    members retain their import identity. Rebinding, a mocked module or a
    replaced participant withholds the path. Comparing the predicate's
    identity, using it as an array search value, or supplying a method's
-   `thisArg` supplies no callback edge. A factory nested inside another
-   initializer call requires separate evidence that the wrapper preserves
-   the callback product.
+   `thisArg` supplies no callback edge. One enclosing same-module function can decorate the product
+   with `return Object.assign(input, { method: () => ...input... })`. Its
+   sole return keeps the original input as its target. Only plain named
+   arrow properties that capture the input are supported. Rebinding either
+   factory, shadowing or replacing the intrinsic, changing the target, or
+   computing or spreading the added keys withholds this relation.
 3. **Heuristic relations** when tiers 1 and 2 are empty, package-filtered,
    for function, arrow and component owners, when the test body
    references the owner name and does not import that name from an

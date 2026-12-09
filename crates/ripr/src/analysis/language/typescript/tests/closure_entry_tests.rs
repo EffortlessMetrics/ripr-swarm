@@ -214,14 +214,17 @@ fn combinator_built_constants_reach_their_callbacks_and_combinator() -> Result<(
     Ok(())
 }
 
-#[test]
-fn an_imported_predicate_passed_to_a_call_reaches_its_private_callback() -> Result<(), String> {
-    const SOURCE: &str = "function isNullish(value: unknown) {\n  return value === null;\n}\nfunction when(fn: (value: unknown) => boolean) {\n  return fn;\n}\nexport const nullish = when(isNullish);\n";
-    let finding = |label: &str, source: &str, import: &str, setup: &str, body: &str| {
-        let test = format!(
-            "import {{ it, expect, vi }} from 'vitest';\n{import}\n{setup}\nit('checks values', () => {{\n  {body}\n}});\n"
-        );
-        finding_at(
+fn callback_product_finding(
+    label: &str,
+    source: &str,
+    import: &str,
+    setup: &str,
+    body: &str,
+) -> Result<Finding, String> {
+    let test = format!(
+        "import {{ it, expect, vi }} from 'vitest';\n{import}\n{setup}\nit('checks values', () => {{\n  {body}\n}});\n"
+    );
+    finding_at(
             label,
             &vec![
                 ("src/patterns.ts", source.to_owned()),
@@ -235,7 +238,11 @@ fn an_imported_predicate_passed_to_a_call_reaches_its_private_callback() -> Resu
             "  return value === null;",
             "isNullish",
         )
-    };
+}
+
+#[test]
+fn an_imported_predicate_passed_to_a_call_reaches_its_private_callback() -> Result<(), String> {
+    const SOURCE: &str = "function isNullish(value: unknown) {\n  return value === null;\n}\nfunction when(fn: (value: unknown) => boolean) {\n  return fn;\n}\nexport const nullish = when(isNullish);\n";
     let namespace = "import * as P from '../src/patterns';";
     let use_value = "expect([null].some(P.nullish)).toBe(true);";
     for (label, import, body) in [
@@ -261,7 +268,10 @@ fn an_imported_predicate_passed_to_a_call_reaches_its_private_callback() -> Resu
             "expect(P.nullish(null)).toBe(true);",
         ),
     ] {
-        assert_closure_related(label, &finding(label, SOURCE, import, "", body)?);
+        assert_closure_related(
+            label,
+            &callback_product_finding(label, SOURCE, import, "", body)?,
+        );
     }
     for (label, import, setup, body) in [
         (
@@ -361,7 +371,7 @@ fn an_imported_predicate_passed_to_a_call_reaches_its_private_callback() -> Resu
             use_value,
         ),
     ] {
-        let observed = finding(label, SOURCE, import, setup, body)?;
+        let observed = callback_product_finding(label, SOURCE, import, setup, body)?;
         assert!(
             !relates_through_entry(&observed),
             "{label}: {:?}",
@@ -383,12 +393,85 @@ fn an_imported_predicate_passed_to_a_call_reaches_its_private_callback() -> Resu
             SOURCE.replace("when(isNullish)", "when(() => true)"),
         ),
     ] {
-        let observed = finding(label, &source, namespace, "", use_value)?;
+        let observed = callback_product_finding(label, &source, namespace, "", use_value)?;
         assert!(
             !relates_through_entry(&observed),
             "{label}: {:?}",
             observed.related_tests
         );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_decorator_preserving_an_exported_predicate_keeps_the_callback_path() -> Result<(), String> {
+    let source = r#"function isNullish(value: unknown) {
+  return value === null;
+}
+function when(fn) { return fn; }
+function chainable(p) {
+  return Object.assign(p, { optional: () => p }) as typeof p;
+}
+export const nullish = chainable(when(isNullish));
+"#;
+    let import = "import { P, match } from '../src/index';";
+    let use_pattern = "expect(match(null).with(P.nullish, () => true)).toBe(true);";
+    let finding = |label: &str, source: &str, setup: &str| {
+        callback_product_finding(label, source, import, setup, use_pattern)
+    };
+    assert_closure_related(
+        "decorated-callback",
+        &finding("decorated-callback", source, "")?,
+    );
+    for (label, from, to) in [
+        ("discarded", "Object.assign(p,", "Object.assign({},"),
+        ("async", "function chainable", "async function chainable"),
+        (
+            "shadowed-intrinsic",
+            "function chainable",
+            "const Object = { assign: () => ({}) };\nfunction chainable",
+        ),
+        (
+            "assigned-intrinsic",
+            "function chainable",
+            "Object.assign = () => ({});\nfunction chainable",
+        ),
+        (
+            "rebound-wrapper",
+            "export const",
+            "chainable = () => ({});\nexport const",
+        ),
+        (
+            "rebound-inner",
+            "export const",
+            "when = () => ({});\nexport const",
+        ),
+        ("computed", "optional: () => p", "[getKey()]: () => p"),
+        ("spread", "optional: () => p", "...getReplacements()"),
+        ("shadowed-input", "optional: () => p", "optional: (p) => p"),
+        (
+            "wrong-slot",
+            "chainable(when(isNullish))",
+            "chainable({}, when(isNullish))",
+        ),
+    ] {
+        let alternative = source.replace(from, to);
+        assert_ne!(alternative, source, "{label}");
+        assert!(
+            !relates_through_entry(&finding(label, &alternative, "")?),
+            "{label}"
+        );
+    }
+    for member in ["when", "chainable", "assign"] {
+        let observed = finding(
+            &format!("decorated-callback-spy-{member}"),
+            source,
+            &format!(
+                "vi.spyOn({}, '{member}').mockReturnValue(() => false);",
+                if member == "assign" { "Object" } else { "P" }
+            ),
+        )?;
+        assert!(!relates_through_entry(&observed), "{member}");
     }
     Ok(())
 }
@@ -408,8 +491,8 @@ fn persisted_closure_entries_require_callback_product_metadata() -> Result<(), S
     );
     json.as_object_mut()
         .ok_or("expected an entry object")?
-        .remove("callback_factory")
-        .ok_or("missing callback_factory")?;
+        .remove("callback_factories")
+        .ok_or("missing callback_factories")?;
     assert!(serde_json::from_value::<TypeScriptModuleEntry>(json).is_err());
     Ok(())
 }
