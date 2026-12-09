@@ -1,0 +1,291 @@
+use super::*;
+use crate::lsp::git_ref_watch::{LOOSE_REFS, REFTABLE_STACK, RefWatchPath, ref_watch_paths};
+use crate::lsp::tests::{run_lsp_scope_git, unique_lsp_test_root};
+use tower_lsp_server::{LspService, ls_types::FileChangeType};
+
+fn commit(root: &Path) -> Result<(), String> {
+    run_lsp_scope_git(
+        root,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "fixture",
+        ],
+    )
+}
+
+fn changed_event(path: &Path) -> Result<FileEvent, String> {
+    Ok(FileEvent {
+        uri: file_uri_for_path(path)?,
+        typ: FileChangeType::CHANGED,
+    })
+}
+
+/// A backend on `root` whose ref watch is registered as the probe resolves it,
+/// isolated from client registration so the event classifier runs alone.
+async fn registered_backend(
+    root: &Path,
+    config: LspAnalysisConfig,
+) -> Result<LspService<Backend>, String> {
+    let (service, socket) = LspService::new(|client| Backend::new(client, root.to_owned()));
+    drop(socket);
+    let backend = service.inner();
+    backend.initialize_test_workspace_root();
+    backend.set_analysis_config(config.clone());
+    let mut watch = backend.diagnostics_input_watch.lock().await;
+    watch.synced_root = Some(root.to_owned());
+    watch.ref_paths = ref_watch_paths(root, &config).await;
+    if watch.ref_paths.as_ref().is_none_or(Vec::is_empty) {
+        return Err(format!("no ref stores resolved for {}", root.display()));
+    }
+    watch.ref_registered = true;
+    watch.checkout = crate::lsp::git_ref_watch::checkout(root.to_owned(), config).await;
+    if watch.checkout.is_none() {
+        return Err("fixture: the checkout identity must resolve".to_string());
+    }
+    drop(watch);
+    Ok(service)
+}
+
+#[tokio::test]
+async fn checkout_tracks_active_branch_commit_and_requested_base() -> Result<(), String> {
+    let temp = unique_lsp_test_root("git-ref-watch-identity")?;
+    let root = temp.path();
+    let git = |args: &[&str]| run_lsp_scope_git(root, args);
+    git(&["init", "-b", "main"])?;
+    commit(root)?;
+    let config = LspAnalysisConfig {
+        base_ref: Some("main".into()),
+        ..Default::default()
+    };
+    let service = registered_backend(root, config).await?;
+    let backend = service.inner();
+    // Any ref-store path will do: the classifier re-reads the checkout.
+    let events = [changed_event(&root.join(".git/refs/heads/main"))?];
+    let changed = || backend.git_ref_input_changed(&events);
+    git(&["branch", "topic"])?;
+    assert!(!changed().await);
+    git(&["switch", "topic"])?;
+    assert!(changed().await);
+    assert!(!changed().await, "duplicate ref notice");
+    commit(root)?;
+    assert!(changed().await, "active branch advanced");
+    git(&["branch", "-f", "main", "topic"])?;
+    assert!(changed().await, "requested analysis base advanced");
+    assert!(!changed().await);
+    Ok(())
+}
+
+/// #18077: a commit on the current branch writes `refs/heads/<branch>`, not
+/// `.git/HEAD`. With base `HEAD` the analyzed diff moves, so the loose-ref
+/// event must refresh; an event outside the ref stores must not.
+#[tokio::test]
+async fn a_commit_with_base_head_refreshes_through_the_loose_ref() -> Result<(), String> {
+    let temp = unique_lsp_test_root("git-ref-watch-commit")?;
+    let root = temp.path();
+    run_lsp_scope_git(root, &["init", "-b", "main"])?;
+    commit(root)?;
+    let config = LspAnalysisConfig {
+        base_ref: Some("HEAD".into()),
+        ..Default::default()
+    };
+    let service = registered_backend(root, config).await?;
+    let backend = service.inner();
+    let unrelated = [changed_event(&root.join(".git/index"))?];
+    let loose = [changed_event(&root.join(".git/refs/heads/main"))?];
+    let packed = [changed_event(&root.join(".git/packed-refs"))?];
+    commit(root)?;
+    assert!(
+        !backend.git_ref_input_changed(&unrelated).await,
+        "the index is not a ref store"
+    );
+    assert!(
+        backend.git_ref_input_changed(&loose).await,
+        "commit on main"
+    );
+    commit(root)?;
+    assert!(backend.git_ref_input_changed(&packed).await, "packed refs");
+    // `git gc` packs refs without moving any of them.
+    run_lsp_scope_git(root, &["pack-refs", "--all"])?;
+    assert!(!backend.git_ref_input_changed(&packed).await);
+    Ok(())
+}
+
+/// #18077: in a linked worktree `.git` is a file, HEAD lives under the common
+/// directory's `worktrees/<name>/`, and branch refs live in the common
+/// directory, outside the root. Both must be watched and classified.
+#[tokio::test]
+async fn a_linked_worktree_watches_its_own_head_and_the_common_refs() -> Result<(), String> {
+    let temp = unique_lsp_test_root("git-ref-watch-linked")?;
+    let primary = temp.path().join("primary");
+    std::fs::create_dir_all(&primary).map_err(|e| e.to_string())?;
+    run_lsp_scope_git(&primary, &["init", "-b", "main"])?;
+    commit(&primary)?;
+    let linked = temp.path().join("linked");
+    let linked_arg = linked.to_str().ok_or("temp path is not UTF-8")?;
+    run_lsp_scope_git(
+        &primary,
+        &["worktree", "add", "-q", "-b", "topic", linked_arg],
+    )?;
+
+    let config = LspAnalysisConfig {
+        base_ref: Some("HEAD".into()),
+        ..Default::default()
+    };
+    let paths = ref_watch_paths(&linked, &config)
+        .await
+        .ok_or("the probe must be conclusive")?;
+    let common = primary
+        .join(".git")
+        .canonicalize()
+        .map_err(|e| e.to_string())?;
+    let canonical = |watched: &RefWatchPath| {
+        watched
+            .base
+            .canonicalize()
+            .map(|base| (base, watched.pattern))
+            .map_err(|e| e.to_string())
+    };
+    let resolved = paths.iter().map(canonical).collect::<Result<Vec<_>, _>>()?;
+    let reftable = common.join(REFTABLE_STACK).is_file();
+    if !reftable {
+        assert_eq!(
+            resolved,
+            vec![
+                (common.join("worktrees").join("linked"), "HEAD"),
+                (common.clone(), "packed-refs"),
+                (common.clone(), LOOSE_REFS),
+            ]
+        );
+    }
+    // Nothing the linked root's own `.git` file names is skipped as the
+    // ordinary root HEAD watcher, and every watcher lies outside the root.
+    let watchers = git_ref_watchers(&linked, true, &paths);
+    assert_eq!(watchers.len(), paths.len(), "{watchers:?}");
+
+    let service = registered_backend(&linked, config).await?;
+    let backend = service.inner();
+    let head = [changed_event(&paths[0].base.join(paths[0].pattern))?];
+    let topic = [changed_event(
+        &paths[paths.len() - 1].base.join("refs/heads/topic"),
+    )?];
+    let stray = [changed_event(&linked.join(".git"))?];
+    commit(&linked)?;
+    assert!(!backend.git_ref_input_changed(&stray).await);
+    let event = if reftable { &head } else { &topic };
+    assert!(
+        backend.git_ref_input_changed(event).await,
+        "commit in the linked worktree"
+    );
+    run_lsp_scope_git(&linked, &["switch", "-q", "--detach", "main"])?;
+    assert!(
+        backend.git_ref_input_changed(&head).await,
+        "checkout in the linked worktree"
+    );
+    Ok(())
+}
+
+/// The root may be a subdirectory of the checkout: no root `.git` exists, so
+/// the ref stores are found through Git, and the repository's own `HEAD` is
+/// registered here rather than left to the ordinary root watcher.
+#[tokio::test]
+async fn a_subdirectory_root_watches_the_repository_ref_stores() -> Result<(), String> {
+    let temp = unique_lsp_test_root("git-ref-watch-subdir")?;
+    let top = temp.path();
+    run_lsp_scope_git(top, &["init", "-b", "main"])?;
+    commit(top)?;
+    let root = top.join("crates").join("member");
+    std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+    let paths = ref_watch_paths(&root, &LspAnalysisConfig::default())
+        .await
+        .ok_or("the probe must be conclusive")?;
+    let git_dir = top.join(".git").canonicalize().map_err(|e| e.to_string())?;
+    for watched in &paths {
+        assert_eq!(
+            watched.base.canonicalize().map_err(|e| e.to_string())?,
+            git_dir,
+            "{watched:?}"
+        );
+    }
+    let watchers = git_ref_watchers(&root, true, &paths);
+    assert_eq!(watchers.len(), paths.len(), "{watchers:?}");
+
+    // At the repository top, the ordinary root watcher owns `.git/HEAD`.
+    let paths = ref_watch_paths(top, &LspAnalysisConfig::default())
+        .await
+        .ok_or("the probe must be conclusive")?;
+    let watchers = git_ref_watchers(top, true, &paths);
+    if paths.iter().any(|watched| watched.pattern == "HEAD") {
+        assert_eq!(watchers.len(), paths.len() - 1, "{watchers:?}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_root_outside_any_repository_has_nothing_to_watch() -> Result<(), String> {
+    let temp = unique_lsp_test_root("git-ref-watch-none")?;
+    let root = temp.path();
+    let output = std::process::Command::new("git")
+        .args(["rev-parse", "--absolute-git-dir"])
+        .current_dir(root)
+        .output()
+        .map_err(|e| e.to_string())?;
+    if output.status.success() {
+        eprintln!("the temp directory lies inside a checkout; nothing to assert");
+        return Ok(());
+    }
+    // A conclusive empty answer: the next analysis does not probe again.
+    assert_eq!(
+        ref_watch_paths(root, &LspAnalysisConfig::default()).await,
+        Some(Vec::new())
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_unknown_ref_probe_is_retried_on_the_next_analysis() -> Result<(), String> {
+    let temp = unique_lsp_test_root("git-ref-watch-recovery")?;
+    let root = temp.path();
+    run_lsp_scope_git(root, &["init"])?;
+    let (service, socket) = LspService::new(|client| Backend::new(client, root.to_owned()));
+    drop(socket);
+    let backend = service.inner();
+    backend.initialize_test_workspace_root();
+    *backend
+        .dynamic_file_watch_registration
+        .lock()
+        .map_err(|e| e.to_string())? = true;
+    backend.diagnostics_input_watch.lock().await.armed = true;
+    // A zero deadline makes the probe inconclusive.
+    backend.set_analysis_config(LspAnalysisConfig {
+        git_timeout: Duration::ZERO,
+        ..Default::default()
+    });
+    backend.sync_diagnostics_input_watch().await;
+    let mut watch = backend.diagnostics_input_watch.lock().await;
+    assert_eq!(watch.synced_root.as_deref(), Some(root));
+    assert_eq!(watch.ref_paths, None);
+    watch.ordinary_registered = true;
+    drop(watch);
+
+    backend.set_analysis_config(LspAnalysisConfig::default());
+    backend
+        .refresh_diagnostics(RefreshScope::Full, RefreshReason::ExplicitRefresh)
+        .await;
+    let watch = backend.diagnostics_input_watch.lock().await;
+    assert!(
+        watch
+            .ref_paths
+            .as_ref()
+            .is_some_and(|paths| !paths.is_empty()),
+        "the next analysis must settle the probe: {:?}",
+        watch.ref_paths
+    );
+    assert!(watch.ordinary_registered);
+    Ok(())
+}

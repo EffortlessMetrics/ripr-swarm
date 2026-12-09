@@ -358,7 +358,8 @@ struct RefreshPublicationBarrier {
 
 /// Registration id of the root-anchored diagnostics-input watchers (#4896).
 const DIAGNOSTICS_INPUT_WATCH_ID: &str = "ripr-diagnostics-input-watch";
-const REFTABLE_WATCH_ID: &str = "ripr-reftable-watch";
+/// Registration id of the Git ref-store watchers (#16660, #18077).
+const GIT_REF_WATCH_ID: &str = "ripr-git-ref-watch";
 
 #[derive(Default)]
 struct DiagnosticsInputWatch {
@@ -373,10 +374,12 @@ struct DiagnosticsInputWatch {
     /// stack watch: a rejecting or silent client must not cost every analysis
     /// attempt another bounded registration round trip.
     ordinary_attempted: bool,
-    stack_registered: bool,
-    /// An inconclusive probe is retried on the next ordinary analysis attempt.
-    primary_reftable: Option<bool>,
-    checkout: Option<super::reftable_watch::Checkout>,
+    ref_registered: bool,
+    /// Where this root's ref stores live. `None` is unprobed or inconclusive
+    /// and is retried on the next ordinary analysis attempt; an empty list
+    /// means there is nothing to watch.
+    ref_paths: Option<Vec<super::git_ref_watch::RefWatchPath>>,
+    checkout: Option<super::git_ref_watch::Checkout>,
 }
 
 pub(super) struct RefreshTransaction {
@@ -2023,7 +2026,7 @@ impl Backend {
         if watch.synced_root != root {
             let removals = [
                 (watch.ordinary_registered, DIAGNOSTICS_INPUT_WATCH_ID),
-                (watch.stack_registered, REFTABLE_WATCH_ID),
+                (watch.ref_registered, GIT_REF_WATCH_ID),
             ]
             .into_iter()
             .filter(|(registered, _)| *registered)
@@ -2047,8 +2050,8 @@ impl Backend {
             }
             watch.ordinary_registered = false;
             watch.ordinary_attempted = false;
-            watch.stack_registered = false;
-            watch.primary_reftable = None;
+            watch.ref_registered = false;
+            watch.ref_paths = None;
             watch.checkout = None;
             watch.synced_root = root.clone();
         }
@@ -2074,22 +2077,24 @@ impl Backend {
                 .register_input_watch(DIAGNOSTICS_INPUT_WATCH_ID, watchers)
                 .await;
         }
-        if watch.stack_registered || watch.primary_reftable == Some(false) {
+        if watch.ref_registered || watch.ref_paths.as_ref().is_some_and(Vec::is_empty) {
             return;
         }
         let config = self.analysis_config().unwrap_or_default();
-        if watch.primary_reftable.is_none() {
-            watch.primary_reftable = super::reftable_watch::primary_stack(&root, &config).await;
+        if watch.ref_paths.is_none() {
+            watch.ref_paths = super::git_ref_watch::ref_watch_paths(&root, &config).await;
         }
-        if watch.primary_reftable == Some(true)
-            && let Ok(watchers) =
-                anchored_input_watchers(&root, relative, [super::reftable_watch::STACK].into_iter())
-        {
-            let checkout = super::reftable_watch::checkout(root, config).await;
-            if self.register_input_watch(REFTABLE_WATCH_ID, watchers).await {
-                watch.stack_registered = true;
-                watch.checkout = checkout;
-            }
+        let Some(paths) = watch.ref_paths.as_deref() else {
+            return;
+        };
+        let watchers = git_ref_watchers(&root, relative, paths);
+        if watchers.is_empty() {
+            return;
+        }
+        let checkout = super::git_ref_watch::checkout(root, config).await;
+        if self.register_input_watch(GIT_REF_WATCH_ID, watchers).await {
+            watch.ref_registered = true;
+            watch.checkout = checkout;
         }
     }
 
@@ -2142,23 +2147,31 @@ impl Backend {
         }
     }
 
-    async fn reftable_input_changed(&self, events: &[FileEvent]) -> bool {
+    /// A ref-store event refreshes only when the active HEAD name or commit,
+    /// or the effective analysis base, moved: a fetch of an unrelated branch
+    /// or a `git gc` that packs refs leaves the checkout where it was.
+    async fn git_ref_input_changed(&self, events: &[FileEvent]) -> bool {
         let Some(root) = self.effective_root() else {
+            return false;
+        };
+        let mut watch = self.diagnostics_input_watch.lock().await;
+        if !watch.ref_registered || watch.synced_root.as_ref() != Some(&root) {
+            return false;
+        }
+        let Some(paths) = watch.ref_paths.as_deref() else {
             return false;
         };
         if !events.iter().any(|event| {
             path_from_file_uri(&event.uri).is_some_and(|path| {
-                path_matches_root_file(&root, &path, super::reftable_watch::STACK)
+                paths
+                    .iter()
+                    .any(|watched| git_ref_path_matches(watched, &path))
             })
         }) {
             return false;
         }
-        let mut watch = self.diagnostics_input_watch.lock().await;
-        if !watch.stack_registered || watch.synced_root.as_ref() != Some(&root) {
-            return false;
-        }
         let next =
-            super::reftable_watch::checkout(root, self.analysis_config().unwrap_or_default()).await;
+            super::git_ref_watch::checkout(root, self.analysis_config().unwrap_or_default()).await;
         // An unreadable identity cannot establish that the checkout stayed put.
         let changed = next.is_none() || next != watch.checkout;
         watch.checkout = next;
@@ -5810,10 +5823,48 @@ fn anchored_input_watchers<'a>(
         .collect())
 }
 
+/// Watchers for the ref stores in `paths`, each anchored at its own base: a
+/// linked worktree's common directory lies outside the root. The root
+/// `.git/HEAD` is skipped because the ordinary registration already watches
+/// it; its events still reach [`git_ref_path_matches`]. A base whose path
+/// cannot anchor a glob is skipped, as for the root watchers.
+fn git_ref_watchers(
+    root: &Path,
+    relative_pattern_support: bool,
+    paths: &[super::git_ref_watch::RefWatchPath],
+) -> Vec<LSPAny> {
+    paths
+        .iter()
+        .filter(|watched| {
+            !path_matches_root_file(
+                root,
+                &watched.base.join(watched.pattern),
+                GIT_HEAD_WATCH_PATH,
+            )
+        })
+        .filter_map(|watched| {
+            anchored_input_watchers(
+                &watched.base,
+                relative_pattern_support,
+                [watched.pattern].into_iter(),
+            )
+            .ok()
+        })
+        .flatten()
+        .collect()
+}
+
+fn git_ref_path_matches(watched: &super::git_ref_watch::RefWatchPath, path: &Path) -> bool {
+    match watched.pattern.strip_suffix("/**") {
+        Some(tree) => path_is_within_root(&watched.base.join(tree), path),
+        None => path_matches_root_file(&watched.base, path, watched.pattern),
+    }
+}
+
 #[cfg(test)]
 mod flat_python_watch_tests;
 #[cfg(test)]
-mod reftable_watch_tests;
+mod git_ref_watch_tests;
 
 #[cfg(test)]
 mod workspace_input_tests;
@@ -7194,7 +7245,7 @@ impl LanguageServer for Backend {
         .await;
         self.invalidate_rust_index_keys_for_events(&params.changes);
         let mut changes = self.watched_file_change_kinds(&params.changes);
-        changes.diagnostics_input_changed |= self.reftable_input_changed(&params.changes).await;
+        changes.diagnostics_input_changed |= self.git_ref_input_changed(&params.changes).await;
         if changes.config_changed {
             self.reload_repository_config().await;
         }

@@ -14,6 +14,7 @@ mod dollar_requests;
 mod fix_instruction_authority;
 mod gap_artifacts;
 mod git_inputs;
+mod git_ref_watch;
 mod hover;
 mod initialize_repair;
 mod input_identity;
@@ -25,7 +26,6 @@ mod position;
 mod progress;
 mod progress_stages;
 mod refresh_scheduler;
-mod reftable_watch;
 mod repair_card;
 mod resolved_findings;
 #[cfg(test)]
