@@ -114,7 +114,7 @@ fn a_test_rebinding_import_a_native_host_may_compile_keeps_the_refusal() -> Resu
         "#[cfg(target_os = \"wasi\")]\n",
         "#[cfg(not(target_family = \"wasm\"))]\n",
         "#[cfg(any(target_family = \"wasm\", unix))]\n",
-        "#[cfg_attr(target_family = \"wasm\", allow(unused_imports))]\n",
+        "#[cfg_attr(target_family = \"wasm\", doc(hidden))]\n",
     ] {
         assert_ne!(
             class_with(&format!("{gate}{REBIND}\n"), FREE_PIN, FREE_DIFF, None)?,

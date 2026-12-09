@@ -42,9 +42,9 @@ fn every_other_gate_keeps_the_item() {
         "#[cfg(target_os = \"wasi\")]",
         "#[cfg(any(target_family = \"wasm\", unix))]",
         "#[cfg(all(unix, not(target_family = \"wasm\")))]",
-        "#[cfg_attr(target_family = \"wasm\", allow(unused))]",
+        "#[cfg_attr(target_family = \"wasm\", doc(hidden))]",
         "#[cfg(target_family = \"wasmx\")]",
-        "#[allow(unused_imports)]",
+        "#[doc(hidden)]",
     ] {
         assert!(
             !use_compiled_out(&format!("{gate}\nuse a::b as test;\n")),
