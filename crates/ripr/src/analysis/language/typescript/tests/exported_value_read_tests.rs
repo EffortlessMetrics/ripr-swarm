@@ -197,7 +197,9 @@ fn a_same_name_rebinding_in_the_module_fails_closed() {
     );
     let entries = small_entries(&mutated);
     assert!(
-        entries.iter().any(|(name, closure)| name == "title" && *closure),
+        entries
+            .iter()
+            .any(|(name, closure)| name == "title" && *closure),
         "{entries:?}"
     );
     assert!(entries.iter().all(|(_, closure)| *closure), "{entries:?}");
