@@ -1335,7 +1335,8 @@ fn deleted_guard_block_fails_open_on_unreadable_or_changed_structure() -> Result
 }
 
 // An input that makes one conjunct false excludes the row even when another
-// conjunct is not a comparison; a call that binds no literal keeps the verdict.
+// conjunct is not a comparison. A call that binds no literal (`amount * 30`)
+// places no readable input at the guard, so it fails closed (#18095).
 #[test]
 fn deleted_guard_block_reads_a_conjunction_past_an_unreadable_conjunct() -> Result<(), String> {
     let removed = vec![
@@ -1361,7 +1362,7 @@ fn deleted_guard_block_reads_a_conjunction_past_an_unreadable_conjunct() -> Resu
     )?;
     assert_eq!(classes.len(), 1, "{classes:?}");
     for (expression, class) in &classes {
-        assert_eq!(*class, ExposureClass::Exposed, "{expression} {classes:?}");
+        assert_eq!(*class, ExposureClass::WeaklyExposed, "{expression} {classes:?}");
     }
     Ok(())
 }

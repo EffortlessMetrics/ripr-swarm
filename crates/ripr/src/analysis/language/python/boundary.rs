@@ -457,10 +457,22 @@ pub(super) fn python_boundary_evidence(
         // not see (#15287). A recognized call whose argument is not a literal
         // (a constructor or function call such as `td(seconds=0.12)`) is the
         // same: no input is placed at the boundary, so the finding fails
-        // closed instead of keeping exposure credit (#18095). Only no
-        // recognized call at all (an implicit dunder, a construct-call) keeps
-        // the oracle verdict with the named limitation.
-        if !unread_inputs && !rows.is_empty() {
+        // closed instead of keeping exposure credit (#18095). Two shapes
+        // keep the oracle verdict with the named limitation: a call the
+        // reader did read (a list display with readable elements, which the
+        // loop-selector and identity rules judge), and a call whose
+        // comparison operands all resolve, for example through the
+        // parameter's literal default. No recognized call at all (an implicit
+        // dunder, a construct-call) keeps it too.
+        let read_some_input = rows.iter().any(|row| {
+            !row.elements.is_empty()
+                || operands.iter().any(|(left, right)| {
+                    [left, right]
+                        .into_iter()
+                        .all(|operand| resolve_gate_operand(operand, row, &constants).is_some())
+                })
+        });
+        if !unread_inputs && !rows.is_empty() && !read_some_input {
             let call = &rows[0];
             return Some(PythonBoundaryEvidence {
                 activation: BoundaryActivation::UnreadInput,
