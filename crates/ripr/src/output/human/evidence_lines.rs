@@ -539,15 +539,24 @@ fn evidence_path<T>(
     let related_tests_total = finding.related_tests_total();
     let related_tests_shown = finding.related_tests.len().min(MAX_RELATED_TESTS_SHOWN);
     if related_tests_total > related_tests_shown {
-        let json_pointer = if finding.related_tests.len() > related_tests_shown {
+        let kept = finding.related_tests.len();
+        let json_pointer = if kept > related_tests_shown {
             match wording {
-                JsonPointerWording::CheckFlag => "; more in --format json",
+                JsonPointerWording::CheckFlag => "; more in --format json".to_string(),
                 // #18348: `explain` lists every kept row under "Why this
                 // verdict" below, so point there rather than at check JSON.
-                JsonPointerWording::ExplainNamesCheck => "; the rest are under Why this verdict",
+                // When ripr kept fewer rows than it matched, only the kept
+                // ones are listed there, so name how many.
+                JsonPointerWording::ExplainNamesCheck if kept == related_tests_total => {
+                    "; the rest are under Why this verdict".to_string()
+                }
+                JsonPointerWording::ExplainNamesCheck => format!(
+                    "; {} more under Why this verdict",
+                    kept - related_tests_shown
+                ),
             }
         } else {
-            ""
+            String::new()
         };
         lines.push(project(format!(
             "related tests (showing {related_tests_shown} of {related_tests_total}{json_pointer})"

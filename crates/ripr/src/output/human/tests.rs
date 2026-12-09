@@ -6849,6 +6849,21 @@ fn explain_evidence_window_names_check_json_not_an_explain_flag() {
         "{checked}"
     );
 
+    // #18348: when ripr kept fewer rows than it matched, Why this verdict
+    // lists only the kept ones, so the pointer names how many it adds.
+    let mut capped = finding.clone();
+    capped.related_tests_matched_total = Some(14);
+    let capped_explained = super::render_finding_with_context_command(
+        &capped,
+        &crate::config::RiprConfig::default(),
+        "ripr context --at probe:x",
+        Path::new("."),
+    );
+    assert!(
+        capped_explained.contains("related tests (showing 5 of 14; 4 more under Why this verdict)"),
+        "{capped_explained}"
+    );
+
     for index in 0..28 {
         finding.activation.observed_values.push(ValueFact {
             line: 400 + index,

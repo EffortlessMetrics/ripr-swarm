@@ -1253,8 +1253,8 @@ fn limitation_detail_lines(finding: &Finding) -> Vec<(&'static str, &str)> {
     .collect()
 }
 
-/// `explain` (#18348) is the user's drill-in: it keeps whether a repair
-/// packet is ready and why, and leaves the producer's internal record
+/// `explain` (#18348) is the user's drill-in: for a blocked packet it keeps
+/// that the packet is not ready and why, and leaves the producer's internal record
 /// (authority token, gap state, category, missing field names, the analyzer's
 /// own next capability, raw evidence refs) to `--format human-full` and JSON.
 fn push_preview_actionability(
@@ -1263,30 +1263,16 @@ fn push_preview_actionability(
     explain: bool,
 ) {
     out.push_str("\nPreview actionability\n");
-    if explain {
+    if explain && !actionability.repair_packet_ready {
+        out.push_str("  repair packet ready: false\n");
         out.push_str(&format!(
-            "  repair packet ready: {}\n",
-            actionability.repair_packet_ready
+            "  why not actionable: {}\n",
+            actionability.why_not_actionable
         ));
-        if actionability.repair_packet_ready {
-            out.push_str(&format!(
-                "  why actionable: {}\n",
-                actionability.why_not_actionable
-            ));
-            out.push_str(&format!(
-                "  repair action: {}\n",
-                actionability.repair_route
-            ));
-        } else {
-            out.push_str(&format!(
-                "  why not actionable: {}\n",
-                actionability.why_not_actionable
-            ));
-            if let Some(unlock_condition) = &actionability.unlock_condition {
-                out.push_str(&format!("  unlock condition: {unlock_condition}\n"));
-            }
-            out.push_str(PREVIEW_ACTIONABILITY_FULL_RECORD_POINTER);
+        if let Some(unlock_condition) = &actionability.unlock_condition {
+            out.push_str(&format!("  unlock condition: {unlock_condition}\n"));
         }
+        out.push_str(PREVIEW_ACTIONABILITY_FULL_RECORD_POINTER);
         return;
     }
     out.push_str(&format!(
