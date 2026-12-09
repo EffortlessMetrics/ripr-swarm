@@ -1576,6 +1576,11 @@
               "type": "integer",
               "minimum": 1
             },
+            "owner": { "type": "string" },
+            "on_changed_line": {
+              "type": "boolean",
+              "description": "Whether the withheld seam itself matches an added diff line. Absent in older reports."
+            },
             "class": {
               "description": "Grip class (ungripped, weakly_gripped, ...) of a seam withheld as a static limitation; the message names it in exposure words (#13892).",
               "type": "string",
