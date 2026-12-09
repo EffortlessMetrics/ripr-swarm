@@ -690,6 +690,19 @@ fn classify_change_for_owner_inner<'a>(
             .iter()
             .any(|candidate| std::ptr::eq(candidate.test, helper.candidate.test))
     });
+    // #18345: reach-only rows list first the tests that name an attribute the
+    // changed line reads through `self.` (`max_table_width` for a change to
+    // `table_width > self._max_table_width`), so the rows a reader sees first
+    // are the tests that configure the changed state. Ordering only: no row
+    // gains or loses a relation or an oracle.
+    let changed_attributes = self_attribute_names(line_text);
+    if !changed_attributes.is_empty() {
+        helper_callers.sort_by_key(|helper| {
+            !changed_attributes
+                .iter()
+                .any(|name| text_names_identifier(&helper.candidate.test.body_text, name))
+        });
+    }
     // #12955: with no related test at all, whether too many cross-module
     // callers went unfollowed decides between `no_static_path` and unknown.
     let cross_module_over_cap = related_candidates.is_empty()
@@ -3411,4 +3424,50 @@ fn agreed_phrase(agreed: &[bool]) -> &'static str {
         (false, true) => "false",
         _ => "true or both false",
     }
+}
+
+/// The attribute names a line reads through `self.` / `cls.`, each also
+/// without its leading underscores (`self._max_table_width` gives
+/// `_max_table_width` and `max_table_width`), the public spelling a test
+/// sets through a property.
+fn self_attribute_names(line: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    for receiver in ["self.", "cls."] {
+        let mut rest = line;
+        while let Some(index) = rest.find(receiver) {
+            let before = &rest[..index];
+            let after = &rest[index + receiver.len()..];
+            rest = after;
+            if before
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '.')
+            {
+                continue;
+            }
+            let name: String = after
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect();
+            let public = name.trim_start_matches('_').to_string();
+            for candidate in [name, public] {
+                if !candidate.is_empty() && !names.contains(&candidate) {
+                    names.push(candidate);
+                }
+            }
+        }
+    }
+    names
+}
+
+/// Whether `text` holds `name` as a whole identifier, not inside a longer one.
+fn text_names_identifier(text: &str, name: &str) -> bool {
+    let is_ident = |c: char| c.is_alphanumeric() || c == '_';
+    text.match_indices(name).any(|(index, _)| {
+        !text[..index].chars().next_back().is_some_and(is_ident)
+            && !text[index + name.len()..]
+                .chars()
+                .next()
+                .is_some_and(is_ident)
+    })
 }

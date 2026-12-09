@@ -7972,3 +7972,27 @@ fn related_rows_prefer_a_test_passing_the_changed_parameter_by_keyword() -> Resu
     assert_eq!(first.as_deref(), Some("test_plain"));
     Ok(())
 }
+
+// #18345: the related-row reorder keys on the attributes a changed line reads
+// through `self.` / `cls.`, with and without leading underscores, and never on
+// a longer receiver (`myself.`) or a chained attribute (`a.self.`).
+#[test]
+fn self_attribute_names_reads_self_and_cls_attributes_only() {
+    assert_eq!(
+        super::self_attribute_names("if table_width > self._max_table_width:"),
+        vec!["_max_table_width".to_string(), "max_table_width".to_string()]
+    );
+    assert_eq!(
+        super::self_attribute_names("return cls.limit + myself.other + a.self.x"),
+        vec!["limit".to_string()]
+    );
+    assert!(super::self_attribute_names("if value > limit:").is_empty());
+}
+
+#[test]
+fn text_names_identifier_matches_whole_identifiers_only() {
+    assert!(super::text_names_identifier("t.max_table_width = 5", "max_table_width"));
+    assert!(!super::text_names_identifier("t.max_table_widths = 5", "max_table_width"));
+    assert!(!super::text_names_identifier("t._max_table_width_x", "max_table_width"));
+    assert!(!super::text_names_identifier("no match here", "limit"));
+}

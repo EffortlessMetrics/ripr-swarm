@@ -125,6 +125,13 @@ relates through that dunder (#13776, example 7):
    on the test withholds it too). The same filter applies to a
    method owner reached from a protocol dunder (example 7), so a test that
    patches the owner no longer relates through the dunder.
+5. Row order (#18345): helper rows (`helper_owner_call`, and the module and
+   route helper rows that share the list) whose test body names an
+   attribute the changed line reads through `self.` / `cls.` (with or without
+   its leading underscores, so `self._max_table_width` matches a test that
+   sets `max_table_width`) are listed first, each group keeping its earlier
+   order. Ordering only: no row gains or loses a relation, an oracle or a
+   place in the related-test count.
 
 Known limits: the edge list over-approximates (a recorded `self.` call under a
 dead branch or after a `return` still counts); the class reference is read
@@ -225,6 +232,8 @@ read as written below.
 - `crates/ripr-contract/src/domain/language.rs::tests::static_limit_kind_wire_strings_are_stable`
 - `fixtures/python_transitive_reach_positive/`
 - `fixtures/python_transitive_reach_negative/`
+- `fixtures/python_public_method_helper_reach/` (same-class caller relation and row order)
+- `crates/ripr/src/analysis/language/python/classify/tests.rs::self_attribute_names_reads_self_and_cls_attributes_only`
 
 ## Implementation Mapping
 
