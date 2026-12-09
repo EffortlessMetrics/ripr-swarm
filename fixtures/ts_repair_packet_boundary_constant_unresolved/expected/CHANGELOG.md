@@ -698,3 +698,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — ts_repair_packet_boundary_constant_unresolved (54)
+
+Reason:
+RIPR-SPEC-0087: explain related test matches when ripr cannot name a test that would notice the change (#17440 item 6)
+
+Command:
+`cargo xtask goldens bless ts_repair_packet_boundary_constant_unresolved --reason "..."`
+
+Updated:
+- `expected/human.txt`

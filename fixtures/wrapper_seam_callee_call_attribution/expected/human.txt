@@ -15,7 +15,7 @@ Start here:
   Why weak: no test is seen calling this change
   Changed behavior: try_parse_summary(raw).map_err(|error| error.to_string().into())
   Analyzer limit: Typed static limitation (wrapper_error_binding_unresolved): the wrapper error conversion's variant binding is not statically established
-  No discriminating test identified: the retained rows do not identify an observer (2 matched before the display limit).
+  Related tests: 2 matched. ripr could not identify a test that would notice this change.
   Next step: Typed static limitation (wrapper_error_binding_unresolved): ripr cannot statically
     establish that this boxed wrapper conversion carries the callee's error variant, so an existing
     exact downcast witness is not statically creditable. Verify via real mutation testing or deeper

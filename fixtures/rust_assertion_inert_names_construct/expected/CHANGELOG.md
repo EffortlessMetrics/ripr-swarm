@@ -56,3 +56,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_assertion_inert_names_construct (6)
+
+Reason:
+RIPR-SPEC-0224: explain related test matches when ripr cannot name a test that would notice the change (#17440 item 6)
+
+Command:
+`cargo xtask goldens bless rust_assertion_inert_names_construct --reason "..."`
+
+Updated:
+- `expected/human.txt`

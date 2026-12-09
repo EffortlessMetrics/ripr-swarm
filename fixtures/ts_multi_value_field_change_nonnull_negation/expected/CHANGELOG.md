@@ -46,3 +46,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — ts_multi_value_field_change_nonnull_negation (5)
+
+Reason:
+RIPR-SPEC-0243: explain related test matches when ripr cannot name a test that would notice the change (#17440 item 6)
+
+Command:
+`cargo xtask goldens bless ts_multi_value_field_change_nonnull_negation --reason "..."`
+
+Updated:
+- `expected/human.txt`

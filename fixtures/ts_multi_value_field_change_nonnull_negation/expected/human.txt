@@ -22,7 +22,7 @@ Start here:
   Changed behavior: return { retries: 5, verbose: true, timeout: 30, enabled: true };
   Missing check (1 of 2): changed value sinks to the owner return value or constructed object (`5`);
     all strong assertions observe an unrelated expression, not the changed sink; propagation unknown
-  No discriminating test identified: the retained rows do not identify an observer (2 matched before the display limit).
+  Related tests: 2 matched. ripr could not identify a test that would notice this change.
   Next step — TypeScript preview advisory: add or strengthen a focused assertion for the missing
     check `retries == 5`; no actionable repair packet is emitted until verify, receipt, and
     edit-boundary fields are available

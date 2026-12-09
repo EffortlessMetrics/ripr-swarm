@@ -16,7 +16,7 @@ Start here:
   Gap ID (for scripts): gap:rust:src/lib.rs:seconds:match_arm:match_arm:unit_fortnight
   Changed behavior: Unit::Fortnight => 1_209_600
   Missing check: No assertion was tied to the changed value
-  No discriminating test identified: the retained rows do not identify an observer (2 matched before the display limit).
+  Related tests: 2 matched. ripr could not identify a test that would notice this change.
   Next step: The related test `seconds_total` already asserts an exact value; the gap is not the
     assertion shape. Check whether the value that test asserts comes from the changed arm. If it
     does, the assertion may already notice this change, which ripr could not confirm from the
