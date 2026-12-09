@@ -2955,7 +2955,7 @@ fn classify_change_for_owner_inner<'a>(
     // score or any actionability decision.
     let strong_oracle_present = strongest_strength >= OracleStrength::Strong.rank();
     let boundary_input_matched = !strong_oracle_present || boundary_gap.is_none();
-    let confidence_basis = crate::domain::ConfidenceCap::for_preview(
+    let mut confidence_basis = crate::domain::ConfidenceCap::for_preview(
         &class,
         &crate::domain::ConfidenceBasisInputs {
             has_related_test: has_oracle_eligible_relation,
@@ -2965,6 +2965,20 @@ fn classify_change_for_owner_inner<'a>(
             boundary_input_matched,
         },
     );
+
+    // The general preview cap reads the family-selected assertion. Here
+    // the observed inputs already establish which earlier stage is missing.
+    if missing_branch.is_some() {
+        use crate::domain::ConfidenceCap;
+        for cap in &mut confidence_basis {
+            if matches!(
+                cap,
+                ConfidenceCap::OracleBelowStrong | ConfidenceCap::ObservationNotConfirmed
+            ) {
+                *cap = ConfidenceCap::BoundaryInputNotMatched;
+            }
+        }
+    }
 
     let mut evidence = vec![
         format!("owner: {}", owner.qualified_name),

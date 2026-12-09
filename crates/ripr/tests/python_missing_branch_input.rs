@@ -88,6 +88,16 @@ fn skipped_inputs_lead_the_explanation_and_repair() -> Result<(), Box<dyn Error>
         let (finding, human) = check(edit, tests)?;
         assert_eq!(finding["classification"], "weakly_exposed");
         assert_eq!(finding["ripr"]["infect"]["state"], "weak");
+        let cap = human
+            .lines()
+            .find(|line| line.contains("Why capped:"))
+            .ok_or("missing Why capped")?;
+        assert!(
+            cap.contains("no observed call supplies the changed boundary input"),
+            "{cap}"
+        );
+        assert!(!cap.contains("weak or smoke assertion"), "{cap}");
+
         let why = human
             .lines()
             .find(|line| line.contains("Why weak:"))
