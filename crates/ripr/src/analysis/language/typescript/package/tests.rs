@@ -1278,6 +1278,7 @@ fn test_script_that_chains_or_dispatches_cannot_forward_a_file() {
         "uvu tests \"unfinished|pattern",
         "uvu -t 'a|b' # trailing file would be commented out",
         "sh -c 'uvu && report'",
+        "/bin/bash -e -c 'uvu && report'",
     ] {
         assert!(test_script_cannot_forward_file(script), "{script}");
     }

@@ -402,10 +402,13 @@ fn test_script_cannot_forward_file(script: &str) -> bool {
         return false;
     };
     let second = tokens.next().unwrap_or("");
-    match first {
+    match first.rsplit(['/', '\\']).next().unwrap_or(first) {
         // A file appended after an inline shell program is its positional
         // parameter, not an argument to the last runner inside that program.
-        "sh" | "bash" | "dash" | "zsh" | "ksh" => second.starts_with('-') && second.contains('c'),
+        "sh" | "bash" | "dash" | "zsh" | "ksh" => std::iter::once(second)
+            .chain(tokens)
+            .take_while(|arg| arg.starts_with('-'))
+            .any(|arg| arg == "--command" || !arg.starts_with("--") && arg.contains('c')),
         "npm-run-all" | "npm-run-all2" | "run-s" | "run-p" | "concurrently" | "ng" | "nx"
         | "turbo" | "lerna" => true,
         "npm" | "pnpm" | "yarn" => {
