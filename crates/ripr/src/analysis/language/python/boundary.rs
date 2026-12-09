@@ -312,7 +312,7 @@ pub(super) fn python_boundary_evidence(
     // A constructor dunder is reached by building its class (#17850).
     if rows.is_empty()
         && let Some(source) = owner_source
-        && let Some((built, built_gaps, built_unread)) = constructor_rows::constructor_call_rows(
+        && let Some((built, built_unread)) = constructor_rows::constructor_call_rows(
             owner,
             source,
             &constants,
@@ -321,7 +321,7 @@ pub(super) fn python_boundary_evidence(
         && !built.is_empty()
     {
         rows = built;
-        gaps = built_gaps;
+        gaps = false;
         unread_inputs = built_unread;
     }
     // A once-bound `local = len(param)` takes the length of the literal string

@@ -2944,5 +2944,43 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
             "{owner}"
         );
     }
+    // #18123 review: the rows are not the input set when the body replaces
+    // the constructed value before the guard, or when the test builds the
+    // class another way. Each test below goes red on the edit.
+    let plain = "class Config:\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n";
+    let replaced: [(&str, usize, &str); 3] = [
+        (
+            "from dataclasses import dataclass\n\n\n@dataclass\nclass Config:\n    retries: int = 3\n\n    def __post_init__(self):\n        self.retries = self.retries + 1\n        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n",
+            10,
+            "def test_bumped():\n    c = Config(retries=-1)\n    assert c.retries == 0\n",
+        ),
+        (
+            "class Config:\n    def __init__(self, retries=None):\n        if retries is None: retries = 0\n        self.retries = retries\n        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n",
+            5,
+            "def test_default():\n    c = Config(None)\n    assert c.retries == 0\n",
+        ),
+        (
+            "class Config:\n    def __init__(self, retries=3, extra=0):\n        retries, extra = extra, retries\n        self.retries = retries\n        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n",
+            5,
+            "def test_swapped():\n    c = Config(5, 0)\n    assert c.retries == 0\n",
+        ),
+    ];
+    for (owner, line, test) in replaced {
+        assert_eq!(
+            classify_with_owner_source(owner, line, old, &test_module(imports, test))?,
+            ExposureClass::Exposed,
+            "{owner}"
+        );
+    }
+    for test in [
+        "def make(n):\n    return Config(n)\n\n\ndef test_factory():\n    c = Config(2)\n    assert c.retries == 2\n    assert make(0).retries == 0\n",
+        "class Sub(Config):\n    def __init__(self):\n        super().__init__(0)\n\n\ndef test_subclass():\n    assert Config(2).retries == 2\n    assert Sub().retries == 0\n",
+    ] {
+        assert_eq!(
+            classify_with_owner_source(plain, 4, old, &test_module(imports, test))?,
+            ExposureClass::Exposed,
+            "{test}"
+        );
+    }
     Ok(())
 }

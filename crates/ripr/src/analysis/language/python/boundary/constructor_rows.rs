@@ -17,23 +17,31 @@
 //!   defaults. Any field shape the reader does not model (`field(...)`,
 //!   `InitVar`, `ClassVar`, `KW_ONLY`, a dataclass option) gives no rows.
 //!
-//! No rows means the caller keeps its existing reading; a test that builds
-//! the class another way (a factory, a subclass) has no row and marks a gap,
-//! so the gate never excludes on a partial view.
+//! No rows means the caller keeps its existing reading. Rows are given only
+//! when every strong related test is read whole: a body that stores another
+//! `self` attribute or rebinds an input, a call the reader cannot bind, or a
+//! test that may build the class another way (a factory, a subclass, the
+//! class passed as a value, a `self.` factory method) gives no rows, so the
+//! gate never judges a partial view.
 
 use super::{
-    CallRow, PythonModuleConstant, PythonOwner, PythonRelatedCandidate, candidate_call_rows,
+    CallRow, PythonModuleConstant, PythonOwner, PythonRelatedCandidate, PythonTest,
+    candidate_call_rows, owner_call_names,
 };
+use crate::analysis::language::python::admission::INERT_BUILTINS;
+use crate::analysis::language::python::related_tests::python_text_hides_code;
+use crate::analysis::language::python::source_facts::parse_module_result;
 use crate::analysis::language::python::{OwnerKind, PythonParameter};
+use rustpython_parser::ast::{self, Expr, Mod, Stmt};
 
-/// Rows, gaps and unread inputs read from constructor calls, or None when the
+/// Rows and unread inputs read from constructor calls, or None when the
 /// owner is not a constructor dunder this module models.
 pub(super) fn constructor_call_rows(
     owner: &PythonOwner,
     owner_source: &str,
     constants: &[PythonModuleConstant],
     strong_candidates: &[&PythonRelatedCandidate<'_>],
-) -> Option<(Vec<CallRow>, bool, bool)> {
+) -> Option<(Vec<CallRow>, bool)> {
     if owner.owner_kind != Some(OwnerKind::Method) || owner.class_path.contains('.') {
         return None;
     }
@@ -43,8 +51,8 @@ pub(super) fn constructor_call_rows(
     }
     let lines: Vec<&str> = owner_source.lines().collect();
     let (parameters, aliases) = match owner.name.as_str() {
-        "__init__" => init_inputs(owner, &lines)?,
-        "__post_init__" => dataclass_inputs(owner, &lines, class)?,
+        "__init__" => init_inputs(owner, owner_source, class)?,
+        "__post_init__" => dataclass_inputs(owner, owner_source, &lines, class)?,
         _ => return None,
     };
     let mut stand_in = owner.clone();
@@ -54,13 +62,19 @@ pub(super) fn constructor_call_rows(
     stand_in.class_path = String::new();
     stand_in.parameters = parameters;
     let mut rows = Vec::new();
-    let mut gaps = false;
     let mut unread = false;
     for candidate in strong_candidates {
         let (candidate_rows, candidate_gaps, candidate_unread) =
             candidate_call_rows(&stand_in, constants, candidate, false, 0);
+        // A call the rows cannot read, or a factory, subclass or passed class
+        // that may build another instance, leaves the input set open: the
+        // gate then keeps its reading without constructor rows (#18123
+        // review), rather than failing a test it cannot read to weak.
+        let names = owner_call_names(&stand_in, candidate.test, false);
+        if candidate_gaps || may_build_otherwise(candidate.test, &names) {
+            return None;
+        }
         rows.extend(candidate_rows);
-        gaps |= candidate_gaps;
         unread |= candidate_unread;
     }
     for row in &mut rows {
@@ -70,36 +84,47 @@ pub(super) fn constructor_call_rows(
             }
         }
     }
-    Some((rows, gaps, unread))
+    Some((rows, unread))
 }
 
 /// `__init__`'s parameters after `self`, and `self.p` aliases for each
-/// parameter the body's top level stores unchanged.
+/// parameter the body's top level stores unchanged. None when the body
+/// rebinds a parameter or stores any other `self` attribute: the guard may
+/// then read a value the call did not pass (#18123 review).
 fn init_inputs(
     owner: &PythonOwner,
-    lines: &[&str],
+    owner_source: &str,
+    class: &str,
 ) -> Option<(Vec<PythonParameter>, Vec<(String, String)>)> {
     let parameters: Vec<PythonParameter> = owner.parameters.iter().skip(1).cloned().collect();
-    let body = body_lines(owner, lines)?;
-    let indent = body
+    let (body, stored) = method_stores(owner, owner_source, class)?;
+    if parameters
         .iter()
-        .find(|line| !line.trim().is_empty() && !line.trim().starts_with('#'))
-        .map(|line| leading(line))?;
+        .any(|parameter| stored.contains(&parameter.name))
+    {
+        return None;
+    }
     let mut aliases = Vec::new();
     for parameter in &parameters {
         let name = parameter.name.as_str();
         let attribute = format!("self.{name}");
-        let store = format!("{attribute} = {name}");
-        let stored = body
-            .iter()
-            .any(|line| leading(line) == indent && line.trim() == store);
-        let writes = body
-            .iter()
-            .filter(|line| writes_name(line.trim(), &attribute) || writes_name(line.trim(), name))
-            .count();
-        if stored && writes == 1 {
+        let plain_store = body.iter().any(|statement| {
+            let Stmt::Assign(assign) = statement else {
+                return false;
+            };
+            matches!(assign.targets.as_slice(), [target] if self_attribute(target) == Some(name))
+                && matches!(assign.value.as_ref(), Expr::Name(value) if value.id.as_str() == name)
+        });
+        if plain_store && stored.iter().filter(|target| **target == attribute).count() == 1 {
             aliases.push((name.to_string(), attribute));
         }
+    }
+    let aliased = |target: &String| aliases.iter().any(|(_, attribute)| attribute == target);
+    if stored
+        .iter()
+        .any(|target| target.starts_with("self.") && !aliased(target))
+    {
+        return None;
     }
     Some((parameters, aliases))
 }
@@ -108,6 +133,7 @@ fn init_inputs(
 /// parameters with their literal defaults, each aliased to `self.<field>`.
 fn dataclass_inputs(
     owner: &PythonOwner,
+    owner_source: &str,
     lines: &[&str],
     class: &str,
 ) -> Option<(Vec<PythonParameter>, Vec<(String, String)>)> {
@@ -135,6 +161,11 @@ fn dataclass_inputs(
     ) || !lines[header].trim_end().ends_with(':')
         || lines[header].contains('(')
     {
+        return None;
+    }
+    // A store to a field before the guard replaces the constructed value.
+    let (_, stored) = method_stores(owner, owner_source, class)?;
+    if stored.iter().any(|target| target.starts_with("self.")) {
         return None;
     }
     let mut parameters = Vec::new();
@@ -199,28 +230,281 @@ fn dataclass_inputs(
     (!parameters.is_empty()).then_some((parameters, aliases))
 }
 
-/// The owner's body lines after its `def` header line.
-fn body_lines<'a>(owner: &PythonOwner, lines: &[&'a str]) -> Option<Vec<&'a str>> {
-    let start = owner.start_line.checked_sub(1)?;
-    let end = owner.end_line.min(lines.len());
-    let header_end = (start..end).find(|index| lines[*index].trim_end().ends_with(':'))?;
-    Some(lines[header_end + 1..end].to_vec())
+/// The parsed body of the owner method and every target it stores. None
+/// when the source does not parse, the class or method is not a single
+/// top-level definition, or the body may store in a way the reader does not
+/// list (an assignment expression, `setattr`, `__dict__`).
+fn method_stores(
+    owner: &PythonOwner,
+    owner_source: &str,
+    class: &str,
+) -> Option<(Vec<Stmt>, Vec<String>)> {
+    let text: Vec<&str> = owner_source
+        .lines()
+        .skip(owner.start_line.checked_sub(1)?)
+        .take(owner.end_line.checked_sub(owner.start_line)? + 1)
+        .collect();
+    let text = text.join("\n");
+    if ["setattr", "__dict__", ":="]
+        .iter()
+        .any(|marker| text.contains(marker))
+    {
+        return None;
+    }
+    let module = parse_module_result(&owner.file, owner_source).ok()?;
+    let body = method_body(&module, class, &owner.name)?.to_vec();
+    let mut stored = Vec::new();
+    collect_stores(&body, &mut stored)?;
+    Some((body, stored))
+}
+
+/// The body of the sole `def <method>` in the sole top-level `class <class>`.
+fn method_body<'m>(module: &'m Mod, class: &str, method: &str) -> Option<&'m [Stmt]> {
+    let Mod::Module(module) = module else {
+        return None;
+    };
+    let mut classes = module.body.iter().filter_map(|statement| match statement {
+        Stmt::ClassDef(definition) if definition.name.as_str() == class => Some(definition),
+        _ => None,
+    });
+    let (Some(definition), None) = (classes.next(), classes.next()) else {
+        return None;
+    };
+    let mut methods = definition.body.iter().filter(|statement| {
+        matches!(statement, Stmt::FunctionDef(function) if function.name.as_str() == method)
+            || matches!(statement, Stmt::AsyncFunctionDef(function) if function.name.as_str() == method)
+    });
+    match (methods.next(), methods.next()) {
+        (Some(Stmt::FunctionDef(function)), None) => Some(function.body.as_slice()),
+        _ => None,
+    }
+}
+
+/// `attr` for a `self.attr` expression.
+fn self_attribute(expression: &Expr) -> Option<&str> {
+    let Expr::Attribute(attribute) = expression else {
+        return None;
+    };
+    matches!(attribute.value.as_ref(), Expr::Name(name) if name.id.as_str() == "self")
+        .then_some(attribute.attr.as_str())
+}
+
+/// Every name or `self.<attr>` the statements store to, at any depth. None
+/// for a statement the reader does not list (`global`, `nonlocal`, `match`).
+/// A nested function or class lists only its own name.
+fn collect_stores(body: &[Stmt], stored: &mut Vec<String>) -> Option<()> {
+    for statement in body {
+        match statement {
+            Stmt::Assign(assign) => {
+                for target in &assign.targets {
+                    target_stores(target, stored)?;
+                }
+            }
+            Stmt::AugAssign(assign) => target_stores(&assign.target, stored)?,
+            Stmt::AnnAssign(assign) => target_stores(&assign.target, stored)?,
+            Stmt::Delete(delete) => {
+                for target in &delete.targets {
+                    target_stores(target, stored)?;
+                }
+            }
+            Stmt::For(node) => {
+                target_stores(&node.target, stored)?;
+                collect_stores(&node.body, stored)?;
+                collect_stores(&node.orelse, stored)?;
+            }
+            Stmt::AsyncFor(node) => {
+                target_stores(&node.target, stored)?;
+                collect_stores(&node.body, stored)?;
+                collect_stores(&node.orelse, stored)?;
+            }
+            Stmt::While(node) => {
+                collect_stores(&node.body, stored)?;
+                collect_stores(&node.orelse, stored)?;
+            }
+            Stmt::If(node) => {
+                collect_stores(&node.body, stored)?;
+                collect_stores(&node.orelse, stored)?;
+            }
+            Stmt::With(node) => {
+                for item in &node.items {
+                    if let Some(target) = &item.optional_vars {
+                        target_stores(target, stored)?;
+                    }
+                }
+                collect_stores(&node.body, stored)?;
+            }
+            Stmt::AsyncWith(node) => {
+                for item in &node.items {
+                    if let Some(target) = &item.optional_vars {
+                        target_stores(target, stored)?;
+                    }
+                }
+                collect_stores(&node.body, stored)?;
+            }
+            Stmt::Try(node) => {
+                collect_stores(&node.body, stored)?;
+                for handler in &node.handlers {
+                    let ast::ExceptHandler::ExceptHandler(handler) = handler;
+                    if let Some(name) = &handler.name {
+                        stored.push(name.to_string());
+                    }
+                    collect_stores(&handler.body, stored)?;
+                }
+                collect_stores(&node.orelse, stored)?;
+                collect_stores(&node.finalbody, stored)?;
+            }
+            Stmt::FunctionDef(function) => stored.push(function.name.to_string()),
+            Stmt::AsyncFunctionDef(function) => stored.push(function.name.to_string()),
+            Stmt::ClassDef(definition) => stored.push(definition.name.to_string()),
+            Stmt::Import(import) => {
+                for alias in &import.names {
+                    let bound = alias.asname.as_ref().unwrap_or(&alias.name);
+                    let root = bound.split('.').next().unwrap_or_default();
+                    stored.push(root.to_string());
+                }
+            }
+            Stmt::ImportFrom(import) => {
+                for alias in &import.names {
+                    stored.push(alias.asname.as_ref().unwrap_or(&alias.name).to_string());
+                }
+            }
+            Stmt::Expr(_)
+            | Stmt::Return(_)
+            | Stmt::Raise(_)
+            | Stmt::Assert(_)
+            | Stmt::Pass(_)
+            | Stmt::Break(_)
+            | Stmt::Continue(_) => {}
+            _ => return None,
+        }
+    }
+    Some(())
+}
+
+/// The name or `self.<attr>` a store target binds. An element or attribute
+/// store below `self.<attr>` (`self.items[0] = x`) counts as storing it.
+fn target_stores(target: &Expr, stored: &mut Vec<String>) -> Option<()> {
+    match target {
+        Expr::Name(name) => stored.push(name.id.to_string()),
+        Expr::Tuple(tuple) => {
+            for element in &tuple.elts {
+                target_stores(element, stored)?;
+            }
+        }
+        Expr::List(list) => {
+            for element in &list.elts {
+                target_stores(element, stored)?;
+            }
+        }
+        Expr::Starred(starred) => target_stores(&starred.value, stored)?,
+        Expr::Attribute(_) | Expr::Subscript(_) => {
+            let mut root = target;
+            loop {
+                if let Some(attribute) = self_attribute(root) {
+                    stored.push(format!("self.{attribute}"));
+                    break;
+                }
+                root = match root {
+                    Expr::Attribute(attribute) => attribute.value.as_ref(),
+                    Expr::Subscript(subscript) => subscript.value.as_ref(),
+                    Expr::Name(name) => {
+                        stored.push(name.id.to_string());
+                        break;
+                    }
+                    _ => return None,
+                };
+            }
+        }
+        _ => return None,
+    }
+    Some(())
+}
+
+/// Names a test may call without building the class another way.
+const PLAIN_CALLS: [&str; 12] = [
+    "and", "or", "not", "in", "is", "if", "elif", "while", "assert", "return", "await", "print",
+];
+
+/// Whether the test body may build the class other than by a direct call the
+/// rows read: the class named without a call (a subclass base, a value
+/// passed on), a bare call of anything but the class or an inert builtin (a
+/// factory or subclass), a call on `self`/`cls` other than a unittest
+/// assertion (a factory method), or a call through an imported module.
+fn may_build_otherwise(test: &PythonTest, names: &[String]) -> bool {
+    let body = test.body_text.as_str();
+    let bytes = body.as_bytes();
+    let is_ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    let next_is_call = |end: usize| body[end..].trim_start().starts_with('(');
+    // The class named without a call.
+    for name in names {
+        for (start, _) in body.match_indices(name.as_str()) {
+            let end = start + name.len();
+            let bounded = (start == 0 || !is_ident(bytes[start - 1]) && bytes[start - 1] != b'.')
+                && bytes.get(end).is_none_or(|byte| !is_ident(*byte));
+            if bounded && !python_text_hides_code(body, start) && !next_is_call(end) {
+                return true;
+            }
+        }
+    }
+    let module_aliases: Vec<&str> = test
+        .imports
+        .iter()
+        .filter(|import| {
+            !matches!(import.imported.as_str(), "pytest" | "unittest" | "mock")
+                && !matches!(import.source_module.as_str(), "unittest" | "pytest")
+        })
+        .map(|import| import.alias.as_str())
+        .collect();
+    let mut index = 0;
+    while index < bytes.len() {
+        if !is_ident(bytes[index]) || (index > 0 && is_ident(bytes[index - 1])) {
+            index += 1;
+            continue;
+        }
+        let start = index;
+        while index < bytes.len() && is_ident(bytes[index]) {
+            index += 1;
+        }
+        if bytes[start].is_ascii_digit() || python_text_hides_code(body, start) {
+            continue;
+        }
+        let ident = &body[start..index];
+        if !next_is_call(index) {
+            continue;
+        }
+        let before = body[..start].trim_end();
+        // A definition's own name (`def test_x(`, `class Local(`) is not a call.
+        if before.ends_with("def") || before.ends_with("class") {
+            continue;
+        }
+        if let Some(receiver_text) = before.strip_suffix('.') {
+            let receiver_start = receiver_text
+                .rfind(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+                .map_or(0, |position| position + 1);
+            let receiver = &receiver_text[receiver_start..];
+            let qualified = format!("{receiver}.{ident}");
+            if names.contains(&qualified) {
+                continue;
+            }
+            let assertion = ident.starts_with("assert")
+                || matches!(ident, "fail" | "subTest" | "skipTest" | "addCleanup");
+            if (matches!(receiver, "self" | "cls") && !assertion)
+                || module_aliases.contains(&receiver)
+            {
+                return true;
+            }
+            continue;
+        }
+        if !names.iter().any(|name| name == ident)
+            && !INERT_BUILTINS.contains(&ident)
+            && !PLAIN_CALLS.contains(&ident)
+        {
+            return true;
+        }
+    }
+    false
 }
 
 fn leading(line: &str) -> usize {
     line.len() - line.trim_start().len()
-}
-
-/// Whether a statement assigns `target` (`target = ...`, `target += ...`).
-fn writes_name(statement: &str, target: &str) -> bool {
-    let Some(rest) = statement.strip_prefix(target) else {
-        return false;
-    };
-    let rest = rest.trim_start();
-    rest.starts_with('=') && !rest.starts_with("==")
-        || [
-            "+=", "-=", "*=", "/=", "//=", "%=", "|=", "&=", "^=", "**=", "<<=", ">>=",
-        ]
-        .iter()
-        .any(|op| rest.starts_with(op))
 }
