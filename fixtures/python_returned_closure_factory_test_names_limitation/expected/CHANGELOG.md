@@ -12,3 +12,14 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — python_returned_closure_factory_test_names_limitation (2)
+
+Reason:
+RIPR-SPEC-0238: refresh #17437 closure fixtures for the #17598 no-path wording
+
+Command:
+`cargo xtask goldens bless python_returned_closure_factory_test_names_limitation --reason "..."`
+
+Updated:
+- `expected/human.txt`
