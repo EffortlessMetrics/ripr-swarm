@@ -5,6 +5,20 @@ use serde_json::Value;
 use std::{fs, process::Command};
 
 fn finding(label: &str, export: &str, test: &str) -> Result<Value, Box<dyn std::error::Error>> {
+    finding_with_config(
+        label,
+        export,
+        test,
+        "const config = { moduleNameMapper: { '^project/internal$': '<rootDir>/src/index.ts' } }; export default config;",
+    )
+}
+
+fn finding_with_config(
+    label: &str,
+    export: &str,
+    test: &str,
+    config: &str,
+) -> Result<Value, Box<dyn std::error::Error>> {
     let workspace = tempfile::tempdir()?;
     let root = workspace.path();
     fs::create_dir(root.join("src"))?;
@@ -21,10 +35,7 @@ fn finding(label: &str, export: &str, test: &str) -> Result<Value, Box<dyn std::
         "export { options } from './registration';\n",
     )?;
     fs::write(root.join("test/registration.test.ts"), test)?;
-    fs::write(
-        root.join("jest.config.js"),
-        "const config = { moduleNameMapper: { '^project/internal$': '<rootDir>/src/index.ts' } }; export default config;\n",
-    )?;
+    fs::write(root.join("jest.config.js"), config)?;
     fs::write(
         root.join("package.json"),
         r#"{"name":"project","devDependencies":{"jest":"30.2.0"}}"#,
@@ -173,5 +184,12 @@ fn unrelated_and_replaced_named_bindings_supply_no_test_site()
             "{label}"
         );
     }
+    let replaced_mapping = finding_with_config(
+        "mapper replaced",
+        EXPORT,
+        "it('x', () => require('project/internal').options.onFocus(cb));",
+        "const config = { moduleNameMapper: { '^project/internal$': '<rootDir>/src/index.ts' } }; config.moduleNameMapper = {}; export default config;",
+    )?;
+    assert_eq!(replaced_mapping["classification"], "no_static_path");
     Ok(())
 }
