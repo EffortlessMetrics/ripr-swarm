@@ -37,8 +37,6 @@ Next: drill into the top finding:
   ripr explain --root <cwd>/fixtures/recording_double_observer_refusals/input --diff <cwd>/fixtures/recording_double_observer_refusals/diff.patch --mode fast probe:src_assertion_message.rs:call_deletion:24b7502f
   ripr context --root <cwd>/fixtures/recording_double_observer_refusals/input --diff <cwd>/fixtures/recording_double_observer_refusals/diff.patch --mode fast --at probe:src_assertion_message.rs:call_deletion:24b7502f
   no repair start offered: this finding has no gap ID, so there is no gap to start a repair from; follow the Next step above
-No test stub here: the change shows up as a side effect or call, which needs an observer or mock ripr cannot write
-Write this test by hand: call the function, then assert the visible change the changed call makes (a changed value, state, or output). ripr has no repair route for this kind of change yet, so there is no command to run; add the test, then rerun `ripr check`.
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
@@ -55,20 +53,13 @@ Write this test by hand: call the function, then assert the visible change the c
 Hidden:
   15 lower-priority finding(s) omitted from default human output.
     - ./src/assertion_message.rs:13 (unknown: static analysis limited); kind: side_effect; reason: A related Rust test checks this code through a test-framework idiom that ripr does not evaluate (an environment variable the test sets or removes, a mockall closure that reads the…
-    - ./src/dyn_inherent.rs:13 (unknown: static analysis limited); kind: call_deletion; reason: same as above
-    - ./src/dyn_inherent.rs:13 (unknown: static analysis limited); kind: side_effect; reason: same as above
-    - ./src/let_else.rs:13 (unknown: static analysis limited); kind: call_deletion; reason: same as above
-    - ./src/let_else.rs:13 (unknown: static analysis limited); kind: side_effect; reason: same as above
-    - ./src/owned_clone.rs:13 (unknown: static analysis limited); kind: call_deletion; reason: same as above
-    - ./src/owned_clone.rs:13 (unknown: static analysis limited); kind: side_effect; reason: same as above
-    - ./src/push_dispatch.rs:13 (unknown: static analysis limited); kind: call_deletion; reason: same as above
-    - ./src/push_dispatch.rs:13 (unknown: static analysis limited); kind: side_effect; reason: same as above
-    - ./src/raw_binding.rs:13 (unknown: static analysis limited); kind: call_deletion; reason: same as above
-    - ./src/raw_binding.rs:13 (unknown: static analysis limited); kind: side_effect; reason: same as above
-    - ./src/raw_receiver.rs:13 (unknown: static analysis limited); kind: call_deletion; reason: same as above
-    - ./src/raw_receiver.rs:13 (unknown: static analysis limited); kind: side_effect; reason: same as above
-    - ./src/unicode_binding.rs:13 (unknown: static analysis limited); kind: call_deletion; reason: same as above
-    - ./src/unicode_binding.rs:13 (unknown: static analysis limited); kind: side_effect; reason: same as above
+    - ./src/dyn_inherent.rs:13 (unknown: static analysis limited); 2 changed behaviors in `report_dyn_inherent`; kinds: call_deletion, side_effect; reason: same as above
+    - ./src/let_else.rs:13 (unknown: static analysis limited); 2 changed behaviors in `report_let_else`; kinds: call_deletion, side_effect; reason: same as above
+    - ./src/owned_clone.rs:13 (unknown: static analysis limited); 2 changed behaviors in `report_owned_clone`; kinds: call_deletion, side_effect; reason: same as above
+    - ./src/push_dispatch.rs:13 (unknown: static analysis limited); 2 changed behaviors in `report_push_dispatch`; kinds: call_deletion, side_effect; reason: same as above
+    - ./src/raw_binding.rs:13 (unknown: static analysis limited); 2 changed behaviors in `report_raw_binding`; kinds: call_deletion, side_effect; reason: same as above
+    - ./src/raw_receiver.rs:13 (unknown: static analysis limited); 2 changed behaviors in `report_raw_receiver`; kinds: call_deletion, side_effect; reason: same as above
+    - ./src/unicode_binding.rs:13 (unknown: static analysis limited); 2 changed behaviors in `report_unicode_binding`; kinds: call_deletion, side_effect; reason: same as above
   Hidden classes:
     unknown: static analysis limited = reading the code was not enough for ripr to judge (analysis limited, not a verdict)
   Full evidence: rerun with --format human-full

@@ -345,3 +345,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — javascript_awaited_registration (30)
+
+Reason:
+RIPR-SPEC-0088: JavaScript preview check JSON states the same top-level canonical_gap_id its repair route uses, so continue can match the gap (#17343)
+
+Command:
+`cargo xtask goldens bless javascript_awaited_registration --reason "..."`
+
+Updated:
+- `expected/check.json`
