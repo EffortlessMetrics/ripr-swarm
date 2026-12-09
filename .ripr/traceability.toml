@@ -20470,6 +20470,10 @@ tests = [
   "crates/ripr/tests/typescript_push_argument_observation.rs::jest_only_literal_timeout_distinguishes_value_from_cardinality",
   "crates/ripr/tests/typescript_push_argument_observation.rs::jest_only_timeout_witness_rejects_dynamic_and_extra_arguments",
   "fixtures/typescript_jest_only_literal_timeout_push_argument_length",
+  "crates/ripr/tests/typescript_effect_owner_result_alias.rs::a_local_bound_to_the_owner_call_does_not_observe_its_side_effect",
+  "crates/ripr/tests/typescript_effect_owner_result_alias.rs::the_inline_owner_call_and_the_aliased_local_read_the_same",
+  "crates/ripr/tests/typescript_effect_owner_result_alias.rs::a_side_channel_local_still_observes_the_changed_effect",
+  "fixtures/typescript_effect_owner_result_local_alias",
   "fixtures/typescript_array_is_array_guard_skipped_input",
   "fixtures/typescript_typeof_guard_skipped_input",
   "fixtures/typescript_typeof_member_guard_skipped_input",
@@ -21512,6 +21516,9 @@ tests = [
   "crates/ripr/src/cli/commands/check_argv_refusal_tests.rs::refused_exposure_summary_keeps_the_normal_summary_shape",
   "crates/ripr/src/output/repo_seams/refusal_tests.rs::refusal_json_escapes_the_message",
   "crates/ripr/tests/cli_smoke.rs::check_refusal_sweep_every_machine_format_prints_a_document",
+  "crates/ripr-contract/src/domain/refusal_remedy/tests.rs::a_semicolon_inside_an_earlier_backtick_span_keeps_the_condition_open",
+  "crates/ripr-contract/src/domain/refusal_remedy/tests.rs::a_command_span_after_earlier_backtick_spans_still_owns_its_trailing_flag",
+  "crates/ripr-contract/src/domain/refusal_remedy/tests.rs::an_open_paren_semicolon_or_colon_glued_to_the_verb_still_separates_it",
 ]
 fixtures = []
 code = [
