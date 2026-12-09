@@ -553,6 +553,8 @@ pub(super) fn render_finding(
     for (index, test) in tests.iter().enumerate() {
         out.push_str(&format!("t{}={}\n", index + 1, test.line));
     }
+    // The caller (`human::render_finding_agent`) passes the whole record
+    // through `terminal_safe`, which also covers these two lines.
     if terminal.starts_with("open=") {
         if let Some(line) = place_line(finding, root) {
             out.push_str(&line);

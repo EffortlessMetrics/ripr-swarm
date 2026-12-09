@@ -1528,9 +1528,14 @@ gets no route on any format.
   `run_unverified=COMMAND` replaces it when only the producer's unconfirmed
   command is available, and neither prints when no command is available or
   the command holds a `|`. `check --format agent` prints it after each limited
-  record's `stages=` row; `explain --format agent` prints it on an `open=`
+  record's `stages=` row; limited records still need a concrete discriminator
+  (#13594), so a card-less finding prints no record there and reaches the
+  route through the `next=ripr explain ... --format agent` drill-in.
+  `explain --format agent` prints it after the `tK=` row of an `open=`
   record, followed by `advice=TEXT` (the producer's missing-check guidance)
-  when no discriminator is named. An explain finding that no earlier terminal
+  when no discriminator is named. Python findings never take the confirmed
+  test-side gap branch (preview findings are never `gaps=` entries), so its
+  `missing=` prose fallback does not apply to them. An explain finding that no earlier terminal
   rule opened takes the route's own `open=` terminal instead of the
   "no test-side gap is offered" `stop=`, and its `missing=` shows a
   discriminator only when the producer named one.

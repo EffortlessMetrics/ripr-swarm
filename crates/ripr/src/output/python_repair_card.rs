@@ -421,6 +421,25 @@ pub(crate) fn python_repair_route(finding: &Finding) -> Option<PythonRepairRoute
     {
         return None;
     }
+    // Each fact must be stated once and hold no control character, the same
+    // rule the pytest routes apply, so every format names one test and one
+    // command and no fact can break an annotation or record line.
+    let fact = |prefix: &str| -> Result<Option<&str>, ()> {
+        let mut values = finding
+            .evidence
+            .iter()
+            .filter_map(|entry| entry.strip_prefix(prefix))
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        let Some(value) = values.next() else {
+            return Ok(None);
+        };
+        if values.next().is_some() || value.chars().any(char::is_control) {
+            return Err(());
+        }
+        Ok(Some(value))
+    };
+    let required = |prefix: &str| fact(prefix).ok().flatten();
     let missing_check = finding
         .missing
         .first()
@@ -428,12 +447,12 @@ pub(crate) fn python_repair_route(finding: &Finding) -> Option<PythonRepairRoute
         .filter(|line| !line.is_empty());
     Some(PythonRepairRoute {
         missing_check,
-        test_file: evidence_value(finding, "suggested_test_file: ")?,
-        test_name: evidence_value(finding, "suggested_test_name: ")?,
-        test_node_id: evidence_value(finding, "suggested_test_node_id: "),
-        verify_command: evidence_value(finding, "suggested_verify_command: ")?,
-        verify_cwd: evidence_value(finding, VERIFY_CWD),
-        verify_confidence: evidence_value(finding, "suggested_verify_command_confidence: ")?,
+        test_file: required("suggested_test_file: ")?,
+        test_name: required("suggested_test_name: ")?,
+        test_node_id: fact("suggested_test_node_id: ").ok()?,
+        verify_command: required("suggested_verify_command: ")?,
+        verify_cwd: fact(VERIFY_CWD).ok()?,
+        verify_confidence: required("suggested_verify_command_confidence: ")?,
     })
 }
 

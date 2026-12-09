@@ -1218,9 +1218,11 @@ next=COMMAND
 verify=complete|outcome=O|findings=N|exposed=N
 ```
 
-- `place=` follows a record's `stages=` row when the finding has a Python
-  repair route (#17795): the producer's suggested test (pytest node, or
-  `FILE NAME`) and `run=` the root-bound pytest action human output prints,
+- `place=` follows a limited record's `stages=` row when the finding has a
+  Python repair route (#17795). Limited records need a concrete discriminator,
+  so a card-less routed finding prints no record here; the `next=` explain
+  drill-in prints its `place=`. The line carries the producer's suggested
+  test (pytest node, or `FILE NAME`) and `run=` the root-bound pytest action human output prints,
   with its confidence. `run_unverified=COMMAND` replaces `run=` when only the
   producer's unconfirmed command is available (inspect it and run it from the
   selected root); neither prints when no command is available. The route is
@@ -1456,8 +1458,8 @@ next=ripr context ... --at SELECTOR
   for a Python preview finding with a repair route (#17795) that no earlier
   rule opened; `stop=` otherwise (limited, non-exposed preview-only,
   `no_static_path`, unknown classes).
-- `place=` (the `check` line above) and, when no concrete discriminator is
-  named, `advice=` (the producer's missing-check guidance, the text human
+- `place=` (the `check` line above, here after the `tK=` row) and, when no
+  concrete discriminator is named, `advice=` (the producer's missing-check guidance, the text human
   output labels `Missing check`) print on an `open=` record with a Python
   repair route. `advice=` is guidance prose, which is why it stays off
   `missing=`.

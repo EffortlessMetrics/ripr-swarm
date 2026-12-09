@@ -128,6 +128,14 @@ fn cardless_weak_python_finding_carries_the_same_route_on_every_format() -> Resu
     assert!(human.contains(&format!("Test node: {node}")), "{human}");
     assert!(human.contains("Missing check: "), "{human}");
 
+    // Agent check: limited records need a concrete discriminator (#13594),
+    // so this finding prints no record; its `next=` drill-in is the explain
+    // record below, which carries the route.
+    let check_agent = check(name, "agent")?;
+    assert!(line_with(&check_agent, "place=").is_none(), "{check_agent}");
+    let next = line_with(&check_agent, "next=ripr explain ").ok_or("check next= drill-in")?;
+    assert!(next.ends_with(&format!("--format agent {id}")), "{next}");
+
     // Agent explain: an `open=` terminal, the route on `place=`, the guidance
     // on `advice=`, and `missing=` still limited to a concrete value.
     let agent = explain(name, id)?;
