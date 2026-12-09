@@ -184,3 +184,16 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_assertion_helper_method_rebinding (16)
+
+Reason:
+RIPR-SPEC-0238: #17969 the test assigns a stand-in over the changed method, so the mocked_module limit applies
+
+Command:
+`cargo xtask goldens bless python_assertion_helper_method_rebinding --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

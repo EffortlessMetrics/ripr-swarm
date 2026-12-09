@@ -2,7 +2,7 @@
 //! (#17969, RIPR-SPEC-0238).
 //!
 //! `a.make = MagicMock(return_value=6)` then `assert a.make(2) == 6` never
-//! runs the real `A.make`. The `mocked_module` limit read `patch(...)` and
+//! runs the real `Maker.make`. The `mocked_module` limit read `patch(...)` and
 //! `monkeypatch.setattr(...)` only, so attribute assignment, builtin
 //! `setattr`, a `__dict__` store, a renamed `patch` and a `MonkeyPatch`
 //! context kept `exposed`. A body that leaves the owner alone keeps it.
@@ -16,12 +16,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 static SERIAL: AtomicU64 = AtomicU64::new(0);
 
 const SOURCE: &str =
-    "class A:\n    def make(self, n):\n        return n * 4\n\n\ndef price(n):\n    return n * 4\n";
+    "class Maker:\n    def make(self, n):\n        return n * 4\n\n\ndef price(n):\n    return n * 4\n";
 const METHOD_DIFF: &str = "diff --git a/src/m.py b/src/m.py
 --- a/src/m.py
 +++ b/src/m.py
 @@ -1,3 +1,3 @@
- class A:
+ class Maker:
      def make(self, n):
 -        return n * 3
 +        return n * 4
@@ -111,27 +111,27 @@ fn a_body_that_replaces_the_owner_is_not_credited() -> Result<(), String> {
         (
             "instance-attribute-mock",
             METHOD_DIFF,
-            "from unittest.mock import MagicMock\nfrom m import A\n\n\ndef test_p():\n    a = A()\n    a.make = MagicMock(return_value=6)\n    assert a.make(2) == 6\n",
+            "from unittest.mock import MagicMock\nfrom m import Maker\n\n\ndef test_p():\n    a = Maker()\n    a.make = MagicMock(return_value=6)\n    assert a.make(2) == 6\n",
         ),
         (
             "instance-attribute-lambda",
             METHOD_DIFF,
-            "from m import A\n\n\ndef test_p():\n    a = A()\n    a.make = lambda n: 6\n    assert a.make(2) == 6\n",
+            "from m import Maker\n\n\ndef test_p():\n    a = Maker()\n    a.make = lambda n: 6\n    assert a.make(2) == 6\n",
         ),
         (
             "builtin-setattr",
             METHOD_DIFF,
-            "from m import A\n\n\ndef test_p():\n    a = A()\n    setattr(a, \"make\", lambda n: 6)\n    assert a.make(2) == 6\n",
+            "from m import Maker\n\n\ndef test_p():\n    a = Maker()\n    setattr(a, \"make\", lambda n: 6)\n    assert a.make(2) == 6\n",
         ),
         (
             "instance-dict-store",
             METHOD_DIFF,
-            "from m import A\n\n\ndef test_p():\n    a = A()\n    a.__dict__[\"make\"] = lambda n: 6\n    assert a.make(2) == 6\n",
+            "from m import Maker\n\n\ndef test_p():\n    a = Maker()\n    a.__dict__[\"make\"] = lambda n: 6\n    assert a.make(2) == 6\n",
         ),
         (
             "monkeypatch-context",
             METHOD_DIFF,
-            "import pytest\nfrom m import A\n\n\ndef test_p():\n    with pytest.MonkeyPatch.context() as mp:\n        mp.setattr(A, \"make\", lambda self, n: 6)\n        assert A().make(2) == 6\n",
+            "import pytest\nfrom m import Maker\n\n\ndef test_p():\n    with pytest.MonkeyPatch.context() as mp:\n        mp.setattr(Maker, \"make\", lambda self, n: 6)\n        assert Maker().make(2) == 6\n",
         ),
         (
             "module-attribute",
@@ -164,12 +164,12 @@ fn a_body_that_leaves_the_owner_in_place_keeps_its_credit() -> Result<(), String
         (
             "plain-call",
             METHOD_DIFF,
-            "from m import A\n\n\ndef test_p():\n    a = A()\n    assert a.make(2) == 6\n",
+            "from m import Maker\n\n\ndef test_p():\n    a = Maker()\n    assert a.make(2) == 6\n",
         ),
         (
             "other-attribute-assigned",
             METHOD_DIFF,
-            "from m import A\n\n\ndef test_p():\n    a = A()\n    a.label = \"x\"\n    assert a.make(2) == 6\n",
+            "from m import Maker\n\n\ndef test_p():\n    a = Maker()\n    a.label = \"x\"\n    assert a.make(2) == 6\n",
         ),
         (
             "data-attribute-named-like-the-function",
@@ -179,7 +179,7 @@ fn a_body_that_leaves_the_owner_in_place_keeps_its_credit() -> Result<(), String
         (
             "owner-name-compared-not-assigned",
             METHOD_DIFF,
-            "from m import A\n\n\ndef test_p():\n    a = A()\n    assert a.make == a.make\n    assert a.make(2) == 6\n",
+            "from m import Maker\n\n\ndef test_p():\n    a = Maker()\n    assert a.make == a.make\n    assert a.make(2) == 6\n",
         ),
     ];
     for (label, diff, test) in cases {
