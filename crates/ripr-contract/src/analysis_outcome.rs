@@ -292,6 +292,7 @@ impl AnalysisRecoveryKind {
             Self::DeclareHandwrittenFiles => "declare_handwritten_files",
             Self::DeclarePreviewExcludedPatterns => "declare_preview_excluded_patterns",
             Self::RenameGeneratedMarkedSource => "rename_generated_marked_source",
+            Self::InspectUnindexedTests => "inspect_unindexed_tests",
         }
     }
 
@@ -308,6 +309,7 @@ impl AnalysisRecoveryKind {
             Self::DeclareHandwrittenFiles => "declare hand-written files",
             Self::DeclarePreviewExcludedPatterns => "declare preview exclusion patterns",
             Self::RenameGeneratedMarkedSource => "rename the generated-marked source",
+            Self::InspectUnindexedTests => "check the tests ripr could not index",
         }
     }
 }
@@ -411,6 +413,11 @@ pub enum AnalysisRecoveryKind {
     /// A file name that marks generated code stays excluded even when its
     /// exact path is declared; the only route is renaming the file.
     RenameGeneratedMarkedSource,
+    /// Some test files register tests in shapes the language's extractor does
+    /// not index (#18347). Nothing failed and a re-run cannot change it: the
+    /// reader checks whether those tests exercise the change, or rewrites
+    /// them in an indexed shape.
+    InspectUnindexedTests,
 }
 
 /// Portable identities of the exact inputs an outcome describes.
