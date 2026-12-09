@@ -1,5 +1,6 @@
 //! Watched-file events for sources the committed snapshot already analyzed
-//! (#14099).
+//! (#14099), for sources created since (#18047), and for the pytest
+//! configuration that decides which Python tests are collected.
 //!
 //! A file that is not open has no document-sync path: when it is deleted,
 //! renamed or rewritten outside the editor (a terminal, a formatter, a coding
@@ -35,6 +36,10 @@ const WATCH_DELETE: u32 = 4;
 /// already validated; it is used only when the client cannot anchor a
 /// `RelativePattern`.
 ///
+/// A third registration covers the pytest configuration files the Python
+/// collection pass reads (`pytest.ini`, `pyproject.toml`, ...) for creation
+/// and change; their deletion rides the root-wide delete watcher.
+///
 /// Two registrations, so a source file never reaches the server twice for one
 /// deletion: source files are watched for creation and change, and every path under the
 /// root is watched for deletion. The deletion glob is not limited to source
@@ -57,9 +62,14 @@ pub(super) fn committed_source_watchers(
         Some(base) => serde_json::json!({"baseUri": base.as_str(), "pattern": pattern}),
         None => serde_json::json!(format!("{absolute_root}/{pattern}")),
     };
+    let pytest_config = format!(
+        "**/{{{}}}",
+        crate::config::PYTEST_CONFIG_FILE_NAMES.join(",")
+    );
     vec![
         serde_json::json!({"globPattern": glob(&pattern), "kind": WATCH_CREATE | WATCH_CHANGE}),
         serde_json::json!({"globPattern": glob("**/*"), "kind": WATCH_DELETE}),
+        serde_json::json!({"globPattern": glob(&pytest_config), "kind": WATCH_CREATE | WATCH_CHANGE}),
     ]
 }
 
@@ -139,6 +149,12 @@ fn paths_match_on(left: &Path, right: &Path, case_insensitive: bool) -> bool {
 ///   discriminate a committed gap, so "no test checks this" is stale once it
 ///   exists. A creation over a captured path is compared like a change, so an
 ///   atomic save that recreates the analyzed bytes schedules nothing.
+/// - A pytest configuration file (`pytest.ini`, `pyproject.toml`, `tox.ini`,
+///   `setup.cfg`, ...) outside dependency and build directories drifts on any
+///   event, open or not: its `testpaths`, `python_files` or `addopts` decide
+///   which tests pytest collects, so an edit can move a Python finding with
+///   no source change, and document sync refreshes no analysis for it. A
+///   deletion drifts once the file is confirmed gone.
 /// - An open document is skipped: document sync owns it (#1970, #11153), and
 ///   the watcher echo of a save the editor already reported must not analyze
 ///   the same bytes twice.
@@ -194,6 +210,9 @@ fn event_drifts_committed_source(
     if !deleted && !created && event.typ != FileChangeType::CHANGED {
         return false;
     }
+    if let Some(drifts) = pytest_config_event_drifts(committed.root, &event.uri, deleted) {
+        return drifts;
+    }
     if is_open(&event.uri) {
         return false;
     }
@@ -222,6 +241,17 @@ fn event_drifts_committed_source(
             })
             .is_some();
     }
+    let is_uncaptured_script_source = is_uncaptured_script_source(&relative, committed.languages);
+    if created {
+        // A new file: nothing committed refers to it, so what matters is
+        // whether the analysis would read it now. The path rules are answered
+        // from memory first; only a path they admit is stat'd. A link or a
+        // directory is left alone (discovery skips links; a created folder is
+        // not reported through the source glob).
+        return (is_uncaptured_script_source
+            || is_analyzed_rust_source(&relative, committed.languages))
+            && std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file());
+    }
     let carries_diagnostics = committed
         .diagnostic_uris
         .iter()
@@ -230,17 +260,6 @@ fn event_drifts_committed_source(
         .related_test_files
         .iter()
         .any(|file| paths_match_on(file, &relative, case_insensitive));
-    let is_uncaptured_script_source = is_uncaptured_script_source(&relative, committed.languages);
-    if created {
-        // A new file: nothing committed refers to it, so what matters is
-        // whether the analysis would read it now. A link or a directory is
-        // left alone (discovery skips links; a created folder is not reported
-        // through the source glob).
-        let is_file = std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file());
-        return is_file
-            && (is_uncaptured_script_source
-                || is_analyzed_rust_source(&relative, committed.languages));
-    }
     if !deleted {
         return carries_diagnostics || is_related_test || is_uncaptured_script_source;
     }
@@ -266,9 +285,30 @@ fn event_drifts_committed_source(
     covers_committed_input && std::fs::symlink_metadata(&path).is_err()
 }
 
+/// `Some` when the event names a pytest configuration file under the root:
+/// whether it drifts (present, or confirmed gone for a deletion, and outside
+/// the directories the Python walk never enters). `None` for any other path.
+fn pytest_config_event_drifts(root: &Path, uri: &Uri, deleted: bool) -> Option<bool> {
+    let path = path_from_file_uri(uri)?;
+    let name = path.file_name()?.to_str()?;
+    if !crate::config::PYTEST_CONFIG_FILE_NAMES.contains(&name) {
+        return None;
+    }
+    let relative = file_uri_relative_to_root(root, uri)?;
+    let normalized = relative.to_string_lossy().replace('\\', "/");
+    if crate::analysis::path_enters_ignored_dir(&normalized)
+        || crate::config::is_detectable_excluded_python_path(&relative)
+    {
+        return Some(false);
+    }
+    let present = std::fs::symlink_metadata(&path).is_ok();
+    Some(present != deleted)
+}
+
 /// Whether `relative` is a Rust source the workspace walk would read: outside
-/// dependency, build and environment directories, under the same exclusion
-/// authority as the script languages.
+/// the directories the walk never enters (`target`, `fixtures`, `.ripr`,
+/// `node_modules`, ...). The pipeline's exclusion authority is consulted too,
+/// though it excludes no Rust path today.
 fn is_analyzed_rust_source(relative: &Path, languages: &crate::config::LanguagesConfig) -> bool {
     if crate::analysis::route(relative) != Some(crate::domain::LanguageId::Rust) {
         return false;

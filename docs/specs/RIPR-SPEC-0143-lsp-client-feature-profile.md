@@ -102,7 +102,13 @@ profile fields.
   refresh too, because a new test can supply the discriminator a committed gap
   reports missing (#18047); a creation over a consumed path is compared like a
   change, and directories, links and files under dependency or build
-  directories schedule none. For a
+  directories schedule none. The pytest configuration files the Python
+  collection pass reads (`pytest.toml`, `.pytest.toml`, `pytest.ini`,
+  `.pytest.ini`, `pyproject.toml`, `tox.ini`, `setup.cfg`) are watched for
+  creation and change in the same registration, and any event for one outside
+  dependency and environment directories schedules one refresh, open in the
+  editor or not: its `testpaths` or `python_files` decide which tests count
+  (#18067). For a
   Rust source the snapshot recorded as consumed, an event for unchanged
   bytes schedules none. Python, TypeScript, JavaScript and Perl sources
   have no recorded bytes to compare, so a Changed event for one its
@@ -331,6 +337,15 @@ and never the raw capability document or the client name.
   — a declared-handwritten script source in an excluded directory drifts
   and one matched by a configured exclusion glob does not; undeclared
   neighbors keep the built-in answer.
+- `crates/ripr/src/lsp/watched_source_drift.rs::tests::pytest_config_files_drift_on_any_event_outside_excluded_directories`
+  — every pytest configuration file drifts on change, creation and a
+  confirmed deletion, open or not; one under `.venv`, `node_modules` or
+  `target`, and an unread name, do not (#18067).
+- `crates/ripr/src/analysis/language/python/collection_config_tests.rs::editor_watcher_names_every_pytest_config_file_this_pass_reads`
+  — the watcher list and the collection pass name the same files.
+- `crates/ripr/tests/lsp_lifecycle/incremental_differential.rs::external_pytest_config_edit_refreshes`
+  — the real server refreshes on a `pyproject.toml` `testpaths` edit alone
+  and then serves the findings a fresh server serves (#18067).
 - `crates/ripr/tests/lsp_lifecycle/incremental_differential.rs::external_creation_of_a_discriminating_test_refreshes`
   — the real server refreshes on a creation event alone for a new boundary
   test and then serves the findings a fresh server serves (#18047).

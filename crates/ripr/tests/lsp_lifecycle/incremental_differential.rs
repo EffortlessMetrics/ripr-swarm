@@ -603,7 +603,7 @@ fn external_creation_of_a_discriminating_test_refreshes() -> Result<(), String> 
     let created = "tests/at_threshold.rs";
     workspace.write(
         created,
-        "use discount_threshold::discounted_total;\n\n#[test]\nfn exactly_at_threshold_is_not_discounted() {\n    assert_eq!(discounted_total(10_000), 10_000);\n}\n",
+        "use discount_threshold::discounted_total;\n\n#[test]\nfn exactly_at_threshold_pins_the_boundary() {\n    assert_eq!(discounted_total(10_000), 10_000);\n}\n",
     )?;
     let before = status_text(&gap, "/analysis_status/attempt_id").to_string();
     // No refresh request follows: the creation event alone must schedule one.
@@ -631,6 +631,80 @@ fn external_creation_of_a_discriminating_test_refreshes() -> Result<(), String> 
     if after_event != fresh_findings {
         return Err(format!(
             "after the creation event the session serves {after_event:?}, a fresh session serves {fresh_findings:?}"
+        ));
+    }
+    shutdown_exit_and_wait(&mut session)?;
+    Ok(())
+}
+
+/// Pytest's `testpaths` decides which tests are collected, so editing it in
+/// `pyproject.toml` moves a Python finding with no source change. The change
+/// event alone must refresh, and the session then serves what a fresh
+/// session serves. Before this, the edit only reloaded ripr's own
+/// configuration, which had not changed, and the old finding stayed.
+#[cfg(feature = "lang-python")]
+#[test]
+fn external_pytest_config_edit_refreshes() -> Result<(), String> {
+    fn findings(served: Vec<(String, Vec<Value>)>) -> Vec<Value> {
+        served
+            .into_iter()
+            .flat_map(|(_, diagnostics)| diagnostics)
+            .filter(is_finding)
+            .map(|mut finding| {
+                if let Some(members) = finding.as_object_mut() {
+                    members.remove("severity");
+                }
+                finding
+            })
+            .collect()
+    }
+    let mut workspace = example_workspace("python-bulk-discount")?;
+    let root = workspace.root();
+    let relative = "pricing/core.py";
+    let original = workspace.read(relative)?;
+    if !original.contains(">=") {
+        return Err(format!("fixture: {relative} has no `>=` to move"));
+    }
+    workspace.write(relative, &original.replacen(">=", ">", 1))?;
+    let config = "pyproject.toml";
+    let pyproject = workspace.read(config)?;
+    if !pyproject.contains("testpaths = [\"tests\"]") {
+        return Err(format!("fixture: {config} must collect `tests`: {pyproject}"));
+    }
+
+    let cache = workspace.fresh_cache()?;
+    let mut session = start_session(&root, &cache)?;
+    let collected = full_refresh(&mut session)?;
+    let while_collected = findings(served(&mut session)?);
+    if while_collected.is_empty() {
+        return Err("fixture: moving `>=` to `>` must report a Python finding".to_string());
+    }
+
+    workspace.write(
+        config,
+        &pyproject.replacen("testpaths = [\"tests\"]", "testpaths = [\"nothing\"]", 1),
+    )?;
+    let before = status_text(&collected, "/analysis_status/attempt_id").to_string();
+    // No refresh request follows: the change event alone must schedule one.
+    notify_changed(&mut session, &[workspace.uri(config)?])?;
+    await_refresh(&mut session, &before, "watched_input")
+        .map_err(|err| format!("editing {config} scheduled no refresh: {err}"))?;
+    let after_event = findings(served(&mut session)?);
+
+    let fresh_cache = workspace.fresh_cache()?;
+    let mut fresh = start_session(&root, &fresh_cache)?;
+    full_refresh(&mut fresh)?;
+    let fresh_findings = findings(served(&mut fresh)?);
+    shutdown_exit_and_wait(&mut fresh)?;
+
+    if fresh_findings == while_collected {
+        return Err(format!(
+            "fixture: dropping the test directory from testpaths must change the fresh findings, both serve {while_collected:?}"
+        ));
+    }
+    if after_event != fresh_findings {
+        return Err(format!(
+            "after the {config} event the session serves {after_event:?}, a fresh session serves {fresh_findings:?}"
         ));
     }
     shutdown_exit_and_wait(&mut session)?;

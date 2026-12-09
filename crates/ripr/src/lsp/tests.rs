@@ -604,6 +604,14 @@ fn watched_diagnostics_inputs_register_root_anchored_and_refresh_over_the_wire()
                 "globPattern": {"baseUri": root_uri.as_str(), "pattern": "**/*"},
                 "kind": 4,
             }),
+            // The pytest configuration files the Python collection pass reads.
+            serde_json::json!({
+                "globPattern": {
+                    "baseUri": root_uri.as_str(),
+                    "pattern": "**/{pytest.toml,.pytest.toml,pytest.ini,.pytest.ini,pyproject.toml,tox.ini,setup.cfg}",
+                },
+                "kind": 3,
+            }),
         ])
         // #15988: the detection inputs of packages below the root ride the
         // same registration, so creations reach a client that matches bare

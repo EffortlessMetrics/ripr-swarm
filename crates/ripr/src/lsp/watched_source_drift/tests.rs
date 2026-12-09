@@ -731,7 +731,7 @@ fn source_watcher_reports_changes_and_deletions_under_the_root_only() -> Result<
     let root = std::env::temp_dir().join("ripr-watched-drift-watcher-root");
     let base = file_uri_for_path(&root)?;
     let anchored = committed_source_watchers(Some(&base), "/unused");
-    assert_eq!(anchored.len(), 2);
+    assert_eq!(anchored.len(), 3);
     assert_eq!(anchored[0]["kind"], serde_json::json!(3));
     assert_eq!(
         anchored[0]["globPattern"]["baseUri"],
@@ -756,7 +756,7 @@ fn source_watcher_reports_changes_and_deletions_under_the_root_only() -> Result<
     );
 
     let plain = committed_source_watchers(None, "/work/repo");
-    assert_eq!(plain.len(), 2);
+    assert_eq!(plain.len(), 3);
     assert_eq!(plain[0]["kind"], serde_json::json!(3));
     assert_eq!(
         plain[0]["globPattern"],
@@ -766,6 +766,16 @@ fn source_watcher_reports_changes_and_deletions_under_the_root_only() -> Result<
     assert_eq!(
         plain[1]["globPattern"],
         serde_json::json!("/work/repo/**/*")
+    );
+    // Pytest configuration files: created and changed (deletion rides the
+    // root-wide delete watcher).
+    let pytest = "**/{pytest.toml,.pytest.toml,pytest.ini,.pytest.ini,pyproject.toml,tox.ini,setup.cfg}";
+    assert_eq!(anchored[2]["kind"], serde_json::json!(3));
+    assert_eq!(anchored[2]["globPattern"]["pattern"], serde_json::json!(pytest));
+    assert_eq!(plain[2]["kind"], serde_json::json!(3));
+    assert_eq!(
+        plain[2]["globPattern"],
+        serde_json::json!(format!("/work/repo/{pytest}"))
     );
     Ok(())
 }
@@ -785,5 +795,72 @@ fn events_outside_the_root_or_without_a_file_path_are_ignored() -> Result<(), St
         typ: FileChangeType::DELETED,
     }];
     assert!(!drifts(&root.0, &sources, &[], &not_a_file, &[]));
+    Ok(())
+}
+
+/// Pytest settings (`testpaths`, `python_files`, `addopts`) decide which
+/// tests are collected, so an edit to their file moves a Python finding with
+/// no source change. Before this rule the editor kept `weakly_exposed` after
+/// `testpaths` stopped naming the test directory, while a fresh run read
+/// `static_unknown`.
+#[test]
+fn pytest_config_files_drift_on_any_event_outside_excluded_directories() -> Result<(), String> {
+    let root = temp_root("pytest-config")?;
+    let sources = consumed(&[("src/lib.rs", b"pub fn f() {}\n")]);
+    for relative in [
+        "pyproject.toml",
+        "pytest.ini",
+        "tests/pytest.toml",
+        "pkg/.pytest.ini",
+        "tox.ini",
+        "setup.cfg",
+        ".pytest.toml",
+    ] {
+        if let Some(parent) = root.0.join(relative).parent() {
+            std::fs::create_dir_all(parent).map_err(|err| format!("create dir: {err}"))?;
+        }
+        write(&root.0, relative, b"[pytest]\n")?;
+        for typ in [FileChangeType::CHANGED, FileChangeType::CREATED] {
+            let event = event(&root.0, relative, typ)?;
+            assert!(
+                drifts(&root.0, &sources, &[], std::slice::from_ref(&event), &[]),
+                "{relative} {typ:?} must schedule a refresh"
+            );
+            // Open in the editor: a save still changes what pytest collects,
+            // and document sync runs no analysis for it.
+            assert!(
+                drifts(
+                    &root.0,
+                    &sources,
+                    &[],
+                    std::slice::from_ref(&event),
+                    std::slice::from_ref(&event.uri),
+                ),
+                "an open {relative} still refreshes on {typ:?}"
+            );
+        }
+        let deleted = [event(&root.0, relative, FileChangeType::DELETED)?];
+        assert!(!drifts(&root.0, &sources, &[], &deleted, &[]));
+        std::fs::remove_file(root.0.join(relative)).map_err(|err| format!("remove: {err}"))?;
+        assert!(drifts(&root.0, &sources, &[], &deleted, &[]));
+    }
+
+    // Environment and build directories, and a name pytest does not read.
+    for relative in [
+        ".venv/lib/pyproject.toml",
+        "node_modules/pkg/setup.cfg",
+        "target/pytest.ini",
+        "pytest.cfg",
+    ] {
+        if let Some(parent) = root.0.join(relative).parent() {
+            std::fs::create_dir_all(parent).map_err(|err| format!("create dir: {err}"))?;
+        }
+        write(&root.0, relative, b"[pytest]\n")?;
+        let changed = [event(&root.0, relative, FileChangeType::CHANGED)?];
+        assert!(
+            !drifts(&root.0, &sources, &[], &changed, &[]),
+            "{relative} is outside the collection pass"
+        );
+    }
     Ok(())
 }
