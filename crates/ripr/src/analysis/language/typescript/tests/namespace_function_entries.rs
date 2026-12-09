@@ -101,6 +101,23 @@ fn unsupported_namespaces_and_unbound_calls_do_not_relate_the_helper() -> Result
             TEST.to_owned(),
         ),
         (
+            "default-receiver",
+            NS.replace(
+                "export namespace Codec {",
+                "export namespace Codec { export function receiver(x = this) { return x; }",
+            ),
+            TEST.replace(
+                "  expect",
+                "  C.receiver().normalize = () => 'a/b';\n  expect",
+            ),
+        ),
+        (
+            "generator",
+            NS.replace("export function normalize(s: string): string;\n", "")
+                .replace("export function normalize", "export function* normalize"),
+            TEST.to_owned(),
+        ),
+        (
             "escaped-this",
             NS.replace(
                 "return decodeThing(s);",

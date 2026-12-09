@@ -50,12 +50,12 @@ pub(super) fn exported_namespace<'a>(
         };
         match declaration {
             Declaration::FunctionDeclaration(function) if !function.declare => {
-                let Some(body) = &function.body else { continue }; // overload signature
+                let Some(_) = &function.body else { continue }; // overload signature
                 let id = function.id.as_ref()?;
-                if !concrete.insert(id.name.as_str()) || reads_receiver(body) {
+                if !concrete.insert(id.name.as_str()) || reads_receiver(function) {
                     return None;
                 }
-                if exported {
+                if exported && !function.generator {
                     functions.push(function.as_ref());
                 }
             }
@@ -88,7 +88,7 @@ fn defines_value(statement: &Statement<'_>, name: &str) -> bool {
 }
 
 /// A function called as N.f() can expose or replace the namespace via `this`.
-fn reads_receiver(body: &oxc_ast::ast::FunctionBody<'_>) -> bool {
+fn reads_receiver(function: &Function<'_>) -> bool {
     struct Receiver(bool);
     impl<'a> oxc_ast_visit::Visit<'a> for Receiver {
         fn visit_this_expression(&mut self, _: &oxc_ast::ast::ThisExpression) {
@@ -96,7 +96,10 @@ fn reads_receiver(body: &oxc_ast::ast::FunctionBody<'_>) -> bool {
         }
     }
     let mut receiver = Receiver(false);
-    oxc_ast_visit::Visit::visit_function_body(&mut receiver, body);
+    oxc_ast_visit::Visit::visit_formal_parameters(&mut receiver, &function.params);
+    if let Some(body) = &function.body {
+        oxc_ast_visit::Visit::visit_function_body(&mut receiver, body);
+    }
     receiver.0
 }
 

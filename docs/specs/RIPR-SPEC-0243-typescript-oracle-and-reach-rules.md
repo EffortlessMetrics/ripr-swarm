@@ -1223,6 +1223,8 @@ Candidates come from the first non-empty tier:
    use the same bounded cross-module rules above. Function overloads and
    erased type declarations can coexist with the implementation. Ambient,
    nested, private, duplicate and runtime-merged declarations supply no entry.
+   An ordinary call to a generator leaves its body dormant. A function that
+   reads `this` in its body or a parameter default can expose the namespace.
    The namespace object must retain its identity in the declaring and test
    modules. A static member read into a variable or argument preserves it,
    while a write, a computed member, a use of the object as a value or an
