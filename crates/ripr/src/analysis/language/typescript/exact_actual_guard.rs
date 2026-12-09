@@ -7,7 +7,7 @@
 //! behavior. The credit is a whitelist: the owner call itself, behind
 //! value-preserving wrappers (`await`, parentheses, a non-null `!`, `as T`,
 //! `satisfies T`), a receiver chain (`ns.score(1)`, `new Calc().total(1)`)
-//! and a plain property read (`score(1).retries`). Any other expression
+//! and a read of the changed field (`score(1).retries`). Any other expression
 //! around the owner reads a relation, not the value.
 
 use super::classifier::{balanced_close_offset, ts_mask_literals_and_comments};
@@ -19,14 +19,18 @@ fn is_ident_char(c: char) -> bool {
 /// `true` when the exact assertion's `actual` expression names the owner but
 /// is not the owner value under the whitelist above. An expression that does
 /// not name the owner is left to the other guards (`false`).
-pub(super) fn exact_actual_is_lossy_around_owner(actual: &str, owner_names: &[&str]) -> bool {
+pub(super) fn exact_actual_is_lossy_around_owner(
+    actual: &str,
+    owner_names: &[&str],
+    changed_keys: &[&str],
+) -> bool {
     let masked = ts_mask_literals_and_comments(actual);
     let core = strip_value_preserving(masked.trim());
     let mut names_owner = false;
     for name in owner_names {
         for at in occurrences(core, name) {
             names_owner = true;
-            if owner_reference_is_whole(core, at, name.len()) {
+            if owner_reference_is_whole(core, at, name.len(), changed_keys) {
                 return false;
             }
         }
@@ -34,22 +38,137 @@ pub(super) fn exact_actual_is_lossy_around_owner(actual: &str, owner_names: &[&s
     names_owner
 }
 
-/// The same judgment for a one-line local initializer. A statement the line
-/// split cut mid-expression (unbalanced brackets) is not judged here.
-pub(super) fn initializer_is_lossy_around_owner(rhs: &str, owner_names: &[&str]) -> bool {
-    let masked = ts_mask_literals_and_comments(rhs);
-    let mut depth = 0i32;
-    for c in masked.chars() {
-        match c {
-            '(' | '[' | '{' => depth += 1,
-            ')' | ']' | '}' => depth -= 1,
-            _ => {}
+/// Property names the changed line can move: the changed fields when the
+/// shape is known, else the keys of an object literal on the line
+/// (`{ retries: n + 1 }`, shorthand `{ retries }`). `length` is also a name the
+/// edit can move when the line computes its value (`return id.slice(1)`), but
+/// not when it swaps one string or array literal for another (`return "ab"` to
+/// `return "cd"`), which commonly keeps the length; whether such a swap keeps
+/// it is the literal-collapse guard's judgment (#17980), so here it is no
+/// witness.
+pub(super) fn changed_property_names(
+    line_text: &str,
+    changed_fields: &[super::probe_shape::TypeScriptChangedField],
+) -> Vec<String> {
+    let mut keys: Vec<String> = if changed_fields.is_empty() {
+        literal_keys(line_text)
+    } else {
+        changed_fields.iter().map(|f| f.key.clone()).collect()
+    };
+    if !returns_collection_literal(line_text) {
+        keys.push("length".to_string());
+    }
+    keys
+}
+
+/// `return "ab"`, `return [1, 2]`, `return \`ab\``: a returned string or array literal.
+fn returns_collection_literal(line_text: &str) -> bool {
+    let trimmed = line_text.trim_start();
+    let Some(rest) = trimmed.strip_prefix("return") else {
+        return false;
+    };
+    rest.starts_with(char::is_whitespace) && rest.trim_start().starts_with(['\'', '"', '`', '['])
+}
+
+fn literal_keys(line_text: &str) -> Vec<String> {
+    let masked = ts_mask_literals_and_comments(line_text);
+    let Some(open) = masked.find('{') else {
+        return Vec::new();
+    };
+    let mut keys = Vec::new();
+    let mut word = String::new();
+    let mut flush = |word: &mut String, next: char| {
+        if !word.is_empty() && matches!(next, ':' | ',' | '}') {
+            keys.push(std::mem::take(word));
+        } else {
+            word.clear();
         }
-        if depth < 0 {
-            return false;
+    };
+    let rest = &masked[open + 1..];
+    let mut chars = rest.chars().peekable();
+    while let Some(c) = chars.next() {
+        if is_ident_char(c) {
+            word.push(c);
+        } else if c.is_whitespace() {
+            if let Some(&next) = chars.peek()
+                && !next.is_whitespace()
+            {
+                flush(&mut word, next);
+            }
+        } else {
+            flush(&mut word, c);
         }
     }
-    depth == 0 && exact_actual_is_lossy_around_owner(rhs, owner_names)
+    keys
+}
+
+/// The statement a local initializer spans, read from the text after its `=`:
+/// to a `;` or an unbracketed newline that does not continue the expression
+/// (a trailing or leading operator, `.`, `,`, `?`, `:`). `complete` is `false`
+/// when the text ends inside open brackets or the masking could not be
+/// aligned to the source, so the caller fails closed.
+pub(super) fn initializer_extent(tail: &str) -> (&str, bool) {
+    let masked = ts_mask_literals_and_comments(tail);
+    if masked.len() != tail.len() {
+        return (tail, false);
+    }
+    let bytes = masked.as_bytes();
+    let mut depth = 0i32;
+    for (i, &b) in bytes.iter().enumerate() {
+        match b {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => {
+                depth -= 1;
+                if depth < 0 {
+                    return (&tail[..i], true);
+                }
+            }
+            b';' if depth == 0 => return (&tail[..i], true),
+            b'\n' if depth == 0 && !continues_across_newline(bytes, i) => {
+                return (&tail[..i], true);
+            }
+            _ => {}
+        }
+    }
+    (tail, depth == 0)
+}
+
+/// Whether the expression before the newline at `at` carries on after it.
+fn continues_across_newline(bytes: &[u8], at: usize) -> bool {
+    const OPERATORS: &[u8] = b"+-*/%&|^<>=!?:,.~";
+    let prev = bytes[..at]
+        .iter()
+        .rev()
+        .find(|b| !b.is_ascii_whitespace())
+        .copied();
+    let next = bytes[at..]
+        .iter()
+        .find(|b| !b.is_ascii_whitespace())
+        .copied();
+    // Nothing before it yet (`const x =` then the value on the next line).
+    prev.is_none_or(|b| OPERATORS.contains(&b))
+        || next.is_some_and(|b| OPERATORS.contains(&b) || b == b'(' || b == b'[' || b == b'`')
+}
+
+/// The same judgment for a local initializer read by [`initializer_extent`].
+/// An initializer the reader could not close is not judged value-preserving.
+/// A property read earns credit only through the field-credit rule, which
+/// has the changed field; an alias carries no changed field, so none does.
+pub(super) fn initializer_is_lossy_around_owner(
+    rhs: &str,
+    complete: bool,
+    owner_names: &[&str],
+) -> bool {
+    if exact_actual_is_lossy_around_owner(rhs, owner_names, &[]) {
+        return true;
+    }
+    if complete {
+        return false;
+    }
+    let masked = ts_mask_literals_and_comments(rhs);
+    owner_names
+        .iter()
+        .any(|name| !occurrences(&masked, name).is_empty())
 }
 
 /// Byte offsets of whole-identifier occurrences of `name` in `text`.
@@ -170,12 +289,12 @@ fn is_simple_type(ty: &str) -> bool {
 
 /// `true` when the owner reference at `at` (an identifier of `len` bytes) is,
 /// with its call, the whole expression: only a receiver chain before it and
-/// only a plain property chain after it.
-fn owner_reference_is_whole(core: &str, at: usize, len: usize) -> bool {
+/// at most a read of the changed field after it.
+fn owner_reference_is_whole(core: &str, at: usize, len: usize, changed_keys: &[&str]) -> bool {
     let (Some(prefix), Some(rest)) = (core.get(..at), core.get(at + len..)) else {
         return false;
     };
-    receiver_chain_only(prefix) && property_chain_only(skip_call(rest))
+    receiver_chain_only(prefix) && property_chain_only(skip_call(rest), changed_keys)
 }
 
 /// The text after an optional `<T>` argument list and one `(...)` call.
@@ -252,41 +371,35 @@ fn is_operator_word(word: &str) -> bool {
     )
 }
 
-/// After the owner call: nothing, a non-null `!`, or `.name` reads of a plain
-/// property (`.length` included: whether it collapses the old and new value
-/// is the #17980 literal-collapse guard's judgment).
-fn property_chain_only(suffix: &str) -> bool {
-    let mut rest = suffix.trim();
-    loop {
-        if rest.is_empty() {
-            return true;
-        }
-        let Some(after) = rest
-            .strip_prefix("?.")
-            .or_else(|| rest.strip_prefix("!."))
-            .or_else(|| rest.strip_prefix('.'))
-        else {
-            return false;
-        };
-        let after = after.trim_start();
-        let end = after
-            .find(|c: char| !is_ident_char(c))
-            .unwrap_or(after.len());
-        let name = &after[..end];
-        if name.is_empty() {
-            return false;
-        }
-        rest = after[end..].trim_start();
-        // A call or index on the property is a projection, not a read.
-        if rest.starts_with('(') || rest.starts_with('[') {
-            return false;
-        }
+/// After the owner call: nothing, a non-null `!`, or one `.name` read of the
+/// changed field of the returned literal (`score(1).retries` while the edit
+/// moves `retries`). Any other property read (`.length` of a string or array
+/// whose length the edit keeps) or a deeper chain reads a projection.
+fn property_chain_only(suffix: &str, changed_keys: &[&str]) -> bool {
+    let rest = suffix.trim();
+    if rest.is_empty() {
+        return true;
     }
+    let Some(after) = rest
+        .strip_prefix("?.")
+        .or_else(|| rest.strip_prefix("!."))
+        .or_else(|| rest.strip_prefix('.'))
+    else {
+        return false;
+    };
+    let after = after.trim_start();
+    let end = after
+        .find(|c: char| !is_ident_char(c))
+        .unwrap_or(after.len());
+    let name = &after[..end];
+    !name.is_empty() && changed_keys.contains(&name) && after[end..].trim().is_empty()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::exact_actual_is_lossy_around_owner as lossy;
+    fn lossy(actual: &str, owners: &[&str]) -> bool {
+        super::exact_actual_is_lossy_around_owner(actual, owners, &["retries"])
+    }
 
     #[test]
     fn whitelisted_value_forms_are_not_lossy() {
@@ -301,8 +414,7 @@ mod tests {
             "ns.score(1)",
             "new Calc(1, 2).score(3)",
             "score(1).retries",
-            "score(1)?.a.b",
-            "score(1).length",
+            "score(1)?.retries",
             "score",
             "score(h(1) > 2)",
             "[...score(1)]",
@@ -334,17 +446,41 @@ mod tests {
             "score(1) + score(2)",
             "JSON.stringify(score(1), null, 2).length",
             "Array.from(score(1), (x) => x > 0)",
+            "score(1).length",
+            "score(1)?.length",
+            "score(1)!.length",
+            "score(1).other",
+            "score(1).retries.length",
         ] {
             assert!(lossy(actual, &["score"]), "{actual}");
         }
     }
 
     #[test]
-    fn an_initializer_is_judged_only_when_balanced() {
-        use super::initializer_is_lossy_around_owner as init;
-        assert!(init(" score(1) > 0", &["score"]));
-        assert!(!init(" await score(1)", &["score"]));
-        assert!(!init(" score(", &["score"]));
+    fn an_initializer_is_read_to_its_statement_end() {
+        use super::{initializer_extent as extent, initializer_is_lossy_around_owner as init};
+        let lossy_init = |tail: &str| {
+            let (rhs, complete) = extent(tail);
+            init(rhs, complete, &["score"])
+        };
+        assert!(lossy_init(" score(1) > 0; expect(ok)"));
+        assert!(lossy_init(" score(1)\n    > 0; expect(ok)"));
+        assert!(lossy_init(" (score(1)\n > 0);"));
+        assert!(lossy_init(" foo(score(1),\n 2); expect(ok)"));
+        assert!(lossy_init(" score(1).length;"));
+        assert!(lossy_init(" score(1\n"));
+        assert!(!lossy_init(" await score(1)\n expect(ok)"));
+        assert!(!lossy_init(" score(1);"));
+        assert_eq!(extent(" 1\n expect(a)").0, " 1");
+    }
+
+    #[test]
+    fn length_is_a_changed_name_only_for_a_computed_return() {
+        let names = |line: &str| super::changed_property_names(line, &[]);
+        assert!(names("  return id.slice(1)").contains(&"length".to_string()));
+        assert!(!names("  return \"cd\";").contains(&"length".to_string()));
+        assert!(!names("  return [3, 4];").contains(&"length".to_string()));
+        assert!(names("  return { retries: 2, v }").contains(&"retries".to_string()));
     }
 
     #[test]

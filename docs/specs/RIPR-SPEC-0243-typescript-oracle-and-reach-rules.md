@@ -1927,15 +1927,24 @@ value-seam `exact_value` assertion whose actual expression names the owner call
 but is not the owner value does not confirm the changed sink. The whitelist is the
 owner call (or a bare owner value) behind `await`, parentheses, a non-null `!`,
 `as T` or `satisfies T`, a receiver chain (`ns.score(1)`, `new C().m(1)`), and a
-plain property read (`score(1).retries`, `nanoid().length`). A comparison, `typeof`, unary or
+read of the changed field of the returned object literal (`score(1).retries`
+while the edit moves `retries`). Any other property read is a
+projection the edit may keep and reads weak; `.length` counts as moved by the
+edit unless the line swaps one returned string or array literal for another
+(`"ab"` to `"cd"`), where whether the length is kept is the #17980 literal-collapse
+judgment and this rule refuses it (`nanoid().length` after `return id` becomes
+`return id.slice(1)` stays `exposed`). A comparison, `typeof`, unary or
 arithmetic operator, ternary, `Math.*`, `String()` / `Number()`, a `.length`
 of a converted value, indexing, `.includes` or any other call around the owner reads
 `weakly_exposed` (`assert.strictEqual(score(1) > 0, true)` passes on `n + 1` and
 `n + 2`). `assert.strictEqual(score(1), 2)` stays `exposed`. The rule fails
 closed: an expression the whitelist does not recognise is no witness. A local
-initialized on one line from such a projection (`const ok = score(1) > 0`) is
-no owner alias for the one-hop credit. Property
-reads of a changed field keep the rule 17 credit.
+initialized from such a projection (`const ok = score(1) > 0`) is no owner
+alias for the one-hop credit; the initializer is read to its statement end
+across lines and brackets, and one that cannot be closed is no alias. An alias
+of a property read earns no credit. Known limits (over-refusal, left weak):
+`score(1) + 1`, `String(score(1))` against an exact value, `score(1) ?? 0`,
+`<number>score(1)`, and `await` split from its operand by a newline.
 
 **A dropped boolean operand needs a tested input it decides (#16969).** When the
 only difference between the old and new changed line is one operand of a `&&`

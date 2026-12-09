@@ -260,6 +260,7 @@ pub(crate) fn ts_candidate_changed_sink_observation(
         unchanged_shorthand,
     } = credits;
     let owner_name = owner.name.as_str();
+    let changed_keys = super::exact_actual_guard::changed_property_names(line_text, changed_fields);
     // Apply the guard to effect families (SideEffect / CallDeletion) and value
     // families (ReturnValue / FieldConstruction). All other families keep the
     // pre-guard (always-confirmed) behaviour.
@@ -510,6 +511,7 @@ pub(crate) fn ts_candidate_changed_sink_observation(
                 && super::exact_actual_guard::exact_actual_is_lossy_around_owner(
                     observed,
                     &owner_names,
+                    &changed_keys.iter().map(String::as_str).collect::<Vec<_>>(),
                 )
             {
                 merged = merged.merge(TypeScriptChangedSinkObservation::AffirmativelyOtherSink);
@@ -1821,11 +1823,9 @@ fn ts_observed_local_aliases_owner_with_mutation(
             // A single `=`: reject `==` / `===` / `=>`.
             if i < body.len() && body[i] == b'=' && body.get(i + 1) != Some(&b'=') {
                 let rhs_start = i + 1;
-                let rhs_end = test_body[rhs_start..]
-                    .find([';', '\n'])
-                    .map(|p| rhs_start + p)
-                    .unwrap_or(test_body.len());
-                let rhs = &test_body[rhs_start..rhs_end];
+                // #18185: read the whole initializer (it may span lines).
+                let (rhs, rhs_complete) =
+                    super::exact_actual_guard::initializer_extent(&test_body[rhs_start..]);
                 // RIPR-SPEC-0243 rules 6 and 7, plus the #7507/#7813
                 // bare-call owner exception: the same whole-identifier
                 // test, over the owner name and its alias-rename locals
@@ -1842,6 +1842,7 @@ fn ts_observed_local_aliases_owner_with_mutation(
                     namespace_receivers,
                 ) && !super::exact_actual_guard::initializer_is_lossy_around_owner(
                     rhs,
+                    rhs_complete,
                     owner_names,
                 ) || changed_tokens
                     .iter()

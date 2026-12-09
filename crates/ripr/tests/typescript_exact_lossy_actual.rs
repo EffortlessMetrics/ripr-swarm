@@ -33,6 +33,11 @@ fn write_file(root: &Path, relative: &str, contents: &str) -> Result<(), String>
 /// The class of the `score` finding when `n + 1` becomes `n + 2` and the
 /// node:test file holds `assertion`.
 fn class_of(label: &str, assertion: &str) -> Result<String, String> {
+    class_of_owner(label, assertion, "n + 1", "n + 2")
+}
+
+/// [`class_of`] for an owner whose return expression moves `old` to `new`.
+fn class_of_owner(label: &str, assertion: &str, old: &str, new: &str) -> Result<String, String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let root = std::env::temp_dir().join(format!(
         "ripr-ts-exact-lossy-{label}-{}-{}",
@@ -46,7 +51,7 @@ fn class_of(label: &str, assertion: &str) -> Result<String, String> {
     write_file(
         root,
         "src/m.ts",
-        "export function score(n: number): number {\n  return n + 2;\n}\n",
+        &format!("export function score(n: number): number {{\n  return {new};\n}}\n"),
     )?;
     write_file(
         root,
@@ -58,7 +63,9 @@ fn class_of(label: &str, assertion: &str) -> Result<String, String> {
     write_file(
         root,
         "change.diff",
-        "diff --git a/src/m.ts b/src/m.ts\n--- a/src/m.ts\n+++ b/src/m.ts\n@@ -1,3 +1,3 @@\n export function score(n: number): number {\n-  return n + 1;\n+  return n + 2;\n }\n",
+        &format!(
+            "diff --git a/src/m.ts b/src/m.ts\n--- a/src/m.ts\n+++ b/src/m.ts\n@@ -1,3 +1,3 @@\n export function score(n: number): number {{\n-  return {old};\n+  return {new};\n }}\n"
+        ),
     )?;
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
         .current_dir(root)
@@ -156,4 +163,93 @@ fn the_owner_value_itself_keeps_exact_credit() -> Result<(), String> {
         ],
         "exposed",
     )
+}
+
+/// Multi-line initializers (reviewer repro): the statement runs past the
+/// first newline, so the projection is still seen.
+#[test]
+fn a_multi_line_projection_initializer_is_no_owner_alias() -> Result<(), String> {
+    assert_class(
+        &[
+            (
+                "ml-gt",
+                "const ok = score(1)\n    > 0; assert.strictEqual(ok, true);",
+            ),
+            (
+                "ml-paren",
+                "const ok = (score(1)\n > 0); assert.strictEqual(ok, true);",
+            ),
+            (
+                "ml-call",
+                "const ok = String(score(1),\n 2); assert.strictEqual(ok, '2');",
+            ),
+        ],
+        "weakly_exposed",
+    )
+}
+
+/// `.length` of an owner whose edit keeps the length is no witness, however
+/// it is spelled; a length the edit moves (an object field named `length`)
+/// still is.
+#[test]
+fn a_property_read_that_the_edit_keeps_is_no_witness() -> Result<(), String> {
+    let rows = [
+        (
+            "len-str",
+            "assert.strictEqual(score(1).length, 2);",
+            "'ab'",
+            "'cd'",
+        ),
+        (
+            "len-arr",
+            "assert.strictEqual(score(1).length, 2);",
+            "[1, 2]",
+            "[3, 4]",
+        ),
+        (
+            "len-opt",
+            "assert.strictEqual(score(1)?.length, 2);",
+            "'ab'",
+            "'cd'",
+        ),
+        (
+            "len-bang",
+            "assert.strictEqual(score(1)!.length, 2);",
+            "'ab'",
+            "'cd'",
+        ),
+        (
+            "len-alias",
+            "const n = score(1).length; assert.strictEqual(n, 2);",
+            "'ab'",
+            "'cd'",
+        ),
+    ];
+    let exposed: Vec<&str> = rows
+        .iter()
+        .filter(|(label, assertion, old, new)| {
+            class_of_owner(label, assertion, old, new).map_or(true, |class| class == "exposed")
+        })
+        .map(|(label, ..)| *label)
+        .collect();
+    if exposed.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("read exposed or failed: {exposed:?}"))
+    }
+}
+
+#[test]
+fn a_changed_field_read_keeps_exact_credit() -> Result<(), String> {
+    let class = class_of_owner(
+        "field",
+        "assert.strictEqual(score(1).retries, 2);",
+        "{ retries: 1 }",
+        "{ retries: 2 }",
+    )?;
+    if class == "exposed" {
+        Ok(())
+    } else {
+        Err(format!("expected exposed, got {class}"))
+    }
 }
