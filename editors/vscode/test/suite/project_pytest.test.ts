@@ -10,14 +10,14 @@ suite('Windows project pytest clipboard', () => {
   // Keep them as producer fixtures so a change to either consumer is observable.
   const forms = {
     bash: "(cd -P -- 'C:/work/service'\\''s [ledger] $/src' && MSYS2_ARG_CONV_EXCL='*' python -m pytest 'tests/Pat’s rates.py::test_total')",
-    powershell: "powershell.exe -NoProfile -NonInteractive -Command { $ErrorActionPreference = 'Stop'; Set-Location -LiteralPath 'C:/work/service''s [ledger] $/src'; python.exe -m pytest 'tests/Pat’’s rates.py::test_total'; exit $LASTEXITCODE }",
+    powershell: "powershell.exe -NoProfile -NonInteractive -Command { $ErrorActionPreference = 'Stop'; Set-Location -LiteralPath 'C:/work/service''s [ledger] $/src'; $python = (Get-Command -Name python -CommandType Application)[0].Path; if ($python -notlike '*.exe') { throw 'The selected python is a shim. Activate a native Python interpreter to use this form.' }; & $python -m pytest 'tests/Pat’’s rates.py::test_total'; exit $LASTEXITCODE }",
   };
   const route = { cwd, program: 'python', args: ['-m', 'pytest', selector], shells: forms };
   const target = (shell: keyof typeof forms) => ({
     label: 'gap_project_verify', root: '.', shell, command: forms[shell], project_verify: route,
   });
   const realpath = async (path: string) => {
-    assert.strictEqual(path, cwd);
+    assert.ok(path === cwd || path === root);
     return path.replace(/\//g, '\\');
   };
 
@@ -34,6 +34,16 @@ suite('Windows project pytest clipboard', () => {
     assert.strictEqual(await copiedProjectPytestCommand(request, [root], async () => {
       throw new Error('directory no longer exists');
     }), undefined);
+  });
+
+  test('uses exact physical directory spelling below a Windows drive', async () => {
+    const request = target('bash');
+    assert.strictEqual(await copiedProjectPytestCommand(request, [root], async path =>
+      path === root ? 'c:/Work' : cwd), undefined);
+    assert.strictEqual(await copiedProjectPytestCommand(request, [root], async path =>
+      path === cwd ? cwd.replace('/work/', '/Work/') : root), undefined);
+    assert.strictEqual(await copiedProjectPytestCommand(request, [root], async path =>
+      path.replace(/^C:/, 'c:')), forms.bash);
   });
 
   test('refuses a mismatched selector, shell, or status even when the saved shell text agrees', async () => {

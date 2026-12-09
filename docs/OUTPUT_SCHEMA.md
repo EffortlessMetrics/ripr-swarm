@@ -3177,7 +3177,10 @@ The evidence-first fields are additive in schema `0.2`:
   `cwd` relative to the workspace, the executable `program`, literal `args`,
   and `shells.powershell` and `shells.bash` (Git Bash). These forms start
   from the selected workspace. The human and editor actions bind them to the
-  current checkout. The ledger's optional `project_verify` carries
+  current checkout. The PowerShell form resolves the first Python application
+  on PATH and requires a native executable to preserve literal arguments.
+  A selected batch shim produces an explicit error before pytest runs.
+  The ledger's optional `project_verify` carries
   its cwd, executable and arguments. The legacy `verify_command` retains its original
   directory and confidence. Other runners and opaque commands keep that route.
   In raw `ripr check` output, `receipt.command` may still be `null` because the

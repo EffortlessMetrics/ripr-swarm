@@ -51,8 +51,10 @@ pub(crate) fn windows_python_pytest_forms(cwd: &str, selector: &str) -> Option<s
     // A child shell preserves the interactive location and returns the native
     // exit code, including a failed Set-Location or missing python.exe. A
     // trailing Pop-Location in the caller would incorrectly set $? to true.
+    // Honor the first application on PATH. A batch shim has cmd.exe argument
+    // expansion rules and cannot promise literal selector bytes.
     let powershell = format!(
-        "powershell.exe -NoProfile -NonInteractive -Command {{ $ErrorActionPreference = 'Stop'; Set-Location -LiteralPath {ps_cwd}; python.exe -m pytest {ps_selector}; exit $LASTEXITCODE }}"
+        "powershell.exe -NoProfile -NonInteractive -Command {{ $ErrorActionPreference = 'Stop'; Set-Location -LiteralPath {ps_cwd}; $python = (Get-Command -Name python -CommandType Application)[0].Path; if ($python -notlike '*.exe') {{ throw 'The selected python is a shim. Activate a native Python interpreter to use this form.' }}; & $python -m pytest {ps_selector}; exit $LASTEXITCODE }}"
     );
     Some(serde_json::json!({
         "bash": format!("(cd -P -- {bash_cwd} && MSYS2_ARG_CONV_EXCL='*' python -m pytest {bash_selector})"),
@@ -157,10 +159,26 @@ mod tests {
             project.join("pytest.py"),
             "import json, pathlib, sys\npathlib.Path('observed.json').write_text(json.dumps(sys.argv[1:]), encoding='utf-8')\nraise SystemExit(int(pathlib.Path('status').read_text()))\n",
         )?;
-        for (cwd, wanted) in [(dir, Some(0)), (dir, Some(23)), ("absent project", None)] {
+        let mut cases = vec![
+            (dir, Some(0), false),
+            (dir, Some(23), false),
+            ("absent project", None, false),
+        ];
+        if cfg!(windows) && powershell {
+            cases.push((dir, None, true));
+        }
+        for (cwd, wanted, batch_shim) in cases {
             fs::write(project.join("status"), wanted.unwrap_or(91).to_string())?;
             let forms = windows_python_pytest_forms(cwd, selector).ok_or("missing shell forms")?;
             let mut command = Command::new(shell);
+            if batch_shim {
+                let shims = root.path().join("shims");
+                fs::create_dir(&shims)?;
+                fs::write(shims.join("python.cmd"), "@exit /b 91\r\n")?;
+                let inherited = std::env::var_os("PATH").ok_or("missing PATH")?;
+                let path = std::iter::once(shims).chain(std::env::split_paths(&inherited));
+                command.env("PATH", std::env::join_paths(path)?);
+            }
             if powershell {
                 let form = forms["powershell"]
                     .as_str()
@@ -184,7 +202,7 @@ mod tests {
                 );
                 fs::remove_file(observed)?;
             } else {
-                assert_eq!(code, 1, "failure to enter the project");
+                assert_eq!(code, 1, "unavailable project verification route");
                 assert!(!observed.exists());
             }
         }

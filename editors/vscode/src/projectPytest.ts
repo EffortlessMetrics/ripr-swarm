@@ -12,6 +12,18 @@ interface ProjectCopyTarget {
   project_verify?: unknown;
 }
 
+// Case sensitivity can be enabled per NTFS directory. A drive letter is
+// case-insensitive, but realpath's spelling below the root must agree exactly.
+function physicalSpelling(value: string): string {
+  return win32.normalize(value).replace(/\\/g, '/').replace(/^[a-z]:/i, drive => drive.toUpperCase());
+}
+
+function containsProject(root: string, cwd: string): boolean {
+  if (!win32.isAbsolute(root)) return false;
+  const prefix = physicalSpelling(root).replace(/\/$/, '') + '/';
+  return cwd.startsWith(prefix) && cwd.length > prefix.length;
+}
+
 /** The extension can receive a command target from outside the server. Only
  * copy a form reproduced from bounded argv in a real, selected project. */
 export async function copiedProjectPytestCommand(
@@ -41,17 +53,16 @@ export async function copiedProjectPytestCommand(
       !name || !/^[_\p{ID_Start}][_\p{ID_Continue}]*$/u.test(name)) {
     return undefined;
   }
-  const selected = roots.some(root => {
-    if (!win32.isAbsolute(root)) return false;
-    const relative = win32.relative(root, cwd);
-    return relative !== '' && relative !== '..' &&
-      !relative.startsWith('..\\') && !win32.isAbsolute(relative);
-  });
-  if (!selected || (target.shell !== 'powershell' && target.shell !== 'bash')) {
+  const requested = physicalSpelling(cwd);
+  const workspace = roots[0];
+  if (!workspace || !roots.some(root => containsProject(root, requested)) ||
+      (target.shell !== 'powershell' && target.shell !== 'bash')) {
     return undefined;
   }
   try {
-    if (win32.relative(cwd, await realpath(cwd)) !== '') {
+    const actualRoot = await realpath(workspace);
+    const actualProject = physicalSpelling(await realpath(cwd));
+    if (actualProject !== requested || !containsProject(actualRoot, actualProject)) {
       return undefined;
     }
   } catch {
@@ -62,7 +73,7 @@ export async function copiedProjectPytestCommand(
     ? value : "'" + value.replace(/'/g, "'\\''") + "'";
   let expected: string;
   if (target.shell === 'powershell') {
-    expected = `powershell.exe -NoProfile -NonInteractive -Command { $ErrorActionPreference = 'Stop'; Set-Location -LiteralPath ${psLiteral(cwd)}; python.exe -m pytest ${psLiteral(selector)}; exit $LASTEXITCODE }`;
+    expected = `powershell.exe -NoProfile -NonInteractive -Command { $ErrorActionPreference = 'Stop'; Set-Location -LiteralPath ${psLiteral(cwd)}; $python = (Get-Command -Name python -CommandType Application)[0].Path; if ($python -notlike '*.exe') { throw 'The selected python is a shim. Activate a native Python interpreter to use this form.' }; & $python -m pytest ${psLiteral(selector)}; exit $LASTEXITCODE }`;
   } else if (target.shell === 'bash') {
     expected = `(cd -P -- ${bashArg(cwd)} && MSYS2_ARG_CONV_EXCL='*' python -m pytest ${bashArg(selector)})`;
   } else {
