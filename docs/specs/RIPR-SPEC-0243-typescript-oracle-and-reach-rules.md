@@ -3200,8 +3200,14 @@ keys); do not take the next number.
   spy, assignment, optional-link, sub-namespace-alias, comment and string
   controls. Each link must resolve to a namespace re-export and the last name
   to the owner's own declaration; the relation is credited only to the
-  declaring module and the finding stays `weakly_exposed` until a chain-aware
-  oracle credit exists.
+  declaring module. A function called through the chain stays `weakly_exposed`
+  (`re_export_chain_followed`) until a chain-aware oracle credit exists. A
+  class constructed through the chain (`new z.util.Cart().total()`) reads
+  `exposed` (`direct_owner_call`): the namespace members carry the dotted
+  chain and the constructed class is the owner's own, so it takes the ordinary
+  direct-owner credit; a same-named class in another module stays
+  `no_static_path`. A link that collides with an `export *` name stays
+  `weakly_exposed`, and a link carrying `!` stays unrelated.
 
 - #15939 (replaced owner function):
   `crates/ripr/tests/typescript_replaced_owner_function.rs` runs the binary over

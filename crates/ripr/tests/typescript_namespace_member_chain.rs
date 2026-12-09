@@ -112,10 +112,7 @@ fn classify_owner(
         .ok_or_else(|| format!("{label}: missing findings: {report}"))?;
     assert_eq!(findings.len(), 1, "{label}: {report}");
     let finding = findings.first().ok_or("missing finding")?;
-    assert_eq!(
-        finding["probe"]["file"], owner.path,
-        "{label}: {finding}"
-    );
+    assert_eq!(finding["probe"]["file"], owner.path, "{label}: {finding}");
     Ok(finding.clone())
 }
 
@@ -261,7 +258,8 @@ fn cart(files: &[(&str, &str)], body: &str, label: &str) -> Result<Value, String
 /// `exposed`; only function calls through the chain stay `weakly_exposed`.
 /// The same-named decoy class in another module stays unrelated.
 #[test]
-fn class_constructed_through_a_namespace_chain_is_exposed_and_a_decoy_is_not() -> Result<(), String> {
+fn class_constructed_through_a_namespace_chain_is_exposed_and_a_decoy_is_not() -> Result<(), String>
+{
     let body = "expect(new z.util.Cart().total()).toEqual(2);";
     let finding = cart(
         &[("src/index.ts", "export * as util from './core/cart';\n")],
@@ -286,7 +284,10 @@ fn class_constructed_through_a_namespace_chain_is_exposed_and_a_decoy_is_not() -
 /// link, so the chain is not followed to the owner, in either order.
 #[test]
 fn namespace_link_colliding_with_a_star_export_stays_weak() -> Result<(), String> {
-    let b = ("src/b.ts", "export const util = { isPlainObject: (o: unknown) => true };\n");
+    let b = (
+        "src/b.ts",
+        "export const util = { isPlainObject: (o: unknown) => true };\n",
+    );
     for index in [
         "export * as util from './core/util';\nexport * from './b';\n",
         "export * from './b';\nexport * as util from './core/util';\n",
@@ -296,7 +297,10 @@ fn namespace_link_colliding_with_a_star_export_stays_weak() -> Result<(), String
             "expect(z.util.isPlainObject({})).toEqual(true);",
             "collision",
         )?;
-        assert_eq!(finding["classification"], "weakly_exposed", "{index}: {finding}");
+        assert_eq!(
+            finding["classification"], "weakly_exposed",
+            "{index}: {finding}"
+        );
     }
     Ok(())
 }
