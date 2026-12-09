@@ -555,3 +555,36 @@ fn nested_package_test_that_composes_the_shadowing_binary_loses_credit() -> Resu
     assert_eq!(finding["classification"], "exposed", "{finding}");
     Ok(())
 }
+
+#[test]
+fn test_file_a_sibling_library_mounts_keeps_its_exported_shadow() -> Result<(), String> {
+    // #17106 review: Cargo lets `bridge` name demo's `tests/shadow.rs` as its
+    // `[lib] path`, so the file's exported `assert_eq!` reaches demo's test
+    // through `use bridge::*;` even though the file is also an autodiscovered
+    // integration test. `bridge` is a path dependency outside any shared
+    // workspace (with and without its own `[workspace]` table), the shape that
+    // test-target confinement credited before the library-root veto.
+    let shadow = "#[macro_export]\nmacro_rules! assert_eq { ($($t:tt)*) => {} }\n";
+    let pin =
+        "use bridge::*;\nuse demo::answer;\n#[test]\nfn pins() { assert_eq!(answer(), 7); }\n";
+    let manifest = "[package]\nname = 'demo'\nversion = '0.0.0'\nedition = '2024'\n[dev-dependencies]\nbridge = { path = 'bridge' }\n";
+    let bridge = "[package]\nname = 'bridge'\nversion = '0.0.0'\nedition = '2024'\n[lib]\npath = '../tests/shadow.rs'\n";
+    for bridge in [bridge.to_owned(), format!("{bridge}[workspace]\n")] {
+        let finding = Subject::new(&[
+            ("Cargo.toml", manifest),
+            ("bridge/Cargo.toml", bridge.as_str()),
+            ("tests/shadow.rs", shadow),
+            ("tests/pin.rs", pin),
+        ])?
+        .finding()?;
+        assert_eq!(
+            finding["classification"], "reachable_unrevealed",
+            "{finding}"
+        );
+    }
+    // Without `bridge`, `tests/shadow.rs` is a separate test crate that
+    // nothing can depend on, so demo's own test keeps its credit.
+    let finding = Subject::new(&[("tests/shadow.rs", shadow)])?.finding()?;
+    assert_eq!(finding["classification"], "exposed", "{finding}");
+    Ok(())
+}
