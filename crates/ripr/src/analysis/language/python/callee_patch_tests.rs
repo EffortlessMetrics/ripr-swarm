@@ -505,3 +505,58 @@ fn a_shadowed_callee_patch_target_module_keeps_the_limit() {
         Some(StaticLimitKind::MockedModule)
     );
 }
+
+const CANONICALIZE: &str = "def canonicalize(name):\n    value = name.lower().replace(\".\", \"_\").replace(\".\", \"-\")\n    return value\n";
+const CANONICALIZE_OLD: &str =
+    "    value = name.lower().replace(\"_\", \"-\").replace(\".\", \"-\")";
+const CANONICALIZE_NEW: &str =
+    "    value = name.lower().replace(\".\", \"_\").replace(\".\", \"-\")";
+const TABLE_TEST: &str = "@pytest.mark.parametrize(\n    (\"name\", \"expected\"),\n    [(\"Foo\", \"foo\"), (\"foo.bar\", \"foo-bar\"), (\"foo_bar\", \"foo-bar\")],\n)\ndef test_canonicalize(name, expected):\n    assert canonicalize(name) == expected\n";
+const PROPERTY_TEST: &str = "@given(name=st.text())\ndef test_canonicalize_idempotent(name):\n    once = canonicalize(name)\n    assert canonicalize(once) == once\n";
+
+fn property_sibling_finding(tests: &[&str]) -> Result<Finding, String> {
+    let joined = format!(
+        "import pytest\nfrom hypothesis import given\nfrom hypothesis import strategies as st\n\nfrom src.subject import canonicalize\n\n\n{}",
+        tests.join("\n\n")
+    );
+    classify(CANONICALIZE, &joined, 2, CANONICALIZE_OLD, CANONICALIZE_NEW)
+}
+
+/// Issue #17646: a readable exact-value table is credited independently of a
+/// property-based sibling whose generated inputs earn `property_based_test`;
+/// the sibling's limit cannot make the table's reading weaker.
+#[test]
+fn an_exact_table_is_credited_beside_a_property_based_sibling() -> Result<(), String> {
+    for tests in [[TABLE_TEST, PROPERTY_TEST], [PROPERTY_TEST, TABLE_TEST]] {
+        let finding = property_sibling_finding(&tests)?;
+        assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    }
+    Ok(())
+}
+
+/// Negative controls (#17646): the property test alone, and a property test
+/// beside a plain test that pins nothing about the edit, keep the limit.
+#[test]
+fn property_siblings_keep_their_limit_without_an_independent_discriminator() -> Result<(), String> {
+    use crate::domain::StaticLimitKind;
+    let alone = property_sibling_finding(&[PROPERTY_TEST])?;
+    assert_eq!(alone.class, ExposureClass::StaticUnknown, "{alone:?}");
+    assert_eq!(
+        alone.static_limit_kind,
+        Some(StaticLimitKind::PropertyBasedTest),
+        "{alone:?}"
+    );
+    let runs = "def test_canonicalize_runs():\n    canonicalize(\"Foo\")\n";
+    let beside_weak = property_sibling_finding(&[PROPERTY_TEST, runs])?;
+    assert_ne!(beside_weak.class, ExposureClass::Exposed, "{beside_weak:?}");
+    assert_eq!(
+        beside_weak.static_limit_kind,
+        Some(StaticLimitKind::PropertyBasedTest),
+        "{beside_weak:?}"
+    );
+    // Two property-based tests: neither is independent of the limit.
+    let second = "@given(name=st.text())\ndef test_canonicalize_lower(name):\n    assert canonicalize(name) == canonicalize(name).lower()\n";
+    let pair = property_sibling_finding(&[PROPERTY_TEST, second])?;
+    assert_eq!(pair.class, ExposureClass::StaticUnknown, "{pair:?}");
+    Ok(())
+}
