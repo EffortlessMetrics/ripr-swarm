@@ -23219,6 +23219,7 @@ mod commonjs_default_function_tests;
 mod commonjs_export_tests;
 mod commonjs_helper_reach_tests;
 mod commonjs_inline_class_tests;
+mod commonjs_inline_export_tests;
 mod commonjs_named_class_export_tests;
 mod commonjs_unexported_sibling_tests;
 mod comparison_edit_tests;
