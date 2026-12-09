@@ -26086,6 +26086,35 @@
         {"type": "must_promote"},
         {"type": "expected_class", "class": "exposed"}
       ]
+    },
+    {
+      "id": "rust_unit_variant_tail_change_exact_pin_promotes",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_unit_variant_tail_change",
+      "vector": "whole_body_unit_variant_tail_replaced_by_a_sibling_variant_pinned_exactly",
+      "probe_family": "return_value",
+      "assertions": [
+        {"type": "must_not_report_clean"},
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_promote"},
+        {"type": "expected_class", "class": "exposed"}
+      ]
+    },
+    {
+      "id": "rust_unit_variant_tail_change_matches_both_variants_stays_weak",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_unit_variant_tail_change_matches_control",
+      "vector": "unit_variant_tail_change_checked_by_a_pattern_accepting_old_and_new_variant",
+      "control": "must_stay_weakly_exposed",
+      "probe_family": "return_value",
+      "assertions": [
+        {"type": "must_not_report_clean"},
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_not_promote"},
+        {"type": "expected_class", "class": "weakly_exposed"}
+      ]
     }
   ]
 }

@@ -153,6 +153,7 @@ pub(in crate::analysis) fn constant_tail_change(
     if old_tail.value.holds_float()
         || new_tail.value.holds_float()
         || !distinct(&old_tail.value, &new_tail.value)
+        || !unit_variant_change_verified(new_source, &old_tail.value, &new_tail.value)
     {
         return None;
     }
@@ -452,6 +453,13 @@ enum Const {
         digits: String,
         exponent: i64,
     },
+    /// #15274: a whole tail spelled `Enum::Variant` (two plain segments).
+    /// Read only as a whole tail, never inside a folded constant, and
+    /// admitted as a change only after [`unit_variant_change_verified`].
+    UnitVariant {
+        owner: String,
+        variant: String,
+    },
     /// Elements of an array (`vec == false`) or `vec!` (`vec == true`).
     List {
         vec: bool,
@@ -510,7 +518,10 @@ fn constant_tail_of(function: &ast::Fn) -> Option<ConstantTail> {
     }
     let tail = list.tail_expr()?;
     let mut uses_vec = false;
-    let value = fold(&tail, 0, &mut uses_vec)?;
+    let value = match fold(&tail, 0, &mut uses_vec) {
+        Some(value) => value,
+        None => unit_variant_path(&tail)?,
+    };
     let range = tail.syntax().text_range();
     Some(ConstantTail {
         start: usize::from(range.start()),
@@ -519,6 +530,86 @@ fn constant_tail_of(function: &ast::Fn) -> Option<ConstantTail> {
         value,
         uses_vec,
     })
+}
+
+/// #15274: `Enum::Variant` as a whole tail: a path of exactly two plain
+/// identifier segments with no generic arguments, qualifier keyword or
+/// attribute. Whether `Enum` is a file-local enum and `Variant` one of its
+/// unit variants is [`unit_variant_change_verified`]'s question.
+fn unit_variant_path(expr: &ast::Expr) -> Option<Const> {
+    let ast::Expr::PathExpr(path) = expr else {
+        return None;
+    };
+    if path
+        .syntax()
+        .descendants_with_tokens()
+        .any(|element| element.kind() == SyntaxKind::POUND)
+    {
+        return None;
+    }
+    let text = path.syntax().text().to_string();
+    let (owner, variant) = text.split_once("::")?;
+    let plain = |segment: &str| {
+        segment.starts_with(|ch: char| ch.is_ascii_alphabetic())
+            && segment
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+    };
+    if !plain(owner) || !plain(variant) || ["Self", "self", "super", "crate"].contains(&owner) {
+        return None;
+    }
+    Some(Const::UnitVariant {
+        owner: owner.to_string(),
+        variant: variant.to_string(),
+    })
+}
+
+/// #15274: whether a variant tail change (`Lv::Trace` -> `Lv::Debug`) names
+/// two different unit variants of the one enum the owner's file declares
+/// under that name, with nothing in the file that could give either name
+/// another meaning ([`crate::analysis::test_stub::match_inputs::unit_variants`]),
+/// and no `const`, `static` or `fn` item spelled like either variant (an
+/// associated item cannot then shadow the variant path). Non-variant
+/// constants pass unchanged.
+fn unit_variant_change_verified(new_source: &str, old: &Const, new: &Const) -> bool {
+    let (
+        Const::UnitVariant {
+            owner,
+            variant: old_variant,
+        },
+        Const::UnitVariant {
+            variant: new_variant,
+            ..
+        },
+    ) = (old, new)
+    else {
+        return !matches!(old, Const::UnitVariant { .. })
+            && !matches!(new, Const::UnitVariant { .. });
+    };
+    let Some(parse) = crate::analysis::syntax::parse_clean_source_file(new_source) else {
+        return false;
+    };
+    let file = parse.tree();
+    let Some(variants) = crate::analysis::test_stub::match_inputs::unit_variants(&file, owner)
+    else {
+        return false;
+    };
+    let declared = |name: &str| variants.iter().any(|variant| variant == name);
+    let shadowed = |name: &str| {
+        file.syntax().descendants().any(|node| {
+            matches!(
+                node.kind(),
+                SyntaxKind::CONST | SyntaxKind::STATIC | SyntaxKind::FN
+            ) && node
+                .children()
+                .find_map(ast::Name::cast)
+                .is_some_and(|item| item.text() == name)
+        })
+    };
+    declared(old_variant)
+        && declared(new_variant)
+        && !shadowed(old_variant)
+        && !shadowed(new_variant)
 }
 
 fn fold(expr: &ast::Expr, depth: usize, uses_vec: &mut bool) -> Option<Const> {
@@ -767,6 +858,16 @@ fn distinct(old: &Const, new: &Const) -> bool {
         (Const::Byte(a), Const::Byte(b)) => a != b,
         (Const::Char(a), Const::Char(b)) => a != b,
         (Const::Str(a), Const::Str(b)) => a != b,
+        (
+            Const::UnitVariant {
+                owner: old_owner,
+                variant: old_variant,
+            },
+            Const::UnitVariant {
+                owner: new_owner,
+                variant: new_variant,
+            },
+        ) => old_owner == new_owner && old_variant != new_variant,
         (
             Const::List {
                 vec: old_vec,

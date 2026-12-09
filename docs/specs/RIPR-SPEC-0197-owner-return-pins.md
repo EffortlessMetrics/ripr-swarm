@@ -874,6 +874,19 @@ provably: unequal `bool`, `char`, byte or string values, integers both in
 element. Equal folds (`false` → `!true`) refuse. The sink carries the raw
 tail text. Whether a related test pins the returned value stays the owner
 pin's decision, so a bare call reads `reachable_unrevealed`.
+Unit variant tail (#15274). A whole tail spelled `Enum::Variant` (two plain
+segments, no `Self`, `self`, `super` or `crate` qualifier, no generic
+argument or attribute) folds only as a whole tail, never inside another
+constant. It is admitted as a replaced constant only when both sides are
+such tails of the same `Enum` with different variants, and the owner's file
+declares exactly one `enum Enum` with both as unit variants and nothing else
+that could give the name another meaning (another item of the name, a
+rename, a non-local import or glob, or an item-position macro naming it,
+the shared `test_stub::match_inputs::unit_variants` reading). No `const`,
+`static` or `fn` in the file may be spelled like either variant, so an
+associated item cannot stand behind the path. A variant replaced by a
+literal or by another enum's variant, a tuple variant, an enum declared in
+another file and `Self::Variant` refuse.
 Unit tail statement block (#15459). An owner with no `->` return type whose
 tail is a block (plain, `unsafe`, `async`, `const` or labelled) with no tail
 expression, because its last item is a `;`-terminated statement, yields `()`

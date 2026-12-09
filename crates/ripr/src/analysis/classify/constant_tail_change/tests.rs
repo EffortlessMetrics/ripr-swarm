@@ -235,6 +235,83 @@ fn a_name_in_the_new_tail_is_refused() -> Result<(), String> {
     Ok(())
 }
 
+/// #15274: a unit variant of a file-local enum replaced by a sibling unit
+/// variant is a changed constant tail, for a free function and a method.
+#[test]
+fn a_unit_variant_replaced_by_a_sibling_variant_is_admitted() -> Result<(), String> {
+    let enum_decl =
+        "#[derive(Debug, PartialEq)]\npub enum Lv {\n    Off,\n    Debug,\n    Trace,\n}\n";
+    let old = format!("{enum_decl}pub fn maxf() -> Lv {{\n    Lv::Trace\n}}\n");
+    let new = format!("{enum_decl}pub fn maxf() -> Lv {{\n    Lv::Debug\n}}\n");
+    let change = read(&old, &new, "maxf", "Lv::Debug")?.ok_or("free fn variant refused")?;
+    assert_eq!(change.text, "Lv::Debug");
+    let old = format!(
+        "{enum_decl}impl Lv {{\n    pub fn max() -> Lv {{\n        Lv::Trace\n    }}\n}}\n"
+    );
+    let new = format!(
+        "{enum_decl}impl Lv {{\n    pub fn max() -> Lv {{\n        Lv::Debug\n    }}\n}}\n"
+    );
+    let change = read(&old, &new, "max", "Lv::Debug")?.ok_or("method variant refused")?;
+    assert_eq!(change.text, "Lv::Debug");
+    Ok(())
+}
+
+/// #15274: every variant tail the file does not prove to be two different
+/// unit variants of one local enum keeps the fail-closed reading.
+#[test]
+fn a_variant_tail_without_a_proven_local_unit_enum_is_refused() -> Result<(), String> {
+    let tail = |decl: &str, old_tail: &str, new_tail: &str| {
+        (
+            format!("{decl}pub fn maxf() -> Lv {{\n    {old_tail}\n}}\n"),
+            format!("{decl}pub fn maxf() -> Lv {{\n    {new_tail}\n}}\n"),
+            new_tail.to_string(),
+        )
+    };
+    for (old, new, changed) in [
+        // Not declared in this file.
+        tail("use other::Lv;\n", "Lv::Trace", "Lv::Debug"),
+        // Associated constants on a struct, which may hold equal values.
+        tail(
+            "pub struct Lv(u8);\nimpl Lv {\n    pub const Debug: Lv = Lv(1);\n    pub const Trace: Lv = Lv(1);\n}\n",
+            "Lv::Trace",
+            "Lv::Debug",
+        ),
+        // An enum whose associated const shadows a variant spelling.
+        tail(
+            "pub enum Lv {\n    Debug,\n    Trace,\n}\nimpl Lv {\n    pub const Debug: Lv = Lv::Trace;\n}\n",
+            "Lv::Trace",
+            "Lv::Debug",
+        ),
+        // A tuple variant is a constructor, not a unit value.
+        tail(
+            "pub enum Lv {\n    Debug(u8),\n    Trace,\n}\n",
+            "Lv::Trace",
+            "Lv::Debug",
+        ),
+        // A variant of another enum (refused as not distinct).
+        tail(
+            "pub enum Lv {\n    Debug,\n    Trace,\n}\npub enum Mode {\n    Debug,\n}\n",
+            "Lv::Trace",
+            "Mode::Debug",
+        ),
+        // `Self::` is not resolved here.
+        tail(
+            "pub enum Lv {\n    Debug,\n    Trace,\n}\n",
+            "Lv::Trace",
+            "Self::Debug",
+        ),
+        // A constant replaced by a variant or the other way round.
+        tail(
+            "pub enum Lv {\n    Debug,\n    Trace,\n}\n",
+            "0",
+            "Lv::Debug",
+        ),
+    ] {
+        assert_eq!(read(&old, &new, "maxf", &changed)?, None, "{changed}");
+    }
+    Ok(())
+}
+
 #[test]
 fn a_name_in_the_old_tail_is_refused() -> Result<(), String> {
     let old = "pub fn enabled(flag: bool) -> bool {\n    flag\n}\n";
