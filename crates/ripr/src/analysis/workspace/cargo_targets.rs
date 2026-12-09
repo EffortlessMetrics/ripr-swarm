@@ -659,9 +659,10 @@ impl ManifestInventory {
         workspace_root: &Path,
         registration_target: &Path,
     ) -> (Option<PathBuf>, InventoryLookup<MetadataTestOwner>) {
-        let (explicit_path, lookup) = self.lookup_in(workspace_root, registration_target, |inventory| {
-            &inventory.tests
-        });
+        let (explicit_path, lookup) =
+            self.lookup_in(workspace_root, registration_target, |inventory| {
+                &inventory.tests
+            });
         if matches!(lookup, InventoryLookup::Missing) {
             if let Some((path, owners)) =
                 self.lookup_committed_name_only_test(workspace_root, registration_target)
@@ -742,8 +743,7 @@ impl ManifestInventory {
                 .get("test")
                 .and_then(toml::Value::as_bool)
                 .unwrap_or(true);
-            let test_enabled =
-                metadata_test && required_features_satisfied_toml(entry, &features);
+            let test_enabled = metadata_test && required_features_satisfied_toml(entry, &features);
             return Some((
                 anchored,
                 vec![MetadataTestOwner {
@@ -1385,7 +1385,10 @@ fn required_features_satisfied_toml(entry: &toml::Value, features: &MemberFeatur
     let names: Vec<&str> = match entry.get("required-features") {
         None => return true,
         Some(toml::Value::Array(items)) => {
-            let Some(names) = items.iter().map(toml::Value::as_str).collect::<Option<Vec<_>>>()
+            let Some(names) = items
+                .iter()
+                .map(toml::Value::as_str)
+                .collect::<Option<Vec<_>>>()
             else {
                 return false;
             };
