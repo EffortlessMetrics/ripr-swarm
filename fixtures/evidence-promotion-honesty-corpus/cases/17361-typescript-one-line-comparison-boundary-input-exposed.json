@@ -1,0 +1,24 @@
+{
+  "id": "typescript_one_line_comparison_boundary_input_exposed_stays_exposed",
+  "language": "typescript",
+  "tier": "pure",
+  "source_fixture": "fixtures/typescript_one_line_comparison_boundary_input_exposed",
+  "vector": "one_line_comparison_exact_assert_at_changed_boundary",
+  "control": "must_stay_exposed",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}
