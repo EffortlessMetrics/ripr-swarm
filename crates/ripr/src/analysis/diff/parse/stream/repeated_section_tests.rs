@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::diff"))]
 //! #15268: a path whose hunks arrive from file sections on both sides of a
 //! commit boundary (a `git format-patch` series or `git log -p` output that
 //! edits the file in two commits) has no single coordinate space, so none of

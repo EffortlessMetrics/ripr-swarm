@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "cli"))]
 use super::super::tests::{args, unique_command_test_dir, unique_repo_relative_test_dir};
 use super::*;
 use crate::output::gate::{GATE_STATUS_BLOCKED, GATE_STATUS_CONFIG_ERROR};

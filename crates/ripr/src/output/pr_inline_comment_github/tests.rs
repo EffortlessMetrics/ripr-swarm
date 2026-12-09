@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "output"))]
 use super::{compact_body, dedupe_key, existing_comments, is_code_span, publish_requests};
 use serde_json::json;
 

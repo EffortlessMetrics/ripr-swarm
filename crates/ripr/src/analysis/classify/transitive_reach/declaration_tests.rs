@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::classify::transitive_reach"))]
 use super::*;
 
 fn call(line: usize, name: &str, text: &str) -> CallFact {

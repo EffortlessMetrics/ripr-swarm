@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::diff"))]
 use super::*;
 use crate::output::path::path_identity_key_with;
 

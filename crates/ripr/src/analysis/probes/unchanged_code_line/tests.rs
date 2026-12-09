@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::probes"))]
 use super::{
     LexicalLines, is_inline_block_comment_only_change, is_trailing_line_comment_only_change,
     reads_alone_as_in_file, same_code_context,

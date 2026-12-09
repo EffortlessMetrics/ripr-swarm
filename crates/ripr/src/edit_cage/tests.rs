@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "edit_cage"))]
 #[test]
 fn operation_markers_decide_the_path_commit_operation() {
     // #16440: Git's own order. A merge blocks first, then a pick (a

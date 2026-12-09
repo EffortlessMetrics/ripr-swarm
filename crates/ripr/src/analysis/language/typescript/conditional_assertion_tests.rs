@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::typescript"))]
 //! Assertions under constant-falsy branches are withheld at collection, and
 //! assertions under unevaluated conditions keep their credit with an additive
 //! disclosure (#8714).

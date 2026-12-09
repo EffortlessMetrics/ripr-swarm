@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::syntax"))]
 use super::*;
 
 // Frozen from the pre-optimization producer. Keep this independent of the

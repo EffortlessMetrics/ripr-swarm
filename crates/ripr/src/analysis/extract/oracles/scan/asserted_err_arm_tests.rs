@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::extract"))]
 use super::guarded_result_match_scan;
 use crate::analysis::facts::OracleFact;
 use crate::domain::{OracleKind, OracleStrength};

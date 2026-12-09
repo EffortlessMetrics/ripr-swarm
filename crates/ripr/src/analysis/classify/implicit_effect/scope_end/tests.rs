@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::classify::implicit_effect"))]
 use super::*;
 use crate::analysis::syntax::parse_clean_source_file;
 

@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::syntax"))]
 use super::*;
 
 /// The std-process imports are a property of the file. Reading them per

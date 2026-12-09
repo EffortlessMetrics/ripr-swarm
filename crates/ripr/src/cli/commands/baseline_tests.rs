@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "cli"))]
 use super::super::tests::{args, repo_root, unique_command_test_dir};
 use super::*;
 

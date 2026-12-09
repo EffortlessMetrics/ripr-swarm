@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "git"))]
 use super::git_marker_above;
 use std::path::PathBuf;
 

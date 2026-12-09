@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::extract"))]
 use super::*;
 
 fn alias_call_names(body: &str) -> Vec<(usize, String)> {

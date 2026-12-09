@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::python"))]
 use super::{CALL_ROW_TEXT_LIMIT, call_line_text};
 
 #[test]

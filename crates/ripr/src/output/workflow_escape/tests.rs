@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "output"))]
 use super::{
     escape_data, escape_property, escape_property_pre_encoded, path_is_unplaceable,
     stable_path_has_non_utf8_marker, unplaced_location_prefix,

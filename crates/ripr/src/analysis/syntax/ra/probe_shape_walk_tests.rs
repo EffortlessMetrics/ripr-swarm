@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::syntax"))]
 //! Frozen nine-walk oracle from main 14afcde1c; do not optimize this oracle.
 use super::*;
 

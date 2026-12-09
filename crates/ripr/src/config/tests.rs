@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "config"))]
 use super::python::{PYTHON_EXCLUDED_DIRS, PYTHON_VENDOR_DIR};
 #[cfg(feature = "lang-python")]
 use super::python::{PYTHON_PROJECT_MARKERS, PYTHON_SOURCE_DIR_MARKERS};

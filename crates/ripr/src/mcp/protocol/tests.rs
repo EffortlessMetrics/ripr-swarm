@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "mcp"))]
 use super::*;
 
 fn json_str<'a>(value: &'a Value, pointer: &str) -> Result<&'a str, String> {

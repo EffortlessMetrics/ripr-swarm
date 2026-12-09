@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::seam_cache"))]
 use super::*;
 
 fn scratch(label: &str) -> Result<PathBuf, String> {

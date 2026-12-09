@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::python"))]
 use super::*;
 use crate::analysis::diff::ChangedLine;
 

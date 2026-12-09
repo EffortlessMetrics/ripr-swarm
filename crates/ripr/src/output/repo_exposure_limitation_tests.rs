@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "output"))]
 //! Scope and empty-inventory behavior of evidence limitations (#13624).
 
 use super::repo_exposure::{

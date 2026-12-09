@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::python"))]
 use super::*;
 
 /// The primed answers (one parallel parse per file) equal the lazy

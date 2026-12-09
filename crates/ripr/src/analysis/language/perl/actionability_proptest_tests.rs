@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::perl"))]
 //! Property tests for the Perl strict actionability mapper (#13948).
 //!
 //! `strict_actionability_for_change` is the only Perl path that returns

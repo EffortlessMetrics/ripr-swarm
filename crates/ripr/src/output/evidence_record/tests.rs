@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "output"))]
 use super::*;
 use crate::analysis::is_test_surface_path;
 use crate::domain::DiscriminatorShape;

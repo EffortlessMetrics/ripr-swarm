@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::typescript"))]
 //! Literal rejection equality observes an error reason, not a resolved value (#7315).
 
 use super::*;

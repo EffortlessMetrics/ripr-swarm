@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::typescript"))]
 //! Single-immutable-binding test constants (#10707, #10706): the credited
 //! shapes and the shapes that must stay uncredited.
 

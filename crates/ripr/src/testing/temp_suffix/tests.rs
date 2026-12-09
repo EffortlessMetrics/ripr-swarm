@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "testing"))]
 use super::{suffix_at, unique_temp_suffix};
 use std::collections::BTreeSet;
 

@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "output"))]
 use super::build_gap_decision_ledger_report;
 use crate::output::gap_decision_ledger::GapDecisionLedgerInput;
 use crate::output::gap_decision_ledger::GapDecisionLedgerSourceKind;

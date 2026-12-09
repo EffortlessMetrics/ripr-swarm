@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::classify::related_tests"))]
 /// #14089: the macro name before `!(` was cut with `+ 1` after a
 /// Unicode predicate, so a non-alphanumeric multibyte char sliced
 /// inside itself.

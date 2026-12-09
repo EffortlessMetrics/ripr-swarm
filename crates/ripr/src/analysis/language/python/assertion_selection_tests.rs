@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::python"))]
 //! Family-relevant assertion selection controls (#5572, RIPR-SPEC-0224).
 //!
 //! Each case parses a real pytest source so the selector sees the extractor's

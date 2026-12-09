@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::typescript"))]
 //! Focused extraction tests for active Jest/Vitest declaration forms.
 
 use super::*;

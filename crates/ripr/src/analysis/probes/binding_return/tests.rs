@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::probes"))]
 use super::*;
 
 fn resolve(body: &str, binding: &str, line_offset: usize) -> Option<ChangedBindingReturnFlow> {

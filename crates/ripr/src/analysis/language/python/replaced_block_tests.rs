@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::python"))]
 //! Tests for old-line pairing inside a replacement block (#7556): every
 //! removed line of a block shares the new-side line where the added run
 //! starts, so a later added line must take its old line from

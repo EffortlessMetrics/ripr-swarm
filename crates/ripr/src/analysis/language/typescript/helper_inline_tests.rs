@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::typescript"))]
 //! A top-level test's call to a same-file assertion helper reads as the
 //! helper's assertions, credit-or-unknown only (#9636).
 

@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::diff"))]
 //! #12918: Git supplies patch syntax; the generating edit supplies the oracle.
 //! No expected coordinate is read back from a hunk header or another parser.
 //!

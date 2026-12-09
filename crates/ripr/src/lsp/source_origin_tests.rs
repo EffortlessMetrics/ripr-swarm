@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "lsp"))]
 //! Producer-path origin tests for #4464.
 //!
 //! These go through the real Rust diff/repo producers and the standard

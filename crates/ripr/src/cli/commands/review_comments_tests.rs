@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "cli"))]
 use super::super::tests::{args, unique_command_test_dir};
 use super::*;
 use crate::output::review_comments_receipt::CANONICAL_ANALYSIS_NOT_RESUMABLE_NON_CLAIM;

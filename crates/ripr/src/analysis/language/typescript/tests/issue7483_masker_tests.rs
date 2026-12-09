@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::typescript"))]
 //! Issue #7483: a division after a postfix `!` or `++` is not a regex.
 
 use super::classifier::ts_mask_literals_and_comments;

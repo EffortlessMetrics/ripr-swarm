@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "app"))]
 use super::{reason_hint, reason_state};
 
 /// #12959: the state is the part before the by-hand hint, so seams in

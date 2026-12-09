@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "output"))]
 use super::*;
 use crate::output::test_support::{read_file, repo_root};
 use std::path::Path;

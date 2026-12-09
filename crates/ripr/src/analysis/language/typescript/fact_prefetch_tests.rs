@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::typescript"))]
 //! Parallel fact lookahead (#13832): a prefetched derivation is the value the
 //! serial loop would have computed, and seeding it is what the loop's own
 //! lookup then serves.

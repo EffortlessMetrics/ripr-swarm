@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "output"))]
 use super::GapRecord;
 use super::projection_eligible;
 use std::collections::BTreeMap;

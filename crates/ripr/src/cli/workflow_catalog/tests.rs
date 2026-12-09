@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "cli"))]
 use super::{
     WORKFLOWS, WorkflowCatalogEntry, WorkflowNext, WorkflowResultFamily, WorkflowStep,
     render_workflow, render_workflow_listing, workflow_catalog, workflow_catalog_violations,

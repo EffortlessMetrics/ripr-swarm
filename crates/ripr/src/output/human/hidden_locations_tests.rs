@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "output"))]
 //! RIPR-SPEC-0122 / #8139: Hidden rows share finding-location presentation.
 
 use super::render;

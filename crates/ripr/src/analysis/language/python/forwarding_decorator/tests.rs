@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::python"))]
 use super::*;
 
 const LOGGED: &str = "import functools\n\nLOG = []\n\n\ndef logged(fn):\n    @functools.wraps(fn)\n    def inner(*args):\n        LOG.append(fn.__name__)\n        return fn(*args)\n\n    return inner\n";

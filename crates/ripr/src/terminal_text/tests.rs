@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "terminal_text"))]
 use super::{json_terminal_safe, single_line, terminal_safe};
 
 #[test]

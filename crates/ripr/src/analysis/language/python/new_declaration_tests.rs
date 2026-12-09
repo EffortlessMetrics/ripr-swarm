@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::python"))]
 //! Tests for the new-declaration guard: the `def` header of a NEW function
 //! whose body carries its own added lines is not a behavior probe.
 

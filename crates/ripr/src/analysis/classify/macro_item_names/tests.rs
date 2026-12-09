@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::classify::macro_item_names"))]
 use super::{file_has_non_local_defining_macro_invocation, macro_may_define_item_named};
 
 const SHADOW: &str =

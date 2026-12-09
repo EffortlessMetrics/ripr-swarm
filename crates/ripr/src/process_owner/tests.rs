@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "process_owner"))]
 use super::*;
 
 #[cfg(target_os = "linux")]

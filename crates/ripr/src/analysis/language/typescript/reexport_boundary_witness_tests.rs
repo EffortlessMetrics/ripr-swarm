@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::typescript"))]
 //! Predicate boundary witness through a re-export chain (#16470).
 //!
 //! A test that calls the owner under a barrel alias (`import { discount as d }

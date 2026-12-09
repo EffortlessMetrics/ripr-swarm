@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::classify::owner_pin"))]
 use super::*;
 
 fn tail(signature: &str, changed: &str) -> Option<ShortCircuitTail> {

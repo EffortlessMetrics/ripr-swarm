@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::seam_cache"))]
 //! RIPR-SPEC-0005: numeric generations are wire namespaces, not sufficient
 //! semantic identities. Model two repair builds and a feature-only sibling at
 //! the SAME generation. These are synthesized predecessors, not historical

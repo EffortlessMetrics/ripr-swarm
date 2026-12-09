@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "output"))]
 use super::*;
 use crate::domain::DiscriminatorShape;
 use crate::domain::{MissingDiscriminatorFact, OracleKind, OracleStrength, RelatedTestMissSupport};

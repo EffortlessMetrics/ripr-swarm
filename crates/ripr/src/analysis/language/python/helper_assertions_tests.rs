@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::python"))]
 //! Bounded helper-assertion resolution (#9419): a single-assert helper reads
 //! as the inline assertion; every opaque shape stays unresolved.
 

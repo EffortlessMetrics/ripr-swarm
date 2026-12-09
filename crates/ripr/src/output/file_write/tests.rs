@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "output"))]
 use super::{append_line, write};
 use std::fs;
 use std::path::{Path, PathBuf};

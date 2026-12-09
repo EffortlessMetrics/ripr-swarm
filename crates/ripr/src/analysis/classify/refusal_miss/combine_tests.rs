@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::classify::refusal_miss"))]
 use super::combine_refusal_misses;
 use crate::domain::RelatedTestMiss::{AssertionAdmissionUnproven, AssertionInert};
 

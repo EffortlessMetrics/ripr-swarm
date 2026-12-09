@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "agent"))]
 //! Stored terminal evidence keeps structural validity without live currentness.
 use super::*;
 

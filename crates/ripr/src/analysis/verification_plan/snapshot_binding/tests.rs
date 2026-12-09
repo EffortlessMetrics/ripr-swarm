@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::verification_plan"))]
 //! Hostile corpus for run snapshot binding (#6347).
 
 use std::fs;

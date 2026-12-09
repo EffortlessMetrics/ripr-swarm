@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::python"))]
 //! A module constant read through a reader a sibling module's function
 //! forwards to across one level-1 relative import (#9619): credited only when
 //! the forwarder module's bindings are certain and the pinned assertion flips.

@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "output"))]
 use super::{StageRow, evidence_stage_rows, stage_rows_agent_line, stage_rows_json};
 use crate::domain::{
     ActivationEvidence, Confidence, ConfidenceCap, DeltaKind, ExposureClass, Finding, OracleKind,

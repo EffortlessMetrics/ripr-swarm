@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "app"))]
 use super::artifacts::{LSP_COCKPIT_ARTIFACT, OPERATOR_COCKPIT_ARTIFACT, REPO_EXPOSURE_ARTIFACT};
 use super::types::AGENT_REVIEW_SUMMARY_SCHEMA_VERSION;
 use super::*;

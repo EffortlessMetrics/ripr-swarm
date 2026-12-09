@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::classify::constant_tail_change"))]
 use super::*;
 use crate::analysis::rust_index::RaRustSyntaxAdapter;
 use crate::analysis::rust_index::RustSyntaxAdapter;

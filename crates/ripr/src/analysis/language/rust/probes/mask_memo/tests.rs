@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::rust"))]
 //! The memoized mask equals the scan for every text, including when long
 //! texts alternate on one thread past the memo's capacity, and every seam
 //! of a long owner shares one scan of its body (#15189).

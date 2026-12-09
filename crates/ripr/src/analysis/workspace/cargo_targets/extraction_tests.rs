@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::workspace"))]
 use super::*;
 
 /// Crate-root identity extraction (#3533 review): `[lib]` tables and

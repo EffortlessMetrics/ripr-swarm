@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::syntax"))]
 use super::every_mention_bound_locally_in_tree;
 use crate::analysis::syntax::ra::LineIndex;
 use ra_ap_syntax::{Edition, SourceFile};

@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::diff"))]
 use super::{BinarySourceSection, binary_source_sections, take_text_sections, text_pathspecs};
 
 const TEXT_LIB: &[u8] =

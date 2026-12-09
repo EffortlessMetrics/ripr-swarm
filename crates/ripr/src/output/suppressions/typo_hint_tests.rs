@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "output"))]
 //! #15252: manifest typos name the one real mistake and the nearest valid
 //! spelling, and an unknown table header does not cascade.
 

@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::python"))]
 //! Pins for the nested-result gate's effect-free `return` requirement (#12182).
 
 use super::nested_result::is_effect_free_return;

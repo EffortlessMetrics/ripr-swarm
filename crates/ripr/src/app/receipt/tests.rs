@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "app"))]
 use super::*;
 
 fn write_opts(gap: &str, status: &str) -> ReceiptWriteOptions {

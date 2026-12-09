@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::facts"))]
 use super::*;
 use std::io::ErrorKind;
 use std::mem::size_of;

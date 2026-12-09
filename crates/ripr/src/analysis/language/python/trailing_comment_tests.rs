@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::python"))]
 //! #10706: a trailing comment or inter-token whitespace added to a line is a
 //! no-op. It yields no probe, so no gap id or discriminator can embed the
 //! comment text. Anything that changes a token keeps its probe.

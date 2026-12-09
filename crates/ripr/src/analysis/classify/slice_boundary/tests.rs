@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::classify::slice_boundary"))]
 use super::*;
 use crate::analysis::facts::FunctionSourceRole;
 use crate::domain::SymbolId;

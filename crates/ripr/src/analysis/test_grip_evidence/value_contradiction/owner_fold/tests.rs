@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::test_grip_evidence"))]
 use super::{
     Folded, OwnerFold, TupleComponent, Value, literal_receiver_call, tuple_tail_components,
 };

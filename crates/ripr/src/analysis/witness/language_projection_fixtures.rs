@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::witness"))]
 pub(super) const FULLY_MAPPED: &str = r#"{
   "language": "python",
   "native_behavior_family": "predicate_boundary",

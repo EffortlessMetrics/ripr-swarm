@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::probes"))]
 //! Compile-time bounds must not acquire runtime field authority (#7251).
 
 use super::diff::probes_for_file;

@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "app"))]
 use super::*;
 use crate::domain::{Confidence, ExposureClass, RevealEvidence, RiprEvidence, StopReason};
 

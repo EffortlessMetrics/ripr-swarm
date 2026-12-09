@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::typescript"))]
 #[test]
 fn row_text_guard_refuses_hidden_mutation_routes_outside_quotes() {
     for ok in [

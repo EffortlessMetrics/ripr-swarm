@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::typescript"))]
 //! Negated Jest/Vitest assertions earn capped weak credit
 //! (RIPR-SPEC-0243 rule 2, #8712).
 

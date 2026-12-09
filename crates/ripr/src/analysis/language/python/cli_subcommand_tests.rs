@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::python"))]
 //! Tests for group-subcommand reach through `CliRunner.invoke(group, [name])`
 //! (#9226): a weak, reach-only relation that never earns `exposed`.
 

@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "mcp"))]
 //! Saved tracked-worktree producer custody (#7357): real temporary tracked Git
 //! repositories through the production refresh bridge, with a controlled
 //! barrier between the findings producer and the seam inventory.

@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::classify::owner_value_sink"))]
 use super::*;
 use crate::analysis::syntax::ra::shadow_facts_for_body_text;
 

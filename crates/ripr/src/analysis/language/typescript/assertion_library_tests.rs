@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::typescript"))]
 //! `node:assert` and chai assertion-library oracle extraction (#4547).
 
 use super::*;

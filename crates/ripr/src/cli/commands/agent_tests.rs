@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "cli"))]
 use super::gap_bound_rejected_attempt_message as rejected;
 use crate::edit_cage::EditCageVerdictStatus as Status;
 

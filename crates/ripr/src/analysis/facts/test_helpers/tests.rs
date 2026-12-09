@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::facts"))]
 use super::super::{FunctionSourceRole, build_index};
 use super::*;
 use std::error::Error;

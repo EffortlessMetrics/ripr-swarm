@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "lsp"))]
 use super::*;
 
 /// The route must name only base settings the server accepts: the

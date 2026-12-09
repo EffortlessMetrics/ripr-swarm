@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::test_grip_evidence"))]
 //! #11738: reading the candidate rows first answers exactly what the
 //! row-by-row reading of both versions answered, and a test that passes on
 //! the candidate never reads the baseline body.

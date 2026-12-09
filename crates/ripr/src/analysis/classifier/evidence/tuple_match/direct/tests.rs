@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::classifier"))]
 use super::*;
 
 fn function(source: &str, name: &str) -> Result<ast::Fn, String> {

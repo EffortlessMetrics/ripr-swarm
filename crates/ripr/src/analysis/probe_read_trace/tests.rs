@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::probe_read_trace"))]
 use super::*;
 use crate::domain::{DeltaKind, ProbeFamily, ProbeId, SourceLocation};
 

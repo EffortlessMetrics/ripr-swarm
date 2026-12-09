@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::typescript"))]
 //! Row-local predicate-boundary activation controls (#5527).
 //!
 //! Each case writes a real owner module under a temporary workspace root,

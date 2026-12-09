@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "output"))]
 use super::{
     baseline_create_report_from_check_json, baseline_create_report_from_gate_decision_json,
     render_baseline_create_json,

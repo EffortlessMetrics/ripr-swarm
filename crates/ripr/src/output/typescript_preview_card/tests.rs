@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "output"))]
 use super::{
     TypeScriptBunCrossLanguageGrip, TypeScriptBunTestPlacement, bun_cross_language_advisory_packet,
     stable_byte_proof_mode, typescript_preview_card, typescript_preview_card_json_value,

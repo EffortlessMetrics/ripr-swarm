@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::committed_source"))]
 use super::*;
 
 const DEADLINE: Option<Duration> = Some(Duration::from_mins(1));

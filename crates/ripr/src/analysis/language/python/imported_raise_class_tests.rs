@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::python"))]
 //! A raised class swapped for an imported one is not an imported call to
 //! follow (#15356). The edit reads as a weak error-path gap naming the new
 //! class. No superclass context credits it as exposed, and a class-only

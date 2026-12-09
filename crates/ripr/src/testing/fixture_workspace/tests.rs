@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "testing"))]
 use super::*;
 
 struct Scratch(PathBuf);

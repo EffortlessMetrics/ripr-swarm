@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::probes"))]
 //! #1453: identical text is a parameter declaration or a field initializer
 //! depending on parser-owned context. Do not erase the parameter change or
 //! credit it as exposed; retain an explicit unknown rather than a false field.

@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::python"))]
 //! A helper that only a dunder of its own class calls through `self.` may be
 //! reached by a test that references the class through an import and uses
 //! that dunder's protocol syntax somewhere in its body (#13776). cachetools:

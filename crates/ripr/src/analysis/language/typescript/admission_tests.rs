@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::typescript"))]
 //! Assertion admission for extracted TypeScript tests (#5524).
 
 use super::admission::{classify_for_test, enclosing_names_for_test};

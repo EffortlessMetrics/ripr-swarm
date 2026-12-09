@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::python"))]
 //! Regression coverage for `source_facts.rs` producer branches that no other
 //! suite pins: import-line spans, docstring boundary lines, the syntax-versus-
 //! budget parse-error split, the snapshot observation score, the conftest

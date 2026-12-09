@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::test_grip_evidence"))]
 use super::*;
 
 /// The memoized lookup must agree with a full walk that takes the first

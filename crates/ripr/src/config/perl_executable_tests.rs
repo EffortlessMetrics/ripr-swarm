@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "config"))]
 use super::parse_config;
 use std::path::Path;
 

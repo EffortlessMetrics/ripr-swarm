@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "output"))]
 use super::*;
 
 fn input(manifest_text: Option<Result<&str, &str>>) -> SuppressionHealthInput {

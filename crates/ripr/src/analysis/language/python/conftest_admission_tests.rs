@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::python"))]
 //! Assertion admission around behavior pytest installs from outside the test
 //! file (#6657): conftest autouse fixtures, `pytest_runtest_*` hooks,
 //! `pytest_plugins` and `usefixtures`, plus the single-file registry and

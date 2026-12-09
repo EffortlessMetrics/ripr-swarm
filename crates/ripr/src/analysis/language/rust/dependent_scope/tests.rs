@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::rust"))]
 use super::*;
 
 /// An earlier unpaired quote must not hide a real `#[path]` literal.

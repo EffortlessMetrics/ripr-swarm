@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::syntax"))]
 use super::super::owner_pin_assertions;
 use super::{
     crate_namespace_rebound, json_namespace_rebound, literal_json_import_visible,

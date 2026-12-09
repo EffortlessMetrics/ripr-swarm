@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::typescript"))]
 //! Tests for the TypeScript boundary input derivation (#4215 follow-up).
 
 use super::*;

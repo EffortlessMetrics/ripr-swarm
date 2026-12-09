@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::probes"))]
 //! #1715: a changed closing delimiter belongs to a complete propagation expression.
 use super::diff::probes_for_file;
 use crate::analysis::diff::{ChangedFile, ChangedLine};

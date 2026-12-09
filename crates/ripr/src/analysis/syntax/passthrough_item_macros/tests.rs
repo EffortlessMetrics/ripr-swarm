@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::syntax"))]
 use super::super::expand_local_test_macros;
 use super::super::nesting::parse_clean_source_file;
 use super::passthrough_invocation_starts;

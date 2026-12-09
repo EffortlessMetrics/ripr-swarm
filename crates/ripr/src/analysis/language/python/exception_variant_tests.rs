@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::python"))]
 //! Finding-specific exception classes must distinguish the actual edited raise.
 
 use super::classify::{PythonNoBehaviorContext, classify_change_with_context};

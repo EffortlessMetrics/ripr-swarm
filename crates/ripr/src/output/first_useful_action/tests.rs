@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "output"))]
 use super::markdown::{push_wrapped_paragraph, str_or, with_period};
 use super::*;
 use crate::output::first_pr::{MANUAL_RECEIPT_LABEL, MANUAL_VERIFY_LABEL, VERIFY_AFTER_EDIT_LABEL};

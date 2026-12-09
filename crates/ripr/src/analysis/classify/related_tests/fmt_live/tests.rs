@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::classify::related_tests"))]
 use super::{dead_flags_of, live_body};
 
 fn live(body: &str) -> String {

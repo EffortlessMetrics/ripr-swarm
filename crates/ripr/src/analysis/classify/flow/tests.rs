@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::classify::flow"))]
 use super::super::propagation_witness::PathCompleteness;
 use super::*;
 use crate::analysis::facts::FunctionSourceRole;

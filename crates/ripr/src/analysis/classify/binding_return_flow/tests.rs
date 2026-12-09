@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::classify::binding_return_flow"))]
 use super::{BindingReturnFlow, evaluate_binding_return_flow};
 use crate::analysis::facts::{FunctionSourceRole, FunctionSummary};
 use crate::analysis::rust_index::{RaRustSyntaxAdapter, RustSyntaxAdapter};

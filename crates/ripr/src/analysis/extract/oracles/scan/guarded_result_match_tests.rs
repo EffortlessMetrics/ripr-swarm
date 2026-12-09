@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::extract"))]
 use super::{
     downcast_invocations, downcast_statement_is_observed, guarded_result_match_scan,
     mask_comments_and_strings, matches_guard_patterns, statement_window_start,

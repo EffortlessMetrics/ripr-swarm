@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "lsp"))]
 use super::{
     DISK_EQUALITY_READS, cached_disk_content_digest, cached_disk_content_digest_with,
     disk_bytes_equal_text, disk_content_stat_key, reset_disk_equality_read_cache_for_tests,

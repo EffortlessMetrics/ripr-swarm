@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::typescript"))]
 use super::*;
 use oxc_allocator::Allocator;
 use oxc_parser::Parser;

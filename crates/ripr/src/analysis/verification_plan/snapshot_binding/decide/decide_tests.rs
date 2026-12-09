@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::verification_plan"))]
 use super::*;
 use crate::analysis::verification_plan::snapshot_binding::model::{
     RepositorySnapshotEnvelopeRefV2, SharedAcquisitionReceiptRefV1, SubjectCapturePolicyV1,

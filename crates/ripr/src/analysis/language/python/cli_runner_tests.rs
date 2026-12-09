@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::python"))]
 //! Tests for the weak `cli_runner_invoke` relation (#9226): a test that
 //! passes a click command to `CliRunner.invoke` reaches the command, with
 //! reach-only evidence and no oracle.

@@ -112,6 +112,34 @@ In a 4-core, 15 GB container, whole-workspace Clippy was stopped by the memory
 limit at the default job count and once at two jobs (#13705).
 `CARGO_INCREMENTAL=0` keeps `target/` from filling a small disk.
 
+### Lib unit tests on a small host
+
+The `ripr` lib test target is one rustc unit that needs more than 13 GB, so a
+15 GB container cannot build it whole (#12726, #17707). Name the area you
+changed in `RIPR_LIB_TEST_AREAS` and the build compiles the library, the shared
+test helpers and only that area's test modules:
+
+```bash
+RIPR_LIB_TEST_AREAS=lsp CARGO_INCREMENTAL=0 cargo test -j1 -p ripr --lib -- lsp::
+RIPR_LIB_TEST_AREAS=analysis::language::python,output CARGO_INCREMENTAL=0 cargo test -j1 -p ripr --lib
+```
+
+A value is a module path. It selects every area inside it (`analysis` selects
+all `analysis::..` areas, which may not fit) or the area containing it
+(`lsp::diagnostics` selects `lsp`). An area is a test file's module path cut to
+one segment, two under `analysis` and three under `analysis::language` and
+`analysis::classify`. `none` builds only the shared helpers. An unknown value
+is a build error. Cargo prints a `partial lib tests` warning on every such
+build: it is focused proof of the named areas, not the whole lib suite, which
+still runs unset in hosted CI and the merge queue. Changing the variable
+rebuilds only `ripr`, not its dependencies.
+
+Measured on a 4-core, 15 GB container at `-j1`: the whole target was stopped
+at 13.1 GB, `output` (the largest area) peaked at 10.6 GB and built in about
+4.5 minutes. A new `#[cfg(test)]` module file needs its area gate as its first
+line; `cargo xtask check-architecture` names the exact line, and a helper other
+areas use goes in `policy/lib-test-area-shared.txt` instead.
+
 ### Local mirror of the required hosted gate
 
 Hosted CI is requested late (merge-ready), so the coding session carries the

@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::python"))]
 //! The annotation-driven may-reach graph (#11425): a resolvable chain, and a
 //! negative fixture for each refusal. The negatives are written first: each
 //! pins an edge a "package-level coincidence" resolver would draw and this one

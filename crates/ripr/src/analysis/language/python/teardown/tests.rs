@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::python"))]
 //! Pins for the bounded off-path teardown (#10914): the facts are freed,
 //! waiting returns only after they are, and a second hand-off first waits
 //! for the first.

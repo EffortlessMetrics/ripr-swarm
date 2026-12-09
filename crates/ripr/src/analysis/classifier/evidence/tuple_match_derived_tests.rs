@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::classifier"))]
 use super::*;
 
 /// Parse `expression` as the initializer of a single `let` in a function.

@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::facts"))]
 use super::*;
 use crate::analysis::facts::build_index_from_loaded_files_with_cache_and_test_harnesses;
 use crate::analysis::syntax::{RaRustSyntaxAdapter, RustSyntaxAdapter};

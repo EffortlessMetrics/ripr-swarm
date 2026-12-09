@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::new_test_target"))]
 use crate::analysis::ClassifiedSeam;
 use crate::analysis::facts::build_index;
 use crate::analysis::new_test_target::admit_new_integration_test;

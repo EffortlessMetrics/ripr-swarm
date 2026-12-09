@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::perl"))]
 //! Admission gate for Perl test frameworks: each is classified for strict
 //! actionability, and the Perl cells are pinned against that classification.
 //!

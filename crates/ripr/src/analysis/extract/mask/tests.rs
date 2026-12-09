@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::extract"))]
 use super::*;
 
 /// The quote-free shortcut in `scan` reads exactly what the state

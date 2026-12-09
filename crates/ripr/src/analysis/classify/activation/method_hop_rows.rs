@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::classify::activation"))]
 //! Rows bound through a method hop (#9329, RIPR-SPEC-0158).
 
 use super::*;

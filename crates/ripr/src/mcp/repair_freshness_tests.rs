@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "mcp"))]
 //! #5399: genuine durable attempts, not hand-authored currentness flags.
 
 use super::*;

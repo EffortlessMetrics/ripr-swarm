@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::python"))]
 //! A name a test package's `__init__.py` binds by import (#13927),
 //! established end to end through `analyze_diff` on tomli-shaped
 //! workspaces: `tests/__init__.py` binds `import tomli as tomllib` and the

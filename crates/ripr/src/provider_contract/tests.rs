@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "provider_contract"))]
 use serde_json::json;
 
 use crate::domain::ExposureClass;

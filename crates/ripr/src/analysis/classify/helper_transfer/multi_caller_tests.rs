@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::classify::helper_transfer"))]
 //! Multi-caller binding (#9329, RIPR-SPEC-0158): a callee with several
 //! direct callers binds through the one caller a test reaches.
 

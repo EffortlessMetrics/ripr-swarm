@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::typescript"))]
 //! Tests for removed-only TypeScript probes (#7689, RIPR-SPEC-0156): a
 //! deleted behavior line no added line pairs with is base-side evidence on
 //! its owner, never nothing and never a candidate edit target.

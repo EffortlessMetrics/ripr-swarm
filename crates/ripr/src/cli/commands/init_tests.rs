@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "cli"))]
 use super::super::init_workflow::generated_github_actions_workflow;
 use super::*;
 use crate::cli::commands_options::InitCi;

@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "lsp"))]
 //! One producer run per existing fixture, inspected through the retained
 //! surface owners. Availability is part of the contract: an annotation is
 //! not a repair packet, and MCP finding readiness is not seam admission.

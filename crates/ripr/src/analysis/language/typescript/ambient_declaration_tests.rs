@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::typescript"))]
 //! Ambient declarations (parsed `declare ...` statements and `.d.ts` files)
 //! are type-only, so a change to them produces no probe (2026-09-27 re-walk:
 //! they produced a `predicate` finding reading `no_static_path`).

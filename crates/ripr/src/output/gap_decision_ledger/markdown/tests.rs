@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "output"))]
 use super::super::{
     GapAnchor, GapDecisionLedgerInput, GapDecisionLedgerSourceKind, GapRecord, GapRepairRoute,
     ProjectionEligibility, build_gap_decision_ledger_report,

@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "output"))]
 use super::super::tests::{bounded_output_with_findings, sample_finding};
 use super::super::{render_full_with_config, render_full_with_config_and_navigation};
 use crate::app::{FindingDrillIn, FindingNavigation};

@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "lsp"))]
 use super::*;
 use crate::lsp::diagnostic_budget::{
     DiagnosticBudget, DiagnosticDeliverySelection, DiagnosticDeliveryUnavailableReason,

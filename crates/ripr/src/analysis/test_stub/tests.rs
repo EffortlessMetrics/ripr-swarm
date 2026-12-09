@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::test_stub"))]
 use super::*;
 use crate::analysis::new_test_target::NewTestProposalProvenance;
 use crate::analysis::seams::ExpectedSink;

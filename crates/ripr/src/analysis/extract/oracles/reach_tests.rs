@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::extract"))]
 //! RIPR-SPEC-0231 rule 8 (#7638): statements that never run are not oracles.
 
 use super::extract_assertions;

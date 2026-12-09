@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::python"))]
 //! Same-file assertion-helper credit must retain the changed receiver and field.
 
 use super::owners_tests::extract_owners;

@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "app"))]
 use super::super::task_first::RefusalKind;
 use super::*;
 use std::path::PathBuf;

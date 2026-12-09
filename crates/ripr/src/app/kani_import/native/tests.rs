@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "app"))]
 //! Published contract fixtures, authored mutations and separately retained native captures.
 
 use super::*;

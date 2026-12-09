@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "output"))]
 use super::*;
 
 /// #14265: only a committed-history run whose merge base is `HEAD`

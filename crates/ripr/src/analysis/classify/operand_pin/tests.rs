@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::classify::operand_pin"))]
 use super::*;
 use crate::analysis::facts::OracleFact;
 use crate::domain::OracleStrength;

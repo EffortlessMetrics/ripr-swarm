@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::classifier"))]
 use super::evidence_summaries;
 use super::owner_local_binding_names;
 use super::trailing_path_segments;

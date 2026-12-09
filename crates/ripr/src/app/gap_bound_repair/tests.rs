@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "app"))]
 use super::*;
 use crate::domain::{OracleStrength, ProbeFamily, StageState};
 use crate::output::typescript_packet_projection::tests::complete_finding;

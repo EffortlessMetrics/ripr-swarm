@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::syntax"))]
 use super::ASSERTION_FREE_PRELUDE_GLOBS;
 
 /// RIPR-SPEC-0369: a trusted prelude glob is credited only when its crate

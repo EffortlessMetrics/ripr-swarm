@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::classify::receiver_unestablished"))]
 use super::is_test;
 use crate::analysis::rust_index::summarize_file;
 use std::path::PathBuf;

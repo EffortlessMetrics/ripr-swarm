@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "cli"))]
 //! Argument-validation refusals, exit-code decisions and error messages of
 //! `ripr check` that no lib test pinned: the fan-out/`--committed`/`--path`/
 //! `--write-artifact`/`--gap-ledger` conflict matrix, the timeout environment

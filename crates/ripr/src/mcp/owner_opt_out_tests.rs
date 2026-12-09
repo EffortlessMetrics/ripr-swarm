@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "mcp"))]
 //! #14138: findings `ripr check` withholds for a `#[mutants::skip]` owner
 //! opt-out are withheld over MCP too. Real temporary Git repositories drive the
 //! production refresh bridge ([`run_check`]); the withheld set is compared with

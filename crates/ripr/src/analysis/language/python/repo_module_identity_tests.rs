@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::python"))]
 //! Repo mode withholds module-identity credit the way diff mode does. Two
 //! workspace passes decide when a test's import names another module than the
 //! owner's: same-named free functions in sibling modules (#8759) and a src

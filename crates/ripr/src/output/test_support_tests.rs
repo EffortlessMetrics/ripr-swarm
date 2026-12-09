@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "output"))]
 use std::path::{Path, PathBuf};
 
 pub(crate) fn repo_root() -> Result<PathBuf, String> {

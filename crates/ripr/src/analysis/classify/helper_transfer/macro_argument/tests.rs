@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::classify::helper_transfer"))]
 use super::{invocations_naming, may_hand_name_to_macro};
 use crate::analysis::syntax::parse_clean_source_file;
 use ra_ap_syntax::AstNode;

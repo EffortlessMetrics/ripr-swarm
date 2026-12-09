@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::workspace"))]
 //! Parsing and eligibility are distinct from native transport success.
 use super::*;
 

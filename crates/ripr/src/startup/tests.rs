@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "startup"))]
 use super::routed_mcp_args;
 
 fn args(values: &[&str]) -> Vec<String> {

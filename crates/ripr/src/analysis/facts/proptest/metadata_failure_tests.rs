@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::facts"))]
 //! A diagnostic is bound to an invocation generation, never a cached fact.
 use super::*;
 use crate::analysis::facts::index::{FileData, IndexedFileFacts};

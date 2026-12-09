@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language_outcome"))]
 //! Hostile hand-built inputs for the cross-layer reconcile (#6473). Each
 //! invariant has a test that builds a contradicting input and sees it
 //! rejected, because the pipeline call sites are debug-only.

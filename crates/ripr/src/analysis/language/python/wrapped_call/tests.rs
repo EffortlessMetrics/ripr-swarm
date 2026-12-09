@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::python"))]
 use super::owner_call_only_inside_opaque_wrapper;
 
 fn names() -> Vec<String> {

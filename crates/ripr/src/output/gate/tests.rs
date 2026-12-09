@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "output"))]
 use super::*;
 use crate::testing::fixture_workspace::{HermeticGateFixture, hermetic_gate_fixture_root};
 use sha2::{Digest, Sha256};

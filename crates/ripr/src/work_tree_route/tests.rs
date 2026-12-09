@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "work_tree_route"))]
 use super::*;
 use crate::output::path::human_path;
 use std::path::PathBuf;

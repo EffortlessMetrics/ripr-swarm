@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "app"))]
 // cfg(test) only: drive argv through the CLI adapter (tracked in #5193).
 use crate::cli::commands::pr_evidence_command::parse_options;
 

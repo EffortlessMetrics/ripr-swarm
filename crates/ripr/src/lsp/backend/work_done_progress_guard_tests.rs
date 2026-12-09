@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "lsp"))]
 use super::*;
 use crate::lsp::progress::ProgressEvent;
 use tower_lsp_server::LspService;

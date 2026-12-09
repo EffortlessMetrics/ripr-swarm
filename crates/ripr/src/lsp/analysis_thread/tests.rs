@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "lsp"))]
 use super::{AnalysisThread, Job};
 use std::sync::{Mutex, mpsc};
 

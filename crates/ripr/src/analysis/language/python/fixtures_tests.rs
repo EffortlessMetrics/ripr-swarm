@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::python"))]
 //! Tests for the weak `fixture_owner_call` relation (#4563): a test that
 //! names a pytest fixture whose body calls the owner is related with
 //! reach-only evidence and never earns an oracle or `exposed`.

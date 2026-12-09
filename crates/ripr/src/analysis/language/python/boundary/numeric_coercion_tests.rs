@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::python"))]
 use super::{COERCION_PARSES, leading_numeric_coercion};
 use crate::analysis::language::python::owners_tests::extract_owners;
 use std::path::Path;

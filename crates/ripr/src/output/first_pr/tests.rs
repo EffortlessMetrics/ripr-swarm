@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "output"))]
 // Argv entry points live in the CLI adapter; these tests drive the same
 // end-to-end path through it. The only output -> cli edge left is this
 // cfg(test) wrapper plus `detect_languages` (tracked in #5193).

@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::diff"))]
 //! Regression controls for the Git source-patch contract (#3850).
 
 use super::{load_diff, load_diff_range, load_worktree_diff, run_git_diff_bytes};

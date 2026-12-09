@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::diff"))]
 use super::*;
 
 /// One-hunk unified diff of `old` → `new` (common prefix and suffix kept

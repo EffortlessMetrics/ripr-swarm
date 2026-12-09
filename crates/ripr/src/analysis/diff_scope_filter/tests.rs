@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::diff_scope_filter"))]
 use super::*;
 use std::path::Path;
 

@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "output"))]
 use super::{render, render_with_config_anchored};
 use crate::app::{CheckOutput, Mode};
 use crate::config::RiprConfig;

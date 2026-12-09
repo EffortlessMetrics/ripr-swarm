@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::syntax"))]
 use super::{
     RUST_NESTING_BUDGET, estimate_rust_nesting, parse_clean_source_file,
     parse_clean_source_file_memoized, rust_nesting_refusal,

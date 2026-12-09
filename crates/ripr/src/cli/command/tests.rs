@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "cli"))]
 use super::{
     CliCommand, closest_command, known_commands, unknown_command_error, unknown_help_topic_error,
 };

@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "cli"))]
 //! #13103: exercise the production refusal selector and timeout stash without
 //! timing-sensitive sleeps or another error/recovery producer.
 

@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "cli"))]
 use super::*;
 use crate::cli::agent::parse_agent_args;
 use crate::cli::command::CliCommand;

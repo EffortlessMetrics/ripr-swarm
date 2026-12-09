@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::python"))]
 //! A plain test's call to a same-file assertion helper reads as the helper's
 //! asserts, credit-or-unknown only (#9636).
 

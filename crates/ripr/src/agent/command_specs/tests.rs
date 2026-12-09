@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "agent"))]
 use super::*;
 
 /// A unique scratch directory removed on drop, so a failed assertion or

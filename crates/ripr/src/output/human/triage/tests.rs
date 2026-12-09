@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "output"))]
 /// #14682: a grouped row names the lines its members are on. Gaps show,
 /// runs collapse, and beyond three runs the span carries a line count.
 #[test]

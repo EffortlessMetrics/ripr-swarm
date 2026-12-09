@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "app"))]
 use super::*;
 use crate::app::agent_status::build_agent_attempt_status;
 use crate::app::repair_attempt::{

@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::python"))]
 //! Discriminator narration must follow the final classification, not oracle rank.
 
 use super::super::owners_tests::{extract_owners, extract_tests};

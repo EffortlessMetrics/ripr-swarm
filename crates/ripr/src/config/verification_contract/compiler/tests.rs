@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "config"))]
 use super::*;
 use crate::config::{TestHarnessAdapter, TestHarnessKind, TestHarnessRegistration};
 use std::collections::BTreeSet;

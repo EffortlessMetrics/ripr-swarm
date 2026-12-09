@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::python"))]
 //! Tests for the doctest oracle (RIPR-SPEC-0238 rule 26, #9619). Negatives
 //! come first: each states a way an example could be mistaken for an oracle
 //! that notices the edit.

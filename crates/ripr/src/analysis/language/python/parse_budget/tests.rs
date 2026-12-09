@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::python"))]
 use super::super::source_facts::extract_source_facts;
 use super::{MAX_PYTHON_PARSE_NESTING_DEPTH, MAX_PYTHON_PARSE_TREE_DEPTH, nesting_budget_reason};
 use std::path::Path;

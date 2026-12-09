@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::facts"))]
 use super::{SECONDARY_PASS, SecondaryPassGuard, repeats_earlier_warning};
 
 fn held() -> bool {

@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "output"))]
 use super::{
     CheckOutputSuppressedFinding, ReviewCommentsSuppression, check_output_suppressed_findings,
 };

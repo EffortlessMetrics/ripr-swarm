@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::diff"))]
 use super::strip_hunk_section_headings;
 
 fn stripped(patch: &[u8]) -> Vec<u8> {

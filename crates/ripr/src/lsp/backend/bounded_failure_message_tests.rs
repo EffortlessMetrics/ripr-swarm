@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "lsp"))]
 use super::{analysis_failure_shown_message, bounded_failure_message};
 
 /// A workspace that is not a Git work tree: the shown warning must keep

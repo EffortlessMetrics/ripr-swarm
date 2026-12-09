@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "app"))]
 use super::{write_diff_under, write_temporary_diff_file};
 use std::path::{Path, PathBuf};
 

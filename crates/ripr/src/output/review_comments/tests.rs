@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "output"))]
 use super::publish_plan::reason_for;
 use super::render::{
     gap_record_proposed_target, gap_record_related_test, push_analysis_scope_summary,

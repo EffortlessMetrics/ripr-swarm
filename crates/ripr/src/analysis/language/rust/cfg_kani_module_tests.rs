@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::rust"))]
 //! #13736: code in a module gated by an exact `#[cfg(kani)]` is verification
 //! source. Only the Kani verifier compiles it, so a changed helper there seeds
 //! no production probe and the run discloses the change as

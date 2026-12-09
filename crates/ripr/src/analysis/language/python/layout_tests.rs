@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::python"))]
 //! Project-relative module names (`related_tests::apply_project_module_names`),
 //! established end to end through `analyze_diff`: a module of a nested Python
 //! project is imported by its project-relative name (`from core import limit`

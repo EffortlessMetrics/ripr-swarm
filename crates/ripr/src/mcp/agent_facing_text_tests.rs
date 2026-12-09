@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "mcp"))]
 //! Agent-facing MCP prose must not leak internal issue or ADR references (#11570 item 7).
 
 use super::gaps::{GapItem, RepairReadiness, test_finding};

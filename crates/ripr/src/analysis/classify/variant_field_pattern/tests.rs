@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::classify::variant_field_pattern"))]
 use super::*;
 
 const OWNER: &str = "pub fn parse_num(s: &str) -> Result<u32, ParseError> {

@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::test_grip_evidence"))]
 use super::{mentions_identifier, owner_result_locals};
 
 fn pins<'a>(

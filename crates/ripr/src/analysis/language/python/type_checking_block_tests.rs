@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::python"))]
 //! Tests for type-checking-only blocks (#14156): a changed line in the body
 //! of `if TYPE_CHECKING:` never runs, so it is not a behavior probe.
 

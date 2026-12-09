@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::diff"))]
 use std::path::{Path, PathBuf};
 
 use super::{parse_bounded_lines, parse_bounded_lines_scoped};

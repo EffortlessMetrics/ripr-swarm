@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::classify::builder_override"))]
 use super::*;
 use crate::domain::{OracleKind, OracleStrength};
 use std::path::PathBuf;

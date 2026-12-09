@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "cli"))]
 use super::*;
 
 pub(super) fn args(values: &[&str]) -> Vec<String> {

@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "cli"))]
 use super::before_phase_stdout;
 use crate::output::agent_seam_packets::BeforePhaseAttemptContinuation;
 

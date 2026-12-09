@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::python"))]
 use super::super::assertion_selection::PythonAssertionFocus;
 use super::super::owners_tests::{extract_owners, extract_tests};
 use super::super::probe_shape::classify_probe_shape;

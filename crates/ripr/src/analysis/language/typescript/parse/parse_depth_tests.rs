@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::typescript"))]
 #[test]
 fn unmodeled_producers_carry_a_discriminator_not_established_basis() {
     use crate::domain::ConfidenceCap;

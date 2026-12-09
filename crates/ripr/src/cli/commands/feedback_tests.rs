@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "cli"))]
 use super::*;
 use crate::app::feedback::FEEDBACK_DIRECTORY;
 use std::fs;

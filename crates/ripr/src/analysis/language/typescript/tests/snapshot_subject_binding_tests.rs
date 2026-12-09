@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::typescript"))]
 //! RIPR-SPEC-0258 rule 3 (#12465): on an effect seam a snapshot confirms only
 //! when its asserted subject is the whole result of the owner call (a free
 //! function, or a method on a receiver the test constructs from the owner's

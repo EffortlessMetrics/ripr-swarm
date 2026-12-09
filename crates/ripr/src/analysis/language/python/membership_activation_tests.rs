@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::python"))]
 //! Pins for the literal-collection membership member rule (#15632).
 //!
 //! An edit to the members of `val in (...)` credits `exposed` only when a

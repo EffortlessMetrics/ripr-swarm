@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::python"))]
 //! Tests for the numeric-literal arithmetic gate (#16973): a changed literal
 //! inside arithmetic over the owner's parameters is discriminated only by an
 //! input the two expressions evaluate differently.

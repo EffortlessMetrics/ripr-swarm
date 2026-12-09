@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::typescript"))]
 //! A message-only `throw` change on a later line of a multi-line
 //! replacement reads its own old line, so the RIPR-SPEC-0243 rule 4 guard
 //! sees both messages (#7524). Before, only the first added line of a

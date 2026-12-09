@@ -1,3 +1,4 @@
+#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::python"))]
 //! A namespace writer inside a test body runs after every decorator was
 //! applied, so it does not unsettle the parametrize argnames of other tests
 //! in the module (#11018). An undecorated helper nothing names at module scope is the same
