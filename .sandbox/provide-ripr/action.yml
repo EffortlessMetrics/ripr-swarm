@@ -1,0 +1,17 @@
+name: 'Sandbox: provide unreleased ripr 0.11.0'
+description: >-
+  SANDBOX ONLY. ripr 0.11.0 has no release archives yet, so this downloads the
+  binary the sandbox build branch built from ripr-swarm c70f38ef and puts it on
+  PATH. The ripr-check action then finds "ripr 0.11.0 is already on PATH",
+  which is the only difference from a real 0.11.0 adopter.
+runs:
+  using: composite
+  steps:
+    - uses: actions/download-artifact@v4
+      with:
+        name: ripr-linux-x64
+        path: ${{ runner.temp }}/ripr-prebuilt
+        run-id: 48217508317
+        github-token: ${{ github.token }}
+    - shell: bash
+      run: chmod +x "$RUNNER_TEMP/ripr-prebuilt/ripr" && echo "$RUNNER_TEMP/ripr-prebuilt" >> "$GITHUB_PATH"
