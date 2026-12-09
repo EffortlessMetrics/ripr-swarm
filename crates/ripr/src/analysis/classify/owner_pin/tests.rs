@@ -997,7 +997,9 @@ fn trait_method_needs_its_trait_imported_from_the_workspace() {
     for imports in [
         "use demo::TryGetError;",
         "use other_crate::{Buf, TryGetError};",
-        "use demo::*;",
+        // A glob of a module that does not hold the trait delivers nothing.
+        "use demo::helpers::*;",
+        "use other_crate::*;",
     ] {
         let tests = BUF_TESTS.replace("use demo::{Buf, TryGetError};", imports);
         let index = index(&[(LIB, BUF_LIB), (TESTS, &tests)]);
@@ -1014,6 +1016,9 @@ fn trait_method_needs_its_trait_imported_from_the_workspace() {
     for imports in [
         "use demo::Buf as _;\nuse demo::TryGetError;",
         "use ::demo::{Buf, TryGetError};",
+        // #17762: a glob of the owner crate's root delivers a trait declared
+        // at the top level of its root file.
+        "use demo::*;",
     ] {
         let tests = BUF_TESTS.replace("use demo::{Buf, TryGetError};", imports);
         let index = index(&[(LIB, BUF_LIB), (TESTS, &tests)]);
@@ -1022,6 +1027,62 @@ fn trait_method_needs_its_trait_imported_from_the_workspace() {
             .unwrap_or_default();
         assert_eq!(admitted.len(), 1, "{imports}: {admitted:?}");
     }
+}
+
+const SHAPE_LIB: &str = r#"pub struct W(pub i32);
+pub struct V(pub i32);
+pub trait T2 {
+    fn a(&self, o: i32) -> i32;
+}
+impl T2 for W {
+    fn a(&self, o: i32) -> i32 {
+        (self.0 & o) - ((self.0 ^ o) >> 1)
+    }
+}
+impl T2 for V {
+    fn a(&self, o: i32) -> i32 {
+        self.0 + o
+    }
+}
+"#;
+const SHAPE_CHANGED: &str = "(self.0 & o) - ((self.0 ^ o) >> 1)";
+
+fn shape_admitted(lib: &str, tests: &str) -> Vec<String> {
+    let index = index(&[(LIB, lib), (TESTS, tests)]);
+    establish(&index, "a", SHAPE_CHANGED)
+        .map(|pin| admitted_texts(&index, &pin))
+        .unwrap_or_default()
+}
+
+#[test]
+fn trait_impl_method_pinned_through_a_crate_root_glob_import() {
+    // #17762: the same call shape pins an inherent method with no import, and
+    // the owner crate's glob delivers a root-level trait the same way.
+    let tests = "use demo::*;\n#[test]\nfn pins() {\n    assert_eq!(W(14).a(16), 15);\n}\n";
+    assert_eq!(shape_admitted(SHAPE_LIB, tests).len(), 1);
+}
+
+#[test]
+fn crate_root_glob_trait_pin_stays_bound_to_the_owner_receiver_type() {
+    // Negative controls: the other implementor's receiver, an unreadable
+    // receiver and a trait the glob does not deliver admit nothing.
+    for body in [
+        "assert_eq!(V(14).a(16), 30);",
+        "let r = make();\n    assert_eq!(r.a(16), 17);",
+    ] {
+        let tests = format!("use demo::*;\n#[test]\nfn pins() {{\n    {body}\n}}\n");
+        assert!(shape_admitted(SHAPE_LIB, &tests).is_empty(), "{body}");
+    }
+    let tests = "use demo::*;\n#[test]\nfn pins() {\n    assert_eq!(W(14).a(16), 15);\n}\n";
+    // A trait declared in a submodule is not delivered by the root glob.
+    let nested = SHAPE_LIB.replace(
+        "pub trait T2 {\n    fn a(&self, o: i32) -> i32;\n}\n",
+        "pub mod inner {\n    pub trait T2 {\n        fn a(&self, o: i32) -> i32;\n    }\n}\n",
+    );
+    assert!(shape_admitted(&nested, tests).is_empty());
+    // A second trait of the same name makes the glob's delivery ambiguous.
+    let twin = format!("{SHAPE_LIB}\npub mod other {{\n    pub trait T2 {{}}\n}}\n");
+    assert!(shape_admitted(&twin, tests).is_empty());
 }
 
 #[test]
