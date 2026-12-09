@@ -16,11 +16,19 @@
 //! the owner and every table it reads unchanged. That shape is evaluated in
 //! the extended grammar of `const_flow::expr`.
 //!
+//! #17825: a binding that is exactly one field value of a struct-literal
+//! tail (`Pair { high, low }`) is read the same way, when the struct is a
+//! same-file `#[derive(PartialEq)]` struct of integer, `bool` and `&str`
+//! fields and the test sits where the file's own items are in scope. A
+//! `&[u8; N]` parameter is a byte table the test passes: a byte string or a
+//! same-file table named in the call.
+//!
 //! Nothing here approximates. A transform tail, a rebound binding, a
 //! preceding early exit, a foreign same-name import, a renamed binding, a
 //! non-literal expectation or an unreadable helper ends in `None`, and the
 //! caller keeps `static_unknown`.
 
+use self::aggregate::{name_redeclared, struct_declaration, test_reads_file_items};
 use super::const_flow::expr::{
     Expr, Machine, Reader, Ty, Value, inline_helpers, parse_assertion, parse_assertion_extended,
     parse_expression, parse_expression_extended, parse_fn_header, parse_fn_header_extended,
@@ -30,13 +38,16 @@ use super::const_flow::{mentions_call, module_scopes};
 use crate::analysis::diff::ChangedFile;
 use crate::analysis::facts::{FunctionImplContext, FunctionSourceRole, FunctionSummary};
 use crate::analysis::language::{changed_let_binding, mask_rust_comments_and_strings};
-use crate::analysis::probes::{ReturnFlowKind, resolve_changed_binding_return};
+use crate::analysis::probes::{
+    ReturnFlowKind, resolve_changed_binding_return, struct_literal_fields, tuple_literal_elements,
+};
 use crate::analysis::rust_index::{RustIndex, TestSummary, find_file_facts};
 use crate::domain::Probe;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Related tests evaluated per owner. Past it the flow is unread rather
-/// than sampled.
+/// Related tests that call the owner themselves, evaluated per owner. Past
+/// it the flow is unread rather than sampled. A test that reaches the owner
+/// only through another function is set aside and not counted (#17825).
 const TEST_LIMIT: usize = 8;
 
 /// What evaluating the related tests under the old and new initializer showed.
@@ -61,6 +72,8 @@ pub(in crate::analysis) struct BindingReturnFlowDetail {
     pub tests_evaluated: usize,
     /// The binding is one element of a tuple-literal tail (#17430).
     pub tuple_element: bool,
+    /// The binding is one field value of a struct-literal tail (#17825).
+    pub struct_field: bool,
 }
 
 /// What the tuple-element reading (#17430) needs beyond the owner: the
@@ -92,13 +105,15 @@ pub(in crate::analysis) fn evaluate_binding_return_flow(
     if !matches!(owner.impl_context, FunctionImplContext::Free)
         || functions_named(&owner.name) != 1
         || tests.is_empty()
-        || tests.len() > TEST_LIMIT
     {
         return None;
     }
     let flow = evaluated_binding_return(probe, owner)?;
     let tuple_element = flow.kind == ReturnFlowKind::TupleElement;
-    let (header_name, params) = if tuple_element {
+    let struct_field = flow.kind == ReturnFlowKind::StructField;
+    // Both aggregate tails are read in the extended grammar.
+    let aggregate = tuple_element || struct_field;
+    let (header_name, params) = if aggregate {
         parse_fn_header_extended(&owner.body)?
     } else {
         parse_fn_header(&owner.body)?
@@ -116,15 +131,18 @@ pub(in crate::analysis) fn evaluate_binding_return_flow(
         return None;
     }
     let helper_readers = helper_readers(owner, helpers, functions_named)?;
-    let (old_body, new_body) = if tuple_element {
+    let mut aggregate_return = None;
+    let (old_body, new_body) = if aggregate {
         let context = tuple_context?;
         let old_init = parse_expression_extended(old_init)?;
         let new_init = parse_expression_extended(new_init)?;
-        let tuple = TupleReturn::read(probe, owner, &params, &flow, context)?;
-        (
-            inline_helpers(&tuple.with_element(old_init), &helper_readers)?,
-            inline_helpers(&tuple.with_element(new_init), &helper_readers)?,
-        )
+        let tuple = AggregateReturn::read(probe, owner, &params, &flow, context)?;
+        let bodies = (
+            inline_helpers(&tuple.with_element(old_init)?, &helper_readers)?,
+            inline_helpers(&tuple.with_element(new_init)?, &helper_readers)?,
+        );
+        aggregate_return = Some((tuple, context));
+        bodies
     } else {
         (
             inline_helpers(&parse_expression(old_init)?, &helper_readers)?,
@@ -162,7 +180,9 @@ pub(in crate::analysis) fn evaluate_binding_return_flow(
 
     let mut first_seen: Option<BindingReturnFlowDetail> = None;
     let mut failing: Option<BindingReturnFlowDetail> = None;
-    for test in tests {
+    // Tests that reach the owner only through another function (#17825).
+    let mut indirect = 0usize;
+    for (tests_seen, test) in (1usize..).zip(tests) {
         if super::reveal::file_imports_foreign_callee_name(&test.body, owner_name, crate_names) {
             return None;
         }
@@ -172,7 +192,7 @@ pub(in crate::analysis) fn evaluate_binding_return_flow(
             if !mentions_call(&oracle.text, owner_name) {
                 continue;
             }
-            let assertion = if tuple_element {
+            let assertion = if aggregate {
                 parse_assertion_extended(&oracle.text)?
             } else {
                 parse_assertion(&oracle.text)?
@@ -184,6 +204,14 @@ pub(in crate::analysis) fn evaluate_binding_return_flow(
             {
                 return None;
             }
+            // The expectation is judged as written; only then may a same-file
+            // table the test names stand for its bytes.
+            let assertion = match &aggregate_return {
+                Some((aggregate, context)) => {
+                    aggregate.assertion_in_test(assertion, owner, test, *context)?
+                }
+                None => assertion,
+            };
             if !before_machine.holds(&assertion)? {
                 return None;
             }
@@ -206,6 +234,7 @@ pub(in crate::analysis) fn evaluate_binding_return_flow(
                     .unwrap_or_default(),
                 tests_evaluated: 0,
                 tuple_element,
+                struct_field,
             };
             if first_seen.is_none() {
                 first_seen = Some(detail.clone());
@@ -218,18 +247,27 @@ pub(in crate::analysis) fn evaluate_binding_return_flow(
             .body_calls()
             .filter(|call| call.name == owner.name)
             .count();
-        if evaluated == 0 || body_calls != calls_evaluated {
+        // A test that never calls the owner itself is not read. It cannot
+        // undo another test's failing assertion, so it is set aside; it does
+        // keep the flow from being called indistinguishable below.
+        if evaluated == 0 && body_calls == 0 {
+            indirect += 1;
+            continue;
+        }
+        if evaluated == 0 || body_calls != calls_evaluated || tests_seen - indirect > TEST_LIMIT {
             return None;
         }
     }
     let detail = |detail: BindingReturnFlowDetail| BindingReturnFlowDetail {
-        tests_evaluated: tests.len(),
+        tests_evaluated: tests.len() - indirect,
         ..detail
     };
     match (failing, first_seen) {
         (Some(failing), _) => Some(BindingReturnFlow::Discriminated(detail(failing))),
-        (None, Some(first)) => Some(BindingReturnFlow::Indistinguishable(detail(first))),
-        (None, None) => None,
+        (None, Some(first)) if indirect == 0 => {
+            Some(BindingReturnFlow::Indistinguishable(detail(first)))
+        }
+        _ => None,
     }
 }
 
@@ -269,8 +307,9 @@ pub(in crate::analysis) fn same_file_binding_helpers<'a>(
     Some(helpers)
 }
 
-/// The relation this module evaluates: the whole binding, or one element of
-/// a tuple-literal tail. A range-bound flow stays disclosure only.
+/// The relation this module evaluates: the whole binding, one element of a
+/// tuple-literal tail, or one field of a struct-literal tail. A range-bound
+/// flow stays disclosure only.
 fn evaluated_binding_return(
     probe: &Probe,
     owner: &FunctionSummary,
@@ -287,7 +326,7 @@ fn evaluated_binding_return(
     )?;
     matches!(
         flow.kind,
-        ReturnFlowKind::Whole | ReturnFlowKind::TupleElement
+        ReturnFlowKind::Whole | ReturnFlowKind::TupleElement | ReturnFlowKind::StructField
     )
     .then_some(flow)
 }
@@ -317,14 +356,18 @@ fn contains_ident(text: &str, ident: &str) -> bool {
         .any(|part| part == ident)
 }
 
-/// The owner's tuple-literal tail with the changed binding's element left
-/// open, every other element already read.
-struct TupleReturn {
+/// The owner's tuple-literal or struct-literal tail with the changed
+/// binding's element left open, every other element already read.
+struct AggregateReturn {
     elements: Vec<Option<Expr>>,
-    tables: Vec<(String, Expr)>,
+    /// The struct's name and, element by element, each field's name and
+    /// declared type; `None` for a tuple.
+    structure: Option<(String, Vec<(String, Ty)>)>,
+    /// (name, bytes, declaration line).
+    tables: Vec<(String, Expr, usize)>,
 }
 
-impl TupleReturn {
+impl AggregateReturn {
     fn read(
         probe: &Probe,
         owner: &FunctionSummary,
@@ -359,7 +402,27 @@ impl TupleReturn {
             return None;
         }
         let tables = byte_tables(context.file_source, owner, changed)?;
-        let elements = crate::analysis::probes::tuple_literal_elements(&flow.return_expression)?;
+        let (elements, structure) = if flow.kind == ReturnFlowKind::StructField {
+            let (name, fields) = struct_literal_fields(&flow.return_expression)?;
+            let declared = struct_declaration(context.file_source, name, changed)?;
+            // Every declared field is written exactly once, as Rust requires
+            // of a literal with no functional update.
+            let mut typed = Vec::with_capacity(fields.len());
+            for (field, _) in &fields {
+                let ty = declared
+                    .iter()
+                    .find(|(declared_field, _)| declared_field == field)
+                    .map(|(_, ty)| *ty)?;
+                typed.push(((*field).to_string(), ty));
+            }
+            if typed.len() != declared.len() {
+                return None;
+            }
+            let values = fields.iter().map(|(_, value)| *value).collect();
+            (values, Some((name.to_string(), typed)))
+        } else {
+            (tuple_literal_elements(&flow.return_expression)?, None)
+        };
         let mut read = Vec::with_capacity(elements.len());
         for element in elements {
             if element == flow.binding {
@@ -383,24 +446,62 @@ impl TupleReturn {
         }
         Some(Self {
             elements: read,
+            structure,
             tables,
         })
     }
 
     /// The owner's return with the changed binding's initializer in its
     /// element, every table name replaced by its bytes.
-    fn with_element(&self, changed: Expr) -> Expr {
+    fn with_element(&self, changed: Expr) -> Option<Expr> {
         let tables: BTreeMap<&str, &Expr> = self
             .tables
             .iter()
-            .map(|(name, expr)| (name.as_str(), expr))
+            .map(|(name, expr, _)| (name.as_str(), expr))
             .collect();
-        Expr::Tuple(
-            self.elements
-                .iter()
-                .map(|element| element.as_ref().unwrap_or(&changed).substitute(&tables))
-                .collect(),
-        )
+        let elements = self
+            .elements
+            .iter()
+            .map(|element| element.as_ref().unwrap_or(&changed).substitute(&tables));
+        match &self.structure {
+            Some((name, fields)) => Expr::structure(
+                name.clone(),
+                fields
+                    .iter()
+                    .zip(elements)
+                    .map(|((field, ty), value)| (field.clone(), value, Some(*ty)))
+                    .collect(),
+            ),
+            None => Some(Expr::Tuple(elements.collect())),
+        }
+    }
+
+    /// The assertion as the test's scope reads it. A test in the owner's
+    /// file, at the top level or in a direct child module that glob-imports
+    /// its parent, names the file's own items: a byte table it passes stands
+    /// for its bytes there. A struct flow is read nowhere else, because the
+    /// expected literal's type name must be the owner's struct. `None` when
+    /// the struct flow's test is anywhere else.
+    fn assertion_in_test(
+        &self,
+        assertion: super::const_flow::expr::Assertion,
+        owner: &FunctionSummary,
+        test: &TestSummary,
+        context: TupleFlowContext<'_>,
+    ) -> Option<super::const_flow::expr::Assertion> {
+        let reads_file_items =
+            test.file == owner.file && test_reads_file_items(context.file_source, test.start_line);
+        if !reads_file_items {
+            return self.structure.is_none().then_some(assertion);
+        }
+        let masked = mask_rust_comments_and_strings(context.file_source);
+        let tables: BTreeMap<&str, &Expr> = self
+            .tables
+            .iter()
+            .filter(|(name, _, line)| !name_redeclared(&masked, name, *line))
+            .map(|(name, expr, _)| (name.as_str(), expr))
+            .collect();
+        Some(assertion.substitute(&tables))
     }
 }
 
@@ -472,7 +573,7 @@ fn byte_tables(
     source: &str,
     owner: &FunctionSummary,
     changed: &ChangedFile,
-) -> Option<Vec<(String, Expr)>> {
+) -> Option<Vec<(String, Expr, usize)>> {
     let owner_line = source.lines().nth(owner.start_line.checked_sub(1)?)?;
     if owner_line.starts_with(char::is_whitespace) {
         return None;
@@ -540,7 +641,7 @@ fn byte_tables(
         }) {
             continue;
         }
-        tables.push((name, expr.clone()));
+        tables.push((name, expr.clone(), *line));
     }
     Some(tables)
 }
@@ -570,6 +671,8 @@ fn helper_readers(
     }
     Some(readers)
 }
+
+mod aggregate;
 
 #[cfg(test)]
 mod tests;
