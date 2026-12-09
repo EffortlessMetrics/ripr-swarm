@@ -67,6 +67,29 @@ impl Subject {
         }
         String::from_utf8(output.stdout).map_err(|e| e.to_string())
     }
+    fn readiness(&self) -> Result<serde_json::Value, String> {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
+            .args([
+                "check",
+                "--quiet",
+                "--format",
+                "repo-exposure-json",
+                "--root",
+            ])
+            .arg(&self.0)
+            .output()
+            .map_err(|error| error.to_string())?;
+        if !output.status.success() {
+            return Err(String::from_utf8_lossy(&output.stderr).into_owned());
+        }
+        let report: serde_json::Value =
+            serde_json::from_slice(&output.stdout).map_err(|error| error.to_string())?;
+        report["limitations"]
+            .as_array()
+            .and_then(|rows| rows.iter().find_map(|row| row.get("typescript_readiness")))
+            .cloned()
+            .ok_or_else(|| format!("missing readiness in {report}"))
+    }
 }
 
 impl Drop for Subject {
@@ -121,6 +144,46 @@ fn single_runner_script_keeps_the_package_manager_fallback() -> Result<(), Strin
     let json = subject.check_json()?;
     if !json.contains("pnpm test -- test/size.test.js") {
         return Err(format!("expected the pnpm fallback in: {json}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn readiness_counts_registered_node_suites_under_a_dispatcher() -> Result<(), String> {
+    let subject = Subject::create("pnpm run /^test:/", NODE_TEST_JS)?;
+    let one = subject.readiness()?;
+    assert_eq!(one["runner_status"], "resolved");
+    assert_eq!(one["verify_command_count"], 1);
+    assert!(
+        subject
+            .check_json()?
+            .contains("node --test test/size.test.js")
+    );
+    std::fs::write(
+        subject.0.join("test/other.test.js"),
+        format!("/*\nimport {{ test }} from 'node:test';\n*/\nimport {{ mock }} from 'node:test';\n{UVU_TEST_JS}"),
+    ).map_err(|error| error.to_string())?;
+    let mixed = subject.readiness()?;
+    assert_eq!(mixed["runner_status"], "partial");
+    assert_eq!(mixed["test_file_count"], 2);
+    assert_eq!(mixed["verify_command_count"], 1);
+    Ok(())
+}
+
+#[test]
+fn quoted_runner_pattern_accepts_the_file_but_a_trailing_pipeline_does_not() -> Result<(), String> {
+    for (script, count) in [
+        ("node scripts/runner.cjs -t 'a|b'", 1),
+        ("node scripts/runner.cjs -t 'a|b'|cat", 0),
+    ] {
+        let subject = Subject::create(script, UVU_TEST_JS)?;
+        assert_eq!(
+            subject
+                .check_json()?
+                .contains("pnpm test -- test/size.test.js"),
+            count == 1
+        );
+        assert_eq!(subject.readiness()?["verify_command_count"], count);
     }
     Ok(())
 }

@@ -192,6 +192,13 @@ pnpm test -- <file>
 yarn test <file>
 ```
 
+For JavaScript suites under a dispatcher or a chained script, a registration
+through `node:test` supports `node --test <file>`. A finding uses the related
+test's registration. Workspace readiness counts the file once when it finds
+a registered test with the same runner evidence. A quoted pattern such as
+`'a|b'` remains an argument to a single runner; an unquoted pipeline or
+command separator prevents the package-script file fallback (#17146).
+
 A framework binary installed as a devDependency lives in
 `node_modules/.bin`, which is not on `PATH`, so `<launch>` is the resolved
 package runner's local-binary launcher: `npx --no-install` (npm, or no

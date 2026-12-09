@@ -390,13 +390,12 @@ fn manifest_test_script_cannot_forward_file(pkg_json: &str) -> bool {
 }
 
 fn test_script_cannot_forward_file(script: &str) -> bool {
-    if ["&&", "||", ";", "|"]
-        .iter()
-        .any(|sep| script.contains(sep))
-    {
+    let Some(words) =
+        crate::agent::loop_commands::tokenize_command_words(script, &[';', '|', '&', '\n', '\r'])
+    else {
         return true;
-    }
-    let mut tokens = script.split_whitespace();
+    };
+    let mut tokens = words.iter().map(|(word, _)| word.as_str());
     let Some(first) = tokens.next() else {
         return false;
     };
@@ -423,22 +422,54 @@ fn test_script_cannot_forward_file(script: &str) -> bool {
 /// `node:test`, or registers through a harness global, is not a `node:test`
 /// suite. Only `.js`/`.mjs`/`.cjs` files count: a TypeScript file needs a
 /// loader (`--import tsx`) that the manifest does not name.
-fn js_test_registered_through_node_test(path: &Path, test_line: usize) -> bool {
+fn js_test_registered_through_node_test(path: &Path, test_line: Option<usize>) -> bool {
     let is_js = path
         .extension()
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| matches!(ext, "js" | "mjs" | "cjs"));
-    if !is_js || test_line == 0 {
+    if !is_js || test_line == Some(0) {
         return false;
     }
     let Ok(text) = read_config_capped(path) else {
         return false;
     };
     let bindings = node_test_registration_bindings(&text);
-    let Some(line) = text.lines().nth(test_line - 1) else {
+    if bindings.is_empty() {
+        return false;
+    }
+    if let Some(line) = test_line {
+        return text
+            .lines()
+            .nth(line - 1)
+            .is_some_and(|line| node_test_registration_line(line, &bindings));
+    }
+    // Readiness counts files. Only examine actual test declarations: a string,
+    // comment or helper that happens to name a Node binding is not a suite.
+    let tests = super::tests_extract::extract_tests(path, &text);
+    let Some(first) = tests.first() else {
         return false;
     };
-    node_test_registration_line(line, &bindings)
+    let bindings = bindings
+        .into_iter()
+        .filter(|name| {
+            let local = name.split('.').next().unwrap_or(name.as_str());
+            first.imports_in_file.iter().any(|import| {
+                import.source == "node:test"
+                    && import.local == local
+                    && (import.namespace
+                        || import.imported.as_deref().is_none_or(|name| {
+                            name == "default" || NODE_TEST_REGISTRATIONS.contains(&name)
+                        }))
+            })
+        })
+        .collect::<Vec<_>>();
+    let lines = text.lines().collect::<Vec<_>>();
+    tests.iter().any(|test| {
+        test.line
+            .checked_sub(1)
+            .and_then(|index| lines.get(index))
+            .is_some_and(|line| node_test_registration_line(line, &bindings))
+    })
 }
 
 /// Whether the call that opens `line` names one of `bindings`
@@ -458,10 +489,11 @@ fn node_test_registration_line(line: &str, bindings: &[String]) -> bool {
     !callee.is_empty() && bindings.iter().any(|binding| binding == callee)
 }
 
+const NODE_TEST_REGISTRATIONS: [&str; 4] = ["test", "it", "describe", "suite"];
+
 /// The local names a JavaScript file binds to `node:test`'s registration
 /// functions, read from single-line `import` and `require` statements.
 fn node_test_registration_bindings(text: &str) -> Vec<String> {
-    const REGISTRATION: [&str; 4] = ["test", "it", "describe", "suite"];
     let mut bindings = Vec::new();
     for line in text.lines() {
         let line = line.trim();
@@ -498,14 +530,18 @@ fn node_test_registration_bindings(text: &str) -> Vec<String> {
         if let Some(namespace) = default.strip_prefix("* as ") {
             let namespace = namespace.trim();
             bindings.extend(
-                REGISTRATION
+                NODE_TEST_REGISTRATIONS
                     .iter()
                     .map(|name| format!("{namespace}.{name}")),
             );
         } else if !default.is_empty() {
             // The default export is `test`; `test.it` and friends alias it.
             bindings.push(default.to_string());
-            bindings.extend(REGISTRATION.iter().map(|name| format!("{default}.{name}")));
+            bindings.extend(
+                NODE_TEST_REGISTRATIONS
+                    .iter()
+                    .map(|name| format!("{default}.{name}")),
+            );
         }
         for spec in named.into_iter().flat_map(|named| named.split(',')) {
             let spec = spec.trim();
@@ -516,7 +552,7 @@ fn node_test_registration_bindings(text: &str) -> Vec<String> {
                 .map_or((spec, spec), |(imported, local)| {
                     (imported.trim(), local.trim())
                 });
-            if REGISTRATION.contains(&imported) && !local.is_empty() {
+            if NODE_TEST_REGISTRATIONS.contains(&imported) && !local.is_empty() {
                 bindings.push(local.to_string());
             }
         }
@@ -1030,7 +1066,7 @@ pub(crate) fn verify_command_for_discovery(
 pub(crate) fn verify_command_for_test_file(
     discovery: &PackageDiscovery,
     test_file: &Path,
-    test_line: usize,
+    test_line: Option<usize>,
     root: &Path,
 ) -> Option<String> {
     if discovery.framework_hint.is_none()

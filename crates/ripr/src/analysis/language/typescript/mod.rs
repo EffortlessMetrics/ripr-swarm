@@ -1720,7 +1720,7 @@ impl TypeScriptAdapter {
                         verify_command_for_test_file(
                             &pkg_discovery,
                             &best_test.file,
-                            best_test.line,
+                            Some(best_test.line),
                             &options.root,
                         )
                     });
