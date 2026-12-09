@@ -1,0 +1,4 @@
+[[extend]]
+id = "RIPR-SPEC-0092"
+code = ["xtask/src/python_judged_panel_replay.rs"]
+tests = ["xtask/src/python_judged_panel_replay.rs::tests::replay_materializes_row_and_runs_real_check_end_to_end"]
