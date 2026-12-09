@@ -161,11 +161,7 @@ pub(super) fn evidence(
     } else if unknown {
         (BoundaryActivation::UnreadInput, None, "Static analysis could not establish whether an assertion distinguishes the two branch results".into())
     } else if old.left == old.right
-        || literal(yes)
-            .zip(literal(no))
-            .and_then(|(a, b)| equal(&a, &b))
-            == Some(true)
-        || matches!((yes, no), (Expr::Name(a), Expr::Name(b)) if a.id == b.id)
+        || same_return(yes, no)
         || py::connective_swap::compare(new.left, direction, new.right) == Some(false)
     {
         (BoundaryActivation::Missing, None, "The strict comparison cannot select a distinguishing input for these operands and return values".into())
@@ -233,6 +229,43 @@ fn pinned_value<'a>(
     })
 }
 
+/// Compare the pure return forms the reader understands without source
+/// offsets or quote style. Interpolated bools and integers format differently
+/// even when their raw Python values compare equal.
+fn same_return(left: &Expr, right: &Expr) -> bool {
+    fn same_scalar(left: &Expr, right: &Expr) -> bool {
+        match (left, right) {
+            (Expr::Name(a), Expr::Name(b)) => a.id == b.id,
+            _ => literal(left)
+                .zip(literal(right))
+                .is_some_and(|(a, b)| a == b),
+        }
+    }
+
+    match (left, right) {
+        (Expr::JoinedStr(a), Expr::JoinedStr(b)) => {
+            a.values.len() == b.values.len()
+                && a.values.iter().zip(&b.values).all(|(x, y)| match (x, y) {
+                    (Expr::FormattedValue(x), Expr::FormattedValue(y)) => {
+                        x.format_spec.is_none()
+                            && y.format_spec.is_none()
+                            && x.conversion == ast::ConversionFlag::None
+                            && y.conversion == ast::ConversionFlag::None
+                            && same_scalar(&x.value, &y.value)
+                    }
+                    _ => same_scalar(x, y),
+                })
+        }
+        (Expr::Name(a), Expr::Name(b)) => a.id == b.id,
+        _ => {
+            literal(left)
+                .zip(literal(right))
+                .and_then(|(a, b)| equal(&a, &b))
+                == Some(true)
+        }
+    }
+}
+
 fn equal(left: &Value, right: &Value) -> Option<bool> {
     // Python compares bools numerically against ints; strings compare by their decoded value.
     match (left, right) {
@@ -273,4 +306,28 @@ fn return_value(expr: &Expr, row: &CallRow) -> Option<Value> {
         }
     }
     Some(Value::Str(out))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formatted_returns_compare_the_actual_fields_and_their_types() -> Result<(), String> {
+        for (left, right, identical) in [
+            ("f'{n}{unit}'", "f\"{n}{unit}\"", true),
+            ("f'prefix {n}'", "f'prefix {n}'", true),
+            ("f'{n}{unit}'", "f'{unit}{n}'", false),
+            ("f'{True}'", "f'{1}'", false),
+            ("True", "1", true),
+        ] {
+            let parse = |s| py::approx_band::parse_expression(s).ok_or("invalid example");
+            assert_eq!(
+                same_return(&parse(left)?, &parse(right)?),
+                identical,
+                "{left} and {right}"
+            );
+        }
+        Ok(())
+    }
 }
