@@ -125,7 +125,7 @@ map is:
 | `ripr rerun --json` | `schema_version` | `ripr-targeted-rerun-v1` |
 | `ripr agent packet` and `ripr check --format agent-seam-packets-json` | `schema_version` | `0.5` |
 | `ripr agent brief` | `schema_version` | `0.2` |
-| `ripr agent receipt` | `schema_version` | `0.5` |
+| `ripr agent receipt` (published as `schemas/ripr/agent-receipt.schema.json`) | `schema_version` | `0.5` |
 | `ripr agent verify` | `schema_version` | `0.3` |
 | `ripr agent repair --seam-id <id> --phase before --json` and `ripr repair --json` (#11584) start stdout (`agent-packet.schema.json#/$defs/repair_start`) | `schema_version` | `0.5` |
 | `ripr agent repair --phase after --json` and `ripr continue --json` (#11584) success stdout | `schema_version` | `0.1` |
@@ -174,6 +174,7 @@ records that distinction.
 
 | Published schema | Current version | Version owner and rationale |
 | --- | --- | --- |
+| `schemas/ripr/agent-receipt.schema.json` | `0.5` | `crates/ripr/src/output/agent_receipt.rs` (`AGENT_RECEIPT_SCHEMA_VERSION`); agent receipt (`ripr agent receipt --json` and the `target/ripr/reports/agent-receipt.json` the after phase of `ripr agent repair` writes), including the seam and gap-bound repair-attempt members
 | `schemas/ripr/agent-status.schema.json` | `0.1` | `crates/ripr/src/app/agent_status.rs`; agent status inventory (`ripr agent status --json`; the `--attempt` document is separate) |
 | `schemas/ripr/cache-export.schema.json` | `0.1` | `crates/ripr/src/analysis/seam_cache/export.rs`; cache export success report (`ripr cache export`) |
 | `schemas/ripr/cache-status.schema.json` | `0.3` | `crates/ripr/src/cli/commands/cache.rs`; cache status report (`ripr cache status --json`) |
@@ -10848,6 +10849,16 @@ generation, LSP refresh, or cache warm-up. It reads the supplied `agent verify`
 JSON after validating that path resolves under `--root`, then reads and hashes
 the `inputs.before` and `inputs.after` snapshot artifacts named by the verify
 JSON after validating those paths also resolve under `--root`.
+
+The document is published as
+[`schemas/ripr/agent-receipt.schema.json`](../schemas/ripr/agent-receipt.schema.json)
+(#17458). The schema closes every object and ties `status` to
+`analysis_outcome_status`, the outcome and its error to that status, and
+`provenance.movement`, `summary.receipt_state`, `summary.next_action.kind` and
+the one-sided class fields to `seam.change`. Its `analysis_outcome`
+definitions are a copy of the check schema's, and a test holds the two equal.
+`crates/ripr/tests/agent_receipt_json_schema.rs` validates real receipts
+against it.
 
 JSON shape:
 

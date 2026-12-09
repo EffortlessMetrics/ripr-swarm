@@ -164,6 +164,35 @@ pub(crate) const VERIFICATION_CORPUS_BINDINGS: &[Binding] = &[
         )],
     },
     Binding {
+        schema_path: "schemas/ripr/agent-receipt.schema.json",
+        pointer: None,
+        corpus: Corpus::Authority(
+            "narrower authority: issued_agent_receipts_conform_to_the_published_schema in crates/ripr/tests/agent_receipt_json_schema.rs validates real receipts from ripr agent receipt for the improved, unchanged, new and resolved buckets and the complete, incomplete, missing and invalid producer outcomes, and from seam and gap-bound ripr agent repair attempts, and published_receipt_schema_rejects_documents_it_forbids is the negative experiment; receipts name the host's root and carry a wall-clock generated_at, so the committed captures are portable edge fixtures",
+        ),
+        edge_fixtures: &[
+            "tests/fixtures/verification/ripr/agent-receipt.valid.json",
+            "tests/fixtures/verification/ripr/agent-receipt-gap-bound.valid.json",
+            "tests/fixtures/verification/ripr/agent-receipt-incomplete.valid.json",
+            "tests/fixtures/verification/ripr/agent-receipt-invalid.valid.json",
+            "tests/fixtures/verification/ripr/agent-receipt-missing-outcome.valid.json",
+            "tests/fixtures/verification/ripr/agent-receipt-new-gap.valid.json",
+        ],
+        excluded: &[
+            (
+                "fixtures/boundary_gap/expected/assistant-loop-health/regressed/agent-receipt.json",
+                "hand-written assistant-loop-health stimulus: it has no `verification.status` or `seam.guidance_note`, a `receipt_movement_regressed` state no producer emits, and placeholder digests and timestamps; not ripr output",
+            ),
+            (
+                "fixtures/boundary_gap/expected/editor-agent-loop/agent-receipt.json",
+                "normalized golden: digests, the timestamp and the outcome error are replaced by `<sha256>`, `<generated_at>` and `<analysis_outcome_error>` placeholders, which the published patterns refuse",
+            ),
+            (
+                "fixtures/boundary_gap/expected/first-useful-action/unchanged-after-attempt/agent-receipt.json",
+                "normalized golden: the timestamp is replaced by a `<generated_at>` placeholder, which the published pattern refuses",
+            ),
+        ],
+    },
+    Binding {
         schema_path: "schemas/ripr/help.schema.json",
         pointer: None,
         corpus: Corpus::Authority(

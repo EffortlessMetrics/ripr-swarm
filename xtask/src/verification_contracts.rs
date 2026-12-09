@@ -197,6 +197,16 @@ const VERSION_AUTHORITIES: &[(&str, &[VersionProducer])] = &[
         )],
     ),
     (
+        // `ripr agent receipt --json` and the receipt the after phase of
+        // `ripr agent repair` writes to target/ripr/reports/agent-receipt.json.
+        "agent-receipt",
+        &[producer(
+            "crates/ripr/src/output/agent_receipt.rs",
+            "pub(crate) const AGENT_RECEIPT_SCHEMA_VERSION: &str = \"",
+            1,
+        )],
+    ),
+    (
         // `ripr cache status --json`. This versions the status report, not
         // the on-disk cache layers.
         "cache-status",
@@ -797,6 +807,22 @@ const CONTRACTS: &[VerificationContract] = &[
         subject: ContractSubject::Document,
         doc_path: "docs/OUTPUT_SCHEMA.md",
         doc_markers: &["repair_attempts", "missing_commands"],
+    },
+    // Agent receipt (#17458). The fixture is a real receipt from a seam
+    // repair attempt with the host's absolute root replaced by
+    // `/workspace/repo`; the producer-byte authority is
+    // `agent_receipt_json_schema.rs`.
+    VerificationContract {
+        schema_path: "schemas/ripr/agent-receipt.schema.json",
+        schema_pointer: None,
+        fixture_path: "tests/fixtures/verification/ripr/agent-receipt.valid.json",
+        subject: ContractSubject::Document,
+        doc_path: "docs/OUTPUT_SCHEMA.md",
+        doc_markers: &[
+            "edit_cage_verdict",
+            "provenance.limits",
+            "verification.non_claims",
+        ],
     },
     // `ripr cache export` success stdout. The fixture is a capture with the
     // host's absolute export directory replaced by a portable path; the
