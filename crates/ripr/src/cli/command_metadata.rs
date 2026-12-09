@@ -594,10 +594,10 @@ const METADATA: &[CommandMetadata] = &[
         task: "Inspect one change",
         workflows: &["inspect-change", "reports"],
         operation: CommandOperation::WritesArtifacts,
-        cost: CommandCost::Small,
-        effects: READS_ONLY,
+        cost: CommandCost::Workspace,
+        effects: ANALYSIS_RUNNER,
         primary_inputs: &[
-            "saved reports under target/ripr",
+            "the workspace sources under --root (fresh static analysis; reuses the seam cache)",
             "optional imported mutation-calibration JSON",
         ],
         outputs: CommandOutputs {
@@ -2315,7 +2315,7 @@ const METADATA: &[CommandMetadata] = &[
     },
     CommandMetadata {
         id: "cmd:diff",
-        summary: "Analyze the diff between two revisions and write the JSON result to stdout.",
+        summary: "Analyze committed changes between two revisions; human report by default, JSON with --json.",
         task: "Inspect one change",
         workflows: &["inspect-change"],
         operation: CommandOperation::ReadOnly,

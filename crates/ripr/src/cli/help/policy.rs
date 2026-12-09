@@ -9,6 +9,10 @@ Options:
   --mutation-calibration PATH    Optional imported mutation-calibration JSON for calibration availability counts.
   --quiet                        Silence the stderr progress lines (also RIPR_QUIET).
 
+The command analyzes the workspace under --root afresh (reusing the seam cache
+under target/ripr/cache); it does not read earlier reports. Relative --out and
+--out-md paths, and their defaults, are under the current directory.
+
 The evidence-health report is an advisory Lane 1 analyzer-health view. It
 summarizes seam grip classes, missing discriminators, observed values, related
 test confidence, oracle strength, unknown static stages, and optional imported
