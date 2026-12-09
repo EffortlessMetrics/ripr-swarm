@@ -986,10 +986,28 @@ fn workflow_settings_choose_the_sarif_baseline_and_comment_lines() -> TestResult
     let enabled = fixture.render_with(&[], "true", "", "")?;
     let sarif = block(&enabled, "### SARIF and badge status");
     assert!(sarif.starts_with("- Diff SARIF: generated\n- Repo seam SARIF: generated\n- Badge JSON: generated\n- Badge Shields JSON: missing or skipped\n"), "{sarif}");
+    // An uploaded diff SARIF becomes code-scanning review comments that
+    // `RIPR_COMMENT_MODE` does not control; the summary says so.
+    const CODE_SCANNING: &str = "- Code scanning shows each uploaded diff finding on a changed line as a review comment from `github-advanced-security[bot]`, including findings ripr could not judge. `RIPR_COMMENT_MODE` does not control them; set `RIPR_UPLOAD_SARIF` to `\"false\"` in the workflow to stop them.\n";
+    assert!(sarif.contains(CODE_SCANNING), "{sarif}");
     let disabled = fixture.render_with(&[], "false", "", "plan`x")?;
+    let disabled_sarif = block(&disabled, "### SARIF and badge status");
+    assert!(disabled_sarif.starts_with("- SARIF upload: disabled by `RIPR_UPLOAD_SARIF`\n"));
     assert!(
-        block(&disabled, "### SARIF and badge status")
-            .starts_with("- SARIF upload: disabled by `RIPR_UPLOAD_SARIF`\n")
+        !disabled_sarif.contains("Code scanning shows"),
+        "{disabled_sarif}"
+    );
+    // Upload on but no diff SARIF rendered: nothing reaches code scanning.
+    fs::remove_file(fixture.root.join("target/ripr/reports/ripr-findings.sarif"))?;
+    let no_diff = fixture.render_with(&[], "true", "", "")?;
+    let no_diff_sarif = block(&no_diff, "### SARIF and badge status");
+    assert!(
+        no_diff_sarif.starts_with("- Diff SARIF: missing or skipped\n"),
+        "{no_diff_sarif}"
+    );
+    assert!(
+        !no_diff_sarif.contains("Code scanning shows"),
+        "{no_diff_sarif}"
     );
     let comments = block(&disabled, "### PR inline comments");
     assert!(comments.starts_with("- Mode: `plan\\`x`\n- Status: `planned`\n- Counts: publishable=`1`, skipped=`0`, blocked=`0`\n- Safe to publish: `true`\n"), "{comments}");
@@ -2159,6 +2177,35 @@ fn a_run_without_a_pull_request_says_so() -> TestResult {
         "{bare}"
     );
     assert!(!bare.contains("still ran"), "{bare}");
+    Ok(())
+}
+
+/// #17422: the compact pull request page says that the uploaded diff SARIF
+/// becomes code-scanning review comments, which `RIPR_COMMENT_MODE` does not
+/// control. No uploaded diff SARIF, no note.
+#[test]
+fn the_compact_page_names_code_scanning_comments_only_for_an_uploaded_diff_sarif() -> TestResult {
+    const NOTE: &str = "- Code scanning shows each uploaded diff finding on a changed line as a review comment from `github-advanced-security[bot]`";
+    let fixture = Fixture::complete("compact-code-scanning")?;
+    let compact = render_event(&fixture, "pull_request")?;
+    assert!(
+        compact.contains("### Reports in the `ripr-reports` artifact"),
+        "{compact}"
+    );
+    assert_eq!(compact.matches(NOTE).count(), 1, "{compact}");
+    let note = compact.find(NOTE).ok_or("the note is missing")?;
+    let reports = compact
+        .find("### Reports in the `ripr-reports` artifact")
+        .ok_or("the reports heading is missing")?;
+    assert!(note < reports, "{compact}");
+
+    fs::remove_file(fixture.root.join("target/ripr/reports/ripr-findings.sarif"))?;
+    let without = render_event(&fixture, "pull_request")?;
+    assert!(
+        without.contains("### Reports in the `ripr-reports` artifact"),
+        "{without}"
+    );
+    assert!(!without.contains(NOTE), "{without}");
     Ok(())
 }
 
