@@ -4704,6 +4704,15 @@ pub(in crate::analysis) fn repo_seam_arm_selected(
     let selector = selector
         .in_workspace(index, related_tests.iter().map(|test| test.file.as_path()))
         .with_table_rows(related_tests.iter().copied());
+    // #18029: a method owner also reads the UFCS call and a constructor-call
+    // receiver; `arm_reading_test_names_owner` below ties each one to the
+    // owner's own impl type before any call counts.
+    let selector = match super::helper_transfer::impl_self_type(owner) {
+        Some(entry_type) if owner.item.has_self_param => {
+            selector.with_method_call_forms(&entry_type)
+        }
+        _ => selector,
+    };
     // The caller's body cannot establish a receiver inside a borrowed helper.
     // Admit only free-function loans here. Ordinary inline assertions do not
     // need the helper syntax lookup.

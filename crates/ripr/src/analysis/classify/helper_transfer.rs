@@ -1584,17 +1584,71 @@ pub(in crate::analysis) fn receivers_are_entry_type(
         })
         .count();
     let dots: Vec<usize> = masked.match_indices(&needle).map(|(at, _)| at).collect();
-    if dots.is_empty() || dots.len() != mentions {
+    let ufcs = ufcs_call_offsets(&masked, &entry_type, &entry.name);
+    if dots.len() + ufcs.len() != mentions || dots.len() + ufcs.len() == 0 {
         return false;
     }
     let scope = super::owner_pin::OwnerScope::new(&entry.name, entry.start_line, &entry.file);
-    dots.into_iter().all(|dot| {
-        receiver_expression(&masked, dot)
-            .and_then(|receiver| {
-                super::owner_pin::test_receiver_named_type(test, &receiver, scope, index)
-            })
+    let named_entry_type = |receiver: &str| {
+        super::owner_pin::test_receiver_named_type(test, receiver, scope, index)
             .is_some_and(|named| named == entry_type)
+    };
+    dots.into_iter().all(|dot| {
+        receiver_expression(&masked, dot).is_some_and(|receiver| named_entry_type(&receiver))
+    }) && ufcs.into_iter().all(|open| {
+        // #18029: `Type::method(&value, ..)` passes the receiver first; it
+        // must be a value of the entry's own type, as for `value.method(..)`.
+        ufcs_first_argument(&masked, open).is_some_and(|receiver| {
+            named_entry_type(
+                receiver
+                    .trim_start_matches('&')
+                    .trim_start_matches("mut ")
+                    .trim(),
+            )
+        })
     })
+}
+
+/// Offsets of the `(` of every UFCS call `Type::name(` on `masked`, where
+/// `Type` is spelled bare (no path above it: `other::Type::name` may be a
+/// different type).
+fn ufcs_call_offsets(masked: &str, entry_type: &str, name: &str) -> Vec<usize> {
+    let needle = format!("{entry_type}::{name}");
+    let is_path = |ch: char| ch.is_ascii_alphanumeric() || ch == '_' || ch == ':';
+    masked
+        .match_indices(&needle)
+        .filter(|(at, _)| !masked[..*at].chars().next_back().is_some_and(is_path))
+        .filter_map(|(at, _)| {
+            let after = at + needle.len();
+            let rest = &masked[after..];
+            let open = after + (rest.len() - rest.trim_start().len());
+            (masked.as_bytes().get(open) == Some(&b'(')).then_some(open)
+        })
+        .collect()
+}
+
+/// The text of the first top-level argument of the call opened at `open`,
+/// `None` when the call is empty or unbalanced.
+fn ufcs_first_argument(masked: &str, open: usize) -> Option<&str> {
+    let mut depth = 0usize;
+    for (at, byte) in masked.as_bytes().iter().enumerate().skip(open) {
+        match byte {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    let first = masked[open + 1..at].trim();
+                    return (!first.is_empty()).then_some(first);
+                }
+            }
+            b',' if depth == 1 => {
+                let first = masked[open + 1..at].trim();
+                return (!first.is_empty()).then_some(first);
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// The receiver expression ending at the `.` at `dot`: an identifier, or a
