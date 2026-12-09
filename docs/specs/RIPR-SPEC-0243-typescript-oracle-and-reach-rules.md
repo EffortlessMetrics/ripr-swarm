@@ -1207,7 +1207,9 @@ Candidates come from the first non-empty tier:
    reach, observe and discriminate are unknown, the first missing line says
    reach through more than 32 importers was not checked, and the
    discriminate summary and next step say so and offer no repair packet (an
-   empty relation set past the limit is not the confident negative). The
+   empty relation set past the limit is not the confident negative). Its stop
+   reason is unmodeled transitive reach, not an assertion in an unresolved
+   callback (#18376). The
    limit is carried on every changed-line path, deleted lines included. When
    some related tests reach the owner through same-module callers and others
    through other modules' exports, the text names both ("same-module or

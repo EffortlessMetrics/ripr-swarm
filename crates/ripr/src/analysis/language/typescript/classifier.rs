@@ -11493,10 +11493,12 @@ pub(crate) fn classify_resolved_owner(
         && !loop_count_unknown;
     // #10440: a `#private` owner's unknown is unmodeled reach through a public
     // caller, not an assertion in an unresolved callback.
-    let private_reach_unknown =
-        matches!(class, ExposureClass::StaticUnknown) && private_member_unknown;
+    // #18376: so is reach through more cross-module importers than ripr follows.
+    let private_reach_unknown = matches!(class, ExposureClass::StaticUnknown)
+        && (private_member_unknown || fan_in_limited_unknown);
     let unresolved_callback_unknown = matches!(class, ExposureClass::StaticUnknown)
         && !private_member_unknown
+        && !fan_in_limited_unknown
         && (ladder_unresolved_unknown || hook_owner_unknown);
     let entry_reach_unknown = matches!(class, ExposureClass::StaticUnknown) && ladder_entry_unknown;
     // Collect named TS-specific limitations (RIPR-SPEC-0085 §PR4 taxonomy).

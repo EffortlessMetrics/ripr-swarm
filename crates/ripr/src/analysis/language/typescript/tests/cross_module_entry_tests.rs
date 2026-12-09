@@ -754,6 +754,12 @@ fn assert_fan_in_limited(label: &str, finding: &Finding) {
     );
     assert_eq!(finding.class, ExposureClass::StaticUnknown, "{label}");
     assert_eq!(finding.ripr.reach.state, StageState::Unknown, "{label}");
+    // #18376: unmodeled reach, not an assertion in an unresolved callback.
+    assert_eq!(
+        finding.stop_reasons,
+        vec![crate::domain::StopReason::TransitiveReachUnresolved],
+        "{label}"
+    );
     assert_eq!(
         finding.ripr.reveal.observe.state,
         StageState::Unknown,
