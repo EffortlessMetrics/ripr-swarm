@@ -133,6 +133,7 @@ impl ProofPathLabels {
 mod freshness;
 mod gap_repair;
 mod git_support;
+mod ledger_commands;
 mod ledger_selection;
 mod options;
 mod preflight;
@@ -149,19 +150,21 @@ use gap_repair::{
 use gap_repair::{focused_proof_intent, is_first_run_repairable_gap};
 pub(crate) use git_support::base_fetch_refspec;
 use git_support::{CommandOutput, git_args, git_worktree_available_with_ceiling, run_git};
-use ledger_selection::{
-    available_repo_exposure, direct_check_output_bound_to_root, is_check_output_derived,
-    missing_gap_ledger_selection, regenerate_check_output_gap_ledger_command,
+use ledger_commands::{
+    available_repo_exposure, regenerate_check_output_gap_ledger_command,
     regenerate_gap_ledger_command, regenerate_repo_exposure_command,
-    regenerate_repo_exposure_gap_ledger_command, repo_exposure_latency_report_available,
-    requires_no_action_source_limit, root_mismatch, select_from_gap_ledger, static_recheck_command,
-    uses_check_output_gap_ledger,
+    regenerate_repo_exposure_gap_ledger_command, uses_check_output_gap_ledger,
+};
+#[cfg(test)]
+use ledger_commands::{check_output_gap_ledger_command, rerun_check_output_gap_ledger_command};
+use ledger_selection::{
+    direct_check_output_bound_to_root, is_check_output_derived, missing_gap_ledger_selection,
+    repo_exposure_latency_report_available, requires_no_action_source_limit, root_mismatch,
+    select_from_gap_ledger,
 };
 #[cfg(test)]
 use ledger_selection::{
-    check_output_gap_ledger_command, latency_report_schema_is_readable,
-    missing_repo_exposure_selection, rerun_check_output_gap_ledger_command,
-    unbound_no_action_limit,
+    latency_report_schema_is_readable, missing_repo_exposure_selection, unbound_no_action_limit,
 };
 pub(crate) use options::{FIRST_PR_HELP, FirstPrOptions};
 use preflight::preview_project;
