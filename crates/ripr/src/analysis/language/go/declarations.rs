@@ -1,11 +1,12 @@
 //! File-local standard testing declarations. These facts say nothing about
 //! test selection, execution, or oracle strength.
-use std::ops::Range;
+use std::{collections::BTreeMap, ops::Range};
 
 use tree_sitter::Node;
 use unicode_properties::{GeneralCategory, UnicodeGeneralCategory};
 
 mod example_output;
+pub(super) mod subtests;
 pub(super) use example_output::ExampleOutput;
 
 use super::{
@@ -44,6 +45,8 @@ pub(super) struct Declarations {
     pub(super) package: String,
     pub(super) role: GoFileRole,
     pub(super) rows: Vec<Declaration>,
+    // Keyed by the owning test declaration start in this captured file.
+    pub(super) subtests: BTreeMap<usize, subtests::Tree>,
     pub(super) damaged: Vec<Range<usize>>,
     pub(super) unresolved_bindings: Vec<Range<usize>>,
 }
@@ -100,8 +103,20 @@ pub(super) fn discover(
     }
     let scopes = ScopeFacts::collect_from_tree(source, root, &cancelled)?;
     let lookup = scopes.import_lookup(file, &packages.currentness, imports);
+    let testing_import = |alias: Node<'_>| match scopes.owner_at(alias.byte_range(), &lookup) {
+        Owner::Enclosing(Enclosing::Import {
+            path: "testing", ..
+        }) if imports
+            .registered(&source[alias.byte_range()])
+            .is_some_and(|r| matches!(r.target, Target::External)) =>
+        {
+            Some(true)
+        }
+        Owner::Limited(_) | Owner::NotAUse => None,
+        _ => Some(false),
+    };
     let mut result = Declarations {
-        schema_version: 1,
+        schema_version: 2,
         project_revision: packages.currentness.clone(),
         source_digest: imports.identity.source_digest.clone(),
         file: file.to_owned(),
@@ -110,6 +125,7 @@ pub(super) fn discover(
         package: package.name.to_owned(),
         role,
         rows: Vec::new(),
+        subtests: BTreeMap::new(),
         damaged: Vec::new(),
         unresolved_bindings: Vec::new(),
     };
@@ -183,13 +199,30 @@ pub(super) fn discover(
             ("Fuzz", "F") => Kind::Fuzz,
             _ => continue,
         };
-        match scopes.owner_at(alias.byte_range(), &lookup) {
-            Owner::Enclosing(Enclosing::Import {
-                path: "testing", ..
-            }) if imports
-                .registered(&source[alias.byte_range()])
-                .is_some_and(|r| matches!(r.target, Target::External)) =>
-            {
+        match testing_import(alias) {
+            Some(true) => {
+                if kind == Kind::Test
+                    && let Some(receiver) = parameter_name(parameters)
+                    && let Some(tree) = subtests::collect(
+                        body,
+                        receiver,
+                        source,
+                        &scopes,
+                        |ty| {
+                            let (Some(alias), Some(member)) = (
+                                ty.child_by_field_name("package"),
+                                ty.child_by_field_name("name"),
+                            ) else {
+                                return false;
+                            };
+                            &source[member.byte_range()] == "T"
+                                && testing_import(alias) == Some(true)
+                        },
+                        &cancelled,
+                    )?
+                {
+                    result.subtests.insert(node.start_byte(), tree);
+                }
                 result.rows.push(Declaration {
                     kind,
                     name: name.to_owned(),
@@ -197,9 +230,7 @@ pub(super) fn discover(
                     body: body.byte_range(),
                 });
             }
-            Owner::Limited(_) | Owner::NotAUse => {
-                result.unresolved_bindings.push(alias.byte_range())
-            }
+            None => result.unresolved_bindings.push(alias.byte_range()),
             _ => {}
         }
     }
@@ -238,4 +269,10 @@ fn pointee(parameters: Node<'_>) -> Option<Node<'_>> {
         return None;
     }
     meaningful_children(ty).next()
+}
+
+fn parameter_name(parameters: Node<'_>) -> Option<Node<'_>> {
+    meaningful_children(parameters)
+        .next()?
+        .child_by_field_name("name")
 }

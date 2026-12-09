@@ -1,0 +1,10 @@
+[[extend]]
+id = "RIPR-SPEC-0414"
+tests = [
+  "crates/ripr/src/analysis/language/go/subtest_tests.rs",
+]
+code = [
+  "crates/ripr/src/analysis/language/go/declarations.rs",
+  "crates/ripr/src/analysis/language/go/declarations/subtests.rs",
+  "crates/ripr/src/analysis/language/go/declarations/subtests/spelling.rs",
+]
