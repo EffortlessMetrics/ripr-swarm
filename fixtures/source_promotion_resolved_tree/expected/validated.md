@@ -32,7 +32,7 @@ This source-parent-selected receipt reports the named repository-governance comm
       "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "stdout_truncated": false,
       "subject_role": "reviewed_tree_source_governance_contract",
-      "timeout_bound_ms": 900000
+      "timeout_bound_ms": 2400000
     },
     {
       "command": "check-process-policy",
@@ -49,7 +49,7 @@ This source-parent-selected receipt reports the named repository-governance comm
       "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "stdout_truncated": false,
       "subject_role": "reviewed_tree_source_governance_contract",
-      "timeout_bound_ms": 900000
+      "timeout_bound_ms": 2400000
     },
     {
       "command": "check-workflows",
@@ -66,7 +66,7 @@ This source-parent-selected receipt reports the named repository-governance comm
       "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "stdout_truncated": false,
       "subject_role": "reviewed_tree_source_governance_contract",
-      "timeout_bound_ms": 900000
+      "timeout_bound_ms": 2400000
     },
     {
       "command": "check-file-policy",
@@ -83,7 +83,7 @@ This source-parent-selected receipt reports the named repository-governance comm
       "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "stdout_truncated": false,
       "subject_role": "reviewed_tree_source_governance_contract",
-      "timeout_bound_ms": 900000
+      "timeout_bound_ms": 2400000
     },
     {
       "command": "check-dependencies",
@@ -100,7 +100,7 @@ This source-parent-selected receipt reports the named repository-governance comm
       "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "stdout_truncated": false,
       "subject_role": "reviewed_tree_source_governance_contract",
-      "timeout_bound_ms": 900000
+      "timeout_bound_ms": 2400000
     },
     {
       "command": "check-generated-clean",
@@ -117,7 +117,7 @@ This source-parent-selected receipt reports the named repository-governance comm
       "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "stdout_truncated": false,
       "subject_role": "reviewed_tree_source_governance_contract",
-      "timeout_bound_ms": 900000
+      "timeout_bound_ms": 2400000
     },
     {
       "command": "check-executable-files",
@@ -134,7 +134,7 @@ This source-parent-selected receipt reports the named repository-governance comm
       "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "stdout_truncated": false,
       "subject_role": "reviewed_tree_source_governance_contract",
-      "timeout_bound_ms": 900000
+      "timeout_bound_ms": 2400000
     },
     {
       "command": "check-command-catalog",
@@ -151,7 +151,7 @@ This source-parent-selected receipt reports the named repository-governance comm
       "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "stdout_truncated": false,
       "subject_role": "source_parent_trusted_checker_self_health",
-      "timeout_bound_ms": 900000
+      "timeout_bound_ms": 2400000
     },
     {
       "command": "check-spec-format",
@@ -168,7 +168,7 @@ This source-parent-selected receipt reports the named repository-governance comm
       "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "stdout_truncated": false,
       "subject_role": "reviewed_tree_source_governance_contract",
-      "timeout_bound_ms": 900000
+      "timeout_bound_ms": 2400000
     },
     {
       "command": "check-traceability",
@@ -185,7 +185,7 @@ This source-parent-selected receipt reports the named repository-governance comm
       "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "stdout_truncated": false,
       "subject_role": "reviewed_tree_source_governance_contract",
-      "timeout_bound_ms": 900000
+      "timeout_bound_ms": 2400000
     },
     {
       "command": "check-doc-artifacts",
@@ -202,7 +202,7 @@ This source-parent-selected receipt reports the named repository-governance comm
       "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "stdout_truncated": false,
       "subject_role": "reviewed_tree_source_governance_contract",
-      "timeout_bound_ms": 900000
+      "timeout_bound_ms": 2400000
     },
     {
       "command": "check-public-api",
@@ -219,7 +219,7 @@ This source-parent-selected receipt reports the named repository-governance comm
       "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "stdout_truncated": false,
       "subject_role": "reviewed_tree_source_governance_contract",
-      "timeout_bound_ms": 900000
+      "timeout_bound_ms": 2400000
     },
     {
       "command": "check-architecture",
@@ -236,7 +236,7 @@ This source-parent-selected receipt reports the named repository-governance comm
       "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "stdout_truncated": false,
       "subject_role": "reviewed_tree_source_governance_contract",
-      "timeout_bound_ms": 900000
+      "timeout_bound_ms": 2400000
     }
   ],
   "disposable_git_object_write_attempted": true,

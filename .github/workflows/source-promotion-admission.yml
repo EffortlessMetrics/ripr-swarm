@@ -34,7 +34,10 @@ jobs:
       github.ref == 'refs/heads/main' &&
       inputs.source_repository == 'EffortlessMetrics/ripr'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # Each of the thirteen governance commands may take up to its 40-minute
+    # bound in a cold materialized tree; check-file-policy alone recompiles every
+    # covered_by test target (#17352).
+    timeout-minutes: 90
     permissions:
       contents: read
     env:

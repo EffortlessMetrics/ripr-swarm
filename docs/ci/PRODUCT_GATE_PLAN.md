@@ -59,8 +59,9 @@ intentionally dual:
 
 Nextest cannot execute doctests, so a green nextest row never stands in for the
 doctest row, and neither row claims non-default-feature subjects. The `ci`
-profile pins `retries = 0` and may not declare a `default-filter` or
-per-test execution overrides, so every test selected by default is required. Its
+profile pins `retries = 0` and may not declare a `default-filter` (one closed
+exclusion, below, moves a test to its own required job) or per-test execution
+overrides, so every test selected by default is required. Its
 one output-only exception retains successful JUnit output for the exact
 `xtask::rust_activation` test
 `installed_rustup_activation_keeps_the_exact_fixture_compiler` (#13123).
@@ -74,6 +75,15 @@ report naming at least one test fails the step, so an empty selection cannot
 render green. A change to the nextest config, the workflow, or `Cargo.lock`
 changes the blob identities recorded in `run-context.txt`, so an older receipt
 cannot be read as evidence for the new inputs.
+
+The `ci` profile's only `default-filter` is the exact closed exclusion of the
+public source-promotion production control
+`xtask::source_promotion_workflow_contract`
+`green_historical_diagnostics_are_rejected_by_the_real_final_gate` (#17352). It
+compiles every covered_by test target cold in a materialized tree and cannot fit
+the shards' hang window, so `rust-test-shards.yml` runs exactly that test in its
+own required `source-promotion-control` job. Any other filter value or profile
+refuses.
 
 Hosted sharded form (#10507, hash layout #12777). On the GitHub-hosted route the same row runs as
 two `cargo nextest run --workspace --profile ci --partition hash:N/2` jobs in
@@ -119,8 +129,8 @@ config, and this table. Each of these fails `cargo nextest run`:
   `run: cargo test --workspace --doc`;
 - any `NEXTEST_*`, `RUSTDOCFLAGS`, or `CARGO_TARGET_*_RUNNER` variable in the
   workflow;
-- a `default-filter`, any override outside the closed native-activation output
-  row, non-zero or table `retries`, or a different JUnit path in the parsed
+- a `default-filter` other than the closed source-promotion control exclusion,
+  any override outside the closed native-activation output row, non-zero or table `retries`, or a different JUnit path in the parsed
   nextest config, quoted or inline;
 - restating a different command in this table.
 

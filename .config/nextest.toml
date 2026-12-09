@@ -31,6 +31,14 @@ failure-output = "immediate-final"
 # job includes both phases: using the shard measurements as estimates gives
 # 774s + 494s + 1200s = 2468s against its separate 2700s job cap (#14946).
 slow-timeout = { period = "120s", terminate-after = 10 }
+# The public source-promotion production control runs every governance command
+# in a freshly materialized tree, so check-file-policy alone recompiles every
+# covered_by test target cold (about 14 minutes on 4 CPUs). It cannot fit this
+# profile's 20-minute hang window, so the shards leave out exactly this test and
+# rust-test-shards.yml runs it in its own required job (#17352). It is moved,
+# not skipped: product_gate_plan accepts only this exact filter, and
+# rust_gate_workflow_contract requires the job that runs it.
+default-filter = 'not (binary(=source_promotion_workflow_contract) & test(=green_historical_diagnostics_are_rejected_by_the_real_final_gate))'
 
 # #9272: the sharded Windows advisory lane. A test that never finishes must show
 # up as a named TIMEOUT row instead of cancelling the whole shard and losing its
@@ -44,7 +52,7 @@ slow-timeout = { period = "120s", terminate-after = 3 }
 path = "junit.xml"
 
 # This production-path control compiles/enumerates reviewed trees through
-# nested Cargo under the 900-second command bounds. Reserve the
+# nested Cargo under the 2400-second command bounds. Reserve the
 # runner while it executes; all tests and all diagnostic commands still run.
 [[profile.default.overrides]]
 filter = 'binary(=source_promotion_workflow_contract) & test(=green_historical_diagnostics_are_rejected_by_the_real_final_gate)'

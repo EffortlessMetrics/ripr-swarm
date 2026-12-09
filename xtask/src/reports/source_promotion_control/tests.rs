@@ -242,7 +242,7 @@ pub(crate) mod source_promotion_control_tests {
                 "subject_role": command_subject_role_for_test(command),
                 "state": "passed",
                 "exit_code": 0,
-                "timeout_bound_ms": 900000,
+                "timeout_bound_ms": 2400000,
                 "evidence_present": true,
                 "stdout_path": format!("commands/{:02}-{command}.stdout.log", index + 1),
                 "stdout_bytes": 0,

@@ -21,8 +21,10 @@ const PACKET_INDEX: &str = "packet-index.json";
 // Each governance command runs in a freshly materialized tree, so Cargo
 // rebuilds every workspace member's test targets there. On the composed 0.11
 // tree check-file-policy compiles the ripr lib tests for covered_by rows,
-// which alone took 275 s cold; 3 minutes terminated it (#17352).
-const COMMAND_TIMEOUT: Duration = Duration::from_mins(15);
+// which alone took 275 s cold; 3 minutes terminated it (#17352). With every
+// covered_by xtask and ripr test target it took about 14 minutes locally and
+// passed 15 minutes on a hosted 4-CPU runner, so the bound is 40 minutes.
+const COMMAND_TIMEOUT: Duration = Duration::from_mins(40);
 const GIT_TIMEOUT: Duration = Duration::from_mins(1);
 const MAX_STREAM_BYTES: usize = 2 * 1024 * 1024;
 const TEMP_ATTEMPTS: u32 = 128;
