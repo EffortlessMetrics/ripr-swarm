@@ -559,7 +559,9 @@ fn cached_worktree_origin(
             head_sha == entry.head_sha && base_sha == entry.base_sha
         }
         None => {
-            if let Some(configured) = crate::config::configured_base_ref(root) {
+            // A broken ripr.toml is a miss: the full path reports it.
+            let configured = crate::config::configured_base_ref(root).ok()?;
+            if let Some(configured) = configured {
                 // #17771: a configured `analysis.base_ref` replaces the
                 // candidate search, so the entry is valid only when it was
                 // captured under that ref and both identities still match.
@@ -1502,7 +1504,9 @@ fn resolve_default_base_typed(
     // #17771: `[analysis] base_ref` is the persistent choice of the repository
     // and outranks the automatic search. It never falls through to it: a
     // configured ref that does not resolve is refused with the key named.
-    if let Some(configured) = crate::config::configured_base_ref(root) {
+    if let Some(configured) =
+        crate::config::configured_base_ref(root).map_err(CoreError::base_unresolvable)?
+    {
         if default_base_ref_exists(root, &format!("{configured}^{{commit}}"), git_timeout)? {
             return Ok(configured);
         }
@@ -1561,10 +1565,11 @@ fn configured_base_unresolved_message(configured: &str) -> String {
         String::new()
     };
     format!(
-        "could not resolve `analysis.base_ref = \"{configured}\"` from ripr.toml to a commit \
+        "could not resolve `analysis.base_ref = \"{}\"` from ripr.toml to a commit \
          (the analysis did not run). {fetch}correct `analysis.base_ref` in ripr.toml to a ref \
          this repository has (`git branch --all` lists them), or remove the key. Pass \
-         `--base <ref>` to override it for one run."
+         `--base <ref>` to override it for one run.",
+        crate::terminal_text::terminal_safe(configured.to_string())
     )
 }
 

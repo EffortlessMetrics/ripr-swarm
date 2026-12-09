@@ -84,6 +84,21 @@ impl Repo {
     }
 }
 
+impl Repo {
+    /// Run with an explicit `--root`, for a subdirectory analysis root.
+    fn ripr_at(&self, root: &Path, args: &[&str]) -> Result<Output, String> {
+        Command::new(env!("CARGO_BIN_EXE_ripr"))
+            .args(args)
+            .arg("--root")
+            .arg(root)
+            .current_dir(&self.0)
+            .env_remove("GITHUB_ACTIONS")
+            .env_remove("GITHUB_BASE_REF")
+            .output()
+            .map_err(|e| e.to_string())
+    }
+}
+
 impl Drop for Repo {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
@@ -96,6 +111,16 @@ fn text(bytes: &[u8]) -> String {
 
 fn path_str(path: &Path) -> String {
     path.display().to_string()
+}
+
+/// The `base` the JSON output says it compared against.
+fn json_base(out: &Output) -> Result<String, String> {
+    let value: serde_json::Value = serde_json::from_slice(&out.stdout)
+        .map_err(|e| format!("{e}: {}\n{}", text(&out.stdout), text(&out.stderr)))?;
+    value["base"]
+        .as_str()
+        .map(str::to_string)
+        .ok_or_else(|| format!("no base field: {}", text(&out.stdout)))
 }
 
 const CONFIG_DEVELOP: &str = "[analysis]\nbase_ref = \"develop\"\n";
@@ -123,8 +148,9 @@ fn configured_base_ref_resolves_a_develop_trunk_and_is_disclosed() -> Result<(),
         stderr.contains("base `develop` (from analysis.base_ref in ripr.toml)"),
         "{stderr}"
     );
-    assert!(stdout.contains("develop"), "{stdout}");
     assert!(!stdout.contains("could not resolve"), "{stdout}");
+    let json = repo.ripr(&["check", "--json"])?;
+    assert_eq!(json_base(&json)?, "develop", "{}", text(&json.stderr));
     Ok(())
 }
 
@@ -141,14 +167,18 @@ fn configured_base_ref_outranks_automatic_resolution() -> Result<(), String> {
         stderr.contains("base `develop` (from analysis.base_ref in ripr.toml)"),
         "{stderr}"
     );
+    let json = repo.ripr(&["check", "--json"])?;
+    assert_eq!(json_base(&json)?, "develop", "{}", text(&json.stderr));
+    // Control: the same repository without the key picks `main`.
     let auto = Repo::develop_trunk(Some("[analysis]\nmode = \"draft\"\n"))?;
     auto.git(&["branch", "main"])?;
-    let auto_out = auto.ripr(&["check"])?;
+    let auto_out = auto.ripr(&["check", "--json"])?;
     assert!(
         !text(&auto_out.stderr).contains("from analysis.base_ref"),
         "{}",
         text(&auto_out.stderr)
     );
+    assert_eq!(json_base(&auto_out)?, "main", "{}", text(&auto_out.stderr));
     Ok(())
 }
 
@@ -193,19 +223,23 @@ fn every_default_base_consumer_honors_the_key() -> Result<(), String> {
         text(&diff.stdout),
         text(&diff.stderr)
     );
-    assert!(!text(&diff.stderr).contains("could not resolve a default base"));
+    let diff_json = repo.ripr(&["diff", "--json"])?;
+    assert_eq!(json_base(&diff_json)?, "develop");
 
     let pilot = repo.ripr(&["pilot"])?;
     let pilot_all = format!("{}\n{}", text(&pilot.stdout), text(&pilot.stderr));
-    assert!(
-        !pilot_all.contains("could not resolve a default base"),
-        "{pilot_all}"
-    );
+    assert!(pilot.status.success(), "{pilot_all}");
+    assert!(pilot_all.contains("since develop"), "{pilot_all}");
 
     let doctor = repo.ripr(&["doctor"])?;
     let doctor_all = format!("{}\n{}", text(&doctor.stdout), text(&doctor.stderr));
     assert!(
-        !doctor_all.contains("could not resolve a default base"),
+        doctor_all.contains("Default base `develop` has a merge base"),
+        "{doctor_all}"
+    );
+    // origin/HEAD no longer governs the base, so its advisory is not shown.
+    assert!(
+        !doctor_all.contains("origin/HEAD is missing"),
         "{doctor_all}"
     );
 
@@ -243,5 +277,65 @@ fn well_formed_base_ref_validates() -> Result<(), String> {
         text(&out.stdout),
         text(&out.stderr)
     );
+    Ok(())
+}
+
+#[test]
+fn subdirectory_root_discovers_the_configured_base() -> Result<(), String> {
+    // The repository root has no config; the analysis root `sub` does.
+    let repo = Repo::develop_trunk(None)?;
+    std::fs::create_dir_all(repo.0.join("sub")).map_err(|e| e.to_string())?;
+    repo.write("sub/ripr.toml", CONFIG_DEVELOP)?;
+    repo.git(&["add", "-A"])?;
+    repo.git(&["commit", "-q", "-m", "sub config"])?;
+    let sub = repo.0.join("sub");
+    let out = repo.ripr_at(&sub, &["diff", "--json"])?;
+    assert_eq!(json_base(&out)?, "develop", "{}", text(&out.stderr));
+    // pr-evidence resolves from the same analysis root, not the repo root.
+    let evidence = repo.ripr_at(&sub, &["pr-evidence"])?;
+    let all = format!("{}\n{}", text(&evidence.stdout), text(&evidence.stderr));
+    assert!(!all.contains("could not resolve a default base"), "{all}");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinked_config_outside_the_repository_is_refused() -> Result<(), String> {
+    let repo = Repo::develop_trunk(None)?;
+    let outside =
+        std::env::temp_dir().join(format!("ripr-outside-base-{}.toml", std::process::id()));
+    std::fs::write(&outside, CONFIG_DEVELOP).map_err(|e| e.to_string())?;
+    std::os::unix::fs::symlink(&outside, repo.0.join("ripr.toml")).map_err(|e| e.to_string())?;
+    let out = repo.ripr(&["check"])?;
+    let _ = std::fs::remove_file(&outside);
+    let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
+    assert_eq!(out.status.code(), Some(2), "{stdout}\n{stderr}");
+    assert!(stderr.contains("ripr.toml"), "{stderr}");
+    assert!(!stderr.contains("from analysis.base_ref"), "{stderr}");
+    Ok(())
+}
+
+#[test]
+fn malformed_config_refuses_the_default_base_instead_of_falling_back() -> Result<(), String> {
+    let repo = Repo::develop_trunk(Some("[analysis\nbase_ref = \"develop\"\n"))?;
+    // `main` would win the automatic search; a broken file must not hide
+    // behind it.
+    repo.git(&["branch", "main"])?;
+    // `check` loads the configuration first and reports it itself.
+    let check = repo.ripr(&["check"])?;
+    assert_eq!(check.status.code(), Some(2), "{}", text(&check.stderr));
+    assert!(text(&check.stderr).contains("invalid ripr.toml"));
+    // `pr-evidence` does not load the configuration first, so it reaches the
+    // default-base resolver, which refuses by name instead of choosing `main`.
+    let out = repo.ripr(&["pr-evidence"])?;
+    let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
+    assert!(!out.status.success(), "{stdout}\n{stderr}");
+    assert!(stderr.contains("ripr.toml"), "{stderr}");
+    assert!(stderr.contains("ripr config validate"), "{stderr}");
+    assert!(stderr.contains("--base <ref>"), "{stderr}");
+    assert!(!stdout.contains("main"), "{stdout}");
+    // An explicit base bypasses the broken file as documented.
+    let explicit = repo.ripr(&["diff", "--base", "develop", "--json"])?;
+    assert_eq!(json_base(&explicit)?, "develop");
     Ok(())
 }

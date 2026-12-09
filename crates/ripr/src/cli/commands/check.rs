@@ -2178,7 +2178,11 @@ fn check_inner(
         && candidate_tree.is_none()
         && !format.is_repo_scope()
         && let Some(base) = output.base.as_deref()
-        && crate::config::configured_base_ref(&limited_check_input.root).as_deref() == Some(base)
+        && crate::config::configured_base_ref(&limited_check_input.root)
+            .ok()
+            .flatten()
+            .as_deref()
+            == Some(base)
     {
         eprintln!(
             "{}",

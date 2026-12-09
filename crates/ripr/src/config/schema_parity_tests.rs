@@ -557,6 +557,8 @@ fn analysis_base_ref_parses_and_rejects_non_revisions_without_echo() -> Result<(
         "-secret_canary",
         "two words_secret_canary",
         "tab\\tsecret_canary",
+        "bidi\\u202Esecret_canary",
+        "zw\\u200Bsecret_canary",
     ] {
         let error = parse_config(&format!("[analysis]\nbase_ref = \"{bad}\"\n"))
             .err()

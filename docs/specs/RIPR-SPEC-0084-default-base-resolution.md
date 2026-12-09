@@ -387,12 +387,22 @@ the candidate search: the `base_unresolvable` message names the
 (`git fetch origin <branch>`, correct or remove the key, or pass `--base`).
 When `ripr check` uses the configured base it prints one stderr line saying
 the base came from `analysis.base_ref` in `ripr.toml`; stdout and machine
-formats are unchanged. The key's grammar (non-empty, no whitespace or control
-characters, no leading `-`) is validated at parse time, and the config error
+formats are unchanged. A `ripr.toml` that is discovered but cannot be used (a
+symlink leaving the repository, which the loader also refuses, or an
+unreadable or invalid file) is not skipped: the resolver returns a
+`base_unresolvable` error naming `ripr.toml`, with the literal next steps
+`ripr config validate` and `--base <ref>`; only a missing file or one without
+`base_ref` reaches the candidate search. `pr-evidence` resolves from its
+`--root`, so a subdirectory's own `ripr.toml` governs. The key's grammar
+(non-empty, no whitespace, control or invisible format characters, no leading
+`-`) is validated at parse time, and the config error
 does not echo the configured value.
 
 ### Non-claims
 
+- The configured base is read from the working-tree `ripr.toml`, so a pull
+  request can change its own comparison base; the key is a convenience for
+  honest repositories, not a policy boundary.
 - This spec does NOT auto-run the suggested scope or pick an arbitrary ref.
 - This spec does NOT change the analysis result when `origin/main` already
   exists (the normal existing path is unaffected).
@@ -480,6 +490,9 @@ does not echo the configured value.
 - `crates/ripr/tests/configured_base_ref.rs::every_default_base_consumer_honors_the_key`
 - `crates/ripr/tests/configured_base_ref.rs::malformed_base_ref_is_a_config_error_that_does_not_echo_the_value`
 - `crates/ripr/tests/configured_base_ref.rs::trunk_without_the_key_has_no_default_base`
+- `crates/ripr/tests/configured_base_ref.rs::subdirectory_root_discovers_the_configured_base`
+- `crates/ripr/tests/configured_base_ref.rs::symlinked_config_outside_the_repository_is_refused`
+- `crates/ripr/tests/configured_base_ref.rs::malformed_config_refuses_the_default_base_instead_of_falling_back`
 - `crates/ripr/src/config/schema_parity_tests.rs::analysis_base_ref_parses_and_rejects_non_revisions_without_echo`
 - `crates/ripr/src/cli/parse.rs::tests::attached_terminal_stdin_note_fires_only_for_a_terminal`
 - `crates/ripr/src/cli/parse.rs::tests::terminal_stdin_disclosure_emits_once_only_for_a_terminal_diff_source`

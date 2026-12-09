@@ -944,16 +944,43 @@ pub(crate) fn apply_to_check_input(
 
 /// The `analysis.base_ref` configured for `root` (#17771), the single input
 /// the default-base resolver takes from `ripr.toml`. Reads only the
-/// discovered file's text (no language detection). A file that cannot be
-/// read or parsed yields `None`: the commands that own configuration report
-/// that failure themselves, and a broken file never supplies a base.
-pub(crate) fn configured_base_ref(root: &Path) -> Option<String> {
-    let path = discover_config_path(root)?;
-    let text = crate::bounded_input::read_metadata_toml(&path).ok()?;
+/// discovered file's text (no language detection). `Ok(None)` means there is
+/// no `ripr.toml` or it sets no `base_ref`, so automatic resolution applies.
+/// A discovered file that cannot be used (a link leaving the repository, an
+/// unreadable or invalid file) is `Err` with the reason: the resolver refuses
+/// instead of silently choosing a different base than the repository meant.
+pub(crate) fn configured_base_ref(root: &Path) -> Result<Option<String>, String> {
+    let Some(path) = discover_config_path(root) else {
+        return Ok(None);
+    };
+    // Same refusal as the loader (#14310), decided before the file is opened.
+    if let Some((entry, _)) = discover_config_entry(root)
+        && config_link_leaves_repository(&entry)
+    {
+        return Err(config_base_unusable(&config_load_read_error_for_host(
+            &entry,
+            &CONFIG_LINK_LEAVES_REPOSITORY,
+            cfg!(windows),
+        )));
+    }
+    let text = crate::bounded_input::read_metadata_toml(&path).map_err(|err| {
+        config_base_unusable(&config_load_read_error_for_host(&path, &err, cfg!(windows)))
+    })?;
     let config =
         parse_config_diagnostic_with(&text, UncompiledLanguagePolicy::Omit, deprecation::SHIPPED)
-            .ok()?;
-    config.analysis.base_ref().map(str::to_string)
+            .map_err(|diagnostic| {
+            config_base_unusable(&format!(
+                "{}\n{CONFIG_LOAD_PARSE_HINT}",
+                diagnostic.human_first_line(&config_load_error_path_for_host(&path, cfg!(windows)))
+            ))
+        })?;
+    Ok(config.analysis.base_ref().map(str::to_string))
+}
+
+fn config_base_unusable(reason: &str) -> String {
+    format!(
+        "could not resolve the default base because ripr.toml cannot be used (the analysis did not run): {reason}\nRun `ripr config validate` to see and fix the problem, or pass `--base <ref>` to bypass ripr.toml for one run."
+    )
 }
 
 fn parse_config(text: &str) -> Result<RiprConfig, String> {
@@ -2345,6 +2372,16 @@ fn near_value_hint(value: &str, accepted: &[&'static str]) -> String {
 /// spelling with no whitespace or control characters, and not an option-like
 /// leading `-` (no revision starts with one). The reason never echoes the
 /// configured value.
+/// Unicode format characters (category Cf: bidi overrides, zero-width joiners,
+/// BOM) are invisible in a terminal and can disguise a ref's real spelling.
+fn is_format_char(c: char) -> bool {
+    matches!(c,
+        '\u{00AD}' | '\u{0600}'..='\u{0605}' | '\u{061C}' | '\u{06DD}' | '\u{070F}'
+        | '\u{08E2}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}'
+        | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206F}' | '\u{FEFF}'
+        | '\u{FFF9}'..='\u{FFFB}' | '\u{E0001}' | '\u{E0020}'..='\u{E007F}')
+}
+
 fn validate_base_ref_value(value: &str) -> Result<(), String> {
     if value.is_empty() {
         return Err(
@@ -2358,9 +2395,12 @@ fn validate_base_ref_value(value: &str) -> Result<(), String> {
                 .to_string(),
         );
     }
-    if value.chars().any(|c| c.is_whitespace() || c.is_control()) {
+    if value
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control() || is_format_char(c))
+    {
         return Err(
-            "analysis.base_ref must not contain whitespace or control characters; name one Git ref such as \"develop\""
+            "analysis.base_ref must not contain whitespace, control or invisible format characters; name one Git ref such as \"develop\""
                 .to_string(),
         );
     }
