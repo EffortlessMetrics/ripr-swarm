@@ -113,6 +113,15 @@ pub(crate) fn is_completed_receipt(value: &Value) -> bool {
     else {
         return false;
     };
+    // serde reads an absent `Option` field as `None`, so a receipt that
+    // drops a field the writer always emits (for example `analysis_identity`)
+    // would still parse. A completed receipt carries every written field.
+    let Ok(Value::Object(written)) = serde_json::to_value(&receipt) else {
+        return false;
+    };
+    if !written.keys().all(|key| object.contains_key(key)) {
+        return false;
+    }
     let mut violations = Vec::new();
     completion::validate_completion(object, &mut violations);
     violations.is_empty()
