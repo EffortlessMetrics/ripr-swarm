@@ -27,13 +27,15 @@ pub(crate) fn root_is_outside_git(root: &Path, git_timeout: Option<Duration>) ->
     answer_means_outside_git(output.status.code(), &output.stderr)
 }
 
-/// Git exits 128 with `fatal: not a git repository ...` when no repository
-/// encloses the directory. Matched on the diagnostic's own prefix, like
-/// the shared no-repository reason check.
+/// Git exits 128 with `fatal: not a git repository (or any ...` when its
+/// own discovery finds no repository enclosing the directory. An explicit
+/// selector that names a missing repository (`GIT_DIR`) answers
+/// `fatal: not a git repository: '<path>'` instead; that says nothing about
+/// the root, and `git init` would not help, so it does not count.
 fn answer_means_outside_git(code: Option<i32>, stderr: &[u8]) -> bool {
     code == Some(128)
         && super::git_reason_line(stderr)
-            .is_some_and(|reason| reason.starts_with("fatal: not a git repository"))
+            .is_some_and(|reason| reason.starts_with("fatal: not a git repository (or any"))
 }
 
 #[cfg(test)]

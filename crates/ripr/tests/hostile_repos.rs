@@ -984,9 +984,10 @@ fn patch_check_outside_any_repository_names_the_missing_repository() -> Result<(
 
     let inside = ripr(&example, &args, &[])?;
     assert_found_change(&inside, "example inside a checkout")?;
-    if scratch
-        .path
-        .starts_with(env!("CARGO_MANIFEST_DIR").trim_end_matches("crates/ripr"))
+    let checkout = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent);
+    if checkout.is_some_and(|checkout| scratch.path.starts_with(checkout))
         && inside.stdout.contains(named)
     {
         return Err(format!(

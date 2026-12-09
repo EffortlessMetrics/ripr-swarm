@@ -825,7 +825,15 @@ fn no_git_repository_refusal_names_the_repository_not_a_rerun() {
         ),
         "{advisory}"
     );
-    assert!(advisory.contains("`git init`, then commit"), "{advisory}");
+    // Committing the already-changed project leaves nothing to check, so the
+    // route puts the commit before the change.
+    assert!(
+        advisory.contains(
+            "commit the project without the change first (`git init`, then commit), make the \
+             change, then run `ripr check` there without `--diff`"
+        ),
+        "{advisory}"
+    );
     assert!(!advisory.contains("rerun `ripr check`"), "{advisory}");
     for fallback in [
         RepairRouteRefusal::SeamRouteUnavailable {

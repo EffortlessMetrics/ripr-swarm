@@ -4,6 +4,11 @@ use super::*;
 fn only_gits_no_repository_answer_counts() {
     let outside = b"fatal: not a git repository (or any of the parent directories): .git\n";
     assert!(answer_means_outside_git(Some(128), outside));
+    // Discovery stopped at a ceiling or a filesystem boundary: still absence.
+    assert!(answer_means_outside_git(
+        Some(128),
+        b"fatal: not a git repository (or any parent up to mount point /)\n"
+    ));
     // The same words at another exit status are not Git's refusal.
     assert!(!answer_means_outside_git(Some(0), outside));
     assert!(!answer_means_outside_git(Some(1), outside));
@@ -11,6 +16,8 @@ fn only_gits_no_repository_answer_counts() {
     // A damaged or refused repository is a different state.
     for stderr in [
         &b"fatal: invalid gitfile format: .git\n"[..],
+        // `GIT_DIR` names a missing repository: nothing about this root.
+        b"fatal: not a git repository: '/elsewhere/missing'\n",
         b"fatal: detected dubious ownership in repository at 'repo'\n",
         b"fatal: bad config line 3 in file .git/config\n",
         b"",

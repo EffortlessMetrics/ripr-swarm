@@ -536,9 +536,9 @@ impl RepairRouteRefusal {
                 "no repair start offered: this repository has no commits yet, and a repair start needs a committed base; commit once first (`{check}` analyzes your `git add`-ed files but cannot start a repair)"
             ),
             Self::NoGitRepository => "no repair start offered: this root is not inside a Git \
-                 repository, and a repair start needs a committed base; put the project in a \
-                 repository (`git init`, then commit), then run `ripr check` there without \
-                 `--diff` and use the start it prints"
+                 repository, and a repair start needs a committed base; commit the project \
+                 without the change first (`git init`, then commit), make the change, then run \
+                 `ripr check` there without `--diff` and use the start it prints"
                 .to_string(),
             Self::AnalysisIncomplete { limitation } => format!(
                 "no repair start offered: the analysis is incomplete ({limitation}), so a repair started now could not be verified afterward; resolve that, rerun `ripr check`, or add the missing test by hand from the packet above"

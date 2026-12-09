@@ -4,4 +4,5 @@
   validate the prerequisites for the repair start; inspect the current
   workspace and rerun `ripr check`", which a rerun could never satisfy. It
   now says the root is not inside a Git repository and names the route:
-  `git init`, commit, then `ripr check` without `--diff` (#17728).
+  commit the project without the change (`git init`, then commit), make the
+  change, then run `ripr check` without `--diff` (#17728).
