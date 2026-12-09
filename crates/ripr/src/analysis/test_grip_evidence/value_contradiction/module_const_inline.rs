@@ -17,7 +17,13 @@
 //!   it, so its body resolves the name at file scope;
 //! - the owner body binds the name nowhere (`let`, parameter, closure, item)
 //!   and every written occurrence is a plain one-segment path expression, so
-//!   a field, macro argument, call or qualified path refuses the whole read.
+//!   a field, macro argument, call or qualified path refuses the whole read;
+//! - no line the diff adds or removes in the file falls on or next to the
+//!   const's declaration, so the head-side literal is also the base-side
+//!   value (a retuned `const BASE_MS` beside a removed clamp is a visible
+//!   change, not an invisible one), and the caller passes the diff's lines
+//!   only when it has the diff;
+//! - the owner declares no const generic parameter of the name.
 
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::FunctionSummary;
@@ -36,6 +42,7 @@ pub(super) fn inline_module_integer_constants(
     before: &str,
     after: &str,
     file_source: &str,
+    changed_new_lines: &[usize],
 ) -> Option<(FunctionSummary, String, String)> {
     let body = owner.body.as_str();
     let masked_body = mask_comments_and_strings(body);
@@ -45,12 +52,29 @@ pub(super) fn inline_module_integer_constants(
     }
     let file = parse_clean_source_file_memoized(file_source)?;
     let file = file.tree();
-    let constants = top_level_integer_constants(&file);
+    let constants = top_level_integer_constants(&file, file_source);
+    // A const whose declaration the diff touches may hold a different
+    // literal on the base side, so the whole read is refused.
+    if constants.iter().any(|(name, (_, (first, last)))| {
+        named.iter().any(|written| written == name)
+            && changed_new_lines
+                .iter()
+                .any(|line| *line + 1 >= *first && *line <= last + 1)
+    }) {
+        return None;
+    }
     let wanted: Vec<(&String, &String)> = constants
         .iter()
         .filter(|(name, _)| named.iter().any(|written| written == *name))
+        .map(|(name, (literal, _))| (name, literal))
         .collect();
     if wanted.is_empty() || !owner_is_unique_top_level_fn(&file, &owner.name) {
+        return None;
+    }
+    if wanted
+        .iter()
+        .any(|(name, _)| owner_declares_const_param(&file, &owner.name, name))
+    {
         return None;
     }
     let unique = |name: &str| {
@@ -81,6 +105,12 @@ pub(super) fn inline_module_integer_constants(
         for node in owner_parse.tree().syntax().descendants() {
             if let Some(binding) = ast::IdentPat::cast(node.clone())
                 && binding.name().is_some_and(|bound| bound.text() == **name)
+            {
+                return None;
+            }
+            if ast::ConstParam::cast(node.clone())
+                .and_then(|param| param.name())
+                .is_some_and(|bound| bound.text() == **name)
             {
                 return None;
             }
@@ -146,8 +176,12 @@ pub(super) fn inline_module_integer_constants(
 }
 
 /// Direct-item `const NAME: <int> = <int literal>;` bindings, as the literal
-/// text with the declared type as its suffix.
-fn top_level_integer_constants(file: &ast::SourceFile) -> BTreeMap<String, String> {
+/// text with the declared type as its suffix, and the 1-based first and last
+/// line of the declaration in `source`.
+fn top_level_integer_constants(
+    file: &ast::SourceFile,
+    source: &str,
+) -> BTreeMap<String, (String, (usize, usize))> {
     let mut out = BTreeMap::new();
     for item in file.items() {
         let ast::Item::Const(item) = item else {
@@ -175,7 +209,18 @@ fn top_level_integer_constants(file: &ast::SourceFile) -> BTreeMap<String, Strin
             continue;
         }
         let digits: String = digits.chars().filter(|ch| *ch != '_').collect();
-        out.insert(name.text().to_string(), format!("{digits}{ty}"));
+        let range = item.syntax().text_range();
+        let line_of = |offset: usize| {
+            source
+                .get(..offset)
+                .map_or(0, |prefix| prefix.matches('\n').count())
+                + 1
+        };
+        let lines = (
+            line_of(usize::from(range.start())),
+            line_of(usize::from(range.end())),
+        );
+        out.insert(name.text().to_string(), (format!("{digits}{ty}"), lines));
     }
     out
 }
@@ -201,6 +246,24 @@ fn owner_is_unique_top_level_fn(file: &ast::SourceFile, name: &str) -> bool {
         .filter(named)
         .count();
     anywhere == 1 && top_level == 1
+}
+
+/// Whether the owner `fn` declares a const generic parameter `name`
+/// (`fn f<const N: u64>()`), which the body's bare `N` names instead.
+fn owner_declares_const_param(file: &ast::SourceFile, owner: &str, name: &str) -> bool {
+    file.items().any(|item| {
+        let ast::Item::Fn(function) = item else {
+            return false;
+        };
+        function
+            .name()
+            .is_some_and(|declared| declared.text() == owner)
+            && function.syntax().descendants().any(|node| {
+                ast::ConstParam::cast(node)
+                    .and_then(|param| param.name())
+                    .is_some_and(|bound| bound.text() == name)
+            })
+    })
 }
 
 fn is_primitive_integer(ty: &str) -> bool {

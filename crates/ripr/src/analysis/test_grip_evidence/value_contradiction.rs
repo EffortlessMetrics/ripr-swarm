@@ -442,17 +442,24 @@ impl PointerReturnChange {
 
 /// #17347: [`change_is_invisible_to_every_assertion`] after the module
 /// integer consts the owner names are read as their literals; see
-/// [`module_const_inline`]. `None` when the owner names none or any refusal
-/// there applies.
+/// [`module_const_inline`]. `changed_new_lines` are the new-side lines the
+/// diff adds or removes in the owner's file. `None` when the owner names none
+/// or any refusal there applies.
 pub(in crate::analysis) fn change_is_invisible_with_module_constants(
     owner: &FunctionSummary,
     before: &str,
     after: &str,
     tests: &[&TestSummary],
     file_source: &str,
+    changed_new_lines: &[usize],
 ) -> Option<InvisibilityReason> {
-    let (inlined, before, after) =
-        module_const_inline::inline_module_integer_constants(owner, before, after, file_source)?;
+    let (inlined, before, after) = module_const_inline::inline_module_integer_constants(
+        owner,
+        before,
+        after,
+        file_source,
+        changed_new_lines,
+    )?;
     change_is_invisible_to_every_assertion(&inlined, &before, &after, tests)
 }
 

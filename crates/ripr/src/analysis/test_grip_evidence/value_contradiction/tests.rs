@@ -1416,6 +1416,19 @@ fn invisible_with_constants(
     after: &str,
     test: &str,
 ) -> Result<Option<InvisibilityReason>, String> {
+    // The prelude is line 1 and the owner opens on line 2, so the changed
+    // owner line is line 3.
+    invisible_with_constants_changing(prelude, owner, before, after, test, &[3])
+}
+
+fn invisible_with_constants_changing(
+    prelude: &str,
+    owner: &str,
+    before: &str,
+    after: &str,
+    test: &str,
+    changed_new_lines: &[usize],
+) -> Result<Option<InvisibilityReason>, String> {
     let adapter = RaRustSyntaxAdapter;
     let source = format!("{prelude}\n{owner}\n\n{test}\n");
     let facts = adapter
@@ -1428,7 +1441,12 @@ fn invisible_with_constants(
         .ok_or("owner function is indexed")?;
     let tests = facts.tests.iter().collect::<Vec<_>>();
     Ok(change_is_invisible_with_module_constants(
-        function, before, after, &tests, &source,
+        function,
+        before,
+        after,
+        &tests,
+        &source,
+        changed_new_lines,
     ))
 }
 
@@ -1533,6 +1551,66 @@ fn a_module_const_the_owner_rebinds_or_writes_as_a_field_stays_unread() -> Resul
     let nested = "mod inner {\n    pub fn owner(attempt: u32) -> u64 {\n        (BASE_MS * 2u64.pow(attempt)).min(5_000)\n    }\n}";
     assert_eq!(
         invisible_with_constants(BASE_CONST, nested, CLAMP_BEFORE, CLAMP_AFTER, test)?,
+        None
+    );
+    Ok(())
+}
+
+#[test]
+fn a_module_const_the_diff_retunes_stays_unread() -> Result<(), String> {
+    // Review of #18354: base `const BASE_MS: u64 = 100;` with the clamp, head
+    // `200` without it. The head literal is not the base value, so reading
+    // `200` on both sides would call a visible change invisible.
+    let test =
+        "#[test]\nfn t() {\n    assert_eq!(owner(0), 100);\n    assert_eq!(owner(2), 400);\n}";
+    let retuned = "const BASE_MS: u64 = 200;";
+    let unclamped = "pub fn owner(attempt: u32) -> u64 {\n    BASE_MS * 2u64.pow(attempt)\n}";
+    assert_eq!(
+        invisible_with_constants_changing(
+            retuned,
+            unclamped,
+            CLAMP_AFTER,
+            CLAMP_BEFORE,
+            test,
+            &[1, 3]
+        )?,
+        None
+    );
+    // A removed line just after the const's declaration also refuses.
+    assert_eq!(
+        invisible_with_constants_changing(
+            BASE_CONST,
+            CLAMPED_BACKOFF,
+            CLAMP_BEFORE,
+            CLAMP_AFTER,
+            test,
+            &[2, 3]
+        )?,
+        None
+    );
+    // The same diff without the const line still reads invisible.
+    assert_eq!(
+        invisible_with_constants_changing(
+            BASE_CONST,
+            CLAMPED_BACKOFF,
+            CLAMP_BEFORE,
+            CLAMP_AFTER,
+            test,
+            &[3]
+        )?,
+        Some(InvisibilityReason::SameValueAtEveryAssertedInput)
+    );
+    Ok(())
+}
+
+#[test]
+fn a_const_generic_parameter_of_the_const_name_stays_unread() -> Result<(), String> {
+    // Review of #18354: the body's bare `BASE_MS` names the generic, not the
+    // module const.
+    let test = "#[test]\nfn t() {\n    assert_eq!(owner::<100>(0), 100);\n}";
+    let generic = "pub fn owner<const BASE_MS: u64>(attempt: u32) -> u64 {\n    (BASE_MS * 2u64.pow(attempt)).min(5_000)\n}";
+    assert_eq!(
+        invisible_with_constants(BASE_CONST, generic, CLAMP_BEFORE, CLAMP_AFTER, test)?,
         None
     );
     Ok(())

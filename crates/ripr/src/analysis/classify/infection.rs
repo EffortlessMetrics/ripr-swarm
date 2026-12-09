@@ -708,8 +708,9 @@ pub(in crate::analysis) struct OwnerInputs<'a> {
     /// base-side owner text the diff establishes.
     pub(in crate::analysis) literal_condition: Option<&'a super::LiteralConditionChange>,
     /// #17347: the source of the file holding the owner, read only for the
-    /// module integer consts its body names.
-    pub(in crate::analysis) owner_file_source: Option<&'a str>,
+    /// module integer consts its body names, with the new-side lines the
+    /// diff adds or removes in it. `None` when either is not at hand.
+    pub(in crate::analysis) owner_file_source: Option<(&'a str, &'a [usize])>,
 }
 
 const RSTEST_FIXTURE_INPUT: &str = "A related test passes the rstest fixture";
@@ -1346,12 +1347,14 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                     .or_else(|| {
                         // #17347: the same reading once the module integer
                         // consts the owner names are read as their literals.
+                        let (source, changed_lines) = owner_file_source?;
                         crate::analysis::test_grip_evidence::change_is_invisible_with_module_constants(
                             owner,
                             before,
                             &probe.expression,
                             related_tests,
-                            owner_file_source?,
+                            source,
+                            changed_lines,
                         )
                     })
                 })

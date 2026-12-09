@@ -714,7 +714,10 @@ impl ClassifiedProbeEvidence {
                 slice_counter_boundary: gathered.slice_counter_boundary.as_ref(),
                 unary_tail: context.unary_tail.as_ref(),
                 literal_condition: context.literal_condition.as_ref(),
-                owner_file_source: owner_file.as_ref().map(|file| &*file.source),
+                owner_file_source: owner_file
+                    .as_ref()
+                    .zip(context.owner_file_changed_lines.as_deref())
+                    .map(|(file, lines)| (&*file.source, lines)),
             },
             owner_has_other_callers,
             assertion_macros_rebound,
