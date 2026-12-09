@@ -2982,5 +2982,17 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
             "{test}"
         );
     }
+    // #18123 review: a method call on a non-ASCII receiver reads the whole
+    // name as the receiver (it used to slice inside `é` and panic), the same
+    // as on an ASCII receiver.
+    let listed = |receiver: &str| {
+        format!(
+            "{off_boundary}\n\ndef test_listed():\n    {receiver} = [Config(retries=2)]\n    {receiver}.append(Config(retries=5))\n    assert {receiver}[1].retries == 5\n"
+        )
+    };
+    assert_eq!(
+        classify_with_owner_source(init, 4, old, &test_module(imports, &listed("données")))?,
+        classify_with_owner_source(init, 4, old, &test_module(imports, &listed("items")))?,
+    );
     Ok(())
 }

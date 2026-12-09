@@ -478,9 +478,13 @@ fn may_build_otherwise(test: &PythonTest, names: &[String]) -> bool {
             continue;
         }
         if let Some(receiver_text) = before.strip_suffix('.') {
+            // Python names may be non-ASCII (`données.append(`): step past
+            // the whole delimiter character, never into it.
             let receiver_start = receiver_text
-                .rfind(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
-                .map_or(0, |position| position + 1);
+                .char_indices()
+                .rev()
+                .find(|(_, ch)| !(ch.is_alphanumeric() || *ch == '_'))
+                .map_or(0, |(position, ch)| position + ch.len_utf8());
             let receiver = &receiver_text[receiver_start..];
             let qualified = format!("{receiver}.{ident}");
             if names.contains(&qualified) {
