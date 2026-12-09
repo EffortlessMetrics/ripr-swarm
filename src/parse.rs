@@ -7,6 +7,10 @@ impl str::FromStr for ByteSize {
     type Err = String;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
+        let value = value.trim();
+        if value.len() > 64 {
+            return Err(format!("input is longer than 64 bytes: {}", value.len()));
+        }
         if let Ok(v) = value.parse::<u64>() {
             return Ok(Self(v));
         }
@@ -294,6 +298,11 @@ mod tests {
     use alloc::string::ToString as _;
 
     use super::*;
+
+    #[test]
+    fn parse_accepts_surrounding_whitespace() {
+        assert!(" 1 KiB ".parse::<ByteSize>().is_ok());
+    }
 
     #[test]
     fn truncating_error_strings() {
