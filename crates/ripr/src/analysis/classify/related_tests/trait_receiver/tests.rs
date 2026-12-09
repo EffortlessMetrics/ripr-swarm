@@ -791,21 +791,13 @@ const STR_SHOUT: &str = "impl Shout for str::shout";
 /// and only that one.
 #[test]
 fn a_string_literal_receiver_reaches_the_str_impl() -> Result<(), String> {
-    for body in [
-        "assert_eq!(\"ab\".shout(), \"AB\");",
-        "assert_eq!(r\"ab\".shout(), \"AB\");",
-        "assert_eq!((\"ab\").shout(), \"AB\");",
-    ] {
+    for body in ["\"ab\".shout();", "r\"ab\".shout();", "(\"ab\").shout();"] {
         assert!(direct(SHOUT, STR_SHOUT, body)?, "{body}");
     }
-    let literal = "assert_eq!(\"ab\".shout(), \"AB\");";
+    let literal = "\"ab\".shout();";
     assert!(!direct(SHOUT, "impl Shout for Name::shout", literal)?);
     // A byte string is an array, not a `str`.
-    assert!(!direct(
-        SHOUT,
-        STR_SHOUT,
-        "assert_eq!(b\"ab\".shout(), \"AB\");"
-    )?);
+    assert!(!direct(SHOUT, STR_SHOUT, "b\"ab\".shout();")?);
     Ok(())
 }
 
@@ -813,7 +805,7 @@ fn a_string_literal_receiver_reaches_the_str_impl() -> Result<(), String> {
 /// type, which a string literal is not.
 #[test]
 fn a_rebound_primitive_name_withholds_the_literal_receiver() -> Result<(), String> {
-    let literal = "assert_eq!(\"ab\".shout(), \"AB\");";
+    let literal = "\"ab\".shout();";
     let declared = format!("{SHOUT}#[allow(non_camel_case_types)]\npub struct str;\n");
     assert!(!direct(&declared, STR_SHOUT, literal)?);
     let imported = format!("use self::Name as str;\n{SHOUT}");
@@ -829,13 +821,9 @@ fn a_suffixed_numeric_literal_picks_its_own_integer_impl() -> Result<(), String>
         impl Avg for i32 {\n    fn avg(&self, o: i32) -> i32 { (*self | o) - ((*self ^ o) >> 1) }\n}\n\
         impl Avg for i64 {\n    fn avg(&self, o: i32) -> i32 { (*self as i32 + o) / 2 }\n}\n";
     let i32_avg = "impl Avg for i32::avg";
-    assert!(direct(avg, i32_avg, "assert_eq!(14i32.avg(16), 15);")?);
-    assert!(!direct(
-        avg,
-        "impl Avg for i64::avg",
-        "assert_eq!(14i32.avg(16), 15);"
-    )?);
-    assert!(!direct(avg, i32_avg, "assert_eq!(14.avg(16), 15);")?);
-    assert!(!direct(avg, i32_avg, "assert_eq!(14i64.avg(16), 15);")?);
+    assert!(direct(avg, i32_avg, "14i32.avg(16);")?);
+    assert!(!direct(avg, "impl Avg for i64::avg", "14i32.avg(16);")?);
+    assert!(!direct(avg, i32_avg, "14.avg(16);")?);
+    assert!(!direct(avg, i32_avg, "14i64.avg(16);")?);
     Ok(())
 }
