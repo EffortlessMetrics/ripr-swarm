@@ -130,6 +130,7 @@ fn loose_coercion_and_unreadable_syntax_never_exclude() {
             text: guard.to_string(),
             want: true,
             entry_prefix: None,
+            early_exit: false,
         }];
         assert!(!call_excludes_arm(&call, &arms), "{guard} with {argument}");
     }
@@ -153,6 +154,7 @@ fn loose_coercion_and_unreadable_syntax_never_exclude() {
             text: guard.to_string(),
             want: true,
             entry_prefix: None,
+            early_exit: false,
         }];
         assert!(call_excludes_arm(&call, &arms), "{guard} with {argument}");
     }
@@ -341,6 +343,7 @@ fn spread_undefined_default_precedence_and_crlf_never_exclude() {
                     text: guard.to_string(),
                     want: true,
                     entry_prefix: None,
+                    early_exit: false,
                 }]
             ),
             "{guard}"
@@ -413,6 +416,7 @@ fn comparison_boundaries_precedence_nullish_and_octal() {
                 text: guard.to_string(),
                 want: true,
                 entry_prefix: None,
+                early_exit: false,
             }],
         )
     };
@@ -528,6 +532,7 @@ fn deeply_nested_conditions_give_up() {
             text: nested,
             want: true,
             entry_prefix: None,
+            early_exit: false,
         }]
     ));
 }
