@@ -192,6 +192,7 @@ fn nested_package_verify_runs_from_the_package_directory_on_every_surface() -> R
     assert_eq!(record["verification_commands"][0], RAW, "{record}");
     assert_eq!(record["verify_cwd"], "web/packages/a", "{record}");
     assert_eq!(record["typescript_package_root"], "web/packages/a");
+
     Ok(())
 }
 
@@ -311,6 +312,19 @@ fn nested_package_without_a_verify_command_carries_no_cwd() -> Result<(), String
     let (_guard, root) = materialize_with("web/packages/a", "{\"name\":\"pkg\"}")?;
     let json = check(&root, "json")?;
     let finding = finding(&json)?;
+    // The card and the nested package root must exist, or the absence
+    // checks below would pass on a missing card.
+    assert!(finding["typescript_preview_card"].is_object(), "{json}");
+    assert!(
+        finding["typescript_preview_card"]["verify"].is_object(),
+        "{json}"
+    );
+    assert!(
+        finding["evidence"].as_array().is_some_and(|lines| lines
+            .iter()
+            .any(|line| line == "typescript_package_root: web/packages/a")),
+        "{json}"
+    );
     assert!(
         finding["typescript_preview_card"]["verify"]["command"].is_null(),
         "{json}"

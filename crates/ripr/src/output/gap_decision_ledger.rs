@@ -245,8 +245,9 @@ pub(crate) struct GapRecord {
     /// Nearest TypeScript `package.json` directory relative to the workspace root.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) typescript_package_root: Option<String>,
-    /// Root-relative directory a nested Python project's verify command runs
-    /// from (#15302); absent when it runs from the selected root.
+    /// Root-relative directory a nested Python project's (#15302) or nested
+    /// TypeScript/JavaScript package's (#18019) verify command runs from;
+    /// absent when it runs from the selected root.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) verify_cwd: Option<String>,
 }
