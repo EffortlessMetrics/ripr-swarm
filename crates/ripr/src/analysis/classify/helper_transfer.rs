@@ -1549,7 +1549,19 @@ pub(crate) fn test_calls_method_entry(
             && test.calls.iter().any(|call| {
                 call.name == entry.name
                     && mentions_only_as_receiver_call(&call.text, &entry.name)
-                    && !test_call_is_shadowed(index, test, &entry.name, call.line)
+                    // #18017: a method name shared with another workspace
+                    // function is not identity, so the uniqueness refusal is
+                    // not applied here; `receivers_are_entry_type` below
+                    // still requires every receiver to be built as the
+                    // entry's own impl type, and an import or test-local
+                    // binding of the name still shadows.
+                    && !test_call_is_shadowed_ignoring_uniqueness(
+                        index,
+                        test,
+                        &entry.name,
+                        call.line,
+                        &BTreeSet::new(),
+                    )
                     && receivers_are_entry_type(index, test, entry, &call.text)
             })
     })
@@ -2130,6 +2142,20 @@ fn test_call_is_shadowed_with(
     if !callee_is_unique_cached(callee, index) {
         return true;
     }
+    test_call_is_shadowed_ignoring_uniqueness(index, test, callee, call_line, own_package_crates)
+}
+
+/// [`test_call_is_shadowed_with`] without the workspace-uniqueness refusal:
+/// only a foreign import or a test-local binding of `callee` shadows. For a
+/// receiver call whose type identity is established by the caller (#18017),
+/// where the shared method name is no longer the identity.
+fn test_call_is_shadowed_ignoring_uniqueness(
+    index: &RustIndex,
+    test: &crate::analysis::facts::TestSummary,
+    callee: &str,
+    call_line: usize,
+    own_package_crates: &BTreeSet<String>,
+) -> bool {
     let files = index.files();
     let file_facts = files.get(&test.file);
     let source: &str = match &file_facts {
