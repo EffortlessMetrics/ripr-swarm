@@ -1,0 +1,38 @@
+{
+  "base_sha256": "32b77254344ff6d49b6ec723d87073540dea7565726ea66d311ca32eb5297ff8",
+  "source_sha256": "f0ad6739aa175cd4951918a56cfcc0b2390898fbdbdc8d52ac2c542276cc19a2",
+  "tests_sha256": "a440be6ded2eb393d9754cdd1cbf27f63959c44d2251dc02078f021aeedf00e2",
+  "module_sha256": "46db7efe46b56ef7a9e8f60a1652f3b224fd014f5b164cdbff19b5c377301f98",
+  "patch_sha256": "8add4a232cb4c483eed78416300d656c960050e85525b9d58f346ba7b07aad0e",
+  "base_probe": [
+    40,
+    54
+  ],
+  "head_probe": [
+    40,
+    49
+  ],
+  "examples": [
+    {
+      "name": "ExampleMessage_empty",
+      "declaration": [
+        30,
+        95
+      ],
+      "output_directive": [
+        83,
+        93
+      ],
+      "expected_stdout": ""
+    },
+    {
+      "name": "ExampleMessage_documented",
+      "declaration": [
+        97,
+        155
+      ],
+      "output_directive": null,
+      "expected_stdout": null
+    }
+  ]
+}

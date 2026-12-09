@@ -210,3 +210,34 @@ fn threshold_discount() -> Result {
 fn threshold_clamp() -> Result {
     threshold("go_threshold_clamp", "Clamp", "x > max", "x >= max")
 }
+
+#[test]
+fn example_empty_output() -> Result {
+    let Subject { tests, answers, .. } =
+        load("go_example_empty_output", "return \"ready\"", "return \"\"")?;
+    let examples = answers["examples"].as_array().ok_or("example rows")?;
+    assert_eq!(examples.len(), 2);
+    for (row, (name, expected)) in examples.iter().zip([
+        ("ExampleMessage_empty", Some("")),
+        ("ExampleMessage_documented", None),
+    ]) {
+        assert_eq!(row["name"], name);
+        assert_eq!(
+            row.get("expected_stdout"),
+            Some(&serde_json::json!(expected))
+        );
+        let body = at(&tests, &row["declaration"])?;
+        let call = format!("func {name}() {{\n\tfmt.Print(Message())\n");
+        if expected.is_some() {
+            assert_eq!(body, format!("{call}\t// Output:\n}}"));
+            let [start, end] = bounds(&row["declaration"])?;
+            let [directive_start, directive_end] = bounds(&row["output_directive"])?;
+            assert!(start <= directive_start && directive_end <= end);
+            assert_eq!(at(&tests, &row["output_directive"])?, "// Output:");
+        } else {
+            assert_eq!(body, format!("{call}}}"));
+            assert_eq!(row.get("output_directive"), Some(&Value::Null));
+        }
+    }
+    Ok(())
+}
