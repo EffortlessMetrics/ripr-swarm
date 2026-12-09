@@ -83,7 +83,7 @@ pub(super) fn every_call_runs_an_override(
         && !same_name_ids
             .iter()
             .filter(|id| **id != owner.id.0.as_str())
-            .any(|id| candidate_cfg_gated(id, index))
+            .any(|id| candidate_cfg_gated(id, test, index))
         && overriding.iter().all(|ty| declared_once(ty, index));
     let name = owner.name.as_str();
     // #15752: a same-file assertion helper's calls are the test's calls
@@ -1648,6 +1648,13 @@ fn call_on_override_value(
     if bound && super::literal_type_head(pointee(value)) == Some(ty) {
         return true;
     }
+    // #17958: `let s = Fake;` and `let b = B::new(); let s = &b;`.
+    if bound
+        && (override_receivers::unit_value_of(value, ty, scope_body)
+            || override_receivers::constructed_by(value, ty, index))
+    {
+        return true;
+    }
     // A bare name ends the value text, after anything but a path or field
     // separator (`assert_eq!(SQ.area(), 7)`, `Shape::area(&SQ)`, `let t = SQ;`).
     let Some(bare) = ident_ending_at(value, value.len()) else {
@@ -2321,12 +2328,16 @@ fn parsed_fn(function: &FunctionSummary, index: &RustIndex) -> Option<ast::Fn> {
 
 /// [`is_cfg_gated`] for the indexed function with symbol id `id`; an id with
 /// no indexed function counts as gated, since nothing establishes it.
-fn candidate_cfg_gated(id: &str, index: &RustIndex) -> bool {
+fn candidate_cfg_gated(id: &str, test: &TestSummary, index: &RustIndex) -> bool {
     index
         .functions()
         .iter()
         .find(|function| function.id.0 == id)
-        .is_none_or(|function| is_cfg_gated(function, index))
+        .is_none_or(|function| {
+            is_cfg_gated(function, index)
+                // #17958: a test double beside the test is compiled with it.
+                && !override_receivers::compiled_with_test(function, test, index)
+        })
 }
 
 /// Whether exactly one `struct`, `enum` or `union` named `name` is declared
@@ -2607,5 +2618,6 @@ fn compact_spelling(ty: &str) -> String {
     ty.split_whitespace().collect()
 }
 
+mod override_receivers;
 #[cfg(test)]
 mod tests;
