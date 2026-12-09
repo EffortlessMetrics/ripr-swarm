@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- The inline PR review comment now shows the changed code (for example `weight >= 10`) under "Changed behavior" instead of the missing discriminator, which stays in the Repair line. The boundary wording is kept only for predicate boundaries; other seam kinds get neutral "missing discriminating assertion" wording, and the section is omitted when the seam has no expression (#18042).

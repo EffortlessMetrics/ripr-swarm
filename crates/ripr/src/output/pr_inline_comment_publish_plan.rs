@@ -966,13 +966,39 @@ fn card_body(item: &Value, include_verify: bool) -> String {
         );
     }
     if let Some(missing) = string_field(item, "missing_discriminator") {
-        let changed = normalize_missing_discriminator(&missing);
-        let why = "A related test reaches this code, but no equality-boundary assertion was found.";
+        let discriminator = normalize_missing_discriminator(&missing);
+        // The changed behavior is the seam's own code, not the missing
+        // discriminator (#18042); without an expression the section is omitted.
+        let changed = item
+            .pointer("/seam/expression")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|expression| !expression.is_empty());
+        // Boundary wording is true only for a predicate boundary (#18042).
+        let boundary = string_field(item, "kind").as_deref() == Some("predicate_boundary");
+        let (title, why, route) = if boundary {
+            (
+                "missing boundary assertion",
+                "A related test reaches this code, but no equality-boundary assertion was found.",
+                "add boundary assertion",
+            )
+        } else {
+            (
+                "missing discriminating assertion",
+                "A related test reaches this code, but no assertion that tells the old behavior from the new was found.",
+                "add discriminating assertion",
+            )
+        };
         // Bounded here before the code span; `repair_card_body` bounds the
-        // Changed behavior copy itself, so `changed` goes there unbounded.
+        // Changed behavior copy itself.
         let repair = format!(
-            "Add one focused boundary assertion for {}.",
-            code_span(&bounded_field(&changed, CODE_FIELD_CHAR_BUDGET))
+            "Add one focused {} {}.",
+            if boundary {
+                "boundary assertion for"
+            } else {
+                "assertion that checks"
+            },
+            code_span(&bounded_field(&discriminator, CODE_FIELD_CHAR_BUDGET))
         );
         // A seam that passed the repair-packet flip carries the transaction's
         // start (#3906). It replaces the bare verify line: the before phase
@@ -983,14 +1009,7 @@ fn card_body(item: &Value, include_verify: bool) -> String {
             .map(str::trim)
             .filter(|command| !command.is_empty())
             .map_or(NextStep::Verify("ripr agent verify"), NextStep::StartRepair);
-        return repair_card_body(
-            "missing boundary assertion",
-            Some(&changed),
-            why,
-            Some("add boundary assertion"),
-            &repair,
-            next,
-        );
+        return repair_card_body(title, changed, why, Some(route), &repair, next);
     }
     let reason = string_field(item, "reason")
         .unwrap_or_else(|| "This changed-line guidance needs a bounded repair route.".to_string());

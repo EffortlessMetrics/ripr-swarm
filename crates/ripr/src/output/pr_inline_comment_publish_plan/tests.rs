@@ -9,6 +9,7 @@ use std::path::PathBuf;
 fn inline_comment_body_names_the_gap_line_when_placed_elsewhere() {
     let card = |mode: &str| {
         serde_json::json!({
+            "kind": "predicate_boundary",
             "missing_discriminator": "5_000 (equality boundary)",
             "placement": {"path": "src/pricing.rs", "line": 3, "mode": mode},
             "source_location": {"file": "src/pricing.rs", "line": 5},
@@ -87,6 +88,8 @@ fn inline_comment_body_keeps_backtick_text_inside_one_code_span() {
     );
 
     let fallback = comment_body(&serde_json::json!({
+        "kind": "predicate_boundary",
+        "seam": {"expression": "a` @octocat b"},
         "missing_discriminator": "input that hits the boundary: a` @octocat\nb"
     }));
     assert!(
@@ -418,6 +421,8 @@ fn inline_comment_body_bounds_an_oversized_expression() {
     );
 
     let fallback = comment_body(&serde_json::json!({
+        "kind": "predicate_boundary",
+        "seam": {"expression": "é".repeat(5_000)},
         "missing_discriminator": "é".repeat(5_000)
     }));
     assert!(
@@ -509,6 +514,8 @@ fn inline_comment_publish_plan_skips_an_over_ceiling_body() {
 #[test]
 fn inline_comment_body_fallback_still_uses_repair_card_shape() {
     let body = comment_body(&serde_json::json!({
+        "kind": "predicate_boundary",
+        "seam": {"expression": "amount == threshold"},
         "missing_discriminator": "input that hits the boundary: amount == threshold"
     }));
 
@@ -520,12 +527,83 @@ fn inline_comment_body_fallback_still_uses_repair_card_shape() {
     assert!(!body.contains("RIPR advisory: static evidence"));
 }
 
+/// #18042: the fallback card's Changed behavior names the seam's code, not the
+/// missing discriminator, which stays in the Repair line.
+#[test]
+fn inline_comment_body_fallback_names_the_changed_code() {
+    let body = comment_body(&serde_json::json!({
+        "kind": "predicate_boundary",
+        "seam": {"expression": " weight >= 10 "},
+        "missing_discriminator": "10 (equality boundary)"
+    }));
+    assert!(
+        body.contains("Changed behavior:\n`weight >= 10`\n\n"),
+        "{body}"
+    );
+    assert!(
+        body.contains("Repair:\nAdd one focused boundary assertion for `10 (equality boundary)`."),
+        "{body}"
+    );
+    assert!(
+        !body.contains("Changed behavior:\n`10 (equality boundary)`"),
+        "{body}"
+    );
+}
+
+/// #18042: boundary wording is reserved for predicate boundaries.
+#[test]
+fn inline_comment_body_fallback_is_neutral_for_other_kinds() {
+    let body = comment_body(&serde_json::json!({
+        "kind": "return_value",
+        "seam": {"expression": "total + fee"},
+        "missing_discriminator": "a value that tells the new sum from the old"
+    }));
+    assert!(!body.to_lowercase().contains("boundary"), "{body}");
+    assert!(
+        body.contains("### ripr gap: missing discriminating assertion"),
+        "{body}"
+    );
+    assert!(body.contains("Changed behavior:\n`total + fee`"), "{body}");
+    assert!(
+        body.contains("Repair route:\nadd discriminating assertion"),
+        "{body}"
+    );
+    assert!(
+        body.contains(
+            "Repair:\nAdd one focused assertion that checks `a value that tells the new sum from the old`."
+        ),
+        "{body}"
+    );
+    let no_kind = comment_body(&serde_json::json!({"missing_discriminator": "x"}));
+    assert!(!no_kind.to_lowercase().contains("boundary"), "{no_kind}");
+}
+
+/// #18042: without a seam expression the Changed behavior section is omitted.
+#[test]
+fn inline_comment_body_fallback_omits_changed_behavior_without_expression() {
+    for seam in [
+        serde_json::json!({}),
+        serde_json::json!({"expression": "  "}),
+    ] {
+        let body = comment_body(&serde_json::json!({
+            "kind": "predicate_boundary",
+            "seam": seam,
+            "missing_discriminator": "10 (equality boundary)"
+        }));
+        assert!(!body.contains("Changed behavior"), "{body}");
+        assert!(body.contains("`10 (equality boundary)`"), "{body}");
+    }
+    let absent = comment_body(&serde_json::json!({"missing_discriminator": "10"}));
+    assert!(!absent.contains("Changed behavior"), "{absent}");
+}
+
 /// #3906: a card that carries the repair start closes with it instead of
 /// the bare verify line; the card without it keeps the verify line.
 #[test]
 fn inline_comment_body_starts_the_repair_when_the_card_carries_it() {
     let command = "ripr agent repair --root . --seam-id 67fc764ba37d77bd --phase before";
     let body = comment_body(&serde_json::json!({
+        "kind": "predicate_boundary",
         "missing_discriminator": "input that hits the boundary: amount == threshold",
         "llm_guidance": { "repair_command": command }
     }));
@@ -540,6 +618,7 @@ fn inline_comment_body_starts_the_repair_when_the_card_carries_it() {
     assert!(!body.contains("Verify:"), "{body}");
 
     let blank = comment_body(&serde_json::json!({
+        "kind": "predicate_boundary",
         "missing_discriminator": "input that hits the boundary: amount == threshold",
         "llm_guidance": { "repair_command": "  " }
     }));
