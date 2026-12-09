@@ -64,16 +64,25 @@ fn pick_test(call: &str, expected: &str) -> String {
 fn a_standalone_literal_default_is_a_signature_edit() -> Result<(), String> {
     let old = "  pad = ' ',";
     let new = "  pad = '-',";
-    let files = [(
-        "tests/def.test.ts",
-        "import { it, expect } from 'vitest';\nimport { pick } from '../src/def';\nit('picks', () => {\n  const ch = String.fromCharCode(33);\n  expect(pick('x', ch)).toBe('x!');\n});\n",
-    )];
-    for (label, head, tail) in [
-        ("declared", "export function pick(", "}"),
-        ("assigned", "exports.pick = function pick(", "};"),
+    for (label, head, tail, import) in [
+        (
+            "declared",
+            "export function pick(",
+            "}",
+            "import { pick } from '../src/def';",
+        ),
+        (
+            "assigned",
+            "exports.pick = function pick(",
+            "};",
+            "const { pick } = require('../src/def');",
+        ),
     ] {
         let source = format!("{head}\n  name,\n{old}\n) {{\n  return name + pad;\n{tail}\n");
-        let finding = finding_at(label, &source, 3, old, new, &files)?;
+        let test = format!(
+            "import {{ it, expect }} from 'vitest';\n{import}\nit('picks', () => {{\n  const ch = String.fromCharCode(33);\n  expect(pick('x', ch)).toBe('x!');\n}});\n"
+        );
+        let finding = finding_at(label, &source, 3, old, new, &[("tests/def.test.ts", &test)])?;
         assert_ne!(
             finding.probe.family,
             ProbeFamily::FieldConstruction,
