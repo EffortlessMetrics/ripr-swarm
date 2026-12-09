@@ -669,7 +669,9 @@ fn external_pytest_config_edit_refreshes() -> Result<(), String> {
     let config = "pyproject.toml";
     let pyproject = workspace.read(config)?;
     if !pyproject.contains("testpaths = [\"tests\"]") {
-        return Err(format!("fixture: {config} must collect `tests`: {pyproject}"));
+        return Err(format!(
+            "fixture: {config} must collect `tests`: {pyproject}"
+        ));
     }
 
     let cache = workspace.fresh_cache()?;

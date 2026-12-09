@@ -769,9 +769,13 @@ fn source_watcher_reports_changes_and_deletions_under_the_root_only() -> Result<
     );
     // Pytest configuration files: created and changed (deletion rides the
     // root-wide delete watcher).
-    let pytest = "**/{pytest.toml,.pytest.toml,pytest.ini,.pytest.ini,pyproject.toml,tox.ini,setup.cfg}";
+    let pytest =
+        "**/{pytest.toml,.pytest.toml,pytest.ini,.pytest.ini,pyproject.toml,tox.ini,setup.cfg}";
     assert_eq!(anchored[2]["kind"], serde_json::json!(3));
-    assert_eq!(anchored[2]["globPattern"]["pattern"], serde_json::json!(pytest));
+    assert_eq!(
+        anchored[2]["globPattern"]["pattern"],
+        serde_json::json!(pytest)
+    );
     assert_eq!(plain[2]["kind"], serde_json::json!(3));
     assert_eq!(
         plain[2]["globPattern"],
