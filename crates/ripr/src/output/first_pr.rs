@@ -121,6 +121,7 @@ impl ProofPathLabels {
     }
 }
 
+mod artifacts;
 mod freshness;
 mod gap_repair;
 mod git_support;
@@ -135,6 +136,10 @@ mod run_chain;
 mod selection;
 mod validation;
 
+use artifacts::{
+    bool_path, first_string_array_item, gap_records, read_json, read_json_with_digest,
+    string_from_sources, string_path, u64_from_sources,
+};
 use freshness::start_here_packet_version_freshness;
 pub(crate) use freshness::{start_here_json_version_freshness, start_here_version_stale_detail};
 #[cfg(test)]
@@ -165,9 +170,8 @@ pub(crate) use options::{FIRST_PR_HELP, FirstPrOptions};
 use packet::render_start_here_packet_with_selection;
 pub(super) use packet::saved_python_repair_is_stale;
 use packet::{
-    bool_path, first_string_array_item, gap_records, materialize_check_output_gap_ledger,
-    read_json, read_json_with_digest, render_start_here_packet, render_start_here_recovery_packet,
-    string_from_sources, string_path, u64_from_sources,
+    materialize_check_output_gap_ledger, render_start_here_packet,
+    render_start_here_recovery_packet,
 };
 use preflight::preview_project;
 use preflight::{git_preflight_recovery, root_preflight_recovery};
