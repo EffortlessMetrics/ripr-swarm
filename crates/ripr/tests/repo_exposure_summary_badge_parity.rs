@@ -113,7 +113,7 @@ fn counts(fixture: &str) -> Result<(u64, u64, usize), String> {
     let seams = exposure["seams"].as_array().ok_or("exposure lacks seams")?;
     let gaps: BTreeSet<&str> = seams
         .iter()
-        .map(|seam| &seam["canonical_item"])
+        .map(|seam| &seam["evidence_record"]["canonical_item"])
         .filter(|item| item["gap_state"] == "actionable")
         .filter_map(|item| item["canonical_gap_id"].as_str())
         .collect();
