@@ -3239,6 +3239,18 @@ fn collect_probe_shapes(
                 oxc_ast_visit::walk::walk_assignment_expression(self, it);
                 return;
             }
+            // `module.exports = function pad(s, w, ch = ' ') {` and
+            // `exports.f = (a) => {` define a function; they write no field
+            // a test observes, so the header line is read as the function's
+            // own declaration line would be (#17788). Statements inside the
+            // body keep their own shapes through the walk.
+            if matches!(
+                it.right.get_inner_expression(),
+                Expression::FunctionExpression(_) | Expression::ArrowFunctionExpression(_)
+            ) {
+                oxc_ast_visit::walk::walk_assignment_expression(self, it);
+                return;
+            }
             // Computed targets keep a specific shape for the same reason
             // as computed callees above: the sink guards refuse the sink,
             // and a non-specific shape arms `!specific` post-overrides

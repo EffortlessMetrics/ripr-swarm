@@ -235,6 +235,16 @@ pub(crate) fn classify_probe_shape_detail(line_text: &str) -> TypeScriptProbeSha
         let looks_like_declaration =
             lhs.starts_with("const ") || lhs.starts_with("let ") || lhs.starts_with("var ");
         if looks_like_assignment && !looks_like_declaration {
+            // `module.exports = function pad(s, w, ch = ' ') {` and
+            // `exports.range = (a, b) => {` define a function; they write no
+            // field a test observes. Read the assigned function as its own
+            // declaration would be, so a changed default parameter or
+            // signature keeps the conservative fallback instead of crediting
+            // an exact-value oracle as a field write (#17743).
+            let assigned = leading[eq_idx + 3..].trim_start();
+            if assigned_function_header(assigned) {
+                return classify_probe_shape_detail(assigned);
+            }
             return TypeScriptProbeShape::new(ProbeFamily::FieldConstruction, DeltaKind::Value);
         }
     }
@@ -269,6 +279,26 @@ pub(crate) fn classify_probe_shape_detail(line_text: &str) -> TypeScriptProbeSha
     // so flagging it as a generic predicate-control change avoids committing
     // to a more specific family the preview surface cannot confirm.
     TypeScriptProbeShape::ambiguous_fallback()
+}
+
+/// Whether the right side of an assignment opens a function value: a
+/// `function` expression (optionally `async`, a generator, named or not) or
+/// an arrow whose body is a block opened on this line (`(a, b = 1) => {`).
+/// An arrow with an expression body (`(xs) => xs.length`) is not matched, so
+/// its value reading is unchanged.
+fn assigned_function_header(assigned: &str) -> bool {
+    let assigned = assigned
+        .strip_prefix("async ")
+        .map_or(assigned, str::trim_start);
+    if let Some(rest) = assigned.strip_prefix("function") {
+        return rest.starts_with(|ch: char| ch.is_whitespace() || ch == '*' || ch == '(');
+    }
+    if !assigned.starts_with(|ch: char| ch == '(' || ch == '_' || ch == '$' || ch.is_alphabetic()) {
+        return false;
+    }
+    assigned
+        .rsplit_once("=>")
+        .is_some_and(|(_, body)| body.trim() == "{")
 }
 
 /// The shape a finding presents (#14381). Analysis keeps the conservative
