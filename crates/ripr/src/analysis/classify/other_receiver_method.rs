@@ -19,15 +19,25 @@
 use super::super::rust_index::{RustIndex, TestSummary};
 use super::helper_transfer::{impl_self_type, receiver_expression};
 use crate::analysis::extract::mask_comments_and_strings;
-use crate::analysis::facts::{FunctionContainer, FunctionSummary};
+use crate::analysis::facts::{FunctionContainer, FunctionSummary, OracleFact};
 
 /// Whether `assertion_text` reads only other types' same-named methods.
 /// `reaches_owner` answers whether a function name has a name path to the
 /// owner.
+///
+/// Two readers establish the other type. The owner-pin receiver reader types
+/// each receiver of `assertion_text` (the assertion with its local
+/// initializers written in, so `let got = f.discount(100);
+/// assert_eq!(got, 100);` is read too). The reach reader
+/// ([`assertion_calls_bind_other_type`]) reads the assertion as written and
+/// carries every authority a receiver relation has: a crate-qualified
+/// constructor (`mk::Flag::new(1)`), a workspace member's own tests and a
+/// test of another package.
 pub(in crate::analysis) fn assertion_reads_other_receiver_method(
     index: &RustIndex,
     test: &TestSummary,
     owner: &FunctionSummary,
+    assertion: &OracleFact,
     assertion_text: &str,
     reaches_owner: &dyn Fn(&str) -> bool,
 ) -> bool {
@@ -37,6 +47,9 @@ pub(in crate::analysis) fn assertion_reads_other_receiver_method(
     let Some(owner_type) = impl_self_type(owner) else {
         return false;
     };
+    if assertion_calls_bind_other_type(index, test, owner, &owner_type, assertion, reaches_owner) {
+        return true;
+    }
     let masked = mask_comments_and_strings(assertion_text);
     let name = owner.name.as_str();
     let is_word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
@@ -70,6 +83,67 @@ pub(in crate::analysis) fn assertion_reads_other_receiver_method(
         calls += 1;
     }
     calls > 0
+}
+
+/// Whether every call of the owner's name in `assertion` is a method call
+/// that the receiver relation binds to one other workspace type's own
+/// inherent method, which cannot run the owner. The relation is the one
+/// `ripr check` uses to credit a direct owner call, asked here for the other
+/// type; it answers for all calls of the name in the assertion at once, so
+/// an assertion that also calls the owner binds nothing.
+fn assertion_calls_bind_other_type(
+    index: &RustIndex,
+    test: &TestSummary,
+    owner: &FunctionSummary,
+    owner_type: &str,
+    assertion: &OracleFact,
+    reaches_owner: &dyn Fn(&str) -> bool,
+) -> bool {
+    let masked = mask_comments_and_strings(&assertion.text);
+    let name = owner.name.as_str();
+    let is_word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let mut calls = 0usize;
+    for (at, _) in masked.match_indices(name) {
+        if masked[..at].chars().next_back().is_some_and(is_word)
+            || masked[at + name.len()..]
+                .chars()
+                .next()
+                .is_some_and(is_word)
+        {
+            continue;
+        }
+        if !masked[..at].trim_end().ends_with('.')
+            || !masked[at + name.len()..].trim_start().starts_with('(')
+        {
+            return false;
+        }
+        calls += 1;
+    }
+    if calls == 0 {
+        return false;
+    }
+    let functions = index.functions();
+    index
+        .call_identity_memos
+        .function_positions_named(index, &owner.name)
+        .iter()
+        .filter_map(|&position| functions.get(position))
+        .filter(|candidate| {
+            candidate.id != owner.id
+                && candidate.item.has_self_param
+                && matches!(candidate.item.container, FunctionContainer::Inherent { .. })
+        })
+        .any(|candidate| {
+            impl_self_type(candidate).is_some_and(|candidate_type| {
+                candidate_type != owner_type
+                    && sole_method_of_type(index, candidate, &candidate_type)
+                    && !method_may_run_owner(candidate, name, reaches_owner)
+                    && super::owner_pin::workspace_type_name_count(&candidate_type, index) == 1
+                    && super::related_tests::assertion_inherent_owner_calls_resolve(
+                        test, assertion, candidate, index,
+                    )
+            })
+        })
 }
 
 /// The one inherent method named like the owner on the workspace type the

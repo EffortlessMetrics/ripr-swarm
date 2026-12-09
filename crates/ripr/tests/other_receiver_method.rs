@@ -91,6 +91,8 @@ fn an_assertion_on_the_owners_own_receiver_is_credited() -> Result<(), String> {
         // The other type's call is beside the owner's, not instead of it.
         "    let m = Meta::new(1);\n    let f = Flag::new(1);\n    assert_eq!(f.discount(5), 5);\n    assert_eq!(m.discount(100), 91);\n",
         "    let m = Meta::new(1);\n    let f = Flag::new(1);\n    assert_eq!(m.discount(100), f.discount(101) - 1);\n",
+        "    let m = chan::Meta::new(1);\n    assert_eq!(m.discount(100), 91);\n",
+        "    assert_eq!(chan::Meta::new(1).discount(100), chan::Flag::new(1).discount(101) - 1);\n",
     ] {
         assert_eq!(
             class_with(body)?,
@@ -107,6 +109,10 @@ fn an_assertion_on_another_types_same_named_method_is_not_credited() -> Result<(
         "    let m = Meta::new(1);\n    let f = Flag::new(1);\n    m.discount(5);\n    assert_eq!(f.discount(100), 100);\n",
         "    let m = Meta::new(1);\n    m.discount(5);\n    assert_eq!(Flag::new(1).discount(100), 100);\n",
         "    let m = Meta::new(1);\n    let f = Flag::new(1);\n    let _ = m.discount(100);\n    let got = f.discount(100);\n    assert_eq!(got, 100);\n",
+        // The crate-qualified spellings: a bound receiver and an inline
+        // constructor, with no import of the type names.
+        "    let m = chan::Meta::new(1);\n    let f = chan::Flag::new(1);\n    let _ = m.discount(100);\n    assert_eq!(f.discount(100), 100);\n",
+        "    let m = chan::Meta::new(1);\n    let _ = m.discount(100);\n    assert_eq!(chan::Flag::new(1).discount(100), 100);\n",
     ] {
         assert_ne!(
             class_with(body)?,

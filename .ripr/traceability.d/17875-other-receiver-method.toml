@@ -7,6 +7,7 @@ tests = [
 ]
 fixtures = [
   "fixtures/same_method_other_receiver_assertion",
+  "fixtures/same_method_other_receiver_inline_constructor",
   "fixtures/same_method_owner_receiver_assertion",
 ]
 
@@ -14,5 +15,6 @@ fixtures = [
 id = "RIPR-SPEC-0108"
 fixtures = [
   "fixtures/same_method_other_receiver_assertion",
+  "fixtures/same_method_other_receiver_inline_constructor",
   "fixtures/same_method_owner_receiver_assertion",
 ]

@@ -1424,6 +1424,7 @@ impl OwnerReach<'_, '_> {
         &self,
         owner: &FunctionSummary,
         test: &TestFact,
+        assertion: &OracleFact,
         assertion_text: &str,
     ) -> bool {
         if self.implicit_dispatch || self.path_untraced {
@@ -1436,6 +1437,7 @@ impl OwnerReach<'_, '_> {
             self.index,
             test,
             owner,
+            assertion,
             assertion_text,
             &|name| self.reaching.contains(name) || closure.contains(name),
         )
