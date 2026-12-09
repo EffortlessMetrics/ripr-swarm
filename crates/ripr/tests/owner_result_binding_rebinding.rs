@@ -139,16 +139,34 @@ fn closure_parameter_rebinds_the_name() -> Result<(), String> {
 
 #[test]
 fn index_write_rebinds_the_name() -> Result<(), String> {
-    // The owner result itself is bound (no array initializer), so only the
-    // `name[..] =` rule can stop the credit.
+    // The owner result itself is bound (no array initializer), so a name
+    // rewritten through an index is what stops the credit. Positive controls
+    // first: the same owner shape, with the indexed read and no rewrite.
+    assert_credited(
+        "indexed read of the owner result",
+        "        let amount = tax(100);\n        assert_eq!(amount[0], 90);",
+    )?;
+    assert_credited(
+        "indexed read of a mutable owner result",
+        "        let mut amount = tax(100);\n        assert_eq!(amount[0], 90);",
+    )?;
+    // A plain `amount[0] = ..` is also dropped by the destructuring-assignment
+    // guard (a `]` then `=`), so it does not isolate the index-write rule.
     assert_not_credited(
         "index write",
         "        let mut amount = tax(100);\n        amount[0] = 90;\n        assert_eq!(amount[0], 90);",
         "weakly_exposed",
     )?;
+    // These two reach the `name[..] <op>=` rule alone: with it disabled both
+    // read `exposed` (verified by experiment, #17998).
     assert_not_credited(
         "compound index write",
         "        let mut amount = tax(100);\n        amount[0] += 1;\n        assert_eq!(amount[0], 90);",
+        "weakly_exposed",
+    )?;
+    assert_not_credited(
+        "index write through an index expression",
+        "        let mut amount = tax(100);\n        amount[1 - 1] = 5;\n        assert_eq!(amount[0], 5);",
         "weakly_exposed",
     )
 }

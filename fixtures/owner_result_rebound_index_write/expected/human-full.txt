@@ -14,29 +14,29 @@ Analysis outcome: findings below (analysis complete; complete_with_findings)
   Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
 
 WARNING ./src/lib.rs:2
-  id: probe:src_lib.rs:return_value:005c012e
+  id: probe:src_lib.rs:return_value:beabd8e4
 
 Changed
-  before: vec![amount - 5]
-  after:  vec![amount - 10]
+  before: [amount - 5, 0]
+  after:  [amount - 10, 0]
 
 Change type
   a returned value changed
   family: return_value
   delta:  value (changes a computed value)
   owner:  src/lib.rs::tax
-  gap id (for scripts): gap:rust:src/lib.rs:tax:return_value:return_value:vec![amount-10]
+  gap id (for scripts): gap:rust:src/lib.rs:tax:return_value:return_value:[amount-10_0]
 
 Static exposure
-  weakly_exposed (warning, confidence 0.66)
+  weakly_exposed (warning, confidence 0.92)
 
 Evidence
   - reach yes: Related tests appear to reach tax: index_write_replaces_the_owner_value
   - infection yes: Reachable tests can plausibly activate this changed behavior
-  - propagation weak: No complete owner-bound propagation witness found for returned value: vec![amount - 10]
+  - propagation yes: Complete propagation witness reaches returned value: [amount - 10, 0]
   - observation yes: A related test observes a value or effect near the changed behavior
   - discriminator weak: Discriminator unconfirmed: no assertion text references the changed expression
-  - local flow reaches returned value: vec![amount - 10] (line 2)
+  - local flow reaches returned value: [amount - 10, 0] (line 2)
   - related test tests/check.rs:4 index_write_replaces_the_owner_value uses strong exact value oracle: assert_eq!(amount[0], 90); unconfirmed: ripr could not confirm that this assertion observes the changed behavior
   - source function argument value amount = 100 at line 5
   - source assertion argument value 0 at line 7
@@ -45,13 +45,9 @@ Evidence
 Weakness
   - No strong discriminator was detected
 
-Stop reasons:
-  - the changed expression contains a macro call whose expansion ripr does not see (proc_macro_opaque)
-    Next: Call the changed owner directly from a test, outside the macro, and assert on its result.
-
 Next step
   The related test `index_write_replaces_the_owner_value` already has an exact assertion; this does not establish observation of the returned value. Check whether the change can affect the returned value. If it can, add a separating input and assert the exact returned value. If it cannot, test the changed effect separately; another input cannot distinguish unchanged returns
 Drill in:
   (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/owner_result_rebound_index_write/input --diff <cwd>/fixtures/owner_result_rebound_index_write/diff.patch --mode fast probe:src_lib.rs:return_value:005c012e
-  ripr context --root <cwd>/fixtures/owner_result_rebound_index_write/input --diff <cwd>/fixtures/owner_result_rebound_index_write/diff.patch --mode fast --at probe:src_lib.rs:return_value:005c012e
+  ripr explain --root <cwd>/fixtures/owner_result_rebound_index_write/input --diff <cwd>/fixtures/owner_result_rebound_index_write/diff.patch --mode fast probe:src_lib.rs:return_value:beabd8e4
+  ripr context --root <cwd>/fixtures/owner_result_rebound_index_write/input --diff <cwd>/fixtures/owner_result_rebound_index_write/diff.patch --mode fast --at probe:src_lib.rs:return_value:beabd8e4

@@ -1196,6 +1196,26 @@ fn owner_binding_scan_never_treats_a_wildcard_as_a_bound_name() {
 }
 
 #[test]
+fn owner_binding_scan_drops_a_name_rewritten_through_an_index() {
+    // #17998: an index write rewrites the owner-bound value. Plain `=` is also
+    // covered by the destructuring-assignment guard; the compound and
+    // computed-index forms reach only the `name[..] <op>=` rule.
+    let bound = |body: &str| bound_identifiers_from_owner_calls(body, "tax", false);
+    assert_eq!(
+        bound("let mut amount = tax(100); assert_eq!(amount[0], 90);"),
+        vec!["amount".to_string()]
+    );
+    for body in [
+        "let mut amount = tax(100); amount[0] += 1; assert_eq!(amount[0], 90);",
+        "let mut amount = tax(100); amount[0] = 5; assert_eq!(amount[0], 5);",
+        "let mut amount = tax(100); amount[1 - 1] = 5; assert_eq!(amount[0], 5);",
+        "let mut amount = tax(100); amount[0] <<= 1; assert_eq!(amount[0], 90);",
+    ] {
+        assert!(bound(body).is_empty(), "{body}");
+    }
+}
+
+#[test]
 fn owner_binding_scan_drops_a_name_the_body_rebinds() {
     // #6973: the covered rebinding forms fail closed; controls keep the
     // owner binding when no covered form rebinds it.

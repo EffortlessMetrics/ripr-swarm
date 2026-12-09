@@ -37,3 +37,16 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — owner_result_rebound_index_write (4)
+
+Reason:
+RIPR-SPEC-0108: #17998 fixture owner returns an indexable array with no macro so the index-write rule alone decides the read
+
+Command:
+`cargo xtask goldens bless owner_result_rebound_index_write --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

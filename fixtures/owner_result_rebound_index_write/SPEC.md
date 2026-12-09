@@ -8,8 +8,8 @@ Issue: #17998
 
 ## Given
 
-The free function `tax` returns a `Vec<i64>` and changes from `vec![amount - 5]`
-to `vec![amount - 10]`. The test binds `let mut amount = tax(100);` (the owner's
+The free function `tax` returns `[i64; 2]` and changes from `[amount - 5, 0]`
+to `[amount - 10, 0]`. The test binds `let mut amount = tax(100);` (the owner's
 result itself, not a projection), then rewrites it with the compound index write
 `amount[0] += 1;` and asserts `amount[0] == 90`. Without the index-write
 rebinding rule the assertion would read the owner's result and be credited.
@@ -26,7 +26,7 @@ owner's result (#17998; the scan drops a name any later non-read occurrence
 rewrites).
 
 ```expected-classes
-probe:src_lib.rs:return_value:005c012e -> weakly_exposed
+probe:src_lib.rs:return_value:beabd8e4 -> weakly_exposed
 ```
 
 ## Must Not
