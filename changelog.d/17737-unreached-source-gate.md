@@ -1,4 +1,4 @@
-<!-- section: Fixed -->
+<!-- section: Internal / CI -->
 - `check-workspace-shape` now fails on a tracked `.rs` file under a package
   `src/` that no `mod`, `#[path]` or `include!` reaches from the crate target
   roots, so a test file that never compiles can no longer pass silently. The

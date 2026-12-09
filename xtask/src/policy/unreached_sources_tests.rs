@@ -9,7 +9,7 @@ fn run(entries: &[(&str, &str)]) -> Vec<String> {
             .map(|(_, text)| text.to_string())
             .ok_or_else(|| format!("missing {path}"))
     };
-    unreached_files(&files, &read).expect("scan runs")
+    unreached_files(&files, &read).unwrap_or_else(|err| vec![format!("scan error: {err}")])
 }
 
 #[test]
@@ -80,15 +80,114 @@ fn path_attribute_cfg_attr_path_and_include_reach_files() {
 }
 
 #[test]
-fn bin_roots_and_unrelated_paths() {
+fn bin_roots_reach_their_own_modules_and_tests_dir_is_not_scanned() {
     let unreached = run(&[
         ("crates/demo/src/lib.rs", ""),
-        ("crates/demo/src/bin/tool.rs", "mod helper;\n"),
-        ("crates/demo/src/bin/helper.rs", ""),
+        ("crates/demo/src/bin/x/main.rs", "mod y;\n"),
+        ("crates/demo/src/bin/x/y.rs", ""),
+        ("crates/demo/src/bin/x/stray.rs", ""),
         ("crates/demo/tests/ignored.rs", ""),
     ]);
-    // `helper.rs` is itself a bin root and `tests/` is not scanned.
-    assert!(unreached.is_empty(), "{unreached:?}");
+    // Dropping bin roots would also flag `y.rs`; `stray.rs` stays flagged.
+    assert_eq!(
+        unreached,
+        vec!["crates/demo/src/bin/x/stray.rs".to_string()]
+    );
+}
+
+#[test]
+fn mod_text_in_comments_and_strings_does_not_reach_files() {
+    let unreached = run(&[
+        (
+            "crates/demo/src/lib.rs",
+            "// mod orphan;\n/* mod orphan; */\nconst A: &str = \"mod orphan;\";\nconst B: &str = r#\"mod orphan;\"#;\n",
+        ),
+        ("crates/demo/src/orphan.rs", ""),
+    ]);
+    assert_eq!(unreached, vec!["crates/demo/src/orphan.rs".to_string()]);
+}
+
+#[test]
+fn path_attribute_on_inline_module_resolves_under_the_inline_dir() {
+    let unreached = run(&[
+        (
+            "crates/demo/src/lib.rs",
+            "mod outer {\n    #[path = \"renamed.rs\"]\n    mod inner;\n}\n",
+        ),
+        ("crates/demo/src/outer/renamed.rs", ""),
+        ("crates/demo/src/renamed.rs", ""),
+    ]);
+    assert_eq!(unreached, vec!["crates/demo/src/renamed.rs".to_string()]);
+}
+
+#[test]
+fn path_attribute_inside_inline_module_of_non_mod_rs_file_uses_stem_dir() {
+    let unreached = run(&[
+        ("crates/demo/src/lib.rs", "mod b;\n"),
+        (
+            "crates/demo/src/b.rs",
+            "mod outer {\n    #[path = \"z.rs\"]\n    mod inner;\n}\n",
+        ),
+        // base dir is `b/`, then the inline `outer/`.
+        ("crates/demo/src/b/outer/z.rs", ""),
+        ("crates/demo/src/outer/z.rs", ""),
+        ("crates/demo/src/z.rs", ""),
+    ]);
+    assert_eq!(
+        unreached,
+        vec![
+            "crates/demo/src/outer/z.rs".to_string(),
+            "crates/demo/src/z.rs".to_string()
+        ]
+    );
+}
+
+#[test]
+fn violations_with_flags_orphans_stale_and_reached_allowlist_entries() {
+    let files: Vec<String> = [
+        "crates/demo/src/lib.rs",
+        "crates/demo/src/reached.rs",
+        "crates/demo/src/orphan.rs",
+        "crates/demo/src/kept.rs",
+    ]
+    .iter()
+    .map(|path| path.to_string())
+    .collect();
+    let read = |path: &str| {
+        Ok(match path {
+            "crates/demo/src/lib.rs" => "mod reached;\n".to_string(),
+            _ => String::new(),
+        })
+    };
+    let allowlist = "# comment\n\ncrates/demo/src/kept.rs|kept on purpose\n";
+    let found = violations_with(&files, &read, allowlist).unwrap_or_default();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found.iter().all(|v| v.contains("orphan.rs")), "{found:?}");
+
+    let stale = "crates/demo/src/kept.rs|r\ncrates/demo/src/orphan.rs|r\ncrates/demo/src/reached.rs|r\ncrates/demo/src/gone.rs|r\n";
+    let found = violations_with(&files, &read, stale).unwrap_or_default();
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert!(
+        found
+            .iter()
+            .any(|v| v.contains("reached.rs") && v.contains("now reaches"))
+    );
+    assert!(
+        found
+            .iter()
+            .any(|v| v.contains("gone.rs") && v.contains("not a tracked file"))
+    );
+}
+
+#[test]
+fn allowlist_parsing_rejects_malformed_and_duplicate_lines() {
+    assert_eq!(parse_allowlist("no-reason\n").ok(), None);
+    assert_eq!(parse_allowlist("a.rs|\n").ok(), None);
+    assert_eq!(parse_allowlist("a.rs|r\na.rs|s\n").ok(), None);
+    assert_eq!(
+        parse_allowlist("# c\na.rs | why\n").map(|map| map.len()),
+        Ok(1)
+    );
 }
 
 #[test]
@@ -108,7 +207,10 @@ fn report_flags_unlisted_and_stale_allowlist_entries() {
 #[test]
 fn zero_packages_is_an_error() {
     let read = |_: &str| Ok(String::new());
-    assert!(unreached_files(&["README.md".to_string()], &read).is_err());
+    assert_eq!(
+        unreached_files(&["README.md".to_string()], &read).ok(),
+        None
+    );
 }
 
 #[test]

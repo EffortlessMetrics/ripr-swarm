@@ -15,6 +15,11 @@
 //! entry that is reached, or names a file that is not tracked, is itself a
 //! violation so the list only shrinks.
 //!
+//! The tracked file set comes from `git ls-files`, so an untracked orphan is
+//! invisible until it is added. A file reached through `#[path]` or `include!`
+//! is treated as mod-rs-like: its own `mod` declarations resolve beside it,
+//! not under a stem directory.
+//!
 //! Limits: `mod` declarations produced by macros or `cfg` evaluation are not
 //! modelled (every `cfg` arm counts as reaching), and `include!` is followed
 //! only with a plain string-literal path.
@@ -39,7 +44,8 @@ fn split_package(path: &str) -> Option<(String, String)> {
         ["tools", "repo-policy", _, ..] => 2,
         _ => return None,
     };
-    Some((parts[..depth].join("/"), parts[depth..].join("/")))
+    let (package, rest) = (parts.get(..depth)?, parts.get(depth..)?);
+    Some((package.join("/"), rest.join("/")))
 }
 
 /// Scanned files live under a package `src/`.
@@ -233,14 +239,32 @@ pub(crate) fn unreached_files(
     Ok(unreached)
 }
 
-fn read_allowlist() -> Result<BTreeMap<String, String>, String> {
+/// Parse `path|reason` lines; blank lines and `#` comments are skipped.
+fn parse_allowlist(text: &str) -> Result<BTreeMap<String, String>, String> {
     let mut allowed = BTreeMap::new();
-    for record in crate::read_pipe_records(ALLOWLIST_PATH, 2)? {
+    for (index, line) in text.lines().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let Some((path, reason)) = trimmed.split_once('|') else {
+            return Err(format!(
+                "{ALLOWLIST_PATH}:{} expected `path|reason`; add a reason after a `|`",
+                index + 1
+            ));
+        };
+        let (path, reason) = (path.trim(), reason.trim());
+        if path.is_empty() || reason.is_empty() {
+            return Err(format!(
+                "{ALLOWLIST_PATH}:{} needs a non-empty path and reason",
+                index + 1
+            ));
+        }
         if allowed
-            .insert(record[0].clone(), record[1].clone())
+            .insert(path.to_string(), reason.to_string())
             .is_some()
         {
-            return Err(format!("{ALLOWLIST_PATH}: duplicate entry `{}`", record[0]));
+            return Err(format!("{ALLOWLIST_PATH}: duplicate entry `{path}`"));
         }
     }
     Ok(allowed)
@@ -276,8 +300,17 @@ pub(crate) fn report(
 /// Violations for the tracked file set, for `check-workspace-shape`.
 pub(crate) fn violations(files: &[String]) -> Result<Vec<String>, String> {
     let read = |path: &str| crate::read_text_lossy(std::path::Path::new(path));
-    let unreached = unreached_files(files, &read)?;
-    let allowed = read_allowlist()?;
+    let allowlist = read(ALLOWLIST_PATH)?;
+    violations_with(files, &read, &allowlist)
+}
+
+fn violations_with(
+    files: &[String],
+    read: &dyn Fn(&str) -> Result<String, String>,
+    allowlist_text: &str,
+) -> Result<Vec<String>, String> {
+    let unreached = unreached_files(files, read)?;
+    let allowed = parse_allowlist(allowlist_text)?;
     let tracked: BTreeSet<&str> = files.iter().map(String::as_str).collect();
     Ok(report(&unreached, &allowed, &tracked))
 }
