@@ -12,8 +12,9 @@ and a suppression is not a replacement for a missing discriminator.
 Run the check that produced the finding and save its exact finding id and
 path. In `ripr check --json` the id is each finding's `id` field (for example
 `probe:src_lib.rs:predicate:fd8dd9a2`); `finding_routes[]` and suppression
-entries name the same value `finding_id`. Detailed reports keep suppressed findings visible, so the identifier is
-also the durable reference for later review.
+entries name the same value `finding_id`. Detailed reports keep suppressed
+findings visible, so the identifier is also the durable reference for later
+review.
 
 ```text
 ripr check --root . --json --suppression-policy .ripr/suppressions.toml
