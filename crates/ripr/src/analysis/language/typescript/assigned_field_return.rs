@@ -63,7 +63,9 @@ pub(crate) fn assigned_parameter_field_unreturned(
         let rest = body[at + root.len()..].trim_start();
         !(rest.starts_with('.') || rest.starts_with("?.") || rest.starts_with("!."))
     });
-    if whole_object_escapes {
+    // `identifier_offsets` skips a name after `.`, so a spread (`...cart`)
+    // is checked on its own: it copies the whole object out.
+    if whole_object_escapes || spreads_identifier(&body, root) {
         return None;
     }
     // The written field is not named again after the changed line, and no
@@ -86,6 +88,18 @@ pub(crate) fn assigned_parameter_field_unreturned(
         return None;
     }
     Some((root.to_string(), field.to_string()))
+}
+
+/// Whether `text` spreads `root` or a member chain rooted at it
+/// (`...root`, `... root.a`). A spread of a member is refused too: it is
+/// cheaper than telling which members the write can reach.
+fn spreads_identifier(text: &str, root: &str) -> bool {
+    text.match_indices("...").any(|(at, _)| {
+        let rest = text[at + 3..].trim_start();
+        rest.strip_prefix(root).is_some_and(|after| {
+            !after.starts_with(|c: char| c.is_alphanumeric() || c == '_' || c == '$')
+        })
+    })
 }
 
 /// Whether `text` calls a member chain rooted at `root` (`root.m(`,
