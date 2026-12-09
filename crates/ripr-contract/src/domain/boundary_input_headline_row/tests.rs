@@ -122,7 +122,12 @@ fn headline(finding: &Finding) -> Option<&str> {
 fn plain_facts() -> Vec<ValueFact> {
     vec![
         fact(5, BELOW, "subtotal = 9_999", ValueContext::FunctionArgument),
-        fact(10, ABOVE, "subtotal = 10_001", ValueContext::FunctionArgument),
+        fact(
+            10,
+            ABOVE,
+            "subtotal = 10_001",
+            ValueContext::FunctionArgument,
+        ),
         fact(15, AT, "subtotal = 10_000", ValueContext::FunctionArgument),
         fact(15, AT, "9_500", ValueContext::AssertionArgument),
     ]
@@ -169,7 +174,12 @@ fn a_fact_no_row_assertion_owns_keeps_producer_order() {
         // The statement precedes the test that retains the same text.
         vec![boundary_fact(13, AT)],
         // An equality seen as an assertion argument is not a supplied input.
-        vec![fact(15, AT, "subtotal == T", ValueContext::AssertionArgument)],
+        vec![fact(
+            15,
+            AT,
+            "subtotal == T",
+            ValueContext::AssertionArgument,
+        )],
     ] {
         assert_eq!(
             headline(&finding(None, rows(), facts.clone())),
