@@ -837,3 +837,36 @@ fn a_binding_that_could_shadow_the_callee_never_promotes_a_wrapped_test() -> Res
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     Ok(())
 }
+
+/// heck's one-row generator (#18064): `$name:ident : $input:expr => $want:expr`
+/// with no repetition, invoked once per test.
+#[test]
+fn a_one_row_colon_arrow_generator_reads_like_the_hand_written_test() -> Result<(), String> {
+    let generated = TempRepo::create(
+        "    macro_rules! gate_case {\n        ($name:ident : $input:expr => $want:expr) => {\n            #[test]\n            fn $name() {\n                assert_eq!(gate($input), $want)\n            }\n        };\n    }\n\n    gate_case!(nine_is_closed: 9 => false);\n    gate_case!(ten_is_open: 10 => true);\n",
+    )?
+    .predicate()?;
+    assert_eq!(state(&generated.ripr.reach.state), "Yes", "{generated:?}");
+    assert_eq!(generated.class, ExposureClass::Exposed, "{generated:?}");
+    let mut names: Vec<_> = generated
+        .related_tests
+        .iter()
+        .map(|test| test.name.as_str())
+        .collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        vec!["nine_is_closed", "ten_is_open"],
+        "{generated:?}"
+    );
+
+    // The same generator with a body that binds a name is refused, as for an
+    // arrow-row table: no test is added.
+    let refused = TempRepo::create(
+        "    macro_rules! gate_case {\n        ($name:ident : $input:expr => $want:expr) => {\n            #[test]\n            fn $name() {\n                let got = gate($input);\n                assert_eq!(got, $want)\n            }\n        };\n    }\n\n    gate_case!(nine_is_closed: 9 => false);\n    gate_case!(ten_is_open: 10 => true);\n",
+    )?
+    .predicate()?;
+    assert!(refused.related_tests.is_empty(), "{refused:?}");
+    assert_ne!(state(&refused.ripr.reach.state), "Yes", "{refused:?}");
+    Ok(())
+}

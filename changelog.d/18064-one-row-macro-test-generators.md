@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Rust: a `macro_rules!` test generator whose single-row matcher separates its arguments with `:`, `;` or `=>` instead of commas (heck's `t!(test1: "CamelCase" => "camel-case");`) now indexes the test it generates, when that test is one assertion-only `#[test] fn`. heck read `no_static_path` on 23 mutants its tests catch ([#18064](https://github.com/EffortlessMetrics/ripr-swarm/issues/18064)).
