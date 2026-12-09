@@ -147,7 +147,22 @@ fn a_truncated_walk_withholds_no_static_path() -> Result<(), String> {
         "{text}"
     );
     assert!(text.contains("15 directory entries"), "{text}");
-    assert_eq!(finding["ripr"]["reach"]["state"], "unknown");
+    for stage in ["reach", "observe", "discriminate"] {
+        assert_eq!(finding["ripr"][stage]["state"], "unknown", "{stage}");
+    }
+    let evidence = finding["evidence_path"]
+        .as_array()
+        .ok_or("missing evidence path")?;
+    assert!(evidence.iter().any(|entry| {
+        entry
+            .as_str()
+            .is_some_and(|s| s.starts_with("observation unknown:") && s.contains("scan limit"))
+    }));
+    assert!(evidence.iter().any(|entry| {
+        entry
+            .as_str()
+            .is_some_and(|s| s.starts_with("discriminator unknown:") && s.contains("scan limit"))
+    }));
     assert!(
         !text.contains("no related test reaches the changed owner"),
         "{text}"

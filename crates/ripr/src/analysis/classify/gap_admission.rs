@@ -91,9 +91,22 @@ pub(in crate::analysis) fn withhold_truncated_discovery_gap(
     let next_step = format!(
         "Workspace discovery stopped at its limit of {source_cap} TypeScript/JavaScript source files or {entry_backstop} directory entries in total, so tests past it were never read and ripr cannot say no test reaches this change. Raise {cap_env} (and RIPR_TS_MAX_WORKSPACE_READ_BYTES if the run then reports a read budget), or run ripr from a narrower root, then check again."
     );
-    finding.ripr.reach.state = StageState::Unknown;
-    finding.ripr.reach.summary = format!(
-        "TypeScript workspace discovery stopped before all tests were read (limit of {source_cap} source files or {entry_backstop} directory entries)"
+    finding.ripr.reach = StageEvidence::new(
+        StageState::Unknown,
+        Confidence::Low,
+        format!(
+            "TypeScript workspace discovery stopped before all tests were read (limit of {source_cap} source files or {entry_backstop} directory entries)"
+        ),
+    );
+    finding.ripr.reveal.observe = StageEvidence::new(
+        StageState::Unknown,
+        Confidence::Low,
+        "Tests beyond the workspace scan limit may observe this change.",
+    );
+    finding.ripr.reveal.discriminate = StageEvidence::new(
+        StageState::Unknown,
+        Confidence::Low,
+        "Tests beyond the workspace scan limit may distinguish the changed behavior.",
     );
     finding
         .confidence_basis
