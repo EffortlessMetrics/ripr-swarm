@@ -433,10 +433,8 @@ pub(crate) fn render_comment_publish_plan_markdown(report: &CommentPublishPlanRe
             out.push_str("- Advisory inline-comment publish plan only.\n");
             out.push_str("- Missing input is visible and does not change gate authority.\n");
         } else {
-            out.push_str(
-                "- keep job summary and check annotations as the PR surface, or configure safe\n",
-            );
-            out.push_str("  pull-request write permissions before enabling inline mode.\n\n");
+            out.push_str(&blocked_next_steps(&report.blocked));
+            out.push('\n');
             out.push_str("Limits:\n");
             out.push_str("- Advisory inline-comment publish plan only.\n");
             out.push_str("- Default workflows do not post comments.\n");
@@ -1249,24 +1247,39 @@ fn reason_counts<'a>(reasons: impl Iterator<Item = &'a str>) -> Vec<(String, usi
 }
 
 fn skipped_summary(reason: &str, count: usize) -> String {
+    use crate::output::count_noun::count_noun;
     match reason {
-        "summary_only" => format!("{count} recommendation remains in `comments.md`"),
-        SUMMARY_REASON_INLINE_CAP_REACHED => {
-            format!("{count} recommendation was kept out of inline comments")
-        }
-        "suppressed" => format!("{count} suppressed recommendation remains visible"),
-        SKIP_REASON_COMMENT_BODY_TOO_LARGE => format!(
-            "{count} recommendation was too large to post inline and remains in `comments.md`"
+        "summary_only" => count_noun(
+            count,
+            "recommendation remains in `comments.md`",
+            "recommendations remain in `comments.md`",
         ),
-        SKIP_REASON_NOT_PUBLISHABLE => {
-            if count == 1 {
-                "1 recommendation has no test to suggest and stays in `comments.md`".to_string()
-            } else {
-                format!("{count} recommendations have no test to suggest and stay in `comments.md`")
-            }
-        }
+        SUMMARY_REASON_INLINE_CAP_REACHED => count_noun(
+            count,
+            "recommendation was kept out of inline comments",
+            "recommendations were kept out of inline comments",
+        ),
+        "suppressed" => count_noun(
+            count,
+            "suppressed recommendation remains visible",
+            "suppressed recommendations remain visible",
+        ),
+        SKIP_REASON_COMMENT_BODY_TOO_LARGE => count_noun(
+            count,
+            "recommendation was too large to post inline and remains in `comments.md`",
+            "recommendations were too large to post inline and remain in `comments.md`",
+        ),
+        SKIP_REASON_NOT_PUBLISHABLE => count_noun(
+            count,
+            "recommendation has no test to suggest and stays in `comments.md`",
+            "recommendations have no test to suggest and stay in `comments.md`",
+        ),
         "mode_off" => "inline comment planning is disabled".to_string(),
-        _ => format!("{count} recommendation was skipped"),
+        _ => count_noun(
+            count,
+            "recommendation was skipped",
+            "recommendations were skipped",
+        ),
     }
 }
 
@@ -1276,6 +1289,34 @@ fn blocked_message_for_markdown(reason: &str, blocked: &[PlanBlocked]) -> String
         .find(|item| item.blocked_reason == reason)
         .map(|item| lower_first(&trim_period(&item.message)))
         .unwrap_or_else(|| "publishing is not safe".to_string())
+}
+
+/// The `Next:` lines for a blocked plan, one per cause the reader can act on.
+/// A fork pull request is expected to stay blocked: its token cannot write,
+/// and no setting in the base repository changes that, so it must not be
+/// told to configure permissions.
+fn blocked_next_steps(blocked: &[PlanBlocked]) -> String {
+    let has = |reason: &str| blocked.iter().any(|item| item.blocked_reason == reason);
+    let mut out = String::new();
+    if has("fork_untrusted") {
+        out.push_str(
+            "- nothing to configure: a pull request from a fork never gets inline\n  comments. The job summary and check annotations carry the same guidance.\n",
+        );
+    }
+    if has("missing_token") || has("missing_write_permission") {
+        out.push_str(
+            "- this run's token cannot write pull-request comments (Dependabot runs are\n  always read-only). For other pull requests, give the job\n  `pull-requests: write`, as the generated workflow does.\n",
+        );
+    }
+    if has("unsafe_event") || has("missing_pull_request") {
+        out.push_str("- inline comments post only from a `pull_request` run.\n");
+    }
+    if out.is_empty() {
+        out.push_str(
+            "- keep job summary and check annotations as the PR surface, or configure safe\n  pull-request write permissions before enabling inline mode.\n",
+        );
+    }
+    out
 }
 
 fn trim_period(value: &str) -> String {
