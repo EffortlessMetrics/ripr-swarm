@@ -504,3 +504,39 @@ fn receipt_check_by_path_does_not_need_the_root() -> Result<(), String> {
     );
     Ok(())
 }
+
+#[test]
+fn report_root_label_matches_what_check_reports() -> Result<(), String> {
+    let fixture = Fixture::new("root-label")?;
+    // A typed root keeps its spelling; only a walk-up resolution reports the
+    // resolved directory, the same value `ripr check --json` reports.
+    fixture.run_ok(
+        &fixture.subdir,
+        &["policy", "readiness", "--root", ".", "--out", "typed.json"],
+    )?;
+    let typed = std::fs::read_to_string(fixture.subdir.join("typed.json"))
+        .map_err(|error| format!("read typed.json: {error}"))?;
+    assert!(
+        typed.contains("\"root\": \".\""),
+        "a typed root keeps its label: {typed}"
+    );
+    fixture.run_ok(
+        &fixture.subdir,
+        &["policy", "readiness", "--out", "walked.json"],
+    )?;
+    let walked = std::fs::read_to_string(fixture.root.join("walked.json"))
+        .map_err(|error| format!("read walked.json: {error}"))?;
+    let check = fixture.run_ok(&fixture.subdir, &["check", "--mode", "instant", "--json"])?;
+    let label = |text: &str| {
+        text.lines()
+            .find(|line| line.trim_start().starts_with("\"root\":"))
+            .map(|line| line.trim().to_string())
+    };
+    assert!(
+        label(&walked).is_some() && label(&walked) == label(&check),
+        "readiness root {:?} vs check root {:?}",
+        label(&walked),
+        label(&check)
+    );
+    Ok(())
+}
