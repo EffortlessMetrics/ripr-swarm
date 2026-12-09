@@ -284,9 +284,11 @@ fn classify(text: &str, idx: usize, name: &str) -> Mention {
     }
 }
 
-/// `${NAME}` inside an untagged template literal (#12950): the interpolation
-/// builds a string from the value and binds nothing. A tagged template hands
-/// the value to the tag function, so it is not a read.
+/// `${NAME}` (optional blanks inside the braces) as the whole interpolation of
+/// an untagged template literal (#12950): it builds a string from the value and
+/// binds nothing. A tagged template hands the value to the tag function, so it
+/// is not a read. A larger expression (`${f(NAME)}`) is not matched here; only
+/// a member read or a `+` operand inside it is a read by its own rule.
 fn is_template_interpolation(before: &str, after: &str) -> bool {
     let Some(head) = before.strip_suffix("${") else {
         return false;

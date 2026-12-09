@@ -39,6 +39,17 @@ fn classification(
     lib: &str,
     assertion: &str,
 ) -> Result<String, String> {
+    classification_importing(label, old_first, lib, "greet", assertion)
+}
+
+/// As [`classification`], with the names the test file imports from the module.
+fn classification_importing(
+    label: &str,
+    old_first: &str,
+    lib: &str,
+    imports: &str,
+    assertion: &str,
+) -> Result<String, String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let root = std::env::temp_dir().join(format!(
         "ripr-ts-string-read-{label}-{}-{}",
@@ -54,7 +65,7 @@ fn classification(
         root,
         "tests/lib.test.ts",
         &format!(
-            "import {{ expect, test }} from 'vitest';\nimport {{ greet }} from '../src/lib';\ntest('case', () => {{\n  {assertion}\n}});\n"
+            "import {{ expect, test }} from 'vitest';\nimport {{ {imports} }} from '../src/lib';\ntest('case', () => {{\n  {assertion}\n}});\n"
         ),
     )?;
     let lines: Vec<&str> = lib.lines().collect();
@@ -145,7 +156,55 @@ fn a_full_value_assertion_is_never_worse_than_the_weak_one_and_not_unreached() -
     ] {
         let class = classification(label, "export const GREETING = 'hello';", &lib, assertion)?;
         assert_ne!(class, "no_static_path", "{label}");
+        // Anti-promotion: reach through the module entry is capped, so even an
+        // exact full-value oracle never reads `exposed`. The issue's acceptance
+        // text ("reads exposed") is intentionally not met; the cap is the
+        // product rule (a false `exposed` is the worst error).
+        assert_ne!(class, "exposed", "{label}");
+        assert_eq!(class, "static_unknown", "{label}");
     }
+    Ok(())
+}
+
+#[test]
+fn a_direct_assertion_on_the_constant_is_graded_as_before() -> Result<(), String> {
+    // `expect(GREETING).toBe('hi')` asserts the constant itself; the new read
+    // edge must not change its grading. Baseline established with the main
+    // binary on the same shape: `weakly_exposed`, with or without the weak
+    // reader call alongside.
+    let lib = template("export const GREETING = 'hi';");
+    let old = "export const GREETING = 'hello';";
+    let class = classification_importing(
+        "direct",
+        old,
+        &lib,
+        "GREETING",
+        "expect(GREETING).toBe('hi');",
+    )?;
+    assert_eq!(class, "weakly_exposed", "direct only");
+    let class = classification_importing(
+        "direct-plus-weak",
+        old,
+        &lib,
+        "GREETING, greet",
+        "expect(GREETING).toBe('hi');\n  expect(greet('bob')).toContain('bob');",
+    )?;
+    assert_eq!(class, "weakly_exposed", "direct plus weak reader");
+    Ok(())
+}
+
+#[test]
+fn a_numeric_constant_added_in_a_function_reads_weak_never_exposed() -> Result<(), String> {
+    let lib = "export const FLAT = 499;\n\nexport function price(s: number): number {\n  return s + FLAT;\n}\n";
+    let class = classification_importing(
+        "numeric",
+        "export const FLAT = 500;",
+        lib,
+        "price",
+        "expect(price(1)).toBeGreaterThan(0);",
+    )?;
+    assert_ne!(class, "exposed");
+    assert_eq!(class, "weakly_exposed");
     Ok(())
 }
 
