@@ -252,6 +252,12 @@ impl ByteSize {
         self.0
     }
 
+    /// Returns true when the size is zero bytes.
+    #[inline(always)]
+    pub const fn is_zero(&self) -> bool {
+        self.0 == 0
+    }
+
     /// Returns byte count as kilobytes.
     #[inline(always)]
     pub fn as_kb(&self) -> f64 {
@@ -526,6 +532,13 @@ where
 #[cfg(test)]
 mod core_tests {
     use super::*;
+
+    #[test]
+    fn is_zero_only_for_zero_bytes() {
+        assert!(ByteSize::b(0).is_zero());
+        assert!(!ByteSize::b(1).is_zero());
+        assert!(!ByteSize::kib(1).is_zero());
+    }
 
     #[test]
     fn test_arithmetic_op() {
