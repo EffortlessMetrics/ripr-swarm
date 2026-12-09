@@ -12837,3 +12837,52 @@ fn caplog_snapshot_record_aliases_keep_native_comprehension_reads() -> Result<()
     );
     Ok(())
 }
+
+/// Classify `old` -> `new` on line 6 of a `StatusView.get` owner whose line
+/// assigns a conditional expression, under `test_source`.
+fn classify_status_view_edit(
+    old: &str,
+    new: &str,
+    test_source: &str,
+) -> Result<ExposureClass, String> {
+    let owner_source = format!(
+        "class StatusView:\n    def __init__(self, healthy):\n        self.healthy = healthy\n\n\
+         \x20   def get(self, request):\n{new}\n        return {{\"status\": status_code}}\n"
+    );
+    let finding = classify_change_with_old(
+        Path::new("app/views.py"),
+        6,
+        new,
+        Some(old),
+        &extract_owners(Path::new("app/views.py"), &owner_source),
+        &extract_tests(Path::new("tests/test_views.py"), test_source),
+    )
+    .ok_or_else(|| "the edit should classify".to_string())?;
+    Ok(finding.class)
+}
+
+/// #17644: a conditional expression assigned to a method local writes a name
+/// no test can read, so a foreign object's same-named field in an assertion
+/// (`response.status_code`) is not the changed sink.
+#[test]
+fn a_local_assignment_target_is_not_a_changed_sink_token() -> Result<(), String> {
+    let old = "        status_code = 200 if self.healthy else 500";
+    let new = "        status_code = 200 if self.healthy else 503";
+    let foreign = "from app.views import StatusView\n\n\n\
+                   class FakeClient:\n    def get(self, path):\n        return None\n\n\n\
+                   def test_unrelated_client_get():\n    response = FakeClient().get(\"/\")\n    \
+                   assert response.status_code == 200\n";
+    assert_ne!(
+        classify_status_view_edit(old, new, foreign)?,
+        ExposureClass::Exposed
+    );
+    // The owner's own result, read through a bound receiver, keeps credit.
+    let direct = "from app.views import StatusView\n\n\n\
+                  def test_unhealthy_status():\n    view = StatusView(False)\n    \
+                  assert view.get(None) == {\"status\": 500}\n";
+    assert_eq!(
+        classify_status_view_edit(old, new, direct)?,
+        ExposureClass::Exposed
+    );
+    Ok(())
+}
