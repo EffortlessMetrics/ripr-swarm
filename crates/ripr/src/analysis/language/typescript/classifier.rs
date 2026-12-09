@@ -502,6 +502,19 @@ pub(crate) fn ts_candidate_changed_sink_observation(
                 merged = merged.merge(TypeScriptChangedSinkObservation::AffirmativelyOtherSink);
                 continue;
             }
+            // #18185: an exact assertion on a lossy projection of the owner
+            // call (`f(1) > 0`, `Math.sign(f(1))`, `String(f(1)).length`)
+            // passes on both versions; only the owner value itself earns
+            // exact credit.
+            if assertion.oracle_kind == OracleKind::ExactValue
+                && super::exact_actual_guard::exact_actual_is_lossy_around_owner(
+                    observed,
+                    &owner_names,
+                )
+            {
+                merged = merged.merge(TypeScriptChangedSinkObservation::AffirmativelyOtherSink);
+                continue;
+            }
             if ts_masked_observes_owner(
                 &observed_code,
                 &owner_names,

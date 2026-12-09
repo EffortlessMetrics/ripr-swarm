@@ -94,6 +94,7 @@ mod dropped_operand_guard;
 mod dropped_term_guard;
 mod enum_member_guard;
 mod error_payload_guard;
+mod exact_actual_guard;
 mod export_equals;
 mod extraction_cache;
 mod fact_prefetch;

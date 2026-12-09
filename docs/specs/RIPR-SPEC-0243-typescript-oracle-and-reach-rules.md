@@ -1922,6 +1922,19 @@ A helper in another file, a call under a
 condition or loop, a nested `describe` test, a computed argument, or a helper
 with control flow stays `no_static_path` exactly as before.
 
+**An exact assertion earns exact credit only for the owner value (#18185).** A
+value-seam `exact_value` assertion whose actual expression names the owner call
+but is not the owner value does not confirm the changed sink. The whitelist is the
+owner call (or a bare owner value) behind `await`, parentheses, a non-null `!`,
+`as T` or `satisfies T`, a receiver chain (`ns.score(1)`, `new C().m(1)`), and a
+plain property read (`score(1).retries`, `nanoid().length`). A comparison, `typeof`, unary or
+arithmetic operator, ternary, `Math.*`, `String()` / `Number()`, a `.length`
+of a converted value, indexing, `.includes` or any other call around the owner reads
+`weakly_exposed` (`assert.strictEqual(score(1) > 0, true)` passes on `n + 1` and
+`n + 2`). `assert.strictEqual(score(1), 2)` stays `exposed`. The rule fails
+closed: an expression the whitelist does not recognise is no witness. Property
+reads of a changed field keep the rule 17 credit.
+
 **A dropped boolean operand needs a tested input it decides (#16969).** When the
 only difference between the old and new changed line is one operand of a `&&`
 or `||` chain, added or dropped (`ArrayBuffer.isView(p) && !(p instanceof
