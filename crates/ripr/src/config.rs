@@ -2374,11 +2374,7 @@ fn near_value_hint(value: &str, accepted: &[&'static str]) -> String {
         .unwrap_or_default()
 }
 
-/// Grammar of `analysis.base_ref` (#17771): one non-empty Git revision
-/// spelling with no whitespace or control characters, and not an option-like
-/// leading `-` (no revision starts with one). The reason never echoes the
-/// configured value.
-/// Unicode format characters (category Cf: bidi overrides, zero-width joiners,
+/// Unicode format characters (the common category Cf ones: bidi overrides, zero-width joiners,
 /// BOM) are invisible in a terminal and can disguise a ref's real spelling.
 fn is_format_char(c: char) -> bool {
     matches!(c,
@@ -2388,6 +2384,10 @@ fn is_format_char(c: char) -> bool {
         | '\u{FFF9}'..='\u{FFFB}' | '\u{E0001}' | '\u{E0020}'..='\u{E007F}')
 }
 
+/// Grammar of `analysis.base_ref` (#17771): one non-empty Git revision
+/// spelling with no whitespace or control characters, and not an option-like
+/// leading `-` (no revision starts with one). The reason never echoes the
+/// configured value.
 fn validate_base_ref_value(value: &str) -> Result<(), String> {
     if value.is_empty() {
         return Err(

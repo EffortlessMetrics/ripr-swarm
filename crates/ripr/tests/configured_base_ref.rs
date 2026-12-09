@@ -306,6 +306,7 @@ fn subdirectory_root_discovers_the_configured_base() -> Result<(), String> {
     // pr-evidence resolves from the same analysis root, not the repo root.
     let evidence = repo.ripr_at(&sub, &["pr-evidence"])?;
     let all = format!("{}\n{}", text(&evidence.stdout), text(&evidence.stderr));
+    assert!(evidence.status.success(), "{all}");
     assert!(!all.contains("could not resolve a default base"), "{all}");
     Ok(())
 }
@@ -318,12 +319,18 @@ fn symlinked_config_outside_the_repository_is_refused() -> Result<(), String> {
         std::env::temp_dir().join(format!("ripr-outside-base-{}.toml", std::process::id()));
     std::fs::write(&outside, CONFIG_DEVELOP).map_err(|e| e.to_string())?;
     std::os::unix::fs::symlink(&outside, repo.0.join("ripr.toml")).map_err(|e| e.to_string())?;
-    let out = repo.ripr(&["check"])?;
+    // `check` loads the configuration first and refuses through the loader
+    // (#14310); `pr-evidence` does not, so it reaches the resolver's own guard.
+    let out = repo.ripr(&["pr-evidence"])?;
     let _ = std::fs::remove_file(&outside);
     let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
-    assert_eq!(out.status.code(), Some(2), "{stdout}\n{stderr}");
-    assert!(stderr.contains("ripr.toml"), "{stderr}");
-    assert!(!stderr.contains("from analysis.base_ref"), "{stderr}");
+    assert!(!out.status.success(), "{stdout}\n{stderr}");
+    assert!(
+        stderr.contains("could not resolve the default base because ripr.toml cannot be used"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("ripr config validate"), "{stderr}");
+    assert!(!stdout.contains("develop"), "{stdout}");
     Ok(())
 }
 

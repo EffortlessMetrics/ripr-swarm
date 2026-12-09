@@ -1567,6 +1567,10 @@ fn configured_base_unresolved_message(configured: &str) -> String {
         String::new()
     } else if qualified.is_some() {
         format!("Run `git fetch origin {branch}` to fetch it, or ")
+    } else if branch.contains('/') {
+        // `upstream/main` or `refs/heads/x` is not a branch on `origin`;
+        // a guessed fetch would be wrong advice.
+        String::new()
     } else {
         format!(
             "Run `git fetch origin {branch}:{branch}` to create a local `{branch}` branch, or \
