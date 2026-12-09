@@ -735,8 +735,9 @@ keeps exit 0 when the other checks pass, and recommends
 `ripr check`. The probe runs only after `HEAD` resolved, so an unanswered Git
 never produces the advisory, and a failed prerequisite still outranks it.
 
-When the repository is mid-merge, mid-rebase or mid-cherry-pick (Git's
-operation marker exists), doctor records an advisory `git_operation` check
+When the repository is mid-merge, mid-rebase, mid-cherry-pick or mid-revert
+(Git's operation marker exists, or, under the reftable ref backend, the
+`CHERRY_PICK_HEAD` or `REVERT_HEAD` ref resolves), doctor records an advisory `git_operation` check
 naming the operation and its finish and abort commands, and keeps exit 0 when
 the other checks pass. While conflict markers remain, `ripr check` quarantines
 their regions, including regions a zero-context diff splits across hunks,

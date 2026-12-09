@@ -38,9 +38,9 @@ fn git_ok(root: &Path, args: &[&str]) -> Result<(), String> {
 }
 
 /// Whether the installed Git can create a reftable repository (>= 2.45). The
-/// gate is explicit: an unsupported Git prints its reason, and
-/// `RIPR_REQUIRE_REFTABLE=1` (set in a lane that has reftable Git) fails
-/// instead of skipping.
+/// gate is explicit: an unsupported Git prints its reason, and on a hosted
+/// Linux runner (whose Git is >= 2.45) or with `RIPR_REQUIRE_REFTABLE=1` it
+/// fails instead of skipping, so the required lane cannot pass by skipping.
 fn reftable_supported() -> Result<bool, String> {
     let probe = std::env::temp_dir().join(format!(
         "ripr-op-reftable-probe-{}-{}",
@@ -57,9 +57,10 @@ fn reftable_supported() -> Result<bool, String> {
     }
     let version = git_raw(&probe, &["--version"])?;
     let version = String::from_utf8_lossy(&version.stdout);
-    if std::env::var_os("RIPR_REQUIRE_REFTABLE").is_some() {
+    let hosted_linux = cfg!(target_os = "linux") && std::env::var_os("GITHUB_ACTIONS").is_some();
+    if hosted_linux || std::env::var_os("RIPR_REQUIRE_REFTABLE").is_some() {
         return Err(format!(
-            "RIPR_REQUIRE_REFTABLE is set but `{}` cannot init --ref-format=reftable",
+            "reftable is required here (hosted Linux runner or RIPR_REQUIRE_REFTABLE) but `{}` cannot init --ref-format=reftable",
             version.trim()
         ));
     }

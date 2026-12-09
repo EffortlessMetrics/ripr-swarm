@@ -3777,9 +3777,10 @@ fn git_status_code(dir: &Path, args: &[&str]) -> std::io::Result<Option<i32>> {
 }
 
 /// Whether the installed Git can create a reftable repository (Git >= 2.45).
-/// The gate is explicit: an unsupported Git prints the reason, and
-/// `RIPR_REQUIRE_REFTABLE=1` (set in a lane that has reftable Git) turns the
-/// absence into a failure instead of a skip.
+/// The gate is explicit: an unsupported Git prints the reason, and on a hosted
+/// Linux runner (whose Git is >= 2.45) or with `RIPR_REQUIRE_REFTABLE=1` the
+/// absence is a failure instead of a skip, so the required lane cannot pass
+/// these tests by skipping them (#18030).
 fn reftable_git_supported(probe: &Path) -> std::io::Result<bool> {
     fs::create_dir_all(probe)?;
     let code = git_status_code(probe, &["init", "-q", "--ref-format=reftable"])?;
@@ -3788,11 +3789,17 @@ fn reftable_git_supported(probe: &Path) -> std::io::Result<bool> {
     }
     let version = run_git_checked(probe, &["--version"]).unwrap_or_default();
     assert!(
-        std::env::var_os("RIPR_REQUIRE_REFTABLE").is_none(),
-        "RIPR_REQUIRE_REFTABLE is set but `{version}` cannot init --ref-format=reftable"
+        !reftable_required(),
+        "reftable is required here (hosted Linux runner or RIPR_REQUIRE_REFTABLE) but `{version}` cannot init --ref-format=reftable"
     );
     eprintln!("SKIPPED reftable operation-marker test: `{version}` lacks reftable (needs >= 2.45)");
     Ok(false)
+}
+
+/// Whether a missing reftable Git must fail rather than skip.
+fn reftable_required() -> bool {
+    std::env::var_os("RIPR_REQUIRE_REFTABLE").is_some()
+        || (cfg!(target_os = "linux") && std::env::var_os("GITHUB_ACTIONS").is_some())
 }
 
 /// A repository whose `side` and `main` branches both rewrite `f`, so each

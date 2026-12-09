@@ -3106,12 +3106,12 @@ fn warn_if_git_operation_in_progress(root: &Path, git_timeout: Option<Duration>)
 /// `git rev-parse --git-path` is intentional instead of `root/.git/<marker>`:
 /// linked worktrees may use a `.git` file and Git can place operation state in
 /// a worktree-specific git directory. `rebase-merge/` and `rebase-apply/` are
-/// directories under both ref backends. The pseudorefs (`MERGE_HEAD`,
-/// `CHERRY_PICK_HEAD`, `REVERT_HEAD`) are files only under the files backend;
-/// under reftable `CHERRY_PICK_HEAD` and `REVERT_HEAD` live inside the ref
-/// table (#18030, #16653). In a reftable repository they are therefore also
-/// resolved as refs with `rev-parse --verify`; the marker file is read under
-/// both backends.
+/// directories and `MERGE_HEAD` is a file under both ref backends, but under
+/// reftable `CHERRY_PICK_HEAD` and `REVERT_HEAD` live inside the ref table
+/// (#18030, #16653). In a reftable repository those two are therefore also
+/// resolved as refs with `rev-parse --verify`. A ref probe that cannot answer
+/// reads as "not in progress", like the marker probe, so this advisory fails
+/// open. The marker files are read under both backends.
 fn git_operation_in_progress(root: &Path, git_timeout: Option<Duration>) -> Option<GitOperation> {
     let output = crate::git::run_git_output_with_deadline(
         root,
@@ -3140,7 +3140,9 @@ fn git_operation_in_progress(root: &Path, git_timeout: Option<Duration>) -> Opti
     let operations = [
         (GitOperation::RebaseMerge, None),
         (GitOperation::RebaseApply, None),
-        (GitOperation::Merge, Some("MERGE_HEAD")),
+        // `MERGE_HEAD` stays a file under reftable too, so its file probe
+        // suffices under both backends.
+        (GitOperation::Merge, None),
         (GitOperation::CherryPick, Some("CHERRY_PICK_HEAD")),
         (GitOperation::Revert, Some("REVERT_HEAD")),
     ];
