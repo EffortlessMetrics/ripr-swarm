@@ -137,3 +137,16 @@ Command:
 Updated:
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — python_bool_owner_mock_equality (12)
+
+Reason:
+RIPR-SPEC-0028: #17344 a truthiness assertion that already calls the owner on the changed boundary withholds the Python repair card; the finding stays weakly_exposed and names that assertion
+
+Command:
+`cargo xtask goldens bless python_bool_owner_mock_equality --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

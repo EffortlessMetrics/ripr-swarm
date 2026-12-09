@@ -1282,11 +1282,13 @@ fn off_boundary_strong_row_is_missing_input_and_a_weak_sibling_is_not() -> Resul
 /// #5564: only the row whose own omission proof holds carries the boundary as
 /// `miss_support`; a weak sibling carries none, and the finding-wide fact is
 /// not copied onto rows that did not establish it. An unresolved strong
-/// sibling instead withholds the fact entirely (#10990, next test).
+/// sibling instead withholds the fact entirely (#10990, next test). The weak
+/// sibling stays off the boundary here: a truthiness call on the boundary
+/// withholds the fact instead (#17344, next-but-one test).
 #[test]
 fn missing_input_support_belongs_to_the_row_that_proved_the_omission() -> Result<(), String> {
     let finding = reserve_case(
-        "def test_off_boundary():\n    assert can_reserve(5, 3) == True\n\ndef test_weak_on_boundary():\n    assert can_reserve(4, 4)\n",
+        "def test_off_boundary():\n    assert can_reserve(5, 3) == True\n\ndef test_weak_off_boundary():\n    assert can_reserve(4, 3)\n",
     )?;
     let support_of = |name: &str| {
         finding
@@ -1309,12 +1311,41 @@ fn missing_input_support_belongs_to_the_row_that_proved_the_omission() -> Result
     assert_eq!(owner.flow_sink, fact.flow_sink);
     // Discriminating negative: the weak sibling keeps its own miss and no
     // borrowed support.
-    assert_eq!(support_of("test_weak_on_boundary"), Some(None));
+    assert_eq!(support_of("test_weak_off_boundary"), Some(None));
     for row in &finding.related_tests {
         if row.miss != Some(RelatedTestMiss::MissingInput) {
             assert_eq!(row.miss_support, None, "{}", row.name);
         }
     }
+    Ok(())
+}
+
+/// #17344: a bare truthiness call on the changed boundary (`can_reserve(4, 4)`)
+/// would already notice the change, so the finding names no boundary fact and
+/// no row carries borrowed support; the finding stays weakly exposed.
+#[test]
+fn on_boundary_truthiness_call_withholds_the_boundary_fact_and_row_support() -> Result<(), String> {
+    let finding = reserve_case(
+        "def test_off_boundary():\n    assert can_reserve(5, 3) == True\n\ndef test_weak_on_boundary():\n    assert can_reserve(4, 4)\n",
+    )?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    assert!(
+        finding
+            .activation
+            .missing_discriminators
+            .iter()
+            .all(|fact| !fact.value.contains(" == ")),
+        "{:?}",
+        finding.activation.missing_discriminators
+    );
+    assert!(
+        finding
+            .related_tests
+            .iter()
+            .all(|row| row.miss_support.is_none()),
+        "{:?}",
+        misses(&finding)
+    );
     Ok(())
 }
 

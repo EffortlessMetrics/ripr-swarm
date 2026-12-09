@@ -849,3 +849,26 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_broad_boolean_assertion (42)
+
+Reason:
+RIPR-SPEC-0028: #17344 a truthiness assertion that already calls the owner on the changed boundary withholds the Python repair card; the finding stays weakly_exposed and names that assertion
+
+Command:
+`cargo xtask goldens bless python_broad_boolean_assertion --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+
+## Pending — python_broad_boolean_assertion (43)
+
+Reason:
+RIPR-SPEC-0122: #17344 Start here asks to run the existing on-boundary test first instead of adding a new one
+
+Command:
+`cargo xtask goldens bless python_broad_boolean_assertion --reason "..."`
+
+Updated:
+- `expected/human.txt`
