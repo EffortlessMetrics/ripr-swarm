@@ -69,11 +69,7 @@ pub(crate) fn ts_unmodeled_infection(
         });
     }
     if default_parameter_changed(&old_code, &new_code) {
-        return Some(UnmodeledInfection {
-            shape: "default_parameter",
-            reason: "the edit changes a default parameter value, and the adapter does not model whether any test call omits the argument",
-            behavior_neutral: false,
-        });
+        return Some(unmodeled_default_parameter());
     }
     if literal_return_changed(&old_code, &new_code) {
         return Some(UnmodeledInfection {
@@ -83,6 +79,52 @@ pub(crate) fn ts_unmodeled_infection(
         });
     }
     None
+}
+
+pub(super) fn unmodeled_default_parameter() -> UnmodeledInfection {
+    UnmodeledInfection {
+        shape: "default_parameter",
+        reason: "the edit changes a default parameter value, and the adapter does not model whether any test call omits the argument",
+        behavior_neutral: false,
+    }
+}
+
+/// A literal initializer written alone on its parameter line (#18139). This
+/// is only a cheap syntax filter; the caller proves the edit belongs to the
+/// owner's own signature before treating it as a default.
+fn standalone_default_binding(line: &str) -> Option<&str> {
+    let line = without_comment(line).trim_end_matches(',').trim_end();
+    let (binding, value) = line.split_once('=')?;
+    let name = binding.split(':').next()?.trim();
+    (is_identifier(name) && is_literal(value)).then_some(name)
+}
+
+pub(super) fn standalone_literal_default_changed(
+    owner: &super::TypeScriptOwner,
+    line: usize,
+    new: &str,
+    old: Option<&str>,
+) -> bool {
+    if line <= owner.start_line || !new.contains('=') {
+        return false;
+    }
+    let (Some(old), Some(source), Some(name)) = (
+        old,
+        owner.source_text.as_deref(),
+        standalone_default_binding(new),
+    ) else {
+        return false;
+    };
+    standalone_default_binding(old) == Some(name)
+        && owner.params.iter().any(|param| param == name)
+        && super::unused_default_guard::changed_default_parameter(
+            &owner.file,
+            source,
+            line - owner.start_line,
+            new,
+            old,
+        )
+        .is_some()
 }
 
 /// Whether two lines have the same executable text (a trailing `//` comment
