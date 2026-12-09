@@ -744,7 +744,19 @@ pub(crate) fn build_gap_decision_ledger_report(
     let mut source_refusal_repair_route = None;
     let mut records = match input.records_json {
         Ok(contents) => {
-            let source_value = serde_json::from_str::<Value>(&contents).ok();
+            let mut source_value = serde_json::from_str::<Value>(&contents).ok();
+            // #16512: validate the stamped schema before any metadata is
+            // snapshotted. An unsupported-version envelope is rejected by the
+            // parse below; its `analysis_outcome`, `run_limitations`, root and
+            // provenance members must not ride into the blocked replacement,
+            // which this binary stamps with its own supported version.
+            if matches!(input.source_kind, GapDecisionLedgerSourceKind::Records)
+                && source_value
+                    .as_ref()
+                    .is_some_and(|value| validate_stamped_gap_ledger_schema(value).is_err())
+            {
+                source_value = None;
+            }
             source_content_committed = source_value
                 .as_ref()
                 .and_then(|value| value.pointer("/artifact/content_sha256"))

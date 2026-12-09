@@ -517,9 +517,19 @@ stay legacy-string-only),
 (the LSP binds recovery to its workspace root, not the server's working
 directory, and the legacy-only path recovers nothing).
 Schema validation is pinned by
-`crates/ripr/src/output/gap_decision_ledger.rs::tests::stamped_gap_ledger_schema_version_is_validated`
+`crates/ripr/src/output/gap_decision_ledger/tests.rs::stamped_gap_ledger_schema_version_is_validated`
 and the required-input consumer path by
 `crates/ripr/src/output/gate/tests.rs::gate_rejects_a_future_gap_ledger_schema_before_reading_records`.
+Every other reader runs the same check before interpreting the ledger:
+`first-pr --gap-ledger` blocks with `[unsupported_schema]` instead of reading
+status or records, `pr-summary` treats the ledger as invalid input and projects
+no numeric evidence from it, and `reports gap-ledger --records` writes the
+blocked zero-record replacement without copying `analysis_outcome`,
+`run_limitations`, root or provenance members from the rejected envelope.
+Paired supported (`0.1`) and future (`0.2`) CLI tests check the persisted
+output in
+`crates/ripr/tests/cli_smoke/gap_ledger_schema_version.rs`. Repo-exposure and
+check-output inputs keep their own format contracts.
 
 `ripr reports gap-ledger` given a readable source that is not valid JSON or
 not that source kind's shape writes the `blocked` ledger to `--out` (replacing
