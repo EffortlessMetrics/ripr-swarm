@@ -117,12 +117,8 @@ impl ValuesDigest {
             field(&(value.line as u64).to_le_bytes());
             field(value.text.as_bytes());
             field(value.value.as_bytes());
-            // The context is a closed enum; its serde name is its identity.
-            field(
-                serde_json::to_string(&value.context)
-                    .unwrap_or_else(|_| format!("{:?}", value.context))
-                    .as_bytes(),
-            );
+            // A unit-only enum; `as_str` is its distinct snake_case wire name.
+            field(value.context.as_str().as_bytes());
         }
         Self {
             len: values.len(),
@@ -182,9 +178,9 @@ impl ValueOrigins {
     fn files_for(&self, probe: &Probe, values: &[domain::ValueFact]) -> Option<&[Option<PathBuf>]> {
         let receipts = self.0.get(&probe.location)?;
         let digest = ValuesDigest::of(values);
-        let mut matches = receipts.iter().filter(|r| {
-            &r.probe == probe && r.values == digest && r.files.len() == values.len()
-        });
+        let mut matches = receipts
+            .iter()
+            .filter(|r| &r.probe == probe && r.values == digest && r.files.len() == values.len());
         let first = matches.next()?;
         if matches.any(|other| other.files != first.files) {
             return None;
