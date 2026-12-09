@@ -1512,11 +1512,19 @@ pub(crate) fn chain_has_method_hop(chain: &HelperChain) -> bool {
 ///   or an inline constructor, read by the owner-pin receiver reader. A std
 ///   or external receiver, a parameter, a rebound name or a foreign import of
 ///   the type never relates the test (`Vec::len` is not a forwarder `len`).
+/// - #18017: a name shared with other workspace functions is allowed (the
+///   receiver type above is the identity), but only when the entry is the one
+///   inherent function of its name on its bare impl type and no trait, trait
+///   impl or unplaced function shares the name
+///   (`inherent_entry_type_is_unambiguous`).
+///
+/// Upstream chain construction records a uniqueness `stop_above` for a shared
+/// entry name; this route deliberately relates the test anyway, and the
+/// readers of that stop edge still abstain on their own paths.
 ///
 /// Not decided here (upstream chain construction, not pinned by a negative in
-/// this rule): that the entry is the one workspace function of its name and
-/// that each hop is a direct or identity-bound `self.` call. The in-package
-/// condition is applied by `find_related_tests`, and a test in another
+/// this rule): that each hop is a direct or identity-bound `self.` call. The
+/// in-package condition is applied by `find_related_tests`, and a test in another
 /// package is refused end to end (`forwarder_method_called_from_another_package_is_not_related`),
 /// though no single guard of it is mutation-pinned.
 ///
@@ -1546,13 +1554,64 @@ pub(crate) fn test_calls_method_entry(
                 .iter()
                 .chain(&entry.impl_attrs)
                 .any(|attr| attr.replace(' ', "").contains("cfg(test)"))
+            && inherent_entry_type_is_unambiguous(index, entry)
             && test.calls.iter().any(|call| {
                 call.name == entry.name
                     && mentions_only_as_receiver_call(&call.text, &entry.name)
-                    && !test_call_is_shadowed(index, test, &entry.name, call.line)
+                    // #18017: a method name shared with another workspace
+                    // function is not identity, so the uniqueness refusal is
+                    // not applied here; `receivers_are_entry_type` below
+                    // still requires every receiver to be built as the
+                    // entry's own impl type, and an import or test-local
+                    // binding of the name still shadows.
+                    && !test_call_is_shadowed_ignoring_uniqueness(
+                        index,
+                        test,
+                        &entry.name,
+                        call.line,
+                        &BTreeSet::new(),
+                    )
                     && receivers_are_entry_type(index, test, entry, &call.text)
             })
     })
+}
+
+/// #18017: the receiver reader compares bare impl type names
+/// (`impl_self_type` strips generics and module paths), so two inherent
+/// functions of this name on the same bare type (`impl Foo<u8>` and
+/// `impl Foo<u16>`, `a::Marks` and `b::Marks`, cfg-duplicated impls) cannot be
+/// told apart by a declared receiver type. Refuse, fail closed, unless the
+/// entry is the only inherent function of its name on that bare type.
+///
+/// A trait method of the same name can also answer `receiver.name()` on the
+/// entry's type (method probing may pick `impl Trait for Marks`, a trait
+/// default, or a blanket `impl<T> Trait for T` before the inherent `&mut self`
+/// method), and a function whose container is not established cannot be
+/// placed. So any workspace function of this name that is not a free, local
+/// or inherent function refuses too.
+fn inherent_entry_type_is_unambiguous(index: &RustIndex, entry: &FunctionSummary) -> bool {
+    use crate::analysis::facts::FunctionContainer;
+    let Some(entry_type) = impl_self_type(entry) else {
+        return false;
+    };
+    let mut same_type_inherent = 0usize;
+    for function in index.functions().iter() {
+        if function.name != entry.name {
+            continue;
+        }
+        match function.item.container {
+            FunctionContainer::Free | FunctionContainer::Local => {}
+            FunctionContainer::Inherent { .. } => {
+                if impl_self_type(function).as_deref() == Some(entry_type.as_str()) {
+                    same_type_inherent += 1;
+                }
+            }
+            FunctionContainer::TraitImpl { .. }
+            | FunctionContainer::Trait { .. }
+            | FunctionContainer::Unknown => return false,
+        }
+    }
+    same_type_inherent == 1
 }
 
 /// #9638 (false-credit review F1): every `.<entry>(` on the call line has a
@@ -2163,6 +2222,20 @@ fn test_call_is_shadowed_with(
     if !callee_is_unique_cached(callee, index) {
         return true;
     }
+    test_call_is_shadowed_ignoring_uniqueness(index, test, callee, call_line, own_package_crates)
+}
+
+/// [`test_call_is_shadowed_with`] without the workspace-uniqueness refusal:
+/// only a foreign import or a test-local binding of `callee` shadows. For a
+/// receiver call whose type identity is established by the caller (#18017),
+/// where the shared method name is no longer the identity.
+fn test_call_is_shadowed_ignoring_uniqueness(
+    index: &RustIndex,
+    test: &crate::analysis::facts::TestSummary,
+    callee: &str,
+    call_line: usize,
+    own_package_crates: &BTreeSet<String>,
+) -> bool {
     let files = index.files();
     let file_facts = files.get(&test.file);
     let source: &str = match &file_facts {

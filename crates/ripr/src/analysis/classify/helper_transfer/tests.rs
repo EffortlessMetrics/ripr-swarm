@@ -854,6 +854,56 @@ fn one_hop_chain(caller_body: &str) -> HelperChain {
     }
 }
 
+/// #18017: a method name another type shares is not identity; the receiver's
+/// declared type decides whether the test enters the entry.
+#[test]
+fn method_entry_with_a_shared_name_is_entered_only_through_its_own_receiver_type()
+-> Result<(), String> {
+    let path = PathBuf::from("src/lib.rs");
+    let source = |receiver_type: &str| {
+        format!(
+            "pub struct Marks(pub i32);\npub struct Other(pub i32);\nimpl Marks {{\n    pub fn update(&mut self) {{ self.0 += 1; }}\n}}\nimpl Other {{\n    pub fn update(&mut self) {{ self.0 += 2; }}\n}}\n#[test]\nfn enters() {{\n    let mut m: {receiver_type} = {receiver_type}(3);\n    m.update();\n}}\n"
+        )
+    };
+    let entered = |receiver_type: &str| -> Result<bool, String> {
+        let facts =
+            crate::analysis::syntax::ra::summarize_file_with_parser(&path, &source(receiver_type))?;
+        let index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
+            functions: facts.functions.clone(),
+            tests: facts.tests.clone(),
+            files: [(path.clone(), facts)].into_iter().collect(),
+            ..Default::default()
+        });
+        let caller = index
+            .functions()
+            .iter()
+            .find(|item| item.name == "update" && impl_self_type(item).as_deref() == Some("Marks"))
+            .ok_or("missing Marks::update")?
+            .clone();
+        let chain = HelperChain {
+            hops: vec![HelperHop {
+                caller,
+                call_text: String::new(),
+                arguments: Vec::new(),
+                receiver: None,
+                through_macro: false,
+                multi_site: false,
+                module_qualified: false,
+                crate_qualifier: None,
+                transparent_macros_rebound: false,
+                verified_macro_roots: Vec::new(),
+                diverging_handlers: Vec::new(),
+            }],
+            stop_above: None,
+        };
+        let test = index.tests().iter().next().ok_or("missing test")?;
+        Ok(test_calls_method_entry(&index, test, &chain))
+    };
+    assert!(entered("Marks")?);
+    assert!(!entered("Other")?);
+    Ok(())
+}
+
 #[test]
 fn method_entry_checks_only_the_prefix_the_test_enters() -> Result<(), String> {
     let path = PathBuf::from("src/lib.rs");
