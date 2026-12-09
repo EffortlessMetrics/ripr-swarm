@@ -1027,3 +1027,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_probe_facts (52)
+
+Reason:
+RIPR-SPEC-0088: JavaScript preview check JSON states the same top-level canonical_gap_id its repair route uses, so continue can match the gap (#17343)
+
+Command:
+`cargo xtask goldens bless typescript_probe_facts --reason "..."`
+
+Updated:
+- `expected/check.json`
