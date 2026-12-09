@@ -434,8 +434,10 @@ the simple same-file helper must transfer the written state through that
 parameter: it calls a mutating reader, or a read of the changed state guards a
 write. A shared or unresolved hand-off supplies no such link. A local
 initialized from such a read captures the state at its initializer. A helper
-result, or a receiver returned from a helper and assigned back to the same
-local, can carry the written state. A mutable alias must be passed on to a
+result can carry the written state. Reassigning the receiver from a by-value
+helper requires the same state transfer and a direct return of that parameter.
+A fresh receiver or an identity function cannot link a later non-reading
+receipt to the changed state. A mutable alias must be passed on to a
 call. A resolved non-reading method of the self type cannot transfer the
 written field. Passing an unrelated argument, or handing off the receiver
 after an independent receipt was computed, supplies no evidence for that

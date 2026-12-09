@@ -137,7 +137,13 @@ pub(super) fn observers(
                     locals.called(&name)
                         && arguments(&value, carrier)
                             .iter()
-                            .any(|(_, arg, access)| *arg == name && *access == Access::Value)
+                            .any(|(position, arg, access)| {
+                                *arg == name
+                                    && *access == Access::Value
+                                    && helper_transfers_written_state(
+                                        test, &value, *position, *access, carrier,
+                                    )
+                            })
                 });
                 locals.bind(name, returned.then_some(Binding::AfterHelper));
             }
@@ -220,7 +226,7 @@ impl Locals {
             } else {
                 continue;
             };
-            if helper_transfers_written_state(test, expr, position, carrier) {
+            if helper_transfers_written_state(test, expr, position, Access::Mutable, carrier) {
                 self.0.insert(receiver, Binding::AfterHelper);
             }
         }
@@ -292,6 +298,7 @@ fn helper_transfers_written_state(
     test: &TestSummary,
     call: &ast::Expr,
     position: usize,
+    access: Access,
     carrier: &EffectStateCarrier,
 ) -> bool {
     let ast::Expr::CallExpr(call) = call else {
@@ -333,54 +340,121 @@ fn helper_transfers_written_state(
     let Some(ast::Pat::IdentPat(pat)) = parameter.pat() else {
         return false;
     };
-    let (Some(name), Some(ast::Type::RefType(ty)), Some(body)) =
-        (pat.name(), parameter.ty(), fun.body())
-    else {
+    let (Some(name), Some(ty), Some(body)) = (pat.name(), parameter.ty(), fun.body()) else {
         return false;
     };
-    if ty.mut_token().is_none()
-        || !ty
-            .ty()
-            .is_some_and(|ty| ty.syntax().text().to_string() == carrier.self_ty)
-    {
-        return false;
-    }
     let Some(stmts) = body.stmt_list() else {
         return false;
     };
-    stmts
-        .statements()
-        .filter_map(|s| match s {
-            ast::Stmt::ExprStmt(s) => s.expr(),
-            _ => None,
-        })
-        .chain(stmts.tail_expr())
-        .any(|expr| {
-            if let ast::Expr::MethodCallExpr(call) = &expr {
-                return call.receiver().as_ref().and_then(bare_name).as_deref()
-                    == Some(name.text())
-                    && call
-                        .name_ref()
-                        .is_some_and(|method| carrier.mutating_readers.contains(method.text()));
+    if body
+        .syntax()
+        .descendants()
+        .any(|node| ast::Attr::can_cast(node.kind()))
+    {
+        return false;
+    }
+    let mut statements = stmts.statements();
+    let first = statements.next();
+    if statements.next().is_some() {
+        return false;
+    }
+    let tail = stmts.tail_expr();
+    let action = match (access, ty) {
+        (Access::Mutable, ast::Type::RefType(ty))
+            if ty.mut_token().is_some()
+                && ty
+                    .ty()
+                    .is_some_and(|ty| ty.syntax().text().to_string() == carrier.self_ty) =>
+        {
+            match (first, tail) {
+                (Some(ast::Stmt::ExprStmt(stmt)), None) => stmt.expr(),
+                (None, expr) => expr,
+                _ => None,
             }
-            let ast::Expr::IfExpr(branch) = expr else {
-                return false;
-            };
-            let (Some(condition), Some(action)) = (branch.condition(), branch.then_branch()) else {
-                return false;
-            };
-            let read = super::free_fn_field_use(
-                &tokenize(&condition.syntax().text().to_string()),
-                name.text(),
-            );
-            let write = super::free_fn_field_use(
-                &tokenize(&action.syntax().text().to_string()),
-                name.text(),
-            );
-            (!read.reads.is_disjoint(&carrier.written_fields)
-                || !read.self_calls.is_disjoint(&carrier.reader_methods))
-                && (!write.writes.is_empty()
-                    || write.self_calls.contains(&carrier.owner_name)
-                    || !write.self_calls.is_disjoint(&carrier.mutating_readers))
-        })
+        }
+        (Access::Value, ty)
+            if ty.syntax().text().to_string() == carrier.self_ty
+                && tail.as_ref().and_then(bare_name).as_deref() == Some(name.text()) =>
+        {
+            match first {
+                Some(ast::Stmt::ExprStmt(stmt)) => stmt.expr(),
+                _ => None,
+            }
+        }
+        _ => None,
+    };
+    action.is_some_and(|expr| state_transfer(&expr, name.text(), carrier))
+}
+
+fn receiver_method(expr: &ast::Expr, receiver: &str) -> Option<String> {
+    let ast::Expr::MethodCallExpr(method) = expr else {
+        return None;
+    };
+    if method.receiver().as_ref().and_then(bare_name).as_deref() != Some(receiver)
+        || !method
+            .arg_list()?
+            .args()
+            .all(|arg| matches!(arg, ast::Expr::Literal(_)) || bare_name(&arg).is_some())
+    {
+        return None;
+    }
+    Some(method.name_ref()?.text().to_string())
+}
+
+fn receiver_field(expr: &ast::Expr, receiver: &str) -> Option<String> {
+    let ast::Expr::FieldExpr(field) = expr else {
+        return None;
+    };
+    if field.expr().as_ref().and_then(bare_name).as_deref() != Some(receiver) {
+        return None;
+    }
+    Some(field.name_ref()?.text().to_string())
+}
+
+fn state_transfer(expr: &ast::Expr, receiver: &str, carrier: &EffectStateCarrier) -> bool {
+    if let Some(method) = receiver_method(expr, receiver) {
+        return carrier.mutating_readers.contains(&method);
+    }
+    let ast::Expr::IfExpr(branch) = expr else {
+        return false;
+    };
+    let (Some(condition), Some(action)) = (
+        branch.condition(),
+        branch.then_branch().and_then(|b| b.stmt_list()),
+    ) else {
+        return false;
+    };
+    // A guarded text match inside an early return, an unreachable branch,
+    // or a disabled statement cannot establish an executed write.
+    if branch.else_branch().is_some()
+        || !(receiver_method(&condition, receiver)
+            .is_some_and(|m| carrier.reader_methods.contains(&m))
+            || receiver_field(&condition, receiver)
+                .is_some_and(|f| carrier.written_fields.contains(&f)))
+    {
+        return false;
+    }
+    let mut inner = action.statements();
+    let write = match (inner.next(), inner.next(), action.tail_expr()) {
+        (Some(ast::Stmt::ExprStmt(stmt)), None, None) => stmt.expr(),
+        (None, None, tail) => tail,
+        _ => None,
+    };
+    match write {
+        Some(ast::Expr::BinExpr(assign))
+            if matches!(assign.op_kind(), Some(ast::BinaryOp::Assignment { .. })) =>
+        {
+            assign
+                .lhs()
+                .as_ref()
+                .and_then(|lhs| receiver_field(lhs, receiver))
+                .is_some()
+                && assign.rhs().is_some_and(|rhs| {
+                    matches!(rhs, ast::Expr::Literal(_)) || bare_name(&rhs).is_some()
+                })
+        }
+        Some(expr) => receiver_method(&expr, receiver)
+            .is_some_and(|m| m == carrier.owner_name || carrier.mutating_readers.contains(&m)),
+        None => false,
+    }
 }

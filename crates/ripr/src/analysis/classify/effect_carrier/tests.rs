@@ -624,7 +624,7 @@ fn escapes_found_in_review_keep_the_part_c_reading() {
     ));
     // Lending the receiver without an argument position, or rebinding it.
     assert!(run(LEDGER, "let r = &mut inv;\n    restock(r);", history));
-    assert!(run(LEDGER, "inv = restocked(inv);", history));
+    assert!(!run(LEDGER, "inv = restocked(inv);", history));
     // A pure by-value std method on a local does not make the callee opaque.
     let pure = variant(
         "self.low_stock.remove(sku);",
@@ -719,11 +719,31 @@ fn helper_handoff_only_reaches_a_later_read_of_the_owner_receiver() {
         ),
         (vec!["inspect(&mut inv);", receipt, check], false),
         (vec!["opaque(&mut inv);", receipt, check], false),
+        (vec!["disabled(&mut inv);", receipt, check], false),
+        (vec!["dead(&mut inv);", receipt, check], false),
+        (vec!["inv = discarded(inv);", receipt, check], false),
+        (vec!["inv = identity(inv);", receipt, check], false),
+        (vec!["inv = restocked(inv);", receipt, check], true),
         (vec!["restock(&mut inv);", receipt, check], true),
         (vec!["let receipt = finish(inv);", check], true),
     ] {
         let test_source = format!(
-            "fn restock(inv: &mut Inventory) {{ if inv.is_low(\"A\") {{ inv.receive(\"A\", 1); }} }}\nfn inspect(inv: &mut Inventory) {{ let _ = inv.is_low(\"A\"); }}\n#[test]\nfn reads_receipt() {{\nlet mut inv = Inventory::new(5);\ninv.receive(\"A\", 2);\n{}\n}}",
+            r#"
+fn restock(inv: &mut Inventory) {{ if inv.is_low("A") {{ inv.receive("A", 1); }} }}
+fn inspect(inv: &mut Inventory) {{ let _ = inv.is_low("A"); }}
+fn disabled(inv: &mut Inventory) {{ if inv.is_low("A") {{ #[cfg(any())] inv.receive("A", 1); }} }}
+fn dead(inv: &mut Inventory) {{ if inv.is_low("A") {{ return; inv.receive("A", 1); }} }}
+fn discarded(_: Inventory) -> Inventory {{ Inventory::new(0) }}
+fn identity(inv: Inventory) -> Inventory {{ inv }}
+fn restocked(mut inv: Inventory) -> Inventory {{ if inv.is_low("A") {{ inv.receive("A", 1); }} inv }}
+fn finish(inv: Inventory) -> Receipt {{ Receipt {{ sku: String::new(), qty: 1, remaining: u32::from(inv.is_low("A")) }} }}
+
+#[test]
+fn reads_receipt() {{
+    let mut inv = Inventory::new(5);
+    inv.receive("A", 2);
+    {}
+}}"#,
             steps.join("\n")
         );
         let idx = index(&[(LIB, LEDGER), ("tests/handoff.rs", &test_source)]);
