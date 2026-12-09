@@ -58,6 +58,7 @@ jobs:
           if-no-files-found: error
 
   vsix:
+    if: false
     # Mirrors publish-extension.yml's package job (npm ci --ignore-scripts,
     # compile, package, vscode-verify-vsix). With REHEARSAL_RUN set, it binds
     # the rehearsal's server manifest digest into the descriptor first.
@@ -247,6 +248,7 @@ jobs:
     # QUICKSTART prebuilt snippets, verbatim except the version and the base
     # URL, which point at the rehearsal's archives served on loopback.
     name: archive snippet (${{ matrix.os }})
+    if: false
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -321,7 +323,6 @@ jobs:
     # The rehearsal's PyPI wheel and npm packages, installed offline the way a
     # user would, then the same walk.
     name: ${{ matrix.channel }} (${{ matrix.os }})
-    if: false
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -389,6 +390,7 @@ jobs:
 
   vsix-install:
     name: VSIX install (${{ matrix.os }})
+    if: false
     needs: vsix
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
