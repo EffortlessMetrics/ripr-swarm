@@ -1,6 +1,6 @@
 {
   "id": "typescript_jest_testmatch_excluded_test_name",
-  "language": "typescript",
+  "language": "javascript",
   "tier": "pure",
   "source_fixture": "fixtures/typescript_jest_testmatch_excluded_test_name",
   "vector": "a_test_named_file_jest_test_match_excludes_is_probed_without_promotion",
