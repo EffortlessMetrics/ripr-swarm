@@ -99,9 +99,13 @@ gap document carries `base_line` beside the unchanged `location`, and its
 brief text prints `source: base_deleted (old line N)`. The context
 packet JSON carries `base_line` directly after `source_currentness` under the
 same presence rule, with `probe.line` unchanged (#18014). The agent gap packet
-is projected from the gap decision ledger, which forms no record for a
-`base_deleted` or `moved_or_renamed` finding, so it never has a removed-code
-finding to carry the field. SARIF,
+is projected from the gap decision ledger, which never projects a
+`base_deleted` or `moved_or_renamed` finding into an agent packet (the
+findings path forms no record for one, and `projection_eligible` requires
+`candidate_current` for `agent_packet`; pinned by
+`base_deleted_findings_project_to_no_gap_records` and
+`authority_projections_require_proven_candidate_currentness`), so it never
+has a removed-code finding to carry the field. SARIF,
 GitHub annotations, LSP diagnostics and `--at FILE:LINE` selection keep using
 the location coordinate, which names a line that exists in the candidate.
 
@@ -143,10 +147,10 @@ the location coordinate, which names a line that exists in the candidate.
   evidence-less shape; those stay `unresolved_subject`.
 - Accept: two statements removed together report the same `probe.line` and
   different `base_line` values, each the statement's old-file line.
-- Reject: a `base_line` on a `candidate_current` finding, or on a Rust
-  removed line that shares its text with another line of the same removed
-  run when the probe count does not match the identical-line count (position
-  does not determine the pairing). Identical removed lines whose probe count
+- Reject: a `base_line` on a `candidate_current` finding. It is withheld on a
+  Rust removed line that shares its text with another line of the same removed
+  run unless position determines the pairing (the probe count matches the
+  identical-line count). Identical removed lines whose probe count
   matches each take their own `base_line` by position (#18014). Python and
   TypeScript build one record per removed line, so identical removed lines
   there each keep their own `base_line`.

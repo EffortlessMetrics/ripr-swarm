@@ -293,7 +293,12 @@ fn markdown_code_span(text: &str) -> String {
         }
     }
     let fence = "`".repeat(longest + 1);
-    let pad = if text.starts_with('`') || text.ends_with('`') {
+    // CommonMark strips one space from each side when both are present, so
+    // text that begins and ends with a space needs a pad to survive.
+    let pad = if text.starts_with('`')
+        || text.ends_with('`')
+        || (text.starts_with(' ') && text.ends_with(' '))
+    {
         " "
     } else {
         ""

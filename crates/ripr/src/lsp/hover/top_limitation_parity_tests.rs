@@ -225,4 +225,5 @@ fn markdown_code_span_cannot_be_ended_early_by_inner_backticks() {
     assert_eq!(markdown_code_span("`a`"), "`` `a` ``");
     assert_eq!(markdown_code_span("a``b`c"), "```a``b`c```");
     assert_eq!(markdown_code_span("a\nb"), "`a b`");
+    assert_eq!(markdown_code_span(" a "), "`  a  `");
 }

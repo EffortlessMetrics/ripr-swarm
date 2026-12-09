@@ -361,21 +361,30 @@ fn rust_identical_removed_lines_each_report_their_own_old_line()
     assert!(check.status.success(), "{check:?}");
     let report: Value = serde_json::from_slice(&check.stdout)?;
     let findings = report["findings"].as_array().ok_or("missing findings")?;
-    let mut identical = Vec::new();
+    // Group by probe family: each family's twins must take lines 2 and 3,
+    // whatever order the findings arrive in.
+    let mut identical: std::collections::BTreeMap<String, Vec<Option<u64>>> =
+        std::collections::BTreeMap::new();
     let mut distinct = Vec::new();
     for finding in findings {
         let line = finding["base_line"].as_u64();
         match finding["probe"]["expression"].as_str() {
-            Some("log.push(total);") => identical.push(line),
+            Some("log.push(total);") => {
+                let family = finding["probe"]["family"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string();
+                identical.entry(family).or_default().push(line);
+            }
             Some("log.push(total * 2);") => distinct.push(line),
             other => return Err(format!("unexpected finding {other:?}: {finding}").into()),
         }
     }
     assert!(!identical.is_empty(), "{report}");
-    assert!(
-        identical.len() % 2 == 0 && identical.chunks(2).all(|pair| pair == [Some(2), Some(3)]),
-        "{identical:?}"
-    );
+    for (family, lines) in &mut identical {
+        lines.sort_unstable();
+        assert_eq!(lines, &vec![Some(2), Some(3)], "{family}: {report}");
+    }
     assert!(distinct.iter().all(|line| *line == Some(4)), "{distinct:?}");
     Ok(())
 }

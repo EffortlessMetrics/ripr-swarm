@@ -5531,9 +5531,13 @@ a finding on removed code, with the value and the presence rule of the check
 finding's `base_line` (see `ripr check --json` above). It is absent for a
 `candidate_current` finding and whenever the producer did not name exactly
 one removed line. `probe.line` is unchanged and stays the current-file
-position. The agent gap packet is built from the gap decision ledger, which
-never forms a record for a `base_deleted` or `moved_or_renamed` finding, so it
-has no removed-code finding to carry `base_line` for.
+position. The agent gap packet is built from the gap decision ledger, which never
+projects a `base_deleted` or `moved_or_renamed` finding into an agent packet:
+the findings path forms no record for one
+(`base_deleted_findings_project_to_no_gap_records`), and a record formed on
+another path is not `agent_packet`-eligible unless its source is
+`candidate_current` (`authority_projections_require_proven_candidate_currentness`),
+so the packet has no removed-code finding to carry `base_line` for.
 
 Since packet version 1.1 (#8743), `classification`, `severity`, and
 `confidence` state the finding's exposure verdict outright, wire-identical to

@@ -3457,12 +3457,15 @@ impl RustAdapter {
         // limitation.
         let mut files_with_findings = std::collections::BTreeSet::new();
         let mut seeded_probes = Vec::new();
+        // Index of each seeded probe's changed file in `analyzable_changed_files`.
+        let mut seeded_file_indices: Vec<usize> = Vec::new();
         let mut verification_only_files: Vec<(String, usize)> = Vec::new();
         let mut panicked_files: BTreeSet<PathBuf> = BTreeSet::new();
-        for changed in analyzable_changed_files
+        for (changed_index, changed) in analyzable_changed_files
             .iter()
-            .filter(|file| self.accepts_path(&file.path))
-            .filter(|file| {
+            .enumerate()
+            .filter(|(_, file)| self.accepts_path(&file.path))
+            .filter(|(_, file)| {
                 partial_scope
                     .as_ref()
                     .is_none_or(|scope| scope.selects(&file.path))
@@ -3532,6 +3535,7 @@ impl RustAdapter {
                 ));
                 cancellation::checkpoint()?;
                 seeded_probes.push((changed, seeded));
+                seeded_file_indices.push(changed_index);
             }
         }
 
@@ -3689,14 +3693,17 @@ impl RustAdapter {
 
         {
             // #18014: identical-text removed lines of one run are named by
-            // probe order, per file/family/coordinate/text group.
-            let mut twin_totals: BTreeMap<(PathBuf, String, usize, String), usize> =
-                BTreeMap::new();
-            let twin_key = |changed: &ChangedFile, seeded: &analysis_probes::SeededProbe| {
+            // probe order, per file/family/coordinate/text group. This relies
+            // on the seeder emitting at most one probe per removed line per
+            // family, so a group's probe count equals its identical-line
+            // count exactly when position determines the pairing; otherwise
+            // `resolve_probe_base_line` withholds `base_line`.
+            let mut twin_totals: BTreeMap<(usize, String, usize, String), usize> = BTreeMap::new();
+            let twin_key = |file_index: usize, seeded: &analysis_probes::SeededProbe| {
                 let probe = &seeded.probe;
                 match (&probe.after, &probe.before) {
                     (None, Some(before)) => Some((
-                        changed.path.clone(),
+                        file_index,
                         probe.family.as_str().to_string(),
                         probe.location.line,
                         before.trim().to_string(),
@@ -3704,24 +3711,27 @@ impl RustAdapter {
                     _ => None,
                 }
             };
-            for (changed, seeded) in &seeded_probes {
-                if let Some(key) = twin_key(changed, seeded) {
+            for (file_index, (_, seeded)) in seeded_file_indices.iter().zip(&seeded_probes) {
+                if let Some(key) = twin_key(*file_index, seeded) {
                     *twin_totals.entry(key).or_default() += 1;
                 }
             }
-            let mut twin_ranks: BTreeMap<(PathBuf, String, usize, String), usize> = BTreeMap::new();
-            let positions: Vec<(usize, usize)> = seeded_probes
+            let mut twin_ranks: BTreeMap<(usize, String, usize, String), usize> = BTreeMap::new();
+            let positions: Vec<(usize, usize)> = seeded_file_indices
                 .iter()
-                .map(|(changed, seeded)| match twin_key(changed, seeded) {
-                    Some(key) => {
-                        let total = twin_totals.get(&key).copied().unwrap_or(1);
-                        let rank = twin_ranks.entry(key).or_default();
-                        let at = *rank;
-                        *rank += 1;
-                        (at, total)
-                    }
-                    None => (0, 1),
-                })
+                .zip(&seeded_probes)
+                .map(
+                    |(file_index, (_, seeded))| match twin_key(*file_index, seeded) {
+                        Some(key) => {
+                            let total = twin_totals.get(&key).copied().unwrap_or(1);
+                            let rank = twin_ranks.entry(key).or_default();
+                            let at = *rank;
+                            *rank += 1;
+                            (at, total)
+                        }
+                        None => (0, 1),
+                    },
+                )
                 .collect();
             for (((changed, seeded), classified), (rank, twins)) in
                 seeded_probes.into_iter().zip(classified).zip(positions)
