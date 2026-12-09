@@ -1,0 +1,313 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/match_arm_literal_payload_selected/input",
+  "summary": {"changed_rust_files":1,"probes":3,"findings":3,"exposed":2,"weakly_exposed":1,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"rust","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":null,"base_revision":null,"input_identity":"sha256:e86f5dde9519be0c20a160eaf532156d717e27d93c50804ce4915e7589e8a1f0","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":3,"finding_count":3},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:src_lib.rs:match_arm:9bb7ce4e",
+      "canonical_gap_id": "gap:rust:src/lib.rs:retry_delay:match_arm:match_arm:some_0",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:rust:src/lib.rs:retry_delay:match_arm:match_arm:some_0",
+        "language": "rust",
+        "file": "src/lib.rs",
+        "owner": "retry_delay",
+        "behavior_kind": "match_arm",
+        "probe_kind": "match_arm",
+        "normalized_discriminator": "some_0"
+
+      },
+      "classification": "exposed",
+      "severity": "info",
+      "confidence": 1.00,
+      "probe": {
+        "id": "probe:src_lib.rs:match_arm:9bb7ce4e",
+        "family": "match_arm",
+        "delta": "control",
+        "file": "./src/lib.rs",
+        "line": 3,
+        "expression": "Some(0) =>"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach retry_delay: first_attempt_waits_five"},
+        "infect": {"state":"yes","confidence":"medium","summary":"Reachable tests can plausibly activate this changed behavior"},
+        "propagate": {"state":"yes","confidence":"medium","summary":"Changed behavior appears to influence match arm result: Some(5)"},
+        "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
+        "discriminate": {"state":"yes","confidence":"medium","summary":"Strong oracle found: exact value or pattern assertion"}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"medium"},
+        {"stage":"infect","state":"yes","confidence":"medium"},
+        {"stage":"propagate","state":"yes","confidence":"medium"},
+        {"stage":"observe","state":"yes","confidence":"medium"},
+        {"stage":"discriminate","state":"yes","confidence":"medium"}
+      ],
+      "evidence_path": ["reach yes: Related tests appear to reach retry_delay: first_attempt_waits_five", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Changed behavior appears to influence match arm result: Some(5)", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator yes: Strong oracle found: exact value or pattern assertion", "local flow reaches match arm result: Some(5) (line 3)", "related test tests/delay.rs:2 first_attempt_waits_five uses strong exact value oracle: assert_eq!(match_arm_literal_payload_selected::retry_delay(Some(0)), Some(5));", "source assertion argument value 5 at line 3", "source function argument value attempt = 0 at line 3"],
+      "flow_sinks": [
+        {"kind":"match_arm","text":"Some(5)","line":3}
+      ],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "Changed behavior appears to influence match arm result: Some(5)", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach retry_delay: first_attempt_waits_five", "Strong oracle found: exact value or pattern assertion"],
+      "missing": [],
+      "assertion_texts": {
+        "3": "assert_eq!(match_arm_literal_payload_selected::retry_delay(Some(0)), Some(5));"
+      },
+      "activation": {
+        "observed_values": [
+          {
+            "line": 3,
+            "value": "5",
+            "context": "assertion_argument"
+          },
+          {
+            "line": 3,
+            "value": "attempt = 0",
+            "context": "function_argument"
+          }
+        ],
+        "missing_discriminators": [
+        ]
+      },
+      "observed_values": [
+        {
+          "line": 3,
+          "value": "5",
+          "context": "assertion_argument"
+        },
+        {
+          "line": 3,
+          "value": "attempt = 0",
+          "context": "function_argument"
+        }
+      ],
+      "missing_discriminators": [
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "first_attempt_waits_five",
+          "file": "tests/delay.rs",
+          "line": 2,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert_eq!(match_arm_literal_payload_selected::retry_delay(Some(0)), Some(5));",
+          "relation_reason": "direct_owner_call",
+          "relation_confidence": "high"
+        }
+      ],
+      "stop_reasons": [],
+      "oracle_kind": "exact_value",
+      "oracle_strength": "strong",
+      "recommended_next_step": "",
+      "suggested_next_action": "",
+      "language": "rust",
+      "source_currentness": "candidate_current"
+    },
+    {
+      "id": "probe:src_lib.rs:match_arm:a1a2fadc",
+      "canonical_gap_id": "gap:rust:src/lib.rs:retry_delay:match_arm:match_arm:some_0=>some_1",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:rust:src/lib.rs:retry_delay:match_arm:match_arm:some_0=>some_1",
+        "language": "rust",
+        "file": "src/lib.rs",
+        "owner": "retry_delay",
+        "behavior_kind": "match_arm",
+        "probe_kind": "match_arm",
+        "normalized_discriminator": "some_0=>some_1"
+
+      },
+      "classification": "exposed",
+      "severity": "info",
+      "confidence": 1.00,
+      "probe": {
+        "id": "probe:src_lib.rs:match_arm:a1a2fadc",
+        "family": "match_arm",
+        "delta": "control",
+        "file": "./src/lib.rs",
+        "line": 3,
+        "expression": "Some(0) => Some(1),"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach retry_delay: first_attempt_waits_five"},
+        "infect": {"state":"yes","confidence":"medium","summary":"Reachable tests can plausibly activate this changed behavior"},
+        "propagate": {"state":"yes","confidence":"medium","summary":"Changed behavior appears to influence match arm result: Some(1)"},
+        "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
+        "discriminate": {"state":"yes","confidence":"medium","summary":"Strong oracle found: exact value or pattern assertion"}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"medium"},
+        {"stage":"infect","state":"yes","confidence":"medium"},
+        {"stage":"propagate","state":"yes","confidence":"medium"},
+        {"stage":"observe","state":"yes","confidence":"medium"},
+        {"stage":"discriminate","state":"yes","confidence":"medium"}
+      ],
+      "evidence_path": ["reach yes: Related tests appear to reach retry_delay: first_attempt_waits_five", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Changed behavior appears to influence match arm result: Some(1)", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator yes: Strong oracle found: exact value or pattern assertion", "local flow reaches match arm result: Some(1) (line 3)", "related test tests/delay.rs:2 first_attempt_waits_five uses strong exact value oracle: assert_eq!(match_arm_literal_payload_selected::retry_delay(Some(0)), Some(5));", "source assertion argument value 5 at line 3", "source function argument value attempt = 0 at line 3"],
+      "flow_sinks": [
+        {"kind":"match_arm","text":"Some(1)","line":3}
+      ],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "Changed behavior appears to influence match arm result: Some(1)", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach retry_delay: first_attempt_waits_five", "Strong oracle found: exact value or pattern assertion"],
+      "missing": [],
+      "assertion_texts": {
+        "3": "assert_eq!(match_arm_literal_payload_selected::retry_delay(Some(0)), Some(5));"
+      },
+      "activation": {
+        "observed_values": [
+          {
+            "line": 3,
+            "value": "5",
+            "context": "assertion_argument"
+          },
+          {
+            "line": 3,
+            "value": "attempt = 0",
+            "context": "function_argument"
+          }
+        ],
+        "missing_discriminators": [
+        ]
+      },
+      "observed_values": [
+        {
+          "line": 3,
+          "value": "5",
+          "context": "assertion_argument"
+        },
+        {
+          "line": 3,
+          "value": "attempt = 0",
+          "context": "function_argument"
+        }
+      ],
+      "missing_discriminators": [
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "first_attempt_waits_five",
+          "file": "tests/delay.rs",
+          "line": 2,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert_eq!(match_arm_literal_payload_selected::retry_delay(Some(0)), Some(5));",
+          "relation_reason": "direct_owner_call",
+          "relation_confidence": "high"
+        }
+      ],
+      "stop_reasons": [],
+      "oracle_kind": "exact_value",
+      "oracle_strength": "strong",
+      "recommended_next_step": "",
+      "suggested_next_action": "",
+      "language": "rust",
+      "base_line": 3,
+      "source_currentness": "base_deleted"
+    },
+    {
+      "id": "probe:src_lib.rs:return_value:6922967d",
+      "canonical_gap_id": "gap:rust:src/lib.rs:retry_delay:return_value:return_value:some_5",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:rust:src/lib.rs:retry_delay:return_value:return_value:some_5",
+        "language": "rust",
+        "file": "src/lib.rs",
+        "owner": "retry_delay",
+        "behavior_kind": "return_value",
+        "probe_kind": "return_value",
+        "normalized_discriminator": "some_5"
+
+      },
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.66,
+      "probe": {
+        "id": "probe:src_lib.rs:return_value:6922967d",
+        "family": "return_value",
+        "delta": "value",
+        "file": "./src/lib.rs",
+        "line": 3,
+        "expression": "Some(5)"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach retry_delay: first_attempt_waits_five"},
+        "infect": {"state":"yes","confidence":"medium","summary":"Reachable tests can plausibly activate this changed behavior"},
+        "propagate": {"state":"weak","confidence":"low","summary":"Propagation witness is incomplete for returned value: Some(0) => Some(5)"},
+        "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
+        "discriminate": {"state":"weak","confidence":"medium","summary":"Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)"}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"medium"},
+        {"stage":"infect","state":"yes","confidence":"medium"},
+        {"stage":"propagate","state":"weak","confidence":"low"},
+        {"stage":"observe","state":"yes","confidence":"medium"},
+        {"stage":"discriminate","state":"weak","confidence":"medium"}
+      ],
+      "evidence_path": ["reach yes: Related tests appear to reach retry_delay: first_attempt_waits_five", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation weak: Propagation witness is incomplete for returned value: Some(0) => Some(5)", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "local flow reaches returned value: Some(0) => Some(5) (line 3)", "related test tests/delay.rs:2 first_attempt_waits_five uses strong exact value oracle: assert_eq!(match_arm_literal_payload_selected::retry_delay(Some(0)), Some(5));", "source assertion argument value 5 at line 3", "source function argument value attempt = 0 at line 3"],
+      "flow_sinks": [
+        {"kind":"return_value","text":"Some(0) => Some(5)","line":3}
+      ],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "Propagation witness is incomplete for returned value: Some(0) => Some(5)", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach retry_delay: first_attempt_waits_five"],
+      "missing": ["No strong discriminator was detected"],
+      "assertion_texts": {
+        "3": "assert_eq!(match_arm_literal_payload_selected::retry_delay(Some(0)), Some(5));"
+      },
+      "activation": {
+        "observed_values": [
+          {
+            "line": 3,
+            "value": "5",
+            "context": "assertion_argument"
+          },
+          {
+            "line": 3,
+            "value": "attempt = 0",
+            "context": "function_argument"
+          }
+        ],
+        "missing_discriminators": [
+        ]
+      },
+      "observed_values": [
+        {
+          "line": 3,
+          "value": "5",
+          "context": "assertion_argument"
+        },
+        {
+          "line": 3,
+          "value": "attempt = 0",
+          "context": "function_argument"
+        }
+      ],
+      "missing_discriminators": [
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "first_attempt_waits_five",
+          "file": "tests/delay.rs",
+          "line": 2,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert_eq!(match_arm_literal_payload_selected::retry_delay(Some(0)), Some(5));",
+          "relation_reason": "direct_owner_call",
+          "relation_confidence": "high",
+          "miss": "observation_unconfirmed",
+          "why": "ripr could not confirm that this assertion observes the changed behavior"
+        }
+      ],
+      "stop_reasons": [],
+      "oracle_kind": "exact_value",
+      "oracle_strength": "strong",
+      "recommended_next_step": "The related test `first_attempt_waits_five` already has an exact assertion; this does not establish observation of the returned value. Check whether the change can affect the returned value. If it can, add a separating input and assert the exact returned value. If it cannot, test the changed effect separately; another input cannot distinguish unchanged returns.",
+      "suggested_next_action": "The related test `first_attempt_waits_five` already has an exact assertion; this does not establish observation of the returned value. Check whether the change can affect the returned value. If it can, add a separating input and assert the exact returned value. If it cannot, test the changed effect separately; another input cannot distinguish unchanged returns.",
+      "language": "rust",
+      "source_currentness": "candidate_current"
+    }
+  ]
+}
