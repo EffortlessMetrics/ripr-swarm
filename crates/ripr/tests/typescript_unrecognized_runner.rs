@@ -166,6 +166,22 @@ fn playwright_component_package_is_unknown_and_names_the_runner() -> Result<(), 
     Ok(())
 }
 
+/// The standard component-testing script runs the `playwright` executable; it
+/// must not make the package look recognised.
+#[test]
+fn playwright_component_package_with_the_standard_script_is_unknown() -> Result<(), String> {
+    let (class, text) = finding(
+        "playwright-ct-script",
+        r#"{"name":"p","scripts":{"test":"playwright test -c playwright-ct.config.ts"},"devDependencies":{"@playwright/experimental-ct-react":"^1.40.0"}}"#,
+        (
+            "src/index.spec.js",
+            "import { test, expect } from '@playwright/experimental-ct-react';\ntest('unrelated', () => {\n  expect(1).toBe(1);\n});\n",
+        ),
+    )?;
+    assert_unknown_naming(&class, &text, "@playwright/experimental-ct-react");
+    Ok(())
+}
+
 #[test]
 fn script_only_unrecognized_runner_is_unknown() -> Result<(), String> {
     let (class, text) = finding(
@@ -195,7 +211,7 @@ fn modelled_uvu_package_keeps_no_static_path() -> Result<(), String> {
 fn modelled_playwright_package_keeps_no_static_path() -> Result<(), String> {
     let (class, text) = finding(
         "playwright-control",
-        r#"{"name":"p","scripts":{"test":"playwright test"},"devDependencies":{"@playwright/test":"^1.40.0"}}"#,
+        r#"{"name":"p","scripts":{"test":"playwright test"},"devDependencies":{"@playwright/test":"^1.40.0","qunit":"^2.20.0"}}"#,
         (
             "src/index.spec.js",
             "import { test, expect } from '@playwright/test';\ntest('unrelated', () => {\n  expect(1).toBe(1);\n});\n",
@@ -243,7 +259,7 @@ fn types_node_does_not_hide_a_script_named_runner() -> Result<(), String> {
 fn a_cypress_package_with_a_vitest_script_keeps_no_static_path() -> Result<(), String> {
     let (class, text) = finding(
         "types-node-cypress",
-        r#"{"name":"p","scripts":{"test":"vitest run"},"devDependencies":{"@types/node":"20","cypress":"13"}}"#,
+        r#"{"name":"p","scripts":{"test":"vitest run"},"devDependencies":{"@types/node":"20","cypress":"13","qunit":"^2.20.0"}}"#,
         JEST_TEST,
     )?;
     assert_eq!(class, "no_static_path", "{text}");
@@ -307,8 +323,7 @@ fn a_non_empty_relation_set_is_unaffected() -> Result<(), String> {
             "import { isLater } from '../src/index.js';\ntest('same', () => {\n  expect(isLater(new Date(1), new Date(1))).toBe(true);\n});\n",
         ),
     )?;
-    assert_ne!(class, "static_unknown", "{text}");
-    assert_ne!(class, "no_static_path", "{text}");
+    assert_eq!(class, "weakly_exposed", "{text}");
     assert!(!text.contains("does not recognise"), "{text}");
     Ok(())
 }

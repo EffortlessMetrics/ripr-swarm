@@ -5,6 +5,7 @@ tests = [
   "crates/ripr/tests/typescript_unrecognized_runner.rs::qunit_package_is_unknown_and_names_the_runner",
   "crates/ripr/tests/typescript_unrecognized_runner.rs::zora_package_is_unknown_and_names_the_runner",
   "crates/ripr/tests/typescript_unrecognized_runner.rs::playwright_component_package_is_unknown_and_names_the_runner",
+  "crates/ripr/tests/typescript_unrecognized_runner.rs::playwright_component_package_with_the_standard_script_is_unknown",
   "crates/ripr/tests/typescript_unrecognized_runner.rs::script_only_unrecognized_runner_is_unknown",
   "crates/ripr/tests/typescript_unrecognized_runner.rs::modelled_uvu_package_keeps_no_static_path",
   "crates/ripr/tests/typescript_unrecognized_runner.rs::modelled_playwright_package_keeps_no_static_path",
@@ -20,4 +21,5 @@ tests = [
 code = [
   "crates/ripr/src/analysis/language/typescript/package.rs",
   "crates/ripr/src/analysis/language/typescript/admission.rs",
+  "crates/ripr/src/analysis/language/typescript/classifier.rs",
 ]

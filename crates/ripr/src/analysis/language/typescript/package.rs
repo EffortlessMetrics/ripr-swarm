@@ -696,7 +696,17 @@ fn manifest_names_recognized_runner(pkg_json: &str, facts: &ManifestFacts) -> bo
     if script.contains("node --test") || script.contains("node:test") {
         return true;
     }
-    if script_words(script).any(|word| RECOGNIZED_RUNNER_COMMANDS.contains(&word)) {
+    // The `playwright` executable also runs component tests
+    // (`playwright test -c playwright-ct.config.ts`), whose registrations
+    // ripr does not read, so beside a component-testing dependency that word
+    // does not make the package look recognised.
+    let component_testing = facts
+        .dep_names
+        .iter()
+        .any(|dep| dep.starts_with("@playwright/experimental-ct-"));
+    if script_words(script).any(|word| {
+        RECOGNIZED_RUNNER_COMMANDS.contains(&word) && !(component_testing && word == "playwright")
+    }) {
         return true;
     }
     if facts.dep_names.iter().any(|dep| {

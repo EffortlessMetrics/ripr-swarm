@@ -1334,8 +1334,17 @@ fn a_missing_test_script_cannot_take_a_file() {
 
 #[test]
 fn manifest_names_an_unrecognised_runner_only_without_a_recognised_one() {
-    let cases: [(&str, Option<&str>); 20] = [
+    let cases: [(&str, Option<&str>); 22] = [
         (r#"{"devDependencies":{"qunit":"^2"}}"#, Some("qunit")),
+        // The `playwright` script word does not hide component testing.
+        (
+            r#"{"scripts":{"test":"playwright test -c playwright-ct.config.ts"},"devDependencies":{"@playwright/experimental-ct-react":"1"}}"#,
+            Some("@playwright/experimental-ct-react"),
+        ),
+        (
+            r#"{"scripts":{"test":"playwright test"},"devDependencies":{"qunit":"1"}}"#,
+            None,
+        ),
         (r#"{"scripts":{"test":"c8 zora tests"}}"#, Some("zora")),
         (
             r#"{"devDependencies":{"@playwright/experimental-ct-react":"1"}}"#,
@@ -1346,14 +1355,17 @@ fn manifest_names_an_unrecognised_runner_only_without_a_recognised_one() {
             Some("qunit"),
         ),
         // Runners ripr already models never downgrade.
-        (r#"{"devDependencies":{"uvu":"^0.5.0"}}"#, None),
-        (r#"{"scripts":{"test":"c8 uvu tests"}}"#, None),
-        (r#"{"devDependencies":{"tape":"5"}}"#, None),
-        (r#"{"devDependencies":{"@playwright/test":"1"}}"#, None),
-        (r#"{"devDependencies":{"cypress":"13"}}"#, None),
-        (r#"{"devDependencies":{"jasmine":"5"}}"#, None),
-        (r#"{"devDependencies":{"tap":"18"}}"#, None),
-        (r#"{"devDependencies":{"@tapjs/core":"1"}}"#, None),
+        (r#"{"devDependencies":{"uvu":"^0.5.0","qunit":"1"}}"#, None),
+        (
+            r#"{"scripts":{"test":"c8 uvu tests"},"devDependencies":{"qunit":"1"}}"#,
+            None,
+        ),
+        (r#"{"devDependencies":{"tape":"5","zora":"1"}}"#, None),
+        (r#"{"devDependencies":{"@playwright/test":"1","qunit":"1"}}"#, None),
+        (r#"{"devDependencies":{"cypress":"13","qunit":"1"}}"#, None),
+        (r#"{"devDependencies":{"jasmine":"5","qunit":"1"}}"#, None),
+        (r#"{"devDependencies":{"tap":"18","qunit":"1"}}"#, None),
+        (r#"{"devDependencies":{"@tapjs/core":"1","qunit":"1"}}"#, None),
         // A recognised runner beside it may own the reaching tests.
         (r#"{"devDependencies":{"qunit":"1","jest":"29"}}"#, None),
         (
