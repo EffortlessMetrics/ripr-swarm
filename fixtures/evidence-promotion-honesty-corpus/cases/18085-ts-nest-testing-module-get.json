@@ -1,0 +1,22 @@
+{
+  "id": "typescript_nest_testing_module_get",
+  "language": "typescript",
+  "tier": "pure",
+  "source_fixture": "fixtures/typescript_nest_testing_module_get",
+  "vector": "a_nest_testing_module_get_in_a_hook_is_a_receiver_of_the_provided_class",
+  "probe_family": "return_value",
+  "control": "must_stay_exposed",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}
