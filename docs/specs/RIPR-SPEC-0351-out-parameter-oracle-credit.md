@@ -92,7 +92,10 @@ more unconditional pushes to that parameter. Each pushes a value that reaches
 the collection, so the comparison can notice a changed payload or a removed
 push. The function, the integer vector's equality, and both assertion and
 vector macros must resolve. A replacement binding, an intervening write, or
-a count-only read supplies no contents evidence.
+a count-only read supplies no contents evidence. If both versions push the same
+primitive integer parameter multiplied by different literal factors and every
+resolved test call passes literal zero, the payload has weak infection.
+Deleting the push still changes the collection.
 
 ### Free-function collection argument read by count (#11402)
 

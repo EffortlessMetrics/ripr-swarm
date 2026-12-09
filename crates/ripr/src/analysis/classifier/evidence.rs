@@ -748,6 +748,30 @@ impl ClassifiedProbeEvidence {
             }
             _ => infect,
         };
+        // A literal comparison can observe the whole vector yet receive the
+        // same pushed value from both versions at every tested input (#17496).
+        let infect = if infect.state == StageState::Yes
+            && context.probe.family == ProbeFamily::SideEffect
+            && context.workspace_complete
+            && !owner_has_other_callers
+            && let (Some(owner), Some(before)) =
+                (context.owner_fn, context.owner_sole_change.as_deref())
+            && crate::analysis::classify::pushed_multiplier_inputs_agree(
+                before,
+                &context.probe.expression,
+                owner,
+                context.index,
+                &test_summaries,
+                pin_syntax,
+            ) {
+            StageEvidence::new(
+                StageState::Weak,
+                Confidence::Medium,
+                "Every related call multiplies zero, so the changed push and its baseline store the same value",
+            )
+        } else {
+            infect
+        };
         // #15272: a credited infection does not survive related tests that
         // assert the owner only where it and its base side return the same
         // value. Withholding only.

@@ -162,6 +162,78 @@ fn followed_by_count(
     (!reads.is_empty() && straight).then_some(reads)
 }
 
+/// The exact old and new pushes multiply the same primitive input by different
+/// factors, but every resolved test call supplies zero. The stored payload
+/// cannot change at these calls. Deleting the push still changes the length.
+pub(in crate::analysis) fn pushed_multiplier_inputs_agree(
+    before: &str,
+    after: &str,
+    owner: &FunctionSummary,
+    index: &RustIndex,
+    tests: &[&TestSummary],
+    syntax: &OwnerPinSyntax,
+) -> bool {
+    fn multiplier(line: &str) -> Option<(&str, &str, u128)> {
+        let (receiver, payload) = line
+            .trim()
+            .trim_end_matches(';')
+            .strip_suffix(')')?
+            .split_once(".push(")?;
+        let (left, right) = payload.split_once('*')?;
+        let (name, factor) = if super::is_bare_ident(left.trim()) {
+            (left.trim(), right.trim())
+        } else {
+            (right.trim(), left.trim())
+        };
+        if !super::is_bare_ident(name) || !factor.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        Some((receiver.trim(), name, factor.parse().ok()?))
+    }
+    let (Some((receiver, input, factor)), Some((old_receiver, old_input, old_factor))) =
+        (multiplier(after), multiplier(before))
+    else {
+        return false;
+    };
+    if receiver != old_receiver
+        || input != old_input
+        || factor == old_factor
+        || tests.is_empty()
+        || !crate::analysis::classify::offset_core_is_primitive_integer(input, owner, index)
+    {
+        return false;
+    }
+    let Some(parameters) = index
+        .source_syntax
+        .get(index, &owner.file)
+        .and_then(|snapshot| snapshot.declaration(owner))
+        .and_then(|function| function.param_list())
+    else {
+        return false;
+    };
+    let position = parameters.params().position(|parameter| {
+        parameter
+            .pat()
+            .is_some_and(|pattern| pattern.syntax().text() == input)
+    });
+    let Some(position) = position else {
+        return false;
+    };
+    tests.iter().all(|test| {
+        fresh_collection_call(receiver, owner, index, test, syntax).is_some_and(|call| {
+            call.parameter.contents_type.as_deref().is_some_and(|ty| {
+                crate::analysis::classify::owner_pin::integer_vec_compares_by_value(
+                    ty, owner, index, syntax,
+                )
+            }) && call
+                .call
+                .arg_list()
+                .and_then(|args| args.args().nth(position))
+                .is_some_and(|arg| matches!(arg, ast::Expr::Literal(lit) if matches!(lit.kind(), ast::LiteralKind::IntNumber(number) if number.value().ok() == Some(0))))
+        })
+    })
+}
+
 /// An exact equality on the local is also an observation of the contents.
 pub(super) fn assertion_pins_vector_contents(
     receiver: &str,

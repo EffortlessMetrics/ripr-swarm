@@ -206,3 +206,61 @@ fn field_projected_collection_compiling_behavioral_mutants() -> Result<(), Strin
     }
     Ok(())
 }
+
+/// The payload and deletion probes describe different edits. A zero input
+/// hides a factor change while still detecting a missing push.
+#[test]
+fn field_projected_collection_distinguishes_payload_infection_from_deletion() -> Result<(), String>
+{
+    let template = include_str!(
+        "../../../../fixtures/collection_argument_free_vector_contents/input/src/lib.rs"
+    );
+    let manifest = include_str!(
+        "../../../../fixtures/collection_argument_free_vector_contents/input/Cargo.toml"
+    );
+    let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,3 +1,3 @@\n pub fn fill(x: u32, v: &mut Vec<u32>) {\n-    v.push(x * 2);\n+    v.push(x * 3);\n }\n";
+    for (input, expected, separates) in [(0, 0, false), (4, 12, true)] {
+        let source = template
+            .replace("    v.push(3);\n", "")
+            .replace("x * 1", "x * 3")
+            .replace("fill(11,", &format!("fill({input},"))
+            .replace("vec![3, 11]", &format!("vec![{expected}]"));
+        let scratch = Scratch::create()?;
+        let src = scratch.0.join("src");
+        std::fs::create_dir(&src).map_err(|error| error.to_string())?;
+        std::fs::write(src.join("lib.rs"), &source).map_err(|error| error.to_string())?;
+        std::fs::write(scratch.0.join("Cargo.toml"), manifest)
+            .map_err(|error| error.to_string())?;
+        let patch = scratch.0.join("diff.patch");
+        std::fs::write(&patch, diff).map_err(|error| error.to_string())?;
+        let report = check_workspace(CheckInput {
+            root: scratch.0.clone(),
+            diff_file: Some(patch),
+            mode: Mode::Fast,
+            include_unchanged_tests: true,
+            ..CheckInput::default()
+        })?;
+        assert_eq!(report.findings.len(), 2);
+        for finding in &report.findings {
+            match finding.probe.family {
+                ProbeFamily::SideEffect if !separates => {
+                    assert_eq!(finding.ripr.infect.state, ripr::domain::StageState::Weak);
+                    assert_ne!(finding.class, ExposureClass::Exposed);
+                }
+                ProbeFamily::SideEffect | ProbeFamily::CallDeletion => {
+                    assert_eq!(finding.class, ExposureClass::Exposed)
+                }
+                _ => return Err(format!("unexpected probe {:?}", finding.probe.family)),
+            }
+        }
+        for (phase, version, fails) in [
+            ("current", source.clone(), false),
+            ("baseline", source.replace("x * 3", "x * 2"), separates),
+            ("wrong", source.replace("x * 3", "1"), true),
+            ("deleted", source.replace("v.push(x * 3);", ""), true),
+        ] {
+            super::source_runtime_control(&version, &format!("input {input}, {phase}"), 1, fails)?;
+        }
+    }
+    Ok(())
+}
