@@ -1924,7 +1924,7 @@ adds this `analysis_scope` object (#17796):
 | --- | --- |
 | `scope` | always `"diff"` |
 | `run_status` | `"limited_partial_scope"` |
-| `basis` | `"partial_diff_budget"`: the partial-selection budget, for any language mix (before #17796 it read `"rust_partial_diff_budget"` on every run) |
+| `basis` | `"partial_diff_budget"`: the partial-selection budget, for any language mix |
 | `downstream_consumable` | always `false` |
 | `gate_eligibility` | always `"ineligible"`: gates, baselines, badges and RIPR Zero must not consume a partial denominator |
 | `limitation` | `"limited_partial_scope"` |
@@ -1940,7 +1940,7 @@ adds this `analysis_scope` object (#17796):
 | `uninspected_files_lower_bound`, `uninspected_changed_lines_lower_bound` | at least this much of the diff was not analyzed |
 | `stop_reason` | `file_budget`, `line_budget`, `line_budget_exceeded_on_first_file` (the first file alone exceeded the line budget and was analyzed anyway, so the partition is never empty) or `file_exceeds_analysis_limit` |
 | `over_limit_files` | present only when non-empty: files that alone exceed their language's changed-line limit and were left out |
-| `continuation` | the widen route (the env override for the budget that stopped selection); a named partition continuation is not available |
+| `continuation` | the widen route (the env budget overrides to raise, starting with the one that stopped selection), a note that a named partition continuation is not available, and sometimes a route to narrow the diff |
 
 Consumers must not treat a limited `diff_scope_oversized` artifact as a clean
 or complete analysis. The zero summary and empty `findings` array mean analysis
