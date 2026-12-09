@@ -3579,6 +3579,22 @@ keys); do not take the next number.
   `a_braceless_arm_no_test_input_enters_withdraws_exposed` and
   `a_braceless_arm_some_test_input_can_enter_keeps_exposed` are the
   production-path positive and negative.
+- #17978: a first-level `if (c)` before the changed line whose arm always
+  leaves the function is one more condition of the same rule, needed false: a
+  call whose literal inputs make `c` hold returns or throws before the line.
+  Only a plain `if` directly in the function body is read (`if (c) { ..;
+  return x; }`, or the braceless `if (c) return x;`), and only when the last
+  statement at the arm's own level is a `return` or `throw`. An `else if`
+  arm, an arm that ends in a nested block or an object literal, a guard inside
+  a loop or `try`, a changed line inside a nested function, and a changed line
+  that declares a `function` (which is hoisted above the exit) read no
+  condition, and a parameter the body rewrites is not the argument, so each
+  keeps the verdict. The finding then says the line runs only past the early
+  exit rather than naming an enclosing guard.
+  `crates/ripr/tests/typescript_early_exit_before_change.rs` holds the
+  production-path positives and negatives, with the fixtures
+  `typescript_early_exit_taken_before_change` and
+  `typescript_early_exit_passed_before_change`.
 - #8569: a line inside a lone `case <literal>:` clause of `switch (identifier)`
   reads `identifier === literal` when the clause above ends in `break`,
   `return`, `throw` or `continue`, so only dispatch can enter it. Stacked
