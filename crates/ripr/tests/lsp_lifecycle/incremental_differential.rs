@@ -658,6 +658,25 @@ fn external_pytest_config_edit_refreshes() -> Result<(), String> {
             })
             .collect()
     }
+    // A Python preview finding is advisory, so the run status is `limited`,
+    // not `full`: the explicit refresh is checked for its reason only.
+    fn explicit_refresh(session: &mut LspSession) -> Result<Value, String> {
+        let response = session.request_with_timeout(
+            "workspace/executeCommand",
+            json!({"command": "ripr.refresh", "arguments": []}),
+            ANALYSIS_TIMEOUT,
+        )?;
+        expect_result(&response, "ripr.refresh")?;
+        let status = status(session)?;
+        if status_text(&status, "/analysis_status/reason") != "explicit_refresh"
+            || status_text(&status, "/analysis_status/state") != "succeeded"
+        {
+            return Err(format!(
+                "fixture: the explicit refresh must commit a snapshot, status: {status}"
+            ));
+        }
+        Ok(status)
+    }
     let mut workspace = example_workspace("python-bulk-discount")?;
     let root = workspace.root();
     let relative = "pricing/core.py";
@@ -676,7 +695,7 @@ fn external_pytest_config_edit_refreshes() -> Result<(), String> {
 
     let cache = workspace.fresh_cache()?;
     let mut session = start_session(&root, &cache)?;
-    let collected = full_refresh(&mut session)?;
+    let collected = explicit_refresh(&mut session)?;
     let while_collected = findings(served(&mut session)?);
     if while_collected.is_empty() {
         return Err("fixture: moving `>=` to `>` must report a Python finding".to_string());
@@ -695,7 +714,7 @@ fn external_pytest_config_edit_refreshes() -> Result<(), String> {
 
     let fresh_cache = workspace.fresh_cache()?;
     let mut fresh = start_session(&root, &fresh_cache)?;
-    full_refresh(&mut fresh)?;
+    explicit_refresh(&mut fresh)?;
     let fresh_findings = findings(served(&mut fresh)?);
     shutdown_exit_and_wait(&mut fresh)?;
 
