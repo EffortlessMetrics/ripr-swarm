@@ -84,6 +84,12 @@ pub(super) struct SubstitutionFixture {
     /// Its body skips unconditionally before it yields or returns (#17964).
     #[serde(default)]
     skips: bool,
+    /// A later non-fixture binding of its def name in the same scope (a plain
+    /// `def`, an assignment, an import, a class) rebinds the module or class
+    /// attribute, so pytest may no longer see this def: it is not a definite
+    /// override of a farther one (#18278).
+    #[serde(default)]
+    rebound: bool,
 }
 
 /// A `usefixtures` mark and where it applies.
@@ -177,6 +183,7 @@ pub(super) fn collect_substitution_scope(
             ),
             Stmt::ClassDef(class) => {
                 let name = class.name.to_string();
+                mark_rebound(&mut scope, None, std::slice::from_ref(&name));
                 let header = decorators_text(source, &class.decorator_list);
                 if text_substitutes(
                     &decorator_names(&class.decorator_list),
@@ -218,12 +225,15 @@ pub(super) fn collect_substitution_scope(
                             Some(&name),
                             &mut scope,
                         ),
-                        _ => {}
+                        other => mark_rebound(&mut scope, Some(&name), &bound_names(other)),
                     }
                 }
             }
-            Stmt::Import(_) | Stmt::ImportFrom(_) => {}
+            Stmt::Import(_) | Stmt::ImportFrom(_) => {
+                mark_rebound(&mut scope, None, &bound_names(stmt));
+            }
             other => {
+                mark_rebound(&mut scope, None, &bound_names(other));
                 let text = text_for_range(source, other.range());
                 let names = usefixtures_names_in_text(&text);
                 if !names.is_empty() {
@@ -263,6 +273,56 @@ pub(super) fn collect_substitution_scope(
     scope.skipping_classes.sort();
     scope.skipping_classes.dedup();
     scope
+}
+
+/// Names a plain statement binds at its own level.
+fn bound_names(stmt: &Stmt) -> Vec<String> {
+    fn target(expr: &Expr, out: &mut Vec<String>) {
+        match expr {
+            Expr::Name(name) => out.push(name.id.to_string()),
+            Expr::Tuple(tuple) => tuple.elts.iter().for_each(|elt| target(elt, out)),
+            Expr::List(list) => list.elts.iter().for_each(|elt| target(elt, out)),
+            Expr::Starred(starred) => target(&starred.value, out),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    match stmt {
+        Stmt::Assign(assign) => assign.targets.iter().for_each(|t| target(t, &mut out)),
+        Stmt::AnnAssign(assign) => target(&assign.target, &mut out),
+        Stmt::AugAssign(assign) => target(&assign.target, &mut out),
+        Stmt::Import(import) => {
+            for alias in &import.names {
+                let bound = alias.asname.as_ref().map_or_else(
+                    || alias.name.split('.').next().unwrap_or_default().to_string(),
+                    |asname| asname.to_string(),
+                );
+                out.push(bound);
+            }
+        }
+        Stmt::ImportFrom(import) => {
+            for alias in &import.names {
+                out.push(
+                    alias
+                        .asname
+                        .as_ref()
+                        .map_or_else(|| alias.name.to_string(), |asname| asname.to_string()),
+                );
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+/// A non-fixture binding of `names` in `class` (or the module) rebinds the
+/// attribute an earlier fixture def of that name was bound to (#18278).
+fn mark_rebound(scope: &mut SubstitutionScope, class: Option<&str>, names: &[String]) {
+    for fixture in &mut scope.fixtures {
+        if fixture.class.as_deref() == class && names.iter().any(|name| *name == fixture.names[0]) {
+            fixture.rebound = true;
+        }
+    }
 }
 
 struct ReadContext<'a> {
@@ -334,9 +394,11 @@ fn read_function(
             patches,
             requests,
             skips,
+            rebound: false,
         });
         return;
     }
+    mark_rebound(scope, class, &[name.to_string()]);
     if !mark_names.is_empty() {
         scope.marks.push(UseFixturesMark {
             target: MarkTarget::Test(match class {
@@ -695,7 +757,7 @@ fn test_runs_under(
                 if !answers || !reaches(fixture, in_own_file) {
                     continue;
                 }
-                if name != ANY_FIXTURE && fixture.names == [name.clone()] {
+                if name != ANY_FIXTURE && fixture.names == [name.clone()] && !fixture.rebound {
                     let rank = match (&fixture.class, in_own_file) {
                         (Some(_), _) => 0,
                         (None, true) => 1,

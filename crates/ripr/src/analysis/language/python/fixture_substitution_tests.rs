@@ -495,6 +495,45 @@ fn an_override_that_cannot_be_shown_to_replace_the_skip_keeps_the_control() -> R
 }
 
 #[test]
+fn a_later_non_fixture_binding_of_the_override_name_keeps_the_control() -> Result<(), String> {
+    for rebind in [
+        "def backend():\n    return 2\n",
+        "backend = 2\n",
+        "from helpers import backend\n",
+        "class backend:\n    pass\n",
+    ] {
+        let source = format!(
+            "import calc\nimport pytest\n\n\n@pytest.fixture\ndef backend():\n    return 1\n\n\n{rebind}\n\ndef test_p(backend):\n    assert calc.price(3) == 6\n"
+        );
+        assert_setup_skip(
+            &[
+                ("tests/conftest.py", SKIPPING_CONFTEST),
+                ("tests/test_calc.py", &source),
+            ],
+            rebind,
+        )?;
+    }
+    // A binding before the fixture def does not rebind it.
+    let before = "import calc\nimport pytest\n\nbackend = 2\n\n\n@pytest.fixture\ndef backend():\n    return 1\n\n\ndef test_p(backend):\n    assert calc.price(3) == 6\n";
+    assert_credited(
+        &[
+            ("tests/conftest.py", SKIPPING_CONFTEST),
+            ("tests/test_calc.py", before),
+        ],
+        "binding before the fixture",
+    )?;
+    // A class fixture rebound inside the class.
+    let class_rebound = "import calc\nimport pytest\n\n\nclass TestP:\n    @pytest.fixture\n    def backend(self):\n        return 1\n\n    backend = 2\n\n    def test_p(self, backend):\n        assert calc.price(3) == 6\n";
+    assert_setup_skip(
+        &[
+            ("tests/conftest.py", SKIPPING_CONFTEST),
+            ("tests/test_calc.py", class_rebound),
+        ],
+        "class rebinding",
+    )
+}
+
+#[test]
 fn a_later_setup_hook_of_the_same_name_replaces_a_skipping_one() -> Result<(), String> {
     let redefined = "import calc\nimport pytest\n\n\ndef setup_module(module):\n    pytest.skip('x')\n\n\ndef setup_module(module):\n    pass\n\n\ndef test_p():\n    assert calc.price(3) == 6\n";
     assert_credited(&[("tests/test_calc.py", redefined)], "later setup_module")?;

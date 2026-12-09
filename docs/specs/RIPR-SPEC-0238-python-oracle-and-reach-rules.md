@@ -1757,7 +1757,9 @@ mutant calibrates the rule; ripr reports only the static shape.
     a skipping fixture that a nearer fixture of the same name overrides
     controls nothing; an override that requests its own name, a renamed def
     and a non-literal `name=` fixture cannot be shown to replace it and keep
-    the control. A later `setup_module` (or other hook) def of the same name
+    the control, and so does a fixture def that a later non-fixture binding
+    of its name in the same scope (a plain `def`, an assignment, an import
+    or a class) rebinds. A later `setup_module` (or other hook) def of the same name
     replaces an earlier skipping one. The fixture substitution read shares
     this resolution.
 25. **A property check pins no value.** A single `==` in an `assert`
