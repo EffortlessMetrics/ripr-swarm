@@ -78,7 +78,7 @@ fn boundary_stub_inserts_into_the_existing_inline_module_and_stops_at_the_expect
         use super::*;
         let amount: u32 = 100;
         let threshold: u32 = 100;
-        let expected: u32 = todo!(\"ripr: write the value `price` should return for amount = 100, threshold = 100 before the predicate change\");
+        let expected: u32 = todo!(\"ripr: write the value `price` should return for amount = 100, threshold = 100 after the predicate change (what the changed code returns now)\");
         assert_eq!(price(amount, threshold), expected);
     }
 ";
@@ -1232,7 +1232,7 @@ impl Number for u128 {{ {assignment}
                 // The inputs are not written for this boundary, so the label names
                 // the condition (#16390) and then the pre-change value contract.
                 let expected = format!(
-                    "ripr: write the value `score` should return when {condition} before the predicate change"
+                    "ripr: write the value `score` should return when {condition} after the predicate change (what the changed code returns now)"
                 );
                 assert!(
                     stub.fill_ins.iter().any(|line| line.as_str() == expected),
@@ -1454,8 +1454,9 @@ impl Number for u128 { fn score(self) -> Self::Buffer { if self != 0 { 7 } else 
     // No input is written for this boundary: the label names the condition
     // (#16390) and then the pre-change value contract.
     assert!(
-        stub.text
-            .contains("when self != 0 before the predicate change")
+        stub.text.contains(
+            "when self != 0 after the predicate change (what the changed code returns now)"
+        )
     );
     Ok(())
 }
@@ -1558,7 +1559,10 @@ impl fmt::Display for Level {
         .iter()
         .find(|line| line.starts_with("ripr: write the exact text `"))
         .ok_or_else(|| format!("format fill-in: {:?}", stub.fill_ins))?;
-    assert!(label.ends_with(" before the predicate change"), "{label}");
+    assert!(
+        label.ends_with(" after the predicate change (what the changed code returns now)"),
+        "{label}"
+    );
     Ok(())
 }
 
@@ -1594,7 +1598,7 @@ fn format_trait_fmt_owner_stub_formats_the_value_instead_of_building_a_formatter
         assert!(!stub.text.contains("Formatter"), "{needle}: {}", stub.text);
         assert!(!stub.text.contains("::fmt("), "{needle}: {}", stub.text);
         assert!(
-            !stub.text.contains("before the predicate change"),
+            !stub.text.contains("predicate change"),
             "{needle}: {}",
             stub.text
         );
