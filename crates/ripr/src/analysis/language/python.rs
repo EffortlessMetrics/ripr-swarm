@@ -361,6 +361,7 @@ mod hypothesis;
 #[cfg(test)]
 mod imported_raise_class_tests;
 mod module_constants;
+mod module_parse;
 mod nested_result;
 mod no_behavior;
 mod oracles;
