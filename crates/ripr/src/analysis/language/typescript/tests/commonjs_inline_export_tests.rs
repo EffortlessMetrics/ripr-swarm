@@ -97,7 +97,7 @@ fn a_private_var_read_by_an_inline_export_is_reached_never_exposed() -> Result<(
         finding
             .related_tests
             .iter()
-            .any(|test| test.name == "parses mb"),
+            .any(|test| test.name == "parse parses mb"),
         "{:?}",
         finding.related_tests
     );
