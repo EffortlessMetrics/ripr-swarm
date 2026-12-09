@@ -123,6 +123,14 @@ fn an_inert_function_beside_the_export_keeps_the_class_unexported() -> Result<()
             "exports.Basket = Cart;\nfunction exports() {}\n",
         ),
         (
+            "function-named-module",
+            "exports.Basket = Cart;\nfunction module() {}\n",
+        ),
+        (
+            "function-named-require",
+            "exports.Basket = Cart;\nfunction require() {}\n",
+        ),
+        (
             "second-write",
             "exports.Basket = Cart;\nfunction helper() {}\nexports.Cart = Cart;\n",
         ),
