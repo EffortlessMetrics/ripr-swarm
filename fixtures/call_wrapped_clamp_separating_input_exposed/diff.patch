@@ -1,0 +1,9 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -3,5 +3,5 @@ pub fn level(n: usize) -> Option<usize> {
+ }
+ 
+ pub fn to_level(n: usize) -> Option<usize> {
+-    level(n)
++    level(n.min(4))
+ }
