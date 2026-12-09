@@ -30,6 +30,8 @@ pub enum ConfidenceCap {
     /// A strong oracle exists, but no observed call supplies the changed
     /// boundary input.
     BoundaryInputNotMatched,
+    /// The test calls the owner but the operand cannot be bound to its input.
+    BoundaryInputNotEstablished,
     /// A strong oracle and the boundary input exist, but the assertion was
     /// not confirmed to observe the changed value.
     ObservationNotConfirmed,
@@ -71,6 +73,7 @@ impl ConfidenceCap {
             Self::HeuristicRelatedTestOnly => "heuristic_related_test_only",
             Self::OracleBelowStrong => "oracle_below_strong",
             Self::BoundaryInputNotMatched => "boundary_input_not_matched",
+            Self::BoundaryInputNotEstablished => "boundary_input_not_established",
             Self::ObservationNotConfirmed => "observation_not_confirmed",
             Self::DiscriminatorNotEstablished => "discriminator_not_established",
             Self::InfectionNotEstablished => "infection_not_established",
@@ -97,6 +100,9 @@ impl ConfidenceCap {
             Self::BoundaryInputNotMatched => {
                 "no observed call supplies the changed boundary input".to_string()
             }
+            Self::BoundaryInputNotEstablished => {
+                "static evidence cannot tell whether a related test input reaches the changed boundary".to_string()
+            }
             Self::ObservationNotConfirmed => {
                 "the assertion is not confirmed to observe the changed value".to_string()
             }
@@ -118,7 +124,7 @@ impl ConfidenceCap {
     /// `None` for the caps that are finding- or adapter-level
     /// (`preview_stages_not_modeled`, `syntax_first_no_type_resolution`) or
     /// oracle/activation-level (`oracle_below_strong`,
-    /// `boundary_input_not_matched`): those do not name a single stage, so a
+    /// `boundary_input_not_matched`, `boundary_input_not_established`): those do not name a single stage, so a
     /// stage row must not claim them. A display mapping only: it decides
     /// nothing and never changes classification or the score.
     pub fn capped_stage(self) -> Option<&'static str> {
@@ -131,7 +137,8 @@ impl ConfidenceCap {
             Self::PreviewStagesNotModeled
             | Self::SyntaxFirstNoTypeResolution
             | Self::OracleBelowStrong
-            | Self::BoundaryInputNotMatched => None,
+            | Self::BoundaryInputNotMatched
+            | Self::BoundaryInputNotEstablished => None,
         }
     }
 

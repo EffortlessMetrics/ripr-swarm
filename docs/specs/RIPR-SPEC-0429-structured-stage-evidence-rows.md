@@ -72,7 +72,7 @@ array: exactly five rows, in the fixed Evidence-block order
   `discriminator_not_established`→`discriminate`). Finding-, adapter-,
   oracle- and activation-level caps (`preview_stages_not_modeled`,
   `syntax_first_no_type_resolution`, `oracle_below_strong`,
-  `boundary_input_not_matched`) claim no row. Rust findings carry no
+  `boundary_input_not_matched`, `boundary_input_not_established`) claim no row. Rust findings carry no
   `confidence_basis`, so no row carries `basis`.
 
 No row carries test or assertion references. No producer records which

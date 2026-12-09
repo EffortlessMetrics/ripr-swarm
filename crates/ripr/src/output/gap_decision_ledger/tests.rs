@@ -2813,6 +2813,40 @@ fn check_output_python_no_repair_card_finding_is_never_delegatable() -> Result<(
     Ok(())
 }
 
+#[test]
+fn python_computed_operand_ledger_reads_the_typed_limit_and_keeps_the_refusal() {
+    let mut finding = serde_json::json!({
+        "language": "python",
+        "classification": "weakly_exposed",
+        "missing": ["arbitrary localized text"],
+        "confidence_basis": [{
+            "code": "boundary_input_not_established",
+            "summary": "arbitrary localized summary"
+        }]
+    });
+    let record =
+        gap_record_from_python_no_repair_card_finding(&finding, 0).expect("no-card refusal");
+    assert!(
+        record
+            .static_limit_detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("inspect the related test inputs")
+                && !detail.contains("add or strengthen"))
+    );
+    assert!(record.repair_route.is_none() && !projection_eligible(&record, "agent_packet"));
+    // Same prose without the typed cap cannot manufacture this explanation.
+    finding["confidence_basis"] = serde_json::json!([]);
+    finding["missing"] = serde_json::json!(["boundary_input_not_established"]);
+    let control =
+        gap_record_from_python_no_repair_card_finding(&finding, 0).expect("no-card control");
+    assert!(
+        control
+            .static_limit_detail
+            .as_deref()
+            .is_some_and(|detail| !detail.contains("inspect the related test inputs"))
+    );
+}
+
 // The other reason branch: a finding that names a missing discriminator
 // but still has no card is held by incomplete placement or related-test
 // evidence, and says so. Scoped to a non-boundary discriminator so the

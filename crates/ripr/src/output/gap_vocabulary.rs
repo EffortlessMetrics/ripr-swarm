@@ -32,6 +32,10 @@ use crate::domain::StageState;
 pub(crate) const MISSING_DISCRIMINATOR_SENTENCE: &str =
     "a related test reaches this change but does not observe the exact changed value";
 
+/// A computed Python boundary with an existing strong test may already be checked.
+pub(crate) const INSPECT_BOUNDARY_INPUTS: &str =
+    "inspect the related test inputs and run the focused test";
+
 /// The canonical label for the named missing discriminator value, as
 /// opposed to the state sentence above.
 pub(crate) const MISSING_DISCRIMINATOR_LABEL: &str = "missing discriminator";

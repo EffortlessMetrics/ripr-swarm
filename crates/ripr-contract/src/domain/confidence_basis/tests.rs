@@ -178,6 +178,10 @@ fn caps_serialize_as_their_wire_codes_with_their_summaries() {
             "boundary_input_not_matched",
         ),
         (
+            ConfidenceCap::BoundaryInputNotEstablished,
+            "boundary_input_not_established",
+        ),
+        (
             ConfidenceCap::ObservationNotConfirmed,
             "observation_not_confirmed",
         ),

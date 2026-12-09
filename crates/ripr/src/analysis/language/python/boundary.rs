@@ -142,6 +142,9 @@ pub(super) enum BoundaryActivation {
     /// Strong related calls bind literal owner inputs, but none places the
     /// operands on the boundary (or an operand cannot be resolved).
     Missing,
+    /// A strong call supplies an input, but the compared operand cannot be
+    /// evaluated for that input. Its assertion may already cover the edit.
+    UnplacedOperand,
     /// No strong related call binds a literal owner input, so static evidence
     /// cannot see the activating inputs either way.
     Unresolved,
@@ -493,7 +496,11 @@ pub(super) fn python_boundary_evidence(
             )
         };
         return Some(PythonBoundaryEvidence {
-            activation: BoundaryActivation::Missing,
+            activation: if operators.len() == 1 {
+                BoundaryActivation::UnplacedOperand
+            } else {
+                BoundaryActivation::Missing
+            },
             observed_calls: Default::default(),
             discriminator,
             observed_values,

@@ -109,6 +109,8 @@ Additive optional fields:
   (`static_unknown`), `infection_not_established` (`infection_unknown`),
   `propagation_not_established` (`propagation_unknown`), `no_related_test`, `oracle_below_strong` (no strong
   oracle, including for `exposed`), `boundary_input_not_matched`,
+  `boundary_input_not_established` (a strong Python test reaches the owner
+  but its input cannot be placed on a computed boundary), or
   `observation_not_confirmed`. The basis explains the score only: it never
   changes the score, the class, actionability or repair-packet readiness, and
   a preview score is not on the same scale as Rust's `confidence`.

@@ -342,6 +342,14 @@ fn python_not_ready_reason(finding: &Finding, record: &GapRecord, reason: String
     if !no_card || !finding.activation.missing_discriminators.is_empty() {
         return reason;
     }
+    let unplaced = crate::domain::ConfidenceCap::BoundaryInputNotEstablished;
+    if finding.confidence_basis.contains(&unplaced) {
+        return format!(
+            "{reason} ({}). By hand: {}.",
+            unplaced.summary(finding.language),
+            crate::output::gap_vocabulary::INSPECT_BOUNDARY_INPUTS
+        );
+    }
     match crate::output::human::multi_comparison_predicate(&finding.missing) {
         Some(predicate) => format!(
             "{reason} ({}).\nBy hand: {}",

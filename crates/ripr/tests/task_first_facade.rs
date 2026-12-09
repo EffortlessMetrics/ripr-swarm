@@ -636,7 +636,7 @@ fn repair_with_changed_non_rust_code_says_rust_only() -> Result<(), String> {
         stderr.contains(
             "Python and TypeScript preview gaps start with the `ripr agent repair --gap-id ...` command that `ripr check --root .` prints when one is ready."
         ) && stderr.contains(
-            "Otherwise, add the test by hand: `ripr check --root .` names the test and its verify command."
+            "Otherwise, follow the finding's safe next action in `ripr check --root .`. Run the focused test when one is named."
         ),
         "must point at the check finding's start and manual route:\n{stderr}"
     );
@@ -685,6 +685,109 @@ fn repair_with_changed_javascript_names_javascript_gap_start() -> Result<(), Str
             && !stderr.contains("is TypeScript."),
         "must name JavaScript and keep the family start route:\n{stderr}"
     );
+    Ok(())
+}
+
+/// A strong existing assertion can detect a boundary the Python adapter cannot
+/// evaluate. Keep the diagnostic, test placement and packet authority independent.
+#[test]
+#[cfg(feature = "lang-python")]
+fn computed_python_boundary_guidance_preserves_missing_and_witnessed_controls() -> Result<(), String>
+{
+    for (name, operand, call, class) in [
+        (
+            "computed",
+            "len(value)",
+            r#"budget("abc", 3)"#,
+            "weakly_exposed",
+        ),
+        ("missing", "value", "budget(1, 3)", "weakly_exposed"),
+        ("witnessed", "value", "budget(3, 3)", "exposed"),
+    ] {
+        let fixture = Fixture::dir(name)?;
+        let root = &fixture.root;
+        init_repo(root)?;
+        std::fs::create_dir_all(root.join("tests")).map_err(|e| e.to_string())?;
+        std::fs::write(
+            root.join("pyproject.toml"),
+            "[project]\nname = 'budget'\nversion = '0.1.0'\n",
+        )
+        .map_err(|e| e.to_string())?;
+        std::fs::write(
+            root.join("tests/test_budget.py"),
+            format!("from pricing import budget\n\ndef test_budget():\n    assert {call} == 1\n"),
+        )
+        .map_err(|e| e.to_string())?;
+        for operator in ["<", "<="] {
+            std::fs::write(root.join("pricing.py"), format!("def budget(value, maximum):\n    if {operand} {operator} maximum:\n        return 1\n    return 0\n"))
+                .map_err(|e| e.to_string())?;
+            run_git(root, &["add", "-A"])?;
+            git_commit(root, operator)?;
+        }
+        let output = run_ripr(
+            root,
+            &[
+                "check",
+                "--base",
+                "HEAD~1",
+                "--committed",
+                "--format",
+                "json",
+            ],
+        )?;
+        let report: serde_json::Value =
+            serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())?;
+        let finding = &report["findings"][0];
+        assert_eq!(finding["classification"], class, "{name}: {finding}");
+        let cap = "boundary_input_not_established";
+        assert_eq!(
+            finding["confidence_basis"].to_string().contains(cap),
+            name == "computed"
+        );
+        let node = "tests/test_budget.py::test_budget";
+        if name == "missing" {
+            assert_eq!(
+                finding["missing_discriminators"][0]["value"],
+                "value == maximum"
+            );
+            assert!(finding.get("python_repair_card").is_some(), "{finding}");
+        } else if name == "computed" {
+            assert!(finding.get("python_repair_card").is_none());
+            assert!(
+                finding["missing_discriminators"]
+                    .as_array()
+                    .is_some_and(Vec::is_empty)
+            );
+            assert_eq!(finding["repair_placement"]["suggested_test_node_id"], node);
+            assert!(
+                finding["recommended_next_step"]
+                    .as_str()
+                    .is_some_and(|step| step.contains("run the focused test")),
+                "{finding}"
+            );
+            let human = stdout_text(&run_ripr(
+                root,
+                &["check", "--base", "HEAD~1", "--committed"],
+            )?);
+            assert!(
+                human.contains("Why weak: static evidence cannot tell whether"),
+                "{human}"
+            );
+            assert!(
+                human.contains(node) && human.contains("inspect the related test inputs"),
+                "{human}"
+            );
+            assert!(
+                !human.contains("add the missing check") && !human.contains("add or strengthen"),
+                "{human}"
+            );
+            let id = finding["id"].as_str().ok_or("missing finding id")?;
+            let context = run_ripr(root, &["context", "--base", "HEAD~1", "--at", id, "--json"])?;
+            let packet: serde_json::Value =
+                serde_json::from_slice(&context.stdout).map_err(|e| e.to_string())?;
+            assert_eq!(packet["confidence_basis"], finding["confidence_basis"]);
+        }
+    }
     Ok(())
 }
 
