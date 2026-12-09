@@ -16,8 +16,12 @@
 //! it can only refuse credit for the default.
 
 use super::{FunctionSummary, RustIndex, TestSummary, matching_open, mentions_let_of, parsed_fn};
+use crate::analysis::facts::cfg_predicates;
 use ra_ap_syntax::{AstNode, ast};
 
+/// Any attribute text that mentions `cfg` (`cfg`, `cfg_attr`, or a mention
+/// inside another attribute) counts as a possible gate: over-reading keeps
+/// the earlier refusal, so it can only leave the default's credit as it was.
 fn is_cfg(attr: &str) -> bool {
     attr.contains("cfg")
 }
@@ -56,14 +60,7 @@ pub(super) fn compiled_with_test(
         let mut gates = node
             .children()
             .filter_map(ast::Attr::cast)
-            .map(|attr| {
-                attr.syntax()
-                    .text()
-                    .to_string()
-                    .chars()
-                    .filter(|ch| !ch.is_whitespace())
-                    .collect::<String>()
-            })
+            .map(|attr| attr.syntax().text().to_string())
             .filter(|attr| is_cfg(attr))
             .peekable();
         if gates.peek().is_none() {
@@ -71,7 +68,7 @@ pub(super) fn compiled_with_test(
         }
         let range = node.text_range();
         ast::Module::can_cast(node.kind())
-            && gates.all(|attr| attr == "#[cfg(test)]")
+            && gates.all(|attr| cfg_predicates::attribute_is_plain_test_gate(&attr))
             && line_of(usize::from(range.start())) <= test.start_line
             && test.end_line <= line_of(usize::from(range.end()))
     })
