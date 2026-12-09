@@ -2189,8 +2189,14 @@ mutant calibrates the rule; ripr reports only the static shape.
     a whole-collection replacement (no member kept) with nothing else on the
     line changed, a non-literal or computed display (`TRUTHY + ("t",)`, a
     named constant), a subject that is not a parameter or one of the
-    transforms above (an alias bound from the parameter, `self.attr`,
-    `cfg["key"]`), and an owner source that does not parse. The membership
+    transforms above (an alias bound from the parameter, a module constant,
+    `self.attr`, `cfg["key"]`), and an owner source that does not parse.
+    A subject that is a local the owner assigns before the comparison from a
+    value naming no parameter (`value = os.environ.get("X", "")`, then
+    `value.casefold() in {...}`) takes no test call input, so it reads
+    `weakly_exposed` naming the altered member without reading rows, even
+    when tests set the variable through `monkeypatch.setenv` or
+    `mock.patch.dict` (#17643). The membership
     rule does not govern `match` arm patterns. See RIPR-SPEC-0260 and #15691
     for match-arm evidence.
 

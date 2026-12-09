@@ -1,0 +1,6 @@
+--- a/pkg/core.py
++++ b/pkg/core.py
+@@ -1,2 +1,2 @@
+ def disabled(value):
+-    return value.casefold() in {"1", "true", "y"}
++    return value.casefold() in {"1", "true"}

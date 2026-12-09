@@ -507,3 +507,20 @@ fn a_walrus_or_while_body_rebinding_withholds_credit_even_when_a_row_passes_the_
     );
     Ok(())
 }
+
+/// #17643: a subject the owner computes before the comparison (here from the
+/// environment) takes no test call input, so a removed member withholds
+/// `exposed` even when tests set the variable through `patch.dict`.
+#[test]
+fn a_local_subject_the_owner_computes_withholds_credit() -> Result<(), String> {
+    let owner = "import os\n\n\ndef to_bool(val):\n    value = os.environ.get(\"PKG_DISABLED\", \"\")\n    return value.casefold() in {\"1\", \"true\"}\n";
+    let old = "    return value.casefold() in {\"1\", \"true\", \"y\"}";
+    let body = "def test_truthy(monkeypatch):\n    monkeypatch.setenv(\"PKG_DISABLED\", \"1\")\n    assert to_bool(None) is True\n";
+    let finding = finding_at(owner, 6, old, body)?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    assert_eq!(
+        discriminators(&finding),
+        vec!["value.casefold() == \"y\"".to_string()]
+    );
+    Ok(())
+}

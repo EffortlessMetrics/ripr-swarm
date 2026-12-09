@@ -1,0 +1,13 @@
+# A membership subject the owner computes (an environment read) withholds `exposed` (#17643), RIPR-SPEC-0238.
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/membership_activation_tests.rs::a_local_subject_the_owner_computes_withholds_credit",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/membership_activation.rs",
+]
+fixtures = [
+  "fixtures/python_env_local_membership_removed_member",
+  "fixtures/python_param_membership_removed_member_hit",
+]

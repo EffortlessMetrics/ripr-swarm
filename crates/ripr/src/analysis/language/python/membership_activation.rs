@@ -42,11 +42,17 @@
 //! elements inside a display an `in` comparison owns whose old side cannot be
 //! paired withholds credit the same way.
 //!
+//! A subject that is a local the owner assigns before the comparison from a
+//! value naming no parameter (`value = os.environ.get("X", "")`, then
+//! `value.casefold() in {...}`) takes no test call input, so the rule
+//! withholds `exposed` for it without reading rows (#17643).
+//!
 //! Not engaged, so the existing verdict stands: a whole-collection
 //! replacement with nothing else changed, a non-literal or computed display,
-//! a subject that is not a parameter or one of the transforms above (an
-//! alias, `self.attr`, `cfg["key"]`), a source that does not parse, and a
-//! `match` arm.
+//! a subject that is neither a parameter, one of the transforms above, nor
+//! such a local (an alias bound from a parameter, a module constant,
+//! `self.attr`, `cfg["key"]`), a source that does not parse, and a `match`
+//! arm.
 
 use super::PythonOwner;
 use super::assertion_selection::PythonAssertionFocus;
@@ -306,7 +312,22 @@ fn member_gap(
         .iter()
         .any(|parameter| parameter.name == subject)
     {
-        return None;
+        // A local the owner computes before the comparison (`value =
+        // os.environ.get(...)`) takes no test call input, so no row can be
+        // placed on an altered member: withhold `exposed` (#17643). Any other
+        // subject (a module constant) keeps the existing verdict.
+        if !assigns_local_before(owner, owner_source, new.lines.0, subject) {
+            return None;
+        }
+        let readable = readable_altered(&old.members, &new.members);
+        return Some(forced_gap(
+            new,
+            readable.first(),
+            &format!(
+                "`{subject}` is a local that `{}` computes before the comparison (from the environment, a file or another call), so no test call input is placed on the altered members",
+                owner.name
+            ),
+        ));
     }
     let unreadable = old
         .members
@@ -375,6 +396,46 @@ fn member_gap(
         observed_values,
         reason,
     })
+}
+
+/// Whether a line of the owner's body before `comparison_line` (1-based)
+/// assigns `subject` as a plain name (`subject = ...`, `subject: T = ...`,
+/// `subject += ...`) from a value that names no owner parameter, so it is a
+/// local the owner computes without the test's call input.
+fn assigns_local_before(
+    owner: &PythonOwner,
+    owner_source: &str,
+    comparison_line: usize,
+    subject: &str,
+) -> bool {
+    owner_source
+        .lines()
+        .enumerate()
+        .skip(owner.start_line)
+        .take_while(|(index, _)| index + 1 < comparison_line)
+        .any(|(_, line)| {
+            let Some(rest) = line.trim_start().strip_prefix(subject) else {
+                return false;
+            };
+            let rest = rest.trim_start();
+            let rest = match rest.strip_prefix(':') {
+                Some(annotation) => annotation.find('=').map_or("", |at| &annotation[at..]),
+                None => rest,
+            };
+            let rest = rest.trim_start_matches(['+', '-', '*', '/', '|', '&']);
+            let Some(value) = rest
+                .strip_prefix('=')
+                .filter(|value| !value.starts_with('='))
+            else {
+                return false;
+            };
+            // An alias bound from a parameter (`v = val.lower()`) carries the
+            // test's input: it keeps the existing verdict.
+            !owner
+                .parameters
+                .iter()
+                .any(|parameter| mentions_identifier(value, &parameter.name))
+        })
 }
 
 /// A gap that withholds `exposed` without reading rows, naming `first` as
