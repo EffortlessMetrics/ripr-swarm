@@ -1,0 +1,9 @@
+# Committed-history name-only test targets survive worktree alternate layouts (#16054).
+[[extend]]
+id = "RIPR-SPEC-0153"
+tests = [
+  "crates/ripr/src/analysis/workspace/cargo_targets/harness_verdict_tests.rs::committed_view_recovers_dropped_name_only_target",
+]
+code = [
+  "crates/ripr/src/analysis/workspace/cargo_targets.rs",
+]

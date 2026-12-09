@@ -1178,6 +1178,56 @@ harness=false
     Ok(())
 }
 
+/// #16054: a worktree-only alternate layout makes `cargo metadata` drop a
+/// name-only `[[test]]` target entirely; a committed-history run must still
+/// credit the layout present at `HEAD`.
+#[test]
+fn committed_view_recovers_dropped_name_only_target() -> Result<(), String> {
+    let dir = unique_workspace("committed-name-only-16054");
+    make_dir(&dir, "pkg/tests/smoke")?;
+    write_file(&dir, "pkg/src/lib.rs", "")?;
+    write_file(&dir, "pkg/tests/smoke.rs", "#[test]\nfn smoke() {}\n")?;
+    write_file(&dir, "pkg/tests/smoke/main.rs", "")?;
+    write_file(&dir, "Cargo.toml", "[workspace]\nmembers = ['pkg']\n")?;
+    write_member_package(
+        &dir,
+        "pkg",
+        "[package]
+name='p'
+version='0.1.0'
+edition='2021'
+autotests=false
+
+[[test]]
+name='smoke'
+",
+    )?;
+    assert_eq!(
+        cargo_test_target_harness_verdict(&dir, Path::new("pkg/tests/smoke.rs")),
+        CargoHarnessVerdict::NotDeclared,
+        "worktree dual layout stays cargo-rejected"
+    );
+    let smoke_bytes = b"#[test]\nfn smoke() {}\n";
+    let overlay = crate::analysis::committed_source::CommittedSourceOverlay::from_entries(
+        &dir,
+        [
+            ("pkg/tests/smoke.rs", Some(smoke_bytes.as_slice())),
+            ("pkg/tests/smoke/main.rs", None),
+        ],
+    );
+    let committed = crate::analysis::committed_source::with_overlay(
+        Some(std::sync::Arc::new(overlay)),
+        || cargo_test_target_harness_verdict(&dir, Path::new("pkg/tests/smoke.rs")),
+    );
+    assert_eq!(
+        committed,
+        CargoHarnessVerdict::HarnessEnabled,
+        "committed view keeps the sole HEAD layout credited"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
 /// #3637 review (devin): with both name-only layouts on disk cargo
 /// drops the ambiguous `suite` target entirely, but an explicit entry
 /// claiming the directory path stays in cargo's inventory. The

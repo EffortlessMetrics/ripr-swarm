@@ -360,6 +360,9 @@ struct MetadataInventory {
     /// Every workspace member's package directory, as cargo reports it
     /// (#14962 review: the mount scan reads every member's sources).
     package_dirs: BTreeSet<PathBuf>,
+    /// Default-enabled features per member package from the same metadata
+    /// document (#15079), retained for committed name-only recovery (#16054).
+    member_features: BTreeMap<PathBuf, MemberFeatures>,
 }
 
 /// The lazily initialized `cargo metadata` view of the analyzed workspace
@@ -656,9 +659,101 @@ impl ManifestInventory {
         workspace_root: &Path,
         registration_target: &Path,
     ) -> (Option<PathBuf>, InventoryLookup<MetadataTestOwner>) {
-        self.lookup_in(workspace_root, registration_target, |inventory| {
+        let (explicit_path, lookup) = self.lookup_in(workspace_root, registration_target, |inventory| {
             &inventory.tests
-        })
+        });
+        if matches!(lookup, InventoryLookup::Missing) {
+            if let Some((path, owners)) =
+                self.lookup_committed_name_only_test(workspace_root, registration_target)
+            {
+                return (Some(path), InventoryLookup::Present(owners));
+            }
+        }
+        (explicit_path, lookup)
+    }
+
+    /// When `cargo metadata` read the worktree and dropped a name-only
+    /// `[[test]]` target because both default layouts exist on disk, recover
+    /// the target cargo would have reported from the committed-source view
+    /// (#16054).
+    fn lookup_committed_name_only_test(
+        &mut self,
+        workspace_root: &Path,
+        registration_target: &Path,
+    ) -> Option<(PathBuf, Vec<MetadataTestOwner>)> {
+        if crate::analysis::committed_source::current_overlay().is_none() {
+            return None;
+        }
+        self.ensure_workspace_metadata(workspace_root);
+        let MetadataState::Loaded(inventory) = &self.metadata else {
+            return None;
+        };
+        let key = |path: &Path| {
+            lexical(&normalize(&crate::analysis::plain_drive_verbatim_path(
+                path,
+                cfg!(windows),
+            )))
+        };
+        let joined = workspace_root.join(registration_target);
+        let absolute = std::path::absolute(&joined).unwrap_or(joined);
+        let anchored = key(&absolute);
+        let package_dir = owning_package_manifest_dir(workspace_root, registration_target)?;
+        let manifest_rel = package_dir.strip_prefix(workspace_root).ok()?;
+        let manifest_bytes = crate::analysis::committed_source::read_source_bytes(
+            workspace_root,
+            &manifest_rel.join("Cargo.toml"),
+        )
+        .ok()
+        .flatten()?;
+        let manifest_text = String::from_utf8(manifest_bytes).ok()?;
+        let value = toml::from_str::<toml::Value>(&manifest_text).ok()?;
+        let entries = value.get("test")?.as_array()?;
+        let features = inventory
+            .member_features
+            .get(&lexical(&package_dir))
+            .cloned()
+            .unwrap_or_default();
+        for entry in entries {
+            if entry.get("path").is_some() {
+                continue;
+            }
+            let name = entry.get("name")?.as_str()?.trim();
+            if name.is_empty() {
+                continue;
+            }
+            let file = package_dir.join(format!("tests/{name}.rs"));
+            let directory = package_dir.join(format!("tests/{name}/main.rs"));
+            let file_present = committed_regular_file_present(workspace_root, &file)?;
+            let directory_present = committed_regular_file_present(workspace_root, &directory)?;
+            if file_present && directory_present {
+                return None;
+            }
+            let resolved = if file_present {
+                key(&file)
+            } else if directory_present {
+                key(&directory)
+            } else {
+                continue;
+            };
+            if resolved != anchored {
+                continue;
+            }
+            let metadata_test = entry
+                .get("test")
+                .and_then(toml::Value::as_bool)
+                .unwrap_or(true);
+            let test_enabled =
+                metadata_test && required_features_satisfied_toml(entry, &features);
+            return Some((
+                anchored,
+                vec![MetadataTestOwner {
+                    manifest_dir: package_dir,
+                    name: name.to_string(),
+                    test_enabled,
+                }],
+            ));
+        }
+        None
     }
 
     fn lookup_in<T: Clone>(
@@ -789,6 +884,46 @@ fn cargo_metadata_command(workspace_root: &Path) -> std::process::Command {
     // downloading a toolchain a `rust-toolchain.toml` pins (#4734).
     crate::process_owner::forbid_rustup_auto_install(&mut command);
     command
+}
+
+/// The package directory owning `registration_target`, read through the
+/// committed-source view when one is installed (#16054).
+fn owning_package_manifest_dir(
+    workspace_root: &Path,
+    registration_target: &Path,
+) -> Option<PathBuf> {
+    let mut current = workspace_root
+        .join(registration_target)
+        .parent()?
+        .to_path_buf();
+    loop {
+        if !current.starts_with(workspace_root) {
+            return None;
+        }
+        let relative = current.strip_prefix(workspace_root).ok()?;
+        let has_manifest = crate::analysis::committed_source::read_source_bytes(
+            workspace_root,
+            &relative.join("Cargo.toml"),
+        )
+        .ok()
+        .flatten()
+        .is_some();
+        if has_manifest {
+            return Some(normalize(&current));
+        }
+        current = current.parent()?.to_path_buf();
+    }
+}
+
+/// Whether a regular file exists in the committed-source view; `None` when
+/// the path cannot be read.
+fn committed_regular_file_present(workspace_root: &Path, file: &Path) -> Option<bool> {
+    let relative = file.strip_prefix(workspace_root).ok()?;
+    match crate::analysis::committed_source::read_source_bytes(workspace_root, relative) {
+        Ok(Some(_)) => Some(true),
+        Ok(None) => Some(false),
+        Err(_) => None,
+    }
 }
 
 /// Run `cargo metadata --no-deps --offline` against the analysis root and
@@ -1246,6 +1381,21 @@ fn local_feature_enable(item: &str) -> Option<String> {
 /// set: its own defaults plus what other members request (#7266, #15079).
 /// A missing field is no requirement, and a member in doubt establishes no
 /// skip. A malformed field fails closed.
+fn required_features_satisfied_toml(entry: &toml::Value, features: &MemberFeatures) -> bool {
+    let names: Vec<&str> = match entry.get("required-features") {
+        None => return true,
+        Some(toml::Value::Array(items)) => {
+            let Some(names) = items.iter().map(toml::Value::as_str).collect::<Option<Vec<_>>>()
+            else {
+                return false;
+            };
+            names
+        }
+        Some(_) => return false,
+    };
+    features.doubt || names.iter().all(|name| features.enabled.contains(*name))
+}
+
 fn required_features_satisfied(target: &serde_json::Value, features: &MemberFeatures) -> bool {
     let names: Vec<&str> = match target.get("required-features") {
         None => return true,
@@ -1341,6 +1491,7 @@ fn workspace_target_inventory(value: &serde_json::Value) -> MetadataInventory {
         tests: owners,
         crate_roots,
         package_dirs,
+        member_features,
     }
 }
 
