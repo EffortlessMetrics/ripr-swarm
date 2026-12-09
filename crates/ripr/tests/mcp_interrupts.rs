@@ -345,6 +345,24 @@ struct Session {
 
 impl Session {
     fn spawn(root: &Path, control: &Path, logs: &Path) -> Result<Self, String> {
+        let mut session = Self::spawn_unstarted(root, control, logs)?;
+        let init = session.exchange(
+            "init",
+            "initialize",
+            json!({
+                "protocolVersion": "2025-11-25", "capabilities": {},
+                "clientInfo": { "name": "ripr-interrupt-control", "version": "1" }
+            }),
+        )?;
+        if init.get("result").is_none() || init.get("error").is_some() {
+            return Err(format!("initialize failed: {init}"));
+        }
+        session.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}))?;
+        Ok(session)
+    }
+
+    /// A server process with no handshake sent yet.
+    fn spawn_unstarted(root: &Path, control: &Path, logs: &Path) -> Result<Self, String> {
         let stdout_path = logs.join("stdout.jsonl");
         let stderr = logs.join("stderr.log");
         let mut command = Command::new(env!("CARGO_BIN_EXE_ripr"));
@@ -359,27 +377,14 @@ impl Session {
         let mut process = OwnedChild::spawn(command, "MCP server")?;
         let stdin = process.child.stdin.take().ok_or("server stdin missing")?;
         let output = File::open(stdout_path).map_err(|error| error.to_string())?;
-        let mut session = Self {
+        Ok(Self {
             process,
             stdin: Some(stdin),
             output,
             stderr,
             pending: Vec::new(),
             read_bytes: 0,
-        };
-        let init = session.exchange(
-            "init",
-            "initialize",
-            json!({
-                "protocolVersion": "2025-11-25", "capabilities": {},
-                "clientInfo": { "name": "ripr-interrupt-control", "version": "1" }
-            }),
-        )?;
-        if init.get("result").is_none() || init.get("error").is_some() {
-            return Err(format!("initialize failed: {init}"));
-        }
-        session.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}))?;
-        Ok(session)
+        })
     }
 
     fn send(&mut self, request: Value) -> Result<(), String> {
@@ -1105,6 +1110,62 @@ impl Harness {
             ));
         }
         Self::trace_children(&mut self.trace, "after-eof");
+
+        // #18022: a pipelined client (`initialize`, `initialized`, refresh,
+        // then immediate end of input) closes stdin before the refresh handler
+        // has started. The transport reads EOF with the refresh only admitted;
+        // the recorded cancellation applies when the handler begins, so the
+        // blocked analysis is aborted and the server exits instead of
+        // computing past the close.
+        let early_logs = self.root.join("early-eof");
+        std::fs::create_dir(&early_logs).map_err(|error| error.to_string())?;
+        self.stderr_paths.push(early_logs.join("stderr.log"));
+        arm(&self.control, "block")?;
+        self.session = Some(Session::spawn_unstarted(
+            &self.root.join("repo"),
+            &self.control,
+            &early_logs,
+        )?);
+        let session = self.session.as_mut().ok_or("early eof session missing")?;
+        let mut pipelined = Vec::new();
+        for frame in [
+            json!({"jsonrpc":"2.0","id":"init","method":"initialize","params":{
+                "protocolVersion": "2025-11-25", "capabilities": {},
+                "clientInfo": { "name": "ripr-interrupt-control", "version": "1" }
+            }}),
+            json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+            json!({"jsonrpc":"2.0","id":"early-eof","method":"tools/call","params":{
+                "name":"ripr_refresh","arguments":{}
+            }}),
+        ] {
+            pipelined.extend(serde_json::to_vec(&frame).map_err(|error| error.to_string())?);
+            pipelined.push(b'\n');
+        }
+        let closed_at = Instant::now();
+        session
+            .stdin
+            .take()
+            .ok_or("early eof stdin missing")?
+            .write_all(&pipelined)
+            .map_err(|error| error.to_string())?;
+        // The handle is dropped here: one write, then end of input.
+        let status = bounded_wait(&mut session.process.child, REAP_BUDGET)?
+            .ok_or("pipelined end of input did not abort the blocked refresh")?;
+        session.process.pinned.reaped = true;
+        if !status.success() || closed_at.elapsed() > REAP_BUDGET {
+            return Err(format!(
+                "pipelined end-of-input exit was {status} after {:?}",
+                closed_at.elapsed()
+            ));
+        }
+        session.receive("init")?;
+        let reply = completed_document(session.receive("early-eof")?)?;
+        if reply["attempt"]["state"] != "failed" {
+            return Err(format!(
+                "pipelined end of input did not settle the attempt as failed: {reply}"
+            ));
+        }
+        Self::trace_children(&mut self.trace, "after-early-eof");
         Ok(())
     }
 

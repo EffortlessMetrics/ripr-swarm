@@ -10,8 +10,9 @@
 The Slice B contract below first said a cancelled attempt is never committed.
 That was wrong: the server runs a refresh attempt to a terminal state and
 commits it when it finishes even when the client cancelled the MCP request
-(#5254 item 2, pinned by
-`refresh_limitations_distinguish_cancel_commit_from_teardown_abandon`, since renamed). Only
+(#5254 item 2, pinned then by the test
+`refresh_limitations_distinguish_cancel_commit_from_teardown_abandon`, which
+no longer exists under that name). Only
 transport teardown abandons an attempt before it commits; a superseded attempt
 is never committed. The bullet below now states the corrected contract.
 #18022 later made cancellation abort the analysis, so a cancelled attempt is

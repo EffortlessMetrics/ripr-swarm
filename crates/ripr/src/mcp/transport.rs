@@ -249,19 +249,58 @@ fn request_lane(request: &ClientRequest) -> Lane {
         _ => Lane::Ordered,
     }
 }
-/// The running refresh attempt's cancellation token, published by the
-/// handler while it runs and cleared when it returns (#18022).
-pub(super) type AttemptCancel =
-    Arc<std::sync::Mutex<Option<crate::analysis::cancellation::AnalysisCancellationToken>>>;
+/// The refresh attempt's cancellation state (#18022): the token the handler
+/// publishes while it runs, plus a sticky request recorded when a cancel or
+/// EOF arrives after the transport admitted the refresh but before the handler
+/// published its token.
+#[derive(Default)]
+pub(super) struct AttemptCancelState {
+    pub(super) token: Option<crate::analysis::cancellation::AnalysisCancellationToken>,
+    /// Consumed by the handler at publication; cleared when the handler exits
+    /// and whenever the transport admits another refresh, so it cannot reach a
+    /// later, unrelated attempt.
+    pub(super) requested: bool,
+}
+pub(super) type AttemptCancel = Arc<std::sync::Mutex<AttemptCancelState>>;
+impl AttemptCancelState {
+    /// Publishes the handler's token, honouring a request recorded earlier.
+    pub(super) fn publish(
+        &mut self,
+        token: crate::analysis::cancellation::AnalysisCancellationToken,
+    ) {
+        if std::mem::take(&mut self.requested) {
+            let _recorded =
+                token.cancel(crate::analysis::cancellation::AnalysisAbortKind::Cancelled);
+        }
+        self.token = Some(token);
+    }
+    /// Ends an attempt's claim on the state.
+    pub(super) fn clear(&mut self) {
+        self.token = None;
+        self.requested = false;
+    }
+}
 /// Stops the running attempt through the cancellation a termination signal
 /// takes: bounded child waits end, owned process trees are terminated, and
 /// the attempt settles as a failed (cancelled) attempt that commits nothing.
-/// Harmless when no attempt holds the slot or it already finished.
+/// When the admitted refresh has not published its token yet the request is
+/// recorded and applied at publication. Callers invoke it only while a
+/// refresh is admitted.
 fn cancel_running_attempt(attempt_cancel: &AttemptCancel) {
-    if let Ok(slot) = attempt_cancel.lock()
-        && let Some(token) = slot.as_ref()
-    {
-        let _recorded = token.cancel(crate::analysis::cancellation::AnalysisAbortKind::Cancelled);
+    if let Ok(mut state) = attempt_cancel.lock() {
+        match state.token.as_ref() {
+            Some(token) => {
+                let _recorded =
+                    token.cancel(crate::analysis::cancellation::AnalysisAbortKind::Cancelled);
+            }
+            None => state.requested = true,
+        }
+    }
+}
+/// A newly admitted refresh starts without a leftover cancellation request.
+fn reset_attempt_request(attempt_cancel: &AttemptCancel) {
+    if let Ok(mut state) = attempt_cancel.lock() {
+        state.requested = false;
     }
 }
 /// The request a typed `notifications/cancelled` names.
@@ -653,7 +692,9 @@ impl<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send + 'static> Transp
                     self.input_closed.store(true, Ordering::SeqCst);
                     // The reply is still owed, but nobody will read the
                     // analysis: stop it instead of computing past EOF.
-                    if self.attempt_running.load(Ordering::SeqCst) {
+                    if self.attempt_running.load(Ordering::SeqCst)
+                        || self.admission.refresh_pending().unwrap_or(false)
+                    {
                         cancel_running_attempt(&self.attempt_cancel);
                     }
                     continue;
@@ -757,6 +798,8 @@ impl<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send + 'static> Transp
                                         .insert(BesideRunningRefresh);
                                     // Its handler returns the in-flight refusal.
                                     lane = Lane::Observer;
+                                } else if lane == Lane::Refresh {
+                                    reset_attempt_request(&self.attempt_cancel);
                                 }
                                 self.admission.admit(id, lane)
                             }
@@ -769,7 +812,6 @@ impl<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send + 'static> Transp
                                 // stops the analysis (#18022); a cancel naming
                                 // any other request leaves it running.
                                 if let Some(id) = &cancelled
-                                    && self.attempt_running.load(Ordering::SeqCst)
                                     && self.admission.is_refresh(id)
                                 {
                                     cancel_running_attempt(&self.attempt_cancel);

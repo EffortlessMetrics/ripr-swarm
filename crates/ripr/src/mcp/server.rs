@@ -52,8 +52,8 @@ pub(super) struct McpServer {
 struct AttemptRunning(Arc<AtomicBool>, super::transport::AttemptCancel);
 impl Drop for AttemptRunning {
     fn drop(&mut self) {
-        if let Ok(mut slot) = self.1.lock() {
-            *slot = None;
+        if let Ok(mut state) = self.1.lock() {
+            state.clear();
         }
         self.0.store(false, Ordering::SeqCst);
     }
@@ -186,12 +186,15 @@ impl McpServer {
                 return self.typed_failure(failure, workspace::REFRESH_SCHEMA_VERSION);
             }
             session.in_flight = true;
-            self.attempt_running.store(true, Ordering::SeqCst);
             // Published before the default-source probe so a cancellation
-            // that arrives during it still stops the attempt.
-            if let Ok(mut slot) = self.attempt_cancel.lock() {
-                *slot = Some(attempt_token.clone());
+            // that arrives during it still stops the attempt, and before the
+            // running flag so a transport that sees the flag finds the token.
+            // A cancel or EOF recorded while the refresh was admitted but not
+            // yet running applies here.
+            if let Ok(mut state) = self.attempt_cancel.lock() {
+                state.publish(attempt_token.clone());
             }
+            self.attempt_running.store(true, Ordering::SeqCst);
             session.desired_base = base.clone();
             // Expose a worktree source only once requested or selected. Clear
             // any previous worktree selection while the default probe runs.

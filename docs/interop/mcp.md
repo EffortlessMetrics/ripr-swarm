@@ -421,7 +421,7 @@ such cause says to retry `ripr_refresh`. A configuration refusal raised before t
 An attempt runs to a terminal state and never manufactures a snapshot. A
 `notifications/cancelled` for the running refresh, or end of input during it,
 aborts the analysis through the same bounded cancellation a termination signal
-uses: owned Git children are terminated, the attempt settles as `failed`
+uses: on Unix owned Git process groups are terminated (a non-Unix attempt stops at its next checkpoint and does not own process groups), the attempt settles as `failed`
 (`analysis cancelled`) and commits nothing, and the last-known-good snapshot
 is kept. A superseded attempt is never committed either.
 A refresh costs what `ripr check` costs on the same input, which on a large
@@ -449,11 +449,16 @@ request, the admission slot is released, and the attempt settles as a failed
 (cancelled) attempt promptly, bounded like a termination signal rather than by
 the analysis size. A following `ripr_workspace_status` reports that failure
 and the kept last-known-good snapshot; a snapshot or repair read sent before
-the attempt has settled is answered `analysis_in_flight`. End of input read
-during a refresh aborts the analysis the same way, flushes the refresh reply
-(a failed, cancelled attempt) and ends the session without computing past
-the close. A cancellation that names another request, or that arrives after
-the attempt finished, stops nothing. A request held behind the refresh is not
+the attempt has settled is answered `analysis_in_flight`, and so is a new
+`ripr_refresh` sent before the cancelled attempt has unwound. End of input
+read during a refresh aborts the analysis the same way and ends the session
+without computing past the close; it flushes the refresh reply (a failed,
+cancelled attempt) only when no cancellation preceded, because the SDK drops
+the reply of a request the client cancelled. A cancellation or end of input
+that the transport reads after it admitted the refresh but before the
+handler started is kept and applies as soon as the attempt begins; it never
+carries over to a later refresh. A cancellation that names another request,
+or that arrives after the attempt finished, stops nothing. A request held behind the refresh is not
 read past, so end of input behind a held request is observed only once the
 refresh reply is flushed.
 For large repositories raise the client's

@@ -721,3 +721,151 @@ async fn predecessor_reply_preserves_the_successor_refresh_role() -> Result<(), 
     }
     Ok(())
 }
+
+// #18022: cancellation of the running refresh attempt. These drive the real
+// transport against a real cancellation token placed in the shared slot.
+const REFRESH_1: &[u8] = b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"ripr_refresh\",\"arguments\":{}}}\n";
+
+fn publish_token(
+    transport: &BoundedTransport<&'static [u8], Vec<u8>>,
+) -> crate::analysis::cancellation::AnalysisCancellationToken {
+    let token = crate::analysis::cancellation::AnalysisCancellationToken::new();
+    if let Ok(mut state) = transport.attempt_cancel.lock() {
+        state.publish(token.clone());
+    }
+    token
+}
+fn cancelled(token: &crate::analysis::cancellation::AnalysisCancellationToken) -> bool {
+    token.abort_kind() == Some(crate::analysis::cancellation::AnalysisAbortKind::Cancelled)
+}
+fn request_recorded(transport: &BoundedTransport<&'static [u8], Vec<u8>>) -> bool {
+    transport
+        .attempt_cancel
+        .lock()
+        .is_ok_and(|state| state.requested)
+}
+/// Reads until the transport blocks: input is exhausted and a reply is owed.
+async fn drain_until_blocked(
+    transport: &mut BoundedTransport<&'static [u8], Vec<u8>>,
+) -> Result<(), String> {
+    match tokio::time::timeout(Duration::from_millis(200), transport.receive()).await {
+        Err(_) => Ok(()),
+        Ok(_) => Err("transport returned while a reply was still owed".into()),
+    }
+}
+async fn require_notification(
+    transport: &mut BoundedTransport<&'static [u8], Vec<u8>>,
+) -> Result<(), String> {
+    match tokio::time::timeout(Duration::from_secs(5), transport.receive()).await {
+        Ok(Some(ClientJsonRpcMessage::Notification(_))) => Ok(()),
+        _ => Err("cancellation notification was not delivered".into()),
+    }
+}
+
+#[tokio::test]
+async fn cancel_naming_the_running_refresh_cancels_its_attempt() -> Result<(), String> {
+    let mut transport = refresh_lane_transport(
+        b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"ripr_refresh\",\"arguments\":{}}}\n\
+{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":1}}\n",
+    );
+    let token = publish_token(&transport);
+    require_request(&mut transport, 1).await?;
+    if cancelled(&token) {
+        return Err("attempt cancelled before any cancellation arrived".into());
+    }
+    require_notification(&mut transport).await?;
+    if !cancelled(&token) {
+        return Err("cancel naming the refresh did not cancel its attempt".into());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn cancel_naming_another_request_leaves_the_attempt_running() -> Result<(), String> {
+    let mut transport = refresh_lane_transport(
+        b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"ripr_refresh\",\"arguments\":{}}}\n\
+{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":7}}\n",
+    );
+    let token = publish_token(&transport);
+    require_request(&mut transport, 1).await?;
+    require_notification(&mut transport).await?;
+    if cancelled(&token) || request_recorded(&transport) {
+        return Err("a cancel naming another request touched the attempt".into());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn end_of_input_cancels_the_running_attempt() -> Result<(), String> {
+    let mut transport = refresh_lane_transport(REFRESH_1);
+    let token = publish_token(&transport);
+    require_request(&mut transport, 1).await?;
+    drain_until_blocked(&mut transport).await?;
+    if !cancelled(&token) {
+        return Err("end of input did not cancel the running attempt".into());
+    }
+    // The reply is still owed and flushes before the session ends.
+    transport
+        .send(reply(1))
+        .await
+        .map_err(|error| error.to_string())?;
+    require_end_of_input(&mut transport).await
+}
+
+#[tokio::test]
+async fn end_of_input_with_no_refresh_leaves_a_token_untouched() -> Result<(), String> {
+    let mut transport = refresh_lane_transport(b"");
+    transport.attempt_running.store(false, Ordering::SeqCst);
+    let token = publish_token(&transport);
+    require_end_of_input(&mut transport).await?;
+    if cancelled(&token) || request_recorded(&transport) {
+        return Err("end of input with nothing admitted cancelled or recorded".into());
+    }
+    Ok(())
+}
+
+/// Input read before the handler started: the cancellation is recorded and
+/// applies when the handler publishes its token.
+#[tokio::test]
+async fn end_of_input_before_the_handler_starts_is_sticky() -> Result<(), String> {
+    let mut transport = refresh_lane_transport(REFRESH_1);
+    transport.attempt_running.store(false, Ordering::SeqCst);
+    require_request(&mut transport, 1).await?;
+    drain_until_blocked(&mut transport).await?;
+    if !request_recorded(&transport) {
+        return Err("early end of input was not recorded".into());
+    }
+    let token = publish_token(&transport);
+    if !cancelled(&token) {
+        return Err("the published token ignored the recorded cancellation".into());
+    }
+    if request_recorded(&transport) {
+        return Err("publication left the request recorded".into());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn cancel_before_the_handler_starts_is_sticky_but_not_for_the_next_refresh()
+-> Result<(), String> {
+    let mut transport = refresh_lane_transport(
+        b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"ripr_refresh\",\"arguments\":{}}}\n\
+{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":1}}\n\
+{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"ripr_refresh\",\"arguments\":{}}}\n",
+    );
+    transport.attempt_running.store(false, Ordering::SeqCst);
+    require_request(&mut transport, 1).await?;
+    require_notification(&mut transport).await?;
+    if !request_recorded(&transport) {
+        return Err("early cancel was not recorded".into());
+    }
+    // A later, unrelated refresh starts clean.
+    require_request(&mut transport, 2).await?;
+    if request_recorded(&transport) {
+        return Err("the recorded cancel leaked into the next refresh".into());
+    }
+    if cancelled(&publish_token(&transport)) {
+        return Err("the next refresh's attempt was cancelled".into());
+    }
+    Ok(())
+}
