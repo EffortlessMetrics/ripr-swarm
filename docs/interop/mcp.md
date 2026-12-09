@@ -456,8 +456,8 @@ without computing past the close; it flushes the refresh reply (a failed,
 cancelled attempt) only when no cancellation preceded, because the SDK drops
 the reply of a request the client cancelled. A cancellation or end of input
 that the transport reads after it admitted the refresh but before the
-handler started is kept and applies as soon as the attempt begins; it never
-carries over to a later refresh. A cancellation that names another request,
+handler started is kept under that request's id and applies as soon as its
+attempt begins; it never carries over to a later refresh. A cancellation that names another request,
 or that arrives after the attempt finished, stops nothing. A request held behind the refresh is not
 read past, so end of input behind a held request is observed only once the
 refresh reply is flushed.
