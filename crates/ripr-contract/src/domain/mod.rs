@@ -18,6 +18,7 @@ pub mod feedback;
 pub mod finding_test_evidence;
 pub mod git_candidate;
 pub mod guard_refusal;
+mod boundary_input_headline_row;
 mod headline_related_test;
 pub mod identity;
 pub mod intervention_study;
