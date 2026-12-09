@@ -1378,7 +1378,7 @@ pub(super) struct CallArgShape {
 }
 
 impl CallArgShape {
-    fn binds(&self, param: &ChangedDefaultParam) -> bool {
+    pub(super) fn binds(&self, param: &ChangedDefaultParam) -> bool {
         if param.keyword_bindable && self.keywords.iter().any(|name| name == &param.name) {
             return true;
         }

@@ -303,6 +303,8 @@ case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_caplog_custom
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_caplog_renamed_fixture
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_coarse_residue
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_coarse_sign
+case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_forwarded_param_dropped
+case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_forwarded_param_bound
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_coarse_text_length
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_conditional_foreign_callable_write
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_conditional_foreign_version_write
@@ -1729,6 +1731,8 @@ golden fixtures/python_class_method_owner/expected human.txt
 golden fixtures/python_cli_output_repair_gap/expected human.txt
 golden fixtures/python_coarse_residue/expected human-full.txt human.txt
 golden fixtures/python_coarse_sign/expected human-full.txt human.txt
+golden fixtures/python_forwarded_param_dropped/expected human-full.txt human.txt
+golden fixtures/python_forwarded_param_bound/expected human-full.txt human.txt
 golden fixtures/python_coarse_text_length/expected human-full.txt human.txt
 golden fixtures/python_conditional_foreign_callable_write/expected human-full.txt human.txt
 golden fixtures/python_conditional_foreign_version_write/expected human-full.txt human.txt

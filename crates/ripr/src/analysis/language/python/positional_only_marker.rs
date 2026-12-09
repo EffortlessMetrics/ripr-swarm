@@ -76,7 +76,7 @@ pub(super) fn positional_only_marker_gap(
 /// How a related test may spell a call of the owner: its own name as a free
 /// or attribute call, and every import alias or module receiver the related
 /// test matcher resolves to it (`from m import key as lookup`, `m.key`).
-fn owner_call_spellings(
+pub(super) fn owner_call_spellings(
     candidate: &PythonRelatedCandidate<'_>,
     owner: &PythonOwner,
 ) -> Vec<(String, bool)> {

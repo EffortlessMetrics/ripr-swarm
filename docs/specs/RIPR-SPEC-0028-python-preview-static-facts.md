@@ -2371,6 +2371,20 @@ Tests: `positional_only_marker_tests.rs::positional_calls_do_not_expose_a_marker
 `positional_only_marker_tests.rs::an_aliased_keyword_call_keeps_exposed`,
 `positional_only_marker_tests.rs::marker_only_edits_name_the_moved_parameters`.
 
+A one-line call edit that only drops a forwarded argument (`name=p` or the
+last positional `p`) or replaces it with `None`, where `p` is a defaulted
+parameter of a free-function owner (#17976), changes behavior only for a call
+that passes `p` to the owner. Unless a related test with a strong oracle binds
+`p` (by keyword or position, under the owner's name, an import alias or a module
+receiver), the edit reads `weakly_exposed` and the missing discriminator names
+the call to add. A call the reader cannot account for (`**options`) does not
+count as binding. Methods and every other call edit keep their ordinary reading.
+
+Tests: `forwarded_param_tests.rs::a_dropped_forward_no_test_binds_reads_weakly_exposed`,
+`forwarded_param_tests.rs::a_test_passing_the_parameter_keeps_exposed`,
+`forwarded_param_tests.rs::a_forward_replaced_by_none_reads_weakly_exposed`,
+`forwarded_param_tests.rs::only_the_forwarding_shape_matches`.
+
 A one-line `return`, `if` or `elif` condition whose only edit swaps its one
 top-level `and` for `or`, or back (#16203), changes the result only for inputs
 where the two operands disagree. Each operand must be a parameter (in an

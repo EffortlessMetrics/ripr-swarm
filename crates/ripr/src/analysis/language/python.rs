@@ -357,6 +357,7 @@ mod exception_body_call_tests;
 mod exception_variant;
 #[cfg(test)]
 mod exception_variant_tests;
+mod forwarded_param;
 mod hypothesis;
 #[cfg(test)]
 mod imported_raise_class_tests;
@@ -2679,6 +2680,8 @@ mod constant_arithmetic_tests;
 mod default_equal_keyword_tests;
 #[cfg(test)]
 mod deleted_lines_tests;
+#[cfg(test)]
+mod forwarded_param_tests;
 #[cfg(test)]
 mod positional_only_marker_tests;
 

@@ -1317,6 +1317,15 @@ fn classify_change_for_owner_inner<'a>(
         &related_candidates,
         &focus,
     );
+    // A forwarded defaulted parameter dropped or replaced by `None` (#17976)
+    // changes behavior only for a call that passes that parameter.
+    let forwarded_gap = super::forwarded_param::forwarded_param_gap(
+        old_line_text,
+        line_text,
+        owner,
+        &related_candidates,
+        &focus,
+    );
     // A condition whose only edit swaps `and` for `or` (#16203) differs only
     // for inputs where its operands disagree. Every strong related call
     // making them agree leaves the swap unconfirmed.
@@ -2027,6 +2036,7 @@ fn classify_change_for_owner_inner<'a>(
         && changed_default_exercised_ok
         && default_keyword.is_none()
         && positional_only_gap.is_none()
+        && forwarded_gap.is_none()
         && connective_gap.is_none()
         && call_variant_gap.is_none()
         && boundary_gap.is_none()
@@ -2098,6 +2108,30 @@ fn classify_change_for_owner_inner<'a>(
             vec![format!(
                 "A strong Python oracle reaches `{}`, but the added argument `{}` equals the declared default of every workspace `{}` the call can reach, so the call binds the same value as before; static evidence does not credit an assertion for an edit with no value change. The calls differ only when unpacked keywords already hold that name.",
                 owner.name, keyword.argument, keyword.callee,
+            )],
+        )
+    } else if strongest_strength >= OracleStrength::Strong.rank()
+        && alignment.observes()
+        && let Some(params) = &forwarded_gap
+    {
+        // No strong related call passes a dropped parameter, so both lines
+        // forward the same default (#17976).
+        (
+            ExposureClass::WeaklyExposed,
+            StageState::Yes,
+            StageState::Weak,
+            StageState::Weak,
+            vec![format!(
+                "A strong Python oracle reaches `{}`, but the edit stops forwarding {} and no related call passes {}, so both lines forward the default; static evidence cannot confirm the changed forwarding is discriminated. Add a test that calls `{}` with {} set to a non-default value.",
+                owner.name,
+                format_param_name_list(params),
+                if params.len() == 1 {
+                    "it"
+                } else {
+                    "any of them"
+                },
+                owner.name,
+                format_param_name_list(params),
             )],
         )
     } else if strongest_strength >= OracleStrength::Strong.rank()
@@ -2703,6 +2737,24 @@ fn classify_change_for_owner_inner<'a>(
         } else if default_keyword.is_some() && changed_default_override.is_none() {
             // A restated default has no value for a test input to discriminate.
             Vec::new()
+        } else if let Some(params) = forwarded_gap
+            .as_ref()
+            .filter(|_| changed_default_override.is_none())
+        {
+            vec![MissingDiscriminatorFact {
+                value: format!(
+                    "call `{}` with {} set to a non-default value",
+                    owner.name,
+                    format_param_name_list(params)
+                ),
+                reason: format!(
+                    "the change at line {line} stops forwarding {}, and no related call passes it",
+                    format_param_name_list(params)
+                ),
+                flow_sink: flow_sink.clone(),
+                shape: DiscriminatorShape::Other,
+                drafted_boundary: None,
+            }]
         } else if let Some(params) = positional_only_gap
             .as_ref()
             .filter(|_| changed_default_override.is_none())
