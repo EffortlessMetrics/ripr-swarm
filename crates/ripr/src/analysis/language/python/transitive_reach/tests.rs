@@ -690,6 +690,71 @@ fn a_direct_call_is_not_a_value_reference() -> Result<(), String> {
     Ok(())
 }
 
+/// `pkg/m.py` holding `target` and one `holder` a test calls; the edit is to
+/// `target`'s body. Returns the finding for that edit.
+fn holder_finding(holder: &str) -> Result<Finding, String> {
+    let source = format!("def target(x):\n    return x + 2\n\n\n{holder}");
+    classify_owner(
+        &source,
+        "from pkg.m import holder\n\n\ndef test_holder():\n    assert holder([1]) == 5\n",
+        "pkg/m.py",
+        "tests/test_m.py",
+        "    return x + 2",
+    )
+}
+
+#[test]
+fn names_that_cannot_run_the_owner_stay_silent() -> Result<(), String> {
+    for (label, holder) in [
+        (
+            "unused alias",
+            "def holder():\n    fn = target\n    return 5\n",
+        ),
+        (
+            "attribute base",
+            "def holder():\n    return target.__name__\n",
+        ),
+        (
+            "is comparison",
+            "def holder(cb):\n    return cb is target\n",
+        ),
+        (
+            "lambda parameter",
+            "def holder(v):\n    f = lambda target: target * 2\n    return f(v)\n",
+        ),
+        (
+            "comprehension target",
+            "def holder(items):\n    return [target for target in items]\n",
+        ),
+    ] {
+        let finding = holder_finding(holder)?;
+        assert!(
+            finding.static_limit_kind.is_none(),
+            "{label}: {:?}",
+            finding.evidence
+        );
+        assert_silent(&finding);
+    }
+    Ok(())
+}
+
+#[test]
+fn escaping_positions_name_the_limitation() -> Result<(), String> {
+    for holder in [
+        "def holder(v):\n    return {\"k\": target}[\"k\"](v)\n",
+        "def holder(v):\n    return register(target)\n",
+        "def holder(v):\n    return call(cb=target)\n",
+        "def holder(v):\n    return target\n",
+        "def holder(v):\n    return [target, 1]\n",
+        "def holder(v):\n    fn = target\n    return fn(v)\n",
+        "def holder(v):\n    return (lambda: target)()(v)\n",
+    ] {
+        let finding = holder_finding(holder)?;
+        assert_value_reference_limitation(&finding, "holder");
+    }
+    Ok(())
+}
+
 #[test]
 fn same_named_function_in_another_module_is_not_the_owner() -> Result<(), String> {
     // The reached `convert` lives in `pkg/other.py`; its value reference to its

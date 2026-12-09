@@ -90,9 +90,18 @@ The classification **stays `no_static_path`**. The witness is **not** added to
 
 The same limitation also attaches when the owner is a unique top-level function
 of its file (not rebound at module level) and a function or method of the same
-file loads the owner's name as a value, not as a call callee: a dispatch-dict
-entry, a `functools.partial` argument, a callback argument, or a name held by a
-module-level table (`CONVERTERS = {"pct": percentage}`) that the function loads.
+file lets the owner's name escape as a value, not as a call callee. The
+escaping positions are: a call argument or keyword value (`partial(fn, 1)`,
+`register(fn)`); an element of a dict (value), list, tuple or set literal or
+a comprehension element; a `return`, `yield` or `lambda` body value, also
+through a conditional or `or`/`and`; the subscripted base of a read or the base
+of `.get`/`.items`/`.values` (a module-level table such as
+`CONVERTERS = {"pct": percentage}` that the function loads); and the right-hand
+side of `alias = name` when the scope then calls `alias` or lets it escape (read
+without order, so it over-approximates). A comparison or `is` operand, an
+attribute base (`name.__name__`), an arithmetic operand, an unused assignment
+and a name bound by a `lambda` or comprehension parameter inside it are not
+escapes.
 The referrer must be reached by a test: the test relates to the referrer
 directly, reaches it through the weak caller relation (`helper_owner_call`), or
 the referrer is a method that satisfies the same-class trigger above.

@@ -94,7 +94,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// (#12515); older entries lack them, so that pass parsed every such file again.
 /// `34`: each test records the names its file spells outside test functions
 /// (`outside_test_names`, #16973); `33` entries lack them.
-pub(crate) const PYTHON_FILE_FACT_SCHEMA_VERSION: &str = "34";
+/// `35`: each owner records the module names its scope lets escape as a value
+/// (`value_refs`, #18171); `34` entries lack them, so a function held in a
+/// dispatch table or callback never names the transitive-reach limitation.
+pub(crate) const PYTHON_FILE_FACT_SCHEMA_VERSION: &str = "35";
 
 /// Approximate per-run ceiling on newly persisted fact bytes. The parse
 /// already happened by store time, so exhausting the budget only skips the

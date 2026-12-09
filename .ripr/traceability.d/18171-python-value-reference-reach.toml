@@ -9,6 +9,8 @@ tests = [
   "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::local_binding_or_parameter_shadowing_the_name_stays_silent",
   "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::attribute_comment_and_string_mentions_stay_silent",
   "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::a_direct_call_is_not_a_value_reference",
+  "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::names_that_cannot_run_the_owner_stay_silent",
+  "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::escaping_positions_name_the_limitation",
   "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::same_named_function_in_another_module_is_not_the_owner",
 ]
 code = [

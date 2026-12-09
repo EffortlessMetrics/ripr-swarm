@@ -269,16 +269,42 @@ pub(super) fn own_scope_callees(
     }
 }
 
-/// Sorted, de-duplicated names a scope loads as a value: a bare `name` that is
-/// not the callee of a call written in the scope (#18171). A function stored
-/// in a dispatch dict, wrapped in `functools.partial` or passed as a callback
-/// is read this way, and the call that runs it is not spelled where the name
-/// is. Parameters and names the scope binds are not module names. The parse
-/// reads a comment, a string and an attribute (`obj.name`) as no reference.
-/// Facts are advisory: they name an untraced reach path, never grant credit.
+/// Sorted, de-duplicated names a scope lets escape as a value (#18171): a bare
+/// `name` in a position where something else may later call it, so the call
+/// that runs it is not spelled where the name is. The positions are a call
+/// argument or keyword value (`partial(fn, 1)`, `register(fn)`), a dict, list,
+/// tuple or set element, a comprehension element, a `return`, `yield` or
+/// `lambda` body value (through a conditional or `or`), the subscripted or
+/// `.get`/`.items`/`.values` base of a read (a dispatch table), and the
+/// right-hand side of `alias = name` when the scope then calls or lets escape
+/// `alias`. Anything else is not an escape: a comparison or `is` operand, an
+/// attribute base (`name.__name__`), an operand, an unused assignment. A name
+/// a `lambda` or comprehension binds shadows within it, and a parameter or a
+/// name the scope binds is not a module name. The parse reads a comment, a
+/// string and an attribute (`obj.name`) as no reference. Facts are advisory:
+/// they name an untraced reach path, never grant credit.
 pub(super) fn own_scope_value_refs(body: &[Stmt], parameters: &[PythonParameter]) -> Vec<String> {
-    let mut refs = Vec::new();
-    collect_value_refs(body, &mut refs);
+    let mut state = ValueRefs::default();
+    own_scope_statements(body, &mut |stmt| match stmt {
+        Stmt::Return(stmt) => {
+            if let Some(value) = &stmt.value {
+                state.escape(value);
+            }
+        }
+        Stmt::Assign(assign) => {
+            if let [Expr::Name(alias)] = assign.targets.as_slice() {
+                state.alias(alias.id.as_str(), &assign.value);
+            }
+        }
+        Stmt::AnnAssign(assign) => {
+            if let (Expr::Name(alias), Some(value)) = (&*assign.target, &assign.value) {
+                state.alias(alias.id.as_str(), value);
+            }
+        }
+        _ => {}
+    });
+    own_scope_expressions(body, &mut |expr| state.visit(expr));
+    let mut refs = state.finish();
     refs.retain(|name| {
         !parameters.iter().any(|parameter| &parameter.name == name) && !own_scope_binds(body, name)
     });
@@ -288,22 +314,189 @@ pub(super) fn own_scope_value_refs(body: &[Stmt], parameters: &[PythonParameter]
     refs
 }
 
-fn collect_value_refs(body: &[Stmt], refs: &mut Vec<String>) {
-    let mut callees: Vec<TextRange> = Vec::new();
-    own_scope_expressions(body, &mut |expr| match expr {
-        Expr::Call(call) => {
-            if let Expr::Name(name) = &*call.func {
-                callees.push(name.range());
+/// The escaping-position reading shared by a function scope and a module
+/// table's value (see [`own_scope_value_refs`]).
+#[derive(Default)]
+struct ValueRefs {
+    escaped: Vec<(String, TextRange)>,
+    called: Vec<String>,
+    aliases: Vec<(String, String)>,
+    shadows: Vec<(TextRange, Vec<String>)>,
+}
+
+impl ValueRefs {
+    /// Visits one expression of the scope, in pre-order, so a `lambda` or
+    /// comprehension registers its shadow before the names inside it.
+    fn visit(&mut self, expr: &Expr) {
+        match expr {
+            Expr::Call(call) => {
+                if let Expr::Name(name) = &*call.func {
+                    self.called.push(name.id.to_string());
+                }
+                call.args.iter().for_each(|arg| self.escape(arg));
+                call.keywords
+                    .iter()
+                    .for_each(|keyword| self.escape(&keyword.value));
+            }
+            Expr::Dict(dict) => dict.values.iter().for_each(|value| self.escape(value)),
+            Expr::List(list) => list.elts.iter().for_each(|elt| self.escape(elt)),
+            Expr::Tuple(tuple) => tuple.elts.iter().for_each(|elt| self.escape(elt)),
+            Expr::Set(set) => set.elts.iter().for_each(|elt| self.escape(elt)),
+            Expr::Yield(yield_expr) => {
+                if let Some(value) = &yield_expr.value {
+                    self.escape(value);
+                }
+            }
+            Expr::Lambda(lambda) => {
+                let args = &lambda.args;
+                let mut names: Vec<String> = args
+                    .posonlyargs
+                    .iter()
+                    .chain(&args.args)
+                    .chain(&args.kwonlyargs)
+                    .map(|arg| arg.def.arg.to_string())
+                    .collect();
+                names.extend(args.vararg.iter().map(|arg| arg.arg.to_string()));
+                names.extend(args.kwarg.iter().map(|arg| arg.arg.to_string()));
+                self.shadows.push((lambda.range(), names));
+                self.escape(&lambda.body);
+            }
+            Expr::ListComp(comp) => {
+                self.shadow_generators(comp.range(), &comp.generators);
+                self.escape(&comp.elt);
+            }
+            Expr::SetComp(comp) => {
+                self.shadow_generators(comp.range(), &comp.generators);
+                self.escape(&comp.elt);
+            }
+            Expr::GeneratorExp(comp) => {
+                self.shadow_generators(comp.range(), &comp.generators);
+                self.escape(&comp.elt);
+            }
+            Expr::DictComp(comp) => {
+                self.shadow_generators(comp.range(), &comp.generators);
+                self.escape(&comp.key);
+                self.escape(&comp.value);
+            }
+            Expr::Subscript(subscript) => self.escape(&subscript.value),
+            Expr::Attribute(attribute)
+                if matches!(attribute.attr.as_str(), "get" | "items" | "values") =>
+            {
+                self.escape(&attribute.value);
+            }
+            _ => {}
+        }
+    }
+
+    fn shadow_generators(&mut self, range: TextRange, generators: &[Comprehension]) {
+        let mut names = Vec::new();
+        for generator in generators {
+            bind_target(&generator.target, &mut |name| names.push(name.to_string()));
+        }
+        self.shadows.push((range, names));
+    }
+
+    /// Records the names an expression in an escaping position hands on: the
+    /// name itself, or either branch of a conditional or an `or`/`and`.
+    fn escape(&mut self, expr: &Expr) {
+        match expr {
+            Expr::Name(name) if name.ctx == rustpython_parser::ast::ExprContext::Load => {
+                self.escaped.push((name.id.to_string(), name.range()));
+            }
+            Expr::IfExp(if_exp) => {
+                self.escape(&if_exp.body);
+                self.escape(&if_exp.orelse);
+            }
+            Expr::BoolOp(bool_op) => bool_op.values.iter().for_each(|value| self.escape(value)),
+            Expr::NamedExpr(named) => self.escape(&named.value),
+            _ => {}
+        }
+    }
+
+    /// `alias = name`: `name` escapes only if the scope later calls or lets
+    /// `alias` escape. Order is not read, so this over-approximates.
+    fn alias(&mut self, alias: &str, value: &Expr) {
+        if let Expr::Name(name) = value {
+            self.aliases.push((alias.to_string(), name.id.to_string()));
+        }
+    }
+
+    fn finish(self) -> Vec<String> {
+        let mut refs: Vec<String> = self
+            .escaped
+            .iter()
+            .filter(|(name, range)| {
+                !self
+                    .shadows
+                    .iter()
+                    .any(|(scope, bound)| scope.contains_range(*range) && bound.contains(name))
+            })
+            .map(|(name, _)| name.clone())
+            .collect();
+        for (alias, name) in &self.aliases {
+            if self.called.contains(alias) || self.escaped.iter().any(|(held, _)| held == alias) {
+                refs.push(name.clone());
             }
         }
-        Expr::Name(name)
-            if name.ctx == rustpython_parser::ast::ExprContext::Load
-                && !callees.contains(&name.range()) =>
-        {
-            refs.push(name.id.to_string());
+        refs
+    }
+}
+
+/// Every statement of the scope that holds `statements`, nested blocks of
+/// compound statements included and nested definitions' bodies not.
+fn own_scope_statements(statements: &[Stmt], visit: &mut impl FnMut(&Stmt)) {
+    for stmt in statements {
+        visit(stmt);
+        match stmt {
+            Stmt::For(stmt) => {
+                own_scope_statements(&stmt.body, visit);
+                own_scope_statements(&stmt.orelse, visit);
+            }
+            Stmt::AsyncFor(stmt) => {
+                own_scope_statements(&stmt.body, visit);
+                own_scope_statements(&stmt.orelse, visit);
+            }
+            Stmt::While(stmt) => {
+                own_scope_statements(&stmt.body, visit);
+                own_scope_statements(&stmt.orelse, visit);
+            }
+            Stmt::If(stmt) => {
+                own_scope_statements(&stmt.body, visit);
+                own_scope_statements(&stmt.orelse, visit);
+            }
+            Stmt::With(stmt) => own_scope_statements(&stmt.body, visit),
+            Stmt::AsyncWith(stmt) => own_scope_statements(&stmt.body, visit),
+            Stmt::Match(stmt) => stmt
+                .cases
+                .iter()
+                .for_each(|case| own_scope_statements(&case.body, visit)),
+            Stmt::Try(stmt) => try_statements(
+                &[&stmt.body, &stmt.orelse, &stmt.finalbody],
+                &stmt.handlers,
+                visit,
+            ),
+            Stmt::TryStar(stmt) => try_statements(
+                &[&stmt.body, &stmt.orelse, &stmt.finalbody],
+                &stmt.handlers,
+                visit,
+            ),
+            _ => {}
         }
-        _ => {}
-    });
+    }
+}
+
+fn try_statements(
+    blocks: &[&Vec<Stmt>],
+    handlers: &[rustpython_parser::ast::ExceptHandler],
+    visit: &mut impl FnMut(&Stmt),
+) {
+    for block in blocks {
+        own_scope_statements(block, visit);
+    }
+    for handler in handlers {
+        let rustpython_parser::ast::ExceptHandler::ExceptHandler(handler) = handler;
+        own_scope_statements(&handler.body, visit);
+    }
 }
 
 /// Module-level names bound once, to a value that reads other names as values:
@@ -329,14 +522,10 @@ pub(super) fn module_value_tables(body: &[Stmt]) -> Vec<(String, Vec<String>)> {
         if bindings.iter().filter(|bound| **bound == name).count() != 1 {
             continue;
         }
-        let mut refs = Vec::new();
-        collect_value_refs(
-            &[Stmt::Expr(rustpython_parser::ast::StmtExpr {
-                range: value.range(),
-                value: Box::new(value.clone()),
-            })],
-            &mut refs,
-        );
+        let mut state = ValueRefs::default();
+        state.escape(value);
+        walk_expr(value, &mut |expr| state.visit(expr));
+        let mut refs = state.finish();
         refs.sort();
         refs.dedup();
         refs.truncate(MAX_CALLEES);
