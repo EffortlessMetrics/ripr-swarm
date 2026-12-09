@@ -1975,10 +1975,28 @@ fn classify_change_for_owner_inner<'a>(
                     owner.name
                 )
             }
-            _ => format!(
-                "Only heuristic Python test links were found for `{}`; verify the suggested test location or add a direct pytest or unittest call with an exact-value assertion.",
-                owner.name
-            ),
+            // #18015: a test that calls a same-module or cross-module caller of
+            // the owner reaches it by an established call chain, not by name
+            // proximity. The chain is reach evidence only: no assertion is
+            // graded through it, so the packet says that instead of calling
+            // the link heuristic.
+            _ => match related_candidates.iter().find(|candidate| {
+                matches!(
+                    candidate.relation,
+                    PythonRelationKind::HelperOwnerCall | PythonRelationKind::CrossModuleCallerCall
+                )
+            }) {
+                Some(entry) => {
+                    format!(
+                        "No related Python test calls `{}` directly; the established link reaches it only through helper calls (for example `{}`). ripr follows that call chain for reach but does not grade assertions through it (unsupported shape), so no related test is named as an observer of the changed value; add a direct pytest or unittest call to `{}` with an exact-value assertion.",
+                        owner.name, entry.test.name, owner.name
+                    )
+                }
+                None => format!(
+                    "Only heuristic Python test links were found for `{}`; verify the suggested test location or add a direct pytest or unittest call with an exact-value assertion.",
+                    owner.name
+                ),
+            },
         };
         (
             ExposureClass::WeaklyExposed,
