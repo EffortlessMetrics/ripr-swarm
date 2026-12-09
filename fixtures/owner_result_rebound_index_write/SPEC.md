@@ -26,7 +26,7 @@ owner's result (#17998; the scan drops a name any later non-read occurrence
 rewrites).
 
 ```expected-classes
-probe:src_lib.rs:return_value:7644a6ca -> weakly_exposed
+probe:src_lib.rs:return_value:005c012e -> weakly_exposed
 ```
 
 ## Must Not
