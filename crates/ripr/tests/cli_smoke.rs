@@ -18894,10 +18894,14 @@ fn init_agents_appends_marked_section_idempotently_and_never_clobbers() -> Resul
     // `--agents all` already writes `.cursor/mcp.json`, so the hint to add
     // `--agents cursor` is not offered.
     let first_stdout = String::from_utf8_lossy(&first.stdout);
+    // #17573: `--agents codex --mcp` writes Codex's project config.
     assert!(
-        first_stdout.contains("For Codex run `codex mcp add"),
+        first_stdout.contains("Codex reads `.codex/config.toml`"),
         "{first_stdout}"
     );
+    let codex_mcp =
+        std::fs::read_to_string(workspace.join(".codex/config.toml")).map_err(|e| e.to_string())?;
+    assert!(codex_mcp.contains("[mcp_servers.ripr]"), "{codex_mcp}");
     assert!(!first_stdout.contains("For Cursor add"), "{first_stdout}");
     // Fresh project config already gets client-specific hints.
     assert!(!first_stdout.contains("MCP is optional"), "{first_stdout}");
@@ -18939,6 +18943,11 @@ fn init_agents_appends_marked_section_idempotently_and_never_clobbers() -> Resul
         std::fs::read_to_string(workspace.join(".cursor/rules/ripr.mdc"))
             .map_err(|e| e.to_string())?,
         rule
+    );
+    assert_eq!(
+        std::fs::read_to_string(workspace.join(".codex/config.toml")).map_err(|e| e.to_string())?,
+        codex_mcp,
+        "a rerun must not change .codex/config.toml"
     );
 
     // Negative: an unterminated marker fails the whole run before any write.
