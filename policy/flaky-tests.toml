@@ -152,24 +152,24 @@ lane = "Rust-only feature lane"
 class = "wall-clock-growth"
 status = "open"
 issue = 11238
-timing_dependent = true
+timing_dependent = false
 first_seen = "2026-10-30"
-evidence = ["run 41107186754 (PR #11130)"]
+evidence = ["run 41107186754 (PR #11130)", "run 44715080418 (job 136217086545)"]
 symptom = "deep shared-start chains: growth exceeded 3x plus 10ms: 123 ms -> 421 ms, on a PR that does not touch the probe code."
-root_cause = "Wall-clock growth bound on a loaded shared runner; linearity of the algorithm is not yet confirmed. Migrate to an injected clock (assert_growth_with_clock) or operation counts."
+root_cause = "The guard compared elapsed batches, including fixture setup. On the November 20 retry the retained baseline produced 3.38x, while the two retry samples gave 2.38x. The shared-start guard now bounds sort-key reads, group visits and suffix characters for both fixtures."
 
 [[flake]]
 id = "added-run-start-growth"
 test = "analysis::diff::model::tests::added_run_start_on_a_long_run_is_bounded"
-lane = "Ripr Rust Small tests (shard 2 of 4)"
+lane = "Ripr Rust Small tests (native merge queue)"
 class = "wall-clock-growth"
 status = "open"
 issue = 11623
-timing_dependent = true
+timing_dependent = false
 first_seen = "2026-10-31"
-evidence = ["run 41196820723 (job 124530816935)", "run 41202084504 (job 124545969623)"]
-symptom = "Growth guard missed 3x plus 10ms by 8-23 ms at a stable ratio of about 3.1-3.2x on a PR that does not touch the code under test."
-root_cause = "The added_run_starts work is O(n log n) and shard membership changes contention; a real-time 3x bound is not deterministic. Migrate to an injected clock or operation counts."
+evidence = ["run 41196820723 (job 124530816935)", "run 41202084504 (job 124545969623)", "run 46507661002 (job 142163060279, unchanged model and timing-helper blobs)"]
+symptom = "The measured growth ratio exceeded the wall-clock bound on changes that did not touch the diff model."
+root_cause = "The on-runner elapsed-time ratio could fail on the same ordered-map implementation. The guard now measures producer visits and indexed lookup calls while preserving the long-run and boundary assertions."
 
 [[flake]]
 id = "ts-binding-names-wall-clock-bound"

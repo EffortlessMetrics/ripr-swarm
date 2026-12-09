@@ -46,7 +46,7 @@ Preview actionability
 
 Static exposure
   weakly_exposed (note, confidence 0.40)
-  Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; no related test reaches the changed owner. Preview score, not on the same scale as Rust confidence.
+  Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; the related-test link is heuristic only. Preview score, not on the same scale as Rust confidence.
 
 Evidence
   - reach weak: 1 related test(s) found for owner `applyDiscount`

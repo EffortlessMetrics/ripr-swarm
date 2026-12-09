@@ -133,6 +133,12 @@ pub(crate) struct ReplayOutcome {
 }
 
 pub(crate) fn run(args: &[String]) -> Result<(), String> {
+    if args.first().is_some_and(|arg| arg == "nextest-list") {
+        #[cfg(target_os = "linux")]
+        std::process::exit(crate::run::nextest_list::run(&args[1..]));
+        #[cfg(not(target_os = "linux"))]
+        return Err("native Nextest listing supervision requires Linux".to_string());
+    }
     let options = parse_run_args(args)?;
     let timeout = if options.package == RIPR_LIBTEST_PACKAGE {
         crate::run::tool_build_timeout()?

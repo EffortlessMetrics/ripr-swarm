@@ -25,12 +25,28 @@
 //!   relative (`./`, `../`) regular file inside the workspace root; an
 //!   inherited `baseUrl` stays anchored at the config that declares it, as
 //!   `tsc` does (#11204); an explicit `null` clears an inherited value.
-//!   `references`, package-name `extends`, bases outside the root or behind
+//!   Package-name `extends`, bases outside the root or behind
 //!   a symlinked file or directory, cycles, and missing targets fail closed,
 //!   except that an unfollowable base is ignored when the extending config
 //!   declares a non-null `baseUrl` and `paths` itself (a cycle never is). A
 //!   config that declares `paths` without `baseUrl` is not self-sufficient:
 //!   the base it cannot read could supply the `baseUrl` that anchors them.
+//! - `references` on the selected config are read one level deep. `tsc`
+//!   compiles each referenced project with its own options, so a referenced
+//!   config in the SAME directory (the Vite `tsconfig.app.json` /
+//!   `tsconfig.node.json` layout) is compiled as a sibling project with its
+//!   own map. Which project owns an importer (`include`/`files`) is not
+//!   modeled; instead a specifier resolves only when every project whose
+//!   `paths` claim it resolve it to the same file, and no project without a
+//!   claim would resolve it as a workspace package. A solution-style config
+//!   (`"files": []`, no `include`, no `extends`) compiles no file itself, so
+//!   its own `paths` are not a project. A referenced config in another
+//!   directory governs its own importers through the nearest-config walk
+//!   above and is not consulted here. A reference that is not a regular
+//!   in-root file, a malformed `references` value, or a sibling project that
+//!   cannot be compiled or has `references` of its own fails closed.
+//!   `references` on an `extends` base are ignored, as `tsc` never inherits
+//!   them.
 //! - Resolution succeeds ONLY when a specifier matches a SINGLE existing
 //!   workspace file (.ts/.tsx/.js/.jsx/.mts/.cts/.mjs/.cjs).
 //!   Zero or >1 matches → `None`.
@@ -58,6 +74,8 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use crate::analysis::disk_spelling::{DirNames, DiskSpelling};
+
 use serde::Deserialize;
 
 use super::bounded_read::read_config_capped;
@@ -68,11 +86,15 @@ use super::bounded_read::read_config_capped;
 #[serde(rename_all = "camelCase")]
 struct RawTsConfig {
     compiler_options: Option<RawCompilerOptions>,
-    // `extends` targets outside the supported relative in-root chain and
-    // `references` are never followed; their presence is detected here and
-    // fails closed downstream.
+    // `extends` targets outside the supported relative in-root chain are
+    // never followed; their presence is detected here and fails closed
+    // downstream.
     extends: Option<serde_json::Value>,
+    // Read for the selected config only ([`referenced_sibling_configs`]).
     references: Option<serde_json::Value>,
+    // Only whether this config compiles any file itself ([`is_solution_only`]).
+    files: Option<serde_json::Value>,
+    include: Option<serde_json::Value>,
 }
 
 #[derive(Deserialize)]
@@ -178,8 +200,17 @@ pub(crate) struct TsAliasMap {
     /// selected config and the bases its `extends` chain followed, minus any
     /// base whose own `paths` a later config replaced. Lexically normalized.
     /// A sibling such as `tsconfig.spec.json` or the unselected
-    /// `jsconfig.json` is never here (#12760).
+    /// `jsconfig.json` is never here (#12760). Includes the configs of every
+    /// entry in `referenced_projects`.
     modeled_configs: Vec<PathBuf>,
+    /// Same-directory projects the selected config `references`, each
+    /// compiled from its own config chain. Empty for a config without
+    /// such references; never nested.
+    referenced_projects: Vec<TsAliasMap>,
+    /// `true` for a solution-style config, which compiles no file itself:
+    /// its own entries above are then not a project, and only
+    /// `referenced_projects` answer.
+    solution_only: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -240,7 +271,7 @@ impl TsAliasUnresolveCause {
                 "add a compilerOptions.paths key matching this specifier for credit",
             ),
             Self::CandidateUnresolved => (
-                "the matched pattern's candidate did not resolve to exactly one in-root workspace file (zero or multiple files, an unsupported template, a target without a leading `./` in a config that sets no baseUrl, or an out-of-root candidate rejected before probing)",
+                "the matched pattern's candidate did not resolve to exactly one in-root workspace file (zero or multiple files, an unsupported template, a target without a leading `./` in a config that sets no baseUrl, referenced projects that map it differently, or an out-of-root candidate rejected before probing)",
                 "point the matched template at exactly one existing workspace file for credit (start it with `./` when the config sets no compilerOptions.baseUrl)",
             ),
         }
@@ -269,8 +300,8 @@ pub(crate) enum TsAliasMapLoadGap {
         config: &'static str,
         detail: String,
     },
-    /// The config uses `extends`/`references`, which single-hop resolution
-    /// deliberately does not follow. `config` names the loaded file.
+    /// The config uses an `extends`/`references` form resolution cannot
+    /// follow exactly. `config` names the loaded file.
     ExtendsUnsupported { config: &'static str },
     /// The config parsed but its chain sets neither `compilerOptions.paths`
     /// nor `compilerOptions.baseUrl`, so there is no alias to resolve.
@@ -305,7 +336,7 @@ impl TsAliasMapLoadGap {
             ),
             Self::ExtendsUnsupported { config } => (
                 format!(
-                    "the {config} at the workspace root uses an `extends`/`references` form alias resolution cannot follow exactly (package-name, symlinked or out-of-workspace base, cycle, missing target, or `references`)"
+                    "the {config} at the workspace root uses an `extends`/`references` form alias resolution cannot follow exactly (package-name, symlinked or out-of-workspace base, cycle, missing target, or a `references` entry that is not a readable config inside the workspace or names a project with `references` of its own)"
                 ),
                 format!(
                     "inline the extended compilerOptions.paths into the workspace-root {config} for credit; extends chains are followed only for relative bases inside the workspace that are regular files"
@@ -358,6 +389,10 @@ impl TsAliasMap {
         self.base_url.hash(&mut first);
         self.base_url_absolute.hash(&mut first);
         self.tsconfig_loaded.hash(&mut first);
+        self.solution_only.hash(&mut first);
+        for project in &self.referenced_projects {
+            project.cache_digest().hash(&mut first);
+        }
         self.templates_must_be_relative.hash(&mut first);
         self.directory_index.hash(&mut first);
         self.extensionless_search_unknown.hash(&mut first);
@@ -393,6 +428,10 @@ impl TsAliasMap {
             value.hash(&mut second);
         }
         self.tsconfig_loaded.hash(&mut second);
+        self.solution_only.hash(&mut second);
+        for project in &self.referenced_projects {
+            project.cache_digest().hash(&mut second);
+        }
         self.templates_must_be_relative.hash(&mut second);
         self.directory_index.hash(&mut second);
         self.extensionless_search_unknown.hash(&mut second);
@@ -445,7 +484,8 @@ impl TsAliasMap {
     /// conventional config (both `tsconfig.json` and `jsconfig.json` declaring
     /// is an unmodeled selection), or the config is unreadable, unparseable,
     /// uses an unsupported `extends`/`references` form, or has an unsafe
-    /// `baseUrl`. Workspace package names remain shared with the root map.
+    /// `baseUrl`. Same-directory projects the config `references` are
+    /// compiled with it. Workspace package names remain shared with the root map.
     pub(crate) fn nested_for(&self, config_dir: &Path) -> Result<Self, ()> {
         let declaring: Vec<PathBuf> = ["tsconfig.json", "jsconfig.json"]
             .iter()
@@ -504,9 +544,33 @@ impl TsAliasMap {
             && normalize_lexically(path).is_some_and(|path| self.modeled_configs.contains(&path))
     }
 
+    /// `true` when a `baseUrl` is in effect for this config or a project it
+    /// references. `tsc` then resolves a bare specifier no `paths` key
+    /// matches under that anchor, which this map does not model, so a caller
+    /// must not read "no key matches" as "names nothing in the workspace".
+    pub(crate) fn base_url_in_effect(&self) -> bool {
+        self.tsconfig_loaded
+            && (!self.templates_must_be_relative
+                || self
+                    .referenced_projects
+                    .iter()
+                    .any(|project| !project.templates_must_be_relative))
+    }
+
     /// `true` when this map has no entries (opt-out / parse-failure path).
     pub(crate) fn is_empty(&self) -> bool {
-        self.literal_entries.is_empty() && self.glob_entries.is_empty()
+        self.projects()
+            .all(|project| project.literal_entries.is_empty() && project.glob_entries.is_empty())
+    }
+
+    /// The projects whose `paths` can govern an importer of this config's
+    /// directory: the config itself unless it is solution-style, then each
+    /// same-directory project it references.
+    fn projects(&self) -> impl Iterator<Item = &TsAliasMap> {
+        (!self.solution_only)
+            .then_some(self)
+            .into_iter()
+            .chain(&self.referenced_projects)
     }
 
     /// `true` when `baseUrl` was absolute (or contained non-normal path
@@ -514,14 +578,14 @@ impl TsAliasMap {
     /// surfaces this as the named limitation
     /// `typescript_base_url_absolute_unsupported`.
     pub(crate) fn base_url_absolute(&self) -> bool {
-        self.base_url_absolute
+        self.projects().any(|project| project.base_url_absolute)
     }
 
     /// The typed fail-closed cause for a specifier that did not resolve,
     /// so the `typescript_path_alias_unresolved` advice can name the real
     /// reason instead of a generic message.
     pub(crate) fn unresolve_cause_for(&self, specifier: &str) -> TsAliasUnresolveCause {
-        if self.base_url_absolute {
+        if self.base_url_absolute() {
             return TsAliasUnresolveCause::BaseUrlAbsolute;
         }
         if self.is_empty() {
@@ -569,6 +633,12 @@ impl TsAliasMap {
     /// #12754 slice) consults this to withhold the root map when a nearer
     /// config owns the specifier's compilation unit.
     pub(crate) fn paths_key_matches(&self, specifier: &str) -> bool {
+        self.projects()
+            .any(|project| project.own_key_matches(specifier))
+    }
+
+    /// Whether this one project's own `paths` keys own `specifier`.
+    fn own_key_matches(&self, specifier: &str) -> bool {
         self.literal_entries.contains_key(specifier)
             || self
                 .glob_entries
@@ -576,8 +646,46 @@ impl TsAliasMap {
                 .any(|entry| match_glob(specifier, &entry.prefix, &entry.suffix).is_some())
     }
 
+    /// Resolve through every project that may own the importer. Project
+    /// membership (`include`/`files`) is not modeled, so the answer must not
+    /// depend on it: every project whose keys claim the specifier has to
+    /// name the same file, and a project without a claim must not be able to
+    /// resolve the specifier some other way.
     fn resolve_paths(&self, specifier: &str) -> Option<PathBuf> {
-        if self.is_empty() {
+        if self.referenced_projects.is_empty() && !self.solution_only {
+            return self.own_resolve_paths(specifier);
+        }
+        let mut agreed: Option<PathBuf> = None;
+        let mut unclaimed = false;
+        for project in self.projects() {
+            if !project.own_key_matches(specifier) {
+                // With a `baseUrl` in effect `tsc` tries the bare specifier
+                // under that anchor before anything else, so this project
+                // may name a different file unless nothing sits there.
+                if !project.templates_must_be_relative
+                    && !project.provably_absent(&strip_ts_ext(specifier))
+                {
+                    return None;
+                }
+                unclaimed = true;
+                continue;
+            }
+            let found = project.own_resolve_paths(specifier)?;
+            if agreed.as_ref().is_some_and(|previous| *previous != found) {
+                return None;
+            }
+            agreed = Some(found);
+        }
+        // A project with no matching key falls back to module resolution; a
+        // workspace package of that name is then a second, different answer.
+        if unclaimed && self.packages.names_package(specifier) {
+            return None;
+        }
+        agreed
+    }
+
+    fn own_resolve_paths(&self, specifier: &str) -> Option<PathBuf> {
+        if self.literal_entries.is_empty() && self.glob_entries.is_empty() {
             return None;
         }
 
@@ -700,7 +808,7 @@ impl TsAliasMap {
             // No such directory in any letter case: nothing can be in it.
             Listed::Absent => true,
             Listed::Unknown => false,
-            Listed::Names(names) => !names.lowered.keys().any(|name| {
+            Listed::Names(names) => !names.any_folded(|name| {
                 name.strip_prefix(stem)
                     .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
             }),
@@ -762,7 +870,7 @@ impl TsAliasMap {
             && self.root.join(&candidate).is_dir()
         {
             let inner = names_in(&self.root.join(&candidate))?;
-            if !inner.lowered.contains_key("package.json") {
+            if !inner.lists_folded("package.json") {
                 self.listed_files(&candidate, &inner, "index", &ALL[..4], &mut found)?;
             }
         }
@@ -886,7 +994,7 @@ const MAX_FALLBACK_PROBE_ENTRIES: usize = 50_000;
 /// - Neither file exists.
 /// - JSON parse error.
 /// - The chain sets neither `baseUrl` nor `paths`.
-/// - `references` present, or an `extends` form outside the supported
+/// - A `references` entry that cannot be read exactly, or an `extends` form outside the supported
 ///   relative in-root chain (package name, symlinked or out-of-root base,
 ///   cycle, missing target unless the config is self-sufficient, or deeper
 ///   than `MAX_EXTENDS_DEPTH`).
@@ -1086,7 +1194,7 @@ fn parse_raw_tsconfig(text: &str) -> Result<RawTsConfig, TsAliasMapBlocker> {
 /// `root` when the target is a regular file (not a symlink), up to
 /// [`MAX_EXTENDS_DEPTH`] hops; an inherited `baseUrl` stays anchored at its
 /// declaring config (#11204). Fail-closed as `ExtendsUnsupported` for
-/// `references`, a cycle, an over-deep chain, and any target this loader
+/// a cycle, an over-deep chain, and any target this loader
 /// cannot read exactly (package-name or `node_modules` base, a target outside
 /// `root`, a symlink, a missing, unreadable or invalid base) — EXCEPT when
 /// the extending config itself declares both `baseUrl` and `paths`: nothing
@@ -1156,10 +1264,9 @@ fn merge_chain_level(
     visited: &mut Vec<PathBuf>,
     depth: usize,
 ) -> Result<ChainOptions, TsAliasMapBlocker> {
+    // `references` are not inherited through `extends`, so a base's are
+    // irrelevant here; the selected config's are handled by `parse_alias_map`.
     let raw = parse_raw_tsconfig(text)?;
-    if raw.references.is_some() {
-        return Err(TsAliasMapBlocker::ExtendsUnsupported);
-    }
     let config_dir = config_path
         .parent()
         .ok_or(TsAliasMapBlocker::ExtendsUnsupported)?;
@@ -1338,12 +1445,110 @@ fn normalize_lexically(path: &Path) -> Option<PathBuf> {
     Some(out)
 }
 
+/// Maximum `references` entries read from the selected config.
+const MAX_REFERENCES: usize = 32;
+
 fn parse_alias_map(
     root: &Path,
     config_path: &Path,
     text: &str,
 ) -> Result<TsAliasMap, TsAliasMapBlocker> {
+    let raw = parse_raw_tsconfig(text)?;
+    let (mut map, own_declares) = compile_project(root, config_path, text)?;
+    let Some(references) = &raw.references else {
+        return own_declares
+            .then_some(map)
+            .ok_or(TsAliasMapBlocker::IncompleteConfig);
+    };
+    map.solution_only = is_solution_only(&raw);
+    let mut declares = own_declares && !map.solution_only;
+    for sibling in referenced_sibling_configs(root, config_path, references)? {
+        // Any sibling this loader cannot state exactly leaves the importer's
+        // project unknown, so the whole config is refused.
+        let unsupported = TsAliasMapBlocker::ExtendsUnsupported;
+        let Ok(sibling_text) = read_config_capped(&sibling) else {
+            return Err(unsupported);
+        };
+        match parse_raw_tsconfig(&sibling_text) {
+            Ok(sibling_raw) if sibling_raw.references.is_none() => {}
+            _ => return Err(unsupported),
+        }
+        let Ok((project, project_declares)) = compile_project(root, &sibling, &sibling_text) else {
+            return Err(unsupported);
+        };
+        declares |= project_declares;
+        map.modeled_configs
+            .extend(project.modeled_configs.iter().cloned());
+        map.referenced_projects.push(project);
+    }
+    declares
+        .then_some(map)
+        .ok_or(TsAliasMapBlocker::IncompleteConfig)
+}
+
+/// `true` for a solution-style config: `"files": []` with no `include`
+/// entries, which compiles no file itself. A config with `extends` could
+/// inherit `include`, so it is treated as compiling files; that only adds a
+/// project that must agree.
+fn is_solution_only(raw: &RawTsConfig) -> bool {
+    let empty_array = |value: &serde_json::Value| value.as_array().is_some_and(Vec::is_empty);
+    raw.extends.is_none()
+        && raw.files.as_ref().is_some_and(empty_array)
+        && raw.include.as_ref().is_none_or(empty_array)
+}
+
+/// The same-directory configs `references` names, lexically normalized.
+///
+/// `tsc` reads `path` as a config file when it ends in `.json` and as a
+/// directory holding `tsconfig.json` otherwise. Every entry must name a
+/// regular, non-symlinked file inside `root`, or the whole value is refused:
+/// an entry this loader cannot read is a project it cannot rule out. Entries
+/// in other directories are checked and then left to the nearest-config walk.
+fn referenced_sibling_configs(
+    root: &Path,
+    config_path: &Path,
+    references: &serde_json::Value,
+) -> Result<Vec<PathBuf>, TsAliasMapBlocker> {
+    let unsupported = || TsAliasMapBlocker::ExtendsUnsupported;
+    let items = references.as_array().ok_or_else(unsupported)?;
+    if items.len() > MAX_REFERENCES {
+        return Err(unsupported());
+    }
+    let root = normalize_lexically(root).ok_or_else(unsupported)?;
+    let config_path = normalize_lexically(config_path).ok_or_else(unsupported)?;
+    let config_dir = config_path.parent().ok_or_else(unsupported)?;
+    let mut siblings: Vec<PathBuf> = Vec::new();
+    for item in items {
+        let path = item
+            .get("path")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(unsupported)?;
+        let named = normalize_lexically(&config_dir.join(path)).ok_or_else(unsupported)?;
+        let target = if path.ends_with(".json") {
+            named
+        } else {
+            named.join("tsconfig.json")
+        };
+        if target == config_path || !regular_file_without_symlinks(&root, &target) {
+            return Err(unsupported());
+        }
+        if target.parent() == Some(config_dir) && !siblings.contains(&target) {
+            siblings.push(target);
+        }
+    }
+    Ok(siblings)
+}
+
+/// Compile one config's own alias map from its `extends` chain, ignoring
+/// `references`. The flag is `false` when the chain sets neither `baseUrl`
+/// nor `paths`: the map is then empty and anchored at the config directory.
+fn compile_project(
+    root: &Path,
+    config_path: &Path,
+    text: &str,
+) -> Result<(TsAliasMap, bool), TsAliasMapBlocker> {
     let merged = merge_compiler_options(root, config_path, text, &mut Vec::new(), 0)?;
+    let declares = merged.base_url.is_some() || merged.paths.is_some();
     // With no effective `baseUrl`, `tsc` resolves each template against the
     // directory of the config that declares `paths`, and rejects a template
     // that is not relative (TS5090). Such a template keeps its key below as a
@@ -1353,9 +1558,10 @@ fn parse_alias_map(
         .paths
         .as_ref()
         .and_then(|declared| declared.config.parent().map(Path::to_path_buf));
+    let own_dir = config_path.parent().map(Path::to_path_buf);
     let (declaring_dir, raw_base_url) = merged
         .base_url
-        .or_else(|| paths_dir.map(|dir| (dir, ".".to_string())))
+        .or_else(|| paths_dir.or(own_dir).map(|dir| (dir, ".".to_string())))
         .ok_or(TsAliasMapBlocker::IncompleteConfig)?;
     let paths = merged
         .paths
@@ -1443,12 +1649,14 @@ fn parse_alias_map(
         parent_digest: None,
         nested_configs: 0,
         modeled_configs: merged.modeled_configs,
+        referenced_projects: Vec::new(),
+        solution_only: false,
     };
     match map.fallback_probe_fingerprint() {
         Some(fingerprint) => map.fallback_probe = fingerprint,
         None => map.fallback_withheld = true,
     }
-    Ok(map)
+    Ok((map, declares))
 }
 
 /// `tsc`'s `pathIsRelative`: `.`, `..`, or a `./` / `../` prefix.
@@ -1695,38 +1903,6 @@ pub(super) fn strip_jsonc(text: &str) -> Result<String, &'static str> {
     Ok(out)
 }
 
-/// How a root-relative path is spelled on disk, read from directory
-/// listings so the answer does not depend on the host's case sensitivity.
-#[derive(Debug, PartialEq, Eq, Hash)]
-enum DiskSpelling {
-    /// Every component is listed in exactly this spelling.
-    Exact,
-    /// Some component is listed only in another letter case.
-    CaseVariant,
-    /// Some component is listed in no letter case.
-    Absent,
-    /// A directory on the way could not be listed.
-    Unknown,
-}
-
-/// One directory's entry names.
-#[derive(Debug, Default)]
-pub(crate) struct DirNames {
-    exact: std::collections::HashSet<String>,
-    /// Lowercased name → how many entries fold to it.
-    lowered: HashMap<String, usize>,
-}
-
-impl DirNames {
-    /// Whether `name` is listed in exactly this spelling. `None` when an
-    /// entry differing only in letter case is listed, with or without it.
-    fn spells(&self, name: &str) -> Option<bool> {
-        let exact = self.exact.contains(name);
-        let folded = self.lowered.get(&name.to_lowercase()).copied().unwrap_or(0);
-        (folded == usize::from(exact)).then_some(exact)
-    }
-}
-
 /// What a directory holds, located by listings rather than by asking the
 /// host to open a spelling it may fold.
 enum Listed {
@@ -1746,39 +1922,14 @@ enum Listed {
 /// read it.
 fn names_in(dir: &Path) -> Option<std::sync::Arc<DirNames>> {
     super::related_tests::run_cached_directory_listing(dir, || {
-        let mut names = DirNames::default();
-        for entry in std::fs::read_dir(dir).ok()? {
-            let name = entry.ok()?.file_name().to_string_lossy().into_owned();
-            *names.lowered.entry(name.to_lowercase()).or_default() += 1;
-            names.exact.insert(name);
-        }
-        Some(std::sync::Arc::new(names))
+        DirNames::read(dir).map(std::sync::Arc::new)
     })
 }
 
+/// How `relative` is spelled under `root`, through the run's cached
+/// listings (#16385).
 fn on_disk_spelling(root: &Path, relative: &Path) -> DiskSpelling {
-    use std::path::Component;
-    let mut current = root.to_path_buf();
-    for component in relative.components() {
-        let name = match component {
-            Component::CurDir => continue,
-            Component::Normal(name) => name,
-            _ => return DiskSpelling::Unknown,
-        };
-        let Some(names) = names_in(&current) else {
-            return DiskSpelling::Unknown;
-        };
-        let name = name.to_string_lossy();
-        if !names.exact.contains(name.as_ref()) {
-            return if names.lowered.contains_key(&name.to_lowercase()) {
-                DiskSpelling::CaseVariant
-            } else {
-                DiskSpelling::Absent
-            };
-        }
-        current.push(name.as_ref());
-    }
-    DiskSpelling::Exact
+    crate::analysis::disk_spelling::spelling_with(root, relative, names_in)
 }
 
 fn list_exact(root: &Path, dir: &Path) -> Listed {
@@ -1833,35 +1984,62 @@ pub(crate) fn nested_configs_fingerprint(root: &Path, files: &[PathBuf]) -> Opti
                 continue;
             };
             text.hash(&mut hasher);
-            // Hash the merged chain too: an edit to a followed
-            // `extends` base changes resolution without touching `text`.
-            match merge_compiler_options(root, &path, &text, &mut Vec::new(), 0) {
-                Ok(merged) => {
-                    merged.base_url.hash(&mut hasher);
-                    merged.directory_index.hash(&mut hasher);
-                    merged.extensionless_search_unknown.hash(&mut hasher);
-                    // A nested map's fallback listings move its answers
-                    // without touching any config text.
-                    if let Ok(map) = parse_alias_map(root, &path, &text) {
-                        map.fallback_probe.hash(&mut hasher);
-                        map.fallback_withheld.hash(&mut hasher);
+            // A same-directory project the config references resolves its
+            // importers, so its text and chain move the digest too.
+            let siblings = parse_raw_tsconfig(&text)
+                .ok()
+                .and_then(|raw| raw.references)
+                .and_then(|references| referenced_sibling_configs(root, &path, &references).ok())
+                .unwrap_or_default();
+            for sibling in siblings {
+                sibling.hash(&mut hasher);
+                match read_config_capped(&sibling) {
+                    Ok(sibling_text) => {
+                        sibling_text.hash(&mut hasher);
+                        hash_merged_chain(root, &sibling, &sibling_text, &mut hasher);
                     }
-                    // The declaring config anchors the templates when no
-                    // `baseUrl` is in effect (#12760).
-                    let (declared_in, entries) = match merged.paths {
-                        Some(declared) => (Some(declared.config), declared.entries),
-                        None => (None, HashMap::new()),
-                    };
-                    declared_in.hash(&mut hasher);
-                    let mut paths: Vec<_> = entries.into_iter().collect();
-                    paths.sort();
-                    paths.hash(&mut hasher);
+                    Err(_read_err) => "unreadable".hash(&mut hasher),
                 }
-                Err(_blocker) => "unmodeled".hash(&mut hasher),
             }
+            hash_merged_chain(root, &path, &text, &mut hasher);
         }
     }
     found.then(|| hasher.finish())
+}
+
+/// Hash the merged `extends` chain of one config: an edit to a followed base
+/// changes resolution without touching the config's own text.
+fn hash_merged_chain(
+    root: &Path,
+    path: &Path,
+    text: &str,
+    hasher: &mut std::collections::hash_map::DefaultHasher,
+) {
+    use std::hash::Hash;
+    match merge_compiler_options(root, path, text, &mut Vec::new(), 0) {
+        Ok(merged) => {
+            merged.base_url.hash(hasher);
+            merged.directory_index.hash(hasher);
+            merged.extensionless_search_unknown.hash(hasher);
+            // A map's fallback listings move its answers without touching
+            // any config text.
+            if let Ok((map, _declares)) = compile_project(root, path, text) {
+                map.fallback_probe.hash(hasher);
+                map.fallback_withheld.hash(hasher);
+            }
+            // The declaring config anchors the templates when no `baseUrl`
+            // is in effect (#12760).
+            let (declared_in, entries) = match merged.paths {
+                Some(declared) => (Some(declared.config), declared.entries),
+                None => (None, HashMap::new()),
+            };
+            declared_in.hash(hasher);
+            let mut paths: Vec<_> = entries.into_iter().collect();
+            paths.sort();
+            paths.hash(hasher);
+        }
+        Err(_blocker) => "unmodeled".hash(hasher),
+    }
 }
 
 /// Whether the paths-owning config(s) in `config_dir` may claim `specifier`
@@ -1913,7 +2091,12 @@ pub(crate) fn package_config_claims(root: &Path, config_dir: &Path, specifier: &
 /// unresolved instead). An `extends`-only config that parses but whose chain
 /// declares no followable `paths` (package-name, symlinked or out-of-root
 /// base, cycle) does NOT claim ownership, so today's root fallback is kept for it (#12754).
+/// A config also owns `paths` when a same-directory project it `references` does.
 pub(crate) fn config_file_owns_paths(root: &Path, path: &Path) -> bool {
+    config_owns_paths(root, path, true)
+}
+
+fn config_owns_paths(root: &Path, path: &Path, follow_references: bool) -> bool {
     let Ok(text) = read_config_capped(path) else {
         return true;
     };
@@ -1934,6 +2117,17 @@ pub(crate) fn config_file_owns_paths(root: &Path, path: &Path) -> bool {
         || (raw.extends.is_some()
             && merge_compiler_options(root, path, &text, &mut Vec::new(), 0)
                 .is_ok_and(|merged| merged.paths.is_some()))
+        // A same-directory project it references owns `paths` for the
+        // importers here. Unreadable `references` keep the root fallback, as
+        // an unfollowable `extends` does.
+        || (follow_references
+            && raw.references.as_ref().is_some_and(|references| {
+                referenced_sibling_configs(root, path, references).is_ok_and(|siblings| {
+                    siblings
+                        .iter()
+                        .any(|sibling| config_owns_paths(root, sibling, false))
+                })
+            }))
 }
 
 /// Strip the file extension from a path string, preserving the rest.

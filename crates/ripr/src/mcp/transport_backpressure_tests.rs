@@ -672,3 +672,49 @@ async fn refresh_written_after_the_attempt_ended_is_not_marked() -> Result<(), S
         _ => Err("a refresh written after the attempt ended was marked or not admitted".into()),
     }
 }
+
+/// A client can issue its next refresh after reading the first reply, while
+/// the transport still owns the first ID. A real successor opens admission
+/// for a ping after that flush. A marked repeat must keep the ping behind it.
+#[tokio::test]
+async fn predecessor_reply_preserves_the_successor_refresh_role() -> Result<(), String> {
+    for prior_attempt_running in [false, true] {
+        let mut transport = refresh_lane_transport(
+            b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"ripr_refresh\",\"arguments\":{}}}\n\
+{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"ripr_refresh\",\"arguments\":{}}}\n\
+{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\"}\n",
+        );
+        require_request(&mut transport, 1).await?;
+        transport
+            .attempt_running
+            .store(prior_attempt_running, Ordering::SeqCst);
+        let Ok(Some(ClientJsonRpcMessage::Request(second))) =
+            tokio::time::timeout(Duration::from_secs(5), transport.receive()).await
+        else {
+            return Err("successor refresh was not admitted".into());
+        };
+        assert_eq!(second.id, rmcp::model::RequestId::Number(2));
+        assert_eq!(
+            second
+                .request
+                .extensions()
+                .get::<BesideRunningRefresh>()
+                .is_some(),
+            prior_attempt_running,
+        );
+        require_pending(&mut transport).await?;
+        transport.send(reply(1)).await.map_err(|e| e.to_string())?;
+        if prior_attempt_running {
+            require_pending(&mut transport).await?;
+            transport.send(reply(2)).await.map_err(|e| e.to_string())?;
+            require_request(&mut transport, 3).await?;
+        } else {
+            require_request(&mut transport, 3).await?;
+            transport.send(reply(2)).await.map_err(|e| e.to_string())?;
+            require_pending(&mut transport).await?;
+        }
+        transport.send(reply(3)).await.map_err(|e| e.to_string())?;
+        require_end_of_input(&mut transport).await?;
+    }
+    Ok(())
+}

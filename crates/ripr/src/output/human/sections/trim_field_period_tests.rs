@@ -1,0 +1,20 @@
+use super::trim_field_period;
+
+#[test]
+fn strips_a_single_trailing_period() {
+    assert_eq!(
+        trim_field_period("add a co-located test so an assertion can notice if it is wrong."),
+        "add a co-located test so an assertion can notice if it is wrong"
+    );
+}
+
+#[test]
+fn keeps_ellipsis_and_abbreviation_dots() {
+    // Gemini review on #8096: trim_end_matches('.') also ate ellipses.
+    assert_eq!(
+        trim_field_period("TypeScript preview advisory: ..."),
+        "TypeScript preview advisory: ..."
+    );
+    assert_eq!(trim_field_period("ends with two.."), "ends with two..");
+    assert_eq!(trim_field_period("no period"), "no period");
+}

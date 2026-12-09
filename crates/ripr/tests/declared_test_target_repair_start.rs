@@ -130,7 +130,7 @@ impl Repo {
         if !screen.contains(&surface) {
             return Err(format!("repair must name `{surface}`:\n{screen}"));
         }
-        let step = format!("edit one test file: {shown_path} ");
+        let step = format!(" to {shown_path}; leave production code and existing tests unchanged");
         if !screen.contains(&step) {
             return Err(format!("repair must say `{step}`:\n{screen}"));
         }

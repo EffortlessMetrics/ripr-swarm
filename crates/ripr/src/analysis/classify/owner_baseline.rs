@@ -53,6 +53,7 @@ pub(in crate::analysis) fn sole_line_owner_baseline(
         ProbeFamily::Predicate | ProbeFamily::ReturnValue
     ) || matches!(owner.impl_context, FunctionImplContext::Unknown)
         || tests.is_empty()
+        || super::owner_uses_rebound_integer_name(owner, index)
     {
         return None;
     }

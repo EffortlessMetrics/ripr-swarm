@@ -85,33 +85,52 @@ fn added_run_start_work_is_bounded() {
 }
 
 #[test]
-fn added_run_start_on_a_long_run_is_bounded() {
-    // One contiguous added run: the start map is built once and every
-    // lookup is log time. The previous walk scanned every added line at
-    // every step of the run, once per call, so doubling the run
-    // quadrupled the time instead of roughly doubling it. Hosted
-    // runners measured 10k -> 20k at about 3.4x for this O(n log n) build
-    // (#11238; cause not established), so the guard now compares 1k -> 2k.
-    crate::testing::scale::assert_growth_within("added run starts", 1_000, 2_000, 3, |n| {
+fn added_run_start_on_a_long_run_is_bounded() -> Result<(), String> {
+    // Build the index once and query every line. Count explicit visits and
+    // lookups so a repeated scan fails independently of runner scheduling.
+    for n in [1_000, 2_000] {
         let changed = ChangedFile {
             path: PathBuf::from("src/long.rs"),
             added_lines: (1..=n).map(|i| line(i, i, "x();")).collect(),
             removed_lines: Vec::new(),
         };
+        RUN_WORK.set(Some(0));
         let starts = changed.added_run_starts();
-        assert_eq!(starts.len(), n);
-        for i in 1..=n {
-            assert_eq!(starts.get(&i).copied(), Some(1));
-            assert_eq!(ChangedFile::added_run_start_from(&starts, i), 1);
+        let wrong_line = (1..=n).find(|&i| {
+            starts.get(&i).copied() != Some(1) || ChangedFile::added_run_start_from(&starts, i) != 1
+        });
+        let after_run = ChangedFile::added_run_start_from(&starts, n + 1);
+        let work = RUN_WORK
+            .replace(None)
+            .ok_or("missing added-run work count")?;
+        if starts.len() != n || wrong_line.is_some() {
+            return Err(format!(
+                "{n}-line run has {} entries, first wrong line {wrong_line:?}",
+                starts.len()
+            ));
         }
-        assert_eq!(changed.added_run_start(n), 1);
-        assert_eq!(changed.added_run_start(1), 1);
+        if !(n..=4 * n + 1).contains(&work) {
+            return Err(format!(
+                "{n}-line run exceeded its work bound: {work} visits"
+            ));
+        }
         // Walking back from the first line after the run still lands at
         // the run start; a further gap does not.
-        assert_eq!(ChangedFile::added_run_start_from(&starts, n + 1), 1);
-        assert_eq!(changed.added_run_start(n + 2), n + 2);
-        assert_eq!(changed.added_run_start(0), 0);
-    });
+        for (line, actual, expected) in [
+            (n, changed.added_run_start(n), 1),
+            (1, changed.added_run_start(1), 1),
+            (n + 1, after_run, 1),
+            (n + 2, changed.added_run_start(n + 2), n + 2),
+            (0, changed.added_run_start(0), 0),
+        ] {
+            if actual != expected {
+                return Err(format!(
+                    "{n}-line run, line {line}: expected {expected}, got {actual}"
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 #[test]

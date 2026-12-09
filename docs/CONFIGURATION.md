@@ -232,8 +232,9 @@ directly inside a child directory such as `web/`. `ripr doctor` uses a looser
 check (a bare `package.json`, `.d.ts` files, or JavaScript also count), so it
 can still suggest TypeScript after `init`; enable it by hand if that fits.
 Review the list before committing. With `--ci github`, `ripr init` also writes
-a non-blocking GitHub Actions workflow for pilot/report/agent artifacts and optional SARIF
-rendering/upload. It does not run mutation
+a non-blocking GitHub Actions workflow that builds the PR evidence packet,
+writes an advisory job summary and optional review comments, uploads the
+report artifacts, and optionally renders and uploads SARIF. It does not run mutation
 testing, enable CI blocking policy, or unlock basic CLI usefulness.
 
 ```text
@@ -266,7 +267,7 @@ remains but its executable refresh command is omitted.
 | Flag | Default | Notes |
 | --- | --- | --- |
 | `--root PATH` | current directory | Workspace root where `ripr.toml` should be written. |
-| `--ci github` | _(off)_ | Also write `.github/workflows/ripr.yml`. The workflow installs `ripr`, runs `ripr pilot`, uploads pilot/report/agent artifacts, writes repo badge JSON, optionally renders and uploads SARIF when `RIPR_UPLOAD_SARIF` is true, and uses `continue-on-error` so the default path is advisory. |
+| `--ci github\|gitlab` | _(off)_ | Also write `.github/workflows/ripr.yml`. The workflow installs `ripr` through the `ripr-check` action (`install-only`), runs `ripr reports ci-packet` for the PR evidence packet, publishes a summary comment (and inline comments when `RIPR_COMMENT_MODE=inline`), writes `ripr reports ci-summary` to the job summary, uploads the `target/ripr` and `target/ci` report artifacts, renders and uploads diff or repo SARIF while `RIPR_UPLOAD_SARIF` is true, and uses `continue-on-error` so the default path is advisory. A development build pins the last published release; if that is 0.10.0, which has no `reports ci-packet`, the workflow fails (see [CI first hour](QUICKSTART.md#ci-first-hour)). `--ci gitlab` writes `.gitlab-ci.yml` with a merge-request check and review-comments flow instead. |
 | `--mcp` | _(off)_ | Also add the `ripr` MCP server to `.mcp.json` (Claude Code project config). Other servers in an existing file are kept; an existing `ripr` entry is kept unless `--force`; a symlink or a file that is not a JSON object is refused. The file is rewritten with sorted keys. Like `--ci`, `--mcp` keeps an existing `ripr.toml`. Codex config is user-global and is never written: `init` prints the `codex mcp add` command instead. |
 | `--agents TARGET` | _(off)_ | Also add the short ripr loop (find a gap, write a test, verify, with an explicit done and stop rule) for a coding agent: `claude` writes `CLAUDE.md`, `codex` writes `AGENTS.md`, `cursor` writes `.cursor/rules/ripr.mdc`, `all` writes all three; repeatable. The text sits in a `<!-- ripr:agents:begin -->` / `<!-- ripr:agents:end -->` section appended to an existing file, so your other content is never touched; a rerun changes nothing, an edited section is kept unless `--force` refreshes it, and a symlink, a non-UTF-8 file or an unterminated marker is refused. Like `--ci` and `--mcp`, `--agents` keeps an existing `ripr.toml`. With `cursor`, `--mcp` also merges the `ripr` server into `.cursor/mcp.json`. See [Agent quickstart](AGENT_QUICKSTART.md). |
 | `--dry-run` | _(off)_ | Preview the run without writing. Prints a plan naming each target path and what would happen to it (`create`, `overwrite`, `leave existing`), then the body of each file that would be written. |
@@ -1250,8 +1251,9 @@ The `badge-plus-*` and `repo-badge-plus-*` formats read
 neutral "needs test-efficiency" badge and warns on stderr. See
 [Badge adoption](BADGE_ADOPTION.md).
 
-The `context` command does not accept `--format`; its output is always
-JSON-shaped, and `--json` is accepted for parity with `check`.
+The `context` command's output is always JSON: `--json` and `--format json`
+are accepted for parity with `check`, and `--format json-compact` removes JSON
+whitespace. Any other `--format` value is a usage error (exit 2).
 
 ## `ripr.toml`
 
@@ -1386,6 +1388,13 @@ SARIF finding result levels, the `severity` field of `ripr context` packets,
 `warning`, and `note`. Use suppressions for accepted debt; Finding severities
 cannot be `off`.
 
+`warning` is the only stronger level. `info` and `note` render the same way
+everywhere a level is shown: a GitHub `notice` annotation, a SARIF `note`
+result and an LSP Information diagnostic. The configured word itself is still
+printed in human output and JSON `severity`; human output shows a configured
+`warning` as `note` for base-side evidence or an unconfirmed test link. In
+`ripr agent brief` seam ordering, `info` sorts ahead of `note`.
+
 | Key | Default |
 | --- | --- |
 | `exposed` | `info` |
@@ -1401,7 +1410,8 @@ cannot be `off`.
 Seam severities apply to LSP seam diagnostics, SARIF seam results, the seam
 `severity` field in `review-comments` output, and agent results: agent-brief
 seam selection and its `severity` field, `ripr agent start` and `ripr agent
-card`. Valid values are `off`, `info`, `warning`, and `note`. A class set to `off` publishes no LSP diagnostic or SARIF result and is
+card`. Valid values are `off`, `info`, `warning`, and `note`; as for findings,
+`info` and `note` give the same LSP and SARIF level. A class set to `off` publishes no LSP diagnostic or SARIF result and is
 left out of agent results with the omission reason named (agent start and agent
 card refuse it); `review-comments` output still lists it, labelled `off`.
 `ripr check` findings use `[severity.findings]`.
@@ -1443,7 +1453,7 @@ card refuse it); `review-comments` output still lists it, labelled `off`.
 
 | Key | Type | Default | Effect |
 | --- | --- | --- | --- |
-| `enabled` | array of strings | `["rust"]` when a `ripr.toml` is found; with no `ripr.toml` (at the root or any ancestor up to the repository boundary), `["rust", "python"]` when Python project markers (`pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt`, `pytest.ini`, `tox.ini`, `noxfile.py`) or detectable non-generated `.py` files under root `src/` or `tests/` are found, plus `typescript` when a `tsconfig.json`, `jsconfig.json`, `deno.json` or `deno.jsonc` (a Deno project, with or without a `package.json`), or detectable non-generated, non-declaration `.ts`, `.tsx`, `.mts` or `.cts` files under `src/` or `tests/`, are found at the root, in a directory one level below it, or in a `packages/*`, `apps/*`, `libs/*` or `libraries/*` package (vendored and excluded directories never count; below the root, hidden directories do not count either; `package.json` alone, or tooling config files such as `eslint.config.js`, does not select it; a root with a `package.json` and JavaScript or TypeScript source at the root or under `src/`, `test/` or `tests/` does, including beside a Python project, and so does a `packages/*`, `apps/*`, `libs/*` or `libraries/*` package shaped that way, which is how a JavaScript-only workspace is selected; beside a `Cargo.toml`, only the root and `src/` count, because Rust `tests/` hold integration tests and fixtures). Create a `ripr.toml` with `enabled = ["rust"]` to keep Python preview off, and TypeScript preview off too. | Language adapters the analysis pipeline will dispatch to. Valid values: `rust`, `typescript`, `javascript` (alias for `typescript`; listing both is a duplicate), `python`, `perl`. Unknown values and duplicate entries are rejected. TypeScript covers `.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, and `.cjs`; Python covers `.py`. Perl consumes externally-produced `ripr-perl-facts-v1` packets and does not parse Perl source directly. Supply one with `--perl-facts <path>`, or configure a managed exporter under `[perl]`; without a packet or available exporter, Perl analysis is unavailable. `perl` is accepted only by a ripr built with Cargo feature `lang-perl`; default builds reject it at config load. Rust remains the reference adapter and the only adapter that may be `stable` per [RIPR-SPEC-0026](specs/RIPR-SPEC-0026-language-adapter-contract.md); TypeScript, Python, and Perl remain preview adapters. See [Support Tiers](status/SUPPORT_TIERS.md) and Campaign 31, #1379. |
+| `enabled` | array of strings | `["rust"]`, plus detected preview languages whenever no `enabled` list is set: with no `ripr.toml` (at the root or any ancestor up to the repository boundary), or a `ripr.toml` that does not set `enabled` (for example one that only tunes severities), `["rust", "python"]` when Python project markers (`pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt`, `pytest.ini`, `tox.ini`, `noxfile.py`) or detectable non-generated `.py` files under root `src/` or `tests/` are found, plus `typescript` when a `tsconfig.json`, `jsconfig.json`, `deno.json` or `deno.jsonc` (a Deno project, with or without a `package.json`), or detectable non-generated, non-declaration `.ts`, `.tsx`, `.mts` or `.cts` files under `src/` or `tests/`, are found at the root, in a directory one level below it, or in a `packages/*`, `apps/*`, `libs/*` or `libraries/*` package (vendored and excluded directories never count; below the root, hidden directories do not count either; `package.json` alone, or tooling config files such as `eslint.config.js`, does not select it; a root with a `package.json` and JavaScript or TypeScript source at the root or under `src/`, `test/` or `tests/` does, including beside a Python project, and so does a `packages/*`, `apps/*`, `libs/*` or `libraries/*` package shaped that way, which is how a JavaScript-only workspace is selected; beside a `Cargo.toml`, only the root and `src/` count, because Rust `tests/` hold integration tests and fixtures). Set `enabled = ["rust"]` in `ripr.toml` to keep Python preview off, and TypeScript preview off too; an explicit `enabled` list replaces detection. | Language adapters the analysis pipeline will dispatch to. Valid values: `rust`, `typescript`, `javascript` (alias for `typescript`; listing both is a duplicate), `python`, `perl`. Unknown values and duplicate entries are rejected. TypeScript covers `.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, and `.cjs`; Python covers `.py`. Perl consumes externally-produced `ripr-perl-facts-v1` packets and does not parse Perl source directly. Supply one with `--perl-facts <path>`, or configure a managed exporter under `[perl]`; without a packet or available exporter, Perl analysis is unavailable. `perl` is accepted only by a ripr built with Cargo feature `lang-perl`; default builds reject it at config load. Rust remains the reference adapter and the only adapter that may be `stable` per [RIPR-SPEC-0026](specs/RIPR-SPEC-0026-language-adapter-contract.md); TypeScript, Python, and Perl remain preview adapters. See [Support Tiers](status/SUPPORT_TIERS.md) and Campaign 31, #1379. |
 
 `[languages.rust]` configures the stable Rust adapter:
 
@@ -1700,7 +1710,7 @@ other modes:    LSP initializationOptions  >  ripr.toml  >  CheckInput::default(
   resolves the server.
 - [Language adapter preview workflow](LANGUAGE_ADAPTER_PREVIEW.md) — how to
   enable and interpret TypeScript/JavaScript and Python (both marker-auto
-  when no `ripr.toml` exists; opt out with `enabled = ["rust"]`) evidence.
+  unless `ripr.toml` sets an `enabled` list; opt out with `enabled = ["rust"]`) evidence.
 - [Roadmap](ROADMAP.md) and
   [Implementation plan](IMPLEMENTATION_PLAN.md) — when the `ripr.toml`
   loader and the bounded-graph keys are expected to land.

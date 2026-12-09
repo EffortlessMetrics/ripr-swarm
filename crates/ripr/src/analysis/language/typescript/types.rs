@@ -183,6 +183,17 @@ pub(crate) struct TypeScriptBarrelNamespaceMember {
     pub(crate) name: String,
 }
 
+/// A module one binding in a test file can reach through the workspace's
+/// re-export graph (a barrel), not by naming the module itself (#14083 A4).
+/// `local` is the import's local name, or `None` for a dynamic load
+/// (`require('../src')`, `import('../src')`) that has no import record.
+/// `module` is a normalized module path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TypeScriptBarrelReach {
+    pub(crate) local: Option<String>,
+    pub(crate) module: String,
+}
+
 /// Test block extracted from a TypeScript / JavaScript test file.
 ///
 /// Covers syntax-first Jest/Vitest `test('name', fn)`, `it('name', fn)`,
@@ -215,6 +226,9 @@ pub(crate) struct TypeScriptTest {
     /// file. Used only to map relative named or namespace imports back to a
     /// source owner before considering alias calls related.
     pub(crate) imports_in_file: Shared<TypeScriptImport>,
+    /// Explicitly erased import locals cannot supply a callable for repair.
+    #[serde(default)]
+    pub(crate) type_only_import_locals: Shared<String>,
     /// Imported roots whose whole-file uses can rebind, mutate or escape
     /// their member value. Rule 15 cannot infer enum identity through them.
     pub(crate) unstable_member_roots_in_file: Shared<String>,
@@ -249,6 +263,13 @@ pub(crate) struct TypeScriptTest {
     /// `ReExportIndex::record_barrel_namespace_members`; never persisted.
     #[serde(skip)]
     pub(crate) barrel_namespace_members_in_file: Shared<TypeScriptBarrelNamespaceMember>,
+    /// Modules each binding in the file reaches only through a barrel's
+    /// re-exports (#14083 A4), so RIPR-SPEC-0243 rule 5 can count a second
+    /// binding of the owner's module that names a barrel. Derived from the
+    /// workspace's re-export index once per run by
+    /// `ReExportIndex::record_barrel_reached_modules`; never persisted.
+    #[serde(skip)]
+    pub(crate) barrel_reached_modules_in_file: Shared<TypeScriptBarrelReach>,
     /// Names the containing test file writes more than once (their
     /// declaration initializer plus a reassignment, update or loop target),
     /// so a binding such as `let f = require('./owner')` may no longer hold
@@ -580,6 +601,8 @@ pub(crate) fn reshare_file_lists(tests: &mut [TypeScriptTest]) {
     for test in tests {
         test.mocks_in_file.share_with(&previous.mocks_in_file);
         test.imports_in_file.share_with(&previous.imports_in_file);
+        test.type_only_import_locals
+            .share_with(&previous.type_only_import_locals);
         test.unstable_member_roots_in_file
             .share_with(&previous.unstable_member_roots_in_file);
         test.identity_helpers_in_file
@@ -1137,6 +1160,9 @@ pub(crate) struct TypeScriptAssertion {
     pub(crate) error_payload: Option<TypeScriptErrorPayload>,
     /// The `expect(<expr>)` argument as source text (RIPR-SPEC-0085 §PR5).
     pub(crate) observed_expression: Option<String>,
+    /// Byte offset of the selected actual argument in the original test file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) observed_start: Option<u32>,
     /// The matcher argument as source text when it is a concrete literal
     /// (RIPR-SPEC-0085 §PR5). `None` for dynamic/non-literal arguments.
     pub(crate) expected_value_or_variant: Option<String>,

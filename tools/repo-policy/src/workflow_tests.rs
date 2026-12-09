@@ -25,6 +25,7 @@ fn coverage_strip_is_generate_only_and_requires_native_controls() -> Result<(), 
         "        id: generate-coverage\n",
         "        env:\n",
         "          CARGO_PROFILE_TEST_STRIP: debuginfo\n",
+        "          RIPR_TEST_BINARY: ${{ github.workspace }}/target/llvm-cov-target/debug/ripr\n",
         "        run: target/debug/repo-policy run-coverage"
     );
     let controls = concat!(
@@ -46,6 +47,10 @@ fn coverage_strip_is_generate_only_and_requires_native_controls() -> Result<(), 
             && workflow.find(controls) < workflow.find(generate)
     };
     assert!(retained(&text));
+    assert!(!retained(&text.replace(
+        "target/llvm-cov-target/debug/ripr",
+        "target/debug/ripr"
+    )));
     for replacement in ["symbols", "true", "none"] {
         assert!(!retained(&text.replace(
             "CARGO_PROFILE_TEST_STRIP: debuginfo",
@@ -116,7 +121,7 @@ fn linux_llvm_proof_routes_prepare_the_pinned_component_before_tests() -> Result
         };
         let prepared = |text: &str, command: &str| {
             let setup = format!(
-                "      - uses: dtolnay/rust-toolchain@{action}\n        with:\n          toolchain: 1.95.0\n          components: llvm-tools-preview"
+                "      - uses: dtolnay/rust-toolchain@{action}\n        with:\n          toolchain: 1.100.0\n          components: llvm-tools-preview"
             );
             match (text.find(setup.as_str()), text.find(command)) {
                 (Some(setup), Some(test)) => {
@@ -146,7 +151,7 @@ fn linux_llvm_proof_routes_prepare_the_pinned_component_before_tests() -> Result
             command
         ));
         assert!(!prepared(
-            &text.replace("toolchain: 1.95.0", "toolchain: stable"),
+            &text.replace("toolchain: 1.100.0", "toolchain: stable"),
             command
         ));
         let test_first = format!("{command}\n{text}");
@@ -1162,8 +1167,8 @@ fn routed_rust_ready_event_matrix_withholds_draft_and_label_context() {
     );
 
     let step_level_cleanup = workflow.replace(
-        "    uses: ./.github/workflows/rust-gates.yml\n    with:\n      runner-config: '\"ubuntu-latest\"'",
-        "    uses: ./.github/workflows/rust-gates.yml\n    # cleanup may use always()\n    with:\n      runner-config: '\"ubuntu-latest\"'",
+        "    uses: ./.github/workflows/rust-gates.yml\n",
+        "    uses: ./.github/workflows/rust-gates.yml\n    # cleanup may use always()\n",
     );
     assert_ne!(step_level_cleanup, workflow, "fixture must add the comment");
     assert!(
@@ -2431,4 +2436,15 @@ printf '%s' "$FAKE_DESCRIPTOR"
         }
         Ok(())
     }
+}
+
+#[test]
+fn mcp_pair_receipt_uses_the_subject_build_compiler() -> Result<(), String> {
+    let root = crate::test_support::workspace_root()?;
+    let text = fs::read_to_string(root.join(".github/workflows/python-wheel-qualification.yml"))
+        .map_err(|error| error.to_string())?;
+    assert!(text.contains("(cd pair-source/baseline && rustc -vV) > pair/rustc-version.txt"));
+    assert!(text.contains("(cd pair-source/baseline && cargo -vV) > pair/cargo-version.txt"));
+    assert!(!text.contains("          rustc -vV > pair/rustc-version.txt"));
+    Ok(())
 }

@@ -1,0 +1,5 @@
+# Actual bounded observer; no publication capability.
+[[extend]]
+id = "RIPR-SPEC-0134"
+tests = ["xtask/src/release_github_transaction/http/process_tests.rs::native_http_failure_cannot_promote_a_success_prefix"]
+code = ["xtask/src/release_github_transaction/http.rs::get", "xtask/src/release_github_transaction/http.rs::completed_response"]

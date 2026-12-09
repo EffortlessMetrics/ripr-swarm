@@ -33,9 +33,12 @@ pub(crate) struct PackageDiscovery {
     pub(crate) framework_hint: Option<TsFramework>,
     /// Runner detected from lockfile or `scripts.test` (evidence-backed only).
     pub(crate) runner_hint: Option<TsRunner>,
-    /// `scripts.test` is npm's `npm init` placeholder (`echo "Error: no test
-    /// specified" && exit 1`), so `<pm> test -- <file>` can never run a test.
-    pub(crate) test_script_is_placeholder: bool,
+    /// `scripts.test` cannot run one named test file through `<pm> test --
+    /// <file>`: it is missing, or npm's `npm init` placeholder (`echo "Error: no test
+    /// specified" && exit 1`), or it chains several commands or dispatches to
+    /// other scripts or a build tool (`pnpm run /^test:/`, `ng test`), which
+    /// forward the file argument to the wrong command or reject it (#15624).
+    pub(crate) test_script_rejects_file_arg: bool,
     /// How much manifest/lockfile evidence backed the resolution.
     pub(crate) confidence: TsPackageConfidence,
     /// Named limitations emitted when required evidence is absent.
@@ -234,7 +237,7 @@ pub(crate) fn resolve_package_discovery(
                 workspace_root: None,
                 framework_hint: None,
                 runner_hint: None,
-                test_script_is_placeholder: false,
+                test_script_rejects_file_arg: false,
                 confidence: TsPackageConfidence::None,
                 limitations: vec![TsPackageLimitation::PackageRootNotFound],
             };
@@ -249,7 +252,7 @@ pub(crate) fn resolve_package_discovery(
             workspace_root: None,
             framework_hint: None,
             runner_hint: None,
-            test_script_is_placeholder: false,
+            test_script_rejects_file_arg: false,
             confidence: TsPackageConfidence::None,
             limitations: vec![TsPackageLimitation::PackageRootNotFound],
         };
@@ -271,7 +274,7 @@ pub(crate) fn resolve_package_discovery(
                 workspace_root: None,
                 framework_hint: None,
                 runner_hint: None,
-                test_script_is_placeholder: false,
+                test_script_rejects_file_arg: false,
                 confidence: TsPackageConfidence::None,
                 limitations: vec![limitation],
             };
@@ -335,7 +338,8 @@ pub(crate) fn resolve_package_discovery(
         workspace_root: Some(rel_ws_root),
         framework_hint,
         runner_hint,
-        test_script_is_placeholder: manifest_test_script_is_placeholder(&pkg_json_text),
+        test_script_rejects_file_arg: manifest_test_script_is_placeholder(&pkg_json_text)
+            || manifest_test_script_cannot_forward_file(&pkg_json_text),
         confidence,
         limitations,
     }
@@ -359,6 +363,165 @@ fn manifest_test_script_is_placeholder(pkg_json: &str) -> bool {
                     | r#"echo 'error: no test specified' && exit 1"#
             )
         })
+}
+
+/// Does `scripts.test` hand a trailing file argument to something other than
+/// one test runner, or is it missing? `<pm> test -- <file>` appends the file to the end of the
+/// script string, so:
+///
+/// - a chained script (`a && b`, `a; b`, `a | b`, `a || b`) gives the file to
+///   the last command only, or to none that runs tests;
+/// - a script dispatcher (`pnpm run /^test:/`, `npm run test:unit`,
+///   `npm-run-all`, `run-s`, `concurrently`) forwards it to every matched
+///   script, which reject it (#15624 nanoid: `Unknown argument --`);
+/// - a build tool (`ng test`, `nx test`, `turbo run`, `lerna run`) wants its
+///   own option (`ng test --include`), not a positional file.
+///
+/// Only consulted when no framework resolved; a detected framework gets its
+/// own runner command and never runs `scripts.test`.
+fn manifest_test_script_cannot_forward_file(pkg_json: &str) -> bool {
+    // A manifest with no `scripts.test` has nothing for `<pm> test` to run
+    // (`npm error Missing script: "test"`). An unparseable one stays as before.
+    parse_manifest_facts(pkg_json).is_some_and(|facts| {
+        facts
+            .test_script
+            .is_none_or(|script| test_script_cannot_forward_file(&script))
+    })
+}
+
+fn test_script_cannot_forward_file(script: &str) -> bool {
+    if ["&&", "||", ";", "|"]
+        .iter()
+        .any(|sep| script.contains(sep))
+    {
+        return true;
+    }
+    let mut tokens = script.split_whitespace();
+    let Some(first) = tokens.next() else {
+        return false;
+    };
+    let second = tokens.next().unwrap_or("");
+    match first {
+        "npm-run-all" | "npm-run-all2" | "run-s" | "run-p" | "concurrently" | "ng" | "nx"
+        | "turbo" | "lerna" => true,
+        "npm" | "pnpm" | "yarn" => {
+            matches!(second, "run" | "run-script" | "-r" | "--recursive")
+                || second.starts_with("--filter")
+                || second.starts_with("--workspace")
+        }
+        _ => false,
+    }
+}
+
+/// Is the related test at `test_line` of this JavaScript file registered
+/// through Node's built-in runner (`node:test`)? A zero-dependency `node:test`
+/// suite (#15624 nanoid) has no framework in `package.json`, and its
+/// `scripts.test` may dispatch to other scripts, but `node --test <file>`
+/// runs it directly. The registering call on that line must name a binding
+/// imported from `node:test` (`test`, `it`, `describe`, `suite`, the default
+/// import, or a namespace member): a file that imports only `mock` from
+/// `node:test`, or registers through a harness global, is not a `node:test`
+/// suite. Only `.js`/`.mjs`/`.cjs` files count: a TypeScript file needs a
+/// loader (`--import tsx`) that the manifest does not name.
+fn js_test_registered_through_node_test(path: &Path, test_line: usize) -> bool {
+    let is_js = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| matches!(ext, "js" | "mjs" | "cjs"));
+    if !is_js || test_line == 0 {
+        return false;
+    }
+    let Ok(text) = read_config_capped(path) else {
+        return false;
+    };
+    let bindings = node_test_registration_bindings(&text);
+    let Some(line) = text.lines().nth(test_line - 1) else {
+        return false;
+    };
+    node_test_registration_line(line, &bindings)
+}
+
+/// Whether the call that opens `line` names one of `bindings`
+/// (`test('x', ...)`, `it.only('x', ...)`, `nt.test('x', ...)`).
+fn node_test_registration_line(line: &str, bindings: &[String]) -> bool {
+    let Some(open) = line.find('(') else {
+        return false;
+    };
+    let head = line[..open].trim_end();
+    let start = head
+        .rfind(|ch: char| !(ch.is_alphanumeric() || matches!(ch, '_' | '$' | '.')))
+        .map_or(0, |at| at + 1);
+    let mut callee = &head[start..];
+    for modifier in [".only", ".skip", ".todo"] {
+        callee = callee.strip_suffix(modifier).unwrap_or(callee);
+    }
+    !callee.is_empty() && bindings.iter().any(|binding| binding == callee)
+}
+
+/// The local names a JavaScript file binds to `node:test`'s registration
+/// functions, read from single-line `import` and `require` statements.
+fn node_test_registration_bindings(text: &str) -> Vec<String> {
+    const REGISTRATION: [&str; 4] = ["test", "it", "describe", "suite"];
+    let mut bindings = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with("//")
+            || !(line.contains("'node:test'") || line.contains("\"node:test\""))
+        {
+            continue;
+        }
+        let clause = if let Some(rest) = line.strip_prefix("import ") {
+            match rest.find(" from ") {
+                Some(at) => rest[..at].trim(),
+                None => continue,
+            }
+        } else if line.contains("require(") {
+            let Some(eq) = line.find('=') else {
+                continue;
+            };
+            let lhs = line[..eq].trim();
+            ["const ", "let ", "var "]
+                .iter()
+                .find_map(|keyword| lhs.strip_prefix(keyword))
+                .unwrap_or(lhs)
+                .trim()
+        } else {
+            continue;
+        };
+        let (default, named) = match (clause.find('{'), clause.rfind('}')) {
+            (Some(open), Some(close)) if open < close => (
+                clause[..open].trim().trim_end_matches(',').trim(),
+                Some(&clause[open + 1..close]),
+            ),
+            _ => (clause, None),
+        };
+        if let Some(namespace) = default.strip_prefix("* as ") {
+            let namespace = namespace.trim();
+            bindings.extend(
+                REGISTRATION
+                    .iter()
+                    .map(|name| format!("{namespace}.{name}")),
+            );
+        } else if !default.is_empty() {
+            // The default export is `test`; `test.it` and friends alias it.
+            bindings.push(default.to_string());
+            bindings.extend(REGISTRATION.iter().map(|name| format!("{default}.{name}")));
+        }
+        for spec in named.into_iter().flat_map(|named| named.split(',')) {
+            let spec = spec.trim();
+            // `{ test as check }` (import) or `{ test: check }` (require).
+            let (imported, local) = spec
+                .split_once(" as ")
+                .or_else(|| spec.split_once(':'))
+                .map_or((spec, spec), |(imported, local)| {
+                    (imported.trim(), local.trim())
+                });
+            if REGISTRATION.contains(&imported) && !local.is_empty() {
+                bindings.push(local.to_string());
+            }
+        }
+    }
+    bindings
 }
 
 // ─── Manifest helpers ─────────────────────────────────────────────────────────
@@ -781,7 +944,7 @@ fn json_declares_workspace(pkg_json: &str) -> bool {
 /// framework Mocha    -> <launch> mocha <file>
 /// framework NodeTest -> node --test <file>
 /// (no framework) runner Bun  -> bun test <file>
-/// (no framework) runner Npm  -> npm test -- <file>   (never when scripts.test is npm's placeholder)
+/// (no framework) runner Npm  -> npm test -- <file>   (never when scripts.test rejects a file argument)
 /// (no framework) runner Pnpm -> pnpm test -- <file>
 /// (no framework) runner Yarn -> yarn test <file>
 /// ```
@@ -812,21 +975,7 @@ pub(crate) fn verify_command_for_discovery(
     discovery: &PackageDiscovery,
     test_file: &Path,
 ) -> Option<String> {
-    // Must have a known package root; without one there is no runnable CWD.
-    let pkg_root = discovery.package_root.as_deref()?;
-
-    // Compute path relative to package_root so the command is runnable from
-    // that directory.  `test_file` may already be relative to the workspace
-    // root (which is what the diff-mode pipeline uses), and `pkg_root` is
-    // also relative to the workspace root.
-    let rel_file = test_file
-        .strip_prefix(pkg_root)
-        .map(|p| p.to_path_buf())
-        .unwrap_or_else(|_| test_file.to_path_buf());
-
-    // Normalize separators: CRITICAL for Windows-blessed goldens to pass
-    // Linux CI.
-    let file_str = shell_quote_file_arg(&normalized_path(&rel_file));
+    let file_str = package_relative_file_arg(discovery, test_file)?;
 
     // Framework takes priority over runner.
     let cmd = match discovery.framework_hint {
@@ -851,8 +1000,9 @@ pub(crate) fn verify_command_for_discovery(
         None => {
             // No framework resolved: use runner fallback. `<pm> test` runs
             // `scripts.test`, so it is only a verify command when that script
-            // is not npm's `npm init` placeholder (which always fails).
-            if discovery.test_script_is_placeholder
+            // is not npm's `npm init` placeholder (which always fails) and
+            // hands the file to one runner (#15624).
+            if discovery.test_script_rejects_file_arg
                 && !matches!(discovery.runner_hint, Some(TsRunner::Bun))
             {
                 return None;
@@ -868,6 +1018,46 @@ pub(crate) fn verify_command_for_discovery(
         }
     };
     Some(cmd)
+}
+
+/// [`verify_command_for_discovery`] for the related test registered at
+/// `test_line` of `test_file`, readable under `root`. When no framework
+/// resolved from the manifest and `scripts.test` cannot take the file
+/// (dispatcher, chain, build tool), a test registered through `node:test`
+/// verifies with `node --test <file>` (#15624). A `scripts.test` that can run
+/// the file keeps the package route: it may load a harness (`node
+/// suite.mjs`) that a bare `node --test` would skip.
+pub(crate) fn verify_command_for_test_file(
+    discovery: &PackageDiscovery,
+    test_file: &Path,
+    test_line: usize,
+    root: &Path,
+) -> Option<String> {
+    if discovery.framework_hint.is_none()
+        && discovery.test_script_rejects_file_arg
+        && js_test_registered_through_node_test(&root.join(test_file), test_line)
+    {
+        let file_str = package_relative_file_arg(discovery, test_file)?;
+        return Some(format!("node --test {file_str}"));
+    }
+    verify_command_for_discovery(discovery, test_file)
+}
+
+/// The test file's shell-quoted path relative to the package root, so the
+/// command is runnable from there. `None` without a package root: there is no
+/// runnable CWD.
+fn package_relative_file_arg(discovery: &PackageDiscovery, test_file: &Path) -> Option<String> {
+    let pkg_root = discovery.package_root.as_deref()?;
+    // `test_file` may already be relative to the workspace root (which is
+    // what the diff-mode pipeline uses), and `pkg_root` is also relative to
+    // the workspace root.
+    let rel_file = test_file
+        .strip_prefix(pkg_root)
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|_| test_file.to_path_buf());
+    // Normalize separators: CRITICAL for Windows-blessed goldens to pass
+    // Linux CI.
+    Some(shell_quote_file_arg(&normalized_path(&rel_file)))
 }
 
 /// The package runner's launcher for a binary installed in the package's

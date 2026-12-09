@@ -2,6 +2,6 @@
 [[extend]]
 id = "RIPR-SPEC-0122"
 tests = [
-  "crates/ripr/src/output/human.rs::unconfirmed_reach_finding_renders_at_note_severity",
-  "crates/ripr/src/output/human.rs::unconfirmed_reach_state_and_glossaries_do_not_claim_reach",
+  "crates/ripr/src/output/human/tests.rs::unconfirmed_reach_finding_renders_at_note_severity",
+  "crates/ripr/src/output/human/tests.rs::unconfirmed_reach_state_and_glossaries_do_not_claim_reach",
 ]
