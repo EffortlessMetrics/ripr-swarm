@@ -23,6 +23,33 @@ use std::{
 
 const SYNTAX_ONLY: &str = "Go syntax was inspected. Behavioral analysis is unavailable.";
 
+fn syntax_limitation(
+    selected: usize,
+    declarations: usize,
+) -> Result<Option<AnalysisLimitation>, String> {
+    if selected == 0 && declarations == 0 {
+        return Ok(None);
+    }
+    let detail = if declarations == 0 {
+        SYNTAX_ONLY.to_owned()
+    } else {
+        let noun = if declarations == 1 {
+            "declaration"
+        } else {
+            "declarations"
+        };
+        format!("{SYNTAX_ONLY} Identified {declarations} top-level Go testing {noun}.")
+    };
+    let row = limitation(AnalysisLimitationKind::LanguageScopeUnsupported, &detail)?;
+    // A malformed file may contain intact declarations without any completely
+    // selected file. The selected-file denominator must remain zero in that case.
+    Ok(Some(if selected > 0 {
+        row.with_affected_items(selected as u64)?
+    } else {
+        row
+    }))
+}
+
 fn limitation(kind: AnalysisLimitationKind, detail: &str) -> Result<AnalysisLimitation, String> {
     AnalysisLimitation::new(
         kind,
@@ -78,7 +105,7 @@ fn file_limitation(path: &Path, fact: &FileRoleFact) -> Result<AnalysisLimitatio
 }
 
 enum Snapshot {
-    Roles(BTreeMap<PathBuf, FileRoleFact>),
+    Roles(BTreeMap<PathBuf, workspace::FileFacts>),
     Limited(AnalysisLimitation),
 }
 
@@ -90,7 +117,7 @@ fn snapshot(options: &AnalysisOptions) -> Result<Snapshot, String> {
             "Go worktree syntax cannot establish the requested immutable Git subject.",
         )?));
     }
-    let observed = workspace::roles(&options.root);
+    let observed = workspace::inspect(&options.root);
     cancellation::checkpoint()?;
     Ok(match observed {
         Ok(roles) => Snapshot::Roles(roles),
@@ -136,11 +163,15 @@ impl LanguageAdapter for GoAdapter {
                 return Ok(result);
             }
         };
+        let mut registered = 0;
         for path in paths {
             cancellation::checkpoint()?;
             let unavailable;
             let fact = match roles.get(path) {
-                Some(fact) => fact,
+                Some(fact) => {
+                    registered += fact.registered_count();
+                    &fact.role
+                }
                 None => {
                     unavailable = role::classify(path, SourceInput::Unavailable, None, || false);
                     &unavailable
@@ -152,15 +183,9 @@ impl LanguageAdapter for GoAdapter {
             }
         }
         let selected = result.changed_files - result.skipped_files;
-        if selected > 0 {
-            result.limitations.push(
-                limitation(
-                    AnalysisLimitationKind::LanguageScopeUnsupported,
-                    SYNTAX_ONLY,
-                )?
-                .with_affected_items(selected as u64)?,
-            );
-        }
+        result
+            .limitations
+            .extend(syntax_limitation(selected, registered)?);
         Ok(result)
     }
 
@@ -174,7 +199,10 @@ impl LanguageAdapter for GoAdapter {
             Snapshot::Limited(row) => result.limitations.push(row),
             Snapshot::Roles(roles) => {
                 let discovered = roles.len();
-                for (path, fact) in roles {
+                let mut registered = 0;
+                for (path, file) in roles {
+                    registered += file.registered_count();
+                    let fact = file.role;
                     cancellation::checkpoint()?;
                     if fact.disposition() != FileDisposition::Selected {
                         result.skipped_files += 1;
@@ -191,15 +219,9 @@ impl LanguageAdapter for GoAdapter {
                     omitted: Some(0),
                     first_cap_fired: None,
                 };
-                if selected > 0 {
-                    result.limitations.push(
-                        limitation(
-                            AnalysisLimitationKind::LanguageScopeUnsupported,
-                            SYNTAX_ONLY,
-                        )?
-                        .with_affected_items(selected as u64)?,
-                    );
-                }
+                result
+                    .limitations
+                    .extend(syntax_limitation(selected, registered)?);
             }
         }
         Ok(result)

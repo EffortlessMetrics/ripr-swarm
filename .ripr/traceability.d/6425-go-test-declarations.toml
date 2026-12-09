@@ -1,0 +1,11 @@
+[[extend]]
+id = "RIPR-SPEC-0414"
+tests = [
+  "crates/ripr/src/analysis/language/go/declaration_tests.rs",
+  "crates/ripr/src/analysis/language/go/dispatch_tests.rs::workspace_and_direct_adapter_use_the_same_scoped_declarations",
+]
+code = [
+  "crates/ripr/src/analysis/language/go/workspace.rs",
+  "crates/ripr/src/analysis/language/go/declarations.rs",
+  "crates/ripr/src/analysis/language/go/declarations/example_output.rs",
+]

@@ -228,7 +228,17 @@ impl super::GoAdapter {
         cancelled: impl Fn() -> bool,
     ) -> Result<FileImports<'a, Id>, Limit> {
         let tree = parser::bounded_tree(source, &cancelled)?;
-        let root = tree.root_node();
+        Self::imports_from_tree(file, project, source, tree.root_node(), lookup, cancelled)
+    }
+
+    pub(super) fn imports_from_tree<'a, Id>(
+        file: &'a str,
+        project: Option<ProjectFile<'a, Id>>,
+        source: &'a str,
+        root: Node<'_>,
+        lookup: impl Fn(&str) -> Target<'a, Id>,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<FileImports<'a, Id>, Limit> {
         let (project, initial_limit) = match project {
             None => (None, Some(Limitation::MissingProject)),
             Some(project)
@@ -257,7 +267,12 @@ impl super::GoAdapter {
             facts.limit(limit);
         }
         if root.has_error() {
-            facts.limit(Limitation::MalformedSyntax(root.byte_range()));
+            let damage = Limitation::MalformedSyntax(root.byte_range());
+            if parser::only_damaged_bodies(root) {
+                facts.limitations.push(damage);
+            } else {
+                facts.limit(damage);
+            }
         }
         let mut package_seen = false;
         let mut declarations_seen = false;

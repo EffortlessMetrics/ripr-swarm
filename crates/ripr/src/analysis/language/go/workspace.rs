@@ -1,8 +1,11 @@
 //! Derive file roles from one bounded observation of the selected root. The
 //! analyzer consumes syntax and package names only. It never invokes Go.
 use super::{
+    GoAdapter,
+    declarations::{self, FileResult},
+    imports::{ProjectFile, Target},
     parser,
-    role::{self, FileRoleFact, RoleLimit, SourceInput},
+    role::{self, FileRoleFact, GoFileRole, RoleLimit, SourceInput},
 };
 use crate::analysis::{
     cancellation,
@@ -13,11 +16,25 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const GENERATION: &str = "ripr.go.syntax-role.v1";
+const GENERATION: &str = "ripr.go.syntax-role.registration.v1";
 const MAX_ENTRIES: usize = 50_000;
 const MAX_SNAPSHOT_BYTES: usize = 16 * 1024 * 1024;
 
-pub(super) fn roles(root: &Path) -> Result<BTreeMap<PathBuf, FileRoleFact>, SelectionError> {
+pub(super) struct FileFacts {
+    pub(super) role: FileRoleFact,
+    pub(super) declarations: Option<Result<FileResult, parser::Limit>>,
+}
+
+impl FileFacts {
+    pub(super) fn registered_count(&self) -> usize {
+        match &self.declarations {
+            Some(Ok(FileResult::Discovered(facts))) => facts.rows.len(),
+            _ => 0,
+        }
+    }
+}
+
+pub(super) fn inspect(root: &Path) -> Result<BTreeMap<PathBuf, FileFacts>, SelectionError> {
     let files = read_files(root)?;
     let mut observations = BTreeMap::new();
     let mut inputs = BTreeMap::new();
@@ -29,9 +46,12 @@ pub(super) fn roles(root: &Path) -> Result<BTreeMap<PathBuf, FileRoleFact>, Sele
             } else {
                 std::str::from_utf8(bytes).map_or(SourceInput::Unavailable, SourceInput::Complete)
             };
-            let observation = role::observe(Path::new(path), source, || {
-                cancellation::checkpoint_typed().is_err()
-            });
+            let observation = role::observe_input(
+                Path::new(path),
+                source,
+                || cancellation::checkpoint_typed().is_err(),
+                true,
+            );
             let input = match &observation {
                 Ok(header) => Input::Source(bytes, Some(header.package_span.clone())),
                 Err(_) => Input::File(None),
@@ -45,9 +65,16 @@ pub(super) fn roles(root: &Path) -> Result<BTreeMap<PathBuf, FileRoleFact>, Sele
     }
     let packages = go_package::resolve(&inputs, GENERATION, MAX_ENTRIES, MAX_SNAPSHOT_BYTES)
         .map_err(SelectionError::Snapshot)?;
+    // A conflicting or unreadable module boundary cannot establish that an
+    // import of "testing" denotes the standard library.
+    let standard_testing = packages.modules.values().all(|m| {
+        m.as_ref()
+            .is_ok_and(|m| m.path != "testing" && m.unresolved_replacements.is_empty())
+    });
     let mut roles = BTreeMap::new();
     for (path, observation) in observations {
         check_cancelled()?;
+        let damaged = observation.as_ref().is_ok_and(|h| h.bad_syntax);
         let fact = match observation {
             Err(fact) => fact,
             Ok(header) => match packages.sources.get(path) {
@@ -62,7 +89,59 @@ pub(super) fn roles(root: &Path) -> Result<BTreeMap<PathBuf, FileRoleFact>, Sele
                 _ => FileRoleFact::unknown(RoleLimit::PackageUnknown),
             },
         };
-        roles.insert(PathBuf::from(path), fact);
+        let mut declarations = None;
+        if matches!(
+            fact.role,
+            GoFileRole::SamePackageTest | GoFileRole::ExternalTest
+        ) && let Some(source_file) = packages.sources.get(path)
+            && let Ownership::Module(package) = &source_file.ownership
+            && let Some(source) = files.get(path).and_then(|b| std::str::from_utf8(b).ok())
+        {
+            let project = ProjectFile {
+                file: path,
+                captured_source: source,
+                package,
+                revision: &packages.currentness,
+            };
+            let cancelled = || cancellation::checkpoint_typed().is_err();
+            // Reparse each selected test file once after its package is known.
+            // Imports, lexical ownership and declaration spans share that tree.
+            declarations = Some(parser::bounded_tree(source, cancelled).and_then(|tree| {
+                let root = tree.root_node();
+                let imports = GoAdapter::imports_from_tree(
+                    path,
+                    Some(project),
+                    source,
+                    root,
+                    |written| {
+                        if written == "testing" && standard_testing {
+                            Target::External
+                        } else {
+                            Target::Unresolved
+                        }
+                    },
+                    cancelled,
+                )?;
+                declarations::discover(
+                    declarations::FileSyntax {
+                        path,
+                        source,
+                        root,
+                        role: fact.role,
+                    },
+                    &packages,
+                    &imports,
+                    cancelled,
+                )
+            }));
+            check_cancelled()?;
+        }
+        let role = if damaged {
+            FileRoleFact::unknown(RoleLimit::InvalidSyntax)
+        } else {
+            fact
+        };
+        roles.insert(PathBuf::from(path), FileFacts { role, declarations });
     }
     Ok(roles)
 }
