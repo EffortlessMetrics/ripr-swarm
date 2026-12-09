@@ -62,21 +62,21 @@ fn text_contains_answers_exactly_like_str_contains() {
 fn binding_forms_still_bind_after_the_name_guard() {
     use super::keyword_or_operator_binds_text as binds;
     for body in [
-        "for r in rows:\n    pass",
-        "with open(p) as r:\n    pass",
-        "import r",
-        "def r():\n    pass",
-        "class r:\n    pass",
-        "global r",
-        "del r",
-        "r += 1",
-        "if (r := next(it)):\n    pass",
+        "for row in rows:\n    pass",
+        "with open(p) as row:\n    pass",
+        "import row",
+        "def row():\n    pass",
+        "class row:\n    pass",
+        "global row",
+        "del row",
+        "row += 1",
+        "if (row := next(it)):\n    pass",
     ] {
-        assert!(binds(body, "r", true), "{body:?}");
+        assert!(binds(body, "row", true), "{body:?}");
         assert!(!binds(body, "total", true), "{body:?}");
     }
-    assert!(!binds("from pricing import r", "r", false));
-    assert!(!binds("", "r", true));
+    assert!(!binds("from pricing import row", "row", false));
+    assert!(!binds("", "row", true));
 }
 
 const PRICING: &str = "def loyalty_price(total):\n    return total * 0.9\n\n\ndef discounted_total(cart):\n    return sum(cart) - 1\n";
