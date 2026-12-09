@@ -8091,6 +8091,11 @@ fn parametrized_splat_length_requires_a_discriminating_return() -> Result<(), St
             "args[0].clear()\n    assert pad(*args) == expected",
         ),
         (
+            format!("{SPLAT_LENGTH_OWNER}    yield 'never reached'\n"),
+            "([[1, 2]], 'pair')",
+            exact,
+        ),
+        (
             format!("len = lambda seq: 1\n{SPLAT_LENGTH_OWNER}"),
             "([[1, 2]], 'pair')",
             exact,

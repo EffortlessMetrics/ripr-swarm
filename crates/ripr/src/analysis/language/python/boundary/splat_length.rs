@@ -41,6 +41,7 @@ pub(in crate::analysis::language::python) fn evidence(
         || name != old_name
         || old_count == new_count
         || owner.owner_kind != Some(OwnerKind::Function)
+        || owner.term_facts.may_yield()
     {
         return None;
     }
