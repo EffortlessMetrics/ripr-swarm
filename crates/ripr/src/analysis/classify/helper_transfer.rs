@@ -64,6 +64,7 @@ pub(in crate::analysis) use selected_inherent_call::{
 
 use super::value_transfer::ExactInputs;
 use crate::analysis::facts::{CallFact, FunctionImplContext, FunctionSummary, RustIndex};
+use crate::analysis::syntax::unraw_identifier;
 use std::collections::BTreeSet;
 
 /// The configured hop bound for helper transfer. Exceeding it yields a
@@ -723,13 +724,18 @@ fn strip_trailing_generic_args(text: &str) -> Option<&str> {
 /// function in an unindexed file invisible and the name falsely
 /// unique).
 pub(crate) fn callee_is_unique(callee_name: &str, index: &RustIndex) -> bool {
-    !callee_name.is_empty()
-        && index
-            .functions()
-            .iter()
-            .filter(|function| function.name == callee_name)
-            .count()
-            == 1
+    let name = unraw_identifier(callee_name);
+    let functions = index.functions();
+    let mut definitions = functions
+        .iter()
+        .filter(|function| unraw_identifier(&function.name) == name);
+    // The chain resolves its callee by the recorded spelling. Either spelling
+    // competes for that name, including a rival declared with `r#`.
+    !name.is_empty()
+        && definitions
+            .next()
+            .is_some_and(|only| only.name == callee_name)
+        && definitions.next().is_none()
 }
 
 /// [`callee_is_unique`] memoized for a fixed [`RustIndex`] within a run memo
@@ -764,7 +770,7 @@ pub(crate) fn direct_callers<'a>(
         .functions()
         .iter()
         .filter(|function| {
-            function.name != callee_name
+            unraw_identifier(&function.name) != unraw_identifier(callee_name)
                 && function.calls.iter().any(|call| call.name == callee_name)
         })
         .collect()

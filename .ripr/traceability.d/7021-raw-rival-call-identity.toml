@@ -5,6 +5,7 @@ tests = [
 ]
 code = [
   "crates/ripr/src/analysis/classify/call_identity.rs",
+  "crates/ripr/src/analysis/classify/helper_transfer.rs",
   "crates/ripr/src/analysis/classify/related_tests.rs",
   "crates/ripr/src/analysis/test_grip_evidence/related_tests/context.rs",
 ]
