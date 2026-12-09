@@ -11478,6 +11478,10 @@ pub(crate) fn classify_resolved_owner(
         } else if let Some(shape) =
             super::infection_shape::ts_unmodeled_infection(old_line_text, line_text, is_predicate)
             && (weak || (exposed && shape.behavior_neutral))
+            // The join rule already checked whether these same test inputs take
+            // the fallback and distinguish its separator in the resulting string.
+            && !(shape.shape == "fallback_literal" && unwitnessed_input_class.as_ref()
+                .is_some_and(|change| matches!(change.kind, TsInputClassKind::JoinSeparator(_))))
             && !(shape.shape == "literal_return"
                 && weak
                 && context.single_line_replacement
