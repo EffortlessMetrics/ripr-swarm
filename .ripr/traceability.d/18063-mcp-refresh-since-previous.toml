@@ -1,0 +1,11 @@
+# A re-check refresh reports what changed since the previous snapshot (#18063).
+[[extend]]
+id = "RIPR-SPEC-0211"
+tests = [
+  "crates/ripr/tests/mcp_cli_repair_parity.rs::recheck_refresh_reports_what_changed_since_the_previous_snapshot",
+]
+code = [
+  "crates/ripr/src/mcp/workspace.rs",
+  "crates/ripr/src/mcp/server.rs",
+  "crates/ripr/src/mcp/protocol.rs",
+]
