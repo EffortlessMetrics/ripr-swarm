@@ -247,6 +247,10 @@ fn direct_collection_read_tracks_replacements_in_source_order() {
         ("let label = \"let v = vec![11]\";", "", true),
         ("let mut out = [0; 2]; out[v.len()] = 1;", "", true),
         ("", "let v = vec![11];", true),
+        ("let f = || {", "}; f();", true),
+        ("let v = vec![11]; let f = || {", "}; f();", false),
+        ("let f = |v: Vec<u32>| {", "}; f(vec![11]);", false),
+        ("while let Some(v) = inputs.next() {", "}", false),
         ("for v in [vec![11]] {", "}", false),
         ("if let Some(v) = Some(vec![11]) {", "}", false),
     ] {

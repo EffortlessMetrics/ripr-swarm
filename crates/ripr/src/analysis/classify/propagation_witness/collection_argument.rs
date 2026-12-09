@@ -326,11 +326,25 @@ pub(in crate::analysis::classify) fn collection_binding_reaches_read(
         .syntax()
         .ancestors()
         .filter_map(|node| {
+            if let Some(closure) = ast::ClosureExpr::cast(node.clone()) {
+                return closure
+                    .param_list()?
+                    .params()
+                    .filter_map(|param| param.pat())
+                    .filter(|pat| binds_local(pat, receiver))
+                    .map(|pat| pat.syntax().text_range().end())
+                    .max();
+            }
             // These patterns introduce a new binding at entry to the arm/body.
             let pat = if let Some(arm) = ast::MatchArm::cast(node.clone()) {
                 arm.pat()
             } else if let Some(loop_expr) = ast::ForExpr::cast(node.clone()) {
                 loop_expr.pat()
+            } else if let Some(loop_expr) = ast::WhileExpr::cast(node.clone()) {
+                match loop_expr.condition()? {
+                    ast::Expr::LetExpr(binding) => binding.pat(),
+                    _ => None,
+                }
             } else if let Some(branch) = ast::IfExpr::cast(node) {
                 let body = branch.then_branch()?;
                 if !body.syntax().text_range().contains_range(read_range) {
@@ -348,10 +362,20 @@ pub(in crate::analysis::classify) fn collection_binding_reaches_read(
         .max();
     let mut later_calls = Vec::new();
     let mut replaced = binding_scope.is_some_and(|start| loan_at < start);
-    for stmt in super::super::builder_override::visible_statements_before(read.syntax())
-        .into_iter()
-        .rev()
-    {
+    // A closure can capture an outer binding or introduce its own. Read each
+    // enclosing capture site after the statements in the closure itself.
+    let scopes = std::iter::once(read.syntax().clone()).chain(
+        read.syntax()
+            .ancestors()
+            .skip(1)
+            .take_while(|node| !ast::Fn::can_cast(node.kind()))
+            .filter(|node| ast::ClosureExpr::can_cast(node.kind())),
+    );
+    for stmt in scopes.flat_map(|scope| {
+        super::super::builder_override::visible_statements_before(&scope)
+            .into_iter()
+            .rev()
+    }) {
         let range = stmt.syntax().text_range();
         if range.end() <= loan_at || binding_scope.is_some_and(|start| range.end() <= start) {
             break;
