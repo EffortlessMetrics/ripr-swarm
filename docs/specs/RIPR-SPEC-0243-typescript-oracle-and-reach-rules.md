@@ -1609,6 +1609,28 @@ from owner credit when a body-local destructuring names it
 `ImportAliasOwnerCall` relation; a default import keeps its
 `ImportedOwnerCall` relation, which the import record proves.
 
+**Rule 7a. A Testing Library text query pins changed rendered text
+(#17571).** For a return-value change of a component owner, an assertion
+whose observed expression is `screen.getByText(<literal>)`,
+`await screen.findByText(<literal>)` or `screen.getByRole(<role>, { name:
+<literal> })` (`findBy*` only when awaited, optionally followed by one member read
+such as `.textContent`, or the same query destructured from `render(...)`)
+reads `exact_value` / strong and observes the changed sink when: the test
+renders the owner as a JSX element; `screen` or `render` is imported from
+`@testing-library/*`; the literal is rendered text of the changed line (a
+quoted literal that is not an attribute value, or a JSX text child) that
+one of the old and new lines renders and the other does not; and the literal appears
+nowhere else in the owner source, and in the test body only on assertion
+lines that write no JSX. The query throws
+unless one element's whole text is the literal, so it fails on one side of
+the diff. Child components the owner renders and module-scope values of the
+test file are not read: either one supplying the same literal is a known
+residual limit of this rule. A regex or function matcher, `{ exact: false }`, `queryBy*`
+(whose meaning depends on a negation the assertion record does not carry),
+`getAllBy*`, and a literal another arm renders keep their reading. A weak
+finding on a component's returned JSX names a rendered-text query as its
+next step, not an equality on the returned element.
+
 ### Changed-line shapes
 
 **Rule 15. A changed line whose value reaches the owner's return reads as a
@@ -3156,6 +3178,11 @@ keys); do not take the next number.
 
 ## Test Mapping
 
+- #17571 (rule 7a): `rtl_screen_query_tests.rs` and the fixtures
+  `typescript_rtl_screen_query_changed_text` (`exposed`) and
+  `typescript_rtl_screen_query_other_arm` (`weakly_exposed`, honesty corpus
+  `must_not_promote`).
+
 - #15285 case 4 (added input-class fallback): an edit that wraps a read in
   `|| d` or `?? d` changes behavior only on a falsy or nullish input, so an
   exact assertion on any other input passes on both versions. The finding
@@ -3905,6 +3932,9 @@ keys); do not take the next number.
   production `check` output.
 
 ## Implementation Mapping
+
+- #17571 (rule 7a): `rtl_screen_query.rs` (`ts_rtl_screen_query_facts`,
+  joined to the shared `PinFacts`, and `ts_component_text_recommendation`).
 
 - #10157: `call_removal_guard.rs` owns parsed receiver/order witnesses;
   `classifier.rs` admits only its additional call-deletion credit.

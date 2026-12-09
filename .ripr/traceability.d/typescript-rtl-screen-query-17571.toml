@@ -1,0 +1,16 @@
+# Registers the Testing Library screen-query text pin tests (#17571) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/rtl_screen_query_tests.rs::screen_query_reads_literal_text_queries_only",
+  "crates/ripr/src/analysis/language/typescript/rtl_screen_query_tests.rs::rendered_texts_skip_attribute_values",
+  "crates/ripr/src/analysis/language/typescript/rtl_screen_query_tests.rs::render_destructure_names_the_query",
+  "crates/ripr/src/analysis/language/typescript/rtl_screen_query_tests.rs::get_by_text_on_the_changed_literal_reads_exposed",
+  "crates/ripr/src/analysis/language/typescript/rtl_screen_query_tests.rs::get_by_text_on_another_arm_does_not_read_exposed",
+  "crates/ripr/src/analysis/language/typescript/rtl_screen_query_tests.rs::get_by_text_on_a_literal_still_rendered_after_the_edit_does_not_read_exposed",
+  "crates/ripr/src/analysis/language/typescript/rtl_screen_query_tests.rs::unawaited_find_by_text_does_not_read_exposed",
+]
+fixtures = [
+  "fixtures/typescript_rtl_screen_query_changed_text",
+  "fixtures/typescript_rtl_screen_query_other_arm",
+]
