@@ -188,7 +188,8 @@ fn linked_leaf_and_linked_parent_count_as_missing() -> Result<(), String> {
 #[test]
 fn wrong_case_entries_are_refused_with_the_real_spelling() -> Result<(), String> {
     let root = workspace("wrong-case")?;
-    let config = "[analysis]\nproduction_like_targets = [\"tests/Support.rs\", \"Tests/support.rs\"]\n";
+    let config =
+        "[analysis]\nproduction_like_targets = [\"tests/Support.rs\", \"Tests/support.rs\"]\n";
     write(&root, CONFIG_FILE_NAME, config)?;
     write(&root, "tests/support.rs", "")?;
     let result = validate_config(&root);
