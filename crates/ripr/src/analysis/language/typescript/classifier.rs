@@ -4258,9 +4258,12 @@ fn ts_instance_owner_call_arguments(
     let class_name = owner.class_name.as_deref()?;
     let observed = observed.trim();
     for receiver in instance_call_receivers(observed, &owner.name) {
-        let needle = format!("{receiver} = new {class_name}(");
-        let alt = format!("{receiver} = new {class_name} (");
-        if !test.body_text.contains(&needle) && !test.body_text.contains(&alt) {
+        let needle = format!("{receiver} = new {class_name}");
+        let constructs = test.body_text.match_indices(&needle).any(|(at, _)| {
+            super::related_tests::skip_type_arguments(&test.body_text[at + needle.len()..])
+                .is_some_and(|rest| rest.trim_start().starts_with('('))
+        });
+        if !constructs {
             continue;
         }
         let rest = observed.strip_prefix(&receiver)?.trim_start();

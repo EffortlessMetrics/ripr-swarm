@@ -950,7 +950,8 @@ Candidates come from the first non-empty tier:
      the body or in describe or `beforeEach` scope, a getter read (on such a
      receiver, or straight off `new Class(...)`, as in `expect(new
      Cart(100).total)`, since #16353; like the inline call, a parenthesized
-     `(new Cart(100)).total` or an explicit `new Cart<T>(...)` is not read), or
+     `(new Cart(100)).total` is not read; a balanced type-only argument list as in
+     `new Cart<T>(...)` is skipped like `new Cart(...)`, since #18093), or
      a constructor call;
    - static method: `ClassMethodCall` through the class name or an import;
    - function, arrow or component, in order: an owner-module mock or a
