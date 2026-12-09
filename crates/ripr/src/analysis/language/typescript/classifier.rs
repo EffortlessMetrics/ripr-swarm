@@ -8093,7 +8093,7 @@ pub(crate) fn balanced_call_arguments(inner: &str) -> Option<Vec<String>> {
                 regex_class = false;
             } else if ch == '/' && !regex_class {
                 regex = false;
-                last_significant = '/';
+                last_significant = ')'; // The complete regex is an operand.
             } else if ch == '\n' {
                 return None;
             }
@@ -8190,22 +8190,34 @@ pub(crate) fn balanced_call_arguments(inner: &str) -> Option<Vec<String>> {
             // `return!/re/` negates the regex; `obj.return!` asserts a property.
             let non_null = ch == '!'
                 && (is_identifier_part(previous) || matches!(previous, ')' | ']'))
-                && !matches!(
+                && !regex_can_start(last_significant);
+            let prefix_keyword = is_identifier_part(ch)
+                && !chars
+                    .get(index + 1)
+                    .copied()
+                    .is_some_and(is_identifier_part)
+                && matches!(
                     bare_word_start.and_then(|at| current.get(at..)),
                     Some(
-                        "return!"
-                            | "typeof!"
-                            | "throw!"
-                            | "void!"
-                            | "delete!"
-                            | "new!"
-                            | "case!"
-                            | "instanceof!"
-                            | "in!"
+                        "return"
+                            | "typeof"
+                            | "throw"
+                            | "void"
+                            | "delete"
+                            | "new"
+                            | "case"
+                            | "instanceof"
+                            | "in"
                     )
                 );
             before_update = last_significant;
-            last_significant = if postfix_update || non_null { ')' } else { ch };
+            last_significant = if postfix_update || non_null {
+                ')'
+            } else if prefix_keyword {
+                '('
+            } else {
+                ch
+            };
         }
         previous = ch;
     }
@@ -8217,11 +8229,8 @@ pub(crate) fn balanced_call_arguments(inner: &str) -> Option<Vec<String>> {
 /// `]`, `}`) it is division, and whitespace does not change that, so `8 / 2`
 /// stays division while `, /x/` opens a regex.
 fn regex_can_start(last_significant: char) -> bool {
-    !(last_significant.is_ascii_alphanumeric()
-        || matches!(
-            last_significant,
-            '_' | '$' | ')' | ']' | '}' | '\'' | '"' | '`'
-        ))
+    !(oxc_syntax::identifier::is_identifier_part(last_significant)
+        || matches!(last_significant, ')' | ']' | '}' | '\'' | '"' | '`'))
 }
 
 /// The index of the `/` that closes a regex literal starting at `start`, or

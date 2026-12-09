@@ -39,11 +39,18 @@ fn call_arguments_keep_nested_templates_in_one_slot() {
         "`outer ${`inner ${pick({a: ')', b: 2})},`}`",
         r"`escaped \${literal}, end`",
         "`${1 + // } ` , )\n 2}`",
+        "`${typeof /[)]/}`",
+        "`${(() => { return /[)]/.test(s) })()}`",
+        "`${é / 2}`",
     ] {
-        let input = format!("{template}, 3).next()");
+        let input = format!("{template}, 3, j / 4).next()");
         assert_eq!(
             balanced_call_arguments(&input),
-            Some(vec![template.to_owned(), "3".to_owned()]),
+            Some(vec![
+                template.to_owned(),
+                "3".to_owned(),
+                "j / 4".to_owned()
+            ]),
             "{input}"
         );
     }
