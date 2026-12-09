@@ -763,9 +763,9 @@ impl ManifestInventory {
     }
 }
 
-/// Probes this thread started, for the run-memo pin (#18102).
 #[cfg(test)]
 thread_local! {
+    /// Probes this thread started, for the run-memo pin (#18102).
     static METADATA_PROBE_RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
