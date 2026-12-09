@@ -309,6 +309,16 @@ fn strip_simple_strings(line: &str) -> String {
             Some(quote) if ch == quote => open = None,
             Some(_) => {}
             None if ch == '"' || ch == '\'' => {
+                // An f-string body can call, index or divide: keep it
+                // unreadable so the line is not judged non-raising.
+                let prefix: String = out
+                    .chars()
+                    .rev()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                    .collect();
+                if prefix.len() <= 2 && prefix.contains(['f', 'F']) {
+                    return line.to_string();
+                }
                 open = Some(ch);
                 out.push('0');
             }
@@ -335,7 +345,12 @@ fn split_assignment(code: &str) -> Option<(&str, &str)> {
                 Some(b'=' | b'!' | b'<' | b'>')
             )
     })?;
-    let target = code[..at].trim_end_matches(['+', '-', '*']).trim();
+    let raw_target = code[..at].trim_end();
+    if raw_target.ends_with("**") {
+        // `**=` can overflow or divide by zero (`0 ** -1`).
+        return Some((raw_target, code[at + 1..].trim()));
+    }
+    let target = raw_target.trim_end_matches(['+', '-', '*']).trim();
     Some((target, code[at + 1..].trim()))
 }
 
@@ -346,6 +361,7 @@ fn is_plain_name(text: &str) -> bool {
 }
 
 /// Names, numbers, grouping parentheses and the operators `+ - * < > = ! ,`
+/// (not `**`)
 /// (with `and` / `or` / `not` / `in` / `is`): no call, subscript, attribute
 /// read, division/modulo, or raising/awaiting keyword.
 fn is_safe_expression(text: &str) -> bool {
@@ -369,6 +385,8 @@ fn is_safe_expression(text: &str) -> bool {
             previous_word = std::mem::take(&mut word);
         }
         match ch {
+            // `**` can raise ZeroDivisionError (`0 ** -1`) or OverflowError.
+            '*' if chars.get(i + 1) == Some(&'*') => return false,
             ' ' | '\t' | '+' | '-' | '*' | '<' | '>' | '=' | '!' | ',' | ')' => {}
             '(' => {
                 let before = chars[..i].iter().rev().find(|c| **c != ' ');

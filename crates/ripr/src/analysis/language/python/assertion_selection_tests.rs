@@ -257,6 +257,24 @@ fn cases() -> Vec<Case> {
             old_differs: false,
         },
         Case {
+            name: "a later f-string body may call or index: the exception observer is kept (#17974)",
+            focus: PythonAssertionFocus::for_change(ProbeFamily::Predicate, "    v = 1", None)
+                .with_raise_reachability(Some("    v = 1\n    x = f\"{int(b)}\"\n    return x")),
+            body: "    with pytest.raises(TypeError, match=\"bad\"):\n        f(\"x\")\n    assert f(1)\n",
+            inventory: vec![(EXC, STRONG), (SMOKE, SMOKE_STRENGTH)],
+            expected: Some("with pytest.raises(TypeError, match=\"bad\"):"),
+            old_differs: false,
+        },
+        Case {
+            name: "a later power may raise: the exception observer is kept (#17974)",
+            focus: PythonAssertionFocus::for_change(ProbeFamily::Predicate, "    v = 1", None)
+                .with_raise_reachability(Some("    v = 1\n    w = v ** b\n    w **= b\n    return w")),
+            body: "    with pytest.raises(TypeError, match=\"bad\"):\n        f(\"x\")\n    assert f(1)\n",
+            inventory: vec![(EXC, STRONG), (SMOKE, SMOKE_STRENGTH)],
+            expected: Some("with pytest.raises(TypeError, match=\"bad\"):"),
+            old_differs: false,
+        },
+        Case {
             name: "a later helper call may raise: the exception observer is kept (#17974)",
             focus: PythonAssertionFocus::for_change(ProbeFamily::Predicate, "    n = a + b", None)
                 .with_raise_reachability(Some("    n = a + b\n    check(n)\n    return n")),
