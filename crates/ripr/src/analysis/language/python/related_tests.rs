@@ -586,8 +586,17 @@ pub(super) fn helper_owner_call_candidates_indexed<'a>(
         } else {
             (module_function_callers(owner, owners), true)
         };
+    let same_class_route = !dunder_module_helper && !owner.class_path.is_empty();
     let mut found =
         helper_candidates_from_callers(owner, callers, all_tests, dunder_module_helper, owners);
+    if same_class_route {
+        // #18332 review: the test must reach the owner's own class, not a
+        // namesake caller on another class or a subclass that overrides the
+        // owner, and must not patch the owner away.
+        found.retain(|candidate| {
+            same_class_callers::test_keeps_same_class_reach(candidate.candidate.test, owner, owners)
+        });
+    }
     if dunder_module_helper {
         let routed = route_scope_handler_candidates(owner, owners, all_tests, &found);
         found.extend(routed);

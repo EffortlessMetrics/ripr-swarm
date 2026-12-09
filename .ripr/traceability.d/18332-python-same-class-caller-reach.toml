@@ -11,6 +11,9 @@ tests = [
   "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_call_only_inside_nested_function_when_helper_changes_then_unrelated",
   "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_six_self_hops_when_innermost_method_changes_then_unrelated",
   "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_test_calls_the_helper_itself_when_it_changes_then_direct_relation_kept",
+  "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_test_uses_subclass_from_another_file_that_overrides_helper_then_unrelated",
+  "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_test_patches_the_helper_when_it_changes_then_unrelated",
+  "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_namesake_caller_on_another_class_when_helper_changes_then_unrelated",
 ]
 code = [
   "crates/ripr/src/analysis/language/python/related_tests/same_class_callers.rs",

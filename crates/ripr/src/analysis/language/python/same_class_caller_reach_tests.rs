@@ -247,3 +247,82 @@ fn given_test_calls_the_helper_itself_when_it_changes_then_direct_relation_kept(
     assert_eq!(finding.related_tests.len(), 1, "{finding:?}");
     Ok(())
 }
+
+fn finding_with_extra_module(
+    extra_path: &str,
+    extra_source: &str,
+    tests_source: &str,
+    needle: &str,
+) -> Result<Finding, String> {
+    let owner_path = Path::new(OWNER_PATH);
+    let mut owners = extract_owners(owner_path, PARSER_PY);
+    owners.extend(extract_owners(Path::new(extra_path), extra_source));
+    apply_class_facts(&mut owners);
+    let tests = extract_tests(Path::new("tests/test_parser.py"), tests_source);
+    assert_eq!(tests.len(), 1, "fixture must collect exactly one test");
+    let index = PARSER_PY
+        .lines()
+        .position(|line| line.trim() == needle)
+        .ok_or_else(|| format!("fixture must contain `{needle}`"))?;
+    classify_change(owner_path, index + 1, needle, &owners, &tests)
+        .ok_or_else(|| format!("expected a finding for `{needle}`"))
+}
+
+#[test]
+fn given_test_uses_subclass_from_another_file_that_overrides_helper_then_unrelated()
+-> Result<(), String> {
+    // #18332 review: `CsvParser().parse` runs `CsvParser._split`, not
+    // `Parser._split`, so the subclass the test names withholds the reach.
+    let tests = "from pkg.parser import Parser\nfrom pkg.csv import CsvParser\n\n\ndef test_parse():\n    assert CsvParser('a').parse('x;y') == ['x', 'y']\n    assert Parser is not None\n";
+
+    let finding = finding_with_extra_module(
+        "src/pkg/csv.py",
+        "from pkg.parser import Parser\n\n\nclass CsvParser(Parser):\n    def _split(self, text):\n        return text.split(';')\n",
+        tests,
+        "return self._strip(text.split(','))",
+    )?;
+
+    assert!(
+        !finding
+            .evidence
+            .iter()
+            .any(|line| line.starts_with("helper_owner_call:")),
+        "{:?}",
+        finding.evidence
+    );
+    Ok(())
+}
+
+#[test]
+fn given_test_patches_the_helper_when_it_changes_then_unrelated() -> Result<(), String> {
+    let tests = "from unittest import mock\nfrom pkg.parser import Parser\n\n\ndef test_parse():\n    with mock.patch.object(Parser, '_split', return_value=['x']):\n        assert Parser('a').parse('x') == ['x']\n";
+
+    let finding = finding_at(PARSER_PY, tests, "return self._strip(text.split(','))")?;
+
+    assert!(
+        !finding
+            .evidence
+            .iter()
+            .any(|line| line.starts_with("helper_owner_call:")),
+        "{:?}",
+        finding.evidence
+    );
+    Ok(())
+}
+
+#[test]
+fn given_namesake_caller_on_another_class_when_helper_changes_then_unrelated()
+-> Result<(), String> {
+    // #18332 review: `Other().parse` shares the caller's name only.
+    let tests = "from pkg.other import Other\n\n\ndef test_parse():\n    assert Other().parse('x') == 5\n";
+
+    let finding = finding_with_extra_module(
+        "src/pkg/other.py",
+        "class Other:\n    def parse(self, text):\n        return 5\n",
+        tests,
+        "return self._strip(text.split(','))",
+    )?;
+
+    assert_unrelated(&finding);
+    Ok(())
+}

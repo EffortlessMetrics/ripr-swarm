@@ -16,9 +16,17 @@
 //!   take the `self.` call when the test's receiver is a subclass instance;
 //! - the test must relate to the caller through an oracle-eligible relation
 //!   of its own (a call on a receiver bound to the class, or construction for
-//!   `__init__`), so a test that only mentions the class relates nothing.
+//!   `__init__`), so a test that only mentions the class relates nothing;
+//! - the test must reference the owner's class through an import of its
+//!   module, must not name another class (in any file) that defines a method
+//!   of the owner's name, and must not patch that name.
+//!
+//! An edge is read from the extractor's call list, which over-approximates: a
+//! `self.` call under a dead branch or after a `return` still counts. That
+//! only widens the weak reach reading; it never grants an oracle.
 
-use super::super::PythonOwner;
+use super::super::{PythonOwner, PythonTest};
+use super::test_references_owner_class;
 use crate::domain::OwnerKind;
 
 /// Most `self.` hops followed backwards from the owner, the bound RIPR-SPEC-0201
@@ -86,6 +94,43 @@ pub(super) fn same_class_method_callers<'o>(
         callers.extend(hop);
     }
     callers
+}
+
+/// Whether a test that relates to a same-class caller of `owner` keeps that
+/// reach (#18332 review): it references the owner's class through an import
+/// of the owner's module, names no other class that defines a method of the
+/// owner's name (a subclass or namesake whose method the call may run
+/// instead), and does not patch the owner's name.
+pub(super) fn test_keeps_same_class_reach(
+    test: &PythonTest,
+    owner: &PythonOwner,
+    owners: &[PythonOwner],
+) -> bool {
+    if !test_references_owner_class(test, owner, &owner.class_path) {
+        return false;
+    }
+    let body = test.body_text.as_str();
+    if body.contains("patch") && contains_word(body, &owner.name) {
+        return false;
+    }
+    !owners.iter().any(|other| {
+        is_method(other)
+            && other.name == owner.name
+            && !(other.file == owner.file && other.class_path == owner.class_path)
+            && other
+                .class_path
+                .rsplit('.')
+                .next()
+                .is_some_and(|class| !class.is_empty() && contains_word(body, class))
+    })
+}
+
+fn contains_word(text: &str, word: &str) -> bool {
+    let ident = |c: char| c.is_alphanumeric() || c == '_';
+    text.match_indices(word).any(|(idx, _)| {
+        !text[..idx].chars().next_back().is_some_and(ident)
+            && !text[idx + word.len()..].chars().next().is_some_and(ident)
+    })
 }
 
 fn is_method(owner: &PythonOwner) -> bool {
