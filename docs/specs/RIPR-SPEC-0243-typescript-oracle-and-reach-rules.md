@@ -1467,6 +1467,12 @@ components, re-export chains, member tags, explicit type arguments on the tag
 (`<Local<T> />`) and a tag directly after JSX text (`Count<Local />`) are not
 credited. A component owner with only heuristic links is advised to render
 `<Local .../>`, not to add a direct owner call.
+Amended 2026-12-09 (#18082): a re-export chain is no longer a known limit.
+A render of an import local that reaches the owner through a bounded barrel
+(`export * from`, `export { Local } from`, a directory `index`) counts as a
+call of that local for `ReExportChainFollowed`, under the same chain, mock and
+shadow guards as `local(`. A barrel that exports the component only under
+another name, or exports its own same-named component, relates nothing.
 
 **Rule 26. A class method that a later same-key member overwrites relates
 to no test (#16261).** A class body defines its members in order, so a later
