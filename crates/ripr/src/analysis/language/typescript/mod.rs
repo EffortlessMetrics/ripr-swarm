@@ -137,6 +137,7 @@ mod infection_shape_tests;
 mod inline_new_receiver;
 mod instance_class_guard;
 mod instance_factories;
+mod join_separator;
 mod jsx_render;
 #[cfg(test)]
 mod line_index_tests;
