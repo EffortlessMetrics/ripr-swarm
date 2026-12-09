@@ -369,6 +369,31 @@ fn importing_a_writer_name_is_not_a_dynamic_write() {
     }
 }
 
+/// #18112: a module-bound `patch` (parameter, def, attribute, dict key) is
+/// not `unittest.mock.patch`; only a `patch` that can be mock's still writes.
+#[test]
+fn module_bound_patch_is_not_a_dynamic_write_but_mock_patch_is() {
+    for source in [
+        "class Version:\n    def __init__(self, major, minor, patch=0):\n        self._patch = patch\n\n    @property\n    def patch(self):\n        return self._patch\n\n    def to_dict(self):\n        return {\"patch\": self.patch}\n",
+        "def bump(version, patch):\n    return version.patch + patch\n",
+    ] {
+        assert!(!super::writes_namespace_dynamically(source), "{source}");
+    }
+    for source in [
+        "from unittest.mock import patch\n\n@patch('pkg.X', 5)\ndef f(m):\n    pass\n",
+        "import mock\n\ndef f():\n    mock.patch('pkg.X', 5)\n",
+        "from unittest import mock\n\ndef f():\n    mock.patch.object(pkg, 'X', 5)\n",
+        "import unittest.mock\n\ndef f():\n    unittest.mock.patch('pkg.X', 5)\n",
+        "from unittest import mock as m\n\ndef f():\n    m.patch('pkg.X', 5)\n",
+        "from unittest.mock import *\n\ndef f():\n    patch('pkg.X', 5)\n",
+        "def test_x(mocker):\n    mocker.patch('pkg.X', 5)\n",
+        "import importlib\n\ndef f():\n    importlib.import_module('unittest.mock').patch('pkg.X', 5)\n",
+        "from helpers import patch as p\n",
+    ] {
+        assert!(super::writes_namespace_dynamically(source), "{source}");
+    }
+}
+
 #[test]
 fn dynamic_namespace_writers_unresolve_owner_constants() -> Result<(), String> {
     for writer in [
