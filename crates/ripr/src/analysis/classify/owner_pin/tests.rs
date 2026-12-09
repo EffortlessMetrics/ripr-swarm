@@ -1032,7 +1032,7 @@ fn trait_method_needs_its_trait_imported_from_the_workspace() {
     }
 }
 
-const SHAPE_LIB: &str = r#"pub struct W(pub i32);
+const ROOT_GLOB_TRAIT_LIB: &str = r#"pub struct W(pub i32);
 pub struct V(pub i32);
 pub trait T2 {
     fn a(&self, o: i32) -> i32;
@@ -1048,11 +1048,11 @@ impl T2 for V {
     }
 }
 "#;
-const SHAPE_CHANGED: &str = "(self.0 & o) - ((self.0 ^ o) >> 1)";
+const ROOT_GLOB_TRAIT_CHANGED: &str = "(self.0 & o) - ((self.0 ^ o) >> 1)";
 
-fn shape_admitted(lib: &str, tests: &str) -> Vec<String> {
+fn root_glob_admitted(lib: &str, tests: &str) -> Vec<String> {
     let index = index(&[(LIB, lib), (TESTS, tests)]);
-    establish(&index, "a", SHAPE_CHANGED)
+    establish(&index, "a", ROOT_GLOB_TRAIT_CHANGED)
         .map(|pin| admitted_texts(&index, &pin))
         .unwrap_or_default()
 }
@@ -1062,7 +1062,7 @@ fn trait_impl_method_pinned_through_a_crate_root_glob_import() {
     // #17762: the same call shape pins an inherent method with no import, and
     // the owner crate's glob delivers a root-level trait the same way.
     let tests = "use demo::*;\n#[test]\nfn pins() {\n    assert_eq!(W(14).a(16), 15);\n}\n";
-    assert_eq!(shape_admitted(SHAPE_LIB, tests).len(), 1);
+    assert_eq!(root_glob_admitted(ROOT_GLOB_TRAIT_LIB, tests).len(), 1);
 }
 
 #[test]
@@ -1074,18 +1074,21 @@ fn crate_root_glob_trait_pin_stays_bound_to_the_owner_receiver_type() {
         "let r = make();\n    assert_eq!(r.a(16), 17);",
     ] {
         let tests = format!("use demo::*;\n#[test]\nfn pins() {{\n    {body}\n}}\n");
-        assert!(shape_admitted(SHAPE_LIB, &tests).is_empty(), "{body}");
+        assert!(
+            root_glob_admitted(ROOT_GLOB_TRAIT_LIB, &tests).is_empty(),
+            "{body}"
+        );
     }
     let tests = "use demo::*;\n#[test]\nfn pins() {\n    assert_eq!(W(14).a(16), 15);\n}\n";
     // A trait declared in a submodule is not delivered by the root glob.
-    let nested = SHAPE_LIB.replace(
+    let nested = ROOT_GLOB_TRAIT_LIB.replace(
         "pub trait T2 {\n    fn a(&self, o: i32) -> i32;\n}\n",
         "pub mod inner {\n    pub trait T2 {\n        fn a(&self, o: i32) -> i32;\n    }\n}\n",
     );
-    assert!(shape_admitted(&nested, tests).is_empty());
+    assert!(root_glob_admitted(&nested, tests).is_empty());
     // A second trait of the same name makes the glob's delivery ambiguous.
-    let twin = format!("{SHAPE_LIB}\npub mod other {{\n    pub trait T2 {{}}\n}}\n");
-    assert!(shape_admitted(&twin, tests).is_empty());
+    let twin = format!("{ROOT_GLOB_TRAIT_LIB}\npub mod other {{\n    pub trait T2 {{}}\n}}\n");
+    assert!(root_glob_admitted(&twin, tests).is_empty());
 }
 
 #[test]
