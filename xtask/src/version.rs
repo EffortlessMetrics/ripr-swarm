@@ -926,6 +926,12 @@ mod tests {
                 .map_err(|error| error.to_string())?;
             fs::write(root.join(EXTENSION_LOCKFILE), &lockfile_text)
                 .map_err(|error| error.to_string())?;
+            // The development descriptor is read before any write; it must
+            // exist at the old version and stay untouched by the rollback.
+            let descriptor_text =
+                include_str!("../../editors/vscode/distribution.json").replace("0.11.0", "0.10.0");
+            fs::write(root.join(super::EXTENSION_DISTRIBUTION), &descriptor_text)
+                .map_err(|error| error.to_string())?;
             fs::create_dir_all(root.join("policy")).map_err(|error| error.to_string())?;
             fs::write(
                 root.join("policy/distribution.toml"),
@@ -1039,6 +1045,9 @@ mod tests {
                 || fs::read_to_string(root.join(EXTENSION_LOCKFILE))
                     .map_err(|error| error.to_string())?
                     != lockfile_text
+                || fs::read_to_string(root.join(super::EXTENSION_DISTRIBUTION))
+                    .map_err(|error| error.to_string())?
+                    != descriptor_text
             {
                 return Err(
                     "the failed fourth write did not roll every earlier file back byte-for-byte"
