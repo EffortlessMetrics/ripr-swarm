@@ -3089,7 +3089,7 @@ fn working_tree_probe_within(root: &Path, deadline: Option<Duration>) -> Working
 
 /// Disclose repository operation state before a live git diff is analyzed.
 ///
-/// During an interrupted rebase, merge, or cherry-pick, the worktree can
+/// During an interrupted rebase, merge, cherry-pick, or revert, the worktree can
 /// contain conflict markers; a rebase may also leave `HEAD` at an ephemeral
 /// replay commit. The diff may still be loadable, but presenting its findings
 /// without this context would make the result look more authoritative than
@@ -3105,7 +3105,13 @@ fn warn_if_git_operation_in_progress(root: &Path, git_timeout: Option<Duration>)
 ///
 /// `git rev-parse --git-path` is intentional instead of `root/.git/<marker>`:
 /// linked worktrees may use a `.git` file and Git can place operation state in
-/// a worktree-specific git directory.
+/// a worktree-specific git directory. `rebase-merge/` and `rebase-apply/` are
+/// directories under both ref backends. The pseudorefs (`MERGE_HEAD`,
+/// `CHERRY_PICK_HEAD`, `REVERT_HEAD`) are files only under the files backend;
+/// under reftable `CHERRY_PICK_HEAD` and `REVERT_HEAD` live inside the ref
+/// table (#18030, #16653). They are therefore resolved as refs with
+/// `rev-parse --verify`, with the marker file kept as a fallback for a file
+/// that exists but does not name a commit.
 fn git_operation_in_progress(root: &Path, git_timeout: Option<Duration>) -> Option<GitOperation> {
     let output = crate::git::run_git_output_with_deadline(
         root,
@@ -3119,6 +3125,8 @@ fn git_operation_in_progress(root: &Path, git_timeout: Option<Duration>) -> Opti
             "MERGE_HEAD",
             "--git-path",
             "CHERRY_PICK_HEAD",
+            "--git-path",
+            "REVERT_HEAD",
         ],
         git_timeout,
     )
@@ -3128,18 +3136,32 @@ fn git_operation_in_progress(root: &Path, git_timeout: Option<Duration>) -> Opti
     }
 
     let operations = [
-        GitOperation::RebaseMerge,
-        GitOperation::RebaseApply,
-        GitOperation::Merge,
-        GitOperation::CherryPick,
+        (GitOperation::RebaseMerge, None),
+        (GitOperation::RebaseApply, None),
+        (GitOperation::Merge, Some("MERGE_HEAD")),
+        (GitOperation::CherryPick, Some("CHERRY_PICK_HEAD")),
+        (GitOperation::Revert, Some("REVERT_HEAD")),
     ];
     String::from_utf8_lossy(&output.stdout)
         .lines()
         .zip(operations)
-        .find_map(|(path, operation)| {
+        .find_map(|(path, (operation, pseudoref))| {
             let path = path.trim();
-            (!path.is_empty() && root.join(path).exists()).then_some(operation)
+            let as_file = !path.is_empty() && root.join(path).exists();
+            let as_ref = pseudoref.is_some_and(|name| pseudoref_resolves(root, name, git_timeout));
+            (as_file || as_ref).then_some(operation)
         })
+}
+
+/// Whether `name` resolves to a commit through Git's ref machinery, which
+/// reads the files and reftable backends alike.
+fn pseudoref_resolves(root: &Path, name: &str, git_timeout: Option<Duration>) -> bool {
+    crate::git::run_git_output_with_deadline(
+        root,
+        &["rev-parse", "-q", "--verify", &format!("{name}^{{commit}}")],
+        git_timeout,
+    )
+    .is_ok_and(|output| output.status.success())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3148,6 +3170,7 @@ enum GitOperation {
     RebaseApply,
     Merge,
     CherryPick,
+    Revert,
 }
 
 /// Doctor's advisory for an interrupted Git operation, or `None` when none is
@@ -3166,6 +3189,7 @@ pub(crate) fn git_operation_advisory(root: &Path, git_timeout: Option<Duration>)
             "git cherry-pick --continue",
             "git cherry-pick --abort",
         ),
+        GitOperation::Revert => ("revert", "git revert --continue", "git revert --abort"),
     };
     Some(format!(
         "this repository is mid-{name}: while conflict markers remain, `ripr check` does not read \
@@ -3185,6 +3209,7 @@ fn git_operation_warning(operation: GitOperation) -> String {
             "cherry-pick",
             "the working tree may contain conflict markers",
         ),
+        GitOperation::Revert => ("revert", "the working tree may contain conflict markers"),
     };
     format!("ripr: git repository is mid-{operation}; {context}. Results may be distorted.")
 }

@@ -3734,6 +3734,7 @@ fn git_operation_probe_detects_rebase_merge_and_cherry_pick_markers() -> std::io
         ("rebase-apply", GitOperation::RebaseApply),
         ("MERGE_HEAD", GitOperation::Merge),
         ("CHERRY_PICK_HEAD", GitOperation::CherryPick),
+        ("REVERT_HEAD", GitOperation::Revert),
     ] {
         let marker_path = git_marker_path(&dir, marker)?;
         if marker.ends_with("-merge") || marker.ends_with("-apply") {
@@ -3761,6 +3762,143 @@ fn git_operation_probe_detects_rebase_merge_and_cherry_pick_markers() -> std::io
     Ok(())
 }
 
+/// Run git allowing a nonzero exit; the caller asserts the expected outcome.
+fn git_status_code(dir: &Path, args: &[&str]) -> std::io::Result<Option<i32>> {
+    Ok(Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env("GIT_EDITOR", "true")
+        .output()?
+        .status
+        .code())
+}
+
+/// Whether the installed Git can create a reftable repository (Git >= 2.45).
+/// The gate is explicit: an unsupported Git prints the reason, and
+/// `RIPR_REQUIRE_REFTABLE=1` (set in a lane that has reftable Git) turns the
+/// absence into a failure instead of a skip.
+fn reftable_git_supported(probe: &Path) -> std::io::Result<bool> {
+    fs::create_dir_all(probe)?;
+    let code = git_status_code(probe, &["init", "-q", "--ref-format=reftable"])?;
+    if code == Some(0) {
+        return Ok(true);
+    }
+    let version = run_git_checked(probe, &["--version"]).unwrap_or_default();
+    assert!(
+        std::env::var_os("RIPR_REQUIRE_REFTABLE").is_none(),
+        "RIPR_REQUIRE_REFTABLE is set but `{version}` cannot init --ref-format=reftable"
+    );
+    eprintln!("SKIPPED reftable operation-marker test: `{version}` lacks reftable (needs >= 2.45)");
+    Ok(false)
+}
+
+/// A repository whose `side` and `main` branches both rewrite `f`, so each
+/// operation below stops in a real conflict.
+fn operation_conflict_repo(name: &str, reftable: bool) -> std::io::Result<PathBuf> {
+    let dir = unique_fixture_root(name)?;
+    // `files` is the default; `--ref-format` only exists on Git >= 2.45.
+    let mut init = vec!["init", "-q", "--initial-branch=main"];
+    if reftable {
+        init.push("--ref-format=reftable");
+    }
+    run_git_checked(&dir, &init)?;
+    run_git_checked(&dir, &["config", "user.email", "test@example.com"])?;
+    run_git_checked(&dir, &["config", "user.name", "Test"])?;
+    run_git_checked(&dir, &["config", "commit.gpgsign", "false"])?;
+    for (branch, text) in [("base", "a\n"), ("side", "b\n"), ("main", "c\n")] {
+        if branch == "side" {
+            run_git_checked(&dir, &["checkout", "-q", "-b", "side", "HEAD"])?;
+        }
+        if branch == "main" {
+            run_git_checked(&dir, &["checkout", "-q", "main"])?;
+        }
+        fs::write(dir.join("f"), text)?;
+        run_git_checked(&dir, &["add", "f"])?;
+        run_git_checked(&dir, &["commit", "-q", "-m", branch])?;
+    }
+    Ok(dir)
+}
+
+fn assert_operation_detected(
+    reftable: bool,
+    operation: &str,
+    expected: GitOperation,
+) -> std::io::Result<()> {
+    let dir = operation_conflict_repo(&format!("git-op-{operation}-{reftable}"), reftable)?;
+    let backend = run_git_checked(&dir, &["rev-parse", "--show-ref-format"]).unwrap_or_default();
+    if reftable {
+        assert_eq!(backend, "reftable");
+    }
+    assert_eq!(git_operation_in_progress(&dir, None), None, "clean repo");
+    let stopped = match operation {
+        "merge" => git_status_code(&dir, &["merge", "side"])?,
+        "cherry-pick" => git_status_code(&dir, &["cherry-pick", "side"])?,
+        "revert" => git_status_code(&dir, &["revert", "HEAD~1"])?,
+        _ => {
+            run_git_checked(&dir, &["checkout", "-q", "side"])?;
+            git_status_code(&dir, &["rebase", "main"])?
+        }
+    };
+    assert_eq!(stopped, Some(1), "{operation} must stop on a conflict");
+    assert_eq!(git_operation_in_progress(&dir, None), Some(expected));
+    let advisory = git_operation_advisory(&dir, None).unwrap_or_default();
+    assert!(advisory.contains(&format!("mid-{operation}")), "{advisory}");
+    let abort = if operation == "rebase" {
+        "rebase"
+    } else {
+        operation
+    };
+    run_git_checked(&dir, &[abort, "--abort"])?;
+    assert_eq!(git_operation_in_progress(&dir, None), None, "after abort");
+    ignore_remove_dir_all(&dir);
+    Ok(())
+}
+
+const OPERATIONS: [(&str, GitOperation); 4] = [
+    ("rebase", GitOperation::RebaseMerge),
+    ("merge", GitOperation::Merge),
+    ("cherry-pick", GitOperation::CherryPick),
+    ("revert", GitOperation::Revert),
+];
+
+#[test]
+fn git_operation_probe_detects_real_conflicted_operations_under_files_backend()
+-> std::io::Result<()> {
+    for (operation, expected) in OPERATIONS {
+        assert_operation_detected(false, operation, expected)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn git_operation_probe_detects_real_conflicted_operations_under_reftable_backend()
+-> std::io::Result<()> {
+    let probe = unique_fixture_root("git-op-reftable-gate")?;
+    let supported = reftable_git_supported(&probe)?;
+    ignore_remove_dir_all(&probe);
+    if !supported {
+        return Ok(());
+    }
+    for (operation, expected) in OPERATIONS {
+        assert_operation_detected(true, operation, expected)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn git_operation_probe_is_silent_for_an_unrelated_conflict_free_repo() -> std::io::Result<()> {
+    let dir = operation_conflict_repo("git-op-control", false)?;
+    run_git_checked(&dir, &["checkout", "-q", "side"])?;
+    run_git_checked(&dir, &["checkout", "-q", "main"])?;
+    assert_eq!(git_operation_in_progress(&dir, None), None);
+    assert_eq!(git_operation_advisory(&dir, None), None);
+    ignore_remove_dir_all(&dir);
+    Ok(())
+}
+
 #[test]
 fn git_operation_warning_qualifies_head_and_conflict_markers() {
     let rebase_warning = git_operation_warning(GitOperation::RebaseMerge);
@@ -3772,6 +3910,10 @@ fn git_operation_warning_qualifies_head_and_conflict_markers() {
     let merge_warning = git_operation_warning(GitOperation::Merge);
     assert!(merge_warning.contains("mid-merge"));
     assert!(!merge_warning.contains("ephemeral replay commit"));
+
+    let revert_warning = git_operation_warning(GitOperation::Revert);
+    assert!(revert_warning.contains("mid-revert"));
+    assert!(!revert_warning.contains("ephemeral replay commit"));
 
     let cherry_pick_warning = git_operation_warning(GitOperation::CherryPick);
     assert!(cherry_pick_warning.contains("mid-cherry-pick"));
