@@ -7362,34 +7362,45 @@ fn classify_change_emits_predicate_probe_fact_discriminator() -> Result<(), Stri
 #[test]
 fn missing_check_names_the_changed_field_of_a_one_line_object() -> Result<(), String> {
     let owner = "export function render(name: string) {\n  return { tag: 'div', text: `Hello ${name}` };\n}\n";
-    let test = "import { expect, test } from 'vitest';\nimport { render } from '../src/render';\n\ntest('renders', () => {\n  expect(render('bo')).toBeTruthy();\n});\n";
+    let test = |oracle: &str| {
+        format!(
+            "import {{ expect, test }} from 'vitest';\nimport {{ render }} from '../src/render';\n\ntest('renders', () => {{\n  {oracle}\n}});\n"
+        )
+    };
+    let finding_for =
+        |label: &str, oracle: &str, old: &str, new: &str| -> Result<Finding, String> {
+            let root = ts_unique_tempdir(label)?;
+            ts_write_file(&root.join("src/render.ts"), &owner.replace(old, new))?;
+            ts_write_file(&root.join("tests/render.test.ts"), &test(oracle))?;
+            let line = |text: &str| crate::analysis::diff::ChangedLine {
+                line: 2,
+                text: owner.lines().nth(1).unwrap_or_default().replace(old, text),
+                new_side_line: 2,
+            };
+            let changed = ChangedFile {
+                path: PathBuf::from("src/render.ts"),
+                added_lines: vec![line(new)],
+                removed_lines: vec![line(old)],
+            };
+            let result = TypeScriptAdapter.analyze_diff(
+                &ts_analysis_options(root.clone()),
+                &OraclePolicy::default(),
+                &[changed],
+            );
+            let _ = std::fs::remove_dir_all(&root);
+            let finding = result?
+                .findings
+                .into_iter()
+                .next()
+                .ok_or_else(|| format!("{label}: expected a finding"))?;
+            assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{label}");
+            Ok(finding)
+        };
+    let truthy = "expect(render('bo')).toBeTruthy();";
     let values = |label: &str, old: &str, new: &str| -> Result<Vec<String>, String> {
-        let root = ts_unique_tempdir(label)?;
-        ts_write_file(&root.join("src/render.ts"), &owner.replace(old, new))?;
-        ts_write_file(&root.join("tests/render.test.ts"), test)?;
-        let line = |text: &str| crate::analysis::diff::ChangedLine {
-            line: 2,
-            text: owner.lines().nth(1).unwrap_or_default().replace(old, text),
-            new_side_line: 2,
-        };
-        let changed = ChangedFile {
-            path: PathBuf::from("src/render.ts"),
-            added_lines: vec![line(new)],
-            removed_lines: vec![line(old)],
-        };
-        let result = TypeScriptAdapter.analyze_diff(
-            &ts_analysis_options(root.clone()),
-            &OraclePolicy::default(),
-            &[changed],
-        );
-        let _ = std::fs::remove_dir_all(&root);
-        let finding = result?
-            .findings
-            .into_iter()
-            .next()
-            .ok_or_else(|| format!("{label}: expected a finding"))?;
-        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{label}");
-        Ok(missing_discriminator_values(&finding))
+        Ok(missing_discriminator_values(&finding_for(
+            label, truthy, old, new,
+        )?))
     };
     assert_eq!(
         values("changed-field-text", "Hello", "Hi")?,
@@ -7408,6 +7419,26 @@ fn missing_check_names_the_changed_field_of_a_one_line_object() -> Result<(), St
         vec!["tag == 'span'"],
         "two changed fields keep the first-field reading"
     );
+    // A strong assertion on the unchanged sibling `tag`: the limitation that
+    // names the changed sink names `text`'s new value, not `'div'`.
+    let sibling = finding_for(
+        "changed-field-sibling-oracle",
+        "expect(render('bo').tag).toBe('div');",
+        "Hello",
+        "Hi",
+    )?;
+    let sink_line = sibling
+        .missing
+        .iter()
+        .find(|line| line.contains("changed value sinks to"))
+        .ok_or_else(|| {
+            format!(
+                "expected a changed-sink limitation in {:?}",
+                sibling.missing
+            )
+        })?;
+    assert!(sink_line.contains("(``Hi ${name}``)"), "{sink_line}");
+    assert!(!sink_line.contains("'div'"), "{sink_line}");
     Ok(())
 }
 
