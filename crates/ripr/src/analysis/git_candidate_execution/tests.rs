@@ -647,7 +647,20 @@ fn committed_go_inputs_bind_raw_blobs_across_clean_filters_and_dirty_overlays()
 -> Result<(), Box<dyn std::error::Error>> {
     let (guard, _, _) = fixture_repo("go-blob-inputs")?;
     let root = &guard.0;
-    let git = |args: &[&str]| super::git(root, args, GIT_DEADLINE).map_err(|e| e.to_string());
+    // Author the fixture as a normal checkout. RIPR's analysis subprocesses
+    // deliberately disable repository-configured content filters.
+    let git = |args: &[&str]| -> Result<String, Box<dyn std::error::Error>> {
+        let output = std::process::Command::new("git")
+            .current_dir(root)
+            .args(args)
+            .output()?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(String::from_utf8(output.stdout)?)
+    };
     git(&[
         "config",
         "filter.go-source.clean",
@@ -668,6 +681,10 @@ fn committed_go_inputs_bind_raw_blobs_across_clean_filters_and_dirty_overlays()
     git(&["commit", "-m", "filtered Go workspace"])?;
     let head = git(&["rev-parse", "HEAD"])?;
     assert_eq!(git(&["status", "--porcelain"])?.trim(), "");
+    assert_eq!(
+        candidate_blob(root, head.trim(), "member/main.go")?,
+        b"package committed\n"
+    );
     assert_eq!(std::fs::read(member.join("main.go"))?, b"package ambient\n");
     let verify = || -> Result<(), Box<dyn std::error::Error>> {
         let (tree, _cleanup) =
