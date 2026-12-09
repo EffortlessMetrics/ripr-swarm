@@ -2405,6 +2405,36 @@ case requires the same two distinct names in the same positions and a bare
 zero-argument owner call. An expression that could write to `verbose` while
 building the object remains outside this rule.
 
+The sibling rules also read a literal written one field per line (#17981):
+
+```ts
+return {
+  id: 1,
+  name: name,
+  role: "member", // changed from "user"
+};
+```
+
+The changed line is one whole `key: value` field of the owner's own returned
+literal; the statement's lines are joined into the one-line spelling, once
+with the removed line and once with the new one, and read by the same rule.
+`expect(mk("bo").name)` then names an untouched sibling and reads
+`weakly_exposed`; `expect(mk("bo").role)`, the alias read
+`const r = mk("bo"); expect(r.role)` and a whole-result assertion keep
+`exposed`. The forms read are `return {` and `return ({` in the owner's body
+or inside its plain control-flow blocks (`if`, `else`, `for`, `while`, `do`,
+`try`, `catch`, `finally`, `switch`), and the `=> ({` body of the owner's own
+single arrow; `//` comments and sibling values that span lines are allowed.
+The existing credit is kept when the literal is not plainly the owner's
+result (a nested function's or callback's `return`, a literal bound to a local
+first, anything chained after the closing brace such as `} as const`), when
+the changed value, old or new, holds a parenthesis, `++`, `--` or an
+assignment (a call or a write whose effect a later field can read), when the
+changed line sits inside a template literal or a nested value, when a block
+comment sits in the statement, and for every member the one-line rule already
+leaves alone (shorthand, spread, computed or quoted keys, methods, accessors,
+two fields on the changed line).
+
 **Rule 25. A read of an unchanged child of a changed field is not witnessed
 (#14858).** When a changed field's new value is an object literal of simple
 `key: value` members whose values are plain literals (a number, a string,
