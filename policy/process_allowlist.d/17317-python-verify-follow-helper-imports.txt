@@ -1,2 +1,0 @@
-crates/ripr/tests/python_src_layout_helper_imports.rs|Command::new|1|python-src-layout-helper-imports|#17317: runs the built ripr binary's `check --format json` over a temp src-layout Python repository to read verify-route confidence while following helper imports; never runs Python; no network or credential operation.
-crates/ripr/tests/python_src_layout_helper_imports.rs|use std::process::Command|1|python-src-layout-helper-imports|#17317: imports Command only for the bounded binary invocation described above.
