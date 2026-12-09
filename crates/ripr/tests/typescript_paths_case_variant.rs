@@ -44,6 +44,7 @@ impl Repo {
             std::process::id(),
             SEQUENCE.fetch_add(1, Ordering::Relaxed)
         ));
+        std::fs::create_dir_all(std::env::temp_dir()).map_err(|e| e.to_string())?;
         std::fs::create_dir(&root).map_err(|e| e.to_string())?;
         let repo = Self { root, owner };
         repo.write(
