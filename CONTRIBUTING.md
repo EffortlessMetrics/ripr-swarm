@@ -391,18 +391,23 @@ blockers when performing that explicit verification.
    `precommit`, or required merge qualification. Other edits still need their
    applicable checks, and hosted required CI remains authoritative for merge.
 
-4. For focused Rust product work, start with the
-   [package, target, and feature selection examples](docs/TESTING.md#focused-local-iteration).
-   For workspace-wide compilation feedback, run:
+4. For focused Rust product work, use the memory-safe route first: select the
+   package, target and features with the
+   [focused local iteration examples](docs/TESTING.md#focused-local-iteration),
+   for example `cargo test -p ripr --test <name> <filter>`, and run the local
+   gate with `cargo xtask check-fast` (see
+   [its scope](docs/TESTING.md#focused-local-iteration)); its Clippy step runs
+   `--all-targets` on each impacted package, so a `ripr` change can reach the
+   same build. Avoid `--lib`, `--all-targets` and `--workspace` builds on a
+   machine with less than about 16 GB free: the full `ripr` lib-test build
+   peaks around 13-14 GB RSS.
+
+   If you have at least 16 GB free, or are reproducing what CI does, run the
+   workspace-wide compilation feedback and then the full test suite. These are
+   slower and compile more of the workspace, including test-only code:
 
    ```bash
    cargo check --workspace --all-targets
-   ```
-
-   Once that passes, run the full test suite — it is slower and compiles
-   more of the workspace, including test-only code:
-
-   ```bash
    cargo test --workspace
    ```
 
@@ -785,6 +790,7 @@ cargo xtask goldens check
 cargo xtask test-oracle-report
 cargo xtask dogfood
 cargo xtask metrics # advisory
+# Full-suite builds: >=16 GB free or CI only (lib-test peaks ~13-14 GB RSS); see step 4.
 cargo check --workspace --all-targets
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings

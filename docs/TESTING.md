@@ -258,6 +258,7 @@ cargo xtask check-pr
 cargo xtask fixtures
 cargo xtask goldens check
 cargo xtask golden-drift
+# Full-suite builds: >=16 GB free or CI only (lib-test peaks ~13-14 GB RSS); see CONTRIBUTING.md step 4.
 cargo check --workspace --all-targets
 cargo nextest run --workspace
 cargo test --workspace --doc
