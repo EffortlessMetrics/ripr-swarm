@@ -23,7 +23,7 @@ Start here:
   Analyzer limit: imports not followed; the module string changed, but the preview adapter cannot
     resolve a reached reader and a deciding assertion under its binding, activation and value
     limits. The consumer path is unknown
-  No discriminating test identified: only name or file matches were retained, with no established test path (1 matched before the display limit).
+  ripr found no test that checks this change: related tests match it only by name or file, with no established call path (1 matched).
   Evidence: reach unknown · infection unknown · propagation unknown · observation unknown · assertion unknown
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach unknown: The preview adapter could not resolve the module string's consumer path
