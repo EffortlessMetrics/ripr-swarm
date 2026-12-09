@@ -1428,3 +1428,83 @@ fn wrapped_bool_arithmetic_requires_an_unshadowed_width() -> Result<(), String> 
     }
     Ok(())
 }
+
+fn multiplier_finding(body: &str) -> Result<Finding, String> {
+    let findings = findings(
+        "pub fn f(x: u32) -> u32 {\n    x * 3\n}\n",
+        "    x * 2",
+        &format!(
+            "use invisible::f;\nfn zero() -> u32 {{ 0 }}\n#[test]\nfn checks() {{\n    {body}\n}}\n"
+        ),
+    )?;
+    return_value(&findings).cloned()
+}
+
+#[test]
+fn zero_bound_locally_or_in_each_table_row_hides_a_multiplier_change() -> Result<(), String> {
+    for body in [
+        "assert_eq!(f(0), 0);",
+        "let i: u32 = 0;\n    assert_eq!(f(i), 0);",
+        "let i = 0; assert_eq!(invisible::f(i), 0);",
+        "let i = 3 - 3;\n    assert_eq!(f(i), 0);",
+        "for i in [0, 0] { assert_eq!(f(i), 0); }",
+        "for (i, want) in [(0, 0)] { assert_eq!(f(i), want); }",
+    ] {
+        let finding = multiplier_finding(body)?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{body}");
+        assert!(
+            reads_same_value(&finding),
+            "{body}: {:?}",
+            finding.ripr.infect
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn an_unread_multiplier_input_stays_weak_without_claiming_equal_values() -> Result<(), String> {
+    for body in [
+        "let i = zero();\n    assert_eq!(f(i), 0);",
+        "assert_eq!(f(zero()), 0);",
+        "let i = zero(); assert_eq!(invisible::f(i), 0);",
+        "let i = 4;\n    { let i = zero(); assert_eq!(f(i), 0); }",
+        "for i in [zero()] { assert_eq!(f(i), 0); }",
+    ] {
+        let finding = multiplier_finding(body)?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{body}");
+        assert!(
+            finding
+                .ripr
+                .infect
+                .summary
+                .contains("No asserted input was established"),
+            "{body}: {:?}",
+            finding.ripr.infect
+        );
+    }
+    // A range may also lack execution evidence; infection alone cannot grant
+    // exposure to a range whose supplied value has not been established.
+    let range = multiplier_finding("for i in 0..1 { assert_eq!(f(i), 0); }")?;
+    assert_ne!(range.class, ExposureClass::Exposed, "{:?}", range.ripr);
+    Ok(())
+}
+
+#[test]
+fn a_known_nonzero_input_preserves_credit_for_a_multiplier_change() -> Result<(), String> {
+    for body in [
+        "let i = 4;\n    assert_eq!(f(i), 8);",
+        "let i = 6 - 2;\n    assert_eq!(f(i), 8);",
+        "let i = 4;\n    assert_eq!(f(i), 8);\n    assert_eq!(f(i), 8);",
+        "for (i, want) in [(0, 0), (4, 8)] { assert_eq!(f(i), want); }",
+        "let i = zero();\n    assert_eq!(f(i), 0);\n    assert_eq!(f(4), 8);",
+    ] {
+        let finding = multiplier_finding(body)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{body}: {:?}",
+            finding.ripr
+        );
+    }
+    Ok(())
+}

@@ -1358,6 +1358,9 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                             "Every related test calls the owner with literal inputs at which the changed expression and its baseline evaluate to the same value, so no test input reaches a difference",
                         )
                     }
+                    crate::analysis::test_grip_evidence::InvisibilityReason::BoundMultiplierInput { every_input_zero } => {
+                        crate::analysis::test_grip_evidence::InvisibilityReason::bound_multiplier_stage(every_input_zero)
+                    }
                     crate::analysis::test_grip_evidence::InvisibilityReason::RelationalTruthUnchanged => {
                         StageEvidence::new(
                             StageState::Weak,

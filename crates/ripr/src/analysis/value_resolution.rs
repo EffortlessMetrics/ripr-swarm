@@ -848,6 +848,14 @@ fn extract_let_bindings(body: &str) -> BTreeMap<String, String> {
 /// has no literal `let` binding, is declared `mut`, or is declared by more
 /// than one `let` in the body (a shadow may rebind it to a computed value).
 pub(crate) fn test_let_bound_literal(body: &str, ident: &str) -> Option<String> {
+    if !test_has_one_immutable_let(body, ident) {
+        return None;
+    }
+    extract_let_bindings(body).remove(ident)
+}
+
+/// Whether the only binding of this name in the test is a plain immutable `let`.
+pub(crate) fn test_has_one_immutable_let(body: &str, ident: &str) -> bool {
     let cleaned = strip_comments_and_strings(body);
     let mut declarations = find_all(&cleaned, "let ").into_iter().filter_map(|start| {
         let after_let = &cleaned[start + 4..];
@@ -855,9 +863,8 @@ pub(crate) fn test_let_bound_literal(body: &str, ident: &str) -> Option<String> 
         let lhs = &stmt[..first_single_eq(stmt).unwrap_or(stmt.len())];
         let_binding_ident(lhs).filter(|(name, _)| *name == ident)
     });
-    let (_, is_mut) = declarations.next()?;
-    if is_mut || declarations.next().is_some() {
-        return None;
+    if !matches!(declarations.next(), Some((_, false))) || declarations.next().is_some() {
+        return false;
     }
     // A tuple or struct `let` pattern, a `for`, `if let`, closure or match
     // binding of the same name is a second binding the simple-`let` scan above
@@ -876,13 +883,9 @@ pub(crate) fn test_let_bound_literal(body: &str, ident: &str) -> Option<String> 
             || has_let_pattern_binding(line, "while let ", ident)
             || has_closure_param_binding(line, ident)
     });
-    if crate::analysis::syntax::fn_name_binding_count(&source, ident) != Some(1)
-        || !non_simple_let_shadowing_lines(&cleaned, ident, 0).is_empty()
-        || lexical_rebind
-    {
-        return None;
-    }
-    extract_let_bindings(body).remove(ident)
+    crate::analysis::syntax::fn_name_binding_count(&source, ident) == Some(1)
+        && non_simple_let_shadowing_lines(&cleaned, ident, 0).is_empty()
+        && !lexical_rebind
 }
 
 /// What one source file says about a named constant, for consumers that
