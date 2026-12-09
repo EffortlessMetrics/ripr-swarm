@@ -3651,6 +3651,9 @@ fn repair_route_lookup(
             return CheckRepairRoute::Refused(RepairRouteRefusal::PreviewPacketNotComplete {
                 language: language.display_name().to_string(),
                 reason: crate::output::human::plain_internal_wording(&reason),
+                production_side_limit: finding
+                    .static_limit_kind
+                    .is_some_and(|kind| kind.is_production_side_in_typescript()),
             });
         }
         if finding.language == Some(crate::domain::LanguageId::Python)
@@ -3659,6 +3662,7 @@ fn repair_route_lookup(
             return CheckRepairRoute::Refused(RepairRouteRefusal::PreviewPacketNotComplete {
                 language: crate::domain::LanguageId::Python.display_name().to_string(),
                 reason: crate::output::human::plain_internal_wording(&reason),
+                production_side_limit: false,
             });
         }
         return CheckRepairRoute::Refused(RepairRouteRefusal::NoCanonicalGap);

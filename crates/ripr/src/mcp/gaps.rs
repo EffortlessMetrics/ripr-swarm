@@ -740,7 +740,9 @@ impl GapItem {
                 .static_limit_reason
                 .clone()
                 .unwrap_or_else(|| kind.describe().to_string()),
-            "recovery": kind.next_step(),
+            "recovery": kind.next_step_for_language(
+                self.language.as_deref().and_then(crate::domain::LanguageId::from_wire),
+            ),
         }))
     }
 
@@ -782,7 +784,9 @@ impl GapItem {
                     .static_limit_reason
                     .clone()
                     .unwrap_or_else(|| kind.describe().to_string()),
-                "recovery": kind.next_step(),
+                "recovery": kind.next_step_for_language(
+                self.language.as_deref().and_then(crate::domain::LanguageId::from_wire),
+            ),
                 "retryable": false,
                 "prohibited_claim": "any exposure verdict or repair route stronger than the producer's typed static limitation: no `exposed` grip, no repair-ready item, and no runtime outcome is claimed",
                 "restart": restart,

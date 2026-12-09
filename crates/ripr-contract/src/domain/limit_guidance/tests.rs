@@ -243,3 +243,33 @@ fn next_steps_make_no_runtime_or_coverage_claim() {
         }
     }
 }
+
+/// The four kinds the TypeScript adapter raises from production code never
+/// tell the reader to add or change a test as the way to clear them (#17693);
+/// the pinned text covers one kind exactly, the loop covers the rest.
+#[test]
+fn typescript_production_side_limits_say_a_test_cannot_clear_them() {
+    assert_eq!(
+        StaticLimitKind::DynamicDispatch.next_step_for_language(Some(LanguageId::TypeScript)),
+        "A test cannot clear this limit: it comes from the changed line's computed call, whose \
+         target ripr cannot resolve statically. Check by hand that a test pins the dispatched \
+         result for the key this change selects, or confirm it with real mutation testing."
+    );
+    for kind in StaticLimitKind::ALL {
+        for language in [LanguageId::TypeScript, LanguageId::JavaScript] {
+            let step = kind.next_step_for_language(Some(language));
+            if kind.is_production_side_in_typescript() {
+                assert!(step.starts_with("A test cannot clear this limit"), "{step}");
+                assert!(!step.contains("Add a test"), "{step}");
+                assert!(!step.contains("macro"), "{step}");
+                assert!(!step.contains("Import the owner in the test"), "{step}");
+            } else {
+                assert_eq!(step, kind.next_step(), "{}", kind.as_str());
+            }
+        }
+        // Other languages and an unknown language keep the shared wording.
+        for language in [None, Some(LanguageId::Python), Some(LanguageId::Perl)] {
+            assert_eq!(kind.next_step_for_language(language), kind.next_step());
+        }
+    }
+}
