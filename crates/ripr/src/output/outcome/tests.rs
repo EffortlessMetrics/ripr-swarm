@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "output"))]
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::*;
 
 fn snapshot_with_head(head: Option<&str>) -> Value {

@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::syntax"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::syntax"))]
 use super::{
     NESTING_REFUSAL_ESTIMATES, PARSE_CACHE_ENTRIES, RUST_NESTING_BUDGET, nesting_parse_calls,
     parse_clean_source_file, parse_source_file_checked, rust_nesting_refusal,

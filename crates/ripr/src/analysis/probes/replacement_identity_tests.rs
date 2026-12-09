@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::probes"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::probes"))]
 //! #7807: an exact replacement consumes only the old subject it represents.
 
 use super::SeededProbe;

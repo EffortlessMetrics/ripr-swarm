@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "cli"))]
+#![cfg(not(ripr_lib_test_skip = "cli"))]
 use super::{HELP_JSON_SCHEMA_VERSION, build_document, document_violations, render_help_json};
 use crate::cli::command_catalog::{CommandClass, catalog};
 use crate::cli::command_metadata::metadata;

@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::python"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 use super::owners_tests::{extract_owners, extract_tests};
 use super::source_facts::{PythonSourceFactKind, PythonSourceFacts};
 use super::source_utils::{SourceText, line_for_range_end, line_for_range_start, text_for_range};

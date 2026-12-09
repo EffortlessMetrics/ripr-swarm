@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "app"))]
+#![cfg(not(ripr_lib_test_skip = "app"))]
 use super::*;
 
 fn synthetic_corpus() -> Value {

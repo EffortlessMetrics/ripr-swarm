@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::inventory_progress"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::inventory_progress"))]
 use super::*;
 use std::sync::Mutex;
 

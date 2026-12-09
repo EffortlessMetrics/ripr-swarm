@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::classify::value_transfer"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::value_transfer"))]
 use super::*;
 
 fn inputs(pairs: &[(&str, &str)]) -> ExactInputs {

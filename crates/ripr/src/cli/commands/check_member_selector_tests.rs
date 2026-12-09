@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "cli"))]
+#![cfg(not(ripr_lib_test_skip = "cli"))]
 //! Member-directory `file:line` selector binding (#8767, #8872): which repair
 //! items are rewritten to a workspace-relative path, which pass through to the
 //! seam/gap id resolvers untouched, and the two refusals that keep a rebound

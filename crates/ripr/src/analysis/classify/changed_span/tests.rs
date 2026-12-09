@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::classify::changed_span"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::changed_span"))]
 use super::*;
 
 fn covering(after: &str, before: &str) -> Option<String> {

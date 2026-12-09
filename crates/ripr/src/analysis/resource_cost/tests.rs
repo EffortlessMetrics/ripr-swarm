@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::resource_cost"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::resource_cost"))]
 use super::{
     BYTES_PER_KIBIBYTE, CpuCost, CpuSourceUnit, RESOURCE_COST_OBSERVER_SCOPE,
     RESOURCE_COST_SCHEMA_VERSION, ResourceCostObservation, ResourceMeasurement,

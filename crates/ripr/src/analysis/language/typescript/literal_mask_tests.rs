@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::typescript"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 //! The plan memo parses a masked text once per (text, source type): scan
 //! counter at the real parse entry, through the production wrapper.
 

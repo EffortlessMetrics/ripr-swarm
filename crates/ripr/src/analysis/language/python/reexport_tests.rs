@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::python"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Package re-export reach (`reexports.rs`), established end to end through
 //! `analyze_diff` on on-disk workspaces shaped like the real projects that
 //! exposed the false `no_static_path`: `humanize` (`import humanize` +

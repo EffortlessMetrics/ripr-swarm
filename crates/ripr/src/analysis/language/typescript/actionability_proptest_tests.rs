@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::typescript"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 //! Property tests for the TypeScript preview actionability mapper (#13948).
 //!
 //! These properties characterize current behavior, not a permanent contract.

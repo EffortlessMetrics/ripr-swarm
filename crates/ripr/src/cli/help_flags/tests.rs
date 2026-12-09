@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "cli"))]
+#![cfg(not(ripr_lib_test_skip = "cli"))]
 use super::*;
 
 const BODY: &str = "Do a thing.\n\nUsage: ripr thing --need VALUE [--root PATH] [--path GLOB] [--json]\n\nOptions:\n  --root PATH      Workspace root. Defaults to the\n                   current directory.\n  --need VALUE     A required value.\n  --path GLOB      Analyze matching files (repeatable).\n  --format FORMAT  Output format.\n  --json           Print JSON.\n  -q, --quiet      Silence progress.\n  --help, -h       Print this help.\n  - a bullet that is not an option\n";

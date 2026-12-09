@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language_outcome"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::language_outcome"))]
 use super::*;
 use crate::analysis::language::{RepoCapFired, RepoLimitingStage};
 

@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::classify::related_tests"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::related_tests"))]
 use super::super::find_related_tests;
 use crate::analysis::facts::{FileFacts, FunctionSourceRole, OwnedRustIndex};
 use crate::analysis::rust_index::{FunctionSummary, RustIndex, TestSummary};

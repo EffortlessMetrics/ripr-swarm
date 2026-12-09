@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "app"))]
+#![cfg(not(ripr_lib_test_skip = "app"))]
 //! Tests for the check-artifact write/load/identity gate (RIPR-SPEC-0140).
 //!
 //! The `--diff` file paths are exercised without spawning processes; the

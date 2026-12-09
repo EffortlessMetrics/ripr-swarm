@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "output"))]
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::{FORMAT_SPECS, OutputFormat};
 
 /// #11598: the machine/human split decides whether piped progress is off

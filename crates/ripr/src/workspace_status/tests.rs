@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "workspace_status"))]
+#![cfg(not(ripr_lib_test_skip = "workspace_status"))]
 use super::*;
 use std::sync::atomic::{AtomicU64, Ordering};
 

@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::classify::caller_loop_selector"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::caller_loop_selector"))]
 use super::*;
 
 const CONSTS: &str = "const MAX_BYTES: usize = 4;\n";

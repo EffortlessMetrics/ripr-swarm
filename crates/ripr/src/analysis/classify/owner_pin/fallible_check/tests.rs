@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::classify::owner_pin"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::owner_pin"))]
 use super::*;
 use crate::analysis::classify::propagation_witness::{
     complete_direct_witness, fallible_literal_witness,

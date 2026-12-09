@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::typescript"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 //! The predicate boundary label comes from the changed comparison (#10399).
 //!
 //! On a compound condition the boundary discriminator used to take the first

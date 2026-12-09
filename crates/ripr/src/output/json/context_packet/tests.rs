@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "output"))]
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::{render_context_packet, render_context_packet_dto, render_selected_context_packet};
 use crate::domain::context_packet::ContextPacket;
 use crate::domain::{

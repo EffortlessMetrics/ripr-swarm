@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::typescript"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 //! Alias selection controls, including the owner/test and barrel consumers.
 
 use super::*;

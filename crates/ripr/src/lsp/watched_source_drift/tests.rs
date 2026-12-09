@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "lsp"))]
+#![cfg(not(ripr_lib_test_skip = "lsp"))]
 use super::*;
 use crate::lsp::uri::{file_uri_for_path, file_uris_match};
 use std::path::PathBuf;

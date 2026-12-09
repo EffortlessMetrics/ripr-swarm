@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "cli"))]
+#![cfg(not(ripr_lib_test_skip = "cli"))]
 //! #15308: `config validate` checks the suppressions manifest the config
 //! selects, not only `ripr.toml`.
 

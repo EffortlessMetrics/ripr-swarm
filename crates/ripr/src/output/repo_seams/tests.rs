@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "output"))]
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::*;
 use crate::analysis::seams::{ExpectedSink, RepoSeam, RequiredDiscriminator, SeamKind};
 use std::io::Write as _;

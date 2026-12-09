@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::classify::reveal"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::reveal"))]
 use super::*;
 
 mod self_computed_cap;

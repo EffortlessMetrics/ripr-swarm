@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::rust_index"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::rust_index"))]
 use super::*;
 
 #[test]

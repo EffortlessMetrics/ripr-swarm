@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::facts"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::facts"))]
 //! #10758: Bolero registration through the real index.
 
 use super::*;

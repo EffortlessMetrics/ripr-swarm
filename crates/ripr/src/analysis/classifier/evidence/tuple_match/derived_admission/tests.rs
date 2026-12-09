@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::classifier"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::classifier"))]
 use super::*;
 
 fn iteration_is_admitted(source: &str) -> bool {

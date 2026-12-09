@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "lsp"))]
+#![cfg(not(ripr_lib_test_skip = "lsp"))]
 use super::*;
 use crate::lsp::tests::{run_lsp_scope_git, unique_lsp_test_root};
 use tower_lsp_server::{LspService, ls_types::FileChangeType};

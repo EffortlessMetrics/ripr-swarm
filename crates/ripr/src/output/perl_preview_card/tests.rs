@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "output"))]
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::{perl_preview_card, perl_preview_card_json, perl_preview_card_json_value};
 use crate::domain::{
     ActivationEvidence, Confidence, DeltaKind, DiscriminatorShape, ExposureClass, Finding,

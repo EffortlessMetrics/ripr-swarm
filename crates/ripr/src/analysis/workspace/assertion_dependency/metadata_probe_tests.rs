@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::workspace"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::workspace"))]
 //! Controls for the transport boundary, not property/provider admission.
 
 use super::*;

@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "output"))]
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::{
     actionable_repair_route, is_preview_actionability_evidence_line, preview_actionability_for,
     preview_actionability_json_value, projected_preview_actionability_evidence,

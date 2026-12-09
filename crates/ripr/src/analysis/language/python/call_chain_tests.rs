@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::python"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! A one-`return` owner read through a chain of one-`return` callers that a
 //! test pins (#9226): credited only when the pinned assertion holds with the
 //! old body and fails with the new one, through model callables only.

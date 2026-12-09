@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::classify::unpolled_future"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::unpolled_future"))]
 use super::{call_name, future_is_dropped, identifier_count, plain_sync_test_attributes};
 use crate::analysis::syntax::parse_clean_source_file;
 use ra_ap_syntax::{AstNode, SyntaxNode, ast};

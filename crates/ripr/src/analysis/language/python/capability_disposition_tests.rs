@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::python"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Admission gate: every Python test framework the adapter classifies tests
 //! under is bound to the language capability table.
 //!

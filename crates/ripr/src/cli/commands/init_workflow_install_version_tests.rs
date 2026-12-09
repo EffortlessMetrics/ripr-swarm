@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "cli"))]
+#![cfg(not(ripr_lib_test_skip = "cli"))]
 use super::{
     LATEST_RELEASED_VERSION, generated_workflow_for_version, parse_release_version,
     workflow_install_version,

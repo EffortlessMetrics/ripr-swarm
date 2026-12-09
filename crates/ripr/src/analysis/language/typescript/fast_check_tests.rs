@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::typescript"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 //! fast-check runner-to-predicate controls (#10751).
 
 use super::tests::{ts_analysis_options, ts_unique_tempdir, ts_write_file};

@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::classifier"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::classifier"))]
 use super::*;
 
 const OWNER: &str = "pub fn check(len: usize) -> Result<usize, E> {\n    if len >= 256 { return Err(E::TooLong); }\n    Ok(len)\n}\n";

@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::consumed_source"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::consumed_source"))]
 use super::*;
 
 /// #11444: a refusal names the changed file with `/` separators on every

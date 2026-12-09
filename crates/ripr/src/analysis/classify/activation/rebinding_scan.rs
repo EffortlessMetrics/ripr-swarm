@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::classify::activation"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::activation"))]
 //! The one-pass rebinding scan (#11738) answers exactly what the
 //! per-occurrence scans it replaced answered, and one call stays linear in
 //! the owner body.

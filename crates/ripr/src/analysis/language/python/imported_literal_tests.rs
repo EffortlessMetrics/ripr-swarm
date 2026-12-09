@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::python"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! #9226: an integer-literal edit on a line that calls an imported symbol no
 //! longer abstains as `missing_import_graph`, and is not credited as exposed
 //! either: the callee is not evaluated, so the finding is `weakly_exposed`

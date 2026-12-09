@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::typescript"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 //! Issue #7815: mixed typeof-plus-value assertions must not lose all credit.
 //!
 //! `ts_observed_is_typeof_name` discarded the whole assertion when any

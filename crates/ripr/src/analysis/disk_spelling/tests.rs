@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::disk_spelling"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::disk_spelling"))]
 use super::*;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};

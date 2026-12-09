@@ -7,11 +7,11 @@
 //! `#[path]`) under `crates/ripr/src` starts with
 //!
 //! ```text
-//! #![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "<area>"))]
+//! #![cfg(not(ripr_lib_test_skip = "<area>"))]
 //! ```
 //!
-//! Ordinary builds never set `ripr_lib_tests`, so every test still compiles
-//! there. The area is the file's path below `src` as a module path, cut to
+//! Only a build with `RIPR_LIB_TEST_AREAS` set emits `ripr_lib_test_skip`,
+//! for each area it leaves out, so every test compiles in ordinary builds. The area is the file's path below `src` as a module path, cut to
 //! one segment (`lsp`, `output`), two under `analysis` (`analysis::diff`) and
 //! three under `analysis::language` and `analysis::classify`.
 //!
@@ -29,7 +29,7 @@ use ra_ap_syntax::{AstNode, Edition, SourceFile};
 
 const SOURCE_ROOT: &str = "crates/ripr/src/";
 const SHARED_PATH: &str = "policy/lib-test-area-shared.txt";
-const GATE_PREFIX: &str = "#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = \"";
+const GATE_PREFIX: &str = "#![cfg(not(ripr_lib_test_skip = \"";
 const GATE_SUFFIX: &str = "\"))]";
 
 /// The gate line for `area`.
@@ -72,7 +72,10 @@ fn is_plain_test_cfg(attr: &ast::Attr) -> bool {
 fn path_attribute(module: &ast::Module) -> Option<String> {
     module.attrs().find_map(|attr| {
         let text = attr.syntax().text().to_string();
-        let compact = text.chars().filter(|ch| !ch.is_whitespace()).collect::<String>();
+        let compact = text
+            .chars()
+            .filter(|ch| !ch.is_whitespace())
+            .collect::<String>();
         let value = compact.strip_prefix("#[path=\"")?.strip_suffix("\"]")?;
         Some(value.to_string())
     })
@@ -123,7 +126,12 @@ pub(crate) fn declared_test_module_files(
         }
     };
     let mut declared = Vec::new();
-    for module in parse.tree().syntax().descendants().filter_map(ast::Module::cast) {
+    for module in parse
+        .tree()
+        .syntax()
+        .descendants()
+        .filter_map(ast::Module::cast)
+    {
         if module.item_list().is_some() || !module.attrs().any(|attr| is_plain_test_cfg(&attr)) {
             continue;
         }

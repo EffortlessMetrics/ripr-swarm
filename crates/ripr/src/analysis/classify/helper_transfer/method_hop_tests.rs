@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::classify::helper_transfer"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::helper_transfer"))]
 //! Method-hop admit/decline rules (#9329, RIPR-SPEC-0158).
 
 use super::*;

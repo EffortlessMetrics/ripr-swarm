@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::python"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! A literal zero-argument `patch` keeps its credit only when the edit cannot
 //! hide behind it (RIPR-SPEC-0238 rule 8, `literal_patch.rs`).
 

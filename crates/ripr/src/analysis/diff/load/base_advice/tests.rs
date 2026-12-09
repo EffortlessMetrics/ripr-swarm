@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::diff"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::diff"))]
 use super::{FetchRemote, NonBranchRef, fetch_remote, non_branch_advice, non_branch_kind};
 
 #[test]

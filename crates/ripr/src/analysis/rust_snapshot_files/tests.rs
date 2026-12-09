@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::rust_snapshot_files"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::rust_snapshot_files"))]
 use super::*;
 
 fn names(test: &str, attrs: &[&str], body: &str, oracle: &str, file: &str) -> Option<Vec<String>> {

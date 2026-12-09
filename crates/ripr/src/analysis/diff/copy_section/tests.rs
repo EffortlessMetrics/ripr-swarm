@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::diff"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::diff"))]
 use super::{expand_copy_destinations, expand_within, whole_file_as_added};
 use crate::analysis::diff::{ChangedFile, parse_unified_diff_with_metadata};
 use std::path::PathBuf;

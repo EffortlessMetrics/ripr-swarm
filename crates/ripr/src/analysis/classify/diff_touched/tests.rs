@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::classify::diff_touched"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::diff_touched"))]
 use super::*;
 use crate::analysis::diff::ChangedLine;
 use std::path::PathBuf;

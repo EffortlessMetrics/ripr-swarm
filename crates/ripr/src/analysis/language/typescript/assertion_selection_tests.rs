@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::typescript"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 //! Family-relevant assertion selection controls (#5525, RIPR-SPEC-0224).
 //!
 //! Each case parses a real test source so the selector sees the extractor's

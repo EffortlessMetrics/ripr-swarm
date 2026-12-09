@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::python"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! RIPR-SPEC-0238 rule 21 (#13723): the `approx` band shapes read beyond the
 //! keyword band on a one-statement function, and the neighbouring shapes that
 //! must keep abstaining.

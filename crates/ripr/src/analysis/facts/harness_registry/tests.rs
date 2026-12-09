@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::facts"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::facts"))]
 //! Discriminating tests for the repository-governed harness registry
 //! (#3532): one per required fixture family, each pinning a boundary the
 //! issue names — exact subjects, inert attributes, dynamic limitations,

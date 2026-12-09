@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::typescript"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 //! A throw test at the exact boundary input of a changed throw guard
 //! (#13601, RIPR-SPEC-0097).
 //!

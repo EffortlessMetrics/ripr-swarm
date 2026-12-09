@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::classify::text"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::text"))]
 use super::*;
 
 #[test]

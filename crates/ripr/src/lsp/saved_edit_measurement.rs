@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "lsp"))]
+#![cfg(not(ripr_lib_test_skip = "lsp"))]
 //! Host-scoped saved-edit measurement packet (#4863 / LSPPERF-B).
 //!
 //! Reuses the #4689 sequence harness without a rival implementation. Fixture

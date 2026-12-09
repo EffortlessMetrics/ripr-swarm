@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::python"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Tests for the recorded-container reader gate (#16010): a rewritten
 //! `self.name.append(..)` or `NAME.append(..)` is observed only by a test
 //! that reads the container or calls a function that reads it, not by a pin

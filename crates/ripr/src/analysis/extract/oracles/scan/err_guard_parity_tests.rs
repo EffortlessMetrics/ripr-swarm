@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::extract"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::extract"))]
 use super::{err_return_guard_assertion, extract_assertions, terminal_err_return_guard_oracle};
 use crate::domain::{OracleKind, OracleStrength};
 

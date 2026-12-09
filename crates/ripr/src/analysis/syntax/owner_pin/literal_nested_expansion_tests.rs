@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::syntax"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::syntax"))]
 use super::*;
 
 fn escapes(text: &str) -> bool {

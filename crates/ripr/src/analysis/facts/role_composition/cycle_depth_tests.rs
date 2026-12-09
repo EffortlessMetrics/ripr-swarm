@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::facts"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::facts"))]
 use super::*;
 
 fn temp_dir(name: &str) -> Result<PathBuf, String> {

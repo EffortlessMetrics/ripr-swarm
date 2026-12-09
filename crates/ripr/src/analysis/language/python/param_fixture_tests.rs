@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::python"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! A fixture whose literal `params=` rows reach the test through
 //! `request.param` and a leading unpack reads as the parametrized test it is
 //! (#9619, `py-fixtures-fee-boundary`). Every other shape, and any way the

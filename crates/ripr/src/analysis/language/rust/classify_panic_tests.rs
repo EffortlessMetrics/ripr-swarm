@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::rust"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::language::rust"))]
 //! #11116: a panic while classifying one probe is contained to that probe.
 //! The run keeps every other file's result, the failed probe becomes a
 //! fail-closed `static_unknown` stand-in (never `exposed`, never actionable),

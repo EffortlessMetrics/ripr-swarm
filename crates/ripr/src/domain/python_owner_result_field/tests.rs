@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "domain"))]
+#![cfg(not(ripr_lib_test_skip = "domain"))]
 use super::*;
 
 const DISCRIMINATOR: &str = "self.timeout_value == <expected value>";

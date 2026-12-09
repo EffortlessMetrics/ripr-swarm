@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::classify::decision"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::decision"))]
 use super::*;
 
 proptest::proptest! {

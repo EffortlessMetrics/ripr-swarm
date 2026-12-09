@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "cli"))]
+#![cfg(not(ripr_lib_test_skip = "cli"))]
 /// The manifest binding is read from the retained before snapshot, so a
 /// ref that moved after the snapshot was produced cannot split the two.
 #[test]

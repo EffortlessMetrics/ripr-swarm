@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::classify::related_tests"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::related_tests"))]
 use super::{literal_parse_sites, turbofish_names_only};
 use crate::analysis::extract::mask_comments_and_strings;
 

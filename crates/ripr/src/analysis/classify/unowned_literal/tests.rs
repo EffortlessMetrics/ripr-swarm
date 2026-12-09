@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::classify::unowned_literal"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::unowned_literal"))]
 //! Unit tests for the unowned-literal withholding rule (#13843).
 
 use super::*;

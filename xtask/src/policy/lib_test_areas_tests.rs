@@ -21,7 +21,10 @@ fn area_follows_the_path_depth_rule() {
     assert_eq!(area_for("output/human/tests.rs"), "output");
     assert_eq!(area_for("cli/commands/check_tests.rs"), "cli");
     assert_eq!(area_for("analysis/diff/tests.rs"), "analysis::diff");
-    assert_eq!(area_for("analysis/seam_inventory/tests.rs"), "analysis::seam_inventory");
+    assert_eq!(
+        area_for("analysis/seam_inventory/tests.rs"),
+        "analysis::seam_inventory"
+    );
     assert_eq!(
         area_for("analysis/language/python/tests.rs"),
         "analysis::language::python"
@@ -39,7 +42,7 @@ fn gate_line_round_trips_and_rejects_other_lines() {
     let line = gate_line("analysis::diff");
     assert_eq!(
         line,
-        "#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = \"analysis::diff\"))]"
+        "#![cfg(not(ripr_lib_test_skip = \"analysis::diff\"))]"
     );
     assert_eq!(gate_area(&line), Some("analysis::diff"));
     assert_eq!(gate_area("#![cfg(test)]"), None);
@@ -63,7 +66,10 @@ fn declarations_resolve_default_and_path_spellings() -> Result<(), String> {
     let from_mod = declared_test_module_files("lsp/mod.rs", "#[cfg(test)]\nmod tests;\n")?;
     assert_eq!(
         from_mod,
-        vec![vec!["lsp/tests.rs".to_string(), "lsp/tests/mod.rs".to_string()]]
+        vec![vec![
+            "lsp/tests.rs".to_string(),
+            "lsp/tests/mod.rs".to_string()
+        ]]
     );
     let parent = declared_test_module_files(
         "a/b.rs",
@@ -76,7 +82,10 @@ fn declarations_resolve_default_and_path_spellings() -> Result<(), String> {
 #[test]
 fn a_correctly_gated_tree_passes() -> Result<(), String> {
     let tree = sources(&[
-        ("lsp.rs", "#[cfg(test)]\nmod tests;\n#[cfg(test)]\nmod helpers;\n"),
+        (
+            "lsp.rs",
+            "#[cfg(test)]\nmod tests;\n#[cfg(test)]\nmod helpers;\n",
+        ),
         ("lsp/tests.rs", &gated("lsp", "#[test]\nfn t() {}\n")),
         ("lsp/helpers.rs", "pub(crate) fn helper() {}\n"),
     ]);

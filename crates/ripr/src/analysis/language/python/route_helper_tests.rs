@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::python"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Tests for a helper reached only through a requested route (#14150): a
 //! test that requests a route through a client identified as the handler's
 //! own application relates reach-only to a helper the handler directly

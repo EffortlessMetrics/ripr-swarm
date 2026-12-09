@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::path_glob"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::path_glob"))]
 use super::{path_glob_matches, segment_glob_matches};
 
 /// The pre-fix recursive matcher, kept only as a differential oracle on

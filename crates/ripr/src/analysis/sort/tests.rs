@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::sort"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::sort"))]
 use super::*;
 use crate::domain::{
     ActivationEvidence, Confidence, DeltaKind, DiscriminatorShape, FindingCanonicalGap,

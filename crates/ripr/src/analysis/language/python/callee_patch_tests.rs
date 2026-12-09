@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::python"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Patches around the changed owner (`callee_patch.rs`, #13632): a literal
 //! stand-in for a callee the edit neither names nor feeds, and a patched owner
 //! that no test runs. Also (`callee_patch.rs`, #13633): a non-mock related test

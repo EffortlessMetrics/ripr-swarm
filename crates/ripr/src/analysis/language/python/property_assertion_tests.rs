@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::python"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! A property check pins no value (#9594): an assertion that relates the owner
 //! to itself or to the loop variable it was handed holds for many wrong edits.
 

@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "agent"))]
+#![cfg(not(ripr_lib_test_skip = "agent"))]
 use super::*;
 
 /// #16164: a proposal attempt's follow-up keeps the required

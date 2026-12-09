@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::rust"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::language::rust"))]
 //! RIPR-SPEC-0114/0117 on proximity-only reach: a `weakly_exposed` finding
 //! whose related tests only share the owner's file or a name token names the
 //! transitive or macro reach limit instead of reporting a gap. RIPR-SPEC-0120

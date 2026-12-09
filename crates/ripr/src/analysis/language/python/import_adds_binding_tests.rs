@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::python"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Tests for an import line edited only to import more names (#14157).
 
 use super::import_adds_binding::import_line_only_adds_bindings;

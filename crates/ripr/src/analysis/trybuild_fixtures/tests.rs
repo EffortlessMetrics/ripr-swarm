@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::trybuild_fixtures"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::trybuild_fixtures"))]
 use super::*;
 use std::fs;
 use std::path::PathBuf;

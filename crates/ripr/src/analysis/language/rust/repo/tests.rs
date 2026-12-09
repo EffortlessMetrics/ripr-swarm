@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::rust"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::language::rust"))]
 use super::{
     REPO_INDEX_FILE_LIMIT, REPO_INDEX_FILE_LIMIT_ENV, enforce_repo_index_file_limit,
     repo_index_file_limit_from_env,

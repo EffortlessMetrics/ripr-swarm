@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::classify::helper_transfer"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::helper_transfer"))]
 //! Method-call receiver shapes the helper chain binds (#15301): `self` after
 //! any non-path character, and a constructed receiver on earlier lines of a
 //! rustfmt-chained call.

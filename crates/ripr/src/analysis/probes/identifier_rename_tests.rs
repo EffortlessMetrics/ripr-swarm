@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::probes"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::probes"))]
 //! #14760: a line that only applies an identifier rename the same diff
 //! proves at the declaration seeds no probe; every unproven rename stays
 //! probed.

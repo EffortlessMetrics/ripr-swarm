@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "lsp"))]
+#![cfg(not(ripr_lib_test_skip = "lsp"))]
 //! RIPR-SPEC-0028: closed root files must reach the config reload path.
 use super::*;
 #[cfg(all(feature = "lang-python", feature = "lang-rust"))]

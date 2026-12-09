@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::python"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! An exception assertion whose `with` body (or rule 13 callable) calls the
 //! changed owner through its module (`levels.parse("")`) observes the changed
 //! `raise` like a body that calls the imported name (`parse("")`).

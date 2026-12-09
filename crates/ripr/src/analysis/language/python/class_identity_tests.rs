@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::python"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Class identity for a method owner (`reexports.rs`, `related_tests.rs`):
 //! a `from M import Class` names the owner's class only when `M` is the
 //! owner's module or a package whose `__init__.py` re-exports the class.

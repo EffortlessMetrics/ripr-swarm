@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::classify::call_identity"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::call_identity"))]
 use super::*;
 use crate::analysis::rust_index::summarize_file;
 

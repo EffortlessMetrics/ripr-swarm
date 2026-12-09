@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "app"))]
+#![cfg(not(ripr_lib_test_skip = "app"))]
 use super::VerificationRefusal::{
     AnalysisIncomplete, NoBehaviorInScope, NoScope, OutcomeMissing, UnanalyzedWorkingTree,
     UnexposedFindingsRemain, UntrackedSourceExcluded,

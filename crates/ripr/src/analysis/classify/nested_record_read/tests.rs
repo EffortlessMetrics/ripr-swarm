@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::classify::nested_record_read"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::nested_record_read"))]
 use super::*;
 
 const FIELD_BEFORE: &str = "inner: Inner { width: dx, lift: 0 },";

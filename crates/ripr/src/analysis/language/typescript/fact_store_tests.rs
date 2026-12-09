@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::typescript"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 //! Red-pin tests for the persistent per-file TypeScript fact cache (#10725).
 //!
 //! Issue #10725: `check` re-parses every untouched workspace file on every

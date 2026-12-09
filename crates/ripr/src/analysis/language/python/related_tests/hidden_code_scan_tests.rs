@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::python"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! `PythonHiddenCode` answers what the per-question lexers answered before it
 //! read each text once (#14195). The previous implementations are kept here,
 //! unchanged, as the oracle.

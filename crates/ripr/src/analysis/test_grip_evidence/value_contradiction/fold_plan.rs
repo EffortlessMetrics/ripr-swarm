@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::test_grip_evidence"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::test_grip_evidence"))]
 //! The fold reads a function text once per run scope and answers exactly
 //! what the per-call reading answered (#11738).
 

@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "config"))]
+#![cfg(not(ripr_lib_test_skip = "config"))]
 use super::*;
 use crate::config::{RiprConfig, load_for_root_with_keys};
 

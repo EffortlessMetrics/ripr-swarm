@@ -257,22 +257,21 @@ const LIB_TEST_AREAS_ENV: &str = "RIPR_LIB_TEST_AREAS";
 /// Opening of the first line of every area-gated lib test module file; the
 /// area name and `"))]` follow. `xtask check-architecture` keeps the line and
 /// its area in step with the file's path.
-const LIB_TEST_AREA_GATE: &str =
-    "#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = \"";
+const LIB_TEST_AREA_GATE: &str = "#![cfg(not(ripr_lib_test_skip = \"";
 
 /// Lets a low-memory build of the lib unit tests compile only some areas
 /// (#17707). Unset or empty (every CI, queue and ordinary build), nothing is
 /// emitted and every test module compiles. Set to comma-separated module
 /// paths such as `lsp` or `analysis::language::python`, it emits
-/// `ripr_lib_tests` plus `ripr_lib_test_area = "<area>"` for each gated area
-/// a value names: an area inside the value (`analysis` selects every
+/// `ripr_lib_tests` plus `ripr_lib_test_skip = "<area>"` for every gated area
+/// no value names. A value names an area inside it (`analysis` selects every
 /// `analysis::..` area) or an area containing it (`lsp::diagnostics` selects
 /// `lsp`); `none` selects only the shared test helpers, which are not gated
 /// and compile in every partial build. A value that selects no area is a
 /// build error, never a silent empty selection.
 fn select_lib_test_areas() {
     println!("cargo::rustc-check-cfg=cfg(ripr_lib_tests)");
-    println!("cargo::rustc-check-cfg=cfg(ripr_lib_test_area, values(any()))");
+    println!("cargo::rustc-check-cfg=cfg(ripr_lib_test_skip, values(any()))");
     println!("cargo:rerun-if-env-changed={LIB_TEST_AREAS_ENV}");
     let requested = std::env::var(LIB_TEST_AREAS_ENV).unwrap_or_default();
     let requested = requested
@@ -351,8 +350,9 @@ fn select_lib_test_areas() {
     selected.sort();
     selected.dedup();
     println!("cargo:rustc-cfg=ripr_lib_tests");
-    for area in &selected {
-        println!("cargo:rustc-cfg=ripr_lib_test_area=\"{area}\"");
+    // Skipping, not selecting: an area this scan misses still compiles.
+    for area in known.iter().filter(|area| !selected.contains(area)) {
+        println!("cargo:rustc-cfg=ripr_lib_test_skip=\"{area}\"");
     }
     let names = match selected.len() {
         0 => "no area".to_string(),

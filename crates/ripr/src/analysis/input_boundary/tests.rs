@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::input_boundary"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::input_boundary"))]
 use super::*;
 
 struct Fixture(PathBuf);

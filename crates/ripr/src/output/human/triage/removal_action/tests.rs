@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "output"))]
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::{removal_only_rows, removal_only_safe_action_line};
 use crate::domain::{ExposureClass, Finding, SourceCurrentness};
 

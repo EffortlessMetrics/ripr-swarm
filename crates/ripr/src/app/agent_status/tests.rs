@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "app"))]
+#![cfg(not(ripr_lib_test_skip = "app"))]
 #[test]
 fn pilot_withheld_items_are_not_called_gaps() {
     let limits = |seam_limit_applied, declined_files, evidence_failed| {

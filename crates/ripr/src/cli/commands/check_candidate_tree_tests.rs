@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "cli"))]
+#![cfg(not(ripr_lib_test_skip = "cli"))]
 use super::super::super::commands::check;
 
 fn repo_with_candidate(name: &str) -> Result<(std::path::PathBuf, String, String), String> {

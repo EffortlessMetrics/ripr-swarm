@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::python"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 use super::{LexedSource, dict_literal_names, unsafe_table_uses, unsafe_table_uses_lexed};
 use std::collections::BTreeSet;
 

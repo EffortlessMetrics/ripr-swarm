@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::python"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Operator and `with` entries of dunder owners (#9421): the syntax binds to
 //! the owner only where the receiver's class and the operator are certain.
 

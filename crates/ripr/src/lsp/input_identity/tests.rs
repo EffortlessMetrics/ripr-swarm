@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "lsp"))]
+#![cfg(not(ripr_lib_test_skip = "lsp"))]
 use super::*;
 use crate::config::LspDiagnosticProfile;
 use serde_json::json;

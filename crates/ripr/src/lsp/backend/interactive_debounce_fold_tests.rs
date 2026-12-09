@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "lsp"))]
+#![cfg(not(ripr_lib_test_skip = "lsp"))]
 //! Fold overlapping interactive refresh triggers into one debounce window (#8528).
 //!
 //! Counts scheduler requests, not wall-clock: a burst of `didOpen` handlers

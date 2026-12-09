@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::classify::owner_pin"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::owner_pin"))]
 use super::{binding_is_mut, constructs, dyn_box_value, names_trait_outside_annotation};
 
 #[test]

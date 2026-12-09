@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::python_env"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::python_env"))]
 use super::*;
 
 #[cfg(not(windows))]

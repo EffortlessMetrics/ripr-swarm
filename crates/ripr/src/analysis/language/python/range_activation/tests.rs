@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::python"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 #[test]
 fn changed_range_owner_line_count_bounds() -> Result<(), String> {
     let source = "def sum_to(n):\n    return n\n";

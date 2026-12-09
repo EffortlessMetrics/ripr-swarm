@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::classify::mask_pin"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::mask_pin"))]
 use super::*;
 use crate::analysis::facts::{FunctionSourceRole, OracleFact, OwnedRustIndex};
 use crate::analysis::rust_index::{FileFacts, FunctionFact};

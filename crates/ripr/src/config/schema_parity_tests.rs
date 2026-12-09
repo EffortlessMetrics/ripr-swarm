@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "config"))]
+#![cfg(not(ripr_lib_test_skip = "config"))]
 //! Binds the parser's accepted keys, the published JSON schema, and the
 //! `ripr.toml` reference in `docs/CONFIGURATION.md` to one another, so none of
 //! them can drift (every config key documented, docs match code).

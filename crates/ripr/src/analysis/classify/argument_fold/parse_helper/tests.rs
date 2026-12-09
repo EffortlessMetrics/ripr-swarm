@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::classify::argument_fold"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::argument_fold"))]
 use super::*;
 
 const FILE: &str = "fn level(text: &str) -> u32 {\n    text.parse().unwrap()\n}\n";

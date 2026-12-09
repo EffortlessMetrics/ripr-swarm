@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "testing"))]
+#![cfg(not(ripr_lib_test_skip = "testing"))]
 use super::Retry::{Capped, Paired};
 use super::{assert_growth_with_clock, assert_growth_within};
 use std::cell::{Cell, RefCell};

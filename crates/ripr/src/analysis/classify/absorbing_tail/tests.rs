@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::classify::absorbing_tail"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::absorbing_tail"))]
 use super::*;
 use crate::analysis::facts::FunctionSourceRole;
 use std::path::PathBuf;

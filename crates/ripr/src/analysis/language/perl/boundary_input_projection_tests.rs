@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::perl"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::language::perl"))]
 //! RIPR-SPEC-0235 rule 22: method spacing must preserve owner identity (#13150).
 
 use super::boundary_input::{BoundaryInput, boundary_input_for};

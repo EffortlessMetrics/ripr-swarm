@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::classify::owner_pin"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::owner_pin"))]
 use super::{
     attribute_path_is_builtin, derive_list_is_builtin, fn_definitions, manifest_is_proc_macro,
     source_attributes_are_builtin,

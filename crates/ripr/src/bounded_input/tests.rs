@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "bounded_input"))]
+#![cfg(not(ripr_lib_test_skip = "bounded_input"))]
 use super::*;
 
 fn temp_file(name: &str, contents: &[u8]) -> Result<std::path::PathBuf, String> {

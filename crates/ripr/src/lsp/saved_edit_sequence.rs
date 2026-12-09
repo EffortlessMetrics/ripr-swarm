@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "lsp"))]
+#![cfg(not(ripr_lib_test_skip = "lsp"))]
 //! Saved-edit sequence harness for interactive LSP performance (#1578).
 //!
 //! The first coherent delivery is a repeatable sequence over one exact

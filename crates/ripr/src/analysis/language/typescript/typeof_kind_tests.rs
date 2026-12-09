@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::typescript"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 //! `typeof` guards name the kind test, not the type-name string (#11196).
 
 use super::probe_shape::typescript_boundary_discriminator;

@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "mcp"))]
+#![cfg(not(ripr_lib_test_skip = "mcp"))]
 //! #11116: panic containment for non-refresh MCP tool handlers. The fault is
 //! injected inside the real `ripr_list_gaps` handler. The contained call
 //! answers a typed `analysis_failed` tool failure naming the tool and a next

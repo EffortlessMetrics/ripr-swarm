@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::classify::pinned_shape"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::pinned_shape"))]
 use super::*;
 
 #[test]

@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::python"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! A helper reached as `module.helper(...)` through `from . import conftest`
 //! or `import pkg.conftest as conftest` resolves like `from M import helper`
 //! (#13629). Each opaque or rebindable shape stays unresolved.

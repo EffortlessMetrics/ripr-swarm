@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "output"))]
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::{push_after_paragraph, render_full_with_config};
 use super::{render, render_finding, render_header_summary, render_with_config, terminal_safe};
 use crate::analysis::PreviewLanguageAdvisory;

@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::diff_intake_disclosure"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::diff_intake_disclosure"))]
 use super::{
     binary_rendered_source_paths, binary_source_detail, deleted_files_disclosure,
     deletion_only_scope_sentence, is_lfs_pointer_line, is_lfs_pointer_source,

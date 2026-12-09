@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::rust"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::language::rust"))]
 //! Exact-path recovery must change the analyzed corpus, not just its label.
 use super::GeneratedRustSources;
 use crate::config::{RiprConfig, tests_only_parse};

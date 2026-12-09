@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "testing"))]
+#![cfg(not(ripr_lib_test_skip = "testing"))]
 use super::project_text_with_prefix;
 use crate::agent::loop_commands::shell_arg_for;
 

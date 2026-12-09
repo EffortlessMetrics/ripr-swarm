@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "accepted_value"))]
+#![cfg(not(ripr_lib_test_skip = "accepted_value"))]
 use super::*;
 
 #[test]

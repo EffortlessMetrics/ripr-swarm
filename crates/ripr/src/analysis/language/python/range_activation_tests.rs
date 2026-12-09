@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::python"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Whole-diff custody for combined range-header and body edits (#12948).
 use super::*;
 use crate::analysis::diff::parse_unified_diff;

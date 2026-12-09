@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "config"))]
+#![cfg(not(ripr_lib_test_skip = "config"))]
 //! Discriminators for optional `[[overrides]]` rows (#2671).
 
 use super::*;

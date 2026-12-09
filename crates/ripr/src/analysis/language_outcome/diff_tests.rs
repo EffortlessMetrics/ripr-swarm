@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language_outcome"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::language_outcome"))]
 //! Diff-mode outcomes and mixed-language aggregation (#6468).
 
 use super::diff_aggregate::DiffCompleteness;

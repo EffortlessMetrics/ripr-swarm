@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::classify::const_readers"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::const_readers"))]
 use super::{
     body_is_only, declaration_count, function_reads, imports_name, repeats_inline_module,
     returns_constant_whole, word_lines,

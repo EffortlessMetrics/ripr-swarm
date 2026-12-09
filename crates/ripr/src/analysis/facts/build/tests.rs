@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::facts"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::facts"))]
 #[test]
 fn corrupt_entries_collapse_into_one_warning_line() {
     let one = super::corrupt_entries_warning(1, "read failed");

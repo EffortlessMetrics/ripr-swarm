@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::diff"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::diff"))]
 use super::*;
 use std::fs;
 use std::process::Command;

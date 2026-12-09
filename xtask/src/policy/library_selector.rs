@@ -122,18 +122,17 @@ fn host_cfg_value(predicate: &str) -> Option<bool> {
         return host_cfg_value(inner).map(|value| !value);
     }
     // The ordinary build never sets the partial lib-test cfgs (#17707):
-    // `RIPR_LIB_TEST_AREAS` is a local, opt-in narrowing, so a test module
-    // file's area gate is true and the crate's partial-build lint allowance
-    // is inactive.
+    // `RIPR_LIB_TEST_AREAS` is a local, opt-in narrowing, so no area is
+    // skipped and the crate's partial-build lint allowance is inactive.
     if predicate == "ripr_lib_tests" {
         return Some(false);
     }
     if predicate
-        .strip_prefix("any(not(ripr_lib_tests),ripr_lib_test_area=\"")
-        .and_then(|rest| rest.strip_suffix("\")"))
+        .strip_prefix("ripr_lib_test_skip=\"")
+        .and_then(|rest| rest.strip_suffix('"'))
         .is_some_and(|area| !area.is_empty() && !area.contains(['"', '(', ')', ',']))
     {
-        return Some(true);
+        return Some(false);
     }
     match predicate {
         "test" => Some(true),
@@ -532,9 +531,7 @@ mod tests {
             "outer::inner::tests::first".to_string(),
             "outer::inner::tests::nested::second".to_string(),
         ]);
-        let gated = format!(
-            "#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = \"outer\"))]\n{INNER}"
-        );
+        let gated = format!("#![cfg(not(ripr_lib_test_skip = \"outer\"))]\n{INNER}");
         let workspace = layout("lib-test-area-gate", &gated)?;
         workspace.write(
             "crates/a/src/lib.rs",
@@ -544,8 +541,8 @@ mod tests {
         require(tests == expected, format!("area gate: {tests:?}"))?;
         for absent in [
             "#![cfg(ripr_lib_tests)]",
-            "#![cfg(ripr_lib_test_area = \"outer\")]",
-            "#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = \"a,b\"))]",
+            "#![cfg(ripr_lib_test_skip = \"outer\")]",
+            "#![cfg(not(ripr_lib_test_skip = \"a,b\"))]",
         ] {
             let workspace = layout("lib-test-area-absent", &format!("{absent}\n{INNER}"))?;
             let tests = resolve_in_source(workspace.root(), SELECTOR);

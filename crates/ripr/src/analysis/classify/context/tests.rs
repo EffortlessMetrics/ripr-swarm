@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::classify::context"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::context"))]
 use super::*;
 use crate::domain::{DeltaKind, ProbeFamily, ProbeId, SourceLocation};
 use std::path::PathBuf;

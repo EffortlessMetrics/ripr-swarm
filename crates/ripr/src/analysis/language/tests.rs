@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::tests"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::language::tests"))]
 use super::*;
 use std::path::Path;
 

@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::rust"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::language::rust"))]
 #[test]
 fn a_tolerance_macro_gets_a_numeric_next_step_and_nothing_else_changes() {
     for name in [

@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::classify::propagation_witness"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::propagation_witness"))]
 use super::{test_count_pins_pushed_collection, test_counts_pushed_collection_argument};
 use crate::analysis::classify::OwnerPinSyntax;
 use crate::analysis::facts::build_index;

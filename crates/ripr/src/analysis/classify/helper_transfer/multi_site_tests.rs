@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::classify::helper_transfer"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::helper_transfer"))]
 //! Multi-site reach (#14918): one caller that calls the helper at several
 //! direct sites carries reach to it, but binds no rows and forwards nothing.
 

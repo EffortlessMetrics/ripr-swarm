@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::classify::match_transfer"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::match_transfer"))]
 use super::*;
 use crate::analysis::facts::FunctionSourceRole;
 use crate::analysis::facts::{FunctionSummary, RustIndex};

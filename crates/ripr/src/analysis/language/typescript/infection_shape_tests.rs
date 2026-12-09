@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::language::typescript"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 use super::infection_shape::ts_unmodeled_infection;
 
 fn shape(old: &str, new: &str) -> Option<&'static str> {

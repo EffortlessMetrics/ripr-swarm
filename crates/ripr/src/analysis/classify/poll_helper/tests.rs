@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::classify::poll_helper"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::poll_helper"))]
 use super::*;
 
 fn polls(source: &str) -> bool {

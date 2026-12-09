@@ -1,4 +1,4 @@
-#![cfg(any(not(ripr_lib_tests), ripr_lib_test_area = "analysis::facts"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::facts"))]
 use super::*;
 use crate::analysis::facts::RustIndex;
 use crate::analysis::syntax::{RaRustSyntaxAdapter, RustSyntaxAdapter};
