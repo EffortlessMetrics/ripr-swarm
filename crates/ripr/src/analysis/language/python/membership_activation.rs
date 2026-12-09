@@ -444,7 +444,21 @@ fn environment_subject(
     let Some(rest) = line.strip_prefix(subject) else {
         return false;
     };
-    let Some(value) = rest.trim_start().strip_prefix('=') else {
+    let rest = rest.trim_start();
+    // An annotated binding (`value: str = os.environ.get(...)`) binds the
+    // same value; skip the annotation up to its `=`.
+    match rest.strip_prefix(':') {
+        Some(annotated) => annotated
+            .find('=')
+            .is_some_and(|at| environment_read(&annotated[at..])),
+        None => environment_read(rest),
+    }
+}
+
+/// Whether `rest` (starting at the binding's `=`) assigns a read of the
+/// process environment.
+fn environment_read(rest: &str) -> bool {
+    let Some(value) = rest.strip_prefix('=') else {
         return false;
     };
     let value = value.trim_start();

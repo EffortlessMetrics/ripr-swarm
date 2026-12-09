@@ -538,6 +538,12 @@ fn an_environment_read_subject_withholds_credit() -> Result<(), String> {
             "{read}"
         );
     }
+    // An annotated binding reads the same value (CodeRabbit on #17702).
+    let annotated = ENV_OWNER.replace("    value = os.environ", "    value: str = os.environ");
+    assert_eq!(
+        class_at(&annotated, 6, ENV_OLD, &env_tests("\"1\", \"true\""))?,
+        ExposureClass::WeaklyExposed
+    );
     // Environment settings are not read as inputs, so even a case that sets
     // the removed member is not credited: the rule abstains rather than
     // claim the edit is observed.
