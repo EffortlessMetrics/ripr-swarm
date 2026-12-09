@@ -11,8 +11,8 @@ typechecker or test runner, and do not make generated CI blocking.
 | Language | Status | Default | Evidence scope |
 | --- | --- | --- | --- |
 | Rust | reference path | enabled | Rust static exposure evidence on every CLI, CI, editor, report, and gate surface. |
-| TypeScript and JavaScript | preview | enabled when TypeScript or JavaScript project markers are detected and no `ripr.toml` exists ([detection rules](CONFIGURATION.md#languages)); otherwise only when configured | Syntax-first owners, tests, assertions, probes, related tests, and visible static limits for `.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, and `.cjs`. |
-| Python | preview static facts, plus a scoped repair-routing lane (tier in the registry projection below) | enabled when Python project markers are detected and no `ripr.toml` exists ([detection rules](CONFIGURATION.md#languages)); otherwise only when configured | Syntax-first owners, tests, assertions, probes, related tests, RIPR-stage evidence, selected repair-class missing discriminators, fail-closed static limits, and bounded repair cards/packets for selected pytest/unittest routes. |
+| TypeScript and JavaScript | preview | enabled when TypeScript or JavaScript project markers are detected and `ripr.toml` sets no `enabled` list ([detection rules](CONFIGURATION.md#languages)); otherwise only when configured | Syntax-first owners, tests, assertions, probes, related tests, and visible static limits for `.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, and `.cjs`. |
+| Python | preview static facts, plus a scoped repair-routing lane (tier in the registry projection below) | enabled when Python project markers are detected and `ripr.toml` sets no `enabled` list ([detection rules](CONFIGURATION.md#languages)); otherwise only when configured | Syntax-first owners, tests, assertions, probes, related tests, RIPR-stage evidence, selected repair-class missing discriminators, fail-closed static limits, and bounded repair cards/packets for selected pytest/unittest routes. |
 
 ## Capability Registry Projection
 
@@ -196,8 +196,8 @@ ripr review-comments --base <pr-base> --head <pr-head> --root . --gap-ledger tar
 
 The VS Code extension activates on TypeScript, TSX, JavaScript, JSX, and Python
 files, but analysis follows the repository's language selection: detection when
-no `ripr.toml` exists, otherwise `[languages]`. A language the config leaves
-out produces no preview diagnostics.
+`ripr.toml` sets no `[languages] enabled` list, otherwise that list. A language
+the list leaves out produces no preview diagnostics.
 
 Preview hovers show the syntax-first advisory boundary and any static limit
 before the RIPR evidence; actions use structured diagnostic data. If
