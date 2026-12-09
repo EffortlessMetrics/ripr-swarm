@@ -1,0 +1,29 @@
+{
+  "subject_id": "authored-py-pytest-ordinal",
+  "origin": "authored",
+  "version_label": "authored@c9ecf753",
+  "license": "MIT OR Apache-2.0",
+  "shared_corpus": null,
+  "retained_files": [
+    {
+      "path": "ordinals/__init__.py",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "ordinals/convert.py",
+      "sha256": "da66151ff3866c06fb77856ee7cf78451fe01a0e06f44c5de10c2521adf59af1"
+    },
+    {
+      "path": "pyproject.toml",
+      "sha256": "72ed23f16ee5bdc3d861964c8afa974bb985640c0c3da78a4bb85447b6ce0731"
+    },
+    {
+      "path": "tests/__init__.py",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "tests/test_convert.py",
+      "sha256": "edfe535471aa7c964a9ffde82f68fd131e3ac59cee105759cc719057b230c829"
+    }
+  ]
+}

@@ -1,0 +1,12 @@
+diff --git a/ordinals/convert.py b/ordinals/convert.py
+--- a/ordinals/convert.py
++++ b/ordinals/convert.py
+@@ -5,7 +5,7 @@
+ 
+ def ordinal(value):
+     """Spell a count as an English ordinal."""
+-    if value % 100 in (11, 12):
++    if value % 100 in (11, 12, 13):
+         return f"{value}th"
+     return f"{value}{SUFFIXES.get(value % 10, 'th')}"
+ 
