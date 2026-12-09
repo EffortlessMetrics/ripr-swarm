@@ -13,8 +13,9 @@
 //! real observation. Every one of these must hold:
 //!
 //! - the class name does not start with `Test` (pytest would collect it);
-//! - the class is bound once at the top level of its file and has no class
-//!   keyword (`metaclass=`);
+//! - the class is bound once at the top level of its file and has no
+//!   decorator (one can return a real case class) and no class keyword
+//!   (`metaclass=`);
 //! - every base, through every class it leads to, is `object` or a class
 //!   shown to be plain: a bare name that is a same-file class bound once
 //!   before its use, or a name bound once by a top-level `from M import X`
@@ -30,6 +31,13 @@
 //! - no pytest configuration or `conftest.py` above the test file mentions
 //!   `python_classes` or `pytest_pycollect_makeitem`, which can make pytest
 //!   collect a class by another name.
+//!
+//! A workspace file that mentions `__subclasses__` keeps every class: a test
+//! can run each subclass of the plain base without spelling one.
+//!
+//! Known limit: a test that finds the class by reflection over a module
+//! (`for name in dir(module): getattr(module, name)().test_price()`) runs
+//! its methods without naming it, and the class is still dropped.
 //!
 //! Everything else keeps its reading: a dotted base (`support.TestCase`), a
 //! module outside the workspace, a re-exported name, a rebound name, a star
@@ -84,7 +92,9 @@ pub(super) fn drop_tests_of_plain_case_base_classes(
             uncollected.insert((file.clone(), class));
         }
     }
-    if uncollected.is_empty() {
+    // A test can reach every subclass of the plain base without spelling
+    // one (`for case in TestCase.__subclasses__(): case().test_price()`).
+    if uncollected.is_empty() || sources.values().any(|text| text.contains("__subclasses__")) {
         return;
     }
     tests.retain(|test| {
@@ -137,6 +147,7 @@ fn uncollected_classes(file: &Path, modules: &mut Modules<'_>, root: &Path) -> V
         };
         let name = class.name.as_str();
         if !name.starts_with("Test")
+            && class.decorator_list.is_empty()
             && binding_count(&statements, name) == 1
             && plain_chain(file, &statements, class, modules, 0) == Some(true)
             && !named_elsewhere(file, name, modules.sources)

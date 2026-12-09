@@ -220,7 +220,18 @@ fn a_plain_base_class_that_something_else_can_collect_keeps_its_tests() -> Resul
         "tests/test_more.py",
         "from tests.test_pricing import PriceChecks\n\n\nclass TestMore(PriceChecks):\n    pass\n",
     )];
-    let cases: [(&str, &str, Option<&str>, ExtraFiles<'_>); 10] = [
+    let decorated_class = "import unittest\n\nfrom src.pricing import price\nfrom tests.support import TestCase\n\n\ndef as_case(cls):\n    return type(cls.__name__, (unittest.TestCase,), dict(cls.__dict__))\n\n\n@as_case\nclass PriceChecks(TestCase):\n    def test_price(self):\n        self.assertEqual(price(2), 6)\n";
+    let subclasses_loop = format!(
+        "{imported}\n\ndef test_all():\n    for case in TestCase.__subclasses__():\n        case().test_price()\n"
+    );
+    let cases: [(&str, &str, Option<&str>, ExtraFiles<'_>); 12] = [
+        (
+            "subclasses-loop",
+            subclasses_loop.as_str(),
+            Some(PLAIN_SUPPORT),
+            &[],
+        ),
+        ("decorated-class", decorated_class, Some(PLAIN_SUPPORT), &[]),
         ("test-subclass", subclass.as_str(), Some(PLAIN_SUPPORT), &[]),
         ("test-alias", alias.as_str(), Some(PLAIN_SUPPORT), &[]),
         (
