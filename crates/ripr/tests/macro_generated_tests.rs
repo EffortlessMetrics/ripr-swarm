@@ -881,7 +881,12 @@ fn an_impl_method_or_method_call_named_like_a_callee_does_not_refuse_a_generator
     let generator = "    macro_rules! gate_case {\n        ($name:ident : $input:expr => $want:expr) => {\n            #[test]\n            fn $name() {\n                assert_eq!(gate($input), $want.clone())\n            }\n        };\n    }\n\n";
     let member = "    struct Probe;\n\n    impl Probe {\n        fn gate(&self, input: u32) -> bool {\n            super::gate(input)\n        }\n    }\n\n";
     let free_clone = "    fn clone(value: &bool) -> bool {\n        *value\n    }\n\n";
-    for (label, extra) in [("impl member", member), ("method-call name", free_clone)] {
+    let trait_member = "    trait Check {\n        fn gate(&self) -> bool;\n    }\n\n";
+    for (label, extra) in [
+        ("impl member", member),
+        ("trait member", trait_member),
+        ("method-call name", free_clone),
+    ] {
         let generated = TempRepo::create(&format!(
             "{extra}{generator}    gate_case!(ten_is_open: 10 => true);\n"
         ))?
@@ -904,7 +909,7 @@ fn an_impl_method_or_method_call_named_like_a_callee_does_not_refuse_a_generator
 
     // A free `fn` still shadows a bare call of its name: `gate` beside the
     // invocation, or `clone` called bare or as a range bound (`..` is not a
-    // method-call dot).
+    // method-call dot). A member still shadows a path call of its name.
     let bare = |call: &str| {
         format!(
             "{free_clone}    macro_rules! gate_case {{\n        ($name:ident : $input:expr => $want:expr) => {{\n            #[test]\n            fn $name() {{\n                assert_eq!(gate($input), {call})\n            }}\n        }};\n    }}\n\n    gate_case!(ten_is_open: 10 => true);\n"
@@ -919,6 +924,13 @@ fn an_impl_method_or_method_call_named_like_a_callee_does_not_refuse_a_generator
         (
             "range-bound clone call",
             bare("(0..clone(&$want)).is_empty()"),
+        ),
+        (
+            "path call of a member",
+            format!(
+                "    struct Probe;\n\n    impl Probe {{\n        fn gate(_input: u32) -> bool {{\n            true\n        }}\n    }}\n\n{}    gate_case!(ten_is_open: 10 => true);\n",
+                generator.replace("gate($input)", "Probe::gate($input)")
+            ),
         ),
     ] {
         let shadowed = TempRepo::create(&tests)?.predicate()?;
