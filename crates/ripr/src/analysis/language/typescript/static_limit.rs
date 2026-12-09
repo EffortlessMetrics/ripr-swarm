@@ -1409,7 +1409,7 @@ pub(crate) fn mock_names_import_module(
 /// `true` when the last path segment of an unresolved non-relative
 /// specifier (`@/fees`, `~lib/fees.js`) names the resolved module's file or
 /// directory (`src/fees`, `src/fees/index`).
-fn unresolved_specifier_tail_matches(mock: &str, module: &str) -> bool {
+pub(crate) fn unresolved_specifier_tail_matches(mock: &str, module: &str) -> bool {
     let text = specifier_text(mock);
     let Some(tail) = text.rsplit('/').find(|segment| !segment.is_empty()) else {
         return false;
