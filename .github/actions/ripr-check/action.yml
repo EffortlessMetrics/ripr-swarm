@@ -139,8 +139,9 @@ runs:
     # version by ripr itself, so a restored entry that no longer matches is a
     # miss, never stale evidence. Pinned to a commit SHA like the generated workflow's.
     # Restore and save are separate steps so the save can be skipped when ripr
-    # wrote no cache: a ripr without `RIPR_CACHE_DIR` (0.10.0 and earlier) or a
-    # run that stopped early would otherwise warn "Path Validation Error" (#18041).
+    # wrote no cache: a ripr without `RIPR_CACHE_DIR` (0.10.0 and earlier)
+    # would otherwise warn "Path Validation Error" on every run (#18041). As
+    # before, a failed check saves nothing.
     - name: Restore ripr analysis cache
       id: restore
       if: inputs.cache == 'true' && inputs.install-only != 'true'
