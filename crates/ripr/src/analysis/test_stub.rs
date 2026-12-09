@@ -2685,6 +2685,7 @@ fn escape(text: &str) -> String {
 }
 
 mod expected_value;
+pub(in crate::analysis) use expected_value::condition_value;
 mod length_inputs;
 mod match_inputs;
 mod receiver;

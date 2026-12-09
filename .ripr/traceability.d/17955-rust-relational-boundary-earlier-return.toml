@@ -1,0 +1,27 @@
+# A related call whose literal arguments take an earlier return, the other
+# branch or another match arm is no boundary row for a changed relational
+# comparison (#17955).
+[[extend]]
+id = "RIPR-SPEC-0164"
+tests = [
+  "crates/ripr/tests/rust_relational_boundary_earlier_return.rs::a_call_that_takes_an_earlier_return_is_no_boundary_row",
+  "crates/ripr/tests/rust_relational_boundary_earlier_return.rs::a_call_that_takes_the_other_branch_or_arm_is_no_boundary_row",
+  "crates/ripr/tests/rust_relational_boundary_earlier_return.rs::a_call_that_reaches_the_comparison_keeps_its_boundary_row",
+  "crates/ripr/tests/rust_relational_boundary_earlier_return.rs::a_guard_the_arguments_do_not_decide_keeps_the_reading",
+]
+code = [
+  "crates/ripr/src/analysis/classify/activation/earlier_exit.rs",
+]
+fixtures = [
+  "fixtures/rust_relational_boundary_earlier_return",
+  "fixtures/rust_relational_boundary_guard_passed",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/rust_relational_boundary_earlier_return",
+  "fixtures/rust_relational_boundary_guard_passed",
+  "fixtures/evidence-promotion-honesty-corpus/cases/17955-rust-relational-boundary-earlier-return.json",
+  "fixtures/evidence-promotion-honesty-corpus/cases/17955-rust-relational-boundary-guard-passed.json",
+]

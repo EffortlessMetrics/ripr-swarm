@@ -1,0 +1,19 @@
+{
+  "id": "rust_relational_boundary_guard_passed",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/rust_relational_boundary_guard_passed",
+  "vector": "a_call_that_passes_the_earlier_guard_keeps_its_relational_boundary_row",
+  "probe_family": "predicate",
+  "control": "must_stay_exposed",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}
