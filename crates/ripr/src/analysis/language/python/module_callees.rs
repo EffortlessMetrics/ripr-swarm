@@ -269,6 +269,84 @@ pub(super) fn own_scope_callees(
     }
 }
 
+/// Sorted, de-duplicated names a scope loads as a value: a bare `name` that is
+/// not the callee of a call written in the scope (#18171). A function stored
+/// in a dispatch dict, wrapped in `functools.partial` or passed as a callback
+/// is read this way, and the call that runs it is not spelled where the name
+/// is. Parameters and names the scope binds are not module names. The parse
+/// reads a comment, a string and an attribute (`obj.name`) as no reference.
+/// Facts are advisory: they name an untraced reach path, never grant credit.
+pub(super) fn own_scope_value_refs(body: &[Stmt], parameters: &[PythonParameter]) -> Vec<String> {
+    let mut refs = Vec::new();
+    collect_value_refs(body, &mut refs);
+    refs.retain(|name| {
+        !parameters.iter().any(|parameter| &parameter.name == name) && !own_scope_binds(body, name)
+    });
+    refs.sort();
+    refs.dedup();
+    refs.truncate(MAX_CALLEES);
+    refs
+}
+
+fn collect_value_refs(body: &[Stmt], refs: &mut Vec<String>) {
+    let mut callees: Vec<TextRange> = Vec::new();
+    own_scope_expressions(body, &mut |expr| match expr {
+        Expr::Call(call) => {
+            if let Expr::Name(name) = &*call.func {
+                callees.push(name.range());
+            }
+        }
+        Expr::Name(name)
+            if name.ctx == rustpython_parser::ast::ExprContext::Load
+                && !callees.contains(&name.range()) =>
+        {
+            refs.push(name.id.to_string());
+        }
+        _ => {}
+    });
+}
+
+/// Module-level names bound once, to a value that reads other names as values:
+/// `CONVERTERS = {"pct": percentage}` yields `("CONVERTERS", ["percentage"])`.
+/// A function that loads the table reaches what it holds only by a lookup
+/// ripr does not trace (#18171).
+pub(super) fn module_value_tables(body: &[Stmt]) -> Vec<(String, Vec<String>)> {
+    let mut bindings: Vec<String> = Vec::new();
+    own_scope_bindings(body, &mut |name| bindings.push(name.to_string()));
+    let mut tables: Vec<(String, Vec<String>)> = Vec::new();
+    for stmt in body {
+        let (name, value) = match stmt {
+            Stmt::Assign(assign) => match assign.targets.as_slice() {
+                [Expr::Name(name)] => (name.id.to_string(), &*assign.value),
+                _ => continue,
+            },
+            Stmt::AnnAssign(assign) => match (&*assign.target, &assign.value) {
+                (Expr::Name(name), Some(value)) => (name.id.to_string(), &**value),
+                _ => continue,
+            },
+            _ => continue,
+        };
+        if bindings.iter().filter(|bound| **bound == name).count() != 1 {
+            continue;
+        }
+        let mut refs = Vec::new();
+        collect_value_refs(
+            &[Stmt::Expr(rustpython_parser::ast::StmtExpr {
+                range: value.range(),
+                value: Box::new(value.clone()),
+            })],
+            &mut refs,
+        );
+        refs.sort();
+        refs.dedup();
+        refs.truncate(MAX_CALLEES);
+        if !refs.is_empty() {
+            tables.push((name, refs));
+        }
+    }
+    tables
+}
+
 /// The extent of a statement list, from its first statement to its last.
 fn span_of(statements: &[Stmt]) -> Option<TextRange> {
     let (first, last) = (statements.first()?, statements.last()?);
