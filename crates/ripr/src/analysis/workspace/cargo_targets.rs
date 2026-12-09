@@ -728,7 +728,7 @@ impl ManifestInventory {
             let file_present = committed_regular_file_present(workspace_root, &file)?;
             let directory_present = committed_regular_file_present(workspace_root, &directory)?;
             if file_present && directory_present {
-                return None;
+                continue;
             }
             let resolved = if file_present {
                 key(&file)
