@@ -547,7 +547,9 @@ pub(crate) fn module_entries_and_outbound<'a>(
             let callback_factory = nodes.get(local.as_str()).and_then(|node| {
                 node.factory.filter(|factory| {
                     node.callback_arguments.contains(&reached)
-                        && nodes.contains_key(factory)
+                        && nodes
+                            .get(factory)
+                            .is_some_and(|node| !node.call_texts.is_empty())
                         && !reassigned.contains(factory)
                         && !reassigned.contains(local.as_str())
                 })

@@ -3795,7 +3795,10 @@ fn callback_product_passed(
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
 ) -> bool {
-    if test_mocks_owner_module(test, owner, alias_map, workspace_root)
+    if !matches!(
+        owner.owner_kind,
+        OwnerKind::Function | OwnerKind::ArrowFunction
+    ) || test_mocks_owner_module(test, owner, alias_map, workspace_root)
         || test.member_replacements_in_file.iter().any(|name| {
             name == super::tests_extract::MEMBER_REPLACEMENT_ANY
                 || name == &owner.name
@@ -3809,10 +3812,7 @@ fn callback_product_passed(
     let masked = super::classifier::ts_mask_literals_and_comments(body);
     test.imports_in_file.iter().any(|import| {
         if !import_source_matches_owner(import, &test.file, entry, alias_map, workspace_root)
-            || enclosing_scope_shadows(test, &import.local)
-            || local_identifier_declared_in_test_body(&masked, &import.local)
-            || super::tests_extract::identifier_written_strictly(&masked, &import.local)
-            || test.written_locals_in_file.contains(&import.local)
+            || !callback_import_is_stable(test, &masked, &import.local)
         {
             return false;
         }
@@ -3840,6 +3840,16 @@ fn callback_product_passed(
                         ))
         })
     })
+}
+
+fn callback_import_is_stable(test: &TypeScriptTest, masked: &str, local: &str) -> bool {
+    !enclosing_scope_shadows(test, local)
+        && !local_identifier_declared_in_test_body(masked, local)
+        && !super::tests_extract::identifier_written_strictly(masked, local)
+        && !test
+            .written_locals_in_file
+            .iter()
+            .any(|written| written == local)
 }
 
 /// The first pattern in `match(input).with(pattern, handler)`. A plain
@@ -3870,9 +3880,10 @@ fn match_pattern_slot(
             || import.imported.as_deref() != Some("match")
             || !callee.ends_with(&import.local)
             || !has_member_call_boundary(callee, callee.len() - import.local.len())
-            || enclosing_scope_shadows(test, &import.local)
-            || local_identifier_declared_in_test_body(masked, &import.local)
-            || test.written_locals_in_file.contains(&import.local)
+            || callee[..callee.len() - import.local.len()]
+                .trim_end()
+                .ends_with('.')
+            || !callback_import_is_stable(test, masked, &import.local)
             || test
                 .member_replacements_in_file
                 .iter()
