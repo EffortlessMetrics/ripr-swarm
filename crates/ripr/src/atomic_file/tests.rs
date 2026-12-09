@@ -758,6 +758,50 @@ fn relative_report_output_refuses_target_link_outside_cwd() -> Result<(), String
     absolute_ok
 }
 
+#[cfg(unix)]
+#[test]
+fn relative_output_refuses_a_ripr_dir_link_but_keeps_other_relative_links() -> Result<(), String> {
+    // #17514: `baseline create` writes `.ripr/gate-baseline.json` by default.
+    let root = isolated_dir("relative-dot-ripr-link");
+    let outside = isolated_dir("relative-dot-ripr-outside");
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_dir_all(&outside);
+    std::fs::create_dir_all(&root).map_err(|err| format!("root setup: {err}"))?;
+    std::fs::create_dir_all(&outside).map_err(|err| format!("outside setup: {err}"))?;
+    std::os::unix::fs::symlink(&outside, root.join(".ripr"))
+        .map_err(|err| format!("symlink .ripr: {err}"))?;
+    std::os::unix::fs::symlink(&outside, root.join("share"))
+        .map_err(|err| format!("symlink share: {err}"))?;
+    std::fs::create_dir_all(root.join("target/ripr/reports/deep"))
+        .map_err(|err| format!("deep setup: {err}"))?;
+    std::os::unix::fs::symlink(&outside, root.join("target/ripr/reports/deep/link"))
+        .map_err(|err| format!("symlink deep: {err}"))?;
+    let dot_ripr =
+        ensure_relative_output_contained_in(&root, Path::new(".ripr/gate-baseline.json"));
+    let deep = ensure_relative_output_contained_in(
+        &root,
+        Path::new("target/ripr/reports/deep/link/x.json"),
+    );
+    let chosen = ensure_relative_output_contained_in(&root, Path::new("share/x.json"));
+    let real =
+        ensure_relative_output_contained_in(&root, Path::new("target/ripr/reports/deep/x.json"));
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_dir_all(&outside);
+    assert!(
+        dot_ripr
+            .as_ref()
+            .is_err_and(|e| e.contains("resolves outside the workspace")),
+        "a committed .ripr link must be refused: {dot_ripr:?}"
+    );
+    assert!(
+        deep.is_err(),
+        "a link below target/ripr/<child> must be refused: {deep:?}"
+    );
+    assert_eq!(chosen, Ok(()), "a user's own relative link stays allowed");
+    assert_eq!(real, Ok(()), "a real directory stays allowed");
+    Ok(())
+}
+
 /// A Unix-domain socket stands in for every non-regular node: std can
 /// create one without `mkfifo`/`mknod`, and the refusal keys on "neither a
 /// regular file nor a directory", not on the specific node kind.

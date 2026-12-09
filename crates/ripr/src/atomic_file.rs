@@ -186,7 +186,23 @@ fn ensure_relative_output_contained_in(cwd: &Path, path: &Path) -> Result<(), St
     if path.is_absolute() {
         return Ok(());
     }
-    ensure_report_output_contained(cwd)
+    ensure_report_output_contained(cwd)?;
+    // #17514: ripr's fixed in-repository output trees (`.ripr/` for
+    // `baseline create`'s default `.ripr/gate-baseline.json` and the
+    // documented `--out-jsonl` ledgers, and anything deeper than the
+    // `target/ripr/<child>` level judged above) are repository content too.
+    // A committed `.ripr -> /elsewhere` link would redirect a fixed-name
+    // write, so judge every existing ancestor of such a path. Other relative
+    // paths are the caller's own choice and stay unjudged, so a deliberate
+    // `out -> /mnt/share` link keeps working.
+    let first = path.components().find_map(|part| match part {
+        std::path::Component::Normal(name) => Some(name),
+        _ => None,
+    });
+    if first.is_some_and(|name| name == ".ripr" || name == "target") {
+        ensure_path_within_root(cwd, &cwd.join(path), "ripr output")?;
+    }
+    Ok(())
 }
 
 pub(crate) fn ensure_default_output_contained_with(
