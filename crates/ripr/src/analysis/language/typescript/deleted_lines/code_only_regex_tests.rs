@@ -41,3 +41,16 @@ fn keyword_before_slash_opens_a_regex() {
     assert_eq!(paren_delta(&code_only("return /(/;")), 0);
     assert_eq!(paren_delta(&code_only("typeof /(/;")), 0);
 }
+
+#[test]
+fn a_standalone_regex_keeps_a_token_while_comments_stay_empty() {
+    use super::should_ignore_typescript_changed_line as ignored;
+
+    for regex in ["/[a-z]{2,}$/;", r"/[/(]a\//;", "/x/ // comment"] {
+        assert!(!ignored(&code_only(regex)), "{regex}");
+        assert_eq!(paren_delta(&code_only(regex)), 0, "{regex}");
+    }
+    for comment in ["// /fake/", "/* /fake/ */", ";"] {
+        assert!(ignored(&code_only(comment)), "{comment}");
+    }
+}
