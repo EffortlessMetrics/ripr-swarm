@@ -595,7 +595,7 @@ impl<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send + 'static> Transp
                         if let ClientJsonRpcMessage::Request(request) = &message
                             && self
                                 .admission
-                                .admit(request.id.clone(), Lane::Ordered)
+                                .admit(request.id.clone(), request_lane(&request.request))
                                 .is_err()
                         {
                             record_failure(&self.failure, "MCP admission unavailable");
@@ -735,32 +735,47 @@ impl<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send + 'static> Transp
                         _ => None,
                     };
                     let admitted = match request {
-                        Some((id, mut lane)) => match self.admission.refresh_pending() {
-                            Ok(true) if lane == Lane::Ordered => {
-                                if self.held.is_some() {
-                                    self.held_next = Some(message);
-                                } else {
-                                    self.held = Some(message);
-                                }
-                                continue;
-                            }
-                            Ok(beside_running) => {
-                                if beside_running
-                                    && lane == Lane::Refresh
-                                    && self.attempt_running.load(Ordering::SeqCst)
-                                    && let ClientJsonRpcMessage::Request(request) = &mut message
+                        Some((id, mut lane)) => {
+                            // One reading for both arms below.
+                            let running = self.attempt_running.load(Ordering::SeqCst);
+                            match self.admission.refresh_pending() {
+                                // A refresh read behind a held read, once the
+                                // attempt has ended but before its reply flushed,
+                                // would otherwise start a successor analysis that
+                                // the held read then binds. Hold it in order
+                                // instead (#17790); beside a running attempt it is
+                                // still refused in flight below.
+                                Ok(true)
+                                    if lane == Lane::Ordered
+                                        || (lane == Lane::Refresh
+                                            && self.held.is_some()
+                                            && !running) =>
                                 {
-                                    request
-                                        .request
-                                        .extensions_mut()
-                                        .insert(BesideRunningRefresh);
-                                    // Its handler returns the in-flight refusal.
-                                    lane = Lane::Observer;
+                                    if self.held.is_some() {
+                                        self.held_next = Some(message);
+                                    } else {
+                                        self.held = Some(message);
+                                    }
+                                    continue;
                                 }
-                                self.admission.admit(id, lane)
+                                Ok(beside_running) => {
+                                    if beside_running
+                                        && lane == Lane::Refresh
+                                        && running
+                                        && let ClientJsonRpcMessage::Request(request) = &mut message
+                                    {
+                                        request
+                                            .request
+                                            .extensions_mut()
+                                            .insert(BesideRunningRefresh);
+                                        // Its handler returns the in-flight refusal.
+                                        lane = Lane::Observer;
+                                    }
+                                    self.admission.admit(id, lane)
+                                }
+                                Err(error) => Err(error),
                             }
-                            Err(error) => Err(error),
-                        },
+                        }
                         None => match &message {
                             ClientJsonRpcMessage::Notification(notification) => {
                                 let cancelled = cancelled_request_id(&notification.notification);
