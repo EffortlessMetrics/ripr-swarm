@@ -211,3 +211,118 @@ fn typescript_removed_statements_report_their_old_lines() -> Result<(), Box<dyn 
         removed: ["log.push(values.length);", "log.push(values.length * 2);"],
     })
 }
+
+/// #18014: the context packet of a removed-code finding carries the same
+/// `base_line` as check JSON and leaves `probe.line` at the current-file
+/// position; a candidate-current finding's packet has no `base_line` key.
+#[cfg(feature = "lang-rust")]
+#[test]
+fn rust_context_packet_carries_the_old_line_of_removed_code()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = unique_external_workspace("removed-base-line-context")?;
+    let _cleanup = FixtureCleanup(&root);
+    std::fs::create_dir_all(root.join("src"))?;
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"removed_base_line\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
+    )?;
+    std::fs::write(
+        root.join("src/lib.rs"),
+        "// shifted\n// twice\npub fn settle(total: i32, log: &mut Vec<i32>) -> i32 {\n    total + 1\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn settles() {\n        let mut log = Vec::new();\n        assert_eq!(super::settle(1, &mut log), 2);\n    }\n}\n",
+    )?;
+    std::fs::write(
+        root.join("change.diff"),
+        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -0,0 +1,2 @@\n+// shifted\n+// twice\n@@ -2,2 +3,0 @@\n-    log.push(total);\n-    log.push(total * 2);\n",
+    )?;
+    let check = run_command(
+        env!("CARGO_BIN_EXE_ripr"),
+        Some(&root),
+        &["check", "--root", ".", "--diff", "change.diff", "--json"],
+    )?;
+    assert!(check.status.success(), "{check:?}");
+    let report: Value = serde_json::from_slice(&check.stdout)?;
+    let findings = report["findings"].as_array().ok_or("missing findings")?;
+    assert!(!findings.is_empty(), "{report}");
+    let mut seen = Vec::new();
+    for finding in findings {
+        let id = finding["id"].as_str().ok_or("missing id")?;
+        let output = run_command(
+            env!("CARGO_BIN_EXE_ripr"),
+            Some(&root),
+            &[
+                "context",
+                "--root",
+                ".",
+                "--diff",
+                "change.diff",
+                "--at",
+                id,
+            ],
+        )?;
+        assert!(output.status.success(), "{output:?}");
+        let packet: Value = serde_json::from_slice(&output.stdout)?;
+        assert_eq!(packet["source_currentness"], "base_deleted", "{packet}");
+        assert_eq!(packet["probe"]["line"], 4, "{packet}");
+        assert_eq!(packet["base_line"], finding["base_line"], "{packet}");
+        seen.push(packet["base_line"].as_u64().ok_or("missing base_line")?);
+    }
+    seen.sort_unstable();
+    seen.dedup();
+    assert_eq!(seen, vec![2, 3]);
+    Ok(())
+}
+
+/// Control for #18014: the packet of a candidate-current finding keeps the
+/// ordinary shape, with no `base_line` key.
+#[cfg(feature = "lang-rust")]
+#[test]
+fn rust_context_packet_of_added_code_has_no_base_line() -> Result<(), Box<dyn std::error::Error>> {
+    let root = unique_external_workspace("removed-base-line-context-control")?;
+    let _cleanup = FixtureCleanup(&root);
+    std::fs::create_dir_all(root.join("src"))?;
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"removed_base_line\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
+    )?;
+    std::fs::write(
+        root.join("src/lib.rs"),
+        "pub fn settle(total: i32) -> i32 {\n    total + 1\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn settles() {\n        assert_eq!(super::settle(1), 2);\n    }\n}\n",
+    )?;
+    std::fs::write(
+        root.join("change.diff"),
+        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -2,1 +2,1 @@\n-    total + 2\n+    total + 1\n",
+    )?;
+    let check = run_command(
+        env!("CARGO_BIN_EXE_ripr"),
+        Some(&root),
+        &["check", "--root", ".", "--diff", "change.diff", "--json"],
+    )?;
+    assert!(check.status.success(), "{check:?}");
+    let report: Value = serde_json::from_slice(&check.stdout)?;
+    let findings = report["findings"].as_array().ok_or("missing findings")?;
+    assert!(!findings.is_empty(), "{report}");
+    for finding in findings {
+        let id = finding["id"].as_str().ok_or("missing id")?;
+        let output = run_command(
+            env!("CARGO_BIN_EXE_ripr"),
+            Some(&root),
+            &[
+                "context",
+                "--root",
+                ".",
+                "--diff",
+                "change.diff",
+                "--at",
+                id,
+            ],
+        )?;
+        assert!(output.status.success(), "{output:?}");
+        let packet: Value = serde_json::from_slice(&output.stdout)?;
+        assert_eq!(
+            packet["source_currentness"], "candidate_current",
+            "{packet}"
+        );
+        assert!(packet.get("base_line").is_none(), "{packet}");
+    }
+    Ok(())
+}

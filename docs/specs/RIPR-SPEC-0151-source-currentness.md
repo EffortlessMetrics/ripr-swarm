@@ -91,7 +91,12 @@ overlap and hover describes one finding: it lists the other removed findings
 at that position under `Other removed code at this position`, each with its
 old line, at most five. The MCP
 gap document carries `base_line` beside the unchanged `location`, and its
-brief text prints `source: base_deleted (old line N)`. SARIF,
+brief text prints `source: base_deleted (old line N)`. The context
+packet JSON carries `base_line` directly after `source_currentness` under the
+same presence rule, with `probe.line` unchanged (#18014). The agent gap packet
+is projected from the gap decision ledger, which forms no record for a
+`base_deleted` or `moved_or_renamed` finding, so it never has a removed-code
+finding to carry the field. SARIF,
 GitHub annotations, LSP diagnostics and `--at FILE:LINE` selection keep using
 the location coordinate, which names a line that exists in the candidate.
 
@@ -160,6 +165,9 @@ the Rust `base_line` rule. `crates/ripr/tests/cli_smoke/removed_base_line.rs`
 drives the real binary over a two-statement removal in Rust, Python and
 TypeScript and reads `base_line` from check JSON, the human rows and the
 `--format human-full` `source:` line.
+`rust_context_packet_carries_the_old_line_of_removed_code` and
+`rust_context_packet_of_added_code_has_no_base_line` in the same file pin the
+context packet's `base_line` and its absence on a candidate-current finding.
 `only_a_candidate_current_finding_is_actionable_and_others_disclose_why`
 (`crates/ripr-contract/src/domain/probe/decision_helper_tests.rs`) pins the
 shared sentence with and without an old line,

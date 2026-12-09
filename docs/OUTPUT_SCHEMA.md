@@ -5524,6 +5524,16 @@ within the current shape keep the current `version`; removing, renaming, or
 changing the meaning of an existing field mints a new `version` value. A wire
 rename to `schema_version` would be its own migration and is out of scope here.
 
+The context packet also carries `base_line` (#18014, additive, optional, packet
+version stays `1.1`) directly after `source_currentness`: the old-file line of
+a finding on removed code, with the value and the presence rule of the check
+finding's `base_line` (see `ripr check --json` above). It is absent for a
+`candidate_current` finding and whenever the producer did not name exactly
+one removed line. `probe.line` is unchanged and stays the current-file
+position. The agent gap packet is built from the gap decision ledger, which
+never forms a record for a `base_deleted` or `moved_or_renamed` finding, so it
+has no removed-code finding to carry `base_line` for.
+
 Since packet version 1.1 (#8743), `classification`, `severity`, and
 `confidence` state the finding's exposure verdict outright, wire-identical to
 the `ripr check --json` finding fields of the same names; consumers must not

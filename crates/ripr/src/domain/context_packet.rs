@@ -10,6 +10,11 @@ pub struct ContextPacket {
     /// consumers must not treat `base_deleted` / `moved_or_renamed` /
     /// `unresolved_subject` packets as candidate edit targets.
     pub source_currentness: &'static str,
+    /// The old-file line of a finding on removed code (#15335/#18014), the
+    /// same value and semantics as the check finding's `base_line`;
+    /// `probe.line` stays the current-file position. `None` when the
+    /// producer did not name exactly one removed line.
+    pub base_line: Option<usize>,
     /// The finding's exposure classification, the same `ExposureClass::as_str`
     /// value `ripr check --json` findings carry (#8743). The five `ripr`
     /// stage states below are documented as underdetermined — a `yes`
@@ -135,6 +140,7 @@ impl ContextPacket {
                 changed_expression: finding.probe.expression.clone(),
             },
             source_currentness: finding.source_currentness.as_str(),
+            base_line: finding.base_line,
             classification: finding.class.as_str(),
             severity: finding.class.severity(),
             confidence: finding.confidence,
