@@ -1119,7 +1119,7 @@ that is, directly or under a sole-argument `list`, `tuple`, `set`,
 `frozenset`, `sorted` or `str`, a call of the owner on a receiver bound to
 the owner's class or a local whose every binding in the test is such a call.
 A receiver is bound when it is a construction of the class as the test
-imports it, also through a subscripted generic alias (`Cls[int](..)`); a call
+imports it, also by calling a subscripted generic alias (`Cls[int]`); a call
 of one of the class's own alternate constructors (`Cls.parse(..)`, a method
 decorated with exactly `@classmethod` whose every `return` is `cls(..)` on
 its unrebound first parameter); a local bound exactly once to either; or a
