@@ -4351,7 +4351,13 @@ mod tests {
             "{}",
             overrun.summary
         );
-        assert!(!overrun.summary.contains("not a product failure"));
+        assert!(
+            overrun
+                .summary
+                .contains("not classified as a product failure or a pass"),
+            "{}",
+            overrun.summary
+        );
         assert_eq!(release_readiness_status(&[overrun]), "fail");
 
         let product = packaged_journey_error_check(
