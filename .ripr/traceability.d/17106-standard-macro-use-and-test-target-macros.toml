@@ -1,0 +1,13 @@
+# `#[macro_use] extern crate std;` and macros in integration test, bench and
+# example roots no longer withhold library unit-test assertions (#17106).
+[[extend]]
+id = "RIPR-SPEC-0005"
+code = [
+  "crates/ripr/src/analysis/syntax/owner_pin.rs",
+  "crates/ripr/src/analysis/classify/owner_pin.rs",
+  "crates/ripr/src/analysis/facts/member_crates.rs",
+]
+tests = [
+  "crates/ripr/src/analysis/classify/owner_pin/tests.rs::a_standard_crate_glob_does_not_rebind_the_standard_assertion_macros",
+  "crates/ripr/src/analysis/classify/owner_pin/tests.rs::an_integration_test_macro_argument_does_not_rebind_library_unit_test_assertions",
+]
