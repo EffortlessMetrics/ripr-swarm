@@ -492,6 +492,7 @@ pub(in crate::analysis) fn change_is_invisible_to_every_assertion(
     before: &str,
     after: &str,
     tests: &[&TestSummary],
+    index: Option<&RustIndex>,
 ) -> Option<InvisibilityReason> {
     let current = owner.body.as_str();
     if tests.is_empty() || before == after || current.matches(after).count() != 1 {
@@ -655,7 +656,7 @@ pub(in crate::analysis) fn change_is_invisible_to_every_assertion(
                 };
                 let inputs = match tokens.as_slice() {
                     [Token::Ident(name)] => {
-                        bound_multiplier_inputs_are_zero(test, name, actual, oracle.line, ty)
+                        bound_multiplier_inputs_are_zero(test, name, actual, oracle.line, ty, index)
                     }
                     [Token::Ident(_), Token::Symbol("("), Token::Symbol(")")] => None,
                     // A block such as `{ return; 4 }` can skip the call
@@ -751,6 +752,7 @@ fn bound_multiplier_inputs_are_zero(
     call: &str,
     line: usize,
     ty: &str,
+    index: Option<&RustIndex>,
 ) -> Option<bool> {
     let at = single_occurrence(&test.body, call).or_else(|| {
         // Repeated calls may sit in different scopes. Use the assertion's
@@ -761,7 +763,16 @@ fn bound_multiplier_inputs_are_zero(
         let (position, _) = occurrences.next()?;
         occurrences.next().is_none().then_some(position)
     })?;
-    if let Some(column) = crate::analysis::syntax::table_input_column_around(&test.body, name, at) {
+    if crate::analysis::syntax::earlier_macro_takes_binding(&test.body, name, at) {
+        return None;
+    }
+    let source = || {
+        crate::analysis::rust_index::find_file_facts(index?, &test.file)
+            .map(|facts| facts.data().source.as_ref())
+    };
+    if let Some(column) =
+        crate::analysis::syntax::table_input_column_around(&test.body, name, at, source)
+    {
         let mut all_zero = Some(true);
         for cell in column {
             match cell

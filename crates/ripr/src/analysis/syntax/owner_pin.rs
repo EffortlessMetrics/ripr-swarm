@@ -8051,7 +8051,7 @@ fn constant_row_array(table: &ast::ForExpr, function: &ast::Fn) -> Option<ast::A
 fn row_array(
     table: &ast::ForExpr,
     function: &ast::Fn,
-    rows_hold: fn(&ast::ArrayExpr) -> bool,
+    rows_hold: impl Fn(&ast::ArrayExpr) -> bool,
 ) -> Option<ast::ArrayExpr> {
     let mut iterable = table.iterable()?;
     while let ast::Expr::RefExpr(reference) = &iterable {
@@ -8079,7 +8079,7 @@ fn bound_rows(
     table: &ast::ForExpr,
     function: &ast::Fn,
     name: &str,
-    rows_hold: fn(&ast::ArrayExpr) -> bool,
+    rows_hold: impl Fn(&ast::ArrayExpr) -> bool,
 ) -> Option<ast::ArrayExpr> {
     let scope = table
         .syntax()
@@ -8168,20 +8168,199 @@ pub(crate) fn constant_table_column_around(
 
 /// Cells supplied to an input, including opaque rows alongside readable
 /// ones. An opaque tuple supplies no readable cell at the requested position.
-pub(crate) fn table_input_column_around(
+pub(crate) fn table_input_column_around<'a>(
     fn_text: &str,
     name: &str,
     at: usize,
+    source: impl Fn() -> Option<&'a str>,
 ) -> Option<Vec<Option<String>>> {
     let column = table_column(fn_text, name, None, |rows| {
-        rows_reach_the_loop(rows)
-            && !rows
-                .syntax()
-                .descendants_with_tokens()
-                .filter_map(|element| element.into_token())
-                .any(|token| matches!(token.text(), "return" | "break" | "continue" | "?"))
+        if !non_empty_rows(rows) {
+            return false;
+        }
+        // No iteration runs until the entire array has been constructed.
+        // A call in any cell can exit the process, even after a literal row.
+        let scope = std::cell::OnceCell::new();
+        let local_test = || {
+            scope
+                .get_or_init(|| {
+                    let file = source()?;
+                    let mut matches = file.match_indices(fn_text.trim());
+                    let (offset, _) = matches.next()?;
+                    if matches.next().is_some() {
+                        return None;
+                    }
+                    let parse = super::parse_clean_source_file_memoized(file)?;
+                    let token = parse
+                        .tree()
+                        .syntax()
+                        .token_at_offset(TextSize::try_from(offset).ok()?)
+                        .right_biased()?;
+                    token.parent_ancestors().find_map(ast::Fn::cast)
+                })
+                .as_ref()
+        };
+        rows.exprs()
+            .all(|row| input_row_completes(&row, &local_test, true))
     })?;
     column.body.contains(&at).then_some(column.cells)
+}
+
+/// A bare nullary helper may supply an unread input, but its call cannot
+/// hide a diverging array initializer when the sole sibling definition has
+/// only a literal tail. A plain local holding a tuple can supply a row too.
+fn input_row_completes<'a>(
+    row: &ast::Expr,
+    local_test: &impl Fn() -> Option<&'a ast::Fn>,
+    allow_local: bool,
+) -> bool {
+    match row {
+        ast::Expr::Literal(_) => true,
+        ast::Expr::ParenExpr(paren) => paren
+            .expr()
+            .is_some_and(|inner| input_row_completes(&inner, local_test, allow_local)),
+        ast::Expr::TupleExpr(tuple) => tuple
+            .fields()
+            .all(|expr| input_row_completes(&expr, local_test, allow_local)),
+        ast::Expr::PrefixExpr(prefix) => {
+            prefix.op_kind() == Some(ast::UnaryOp::Neg)
+                && matches!(prefix.expr(), Some(ast::Expr::Literal(_)))
+        }
+        ast::Expr::CallExpr(call) => {
+            if !call
+                .arg_list()
+                .is_some_and(|list| list.args().next().is_none())
+            {
+                return false;
+            }
+            let Some((test, name)) =
+                local_test().zip(call.expr().and_then(|callee| single_name(&callee)))
+            else {
+                return false;
+            };
+            if test.syntax().descendants().any(|node| {
+                ast::Use::can_cast(node.kind())
+                    || ast::MacroCall::cast(node.clone())
+                        .is_some_and(|call| macro_takes_binding(&call, &name))
+                    || ast::AnyHasName::cast(node)
+                        .and_then(|named| named.name())
+                        .is_some_and(|bound| bound.text() == name)
+            }) {
+                return false;
+            }
+            let Some(scope) = test.syntax().parent() else {
+                return false;
+            };
+            let mut helpers = scope
+                .children()
+                .filter_map(ast::Fn::cast)
+                .filter(|function| function.name().is_some_and(|bound| bound.text() == name));
+            let Some(helper) = helpers.next() else {
+                return false;
+            };
+            if helpers.next().is_some() || helper.attrs().next().is_some() {
+                return false;
+            }
+            helper
+                .body()
+                .and_then(|body| body.stmt_list())
+                .is_some_and(|list| {
+                    list.statements().next().is_none()
+                        && list.tail_expr().is_some_and(|tail| {
+                            constant_value(&tail)
+                                && !tail.syntax().descendants().any(|node| {
+                                    ast::CallExpr::can_cast(node.kind())
+                                        || ast::MacroCall::can_cast(node.kind())
+                                        || ast::PathExpr::can_cast(node.kind())
+                                })
+                        })
+                })
+        }
+        ast::Expr::PathExpr(_) if allow_local => {
+            let Some((test, name)) = local_test().zip(single_name(row)) else {
+                return false;
+            };
+            if test
+                .syntax()
+                .descendants()
+                .filter_map(ast::MacroCall::cast)
+                .any(|call| macro_takes_binding(&call, &name))
+            {
+                return false;
+            }
+            if test
+                .syntax()
+                .descendants()
+                .filter_map(|node| ast::AnyHasName::cast(node)?.name())
+                .filter(|bound| bound.text() == name)
+                .count()
+                != 1
+            {
+                return false;
+            }
+            let mut bindings = test
+                .syntax()
+                .descendants()
+                .filter_map(ast::LetStmt::cast)
+                .filter(|binding| {
+                    matches!(binding.pat(), Some(ast::Pat::IdentPat(p)) if p.mut_token().is_none()
+                    && p.name().is_some_and(|bound| bound.text() == name))
+                });
+            let Some(binding) = bindings.next() else {
+                return false;
+            };
+            bindings.next().is_none()
+                && binding
+                    .initializer()
+                    .is_some_and(|init| input_row_completes(&init, local_test, false))
+        }
+        _ => false,
+    }
+}
+
+/// A preceding statement macro may introduce a binding named by an argument.
+pub(crate) fn earlier_macro_takes_binding(body: &str, name: &str, at: usize) -> bool {
+    let Some(parse) = super::parse_clean_source_file_memoized(body) else {
+        return true;
+    };
+    parse
+        .tree()
+        .syntax()
+        .descendants()
+        .filter_map(ast::MacroCall::cast)
+        .any(|call| {
+            usize::from(call.syntax().text_range().end()) <= at && macro_takes_binding(&call, name)
+        })
+}
+
+fn macro_takes_binding(call: &ast::MacroCall, name: &str) -> bool {
+    let path = call
+        .path()
+        .map(|path| path.syntax().text().to_string().replace(' ', ""));
+    if path.as_deref().is_some_and(|path| {
+        let path = path.strip_prefix("::").unwrap_or(path);
+        let leaf = path
+            .strip_prefix("std::")
+            .or_else(|| path.strip_prefix("core::"))
+            .unwrap_or(path);
+        matches!(
+            leaf,
+            "assert"
+                | "assert_eq"
+                | "assert_ne"
+                | "debug_assert"
+                | "debug_assert_eq"
+                | "debug_assert_ne"
+        )
+    }) {
+        return false;
+    }
+    call.token_tree().is_some_and(|args| {
+        args.syntax()
+            .descendants_with_tokens()
+            .filter_map(|element| element.into_token())
+            .any(|token| token.text().trim_start_matches("r#") == name)
+    })
 }
 
 struct TableColumn {
@@ -8198,7 +8377,7 @@ fn table_column(
     fn_text: &str,
     name: &str,
     module_source: Option<&str>,
-    rows_hold: fn(&ast::ArrayExpr) -> bool,
+    rows_hold: impl Fn(&ast::ArrayExpr) -> bool,
 ) -> Option<TableColumn> {
     // Most tests hold no `for` at all; skip the parse for them.
     if !fn_text.contains("for") || !fn_text.contains(name) {

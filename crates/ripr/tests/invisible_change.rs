@@ -1431,12 +1431,14 @@ fn wrapped_bool_arithmetic_requires_an_unshadowed_width() -> Result<(), String> 
 }
 
 fn multiplier_finding(body: &str) -> Result<Finding, String> {
+    multiplier_finding_with_items("fn zero() -> u32 { 0 }", body)
+}
+
+fn multiplier_finding_with_items(items: &str, body: &str) -> Result<Finding, String> {
     let findings = findings(
         "pub fn f(x: u32) -> u32 {\n    x * 3\n}\n",
         "    x * 2",
-        &format!(
-            "use invisible::f;\nfn zero() -> u32 {{ 0 }}\n#[test]\nfn checks() {{\n    {body}\n}}\n"
-        ),
+        &format!("use invisible::f;\n{items}\n#[test]\nfn checks() {{\n    {body}\n}}\n"),
     )?;
     return_value(&findings).cloned()
 }
@@ -1485,6 +1487,36 @@ fn an_unread_multiplier_input_stays_weak_without_claiming_equal_values() -> Resu
             "{body}: {:?}",
             finding.ripr.infect
         );
+    }
+    for (items, body) in [
+        (
+            "use std::process::exit as stop;",
+            "for i in [4, stop(0)] { assert_eq!(f(i), 8); }",
+        ),
+        (
+            "fn stop() -> u32 { std::process::exit(0) }",
+            "for i in [4, stop()] { assert_eq!(f(i), 8); }",
+        ),
+        (
+            "macro_rules! stop { () => { return } }",
+            "for i in [4, stop!()] { assert_eq!(f(i), 8); }",
+        ),
+        (
+            "",
+            "for (i, want) in [(0, 0), #[cfg(any())] (4, 8)] { assert_eq!(f(i), want); }",
+        ),
+        (
+            "macro_rules! put { ($n:ident) => { let $n = 4; } }",
+            "let i=0; put!(i); assert_eq!(f(i), 8);",
+        ),
+        (
+            "macro_rules! put { ($n:ident) => { let $n = 4; } }",
+            "for i in [0] { put!(i); assert_eq!(f(i), 8); }",
+        ),
+    ] {
+        let finding = multiplier_finding_with_items(items, body)?;
+        assert_eq!(finding.ripr.infect.state, StageState::Weak, "{body}");
+        assert_eq!(finding.ripr.infect.confidence, Confidence::Low, "{body}");
     }
     // A range may also lack execution evidence; infection alone cannot grant
     // exposure to a range whose supplied value has not been established.

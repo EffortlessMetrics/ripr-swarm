@@ -4314,7 +4314,10 @@ a call to a test helper receives weak infection credit when no other asserted
 input distinguishes the versions. Its evidence names the missing input rather
 than claiming the versions returned equal values. A known nonzero local or a
 table containing a nonzero input keeps its existing reading, including when
-another row supplies an unread input.
+another row supplies an unread input. The whole array must reach the loop. A
+call in a row is admitted only when its same-scope helper takes no arguments
+and has a literal tail with no statements. An earlier macro that may rebind
+an immutable input leaves that input unread.
 
 #### Through one forwarding wrapper (#15034)
 
