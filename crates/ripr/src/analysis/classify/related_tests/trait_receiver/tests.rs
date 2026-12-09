@@ -827,3 +827,50 @@ fn a_suffixed_numeric_literal_picks_its_own_integer_impl() -> Result<(), String>
     assert!(!direct(avg, i32_avg, "14i64.avg(16);")?);
     Ok(())
 }
+
+/// An inherent method of the primitive takes the call before any trait
+/// method of the name, so a literal receiver does not reach the trait impl
+/// (#17944 review).
+#[test]
+fn a_primitive_inherent_method_of_the_name_withholds_the_literal_receiver() -> Result<(), String> {
+    let loud = "pub trait Loud {\n    fn to_uppercase(&self) -> String;\n}\n\
+        impl Loud for str {\n    fn to_uppercase(&self) -> String { String::new() }\n}\n";
+    assert!(!direct(
+        loud,
+        "impl Loud for str::to_uppercase",
+        "\"ab\".to_uppercase();"
+    )?);
+    let magnitude = "pub trait Magnitude {\n    fn abs(&self) -> i32;\n}\n\
+        impl Magnitude for i32 {\n    fn abs(&self) -> i32 { 0 }\n}\n";
+    assert!(!direct(
+        magnitude,
+        "impl Magnitude for i32::abs",
+        "7i32.abs();"
+    )?);
+    Ok(())
+}
+
+#[test]
+fn the_primitive_inherent_method_list_is_sorted() {
+    assert!(
+        super::PRIMITIVE_INHERENT_METHODS
+            .windows(2)
+            .all(|pair| pair[0] < pair[1])
+    );
+    for name in [
+        "abs",
+        "to_uppercase",
+        "trim",
+        "pow",
+        "is_alphabetic",
+        "then",
+    ] {
+        assert!(
+            super::a_primitive_inherent_method_names_the_method(name),
+            "{name}"
+        );
+    }
+    assert!(!super::a_primitive_inherent_method_names_the_method(
+        "shout"
+    ));
+}

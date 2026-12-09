@@ -9199,7 +9199,10 @@ fn owner_call_relation_reason_gated(
     // #16040: a standard trait's method of the name is indexed nowhere, so
     // the unique-name credit below cannot see it take the call first.
     if !fmt_dispatch_resolved
-        && std_trait_rival::a_standard_trait_method_may_take_the_call(test, owner, owner_name)
+        && (std_trait_rival::a_standard_trait_method_may_take_the_call(test, owner, owner_name)
+            || std_trait_rival::a_primitive_inherent_method_may_take_the_call(
+                test, owner, owner_name,
+            ))
     {
         return RelationReason::WeakTokenSubstring;
     }

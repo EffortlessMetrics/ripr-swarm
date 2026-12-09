@@ -744,7 +744,10 @@ typed-receiver rules for trait impls still apply, with "the name declares one
 workspace type" read for a primitive as "no workspace type declares it", and no
 `use .. as str` in the impl's file. An unsuffixed number (`14.avg(16)`) stays
 name-only, since inference may pick another impl, and a byte string
-(`b"ab"`) is an array, not a `str`. Unit tests in
+(`b"ab"`) is an array, not a `str`. A method name that the primitive
+families also define as an inherent method (`to_uppercase`, `abs`, `trim`)
+is withheld: Rust's method probe picks the inherent method first, so
+`"ab".to_uppercase()` never runs `impl Loud for str`. Unit tests in
 `classify/related_tests/trait_receiver/tests.rs` pin both directions.
 
 Positive controls (same-entity relations must still fire; preview/advisory
