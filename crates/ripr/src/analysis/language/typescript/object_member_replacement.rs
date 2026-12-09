@@ -243,26 +243,143 @@ fn owner_receivers(test: &TypeScriptTest, owner: &TypeScriptOwner) -> Vec<String
         .collect()
 }
 
+/// Words that put the real member back, or route a double to it. A body
+/// holding one is left alone: where the restore sits relative to the asserted
+/// call is not read.
+const RESTORING_WORDS: [&str; 7] = [
+    "mockRestore",
+    "mockReset",
+    "restoreAllMocks",
+    "resetAllMocks",
+    ".restore(",
+    "callThrough",
+    "wrappedMethod",
+];
+
 /// `true` when the test body replaces member `key` on a local bound to the
 /// owner object: a `spyOn(<owner>, "key")` with a fabricated value, a
 /// `stub(<owner>, "key")`, or an assignment to `<owner>.key`.
+///
+/// The replacement has to stand before the first `<owner>.key(...)` call, and
+/// the body must not be able to reach the real member afterwards: a restore
+/// or reset, a call-through, a read of `<owner>.key` that could capture the
+/// real function, a destructuring or redeclaration of the owner name, or a
+/// `*Once` value with more than one call all leave the test related.
 pub(crate) fn test_replaces_object_member(
     test: &TypeScriptTest,
     owner: &TypeScriptOwner,
     key: &str,
 ) -> bool {
     let body = test.body_text.as_str();
+    if RESTORING_WORDS.iter().any(|word| body.contains(word)) {
+        return false;
+    }
     owner_receivers(test, owner).iter().any(|receiver| {
-        replacement_call(body, "spyOn", receiver, key, true)
-            || replacement_call(body, "stub", receiver, key, false)
+        let uses = member_uses(body, receiver, key);
+        if uses.reads > 0
+            || owner_destructured(body, receiver)
+            || receiver_redeclared(body, receiver)
+            || (uses.calls > 1 && body.contains("Once("))
+        {
+            return false;
+        }
+        let before = uses.first_call.unwrap_or(body.len());
+        let body = &body[..before];
+        replacement_call(body, test.body_text.as_str(), "spyOn", receiver, key, true)
+            || replacement_call(body, test.body_text.as_str(), "stub", receiver, key, false)
             || assigns_receiver_member(body, receiver, key)
+    })
+}
+
+/// How a body uses `<receiver>.<key>`: calls, and reads that are neither a
+/// call nor the target of an assignment.
+struct MemberUses {
+    calls: usize,
+    first_call: Option<usize>,
+    reads: usize,
+}
+
+fn member_uses(body: &str, receiver: &str, key: &str) -> MemberUses {
+    let needle = format!("{receiver}.{key}");
+    let mut uses = MemberUses {
+        calls: 0,
+        first_call: None,
+        reads: 0,
+    };
+    for (idx, _) in body.match_indices(&needle) {
+        if body[..idx]
+            .chars()
+            .next_back()
+            .is_some_and(|ch| is_javascript_identifier_char(ch) || ch == '.')
+        {
+            continue;
+        }
+        let rest = &body[idx + needle.len()..];
+        if rest
+            .chars()
+            .next()
+            .is_some_and(is_javascript_identifier_char)
+        {
+            continue;
+        }
+        let rest = rest.trim_start();
+        if rest.starts_with('(') {
+            uses.calls += 1;
+            uses.first_call.get_or_insert(idx);
+        } else if !is_plain_assignment(rest)
+            && !(rest.starts_with(')') && body[..idx].trim_end().ends_with("expect("))
+        {
+            // `expect(api.rate).toHaveBeenCalled()` inspects the double and
+            // captures nothing; any other read might keep the real function.
+            uses.reads += 1;
+        }
+    }
+    uses
+}
+
+/// `true` when `rest` opens with a plain `=` (not `==`, `===` or `=>`).
+fn is_plain_assignment(rest: &str) -> bool {
+    rest.starts_with('=') && !rest.starts_with("==") && !rest.starts_with("=>")
+}
+
+/// `true` when the body destructures the receiver (`const { rate } = api`),
+/// which can bind the real member before it is replaced.
+fn owner_destructured(body: &str, receiver: &str) -> bool {
+    let needle = format!("}} = {receiver}");
+    body.match_indices(&needle).any(|(idx, _)| {
+        !body[idx + needle.len()..]
+            .chars()
+            .next()
+            .is_some_and(|ch| is_javascript_identifier_char(ch) || ch == '.')
+    })
+}
+
+/// `true` when the body declares the receiver's name itself (`const api =`),
+/// so the name may no longer be the imported owner.
+fn receiver_redeclared(body: &str, receiver: &str) -> bool {
+    ["const ", "let ", "var "].iter().any(|keyword| {
+        let needle = format!("{keyword}{receiver}");
+        body.match_indices(&needle).any(|(idx, _)| {
+            !body[idx + needle.len()..]
+                .chars()
+                .next()
+                .is_some_and(is_javascript_identifier_char)
+        })
     })
 }
 
 /// `true` when `body` calls `<word>(<receiver>, "<key>", ...)`; with
 /// `fabricated`, only when the call's value is fabricated
-/// (`.mockReturnValue(...)`, `.mockImplementation(...)`, ...).
-fn replacement_call(body: &str, word: &str, receiver: &str, key: &str, fabricated: bool) -> bool {
+/// (`.mockReturnValue(...)`, `.mockImplementation(...)`, ...). `whole` is the
+/// full test body, where a fabrication on the spy's variable is looked up.
+fn replacement_call(
+    body: &str,
+    whole: &str,
+    word: &str,
+    receiver: &str,
+    key: &str,
+    fabricated: bool,
+) -> bool {
     let needle = format!("{word}(");
     body.match_indices(&needle).any(|(idx, _)| {
         if body[..idx]
@@ -272,14 +389,14 @@ fn replacement_call(body: &str, word: &str, receiver: &str, key: &str, fabricate
         {
             return false;
         }
-        let after_open = &body[idx + needle.len()..];
+        let after_open = &whole[idx + needle.len()..];
         let Some(close) = balanced_close_offset(after_open) else {
             return false;
         };
         let args = &after_open[..close];
         args.split(',').next().map(str::trim) == Some(receiver)
             && second_argument_literal(args) == Some(key)
-            && (!fabricated || owner_spy_call_fabricated(body, idx, after_open))
+            && (!fabricated || owner_spy_call_fabricated(whole, idx, after_open))
     })
 }
 
@@ -296,11 +413,6 @@ fn assigns_receiver_member(body: &str, receiver: &str, key: &str) -> bool {
             .chars()
             .next()
             .is_some_and(is_javascript_identifier_char);
-        let rest = rest.trim_start();
-        before_ok
-            && after_ok
-            && rest.starts_with('=')
-            && !rest.starts_with("==")
-            && !rest.starts_with("=>")
+        before_ok && after_ok && is_plain_assignment(rest.trim_start())
     })
 }

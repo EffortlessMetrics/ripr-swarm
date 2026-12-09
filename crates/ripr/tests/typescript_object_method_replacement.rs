@@ -122,6 +122,10 @@ fn a_replaced_object_literal_method_is_not_credited() -> Result<(), String> {
         "  vi.spyOn(api, \"rate\").mockImplementation(() => 20);\n  expect(api.rate('eu')).toBe(20);",
         "  const spy = vi.spyOn(api, 'rate');\n  spy.mockReturnValue(20);\n  expect(api.rate('eu')).toBe(20);",
         "  api.rate = () => 20;\n  expect(api.rate('eu')).toBe(20);",
+        "  api.rate = vi.fn(() => 20);\n  expect(api.rate('eu')).toBe(20);",
+        "  jest.spyOn(api, 'rate').mockImplementation(() => 20);\n  expect(api.rate('eu')).toBe(20);",
+        // Inspecting the double captures nothing.
+        "  vi.spyOn(api, 'rate').mockReturnValue(20);\n  expect(api.rate('eu')).toBe(20);\n  expect(api.rate).toHaveBeenCalledTimes(1);",
     ] {
         let (class, named) = read(&one_test(body))?;
         assert_eq!(class, "no_static_path", "{body}");
@@ -144,6 +148,16 @@ fn calls_that_run_the_changed_method_stay_exposed() -> Result<(), String> {
         "  vi.spyOn(other, 'rate').mockReturnValue(20);\n  expect(api.rate('eu')).toBe(20);",
         // A fabricated spy on a global.
         "  vi.spyOn(console, 'log').mockImplementation(() => {});\n  expect(api.rate('eu')).toBe(20);",
+        // The spy is restored before the asserted call.
+        "  const spy = vi.spyOn(api, 'rate').mockReturnValue(1);\n  spy.mockRestore();\n  expect(api.rate('eu')).toBe(20);",
+        "  vi.spyOn(api, 'rate').mockReturnValue(1);\n  vi.restoreAllMocks();\n  expect(api.rate('eu')).toBe(20);",
+        // The replacement delegates to the captured real method.
+        "  const real = api.rate;\n  vi.spyOn(api, 'rate').mockImplementation((r) => real(r));\n  expect(api.rate('eu')).toBe(20);",
+        "  const real = api.rate.bind(api);\n  api.rate = (r) => real(r);\n  expect(api.rate('eu')).toBe(20);",
+        // The asserted call runs before the replacement.
+        "  expect(api.rate('eu')).toBe(20);\n  vi.spyOn(api, 'rate').mockReturnValue(1);",
+        // A one-shot value is spent before the asserted call.
+        "  vi.spyOn(api, 'rate').mockReturnValueOnce(1);\n  api.rate('us');\n  expect(api.rate('eu')).toBe(20);",
         // The member is compared, not assigned.
         "  expect(api.rate === undefined).toBe(false);\n  expect(api.rate('eu')).toBe(20);",
     ] {
