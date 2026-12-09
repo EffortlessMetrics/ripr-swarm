@@ -3,7 +3,7 @@ name: sandbox warm ripr cache
 # PR run restores it from the base branch's cache instead of rebuilding.
 on:
   push:
-    branches: [claude/ripr-pr-sandbox/trunk]
+    branches: [claude/project-thread-eehqky-sandbox/trunk]
 permissions:
   contents: read
 jobs:
