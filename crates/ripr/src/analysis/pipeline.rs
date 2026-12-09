@@ -2787,13 +2787,7 @@ fn limitations_from_language_runs(
                 .reason
                 .clone()
                 .unwrap_or_else(|| format!("{} adapter did not complete.", run.language));
-            let recovery_detail = match run.status {
-                LanguageRunStatus::Failed => {
-                    "Fix the failing Perl facts exporter named in the detail (exit status, \
-                     timeout, or spawn error) and re-run the analysis."
-                }
-                _ => "Inspect the adapter result and re-run the analysis.",
-            };
+            let recovery_detail = failed_run_recovery_detail(run, &detail);
             Ok(Some(
                 AnalysisLimitation::new(
                     kind,
@@ -2805,6 +2799,29 @@ fn limitations_from_language_runs(
         })
         .collect::<Result<Vec<_>, String>>()
         .map(|items| items.into_iter().flatten().collect())
+}
+
+/// Recovery text for a language run that did not complete (#17960).
+///
+/// The exporter wording belongs to a failed `perl` run only (#6828): it is the
+/// one language whose facts come from a configured external producer. An
+/// adapter that stopped on an internal error (#11132) is a ripr defect, not
+/// something in the user's project, and any other failed run gets neutral
+/// wording instead of advice about a language the project may not contain.
+fn failed_run_recovery_detail(run: &LanguageRun, reason: &str) -> &'static str {
+    if run.status != LanguageRunStatus::Failed {
+        return "Inspect the adapter result and re-run the analysis.";
+    }
+    if reason.starts_with(ADAPTER_PANIC_REASON_PREFIX) {
+        return "This is an internal ripr error, not a problem in your project. Re-run the \
+                analysis; if it repeats, report the `ripr: internal error` text printed on \
+                stderr. Findings for other languages are unaffected.";
+    }
+    if run.language == "perl" {
+        return "Fix the failing Perl facts exporter named in the detail (exit status, \
+                timeout, or spawn error) and re-run the analysis.";
+    }
+    "Inspect the failure named in the detail and re-run the analysis."
 }
 
 fn bounded_language_run_detail(language: &str, reason: &str) -> String {
