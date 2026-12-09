@@ -496,7 +496,7 @@ fn published_repo_exposure_schema_rejects_documents_it_forbids() -> Result<(), S
         (
             "an unknown grip class",
             format!("repo_exposure.seams[{strong}].grip_class:"),
-            Box::new(move |doc| doc["seams"][strong]["grip_class"] = json!("killed")),
+            Box::new(move |doc| doc["seams"][strong]["grip_class"] = json!("fully_gripped")),
         ),
         (
             "a strongly gripped seam counted in the headline",
