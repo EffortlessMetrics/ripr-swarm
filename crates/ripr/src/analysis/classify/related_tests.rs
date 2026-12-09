@@ -3344,8 +3344,13 @@ pub(super) fn own_crate_name_unshadowed_in_test_crate_root(
     let Some(facts) = index.files().get(file) else {
         return false;
     };
+    // An item only a WebAssembly build compiles splices nothing into the
+    // host build a plain `cargo test` runs (#17829).
+    let native_host_build = crate::analysis::syntax::native_host_items::is_native_host_test_build(
+        index.member_crates.default_test_features(file).as_ref(),
+    );
     if facts.source.contains("include!")
-        || super::call_identity::source_may_splice_items(&facts.source, true)
+        || super::call_identity::source_may_splice_items_in(&facts.source, true, native_host_build)
     {
         return false;
     }
