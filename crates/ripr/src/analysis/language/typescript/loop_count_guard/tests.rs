@@ -389,6 +389,7 @@ fn a_method_called_on_an_inline_factory_call_runs_the_owner() {
         "makeSvc().retry(fn, 2);",
         "makeSvc<number>(1)\n  .retry(fn, 2);",
         "makeSvc<() => void>(1).retry(fn, 2);",
+        "makeSvc()?.retry(fn, 2);",
         "makeSvc<Map<string, () => number>>(1).retry(fn, 2);",
         "expect(makeSvc(opts).retry(fn, 2));",
         "shop.makeSvc().retry(fn, 2);",
