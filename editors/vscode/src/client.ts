@@ -4356,6 +4356,37 @@ const LIMITED_RUN_STATUS_PRESENTATIONS: Record<string, { summary: string; detail
 };
 
 /**
+ * `limited` without a degraded component: the server derives `limited` from a
+ * finding or gap artifact that names a static limit (for example an
+ * integration-test call path ripr cannot trace) as well as from a degraded
+ * component such as a git timeout (`derive_run_status_with_outcome`). When
+ * every reported component completed, the limit belongs to the findings
+ * themselves; a retry re-derives the identical result, so the canned "retry
+ * to restore the missing evidence" text would send the user in a loop and
+ * wrongly suggest findings are missing (seen on a real crate, semver).
+ */
+const STATIC_LIMIT_RUN_STATUS_PRESENTATION = {
+  summary: 'ripr analysis completed; some changed behavior is beyond what ripr can trace statically.',
+  detail: 'At least one finding names a static analysis limit, such as a test call path ripr cannot follow. Running the analysis again gives the same result. This is a limit of static reading, not evidence that tests miss the change.',
+  nextStep: `Run ripr: Show Main Analysis Limit to see which limit applies. Findings the default actionable profile hides appear after setting ripr.diagnosticProfile to "full".`
+};
+
+/**
+ * True when the typed component outcomes are present and none degraded, so a
+ * `limited` run status comes from finding-level static limits. A missing or
+ * malformed payload keeps the canned presentation (fail closed).
+ */
+function limitedByFindingStaticLimitOnly(
+  runStatus: string | undefined,
+  components: readonly AnalysisStatusComponent[] | undefined
+): boolean {
+  return runStatus === 'limited'
+    && Array.isArray(components)
+    && components.length > 0
+    && degradedAnalysisComponents(components).length === 0;
+}
+
+/**
  * The components whose outcome degraded this run (`limited` or `failed`),
  * mirroring the server's `ComponentOutcome::is_degraded` so the client
  * prefers the same records the server logged on its degradation channel.
@@ -4516,6 +4547,16 @@ function presentRunStatus(
     // component recoveries and the untrustworthy-findings warning survive.
     const base = presentRunStatus(runStatus, { ...input, unavailableLanguages: undefined });
     return statusForUnavailableLanguages(unavailable, base);
+  }
+  if (limitedByFindingStaticLimitOnly(runStatus, input.components)) {
+    return {
+      kind: 'analysisLimited',
+      summary: STATIC_LIMIT_RUN_STATUS_PRESENTATION.summary,
+      detail: [input.detail, STATIC_LIMIT_RUN_STATUS_PRESENTATION.detail]
+        .filter((line): line is string => Boolean(line))
+        .join('\n'),
+      nextStep: STATIC_LIMIT_RUN_STATUS_PRESENTATION.nextStep
+    };
   }
   const limited = LIMITED_RUN_STATUS_PRESENTATIONS[runStatus ?? ''];
   if (limited) {
