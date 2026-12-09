@@ -10030,6 +10030,7 @@ pub(crate) struct OwnerLineContext<'a> {
     /// `MAX_CROSS_MODULE_ENTRIES`, so none were followed (#13592); a
     /// `no_static_path` finding says so.
     pub(crate) cross_module_fan_in_limited: bool,
+    pub(super) named_object_sites: Vec<super::named_object_calls::Site>,
 }
 
 pub(crate) fn owner_line_context<'a>(
@@ -10073,6 +10074,7 @@ pub(crate) fn owner_line_context<'a>(
         single_line_replacement: false,
         removed_throw_candidates: Vec::new(),
         cross_module_fan_in_limited: false,
+        named_object_sites: Vec::new(),
     }
 }
 
@@ -11032,6 +11034,16 @@ pub(crate) fn classify_resolved_owner(
                 owner.name
             )],
         )
+    } else if related.is_empty()
+        && let Some(site) = context.named_object_sites.first()
+    {
+        (
+            ExposureClass::StaticUnknown,
+            StageState::Unknown,
+            StageState::Unknown,
+            StageState::Unknown,
+            vec![site.description(&owner.name)],
+        )
     } else if related.is_empty() && context.cross_module_fan_in_limited {
         // #13592: more than `MAX_CROSS_MODULE_ENTRIES` exports of other
         // modules call the owner and none was followed, so an empty relation
@@ -11270,7 +11282,11 @@ pub(crate) fn classify_resolved_owner(
     // Same unknown arm, different cause: the registration, not an assertion
     // callback, is what static analysis cannot resolve (#10438, #10501).
     let private_member_unknown = ladder_unresolved_unknown && is_private_member_owner(owner);
-    // #13592: the fan-in-limit arm, the only other empty-relation unknown.
+    let named_object_site = context
+        .named_object_sites
+        .first()
+        .filter(|_| ladder_unresolved_unknown && !private_member_unknown && related.is_empty());
+    // #13592: another empty relation whose reach is unresolved.
     let fan_in_limited_unknown = ladder_unresolved_unknown
         && !private_member_unknown
         && related.is_empty()
@@ -11624,6 +11640,36 @@ pub(crate) fn classify_resolved_owner(
         &mut related,
     );
 
+    if named_object_site.is_some() {
+        for site in &context.named_object_sites {
+            // A dynamic title can be a real registration without an indexed
+            // test. Link the source evidence without inventing a runtime title.
+            let mut candidates = all_tests.iter().filter(|t| {
+                t.file == site.file
+                    && t.line == site.registration
+                    && Some(&t.name) == site.title.as_ref()
+            });
+            if let (Some(test), None) = (candidates.next(), candidates.next())
+                && !related
+                    .iter()
+                    .any(|t| t.file == test.file && t.line == test.line)
+            {
+                related.push(RelatedTest {
+                    name: test.name.clone(),
+                    file: test.file.clone(),
+                    line: test.line,
+                    oracle: None,
+                    oracle_kind: OracleKind::Unknown,
+                    oracle_strength: OracleStrength::Unknown,
+                    relation_reason: Some(crate::domain::RelationReason::ImportPathAffinity),
+                    relation_confidence: Some(crate::domain::RelationConfidence::Low),
+                    miss: None,
+                    role: crate::domain::RelatedTestRole::ExaminedOnly,
+                    miss_support: None,
+                });
+            }
+        }
+    }
     let related_count = related.len();
     let reach_summary = format!(
         "{} related test(s) found for owner `{}`",
@@ -11691,6 +11737,8 @@ pub(crate) fn classify_resolved_owner(
         "TypeScript preview adapter: a synchronous mocha setup hook calls the changed owner outside every test body; discriminate unknown (RIPR-SPEC-0246 rule 7).".to_string()
     } else if private_member_unknown {
         "TypeScript preview adapter: the changed owner is a `#private` class member no test can call by name; discriminate unknown (RIPR-SPEC-0243).".to_string()
+    } else if let Some(site) = named_object_site {
+        site.description(&owner.name)
     } else if fan_in_limited_unknown {
         format!(
             "TypeScript preview adapter: more than {MAX_CROSS_MODULE_ENTRIES} exported functions of other modules import and call the changed owner, past the limit ripr follows, so reach through them was not checked; discriminate unknown (RIPR-SPEC-0243)."
@@ -11765,6 +11813,14 @@ pub(crate) fn classify_resolved_owner(
             "TypeScript preview advisory: static limit `{}`; {}; no actionable repair packet is emitted.",
             limit.kind.as_str(),
             limit.repair_route
+        )
+    } else if let Some(site) = named_object_site
+        && class == ExposureClass::StaticUnknown
+    {
+        format!(
+            "Inspect the named object member in {}:{} and run the project's test for that registration to check whether it observes the changed behavior.",
+            site.file.display(),
+            site.line
         )
     } else {
         match &class {
@@ -12100,7 +12156,7 @@ pub(crate) fn classify_resolved_owner(
             vec![StopReason::InfectionEvidenceUnknown]
         } else if static_unknown_by_mock {
             vec![StopReason::StaticProbeUnknown]
-        } else if private_reach_unknown {
+        } else if private_reach_unknown || named_object_site.is_some() {
             vec![StopReason::TransitiveReachUnresolved]
         } else if unresolved_callback_unknown || loop_count_unknown {
             vec![StopReason::GapEvidenceUnresolved]
