@@ -1951,9 +1951,9 @@ fn command_payload_is_safe_for(root: &Path, command: &str, windows: bool) -> boo
 /// as written (producer commands without `--root` are workspace-relative test
 /// runners or `ripr outcome`). `--root ./` binds like `--root .`; any other
 /// root (`./sub`, `sub`, a foreign absolute path) and any `--root=<path>`
-/// spelling is withheld (#17999). A `--root .` route that cannot be bound, including a
-/// mixed-quote spelling `command_tokens` still reads as `--root .`, is
-/// withheld (`None`) rather than shown portable, since a pasted portable
+/// spelling is withheld (#17999). A `--root .` route that cannot be bound,
+/// including a mixed-quote spelling `command_tokens` still reads as
+/// `--root .`, is withheld (`None`) rather than shown portable, since a pasted portable
 /// route analyzes whatever directory the terminal is in.
 pub(super) fn bind_portable_command(root: &Path, command: &str) -> Option<String> {
     bind_portable_command_for(root, command, cfg!(windows))

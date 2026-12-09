@@ -134,7 +134,8 @@ decides each `--root` spelling fail-closed:
 | --- | --- |
 | `--root .`, `--root ./` (also quoted) | bound to the selected workspace root |
 | the selected workspace root itself | kept as written (idempotent re-bind) |
-| `--root ./sub`, `--root sub`, another absolute root | withheld |
+| `--root ./sub`, `--root sub`, another absolute root inside the workspace | withheld |
+| a root outside the workspace, `../x`, or `--root` with no value | not payload-safe: left unbound here and refused at gap-artifact ingestion |
 | `--root=<path>` (any path, including `.`) | withheld; never rewritten |
 | no `--root` | unchanged; producer commands without it (test runners, `ripr outcome`) are workspace-relative, so the binder does not insert one |
 

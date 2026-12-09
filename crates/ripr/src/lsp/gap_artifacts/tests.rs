@@ -325,15 +325,14 @@ fn bind_portable_command_withholds_mixed_quote_root_spellings() -> Result<(), St
         );
         assert_eq!(bind_portable_command(&root, command), None, "{command:?}");
     }
-    // `--root ./sub` contains the substring `--root .`, so use a relative
-    // root that is not `.` to show the backslash path still passes through
-    // when unquoted tokens are not a portable pair.
+    // A relative root that is not `.` is withheld too (#17999), even beside
+    // a backslash data argument.
     assert_eq!(
         bind_portable_command(
             &root,
             "ripr agent verify --note 'path\\file' --root sub --json",
         ),
-        Some("ripr agent verify --note 'path\\file' --root sub --json".to_string()),
+        None,
     );
     Ok(())
 }
