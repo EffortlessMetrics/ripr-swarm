@@ -341,6 +341,7 @@ fn barrel_extraction_records_only_literal_relative_requires() {
         super::super::commonjs_reexports::commonjs_reexports(
             Path::new("lib/index.js"),
             &parsed.program.body,
+            source,
             None,
             Path::new("."),
             &super::super::commonjs_reexports::ModuleUses::of_body(&parsed.program.body),

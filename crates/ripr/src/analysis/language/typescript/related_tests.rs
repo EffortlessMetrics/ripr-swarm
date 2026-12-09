@@ -2871,6 +2871,7 @@ pub(crate) fn module_export_facts(
     let commonjs = super::commonjs_reexports::commonjs_reexports(
         relative,
         body,
+        source,
         alias_map,
         workspace_root,
         &uses,

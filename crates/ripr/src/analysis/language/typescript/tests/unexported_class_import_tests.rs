@@ -163,6 +163,13 @@ fn a_named_commonjs_class_import_follows_the_exported_value() -> Result<(), Stri
             );
         }
     }
+    let returning = finding(
+        "constructor-substitutes-original",
+        "class Other { constructor() { return new Cart(); } total() { return 45; } }\nexports.Cart = Other;",
+        &test_file("const { Cart } = require('../src/cart');", "Cart"),
+    )?;
+    assert_eq!(returning.related_tests.len(), 1);
+    assert_eq!(returning.class, ExposureClass::Exposed);
     for (label, entry) in [
         ("wrong-class-whole", "module.exports = require('./cart');"),
         (

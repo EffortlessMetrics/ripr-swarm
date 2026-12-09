@@ -106,6 +106,7 @@ impl<'a> oxc_ast_visit::Visit<'a> for ModuleUses {
 pub(super) fn commonjs_reexports(
     relative: &Path,
     body: &[Statement<'_>],
+    source: &str,
     alias_map: Option<&TsAliasMap>,
     workspace_root: &Path,
     uses: &ModuleUses,
@@ -279,7 +280,7 @@ pub(super) fn commonjs_reexports(
     if counts
         .iter()
         .all(|(name, count)| !name.is_empty() && *name != "__proto__" && *count == 1)
-        && let Some(aliases) = plain_class_aliases(body)
+        && let Some(aliases) = plain_class_aliases(body, source)
     {
         out.names_complete = true;
         out.class_aliases = aliases;
@@ -341,11 +342,11 @@ fn proxy_export_target(value: &Expression<'_>) -> bool {
 
 /// Only inert class declarations followed by one plain export write establish
 /// every class binding. A computed key, decorator or initializer can run code.
-fn plain_class_aliases(body: &[Statement<'_>]) -> Option<Vec<(String, String)>> {
+fn plain_class_aliases(body: &[Statement<'_>], source: &str) -> Option<Vec<(String, String)>> {
     let (Statement::ExpressionStatement(write), declarations) = body.split_last()? else {
         return None;
     };
-    let mut classes = HashSet::new();
+    let mut classes = HashMap::new();
     for declaration in declarations {
         let Statement::ClassDeclaration(class) = declaration else {
             return None;
@@ -362,7 +363,7 @@ fn plain_class_aliases(body: &[Statement<'_>]) -> Option<Vec<(String, String)>> 
         {
             return None;
         }
-        classes.insert(class.id.as_ref()?.name.as_str());
+        classes.insert(class.id.as_ref()?.name.as_str(), class);
     }
     let Expression::AssignmentExpression(assign) = write.expression.get_inner_expression() else {
         return None;
@@ -378,11 +379,19 @@ fn plain_class_aliases(body: &[Statement<'_>]) -> Option<Vec<(String, String)>> 
         let Expression::Identifier(local) = value.get_inner_expression() else {
             return None;
         };
-        if !classes.contains(local.name.as_str()) {
-            return None;
-        }
-        if key != local.name.as_str() && classes.contains(key) {
-            aliases.push((key.to_owned(), local.name.to_string()));
+        let target = classes.get(local.name.as_str())?;
+        if key != local.name.as_str() && classes.contains_key(key) {
+            // A constructor may explicitly hand back the original class (or
+            // any other object), so changing the receiver would be unsound.
+            let returns_object = target.body.body.iter().any(|element| {
+                matches!(element, oxc_ast::ast::ClassElement::MethodDefinition(method)
+                    if method.kind == oxc_ast::ast::MethodDefinitionKind::Constructor
+                        && method.value.body.as_ref().is_some_and(|body|
+                            super::class_heritage::returns_a_value(body.span.source_text(source))))
+            });
+            if !returns_object {
+                aliases.push((key.to_owned(), local.name.to_string()));
+            }
         }
         Some(())
     };
