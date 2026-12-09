@@ -648,3 +648,156 @@ fn ordered_handler_classification_distinguishes_reraise_swallow_and_unknown() ->
     }
     Ok(())
 }
+
+fn strengths(body: &str) -> Vec<crate::domain::OracleStrength> {
+    first(&format!("from m import f\n\ndef test_x():\n{body}"))
+        .assertions
+        .iter()
+        .filter(|assertion| assertion.oracle_shape != PythonOracleShape::ExceptionAssertion)
+        .map(|assertion| assertion.oracle_strength.clone())
+        .collect()
+}
+
+#[test]
+fn with_suppress_that_catches_assertion_errors_hides_its_body() {
+    for (item, kinds) in [
+        ("contextlib.suppress", "AssertionError"),
+        ("suppress", "Exception"),
+        ("suppress", "BaseException"),
+        ("cl.suppress", "KeyError, AssertionError"),
+        ("suppress", "(ValueError, AssertionError)"),
+    ] {
+        let body = format!("    with {item}({kinds}):\n        assert f(3) == 21\n");
+        assert!(strengths(&body).is_empty(), "{item}({kinds})");
+    }
+    // Any item of the statement can swallow, in either order.
+    assert!(
+        strengths("    with open(p), suppress(AssertionError):\n        assert f(3) == 21\n")
+            .is_empty()
+    );
+    assert!(
+        strengths("    async with suppress(AssertionError):\n        assert f(3) == 21\n")
+            .is_empty()
+    );
+}
+
+#[test]
+fn with_suppress_of_an_unrelated_builtin_keeps_its_body() {
+    for body in [
+        "    with suppress(KeyError):\n        assert f(3) == 21\n",
+        "    with suppress(KeyError, ValueError):\n        assert f(3) == 21\n",
+        "    with suppress():\n        assert f(3) == 21\n",
+        "    with open(p):\n        assert f(3) == 21\n",
+    ] {
+        assert_eq!(
+            strengths(body),
+            vec![crate::domain::OracleStrength::Strong],
+            "{body}"
+        );
+    }
+}
+
+#[test]
+fn with_suppress_of_an_unread_type_keeps_an_unresolved_assertion() {
+    for kinds in ["ProjectError", "KeyError, ProjectError", "*KINDS"] {
+        let body = format!("    with suppress({kinds}):\n        assert f(3) == 21\n");
+        assert_eq!(
+            strengths(&body),
+            vec![crate::domain::OracleStrength::Unknown],
+            "{kinds}"
+        );
+    }
+}
+
+#[test]
+fn with_raises_that_expects_an_assertion_error_hides_its_body() {
+    for item in [
+        "pytest.raises(AssertionError)",
+        "raises(Exception)",
+        "pytest.raises((ValueError, AssertionError))",
+        "pytest.raises(expected_exception=AssertionError)",
+        "self.assertRaises(AssertionError)",
+        "self.assertRaisesRegex(Exception, 'x')",
+    ] {
+        let body = format!("    with {item}:\n        assert f(3) == 22\n        g()\n");
+        assert!(strengths(&body).is_empty(), "{item}");
+    }
+}
+
+#[test]
+fn with_raises_of_another_error_keeps_only_a_leading_statement_that_is_not_alone() {
+    // The sole statement is the one that raises.
+    assert!(
+        strengths("    with pytest.raises(ZeroDivisionError):\n        assert f(3) == 21 / 0\n")
+            .is_empty()
+    );
+    // A statement after the first may sit behind the one that raises.
+    assert!(
+        strengths(
+            "    with pytest.raises(ZeroDivisionError):\n        1 / 0\n        assert f(3) == 21\n"
+        )
+        .is_empty()
+    );
+    assert!(
+        strengths(
+            "    with self.assertRaises(ZeroDivisionError):\n        g()\n        self.assertEqual(f(3), 21)\n"
+        )
+        .is_empty()
+    );
+    // The leading statement of a longer body finishes before the raise.
+    assert_eq!(
+        strengths(
+            "    with pytest.raises(ZeroDivisionError):\n        assert f(3) == 21\n        1 / 0\n"
+        ),
+        vec![crate::domain::OracleStrength::Strong]
+    );
+    // An assertion after the block is not part of it.
+    assert_eq!(
+        strengths(
+            "    with pytest.raises(ZeroDivisionError):\n        1 / 0\n    assert f(3) == 21\n"
+        ),
+        vec![crate::domain::OracleStrength::Strong]
+    );
+}
+
+#[test]
+fn with_raises_of_an_unread_type_keeps_the_leading_assertion_unresolved() {
+    for item in [
+        "pytest.raises(ProjectError)",
+        "pytest.raises()",
+        "pytest.raises(*KINDS)",
+    ] {
+        let body = format!("    with {item}:\n        assert f(3) == 21\n        g()\n");
+        assert_eq!(
+            strengths(&body),
+            vec![crate::domain::OracleStrength::Unknown],
+            "{item}"
+        );
+        let dead = format!("    with {item}:\n        g()\n        assert f(3) == 21\n");
+        assert!(strengths(&dead).is_empty(), "{item}");
+    }
+}
+
+#[test]
+fn with_item_fates_combine_to_the_strongest_withdrawal() {
+    // raises(Other) beside suppress(Unknown): leading statement only, unresolved.
+    assert_eq!(
+        strengths(
+            "    with pytest.raises(KeyError), suppress(ProjectError):\n        assert f(3) == 21\n        g()\n"
+        ),
+        vec![crate::domain::OracleStrength::Unknown]
+    );
+    assert!(
+        strengths(
+            "    with pytest.raises(KeyError), suppress(AssertionError):\n        assert f(3) == 21\n        g()\n"
+        )
+        .is_empty()
+    );
+    // A nested swallowing block hides only its own body.
+    assert_eq!(
+        strengths(
+            "    with suppress(AssertionError):\n        assert f(3) == 21\n    assert f(4) == 28\n"
+        ),
+        vec![crate::domain::OracleStrength::Strong]
+    );
+}

@@ -1,0 +1,17 @@
+# RIPR-SPEC-0238 rule 23: the `with` forms of a swallowed or unreached assertion (#17971).
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/unreachable_assertion_tests.rs::with_suppress_that_catches_assertion_errors_hides_its_body",
+  "crates/ripr/src/analysis/language/python/unreachable_assertion_tests.rs::with_suppress_of_an_unrelated_builtin_keeps_its_body",
+  "crates/ripr/src/analysis/language/python/unreachable_assertion_tests.rs::with_suppress_of_an_unread_type_keeps_an_unresolved_assertion",
+  "crates/ripr/src/analysis/language/python/unreachable_assertion_tests.rs::with_raises_that_expects_an_assertion_error_hides_its_body",
+  "crates/ripr/src/analysis/language/python/unreachable_assertion_tests.rs::with_raises_of_another_error_keeps_only_a_leading_statement_that_is_not_alone",
+  "crates/ripr/src/analysis/language/python/unreachable_assertion_tests.rs::with_raises_of_an_unread_type_keeps_the_leading_assertion_unresolved",
+  "crates/ripr/src/analysis/language/python/unreachable_assertion_tests.rs::with_item_fates_combine_to_the_strongest_withdrawal",
+]
+fixtures = [
+  "fixtures/python_with_suppress_swallowed_assert",
+  "fixtures/python_with_raises_dead_assert",
+  "fixtures/python_with_suppress_unrelated_control",
+]

@@ -79,16 +79,12 @@ fn collect_assertions(
             Stmt::With(with_stmt) => {
                 let after = &statements[index + 1..];
                 collect_with_item_assertions(&with_stmt.items, &with_stmt.body, after, source, out);
-                let first = out.len();
-                collect_assertions(&with_stmt.body, source, loops, out);
-                forget_known_equality_helpers(&mut out[first..]);
+                collect_with_body_assertions(&with_stmt.items, &with_stmt.body, source, loops, out);
             }
             Stmt::AsyncWith(with_stmt) => {
                 let after = &statements[index + 1..];
                 collect_with_item_assertions(&with_stmt.items, &with_stmt.body, after, source, out);
-                let first = out.len();
-                collect_assertions(&with_stmt.body, source, loops, out);
-                forget_known_equality_helpers(&mut out[first..]);
+                collect_with_body_assertions(&with_stmt.items, &with_stmt.body, source, loops, out);
             }
             Stmt::Try(try_stmt) => {
                 let first = out.len();
@@ -297,15 +293,136 @@ fn collect_try_body_assertions(
         // Retain assertion-like evidence without claiming either a gap or a
         // discriminator. Reuse the opaque-oracle path, also used for replaced
         // unittest oracles; do not let later specialized reads restore credit.
-        for assertion in &mut out[first..] {
-            assertion.oracle_kind = OracleKind::Unknown;
-            assertion.oracle_strength = OracleStrength::Unknown;
-            assertion.oracle_shape = PythonOracleShape::UnknownCustomHelper;
-            assertion.bare_bool_call = None;
-            assertion.known_equality_helper = None;
-            assertion.owner_exact_callee = None;
+        make_opaque(&mut out[first..]);
+    }
+}
+
+fn make_opaque(assertions: &mut [PythonAssertion]) {
+    for assertion in assertions {
+        assertion.oracle_kind = OracleKind::Unknown;
+        assertion.oracle_strength = OracleStrength::Unknown;
+        assertion.oracle_shape = PythonOracleShape::UnknownCustomHelper;
+        assertion.bare_bool_call = None;
+        assertion.known_equality_helper = None;
+        assertion.owner_exact_callee = None;
+    }
+}
+
+/// What a `with` item does to an assertion failure raised in its body.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WithBodyFate {
+    /// The item neither swallows nor expects a failure.
+    Runs,
+    /// `suppress(AssertionError)` or `raises(AssertionError)`: a failing
+    /// assertion in the body cannot fail the test.
+    Swallowed,
+    /// `suppress(Unknown)`: the type cannot be read, so the body's assertions
+    /// stay assertion-like evidence without a grade.
+    Opaque,
+    /// `raises(Other)`: the body is left at its raising statement, so only a
+    /// leading statement that is not the body's sole statement is known to
+    /// finish. `opaque` is set when the expected type cannot be read.
+    LeavesEarly { opaque: bool },
+}
+
+/// #17971: the `with` forms of rule 23. The strongest withdrawal among the
+/// items decides.
+fn with_body_fate(items: &[ast::WithItem], source: &SourceText<'_>) -> WithBodyFate {
+    let mut fate = WithBodyFate::Runs;
+    for item in items {
+        let Expr::Call(call) = &item.context_expr else {
+            continue;
+        };
+        let Some(name) = expr_full_name(call.func.as_ref()) else {
+            continue;
+        };
+        let item_fate = match name.rsplit('.').next().unwrap_or_default() {
+            "suppress" => {
+                let mut unknown = false;
+                let mut catches = false;
+                for kind in &call.args {
+                    match handler_types::catches(kind, source) {
+                        Some(true) => catches = true,
+                        Some(false) => {}
+                        None => unknown = true,
+                    }
+                }
+                if catches {
+                    WithBodyFate::Swallowed
+                } else if unknown {
+                    WithBodyFate::Opaque
+                } else {
+                    WithBodyFate::Runs
+                }
+            }
+            "raises" | "assertRaises" | "assertRaisesRegex" => {
+                let kind = call.args.first().or_else(|| {
+                    call.keywords
+                        .iter()
+                        .find(|keyword| {
+                            keyword
+                                .arg
+                                .as_ref()
+                                .is_some_and(|arg| arg.as_str() == "expected_exception")
+                        })
+                        .map(|keyword| &keyword.value)
+                });
+                match kind.map(|kind| handler_types::catches(kind, source)) {
+                    Some(Some(true)) => WithBodyFate::Swallowed,
+                    Some(Some(false)) => WithBodyFate::LeavesEarly { opaque: false },
+                    Some(None) | None => WithBodyFate::LeavesEarly { opaque: true },
+                }
+            }
+            _ => WithBodyFate::Runs,
+        };
+        fate = match (fate, item_fate) {
+            (WithBodyFate::Swallowed, _) | (_, WithBodyFate::Swallowed) => WithBodyFate::Swallowed,
+            (
+                WithBodyFate::LeavesEarly { opaque: first },
+                WithBodyFate::LeavesEarly { opaque: second },
+            ) => WithBodyFate::LeavesEarly {
+                opaque: first || second,
+            },
+            (WithBodyFate::LeavesEarly { .. }, WithBodyFate::Opaque)
+            | (WithBodyFate::Opaque, WithBodyFate::LeavesEarly { .. }) => {
+                WithBodyFate::LeavesEarly { opaque: true }
+            }
+            (early @ WithBodyFate::LeavesEarly { .. }, WithBodyFate::Runs)
+            | (WithBodyFate::Runs, early @ WithBodyFate::LeavesEarly { .. }) => early,
+            (WithBodyFate::Opaque, _) | (_, WithBodyFate::Opaque) => WithBodyFate::Opaque,
+            (WithBodyFate::Runs, WithBodyFate::Runs) => WithBodyFate::Runs,
+        };
+    }
+    fate
+}
+
+fn collect_with_body_assertions(
+    items: &[ast::WithItem],
+    body: &[Stmt],
+    source: &SourceText<'_>,
+    loops: &[String],
+    out: &mut Vec<PythonAssertion>,
+) {
+    let first = out.len();
+    match with_body_fate(items, source) {
+        WithBodyFate::Runs => collect_assertions(body, source, loops, out),
+        WithBodyFate::Swallowed => {}
+        WithBodyFate::Opaque => {
+            collect_assertions(body, source, loops, out);
+            make_opaque(&mut out[first..]);
+        }
+        WithBodyFate::LeavesEarly { opaque } => {
+            // The sole statement is the one that raises, and any statement
+            // after the first may sit behind the one that raises.
+            if let [leading, _, ..] = body {
+                collect_assertions(std::slice::from_ref(leading), source, loops, out);
+                if opaque {
+                    make_opaque(&mut out[first..]);
+                }
+            }
         }
     }
+    forget_known_equality_helpers(&mut out[first..]);
 }
 
 fn statements_fail_again(statements: &[Stmt]) -> bool {

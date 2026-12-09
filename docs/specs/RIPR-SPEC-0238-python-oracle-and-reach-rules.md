@@ -1613,7 +1613,20 @@ mutant calibrates the rule; ripr reports only the static shape.
     and escaping `builtins` references refuse the type read. This does not
     resolve external monkey-patching or change the existing handler-body
     failure approximation. The `else` and `finally` blocks
-    are still read. A swallowed or dead assertion cannot notice a change, so
+    are still read. The `with` forms follow the same type read (#17971). A
+    `suppress(...)` item (any receiver spelling) whose arguments include a
+    type that catches `AssertionError` hides the body's assertions; an
+    argument whose type cannot be read retains them as unresolved oracles;
+    proven unrelated builtin types keep them. A `raises(...)`,
+    `assertRaises(...)` or `assertRaisesRegex(...)` item whose expected type
+    catches `AssertionError` hides the body's assertions too, because a
+    failing assertion there is what the block expects. For any other expected
+    type the body is left at its raising statement: the sole statement of the
+    body is that statement, and a statement after the first may sit behind
+    it, so only the assertions of a leading statement of a longer body are
+    read, unresolved when the expected type cannot be read. When a `with`
+    statement has several items the strongest withdrawal applies. Other
+    context managers are not read and keep the body's assertions. A swallowed or dead assertion cannot notice a change, so
     it must not credit one (`py-trap-dead-branch`,
     `py-trap-swallowed-assert`, #9691; the `py-unrun-*` cases add `if 0:`,
     `if None:` and `while False:` dead arms, tuple, bare and

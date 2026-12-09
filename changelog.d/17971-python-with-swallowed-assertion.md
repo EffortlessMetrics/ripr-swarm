@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: an assertion whose failure a `with` block absorbs no longer credits a change as `exposed`. This covers an assertion under `contextlib.suppress(AssertionError)` (or `Exception`), an assertion under `pytest.raises(AssertionError)` or `assertRaises(AssertionError)`, and an assertion placed after the first statement of a `raises` block, which never runs once the expected error is raised. A `suppress` or `raises` on a class ripr cannot read leaves the assertion ungraded instead of strong (#17971).

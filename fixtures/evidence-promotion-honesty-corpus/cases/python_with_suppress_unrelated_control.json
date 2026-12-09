@@ -1,0 +1,20 @@
+{
+  "id": "python_with_suppress_unrelated_control",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_with_suppress_unrelated_control",
+  "vector": "suppress_of_an_unrelated_builtin_keeps_the_exact_assertion_exposed",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    },
+    {
+      "type": "must_not_report_clean"
+    }
+  ]
+}
