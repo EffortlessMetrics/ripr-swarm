@@ -561,6 +561,82 @@ fn external_rewrite_of_a_clean_source_refreshes_in_every_language() -> Result<()
     Ok(())
 }
 
+/// A test file created outside the editor (an agent or a terminal writes the
+/// missing boundary test) has no document sync. The creation event alone must
+/// refresh, so the session stops reporting the gap the new test closes and
+/// serves what a fresh session serves. Before this, the source watcher did not
+/// ask for creations and the old "Missing check" stayed until another save.
+#[test]
+fn external_creation_of_a_discriminating_test_refreshes() -> Result<(), String> {
+    // Findings without severity: a watched-file refresh is not full and lowers
+    // a warning to information by policy (see the rewrite case above).
+    fn findings(served: Vec<(String, Vec<Value>)>) -> Vec<Value> {
+        served
+            .into_iter()
+            .flat_map(|(_, diagnostics)| diagnostics)
+            .filter(is_finding)
+            .map(|mut finding| {
+                if let Some(members) = finding.as_object_mut() {
+                    members.remove("severity");
+                }
+                finding
+            })
+            .collect()
+    }
+    let mut workspace = example_workspace("rust-discount-threshold")?;
+    let root = workspace.root();
+    let relative = "src/lib.rs";
+    let original = workspace.read(relative)?;
+    if !original.contains(">=") {
+        return Err(format!("fixture: {relative} has no `>=` to move"));
+    }
+    workspace.write(relative, &original.replacen(">=", ">", 1))?;
+
+    let cache = workspace.fresh_cache()?;
+    let mut session = start_session(&root, &cache)?;
+    let gap = full_refresh(&mut session)?;
+    let with_gap = findings(served(&mut session)?);
+    if with_gap.is_empty() {
+        return Err("fixture: moving `>=` to `>` must report a boundary finding".to_string());
+    }
+
+    let created = "tests/at_threshold.rs";
+    workspace.write(
+        created,
+        "use discount_threshold::discounted_total;\n\n#[test]\nfn exactly_at_threshold_is_not_discounted() {\n    assert_eq!(discounted_total(10_000), 10_000);\n}\n",
+    )?;
+    let before = status_text(&gap, "/analysis_status/attempt_id").to_string();
+    // No refresh request follows: the creation event alone must schedule one.
+    session.notify(
+        "workspace/didChangeWatchedFiles",
+        Some(json!({"changes": [{"uri": workspace.uri(created)?, "type": 1}]})),
+    )?;
+    await_refresh(&mut session, &before, "watched_input")
+        .map_err(|err| format!("creating {created} scheduled no refresh: {err}"))?;
+    let after_event = findings(served(&mut session)?);
+
+    let fresh_cache = workspace.fresh_cache()?;
+    let mut fresh = start_session(&root, &fresh_cache)?;
+    full_refresh(&mut fresh)?;
+    let fresh_findings = findings(served(&mut fresh)?);
+    shutdown_exit_and_wait(&mut fresh)?;
+
+    // The new test must change what a fresh session says (the boundary is
+    // now pinned), or this case proves nothing about staleness.
+    if fresh_findings == with_gap {
+        return Err(format!(
+            "fixture: the boundary test must change the fresh findings, both serve {with_gap:?}"
+        ));
+    }
+    if after_event != fresh_findings {
+        return Err(format!(
+            "after the creation event the session serves {after_event:?}, a fresh session serves {fresh_findings:?}"
+        ));
+    }
+    shutdown_exit_and_wait(&mut session)?;
+    Ok(())
+}
+
 /// A TypeScript source in a build-output directory that the repository
 /// declares handwritten is analyzed, so an external rewrite of it refreshes
 /// like any other source and the session serves what a fresh session serves.

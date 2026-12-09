@@ -1,0 +1,6 @@
+[[extend]]
+id = "RIPR-SPEC-0143"
+tests = [
+  "crates/ripr/src/lsp/watched_source_drift/tests.rs::created_source_file_drifts_when_the_analysis_would_read_it",
+  "crates/ripr/tests/lsp_lifecycle/incremental_differential.rs::external_creation_of_a_discriminating_test_refreshes",
+]

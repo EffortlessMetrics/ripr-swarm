@@ -21,8 +21,10 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use tower_lsp_server::ls_types::{FileChangeType, FileEvent, LSPAny, Uri};
 
-/// `WatchKind.Change`: a rewrite of a source file. Creations are never drift,
-/// so the client is not asked to report them.
+/// `WatchKind.Create`: a new source file, such as a test an agent or a
+/// terminal wrote, can add the discriminator a committed gap says is missing.
+const WATCH_CREATE: u32 = 1;
+/// `WatchKind.Change`: a rewrite of a source file.
 const WATCH_CHANGE: u32 = 2;
 /// `WatchKind.Delete`.
 const WATCH_DELETE: u32 = 4;
@@ -34,7 +36,7 @@ const WATCH_DELETE: u32 = 4;
 /// `RelativePattern`.
 ///
 /// Two registrations, so a source file never reaches the server twice for one
-/// deletion: source files are watched for changes, and every path under the
+/// deletion: source files are watched for creation and change, and every path under the
 /// root is watched for deletion. The deletion glob is not limited to source
 /// extensions because a folder deleted as one entry (`rm -rf src/nested`, a
 /// branch switch) is reported as the folder, not as the files it held, and a
@@ -56,7 +58,7 @@ pub(super) fn committed_source_watchers(
         None => serde_json::json!(format!("{absolute_root}/{pattern}")),
     };
     vec![
-        serde_json::json!({"globPattern": glob(&pattern), "kind": WATCH_CHANGE}),
+        serde_json::json!({"globPattern": glob(&pattern), "kind": WATCH_CREATE | WATCH_CHANGE}),
         serde_json::json!({"globPattern": glob("**/*"), "kind": WATCH_DELETE}),
     ]
 }
@@ -132,7 +134,11 @@ fn paths_match_on(left: &Path, right: &Path, case_insensitive: bool) -> bool {
 
 /// Whether any event names a committed source whose saved bytes moved.
 ///
-/// - `Created` is never drift: no committed evidence refers to a new file.
+/// - A `Created` source file drifts when it is still a file and the analysis
+///   would read it: a new test (an agent, a terminal, `git stash pop`) can
+///   discriminate a committed gap, so "no test checks this" is stale once it
+///   exists. A creation over a captured path is compared like a change, so an
+///   atomic save that recreates the analyzed bytes schedules nothing.
 /// - An open document is skipped: document sync owns it (#1970, #11153), and
 ///   the watcher echo of a save the editor already reported must not analyze
 ///   the same bytes twice.
@@ -184,7 +190,8 @@ fn event_drifts_committed_source(
     case_insensitive: bool,
 ) -> bool {
     let deleted = event.typ == FileChangeType::DELETED;
-    if !deleted && event.typ != FileChangeType::CHANGED {
+    let created = event.typ == FileChangeType::CREATED;
+    if !deleted && !created && event.typ != FileChangeType::CHANGED {
         return false;
     }
     if is_open(&event.uri) {
@@ -224,6 +231,16 @@ fn event_drifts_committed_source(
         .iter()
         .any(|file| paths_match_on(file, &relative, case_insensitive));
     let is_uncaptured_script_source = is_uncaptured_script_source(&relative, committed.languages);
+    if created {
+        // A new file: nothing committed refers to it, so what matters is
+        // whether the analysis would read it now. A link or a directory is
+        // left alone (discovery skips links; a created folder is not reported
+        // through the source glob).
+        let is_file = std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file());
+        return is_file
+            && (is_uncaptured_script_source
+                || is_analyzed_rust_source(&relative, committed.languages));
+    }
     if !deleted {
         return carries_diagnostics || is_related_test || is_uncaptured_script_source;
     }
@@ -247,6 +264,24 @@ fn event_drifts_committed_source(
     // `symlink_metadata` so a dangling link left behind still reads as present
     // (the event named the entry, not its target).
     covers_committed_input && std::fs::symlink_metadata(&path).is_err()
+}
+
+/// Whether `relative` is a Rust source the workspace walk would read: outside
+/// dependency, build and environment directories, under the same exclusion
+/// authority as the script languages.
+fn is_analyzed_rust_source(relative: &Path, languages: &crate::config::LanguagesConfig) -> bool {
+    if crate::analysis::route(relative) != Some(crate::domain::LanguageId::Rust) {
+        return false;
+    }
+    if crate::analysis::is_excluded_from_diff_and_workspace_index(
+        crate::domain::LanguageId::Rust,
+        relative,
+        languages,
+    ) {
+        return false;
+    }
+    let normalized = relative.to_string_lossy().replace('\\', "/");
+    !crate::analysis::path_enters_ignored_dir(&normalized)
 }
 
 /// Whether `relative` is a Python, TypeScript, JavaScript or Perl source the

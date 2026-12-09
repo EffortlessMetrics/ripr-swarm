@@ -131,7 +131,7 @@ fn deleted_committed_source_drifts() -> Result<(), String> {
 }
 
 #[test]
-fn open_documents_and_created_files_are_left_to_their_owners() -> Result<(), String> {
+fn open_documents_are_left_to_sync_and_recreated_sources_compare_bytes() -> Result<(), String> {
     let root = temp_root("owners")?;
     write(&root.0, "src/lib.rs", b"rewritten\n")?;
     let sources = consumed(&[("src/lib.rs", b"analyzed\n")]);
@@ -153,9 +153,79 @@ fn open_documents_and_created_files_are_left_to_their_owners() -> Result<(), Str
         std::slice::from_ref(&changed),
         std::slice::from_ref(&changed.uri),
     ));
-    // Created: no committed evidence refers to it.
+    // Created over a captured path: compared like a change, so a recreation
+    // with other bytes drifts and an atomic save of the analyzed bytes does not.
     let created = [event(&root.0, "src/lib.rs", FileChangeType::CREATED)?];
+    assert!(drifts(&root.0, &sources, &[], &created, &[]));
+    assert!(!drifts(
+        &root.0,
+        &sources,
+        &[],
+        &created,
+        std::slice::from_ref(&created[0].uri),
+    ));
+    write(&root.0, "src/lib.rs", b"analyzed\n")?;
     assert!(!drifts(&root.0, &sources, &[], &created, &[]));
+    Ok(())
+}
+
+/// A test file written outside the editor (an agent, a terminal, `git stash
+/// pop`) can add the discriminator a committed gap says is missing, and no
+/// document sync reports it. Before this rule the editor kept "Missing check"
+/// until an unrelated save, while a fresh server showed the gap closed.
+#[test]
+fn created_source_file_drifts_when_the_analysis_would_read_it() -> Result<(), String> {
+    let root = temp_root("created-source")?;
+    let sources = consumed(&[("src/lib.rs", b"pub fn f() {}\n")]);
+    for relative in [
+        "tests/boundary.rs",
+        "src/nested/extra.rs",
+        "tests/test_pricing.py",
+    ] {
+        if let Some(parent) = root.0.join(relative).parent() {
+            std::fs::create_dir_all(parent).map_err(|err| format!("create dir: {err}"))?;
+        }
+        let created = [event(&root.0, relative, FileChangeType::CREATED)?];
+        // The event raced a removal: nothing to read, nothing to refresh.
+        assert!(
+            !drifts(&root.0, &sources, &[], &created, &[]),
+            "a creation of {relative} that is already gone is not drift"
+        );
+        write(&root.0, relative, b"#[test] fn b() {}\n")?;
+        assert!(
+            drifts(&root.0, &sources, &[], &created, &[]),
+            "a new {relative} must schedule a refresh"
+        );
+        // Open: document sync owns it.
+        assert!(!drifts(
+            &root.0,
+            &sources,
+            &[],
+            &created,
+            std::slice::from_ref(&created[0].uri),
+        ));
+    }
+
+    // Build and dependency output is never read by the analysis.
+    for relative in ["target/debug/build/out.rs", "node_modules/pkg/index.ts"] {
+        if let Some(parent) = root.0.join(relative).parent() {
+            std::fs::create_dir_all(parent).map_err(|err| format!("create dir: {err}"))?;
+        }
+        write(&root.0, relative, b"x\n")?;
+        let created = [event(&root.0, relative, FileChangeType::CREATED)?];
+        assert!(
+            !drifts(&root.0, &sources, &[], &created, &[]),
+            "a new {relative} is outside the analysis"
+        );
+    }
+
+    // A file no adapter routes, and a created directory, are not sources.
+    write(&root.0, "src/notes.txt", b"x\n")?;
+    let text = [event(&root.0, "src/notes.txt", FileChangeType::CREATED)?];
+    assert!(!drifts(&root.0, &sources, &[], &text, &[]));
+    std::fs::create_dir_all(root.0.join("src/dir.rs")).map_err(|err| format!("mkdir: {err}"))?;
+    let directory = [event(&root.0, "src/dir.rs", FileChangeType::CREATED)?];
+    assert!(!drifts(&root.0, &sources, &[], &directory, &[]));
     Ok(())
 }
 
@@ -216,9 +286,9 @@ fn rewritten_script_source_without_diagnostics_drifts() -> Result<(), String> {
             ),
             "an open {relative} is left to document sync"
         );
-        // Created: still never drift.
+        // Created: a script source the analysis reads, so it drifts too.
         let created = [event(&root.0, relative, FileChangeType::CREATED)?];
-        assert!(!drifts(&root.0, &sources, &[], &created, &[]));
+        assert!(drifts(&root.0, &sources, &[], &created, &[]));
         // Deleted: only once the file is actually gone.
         let deleted = [event(&root.0, relative, FileChangeType::DELETED)?];
         assert!(!drifts(&root.0, &sources, &[], &deleted, &[]));
@@ -349,7 +419,9 @@ fn change_registration_covers_every_routed_extension() -> Result<(), String> {
     let watchers = committed_source_watchers(None, "/workspace");
     let change_glob = watchers
         .iter()
-        .find(|watcher| watcher.get("kind") == Some(&serde_json::json!(WATCH_CHANGE)))
+        .find(|watcher| {
+            watcher.get("kind") == Some(&serde_json::json!(WATCH_CREATE | WATCH_CHANGE))
+        })
         .and_then(|watcher| watcher.get("globPattern"))
         .and_then(|glob| glob.as_str())
         .ok_or_else(|| format!("no change registration in {watchers:?}"))?;
@@ -434,7 +506,7 @@ fn related_test_without_a_commitment_drifts_on_change_and_confirmed_delete() -> 
 
     // The snapshot captured no bytes for the test, so a change cannot be
     // compared and refreshes; the same event for a test no committed
-    // finding lists does not, and neither does a creation.
+    // finding lists does not. A creation drifts as any new source does.
     assert!(drifts_with_tests(
         &root.0,
         &sources,
@@ -472,7 +544,7 @@ fn related_test_without_a_commitment_drifts_on_change_and_confirmed_delete() -> 
         "tests/end_to_end.rs",
         FileChangeType::CREATED,
     )?];
-    assert!(!drifts_with_tests(
+    assert!(drifts_with_tests(
         &root.0,
         &sources,
         &[],
@@ -660,7 +732,7 @@ fn source_watcher_reports_changes_and_deletions_under_the_root_only() -> Result<
     let base = file_uri_for_path(&root)?;
     let anchored = committed_source_watchers(Some(&base), "/unused");
     assert_eq!(anchored.len(), 2);
-    assert_eq!(anchored[0]["kind"], serde_json::json!(2));
+    assert_eq!(anchored[0]["kind"], serde_json::json!(3));
     assert_eq!(
         anchored[0]["globPattern"]["baseUri"],
         serde_json::json!(base.as_str())
@@ -685,7 +757,7 @@ fn source_watcher_reports_changes_and_deletions_under_the_root_only() -> Result<
 
     let plain = committed_source_watchers(None, "/work/repo");
     assert_eq!(plain.len(), 2);
-    assert_eq!(plain[0]["kind"], serde_json::json!(2));
+    assert_eq!(plain[0]["kind"], serde_json::json!(3));
     assert_eq!(
         plain[0]["globPattern"],
         serde_json::json!(format!("/work/repo/{pattern}"))
