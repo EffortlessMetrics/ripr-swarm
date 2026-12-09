@@ -29168,7 +29168,10 @@ fn check_default_base_deletion_only_range_does_not_claim_no_behavior_changed_in_
         // The bounded human render names the base in the triage line instead
         // of restating the range (#9922).
         let names_base = stdout.contains("main...HEAD")
-            || (label == "human" && stdout.contains("compared against `main`"));
+            || (label == "human"
+                && (stdout.contains("compared against `main`")
+                    || stdout.contains("against `main`, the diff deleted")))
+            || (label == "json" && stdout.contains("against main, the diff deleted"));
         if !names_base {
             return Err(format!(
                 "{label}: fixture must resolve the default base `main`:\n{stdout}"
@@ -29182,7 +29185,9 @@ fn check_default_base_deletion_only_range_does_not_claim_no_behavior_changed_in_
                 "{label}: an empty range must still say nothing was analyzed:\n{stdout}"
             ));
         }
+        // #17931: a deleted file is named instead of reading as an empty range.
         if !(stdout.contains("no analyzable changed files")
+            || stdout.contains("the diff deleted 1 file(s), first `src/old.rs`")
             || label == "human" && stdout.contains("no changed files were compared against"))
         {
             return Err(format!(

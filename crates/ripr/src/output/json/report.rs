@@ -543,6 +543,21 @@ pub(crate) fn render_with_config(
         // RIPR-SPEC-0116: a working-tree read diffs the merge base against
         // the working tree, so its why names that range, not `...HEAD`.
         if let Some(base) = output.base.as_deref()
+            && let Some(deleted) =
+                crate::analysis::deleted_files_scope_fact(output.analysis_outcome.as_ref())
+        {
+            // #17931: a deletion is a change; name it instead of reading as
+            // an empty range.
+            field(
+                &mut out,
+                3,
+                "why",
+                &format!(
+                    "against {base}, {deleted}; nothing was analyzed, so this does not mean no behavior changed and is not an all-clear for the deleted behavior or the tests it held"
+                ),
+                false,
+            );
+        } else if let Some(base) = output.base.as_deref()
             && crate::output::analyzed_revisions::is_working_tree_read(output)
         {
             field(
