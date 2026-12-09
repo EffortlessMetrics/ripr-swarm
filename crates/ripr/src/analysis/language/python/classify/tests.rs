@@ -8112,3 +8112,50 @@ fn an_added_comparison_requires_a_row_that_changes_the_condition() -> Result<(),
     assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
     Ok(())
 }
+
+#[test]
+fn widening_equality_requires_a_distinguishing_return_assertion() -> Result<(), String> {
+    let file = Path::new("src/subject.py");
+    let before = "    if n == 1:";
+    for (op, input, expected, fallback, class) in [
+        ("<=", 0, "0B", "f'{n}{unit}'", ExposureClass::Exposed),
+        ("<=", 1, "one", "f'{n}{unit}'", ExposureClass::WeaklyExposed),
+        ("<=", 2, "2B", "f'{n}{unit}'", ExposureClass::WeaklyExposed),
+        (">=", 0, "0B", "f'{n}{unit}'", ExposureClass::WeaklyExposed),
+        (">=", 1, "one", "f'{n}{unit}'", ExposureClass::WeaklyExposed),
+        (">=", 2, "2B", "f'{n}{unit}'", ExposureClass::Exposed),
+        ("<=", 0, "one", "'one'", ExposureClass::WeaklyExposed),
+        ("<=", 0, "neither", "'other'", ExposureClass::WeaklyExposed),
+    ] {
+        let after = format!("    if n {op} 1:");
+        let source = format!(
+            "def label(n, unit='B'):\n{after}\n        return 'one'\n    return {fallback}\n"
+        );
+        let tests = format!(
+            "from src.subject import label\n\ndef test_label():\n    assert label({input}) == '{expected}'\n"
+        );
+        let finding = super::classify_change_with_context(
+            file,
+            2,
+            &after,
+            Some(before),
+            &extract_owners(file, &source),
+            &extract_tests(Path::new("tests/test_subject.py"), &tests),
+            super::PythonNoBehaviorContext {
+                sole_line_replacement: true,
+                ..Default::default()
+            },
+            Some(&source),
+        )
+        .ok_or("missing predicate finding")?;
+        assert_eq!(finding.class, class, "{op} {input} {expected}: {finding:?}");
+        assert!(
+            !finding
+                .evidence
+                .iter()
+                .any(|s| s == "missing_discriminator: n == 1"),
+            "{finding:?}"
+        );
+    }
+    Ok(())
+}

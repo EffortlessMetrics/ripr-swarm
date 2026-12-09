@@ -1,0 +1,9 @@
+[[extend]]
+id = "RIPR-SPEC-0028"
+code = ["crates/ripr/src/analysis/language/python/boundary/predicate_edit/equality_order.rs"]
+tests = ["crates/ripr/src/analysis/language/python/classify/tests.rs::widening_equality_requires_a_distinguishing_return_assertion"]
+fixtures = ["fixtures/python_widened_equality_boundary", "fixtures/python_widened_equality_changed_return"]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = ["fixtures/python_widened_equality_boundary", "fixtures/python_widened_equality_changed_return"]

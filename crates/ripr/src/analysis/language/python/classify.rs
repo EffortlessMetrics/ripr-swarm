@@ -1440,8 +1440,9 @@ fn classify_change_for_owner_inner<'a>(
             && matches!(family, ProbeFamily::Predicate))
         .then(|| {
             if let (Some(old), Some(source)) = (old_line_text, owner_source)
-                && let Some(gap) = super::boundary::predicate_edit::same_result_gap(
+                && let Some(gap) = super::boundary::predicate_edit::comparison_evidence(
                     (line, line_text, old),
+                    no_behavior.sole_line_replacement,
                     owner,
                     source,
                     &related_candidates,

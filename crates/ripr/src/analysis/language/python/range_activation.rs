@@ -277,7 +277,7 @@ pub(super) fn plain_argument(value: &rustpython_parser::ast::Expr) -> bool {
 
 /// No unrelated assertion, branch, exceptional expression or opaque call may
 /// prevent the selected assertion, or force the test to fail on both versions.
-fn closed_test_body(
+pub(super) fn closed_test_body(
     owner: &PythonOwner,
     test: &PythonTest,
     row: &CallRow,
