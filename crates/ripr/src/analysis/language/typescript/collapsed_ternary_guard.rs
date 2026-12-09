@@ -43,25 +43,71 @@ impl CollapsedTernary {
 }
 
 /// `text` without the whitespace outside its literals, so a reformatted line
-/// compares equal while `"a b"` and `"ab"` stay different. Whitespace inside a
-/// quoted or template literal (the span between a quote and its closing quote
-/// in the literal mask) is kept. When the mask does not align with the text,
-/// nothing is removed, so the comparisons below only fail toward no collapse.
+/// compares equal while `"a b"` and `"ab"` stay different. Whitespace is kept
+/// inside a quoted string, inside template text (a stack follows nested
+/// templates and `${...}` interpolations) and inside a regex literal (a `/`
+/// whose span up to the next `/` is masked). When the mask does not align
+/// with the text, nothing is removed, so the comparisons below only fail
+/// toward no collapse.
 pub(crate) fn ts_squash_code_whitespace(text: &str) -> String {
     let original: Vec<char> = text.chars().collect();
     let masked: Vec<char> = ts_mask_literals_and_comments(text).chars().collect();
     if masked.len() != original.len() {
         return text.to_string();
     }
+    // A backtick on the stack marks template text, `$` an interpolation and
+    // `{` a code brace.
+    let mut stack: Vec<char> = Vec::new();
     let mut quote: Option<char> = None;
     let mut out = String::with_capacity(text.len());
-    for (&c, &m) in original.iter().zip(&masked) {
-        match quote {
-            Some(open) if m == open => quote = None,
-            Some(_) => {}
-            None if matches!(m, '"' | '\'' | '`') => quote = Some(m),
-            None if c.is_whitespace() => continue,
-            None => {}
+    let mut index = 0;
+    while index < original.len() {
+        let (c, m) = (original[index], masked[index]);
+        let next = masked.get(index + 1).copied();
+        index += 1;
+        if let Some(open) = quote {
+            if m == open {
+                quote = None;
+            }
+            out.push(c);
+            continue;
+        }
+        if stack.last() == Some(&'`') {
+            if m == '`' {
+                stack.pop();
+            } else if m == '$' && next == Some('{') {
+                stack.push('$');
+                out.push(c);
+                out.push(original[index]);
+                index += 1;
+                continue;
+            }
+            out.push(c);
+            continue;
+        }
+        match m {
+            '"' | '\'' => quote = Some(m),
+            '`' => stack.push('`'),
+            '{' => stack.push('{'),
+            '}' => {
+                stack.pop();
+            }
+            '/' => {
+                if let Some(close) = masked[index..].iter().position(|&at| at == '/') {
+                    let body = index..index + close;
+                    if close > 0
+                        && masked[body.clone()].iter().all(|at| at.is_whitespace())
+                        && original[body.clone()].iter().any(|at| !at.is_whitespace())
+                    {
+                        out.push(c);
+                        out.extend(&original[body.start..=body.end]);
+                        index = body.end + 1;
+                        continue;
+                    }
+                }
+            }
+            _ if c.is_whitespace() => continue,
+            _ => {}
         }
         out.push(c);
     }

@@ -50,6 +50,21 @@ fn collapsed_ternary_reads_both_kept_arms_and_positions() {
             Some(("a", false, "\"a b\"")),
         ),
         (
+            "return a ? `p ${`x y`}` : `p ${`xy`}`;",
+            "return `p ${`xy`}`;",
+            Some(("a", false, "`p ${`x y`}`")),
+        ),
+        (
+            "return a ? /a b/.test(s) : /ab/.test(s);",
+            "return /ab/.test(s);",
+            Some(("a", false, "/a b/.test(s)")),
+        ),
+        (
+            "return a ? \"it's x\" : \"it'sx\";",
+            "return \"it'sx\";",
+            Some(("a", false, "\"it's x\"")),
+        ),
+        (
             "return a  ?  b : c;",
             "return   c;",
             Some(("a", false, "b")),

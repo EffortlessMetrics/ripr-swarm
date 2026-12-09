@@ -291,3 +291,30 @@ fn arms_that_differ_only_by_whitespace_inside_a_string_are_a_collapse() -> Resul
         ],
     )
 }
+
+#[test]
+fn whitespace_inside_nested_templates_and_regex_literals_is_part_of_the_arm() -> Result<(), String>
+{
+    // A nested template and a regex body keep their whitespace, so arms that
+    // differ only there are still a collapse a test must enter.
+    assert_rows(
+        "label",
+        "export function label(wide: boolean): string {\n  return `p ${`xy`}`;\n}\n",
+        (2, "  return wide ? `p ${`x y`}` : `p ${`xy`}`;"),
+        &[(
+            "template-never-enters-removed-arm",
+            &[("label(false)", "\"p xy\"")],
+            "weakly_exposed",
+        )],
+    )?;
+    assert_rows(
+        "matches",
+        "export function matches(wide: boolean, s: string): boolean {\n  return /ab/.test(s);\n}\n",
+        (2, "  return wide ? /a b/.test(s) : /ab/.test(s);"),
+        &[(
+            "regex-never-enters-removed-arm",
+            &[("matches(false, \"ab\")", "true")],
+            "weakly_exposed",
+        )],
+    )
+}
