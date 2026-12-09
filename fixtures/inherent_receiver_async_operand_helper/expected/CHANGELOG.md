@@ -233,3 +233,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — inherent_receiver_async_operand_helper (21)
+
+Reason:
+RIPR-SPEC-0114: limitation_first_unresolved_edge appends the helper-chain resolver's first failing edge (#18010); class, reach and witness unchanged
+
+Command:
+`cargo xtask goldens bless inherent_receiver_async_operand_helper --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

@@ -116,6 +116,10 @@ no-test-path count names how many such findings it holds
 (`N no test path (M through a call path ripr could not trace)`). JSON and the
 class are unchanged.
 
+#18010: `limitation_first_unresolved_edge` keeps `entry `E` -> owner `O` through a transitive Rust helper path` and, when the helper-chain resolver stopped before reaching `E`, appends `; first failing edge: callers of `C` are not resolved (<reason>)`, where `C` is the lowest function the resolver reached (the owner when no hop resolved) and `<reason>` is the resolver's own stop (a non-unique callee name, a missing caller, an unsplittable call site, the hop bound, a recursion). A chain that does reach `E` adds nothing, because no edge failed there. The text is display only: classification, reach and the witness are unchanged.
+
+#18010 also lets the helper chain climb above an inherent plain-`self` method whose name another type's method shares (`A::unit` and `B::unit`, each behind its own `go`). The chain follows only callers that bind by impl type: `self.unit()` inside `impl A`, or a call on a value constructed from `A` (`A { .. }.go()`, rustfmt-split included). A call bound to another type's method is not a caller. The chain declines, keeping the uniqueness stop, when a production caller's receiver cannot be typed, when more than one production caller binds, when the `(name, impl type)` pair is not unique in the index, or at the hop bound. The topmost hop is the entry a test must call, as for a unique name; a test that calls a shared-name method directly keeps the existing ambiguous-entry reading.
+
 RIPR-SPEC-0118 refines the wire kind for witnesses that start in integration
 test paths: those use `rust_integration_public_api_path_unresolved` while
 non-integration helper chains keep `rust_transitive_reach_unresolved`. The stop

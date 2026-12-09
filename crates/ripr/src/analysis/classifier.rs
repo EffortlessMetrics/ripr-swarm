@@ -130,7 +130,7 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
     // Empty-hop chains stay off the relation/activation path (fail closed)
     // but the uniqueness stop is kept so #7080 can abstain as unknown.
     let resolved_chain = owner_fn
-        .map(|owner| super::classify::resolve_chain(&owner.name, index, workspace_complete, &[]));
+        .map(|owner| super::classify::resolve_chain_for(owner, index, workspace_complete, &[]));
     // An `async fn` hop is not executed by a test that only constructs its
     // future (#7415, #11151): the chain is cut at the first non-synchronous
     // hop unless the test provably polls it (`hop_polling`).

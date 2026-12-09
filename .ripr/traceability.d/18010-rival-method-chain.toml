@@ -1,0 +1,15 @@
+# A helper chain climbs above an inherent method whose name other types share
+# by impl-type identity, and the transitive-reach limitation names the first
+# failing edge (#18010).
+[[extend]]
+id = "RIPR-SPEC-0114"
+tests = [
+  "crates/ripr/src/analysis/classify/helper_transfer/rival_method_tests.rs",
+  "crates/ripr/tests/rival_method_chain.rs::each_shared_name_chain_reaches_its_own_exact_test",
+  "crates/ripr/tests/rival_method_chain.rs::a_test_entering_only_another_types_chain_gains_no_link",
+]
+code = [
+  "crates/ripr/src/analysis/classify/helper_transfer.rs::resolve_chain_for",
+  "crates/ripr/src/analysis/classify/helper_transfer.rs::resolve_rival_method_chain",
+  "crates/ripr/src/analysis/classify/transitive_reach.rs::first_failing_edge",
+]

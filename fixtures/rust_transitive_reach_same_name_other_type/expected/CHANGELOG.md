@@ -429,3 +429,16 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_transitive_reach_same_name_other_type (34)
+
+Reason:
+RIPR-SPEC-0114: limitation_first_unresolved_edge appends the helper-chain resolver's first failing edge (#18010); class, reach and witness unchanged
+
+Command:
+`cargo xtask goldens bless rust_transitive_reach_same_name_other_type --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

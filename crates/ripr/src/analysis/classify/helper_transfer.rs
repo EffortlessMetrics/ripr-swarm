@@ -52,6 +52,8 @@ mod multi_site_tests;
 #[cfg(test)]
 mod receiver_shape_tests;
 mod receiver_value;
+#[cfg(test)]
+mod rival_method_tests;
 pub(in crate::analysis) use receiver_value::single_tuple_field_type;
 pub(in crate::analysis::classify) use receiver_value::{
     is_receiver_cell, project_receiver_field, receiver_cell_value,
@@ -937,13 +939,29 @@ pub(crate) fn call_sites(
     callee_name: &str,
     index: &RustIndex,
 ) -> Option<Vec<(String, Vec<String>)>> {
+    call_sites_for(caller, callee_name, None, index)
+}
+
+/// [`call_sites`] for a callee the resolver already identified (#18010):
+/// `exact` is the one function among same-named rivals the chain climbs
+/// from, and only a method call whose receiver binds to its impl type is a
+/// site. Without `exact`, the unique callee is the first function of the
+/// name and a direct free-call site binds too.
+fn call_sites_for(
+    caller: &FunctionSummary,
+    callee_name: &str,
+    exact: Option<&FunctionSummary>,
+    index: &RustIndex,
+) -> Option<Vec<(String, Vec<String>)>> {
     let mut sites = Vec::new();
     // The unique callee the chain resolver already admitted by name;
     // a method callee additionally needs impl identity at the site.
-    let callee = index
-        .functions()
-        .iter()
-        .find(|function| function.name == callee_name);
+    let callee = exact.or_else(|| {
+        index
+            .functions()
+            .iter()
+            .find(|function| function.name == callee_name)
+    });
     for call in &caller.calls {
         if call.name != callee_name {
             continue;
@@ -952,7 +970,7 @@ pub(crate) fn call_sites(
         // path-qualified invocation (`internal::inner(..)`) is recorded
         // under the bare callee name, and name identity is not callee
         // identity. Only a direct free-function call site may bind.
-        if is_direct_call_site(&call.text, callee_name) {
+        if exact.is_none() && is_direct_call_site(&call.text, callee_name) {
             let arguments = split_call_arguments_text(&call.text, callee_name)?;
             sites.push((call.text.to_string(), arguments));
             continue;
@@ -1172,6 +1190,147 @@ pub(crate) fn resolve_chain(
         return resolve_multi_caller(callee_name, &callers, index, workspace_complete, visited);
     }
     chain_through_caller(callers[0], callee_name, index, workspace_complete, visited)
+}
+
+/// [`resolve_chain`] for a callee known as one function, not only a name
+/// (#18010). A unique name resolves exactly as [`resolve_chain`]. An inherent
+/// method that shares its name with another type's method climbs through the
+/// callers whose receiver is that type (`self.unit()` inside `impl P`, a
+/// constructed `P { .. }.go()`), see [`resolve_rival_method_chain`]; anything
+/// else, or any caller it cannot type, keeps the uniqueness stop.
+pub(crate) fn resolve_chain_for(
+    callee: &FunctionSummary,
+    index: &RustIndex,
+    workspace_complete: bool,
+    visited: &[String],
+) -> HelperChain {
+    if workspace_complete
+        && !callee_is_unique(&callee.name, index)
+        && let Some(chain) = resolve_rival_method_chain(callee, index, workspace_complete, visited)
+    {
+        return chain;
+    }
+    resolve_chain(&callee.name, index, workspace_complete, visited)
+}
+
+/// The bare impl type of `callee` when it is a plain-`self` inherent method
+/// whose `(name, impl type)` pair names exactly one indexed function, so a
+/// receiver of that type cannot mean another definition.
+fn rival_method_type(callee: &FunctionSummary, index: &RustIndex) -> Option<String> {
+    use crate::analysis::facts::FunctionContainer;
+    let FunctionContainer::Inherent { self_ty } = &callee.item.container else {
+        return None;
+    };
+    if !callee.item.has_self_param || !is_identifier(self_ty) {
+        return None;
+    }
+    let first = super::activation::signature_parameter_texts(callee)
+        .into_iter()
+        .next()?;
+    if !is_plain_self_receiver(&first) {
+        return None;
+    }
+    let callee_type = impl_self_type(callee)?;
+    let same_pair = index
+        .functions()
+        .iter()
+        .filter(|function| {
+            function.name == callee.name
+                && impl_self_type(function).as_deref() == Some(callee_type.as_str())
+        })
+        .count();
+    (same_pair == 1).then_some(callee_type)
+}
+
+/// The chain above an inherent method that other types' methods share a
+/// name with (#18010), or `None` when that is not established and the
+/// uniqueness stop must stand.
+///
+/// Identity is the impl type, never the bare name (#5352): a caller binds
+/// only through a `self` receiver inside `impl T` or a value constructed
+/// from `T`. A call that binds to another same-named type's method belongs
+/// to that rival and is not a caller. A production function whose call of
+/// the name has a receiver ripr cannot type is another possible caller, so
+/// the chain declines. Exactly one binding caller is followed, and its own
+/// edge is resolved the same way, so each hop is one function.
+fn resolve_rival_method_chain(
+    callee: &FunctionSummary,
+    index: &RustIndex,
+    workspace_complete: bool,
+    visited: &[String],
+) -> Option<HelperChain> {
+    let callee_type = rival_method_type(callee, index)?;
+    let callee_name = callee.name.as_str();
+    if visited.len() >= MAX_HELPER_HOPS || visited.iter().any(|name| name == callee_name) {
+        return None;
+    }
+    let mut bound: Vec<&FunctionSummary> = Vec::new();
+    for caller in direct_callers(callee_name, index) {
+        let mut binds = false;
+        for call in caller.calls.iter().filter(|call| call.name == callee_name) {
+            let receiver = method_call_site(&call.text, callee_name)
+                .or_else(|| own_line_method_site(caller, call, callee_name))
+                .map(|(_, receiver)| receiver);
+            let Some(receiver) = receiver else {
+                if caller.source_role.is_evidence_role() {
+                    continue;
+                }
+                return None;
+            };
+            if receiver_binds_to_type(caller, &receiver, &callee_type) {
+                binds = true;
+                continue;
+            }
+            let rival_receiver = index.functions().iter().any(|rival| {
+                rival.name == callee_name
+                    && rival.id != callee.id
+                    && impl_self_type(rival).is_some_and(|rival_type| {
+                        receiver_binds_to_type(caller, &receiver, &rival_type)
+                    })
+            });
+            if !rival_receiver && !caller.source_role.is_evidence_role() {
+                return None;
+            }
+        }
+        if binds && !caller.source_role.is_evidence_role() {
+            bound.push(caller);
+        }
+    }
+    let [caller] = bound.as_slice() else {
+        return None;
+    };
+    let sites = call_sites_for(caller, callee_name, Some(callee), index)?;
+    let multi_site = sites.len() > 1
+        || sites
+            .first()
+            .is_some_and(|(text, _)| direct_call_count(text, callee_name) > 1);
+    let crosses_package = super::related_tests::package_prefix(&caller.file)
+        .zip(super::related_tests::package_prefix(&callee.file))
+        .is_some_and(|(caller_package, callee_package)| caller_package != callee_package);
+    if multi_site || crosses_package {
+        return None;
+    }
+    let (call_text, arguments) = sites[0].clone();
+    let hop = HelperHop {
+        caller: (*caller).clone(),
+        call_text,
+        arguments,
+        receiver: None,
+        through_macro: false,
+        multi_site: false,
+        module_qualified: false,
+        crate_qualifier: None,
+        transparent_macros_rebound: transparent_macro_name_rebound(&caller.body, index),
+        verified_macro_roots: audited_macro_roots::verified_macro_roots(caller, index),
+        diverging_handlers: diverging_handlers(caller, callee_name, index),
+    };
+    Some(extend_chain(
+        hop,
+        callee_name,
+        index,
+        workspace_complete,
+        visited,
+    ))
 }
 
 /// How many direct calls of `callee_name` one recorded call text holds: a
@@ -1808,7 +1967,7 @@ fn extend_chain(
     let HelperChain {
         mut hops,
         stop_above,
-    } = resolve_chain(&caller.name, index, workspace_complete, &next_visited);
+    } = resolve_chain_for(caller, index, workspace_complete, &next_visited);
     // #3296 review M2: tests are ordinary functions in the index, so
     // the chain must never climb into a test body — the entry a test
     // can call directly is the topmost production caller.
