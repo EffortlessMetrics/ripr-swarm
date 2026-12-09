@@ -1936,7 +1936,7 @@ for a swap of one returned literal for another (`"ab"` to `"cd"`, where whether
 the length is kept is the #17980 literal-collapse judgment) or a method that may
 keep it (`padStart`); the method list is a heuristic, not proof the length moved
 (`nanoid().length` after `return id` becomes
-`return id.slice(1)` stays `exposed`). A comparison, `typeof`, unary or
+`return id.slice(1)` stays `exposed`). When the changed line builds a class instance (`new Temperature(...)`), whose constructor fields are not resolved, a read of any field but `length` or `size` keeps the credit. A comparison, `typeof`, unary or
 arithmetic operator, ternary, `Math.*`, `String()` / `Number()`, a `.length`
 of a converted value, indexing, `.includes` or any other call around the owner reads
 `weakly_exposed` (`assert.strictEqual(score(1) > 0, true)` passes on `n + 1` and

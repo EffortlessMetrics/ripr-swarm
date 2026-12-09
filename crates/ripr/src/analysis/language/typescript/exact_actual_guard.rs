@@ -58,7 +58,27 @@ pub(super) fn changed_property_names(
     if line_computes_a_length(line_text) {
         keys.push("length".to_string());
     }
+    if constructs_an_instance(line_text) {
+        keys.push(ANY_FIELD.to_string());
+    }
     keys
+}
+
+/// Marker key: the changed line builds a class instance, whose constructor
+/// parameters become fields this reader does not resolve, so a read of any
+/// field but a size-like one is credited (`new Temperature(x).celsius`).
+const ANY_FIELD: &str = "*";
+
+/// `new Temperature(...)` on the changed line.
+fn constructs_an_instance(line_text: &str) -> bool {
+    let masked = ts_mask_literals_and_comments(line_text);
+    masked.match_indices("new ").any(|(at, _)| {
+        let before = masked.get(..at).and_then(|s| s.chars().next_back());
+        !before.is_some_and(is_ident_char)
+            && masked[at + 4..]
+                .trim_start()
+                .starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+    })
 }
 
 /// The changed line calls a method whose result length is the point of the
@@ -66,9 +86,17 @@ pub(super) fn changed_property_names(
 /// may keep the length, so `.length` is no witness there (fail closed).
 fn line_computes_a_length(line_text: &str) -> bool {
     let masked = ts_mask_literals_and_comments(line_text);
-    [".slice(", ".substring(", ".substr(", ".splice(", ".concat(", ".repeat(", ".filter("]
-        .iter()
-        .any(|call| masked.contains(call))
+    [
+        ".slice(",
+        ".substring(",
+        ".substr(",
+        ".splice(",
+        ".concat(",
+        ".repeat(",
+        ".filter(",
+    ]
+    .iter()
+    .any(|call| masked.contains(call))
 }
 
 fn literal_keys(line_text: &str) -> Vec<String> {
@@ -393,7 +421,9 @@ fn property_chain_only(suffix: &str, changed_keys: &[&str]) -> bool {
         .find(|c: char| !is_ident_char(c))
         .unwrap_or(after.len());
     let name = &after[..end];
-    !name.is_empty() && changed_keys.contains(&name) && after[end..].trim().is_empty()
+    let credited = changed_keys.contains(&name)
+        || (changed_keys.contains(&ANY_FIELD) && !matches!(name, "length" | "size"));
+    !name.is_empty() && credited && after[end..].trim().is_empty()
 }
 
 #[cfg(test)]
@@ -484,6 +514,8 @@ mod tests {
         assert!(!names("  return String(n + 1).padStart(2);").contains(&"length".to_string()));
         assert!(!names("  return n > 0 ? a : b;").contains(&"length".to_string()));
         assert!(names("  return { retries: 2, v }").contains(&"retries".to_string()));
+        assert!(names("  return new Temperature(f / 10);").contains(&"*".to_string()));
+        assert!(!names("  return n + 2;").contains(&"*".to_string()));
     }
 
     #[test]
