@@ -3374,6 +3374,40 @@ fn config_link_without_a_repository_marker_is_bounded_by_its_own_directory() -> 
 }
 
 #[test]
+fn go_selection_honors_config_origin_and_build() -> Result<(), String> {
+    let explicit = ["go".to_owned()];
+    let inherited = parse_languages_enabled(&explicit, UncompiledLanguagePolicy::Omit)?;
+    assert!(inherited.enabled.is_empty(), "only Go was requested");
+    let local = parse_config("[languages]\nenabled = [\"go\"]\n");
+    if cfg!(feature = "lang-go") {
+        assert_eq!(inherited.go_selection(), GoSelection::Enabled);
+        assert_eq!(inherited.enabled_names(), ["go"]);
+        assert_eq!(local?.languages, inherited);
+        let go_first = parse_config("[languages]\nenabled = [\"go\", \"rust\"]\n")?;
+        assert_eq!(go_first.languages.enabled_names(), ["go", "rust"]);
+    } else {
+        assert_eq!(inherited.go_selection(), GoSelection::Unavailable);
+        assert!(inherited.enabled_names().is_empty());
+        assert!(local.is_err_and(|err| err.contains("built without Cargo feature `lang-go`")));
+    }
+    for values in [Vec::new(), vec!["rust".to_owned()]] {
+        let selected = parse_languages_enabled(&values, UncompiledLanguagePolicy::Refuse)?;
+        assert_eq!(selected.go_selection(), GoSelection::Disabled);
+    }
+    let duplicate = ["go", "go"].map(str::to_owned);
+    assert!(
+        parse_languages_enabled(&duplicate, UncompiledLanguagePolicy::Omit)
+            .is_err_and(|e| e.contains("more than once"))
+    );
+    let alias = ["golang".to_owned()];
+    assert!(
+        parse_languages_enabled(&alias, UncompiledLanguagePolicy::Omit)
+            .is_err_and(|e| e.contains("unknown language `golang`"))
+    );
+    Ok(())
+}
+
+#[test]
 fn inherited_language_policy_omits_only_uncompiled_languages() -> Result<(), String> {
     // #16130: the ancestor-config policy drops a language this build lacks and
     // keeps every other refusal; the in-root policy still names the feature.
@@ -3386,13 +3420,14 @@ fn inherited_language_policy_omits_only_uncompiled_languages() -> Result<(), Str
         .into_iter()
         .filter(|language| !language.is_available())
         .collect();
-    assert_eq!(
-        parse_languages_enabled(&values, UncompiledLanguagePolicy::Omit)?,
-        (available.clone(), unavailable)
-    );
+    let inherited = parse_languages_enabled(&values, UncompiledLanguagePolicy::Omit)?;
+    assert_eq!(inherited.enabled, available);
+    assert_eq!(inherited.uncompiled_configured, unavailable);
     let refused = parse_languages_enabled(&values, UncompiledLanguagePolicy::Refuse);
     if available.len() == values.len() {
-        assert_eq!(refused?, (available, Vec::new()));
+        let selected = refused?;
+        assert_eq!(selected.enabled, available);
+        assert!(selected.uncompiled_configured.is_empty());
     } else {
         assert!(
             refused

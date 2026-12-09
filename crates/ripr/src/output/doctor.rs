@@ -2479,12 +2479,7 @@ fn evaluate_doctor_core_with_probe_for_profile(
     // Typed language surface for generated CI (#2072): mirror exactly the
     // effective enabled set the human projection prints.
     if let Ok(config) = &config {
-        report.languages = config
-            .languages()
-            .enabled()
-            .iter()
-            .map(|language| language.as_str().to_string())
-            .collect();
+        report.languages = config.languages().enabled_names();
     }
     DoctorCoreEvaluation {
         report,

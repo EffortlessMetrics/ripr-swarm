@@ -70,7 +70,8 @@ path = ".ripr/suppressions.toml"
 # file is absent, Python or TypeScript project markers can enable the matching
 # preview analysis automatically for the detected repository root; this
 # explicit list remains authoritative when present.
-# Valid values: rust, typescript, javascript (alias for typescript), python, perl.
+# Valid values: rust, typescript, javascript (alias for typescript), python, perl, go.
+# Add `go` explicitly to enable syntax-only preview in a `lang-go` build.
 # (`perl` consumes externally-produced `ripr-perl-facts-v1` packets and does
 # not parse Perl source directly. Pass --perl-facts <path> for an explicit
 # packet, or configure a managed [perl].producer and make its exporter

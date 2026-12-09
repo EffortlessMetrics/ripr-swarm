@@ -47,17 +47,17 @@ pub(crate) use diagnostic::ConfigDiagnostic;
 #[cfg(test)]
 use diagnostic::ConfigLocationStatus;
 pub(crate) use diagnostic::ConfigValidationMachine;
-/// `LanguagesConfig` is crate-visible beyond tests since #7386: the analysis
-/// pipeline and check entry points thread the per-language config (including
-/// `handwritten_files`) into diff-mode discovery, so production paths name the
-/// type, not only output-layer unit tests.
-pub(crate) use model::LanguagesConfig;
 use model::{BunUbProfileConfig, FindingSeverityConfig, ProfilesConfig, SeamSeverityConfig};
 pub use model::{
     CHECK_ARTIFACT_CONFIG_IDENTITY_VERSION, CheckInputExplicit, ConfigIdentityRole, ConfigSeverity,
     LspDiagnosticProfile, OraclePolicy, PerlConfig, RiprConfig, SeverityConfig, TestHarnessAdapter,
     TestHarnessKind, TestHarnessRegistration, TypescriptConfig,
 };
+/// `LanguagesConfig` is crate-visible beyond tests since #7386: the analysis
+/// pipeline and check entry points thread the per-language config (including
+/// `handwritten_files`) into diff-mode discovery, so production paths name the
+/// type, not only output-layer unit tests.
+pub(crate) use model::{GoSelection, LanguagesConfig};
 pub(crate) use model::{
     HumanLegend, PERL_EXECUTABLE_OPT_IN_ENV, PythonLanguageConfig, RustLanguageConfig,
     TypescriptLanguageConfig, canonical_test_harnesses_identity, perl_executable_opt_in,
@@ -239,7 +239,8 @@ path = ".ripr/suppressions.toml"
 # file is absent, Python or TypeScript project markers can enable the matching
 # preview analysis automatically for the detected repository root; this
 # explicit list remains authoritative when present.
-# Valid values: rust, typescript, javascript (alias for typescript), python, perl.
+# Valid values: rust, typescript, javascript (alias for typescript), python, perl, go.
+# Add `go` explicitly to enable syntax-only preview in a `lang-go` build.
 # (`perl` consumes externally-produced `ripr-perl-facts-v1` packets and does
 # not parse Perl source directly. Pass --perl-facts <path> for an explicit
 # packet, or configure a managed [perl].producer and make its exporter
@@ -1419,10 +1420,7 @@ impl RiprConfig {
         if let Some(languages) = raw.languages {
             if let Some(enabled) = languages.enabled {
                 config.languages_enabled_explicit = true;
-                (
-                    config.languages.enabled,
-                    config.languages.uncompiled_configured,
-                ) = parse_languages_enabled(&enabled, uncompiled)?;
+                config.languages = parse_languages_enabled(&enabled, uncompiled)?;
             }
             if let Some(rust) = languages.rust {
                 if let Some(patterns) = rust.generated_file_patterns {
@@ -1541,7 +1539,7 @@ impl RiprConfig {
 fn parse_languages_enabled(
     values: &[String],
     uncompiled: UncompiledLanguagePolicy,
-) -> Result<(Vec<LanguageId>, Vec<LanguageId>), String> {
+) -> Result<LanguagesConfig, String> {
     if values.iter().any(|value| value == "javascript")
         && values.iter().any(|value| value == "typescript")
     {
@@ -1550,8 +1548,10 @@ fn parse_languages_enabled(
                 .to_string(),
         );
     }
-    let mut parsed = Vec::with_capacity(values.len());
-    let mut omitted = Vec::new();
+    let mut selection = LanguagesConfig {
+        enabled: Vec::with_capacity(values.len()),
+        ..LanguagesConfig::default()
+    };
     for value in values {
         let language = match value.as_str() {
             "rust" => LanguageId::Rust,
@@ -1562,17 +1562,33 @@ fn parse_languages_enabled(
             "javascript" => LanguageId::TypeScript,
             "python" => LanguageId::Python,
             "perl" => LanguageId::Perl,
+            "go" => {
+                if selection.go_position.is_some() {
+                    return Err(
+                        "languages.enabled lists `go` more than once; remove the duplicate".into(),
+                    );
+                }
+                selection.go_position = Some(selection.enabled.len());
+                if selection.go_selection() == GoSelection::Unavailable
+                    && uncompiled == UncompiledLanguagePolicy::Refuse
+                {
+                    return Err("languages.enabled lists `go`, but this ripr binary was built without Cargo feature `lang-go`; use a ripr binary built with `--features lang-go` or remove `go` from `languages.enabled`".into());
+                }
+                continue;
+            }
             other => {
                 return Err(format!(
-                    "languages.enabled lists unknown language `{other}`; valid values are rust, typescript, javascript (alias for typescript), python, perl (Perl consumes externally-produced fact packets; use --perl-facts <path> or a configured managed [perl].producer){}",
+                    "languages.enabled lists unknown language `{other}`; valid values are rust, typescript, javascript (alias for typescript), python, go, perl (Perl consumes externally-produced fact packets; use --perl-facts <path> or a configured managed [perl].producer){}",
                     near_value_hint(
                         other,
-                        &["rust", "typescript", "javascript", "python", "perl"]
+                        &["rust", "typescript", "javascript", "python", "perl", "go"]
                     )
                 ));
             }
         };
-        if parsed.contains(&language) || omitted.contains(&language) {
+        if selection.enabled.contains(&language)
+            || selection.uncompiled_configured.contains(&language)
+        {
             return Err(format!(
                 "languages.enabled lists `{value}` more than once; remove the duplicate"
             ));
@@ -1583,7 +1599,7 @@ fn parse_languages_enabled(
         });
         if let Some(recovery) = unavailable_recovery(&report) {
             if uncompiled == UncompiledLanguagePolicy::Omit {
-                omitted.push(language);
+                selection.uncompiled_configured.push(language);
                 continue;
             }
             return Err(format!(
@@ -1591,9 +1607,9 @@ fn parse_languages_enabled(
                 report.compile_feature,
             ));
         }
-        parsed.push(language);
+        selection.enabled.push(language);
     }
-    Ok((parsed, omitted))
+    Ok(selection)
 }
 
 fn parse_generated_file_patterns(values: &[String]) -> Result<Vec<String>, String> {
