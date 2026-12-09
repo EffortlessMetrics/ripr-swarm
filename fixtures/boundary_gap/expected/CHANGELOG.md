@@ -1,5 +1,14 @@
 # Golden Output Changes
 
+## Pending — corpus cache generation 1.251 for inert-attribute credit (#18073)
+
+An inert built-in attribute anywhere in the workspace no longer withholds
+projected-collection or slice-table credit, which bumps the analyzer cache
+schema to 1.251 (1.244 to 1.250 are claimed in flight). The portable
+unchanged-attempt snapshots now carry generation 1.251. Their content
+commitments, verify bindings and receipt hashes were recomputed. The test
+evidence and unchanged movement are identical to the prior fixture.
+
 ## Pending — corpus cache generation 1.243 for the variant-arm repair start (#11111)
 
 A test whose one owner call the shared arm reading reads as selecting an
