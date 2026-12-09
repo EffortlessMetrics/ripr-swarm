@@ -1,9 +1,9 @@
-//! Selected real-binary workspace/configuration cases for #1994 and #2031.
+//! Real-binary workspace/configuration cases for #1994, #2031, and #16548.
 
 use super::*;
 use serde_json::{Value, json};
 
-fn answer_pull(session: &mut LspSession, root: &str, result: Value) -> Result<(), String> {
+fn next_pull(session: &mut LspSession, root: &str) -> Result<Value, String> {
     let deadline = Instant::now() + RESPONSE_TIMEOUT;
     loop {
         let request = session.await_message(deadline, "scoped configuration pull")?;
@@ -15,12 +15,17 @@ fn answer_pull(session: &mut LspSession, root: &str, result: Value) -> Result<()
             request["params"]["items"],
             json!([{"section": "ripr", "scopeUri": root}])
         );
-        return session.send_frame(
-            json!({"jsonrpc":"2.0","id":request["id"],"result":result})
-                .to_string()
-                .as_bytes(),
-        );
+        return Ok(request["id"].clone());
     }
+}
+
+fn answer_pull(session: &mut LspSession, root: &str, result: Value) -> Result<(), String> {
+    let id = next_pull(session, root)?;
+    session.send_frame(
+        json!({"jsonrpc":"2.0","id":id,"result":result})
+            .to_string()
+            .as_bytes(),
+    )
 }
 
 /// Observe every intervening frame. The ordinary request helper skips server
@@ -107,4 +112,173 @@ fn workspace_configuration_permutation_over_stdio() -> Result<(), String> {
         &json!({"cases":cases}),
     )?;
     Ok(())
+}
+
+/// Track replacement publications for this source file until the command has
+/// answered AND its full inventory has finished. A queued refresh can answer
+/// before its snapshot is published.
+fn expect_refresh_projection(
+    session: &mut LspSession,
+    refresh: u64,
+    source: &Path,
+    epoch: u64,
+    profile: &str,
+) -> Result<(), String> {
+    let mut published = None;
+    let mut finished = false;
+    let mut answered = false;
+    let deadline = Instant::now() + ANALYSIS_TIMEOUT;
+    while !(finished && answered) {
+        let message = session.await_message(deadline, "explicit refresh and its publication")?;
+        if message["method"] == "textDocument/publishDiagnostics"
+            && message["params"]["uri"]
+                .as_str()
+                .and_then(editor_uri_path)
+                .and_then(|path| fs::canonicalize(path).ok())
+                .as_deref()
+                == Some(source)
+        {
+            published = Some(message["params"]["diagnostics"].clone());
+        }
+        if message["method"] == "ripr/analysisStatus" {
+            let status = &message["params"];
+            let pull = &status["input_authority"]["configuration_pull"];
+            finished = status["state"] == "succeeded"
+                && status["reason"] == "explicit_refresh"
+                && status["run_status"] == "full"
+                && status["pending"] == false
+                && pull["epoch"] == epoch
+                && pull["state"] == "applied"
+                && status["diagnostic_profile"] == profile;
+        }
+        if message["id"] == refresh && message.get("method").is_none() {
+            expect_result(&message, "ripr.refresh")?;
+            answered = true;
+        }
+    }
+    let diagnostics = published
+        .as_ref()
+        .and_then(Value::as_array)
+        .ok_or_else(|| {
+            format!(
+                "no fresh publication for {} under {profile}",
+                source.display()
+            )
+        })?;
+    let has = |code: &str| {
+        diagnostics
+            .iter()
+            .any(|d| d["source"] == "ripr" && d["code"] == code)
+    };
+    assert!(
+        has("weakly_exposed"),
+        "{profile} lost the boundary finding: {diagnostics:?}"
+    );
+    assert_eq!(
+        has("ripr-seam-weakly-gripped"),
+        profile == "full",
+        "{profile}: {diagnostics:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn refresh_publishes_the_pulled_diagnostic_profile_over_stdio() -> Result<(), String> {
+    let (_fixture, repo) = boundary_change_fixture("pulled-diagnostic-profile", true)?;
+    let root = compat_file_uri(&repo)?;
+    let source = fs::canonicalize(repo.join("src/lib.rs")).map_err(|err| err.to_string())?;
+    let settings = |profile| {
+        json!({"baseRef":"HEAD^", "checkMode":"draft",
+        "seamDiagnostics":true, "diagnosticProfile":profile})
+    };
+    let refresh = |session: &mut LspSession| {
+        fire(
+            session,
+            "workspace/executeCommand",
+            json!({"command":"ripr.refresh","arguments":[]}),
+        )
+    };
+    let mut session = LspSession::spawn()?;
+    let init = session.request(
+        "initialize",
+        json!({
+            "processId":null, "rootUri":root, "trace":"messages",
+            "capabilities":{"workspace":{"configuration":true, "didChangeConfiguration":{}},
+                "textDocument":{"publishDiagnostics":{}}},
+            "initializationOptions":settings("actionable")
+        }),
+    )?;
+    expect_result(&init, "initialize")?;
+    session.notify("initialized", Some(json!({})))?;
+    answer_pull(&mut session, &root, json!([settings("actionable")]))?;
+    let first = refresh(&mut session)?;
+    expect_refresh_projection(&mut session, first, &source, 0, "actionable")?;
+
+    // The settled full and reduced projections are passing controls even on
+    // the pre-fix server. Repeat both transitions with the wire order reversed.
+    for (epoch, profile, hold_pull) in [
+        (1, "full", false),
+        (2, "actionable", false),
+        (3, "full", true),
+        (4, "actionable", true),
+    ] {
+        session.notify(
+            "workspace/didChangeConfiguration",
+            Some(json!({"settings":{}})),
+        )?;
+        let pull_id = next_pull(&mut session, &root)?;
+        let reply = json!({"jsonrpc":"2.0","id":pull_id,"result":[settings(profile)]});
+        let deadline = Instant::now() + ANALYSIS_TIMEOUT;
+        let command = if hold_pull {
+            let before = execute_compat_command(&mut session, "ripr.collectWorkspaceStatus")?;
+            let previous = &before["analysis_status"];
+            assert_eq!(previous["state"], "succeeded");
+            assert!(previous["attempt_id"].is_string());
+            assert_ne!(previous["diagnostic_profile"], profile);
+            let command = refresh(&mut session)?;
+            // Only this command is outstanding. Its inbound trace establishes
+            // that the server is handling it while the pull is still unanswered.
+            loop {
+                let message =
+                    session.await_message(deadline, "server received explicit refresh")?;
+                if message["method"] == "$/logTrace"
+                    && message["params"]["message"]
+                        == "ripr trace <- request workspace/executeCommand"
+                {
+                    break;
+                }
+            }
+            // A status round trip observes the unresolved epoch before release.
+            // An early refresh response in this interval is a protocol regression.
+            let probe = execute_compat_command(&mut session, "ripr.collectWorkspaceStatus")?;
+            let status = &probe["analysis_status"];
+            let pull = &status["input_authority"]["configuration_pull"];
+            assert_eq!(pull["epoch"], epoch);
+            assert_eq!(pull["state"], "pending");
+            assert_eq!(
+                status["attempt_id"], previous["attempt_id"],
+                "explicit refresh started before the settings reply for {profile}"
+            );
+            session.send_frame(reply.to_string().as_bytes())?;
+            command
+        } else {
+            session.send_frame(reply.to_string().as_bytes())?;
+            loop {
+                let message =
+                    session.await_message(deadline, "settled settings-change analysis")?;
+                let status = &message["params"];
+                if message["method"] == "ripr/analysisStatus"
+                    && status["input_authority"]["configuration_pull"]["epoch"] == epoch
+                    && status["reason"] == "config_reload"
+                    && status["state"] == "succeeded"
+                    && status["diagnostic_profile"] == profile
+                {
+                    break;
+                }
+            }
+            refresh(&mut session)?
+        };
+        expect_refresh_projection(&mut session, command, &source, epoch, profile)?;
+    }
+    shutdown_exit_and_wait(&mut session)
 }

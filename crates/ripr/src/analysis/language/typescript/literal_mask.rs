@@ -1,6 +1,6 @@
 //! Parser-owned regex and JSX spans for the shared literal masker (#9936).
 
-use super::parse::parse_on_worker;
+use super::parse::{is_worker_unavailable, parse_on_worker};
 use super::{GetSpan, Parser, SourceType};
 use oxc_ast::ast::{
     JSXAttributeItem, JSXAttributeValue, JSXClosingElement, JSXElement, JSXFragment,
@@ -8,8 +8,9 @@ use oxc_ast::ast::{
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_span::Span;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 pub(super) struct Prepared {
     pub(super) code: String,
@@ -17,7 +18,7 @@ pub(super) struct Prepared {
     pub(super) regex_known: bool,
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(PartialEq, Eq, Debug)]
 struct Plan {
     blank: Vec<bool>,
     operand_ends: BTreeSet<usize>,
@@ -89,7 +90,18 @@ impl<'a> Visit<'a> for Plan {
     }
 }
 
-fn parse_plan(text: &str, source_type: SourceType, prefix: &str, suffix: &str) -> Option<Plan> {
+/// One parse of `prefix + text + suffix`. `Err(())` means the worker thread
+/// could not run, an environment failure that must not be remembered as the
+/// text's answer; `Ok(None)` is the deterministic "no plan" (syntax error,
+/// nesting refusal or a worker panic).
+fn parse_plan(
+    text: &str,
+    source_type: SourceType,
+    prefix: &str,
+    suffix: &str,
+) -> Result<Option<Plan>, ()> {
+    #[cfg(test)]
+    PLAN_PARSES.with(|count| count.set(count.get() + 1));
     let source = format!("{prefix}{text}{suffix}");
     // Parse on the large-stack worker behind the nesting budget: this scan
     // runs on the analysis thread, where a deep JSX or template tree
@@ -101,7 +113,7 @@ fn parse_plan(text: &str, source_type: SourceType, prefix: &str, suffix: &str) -
         "literal_mask.ts"
     });
     let (start, text_len) = (prefix.len(), text.len());
-    parse_on_worker(file, &source, move |_, source, allocator| {
+    match parse_on_worker(file, &source, move |_, source, allocator| {
         let parsed = Parser::new(allocator, source, source_type).parse();
         if !parsed.errors.is_empty() {
             return None;
@@ -120,33 +132,106 @@ fn parse_plan(text: &str, source_type: SourceType, prefix: &str, suffix: &str) -
                 .map(|at| at - start)
                 .collect(),
         })
-    })
-    .ok()
-    .flatten()
+    }) {
+        Ok(plan) => Ok(plan),
+        Err(reason) if is_worker_unavailable(&reason) => Err(()),
+        Err(_) => Ok(None),
+    }
 }
 
-fn plan_for(text: &str, source_type: Option<SourceType>) -> Option<Plan> {
+fn plan_for_uncached(text: &str, source_type: Option<SourceType>) -> Result<Option<Plan>, ()> {
     for (prefix, suffix) in [
         ("", ""),
         ("async function* __ripr_mask_body__() {\n", "\n}"),
         ("class __RiprMaskOwner__ {\n", "\n}"),
     ] {
         if let Some(source_type) = source_type {
-            if let Some(plan) = parse_plan(text, source_type, prefix, suffix) {
-                return Some(plan);
+            if let Some(plan) = parse_plan(text, source_type, prefix, suffix)? {
+                return Ok(Some(plan));
             }
         } else {
             match (
-                parse_plan(text, SourceType::ts(), prefix, suffix),
-                parse_plan(text, SourceType::tsx(), prefix, suffix),
+                parse_plan(text, SourceType::ts(), prefix, suffix)?,
+                parse_plan(text, SourceType::tsx(), prefix, suffix)?,
             ) {
-                (Some(ts), Some(tsx)) => return (ts == tsx).then_some(ts),
-                (Some(plan), None) | (None, Some(plan)) => return Some(plan),
+                (Some(ts), Some(tsx)) => return Ok((ts == tsx).then_some(ts)),
+                (Some(plan), None) | (None, Some(plan)) => return Ok(Some(plan)),
                 (None, None) => {}
             }
         }
     }
-    None
+    Ok(None)
+}
+
+/// Estimated bytes the memo may hold before it is dropped whole: each entry is
+/// charged its key text, its `blank` vector (one byte per source byte), its
+/// operand ends and a fixed per-entry overhead, so many tiny texts cannot
+/// grow it past the budget either.
+const PLAN_MEMO_TEXT_BUDGET: usize = 16 * 1024 * 1024;
+
+/// Fixed bytes charged per memo entry (String, Vec, set, `Arc` and hash slot).
+const PLAN_MEMO_ENTRY_OVERHEAD: usize = 160;
+
+/// Memoized plans of one source type, keyed by exact text.
+type PlansByText = HashMap<String, Arc<Option<Plan>>>;
+
+#[derive(Default)]
+struct PlanMemo {
+    by_source_type: Vec<(Option<SourceType>, PlansByText)>,
+    charged_bytes: usize,
+}
+
+static PLAN_MEMO: Mutex<Option<PlanMemo>> = Mutex::new(None);
+
+#[cfg(test)]
+thread_local! {
+    /// Parses actually run by [`parse_plan`] on this thread (scan counter).
+    static PLAN_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The literal-mask plan of `text`, memoized by exact text and source type.
+/// The plan is a pure function of both, and one test body is masked once per
+/// owner, import and gate (24 call sites), so a large TypeScript diff
+/// re-parsed identical bodies tens of thousands of times, each on a fresh
+/// 256 MiB-stack worker thread.
+fn plan_for(text: &str, source_type: Option<SourceType>) -> Option<Arc<Option<Plan>>> {
+    if let Ok(guard) = PLAN_MEMO.lock()
+        && let Some(memo) = guard.as_ref()
+        && let Some((_, texts)) = memo
+            .by_source_type
+            .iter()
+            .find(|(kind, _)| *kind == source_type)
+        && let Some(hit) = texts.get(text)
+    {
+        return Some(Arc::clone(hit));
+    }
+    let plan = Arc::new(plan_for_uncached(text, source_type).ok()?);
+    if text.len() <= PLAN_MEMO_TEXT_BUDGET / 16
+        && let Ok(mut guard) = PLAN_MEMO.lock()
+    {
+        let charge = 2 * text.len()
+            + plan.as_ref().as_ref().map_or(0, |plan| {
+                plan.operand_ends.len() * std::mem::size_of::<usize>()
+            })
+            + PLAN_MEMO_ENTRY_OVERHEAD;
+        let memo = guard.get_or_insert_with(PlanMemo::default);
+        if memo.charged_bytes + charge > PLAN_MEMO_TEXT_BUDGET {
+            *memo = PlanMemo::default();
+        }
+        memo.charged_bytes += charge;
+        let position = memo
+            .by_source_type
+            .iter()
+            .position(|(kind, _)| *kind == source_type)
+            .unwrap_or_else(|| {
+                memo.by_source_type.push((source_type, HashMap::new()));
+                memo.by_source_type.len() - 1
+            });
+        memo.by_source_type[position]
+            .1
+            .insert(text.to_string(), Arc::clone(&plan));
+    }
+    Some(plan)
 }
 
 pub(super) fn prepare(text: &str, source_type: Option<SourceType>) -> Prepared {
@@ -154,7 +239,7 @@ pub(super) fn prepare(text: &str, source_type: Option<SourceType>) -> Prepared {
         (text.contains('`') || text.contains("</") || text.contains("/>") || text.contains("<>"))
             .then(|| plan_for(text, source_type))
             .flatten();
-    let Some(plan) = plan else {
+    let Some(plan) = plan.as_deref().and_then(Option::as_ref) else {
         return Prepared {
             code: text.to_string(),
             operand_ends: BTreeSet::new(),
@@ -178,3 +263,7 @@ pub(super) fn prepare(text: &str, source_type: Option<SourceType>) -> Prepared {
     }
     prepared
 }
+
+#[cfg(test)]
+#[path = "literal_mask_tests.rs"]
+mod tests;

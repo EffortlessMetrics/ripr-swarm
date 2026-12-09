@@ -163,6 +163,13 @@ This is a shallow clone that tracks a single branch: widen it with `git remote s
 
 In GitHub Actions, set `fetch-depth: 0` on actions/checkout instead.
 
+A plain `--base` name that matches no ref here (for example a typo such as
+`--base mian`) leads with `No ref named ... exists here` and a did-you-mean when
+a branch or tag name is close. The widening follows only as the repair for a
+branch that does live on origin, printed as `git -C <root> ...` when `--root`
+selects another directory. The fetch creates the remote-tracking ref, not a
+local branch, so rerun with `--base origin/<name>` as the advice says.
+
 ### A partial clone has no network
 
 ```text
@@ -255,6 +262,16 @@ integration tests the static model does not trace, or another language are
 the usual causes. If such a test
 exists, the finding is a limit of the analysis, not a gap in your tests. If
 none exists, add a test next to the code.
+
+When `ripr` did find a test entry that may lead to the change but could not
+trace the calls in between, it says so instead:
+
+```text
+Why no path: a test may reach this change through a call path ripr does not trace; this does not show that the tests miss it
+```
+
+The Summary then counts it as `1 no test path (1 through a call path ripr
+could not trace)`, and the `Next step` names the test and entry to inspect.
 
 ### "weak" although the test has assertions
 

@@ -1,0 +1,6 @@
+impl It {
+    pub fn enumerate(self) -> std::vec::IntoIter<(Score, usize)> {
+        let pairs: Vec<(Score, usize)> = self.0.iter().map(|v| (Score(*v), *v)).collect();
+        pairs.into_iter()
+    }
+}

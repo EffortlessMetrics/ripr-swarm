@@ -185,6 +185,7 @@ fn decide_classified(
     authorization: &VerifiedAuthorization,
     inventory: &RemoteInventory,
     classified: &Classified,
+    provenance: ProvenancePolicy,
 ) -> Decision {
     match classified.tag {
         TagState::UnknownOrUnavailable => {
@@ -283,7 +284,11 @@ fn decide_classified(
             Step::UploadSubject { name },
         );
     }
-    for subject in &request.subjects {
+    let required = match provenance {
+        ProvenancePolicy::Required => request.subjects.as_slice(),
+        ProvenancePolicy::NotClaimedBySelectedPolicy => &[],
+    };
+    for subject in required {
         // Exactly one observation, and it is verified. Two observations for
         // one subject are ambiguous whatever their order.
         let states: Vec<AttestationState> = inventory
@@ -332,10 +337,36 @@ fn decide_classified(
 }
 
 /// Decide the next step from one fresh inventory.
+/// Whether finalization waits for a verified source provenance attestation
+/// on every subject. Only the verified ship policy's explicit nonclaim relaxes
+/// it; no request, authorization file or command flag can select the relaxed
+/// value, because it is not deserializable.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ProvenancePolicy {
+    Required,
+    /// The selected ship policy records that this release makes no signed
+    /// provenance claim. Attestation state is then not a finalization input.
+    NotClaimedBySelectedPolicy,
+}
+
 pub(crate) fn decide(
     request: &GitHubReleaseTransactionRequest,
     authorization: &VerifiedAuthorization,
     inventory: &RemoteInventory,
+) -> Planned {
+    decide_under(
+        request,
+        authorization,
+        inventory,
+        ProvenancePolicy::Required,
+    )
+}
+
+pub(crate) fn decide_under(
+    request: &GitHubReleaseTransactionRequest,
+    authorization: &VerifiedAuthorization,
+    inventory: &RemoteInventory,
+    provenance: ProvenancePolicy,
 ) -> Planned {
     let planned = |request_id, classified, decision| Planned {
         schema: DECISION_SCHEMA,
@@ -388,6 +419,6 @@ pub(crate) fn decide(
         );
     }
     let classified = classify(request, &authorization.expected_tag_object, inventory);
-    let decision = decide_classified(request, authorization, inventory, &classified);
+    let decision = decide_classified(request, authorization, inventory, &classified, provenance);
     planned(Some(request_id), Some(classified), decision)
 }

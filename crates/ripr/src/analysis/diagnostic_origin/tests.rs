@@ -65,6 +65,7 @@ fn finding_on(
         observed_sink: None,
         oracle_alignment: None,
         alignment_reason: None,
+        superseded_alignment_reason: None,
         source_currentness: currentness,
         base_line: None,
     }
@@ -596,22 +597,49 @@ fn editor_line_spans_exclude_all_terminators_and_keep_the_final_empty_row() {
     assert_eq!(lsp_lines("").len(), 1);
 }
 
+/// #14230: the index reads a CRLF file as LF, so the parser's start byte is
+/// an offset into the LF text. The origin is built on that text, and its line
+/// and per-line columns cover the same expression in the CRLF editor buffer,
+/// since each dropped `\r` sits at the end of an earlier line.
 #[test]
 fn crlf_admits_exact_geometry() -> Result<(), String> {
-    let source =
-        "fn price() {\r\n    if montant_é > discount_threshold {\r\n        true\r\n    }\r\n}\r\n";
-    let start = require_find(source, PREDICATE, "predicate")?;
-    let finding = current_finding("probe:crlf", 2, PREDICATE);
+    let crlf = "// coût\r\nfn price() {\r\n    if montant_é > discount_threshold {\r\n        true\r\n    }\r\n}\r\n";
+    let lf = crlf.replace("\r\n", "\n");
+    let start = require_find(&lf, PREDICATE, "predicate")?;
+    let finding = current_finding("probe:crlf", 3, PREDICATE);
     let origins = origins_for(
         &finding,
-        source,
+        crlf,
         Some(ParserByteSpan { start_byte: start }),
-        None,
+        Some(&lf),
     );
     let origin = require_origin(&origins, "probe:crlf")?;
     assert_eq!(origin.kind, OriginKind::Exact);
-    assert_eq!(origin.line, 1);
-    assert_eq!(covered(source, origin)?, PREDICATE);
+    assert_eq!(origin.line, 2);
+    assert_eq!(covered(crlf, origin)?, PREDICATE);
+    assert_eq!(covered(&lf, origin)?, PREDICATE);
+    Ok(())
+}
+
+/// A start byte counted in the raw CRLF bytes is two bytes past the LF
+/// reading here (two earlier `\r`), so it does not land on the expression
+/// and the origin stays coarse rather than covering the wrong text.
+#[test]
+fn raw_crlf_offset_on_the_lf_reading_stays_coarse() -> Result<(), String> {
+    let crlf = "// coût\r\nfn price() {\r\n    if montant_é > discount_threshold {\r\n        true\r\n    }\r\n}\r\n";
+    let lf = crlf.replace("\r\n", "\n");
+    let raw_start = require_find(crlf, PREDICATE, "predicate")?;
+    let finding = current_finding("probe:crlf-raw", 3, PREDICATE);
+    let origins = origins_for(
+        &finding,
+        crlf,
+        Some(ParserByteSpan {
+            start_byte: raw_start,
+        }),
+        Some(&lf),
+    );
+    let origin = require_origin(&origins, "probe:crlf-raw")?;
+    assert_eq!(origin.kind, OriginKind::CoarseZeroWidth);
     Ok(())
 }
 
