@@ -228,3 +228,44 @@ fn a_call_on_a_callee_with_a_combining_mark_is_not_a_rebinding() {
         .collect();
     assert_eq!(bodies, vec!["{ t.skip(); "]);
 }
+
+/// superstruct `test/typings/*.ts` (#18335): a title-less call of a `test`
+/// helper a relative import binds is a type check no runner collects, not a
+/// dropped registration, so it does not mark the run partial.
+#[test]
+fn title_less_call_of_a_relatively_imported_helper_is_not_a_partial_extraction_gap() {
+    let file = Path::new("test/typings/any.ts");
+    for source in [
+        "import { assert, any } from '../../src'\nimport { test } from '..'\n\ntest<any>((x) => {\n  assert(x, any())\n  return x\n})\n",
+        "import { test } from '../helpers'\ntest(function (x: number) { return x })\n",
+        "import check from './check'\ncheck((x: number) => x)\nimport { it } from './local'\nit(() => 1)\n",
+    ] {
+        let tests = extract_tests(file, source);
+        assert!(tests.is_empty(), "no runner test is registered: {tests:?}");
+        assert!(
+            detect_partial_test_extraction(file, source, &tests).is_none(),
+            "a local helper call is not a dropped registration: {source}"
+        );
+    }
+}
+
+/// The exemption is narrow: a title-less call of a runner's or the global
+/// `test`, and a titled call of the relative helper keep the disclosure.
+#[test]
+fn title_less_runner_or_titled_helper_calls_stay_partial_extraction_gaps() {
+    let file = Path::new("test/typings/any.ts");
+    for source in [
+        // Global runner, no import.
+        "test((x) => {\n  return x\n})\n",
+        // Runner import.
+        "import { test } from 'node:test'\ntest(() => {\n  return 1\n})\n",
+        // Titled call of the relative helper inside an unwalked loop.
+        "import { test } from '..'\nfor (const r of rows) {\n  test('row', () => {})\n}\n",
+    ] {
+        let tests = extract_tests(file, source);
+        assert!(
+            detect_partial_test_extraction(file, source, &tests).is_some(),
+            "the registration stays disclosed: {source}"
+        );
+    }
+}

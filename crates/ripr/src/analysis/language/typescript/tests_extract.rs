@@ -5763,6 +5763,32 @@ impl UnextractedTestFinder<'_> {
         self.undefined_bound == 0
     }
 
+    /// A bare `test(...)`/`it(...)` whose name a relative import binds (`import
+    /// { test } from '..'`) and whose first argument is a function, not a
+    /// title: superstruct's `test/typings/*.ts` type checks call a local no-op
+    /// `test<T>((x) => ...)` helper that no runner collects (#18335). It is
+    /// not a registration the extractor dropped, so it must not mark the whole
+    /// run partial. A runner import, a global `test`, a member callee
+    /// (`test.each`), a titled call and a name a parameter rebinds all keep
+    /// the disclosure. Residual: a relative module that re-exports a runner's
+    /// `test` and is called without a title (node:test allows it) is not
+    /// disclosed; reading that module would make the verdict depend on
+    /// another file's bytes, which the per-file fact cache forbids.
+    fn title_less_call_of_local_helper(&self, call: &oxc_ast::ast::CallExpression<'_>) -> bool {
+        let Expression::Identifier(callee) = &call.callee else {
+            return false;
+        };
+        let title_less = matches!(
+            call.arguments.first(),
+            Some(Argument::ArrowFunctionExpression(_) | Argument::FunctionExpression(_))
+        );
+        title_less
+            && !self.callee_is_parameter(&call.callee)
+            && self
+                .admission
+                .name_bound_only_by_relative_import(callee.name.as_str())
+    }
+
     fn call_is_active_declaration(
         &self,
         call: &oxc_ast::ast::CallExpression<'_>,
@@ -6147,6 +6173,7 @@ impl UnextractedTestFinder<'_> {
                 return;
             }
             if !self.extracted_starts.contains(&(call.span.start as usize))
+                && !self.title_less_call_of_local_helper(call)
                 && (self.call_is_active_declaration(call, TestDeclarationRoot::Test)
                     || self.call_is_active_each_declaration(call, TestDeclarationRoot::Test)
                     || self.call_is_active_for_declaration(call, TestDeclarationRoot::Test))
