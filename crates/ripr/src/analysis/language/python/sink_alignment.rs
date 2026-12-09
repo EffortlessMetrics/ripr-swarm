@@ -1123,6 +1123,10 @@ pub(super) fn classify_sink_alignment_prepared(
     .0
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the per-change proof inputs are independent and some analysis routes lack a source pair"
+)]
 pub(super) fn sink_alignment_and_rows(
     owner: &PythonOwner,
     line_text: &str,

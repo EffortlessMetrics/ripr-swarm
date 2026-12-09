@@ -103,9 +103,12 @@ pub(super) fn witnesses(
             if matches.next().is_some() {
                 continue;
             }
-            let a = outcome(owner, &old_source, row, &before.body, 0);
-            let b = outcome(owner, &new_source, row, &after.body, 0);
-            if a.zip(b).is_some_and(|(a, b)| a.accepted() != b.accepted()) {
+            let old_outcome = outcome(owner, &old_source, row, &before.body, 0);
+            let new_outcome = outcome(owner, &new_source, row, &after.body, 0);
+            if old_outcome
+                .zip(new_outcome)
+                .is_some_and(|(old, new)| old.accepted() != new.accepted())
+            {
                 pins.insert((
                     test.file.clone(),
                     assertion.line,
@@ -191,19 +194,19 @@ fn outcome(
                 let ([op], [right]) = (c.ops.as_slice(), c.comparators.as_slice()) else {
                     return None;
                 };
-                let string =
-                    |e: &Expr| matches!(e,Expr::Constant(v) if matches!(v.value,Constant::Str(_)));
-                if !matches!(&*c.left,Expr::Name(n) if row.bindings.contains_key(n.id.as_str()))
-                    || !match (op, right) {
-                        (ast::CmpOp::Eq | ast::CmpOp::NotEq, right) => string(right),
-                        (ast::CmpOp::In | ast::CmpOp::NotIn, Expr::List(l)) => {
-                            l.elts.iter().all(string)
-                        }
-                        (ast::CmpOp::In | ast::CmpOp::NotIn, Expr::Tuple(t)) => {
-                            t.elts.iter().all(string)
-                        }
-                        _ => false,
+                let string = |expr: &Expr| matches!(expr, Expr::Constant(value) if matches!(value.value, Constant::Str(_)));
+                let readable_operand = match (op, right) {
+                    (ast::CmpOp::Eq | ast::CmpOp::NotEq, right) => string(right),
+                    (ast::CmpOp::In | ast::CmpOp::NotIn, Expr::List(l)) => {
+                        l.elts.iter().all(string)
                     }
+                    (ast::CmpOp::In | ast::CmpOp::NotIn, Expr::Tuple(t)) => {
+                        t.elts.iter().all(string)
+                    }
+                    _ => false,
+                };
+                if !readable_operand
+                    || !matches!(&*c.left, Expr::Name(name) if row.bindings.contains_key(name.id.as_str()))
                 {
                     return None;
                 }
