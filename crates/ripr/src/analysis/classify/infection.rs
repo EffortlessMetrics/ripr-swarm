@@ -6,6 +6,7 @@ use super::activation::{
 use super::owner_pin::short_circuit::ShortCircuitTail;
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::probes::same_connectives;
+use crate::analysis::test_grip_evidence::FoldHelpers;
 use crate::domain::*;
 use crate::value_origins::LocatedActivationEvidence as ActivationEvidence;
 #[cfg(test)]
@@ -707,6 +708,9 @@ pub(in crate::analysis) struct OwnerInputs<'a> {
     /// #14816: one `if` condition replaced by a bool literal, with the
     /// base-side owner text the diff establishes.
     pub(in crate::analysis) literal_condition: Option<&'a super::LiteralConditionChange>,
+    /// #18353: the helper functions the owner calls that the invisibility
+    /// fold may evaluate; `None` folds no call.
+    pub(in crate::analysis) fold_helpers: Option<&'a FoldHelpers>,
 }
 
 const RSTEST_FIXTURE_INPUT: &str = "A related test passes the rstest fixture";
@@ -970,6 +974,7 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
         slice_counter_boundary,
         unary_tail,
         literal_condition,
+        fold_helpers,
     } = owner_inputs;
     // A returned bare comparison with a resolved missing boundary
     // discriminator reads the predicate lens's gap, never a better reading:
@@ -1338,6 +1343,7 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                         before,
                         &probe.expression,
                         related_tests,
+                        fold_helpers,
                     )
                 })
             {
