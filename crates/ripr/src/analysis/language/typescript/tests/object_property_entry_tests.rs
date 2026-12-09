@@ -373,3 +373,86 @@ fn test_side_replacements_withhold_the_entry() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// Call shapes that do not spell `util.dbl(` on the imported binding keep
+/// the helper withheld; each is a reviewer-named false-credit candidate.
+#[test]
+fn other_call_spellings_withhold_the_entry() -> Result<(), String> {
+    for (label, test) in [
+        (
+            "destructured property",
+            TEST.replace(
+                "  expect(util.dbl(2)).toBe(4);",
+                "  const { dbl } = util;\n  expect(dbl(2)).toBe(4);",
+            ),
+        ),
+        (
+            "bracket access",
+            TEST.replace("util.dbl(2)", "util['dbl'](2)"),
+        ),
+        (
+            "optional call",
+            TEST.replace("util.dbl(2)", "util.dbl?.(2)"),
+        ),
+        (
+            "longer property name",
+            TEST.replace("util.dbl(2)", "util.dblX(2)"),
+        ),
+        (
+            "local shadow of the import",
+            TEST.replace(
+                "  expect(util.dbl(2)).toBe(4);",
+                "  const util = { dbl: (n: number) => n * 2 };\n  expect(util.dbl(2)).toBe(4);",
+            ),
+        ),
+        (
+            "namespace import",
+            TEST.replace("import { util } from", "import * as num from")
+                .replace("util.dbl(2)", "num.util.dbl(2)"),
+        ),
+        (
+            "default import",
+            TEST.replace("import { util } from", "import util from"),
+        ),
+        (
+            "call through .call",
+            TEST.replace("util.dbl(2)", "util.dbl.call(null, 2)"),
+        ),
+        (
+            "test Reflect.set",
+            TEST.replace(
+                "  expect(util.dbl(2)).toBe(4);",
+                "  Reflect.set(util, 'dbl', (n: number) => n * 2);\n  expect(util.dbl(2)).toBe(4);",
+            ),
+        ),
+        (
+            "test deletes the property",
+            TEST.replace(
+                "  expect(util.dbl(2)).toBe(4);",
+                "  delete (util as any).dbl;\n  expect(util.dbl(2)).toBe(4);",
+            ),
+        ),
+        (
+            "call only in a comment",
+            TEST.replace(
+                "  expect(util.dbl(2)).toBe(4);",
+                "  // util.dbl(2)\n  expect(4).toBe(4);",
+            ),
+        ),
+    ] {
+        assert_withheld(label, SRC, &test)?;
+    }
+    Ok(())
+}
+
+/// The helper hangs off `dblX`; a test of the shorter-named `dbl` never
+/// reaches it.
+#[test]
+fn a_prefix_named_property_does_not_relate_the_longer_one() -> Result<(), String> {
+    let source = "const twice = (n: number) => n * 2;\nexport const util = {\n  dbl: (n: number) => n,\n  dblX: (n: number) => twice(n),\n};\n";
+    assert_eq!(
+        object_entries(source, "twice"),
+        [("util".to_string(), Some("dblX".to_string()), 1, false)]
+    );
+    assert_withheld("prefix property", source, TEST)
+}
