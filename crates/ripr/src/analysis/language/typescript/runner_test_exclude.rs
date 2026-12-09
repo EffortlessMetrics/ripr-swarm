@@ -341,10 +341,12 @@ fn jest_script(script: &str) -> JestScript {
         .split(|c: char| c.is_whitespace() || matches!(c, '&' | '|' | ';' | '(' | ')'))
         .filter(|token| !token.is_empty())
         .collect();
-    if !tokens
-        .iter()
-        .any(|token| *token == "jest" || token.ends_with("/jest") || token.ends_with("/jest.js"))
-    {
+    if !tokens.iter().any(|token| {
+        *token == "jest"
+            || ["/jest", "/jest.js", "/jest.cjs", "/jest.mjs"]
+                .iter()
+                .any(|bin| token.ends_with(bin))
+    }) {
         return JestScript::None;
     }
     if tokens.iter().any(|token| {
