@@ -433,7 +433,7 @@ fn failing_final_line_puts_the_timing_beside_failed_not_after_fix() {
     report.elapsed_ms = Some(4_900);
     report.mark_check_elapsed("tool_cargo", std::time::Duration::from_millis(3_100));
     let environment = empty_environment();
-    let lines = render_screen(&report, &environment, false, true);
+    let lines = render_screen(&report, &environment, false, false);
     assert_eq!(
         lines.last().map(String::as_str),
         Some(
@@ -443,7 +443,7 @@ fn failing_final_line_puts_the_timing_beside_failed_not_after_fix() {
     );
     // An un-timed failing report renders the same sentence with no timing.
     report.elapsed_ms = None;
-    let lines = render_screen(&report, &environment, false, true);
+    let lines = render_screen(&report, &environment, false, false);
     assert_eq!(
         lines.last().map(String::as_str),
         Some("! doctor checks failed; each problem above is on a `!` line with its fix"),
