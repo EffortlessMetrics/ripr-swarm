@@ -2051,14 +2051,20 @@ fn relative_root_recovery(root: &Path, options: &FirstPrOptions) -> (String, Str
             format!("{out_dir}/{name}")
         }
     };
-    let mut slot = slot_named("check.json");
-    if options
-        .check_output
-        .as_deref()
-        .is_some_and(|supplied| resolve_path(root, supplied) == resolve_path(root, &slot))
-    {
-        slot = slot_named("check-rooted.json");
-    }
+    // The printed `--json > <slot>` truncates the slot before the check runs,
+    // so the slot must never be the supplied input under another spelling
+    // (`..`, a symlink, or a case variant on a case-insensitive filesystem).
+    let names_supplied = |slot: &str| {
+        options
+            .check_output
+            .as_deref()
+            .is_some_and(|supplied| slot_may_name_supplied(root, supplied, slot))
+    };
+    let slot = ["check.json", "check-rooted.json"]
+        .into_iter()
+        .map(slot_named)
+        .find(|slot| !names_supplied(slot))
+        .unwrap_or_else(|| slot_named("check-rerun.json"));
     let command_root = shell_arg(&options.command_root());
     let base = shell_arg(&options.base);
     let check_output = options.anchored_arg(&slot);
@@ -2074,6 +2080,37 @@ fn relative_root_recovery(root: &Path, options: &FirstPrOptions) -> (String, Str
             options.anchored_arg(&options.gap_ledger)
         ));
     }
+    for (flag, value, default) in [
+        (
+            "--first-action",
+            &options.first_action,
+            DEFAULT_FIRST_ACTION,
+        ),
+        (
+            "--review-comments",
+            &options.review_comments,
+            DEFAULT_REVIEW_COMMENTS,
+        ),
+        (
+            "--agent-packet",
+            &options.agent_packet,
+            DEFAULT_AGENT_PACKET,
+        ),
+        (
+            "--gate-decision",
+            &options.gate_decision,
+            DEFAULT_GATE_DECISION,
+        ),
+        (
+            "--receipts-dir",
+            &options.receipts_dir,
+            DEFAULT_RECEIPTS_DIR,
+        ),
+    ] {
+        if value != default {
+            replay.push_str(&format!(" {flag} {}", options.anchored_arg(value)));
+        }
+    }
     if options.out_dir != DEFAULT_OUT_DIR {
         replay.push_str(&format!(
             " --output-dir {}",
@@ -2087,6 +2124,37 @@ fn relative_root_recovery(root: &Path, options: &FirstPrOptions) -> (String, Str
         ),
         slot,
     )
+}
+
+/// Whether the printed redirect target `slot` could be the supplied
+/// `--check-output` file under another spelling. The supplied file exists
+/// (first-pr read it), so its canonical form resolves `..` and symlinks. The
+/// slot may not exist yet: then its parent directory is canonicalized and
+/// the file name is compared. Names compare without regard to ASCII case, so
+/// a case variant on a case-insensitive filesystem counts as the same file.
+/// Erring toward "same" only moves the printed slot to another name; a slot
+/// whose directory does not exist cannot be the supplied file. A supplied
+/// path that does not resolve here falls back to comparing spellings.
+fn slot_may_name_supplied(root: &Path, supplied: &str, slot: &str) -> bool {
+    let slot = resolve_path(root, slot);
+    let supplied = resolve_path(root, supplied);
+    let Ok(supplied) = supplied.canonicalize() else {
+        // Not readable here: keep the plain spelling comparison.
+        return supplied
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&slot.to_string_lossy());
+    };
+    let slot = match slot.canonicalize() {
+        Ok(slot) => slot,
+        Err(_) => match (slot.parent().map(Path::canonicalize), slot.file_name()) {
+            (Some(Ok(parent)), Some(name)) => parent.join(name),
+            _ => return false,
+        },
+    };
+    supplied == slot
+        || supplied
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&slot.to_string_lossy())
 }
 
 /// A `--check-output` supplied as a plain root-relative path names the

@@ -284,10 +284,29 @@ fn unknown_root_cases(
                     &fs::read(out_dir.join("start-here.json")).map_err(|e| e.to_string())?,
                 )
                 .map_err(|e| e.to_string())?;
-                assert_ne!(
-                    rerun["selected"]["reason_code"], "check_output_relative_root",
-                    "{rerun}"
-                );
+                // The fresh JSON binds its root, so the rerun passes root
+                // admission (no relative- or wrong-root reason) and reaches
+                // the ledger. A fixture whose check projects a record reaches
+                // the no-action currentness boundary; one whose findings
+                // project none reports that.
+                if expected_records == 0 {
+                    assert_eq!(rerun["selected"]["reason_code"], Value::Null, "{rerun}");
+                    assert_eq!(
+                        rerun["selected"]["output_state"], "missing_artifacts",
+                        "{rerun}"
+                    );
+                    assert!(
+                        rerun["selected"]["message"]
+                            .as_str()
+                            .is_some_and(|message| message.contains("projected no records")),
+                        "{rerun}"
+                    );
+                } else {
+                    assert_eq!(
+                        rerun["selected"]["reason_code"], "source_currentness_unavailable",
+                        "{rerun}"
+                    );
+                }
             }
         }
         assert_eq!(
