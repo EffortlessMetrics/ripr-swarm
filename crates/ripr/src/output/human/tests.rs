@@ -9082,7 +9082,7 @@ fn render_omits_preview_disclosure_for_pure_rust_scope() {
         "pure-Rust scope must not emit preview note; got:\n{rendered}"
     );
     assert!(
-        !rendered.contains("not an all-clear"),
+        !rendered.contains("preview adapter") && !rendered.contains("not an all-clear"),
         "pure-Rust scope must not emit honesty note; got:\n{rendered}"
     );
 }
