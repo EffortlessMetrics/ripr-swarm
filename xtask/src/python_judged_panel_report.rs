@@ -60,8 +60,6 @@ pub(crate) use report::{RenderedReport, build_report_at};
 #[cfg(test)]
 use adjudication::{acquire_path_lock, acquire_record_lock};
 #[cfg(test)]
-use publish::write_report_generation;
-#[cfg(test)]
 use replay_records::{cite_replay_record, parse_replay_record_bytes};
 
 const SPEC: &str = "RIPR-SPEC-0092";
