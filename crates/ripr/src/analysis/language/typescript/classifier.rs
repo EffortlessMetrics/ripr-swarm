@@ -12303,11 +12303,13 @@ fn ts_apply_post_ladder_rules(
         )];
         return;
     }
-    // RIPR-SPEC-0248 rule 2: a rounding-function swap no tested input tells apart.
-    if let Some(swap) = context
-        .old_line_text
-        .and_then(|old| ts_rounding_swap(old, context.line_text))
-    {
+    // RIPR-SPEC-0248 rule 2: a rounding-function swap no tested input tells
+    // apart, or a rounding call added or removed around an unchanged operand
+    // (#17778).
+    if let Some(swap) = context.old_line_text.and_then(|old| {
+        ts_rounding_swap(old, context.line_text)
+            .or_else(|| ts_rounding_wrap(old, context.line_text))
+    }) {
         let reason = match ts_rounding_witness(
             &swap,
             context.owner,
@@ -12327,9 +12329,22 @@ fn ts_apply_post_ladder_rules(
         if let Some(reason) = reason {
             verdict.class = ExposureClass::WeaklyExposed;
             verdict.discriminate_state = StageState::Weak;
+            let edit = if swap.old_function == ROUNDING_IDENTITY {
+                format!("wraps `{}` in `Math.{}`", swap.operand, swap.new_function)
+            } else if swap.new_function == ROUNDING_IDENTITY {
+                format!(
+                    "removes the `Math.{}` call around `{}`",
+                    swap.old_function, swap.operand
+                )
+            } else {
+                format!(
+                    "swaps `Math.{}` for `Math.{}` on `{}`",
+                    swap.old_function, swap.new_function, swap.operand
+                )
+            };
             verdict.missing = vec![format!(
-                "The change to `{}` only swaps `Math.{}` for `Math.{}` on `{}`, and {reason}. Add a case whose input makes the pre-rounding value fractional.",
-                context.owner.name, swap.old_function, swap.new_function, swap.operand
+                "The change to `{}` only {edit}, and {reason}. Add a case whose input makes the pre-rounding value fractional.",
+                context.owner.name
             )];
             return;
         }

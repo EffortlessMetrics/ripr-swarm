@@ -15,7 +15,13 @@ use super::*;
 
 const ROUNDING_FUNCTIONS: [&str; 4] = ["round", "floor", "ceil", "trunc"];
 
-/// One rounding-function swap on a changed line.
+/// The side of a [`RoundingSwap`] that has no rounding call: the operand's
+/// own value.
+pub(crate) const ROUNDING_IDENTITY: &str = "identity";
+
+/// One rounding-function swap on a changed line. `old_function` or
+/// `new_function` is [`ROUNDING_IDENTITY`] when the edit adds or removes the
+/// rounding call around an unchanged operand (#17778).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RoundingSwap {
     pub(crate) old_function: &'static str,
@@ -99,6 +105,57 @@ pub(crate) fn ts_rounding_swap(old_line: &str, new_line: &str) -> Option<Roundin
     })
 }
 
+/// `Some` when the two lines differ only in one `Math.<fn>(operand)` call,
+/// with `fn` a rounding function, written around an otherwise unchanged
+/// `operand` on one side (#17778): `return value;` to
+/// `return Math.trunc(value);`, or the reverse. The side without the call is
+/// [`ROUNDING_IDENTITY`].
+pub(crate) fn ts_rounding_wrap(old_line: &str, new_line: &str) -> Option<RoundingSwap> {
+    let (old_line, new_line) = (old_line.trim(), new_line.trim());
+    if let Some((function, operand)) = unwrapped_rounding_call(new_line, old_line) {
+        return Some(RoundingSwap {
+            old_function: ROUNDING_IDENTITY,
+            new_function: function,
+            operand,
+        });
+    }
+    let (function, operand) = unwrapped_rounding_call(old_line, new_line)?;
+    Some(RoundingSwap {
+        old_function: function,
+        new_function: ROUNDING_IDENTITY,
+        operand,
+    })
+}
+
+/// The one rounding call of `wrapped` whose removal (keeping its single
+/// argument) gives exactly `plain`, with that argument.
+fn unwrapped_rounding_call(wrapped: &str, plain: &str) -> Option<(&'static str, String)> {
+    let wrapped_calls = rounding_calls(wrapped);
+    if wrapped_calls.len() != rounding_calls(plain).len() + 1 {
+        return None;
+    }
+    wrapped_calls.into_iter().find_map(|(offset, function)| {
+        let call_start = offset - "Math.".len();
+        let after_name = &wrapped[offset + function.len()..];
+        let open = after_name.len() - after_name.trim_start().len();
+        let inner = after_name[open..].strip_prefix('(')?;
+        let mut operands = balanced_call_arguments(inner)?;
+        if operands.len() != 1 {
+            return None;
+        }
+        let operand = operands.remove(0);
+        // The argument text sits right after `(`; the call closes right after
+        // it, so the call spans `Math.fn(` + argument + `)`.
+        let argument_start = offset + function.len() + open + 1;
+        let argument_text = wrapped.get(argument_start..)?;
+        let close = argument_start + argument_text.find(operand.as_str())? + operand.len();
+        let tail = wrapped.get(close..)?.strip_prefix(')')?;
+        let unwrapped = format!("{}{}{}", &wrapped[..call_start], operand.trim(), tail);
+        (unwrapped == plain && !operand.trim().is_empty())
+            .then(|| (function, operand.trim().to_string()))
+    })
+}
+
 /// JavaScript `Math.round`: halves round toward positive infinity.
 fn js_round(value: f64) -> f64 {
     let floor = value.floor();
@@ -115,6 +172,7 @@ fn apply_rounding(function: &str, value: f64) -> Option<f64> {
         "floor" => value.floor(),
         "ceil" => value.ceil(),
         "trunc" => value.trunc(),
+        ROUNDING_IDENTITY => value,
         _ => return None,
     })
 }
@@ -170,7 +228,9 @@ fn witness_or_keep(
         }
         let old = apply_rounding(swap.old_function, value)?;
         let new = apply_rounding(swap.new_function, value)?;
-        if (old - new).abs() >= 0.5 {
+        // Both sides are whole numbers for a swap; one side keeps the
+        // operand's own value when the call is added or removed.
+        if (old - new).abs() > f64::EPSILON * old.abs().max(new.abs()).max(1.0) {
             return Some(RoundingWitness::Discriminates);
         }
         all_whole &= value.fract() == 0.0;
