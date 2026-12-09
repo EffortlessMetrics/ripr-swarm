@@ -1041,9 +1041,6 @@ fn apply_body_importorskip(
         let Expr::Call(call) = value.as_ref() else {
             continue;
         };
-        if imports_always_present_module(call) {
-            continue;
-        }
         let (name, direct) = match call.func.as_ref() {
             Expr::Name(n) => (n.id.as_str(), true),
             Expr::Attribute(a) if a.attr.as_str() == "importorskip" => {
@@ -1057,6 +1054,7 @@ fn apply_body_importorskip(
         let mut bindings = imports.iter().filter(|i| i.alias == name);
         if let Some(binding) = bindings.next()
             && bindings.next().is_none()
+            && !imports_present_at_test_entry(call)
             && if direct {
                 binding.source_module == "pytest" && binding.imported == "importorskip"
             } else {
@@ -1141,6 +1139,25 @@ fn module_statement_controls(
         }
         _ => Vec::new(),
     }
+}
+
+/// Running this test already required pytest. A literal reason changes only
+/// the skip message. A version requirement can still skip an installed module.
+fn imports_present_at_test_entry(call: &ast::ExprCall) -> bool {
+    let harmless_keywords = match call.keywords.as_slice() {
+        [] => true,
+        [keyword] => {
+            keyword
+                .arg
+                .as_ref()
+                .is_some_and(|arg| arg.as_str() == "reason")
+                && matches!(&keyword.value, Expr::Constant(c) if matches!(c.value, ast::Constant::Str(_)))
+        }
+        _ => false,
+    };
+    harmless_keywords
+        && matches!(call.args.as_slice(), [Expr::Constant(c)]
+        if matches!(&c.value, ast::Constant::Str(name) if name == "pytest" || ALWAYS_PRESENT_MODULES.contains(&name.as_str())))
 }
 
 /// Modules every supported interpreter ships, so `importorskip` of one never

@@ -939,7 +939,6 @@ pub(super) fn module_case_ids_unresolved(
             }
             continue;
         }
-        apply_definition_import(file, stmt, &mut imports);
         let current = ParametrizeScope {
             imports: &imports,
             ..scope
@@ -948,7 +947,10 @@ pub(super) fn module_case_ids_unresolved(
             Stmt::FunctionDef(function) => &function.decorator_list,
             Stmt::AsyncFunctionDef(function) => &function.decorator_list,
             Stmt::ClassDef(class) => &class.decorator_list,
-            _ => continue,
+            _ => {
+                apply_definition_import(file, stmt, &mut imports);
+                continue;
+            }
         };
         if super::parametrize::unresolved_case_id(decorators, current) {
             return true;
@@ -964,6 +966,7 @@ pub(super) fn module_case_ids_unresolved(
                 return true;
             }
         }
+        apply_definition_import(file, stmt, &mut imports);
     }
     false
 }
@@ -1065,7 +1068,9 @@ pub(super) fn collect_tests_from_statements(
     };
     let later_bindings = super::test_activation::LaterBindings::of(statements);
     for (index, stmt) in statements.iter().enumerate() {
-        apply_definition_import(file, stmt, &mut definition_imports);
+        if let Some(previous) = index.checked_sub(1) {
+            apply_definition_import(file, &statements[previous], &mut definition_imports);
+        }
         let first_pushed = out.len();
         match stmt {
             Stmt::FunctionDef(function) if function.name.as_str().starts_with("test") => {
@@ -1654,20 +1659,25 @@ fn apply_definition_import(file: &Path, stmt: &Stmt, imports: &mut Vec<PythonImp
     let suite = match stmt {
         Stmt::Import(_) | Stmt::ImportFrom(_) => std::slice::from_ref(stmt),
         Stmt::If(branch) => {
-            let Expr::Constant(test) = branch.test.as_ref() else { return };
-            let Constant::Bool(taken) = test.value else { return };
-            if taken { &branch.body } else { &branch.orelse }
+            match branch.test.as_ref() {
+                Expr::Constant(test) if matches!(test.value, Constant::Bool(true)) => &branch.body,
+                Expr::Constant(test) if matches!(test.value, Constant::Bool(false)) => &branch.orelse,
+                _ => return,
+            }
         }
         Stmt::Try(block) if block.orelse.is_empty() && block.finalbody.is_empty()
             && block.handlers.iter().all(|ast::ExceptHandler::ExceptHandler(handler)| {
                 matches!(handler.body.as_slice(), [Stmt::Raise(raise)] if raise.exc.is_none() && raise.cause.is_none())
             }) => &block.body,
-        _ => return,
+        _ => return rebind_definition_names(stmt, imports),
     };
     if !suite
         .iter()
         .all(|s| matches!(s, Stmt::Import(_) | Stmt::ImportFrom(_)))
     {
+        for stmt in suite {
+            rebind_definition_names(stmt, imports);
+        }
         return;
     }
     for mut import in collect_imports_from_statements(file, suite) {
@@ -1684,6 +1694,72 @@ fn apply_definition_import(file: &Path, stmt: &Stmt, imports: &mut Vec<PythonImp
         }
         imports.retain(|earlier| earlier.alias != import.alias);
         imports.push(import);
+    }
+}
+
+/// An assignment can replace an imported runner before the next decorator.
+/// Keep an explicit shadow for an unrecognized value: canonical decorator
+/// spellings otherwise fall back to their runner identity without an import.
+fn rebind_definition_names(stmt: &Stmt, imports: &mut [PythonImport]) {
+    if imports.is_empty() {
+        return;
+    }
+    let assignment = match stmt {
+        Stmt::Assign(a) => match a.targets.as_slice() {
+            [Expr::Name(target)] => Some((target.id.as_str(), a.value.as_ref())),
+            _ => None,
+        },
+        Stmt::AnnAssign(a) => match (a.target.as_ref(), a.value.as_deref()) {
+            (Expr::Name(target), Some(value)) => Some((target.id.as_str(), value)),
+            (_, None) => return,
+            _ => None,
+        },
+        Stmt::Delete(_)
+        | Stmt::AugAssign(_)
+        | Stmt::FunctionDef(_)
+        | Stmt::AsyncFunctionDef(_)
+        | Stmt::ClassDef(_) => None,
+        // An unknown condition, possibly empty loop, or recovering handler
+        // need not execute its writes. Preserve the prior possible guard.
+        _ => return,
+    };
+    let Some(names) = super::module_constants::class_scope_names(std::slice::from_ref(stmt)) else {
+        return;
+    };
+    let replacement = assignment.and_then(|(target, value)| {
+        let (root, attr) = match value {
+            Expr::Name(name) => (name.id.as_str(), None),
+            Expr::Attribute(a) => {
+                let Expr::Name(name) = a.value.as_ref() else {
+                    return None;
+                };
+                (name.id.as_str(), Some(a.attr.as_str()))
+            }
+            _ => return None,
+        };
+        let original = imports
+            .iter()
+            .rev()
+            .find(|i| i.alias == root && !i.imported.is_empty())?;
+        let mut binding = original.clone();
+        binding.alias = target.to_string();
+        if let Some(attr) = attr {
+            binding.imported.push('.');
+            binding.imported.push_str(attr);
+        }
+        Some(binding)
+    });
+    for binding in imports {
+        if names.contains(&binding.alias) {
+            if let Some(new) = &replacement
+                && new.alias == binding.alias
+            {
+                binding.clone_from(new);
+            } else {
+                binding.source_module.clear();
+                binding.imported.clear();
+            }
+        }
     }
 }
 
@@ -1931,7 +2007,6 @@ impl<'a> LocalTestClasses<'a> {
         };
         let mut prefix = initial_imports.to_vec();
         for stmt in statements {
-            apply_definition_import(file, stmt, &mut prefix);
             if let Stmt::ClassDef(class) = stmt
                 && found.is_last_definition(class)
             {
@@ -1939,6 +2014,7 @@ impl<'a> LocalTestClasses<'a> {
                     .definition_imports
                     .insert(class.name.as_str(), prefix.clone());
             }
+            apply_definition_import(file, stmt, &mut prefix);
         }
         let mut own_unittest: BTreeSet<&'a str> = BTreeSet::new();
         let mut changed = true;

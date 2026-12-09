@@ -1741,6 +1741,22 @@ mutant calibrates the rule; ripr reports only the static shape.
     its `__test__` binding is unseen. A space-separated value of a known
     value-taking option (`--junitxml`, `--html`, `--log-file`,
     `--basetemp`, ...) is not treated as a positional path.
+
+    A decorator can use a runner alias imported earlier in the chosen arm of
+    a literal boolean `if`, or in a `try` whose handlers consist solely of a
+    bare `raise`. The chosen suite must contain imports only. A handler that
+    supplies a fallback, an unreadable condition, or an intervening assignment
+    in the suite cannot establish the alias through this rule (#6344).
+    Later writes can shadow the alias before decorator evaluation. A direct
+    assignment back to an imported runner name or attribute restores its identity.
+    A top-level test whose first executable statement calls an imported
+    `pytest.importorskip` is activation-controlled when module availability
+    is unknown. An import of pytest itself or an always-present standard
+    library module with a literal diagnostic reason leaves the test active.
+    A minimum version can still skip an installed module. An optional
+    import after an assertion or inside a conditional does not establish
+    that all assertions in the test are gated.
+
 25. **A property check pins no value.** A single `==` in an `assert`
     statement is a weak relational check, as a tautology is (rule 1), when
     one side is a call and the other side is either a call that appears in
@@ -1758,16 +1774,6 @@ mutant calibrates the rule; ripr reports only the static shape.
     `py-props-*` cases add the reversed order, a tuple loop target and a
     loop identity scored as gaps, and a chain, a literal expected value and
     a name bound outside the loop credited).
-
-    A decorator can use a runner alias imported earlier in the chosen arm of
-    a literal boolean `if`, or in a `try` whose handlers consist solely of a
-    bare `raise`. The chosen suite must contain imports only. A handler that
-    supplies a fallback, an unreadable condition, or an intervening assignment
-    in the suite cannot establish the alias through this rule (#6344).
-    A top-level test whose first executable statement calls an imported
-    `pytest.importorskip` is activation-controlled when module availability
-    is unknown. An optional import after an assertion or inside a conditional
-    in the test does not establish that all of its assertions are gated.
 
 26. **A doctest example is a test only when pytest collects it and running it
     notices the edit.** With `--doctest-modules` in the `addopts` of the

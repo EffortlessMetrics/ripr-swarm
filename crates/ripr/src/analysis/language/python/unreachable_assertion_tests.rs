@@ -660,6 +660,9 @@ fn decorators_use_imports_that_reached_the_definition() {
         "if True:\n    from pytest import mark as guarded_mark",
         "if False:\n    pass\nelse:\n    from pytest import mark as guarded_mark",
         "try:\n    from pytest import mark as guarded_mark\nexcept ImportError:\n    raise",
+        "import pytest\nfrom pytest import mark as guarded_mark\nif True:\n    from functools import wraps as guarded_mark\nguarded_mark = pytest.mark",
+        "if True:\n    from pytest import mark as guarded_mark\ntry:\n    import optional\nexcept ImportError:\n    guarded_mark = Running()",
+        "if True:\n    from pytest import mark as guarded_mark\nif enabled:\n    guarded_mark = Running()",
     ] {
         assert!(activation_control(&extract(imports)).is_some(), "{imports}");
     }
@@ -669,6 +672,8 @@ fn decorators_use_imports_that_reached_the_definition() {
         "try:\n    from pytest import mark as guarded_mark\nexcept ImportError:\n    from custom import marks as guarded_mark",
         "if True:\n    from pytest import mark as guarded_mark\n    guarded_mark = custom_mark",
         "if True:\n    from pytest import mark as guarded_mark\nfrom custom import marks as guarded_mark",
+        "if True:\n    from pytest import mark as guarded_mark\nguarded_mark = Running()",
+        "try:\n    from pytest import mark as guarded_mark\nexcept ImportError:\n    raise\nguarded_mark = Running()",
     ] {
         assert!(activation_control(&extract(imports)).is_none(), "{imports}");
     }
@@ -681,6 +686,10 @@ fn an_optional_import_at_test_entry_withholds_only_that_tests_credit() {
         ("pt.importorskip('optional_dep')", true),
         ("m = optional('optional_dep')", true),
         ("pt.importorskip('os')", false),
+        ("pt.importorskip('os', reason='needs stdlib')", false),
+        ("optional('pytest')", false),
+        ("pt.importorskip('pytest', minversion='999')", true),
+        ("optional('optional_dep', reason='needs dependency')", true),
         ("if False:\n        pt.importorskip('optional_dep')", false),
         (
             "assert answer() == 1\n    pt.importorskip('optional_dep')",
@@ -693,5 +702,11 @@ fn an_optional_import_at_test_entry_withholds_only_that_tests_credit() {
         ));
         assert_eq!(activation_control(&tests[0]).is_some(), gated, "{body}");
         assert!(activation_control(&tests[1]).is_none());
+    }
+    for declaration in ["pt = Shim()", "from shim import runner as pt"] {
+        let test = first(&format!(
+            "import pytest as pt\n{declaration}\ndef test_fee():\n    pt.importorskip('missing')\n    assert fee(10) == 30\n"
+        ));
+        assert!(activation_control(&test).is_none(), "{declaration}");
     }
 }
