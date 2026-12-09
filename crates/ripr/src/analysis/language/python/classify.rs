@@ -661,6 +661,7 @@ fn classify_change_for_owner_inner<'a>(
         .with_raise_reachability(
             owner_source
                 .filter(|source| owner_is_function(source, owner.start_line))
+                .filter(|source| !changed_line_in_loop(source, owner.start_line, line))
                 .map(|source| owner_text_from_change(source, line, owner.end_line))
                 .as_deref(),
         );
@@ -3422,6 +3423,37 @@ fn owner_is_function(source: &str, start_line: usize) -> bool {
         .nth(start_line.saturating_sub(1))
         .map(str::trim_start)
         .is_some_and(|text| text.starts_with("def ") || text.starts_with("async def "))
+}
+
+/// Whether the changed line (1-based) sits inside a `for` / `while` loop of
+/// the owner. A raise above it in the loop body runs on a later iteration,
+/// after the changed line, so the later-raise gate (#17974) abstains.
+fn changed_line_in_loop(source: &str, start_line: usize, line: usize) -> bool {
+    let lines: Vec<&str> = source.lines().collect();
+    let indent = |text: &str| text.len() - text.trim_start().len();
+    let Some(changed) = lines.get(line.saturating_sub(1)) else {
+        return true;
+    };
+    let mut depth = indent(changed);
+    for text in lines
+        .iter()
+        .take(line.saturating_sub(1))
+        .skip(start_line.saturating_sub(1))
+        .rev()
+    {
+        let trimmed = text.trim_start();
+        if trimmed.is_empty() || trimmed.starts_with('#') || indent(text) >= depth {
+            continue;
+        }
+        depth = indent(text);
+        if ["for ", "while ", "async for "]
+            .iter()
+            .any(|keyword| trimmed.starts_with(keyword))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// The owner's source lines from the changed line (1-based) through the

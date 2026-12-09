@@ -7972,3 +7972,15 @@ fn related_rows_prefer_a_test_passing_the_changed_parameter_by_keyword() -> Resu
     assert_eq!(first.as_deref(), Some("test_plain"));
     Ok(())
 }
+
+#[test]
+fn a_changed_line_inside_a_loop_keeps_the_later_raise_gate_off() {
+    // #17974 review: a raise above the changed line in a loop body runs on a
+    // later iteration, after the changed line.
+    let source = "def f(xs):\n    total = 0\n    for x in xs:\n        if x < 0:\n            raise ValueError(\"neg\")\n        total = total + x\n    return total\n";
+    assert!(super::changed_line_in_loop(source, 1, 6));
+    assert!(!super::changed_line_in_loop(source, 1, 2));
+    assert!(!super::changed_line_in_loop(source, 1, 7));
+    let nested = "def f(xs):\n    while xs:\n        if xs[0]:\n            n = 1\n    return 0\n";
+    assert!(super::changed_line_in_loop(nested, 1, 4));
+}
