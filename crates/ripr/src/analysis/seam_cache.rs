@@ -874,7 +874,9 @@ pub(crate) struct CachedSeamLimitInfo {
 /// is claimed in flight (#17103).
 /// `1.248`: a changed binding returned as one tuple element is evaluated
 /// against exact tuple pins (#17430); 1.244 to 1.247 are claimed in flight.
-pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.248";
+/// `1.249`: sibling whole-body direct-return tails withhold propagation
+/// under cfg owner swap (#15198).
+pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.249";
 /// `0.2` → `0.3`: same semantic transition as the outer cache (#3273 /
 /// #3286) — sharded entries derive from the same facts and cannot bypass
 /// the outer generation bump.
@@ -1148,7 +1150,8 @@ pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.248";
 /// `0.243`: same seam-column arm reading as full `1.241` (#16945).
 /// `0.245`: same variant-arm repair start as full `1.243` (#11111).
 /// `0.250`: same tuple-element return evaluation as full `1.248` (#17430).
-const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.250";
+/// `0.251`: same sibling direct-return cfg gate as full `1.249` (#15198).
+const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.251";
 
 /// Compact-classified seam cache schema. This cache stores the same
 /// `ClassifiedSeam` envelope shape as the full repo exposure cache, but
@@ -1424,7 +1427,8 @@ const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.250";
 /// `0.243`: same seam-column arm reading as full `1.241` (#16945).
 /// `0.245`: same variant-arm repair start as full `1.243` (#11111).
 /// `0.250`: same tuple-element return evaluation as full `1.248` (#17430).
-pub(crate) const COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.250";
+/// `0.251`: same sibling direct-return cfg gate as full `1.249` (#15198).
+pub(crate) const COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.251";
 
 /// Compact class-count cache used by repo badge rendering. It keys off
 /// the same workspace state as the full fact cache, but stores only
