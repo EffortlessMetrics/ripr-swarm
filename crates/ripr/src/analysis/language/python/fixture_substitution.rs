@@ -235,6 +235,9 @@ pub(super) fn collect_substitution_scope(
             other => {
                 mark_rebound(&mut scope, None, &bound_names(other));
                 let text = text_for_range(source, other.range());
+                if text_may_rebind_any_name(&text) {
+                    mark_rebound(&mut scope, None, &[REBINDS_ANY_NAME.to_string()]);
+                }
                 let names = usefixtures_names_in_text(&text);
                 if !names.is_empty() {
                     scope.marks.push(UseFixturesMark {
@@ -275,7 +278,14 @@ pub(super) fn collect_substitution_scope(
     scope
 }
 
-/// Names a plain statement binds at its own level.
+/// Wildcard entry of [`bound_names`]: the statement may rebind any name.
+const REBINDS_ANY_NAME: &str = "*";
+
+/// Names a statement binds, descending into compound statement bodies. A
+/// construct whose bindings are not enumerable (`import *`, `match`, a walrus,
+/// `globals()`/`vars()` writes, `exec`) reports [`REBINDS_ANY_NAME`], failing
+/// closed (#18278). `backend = pytest.fixture(backend)` also counts as a
+/// rebind, which only withholds credit. A bare annotation binds nothing.
 fn bound_names(stmt: &Stmt) -> Vec<String> {
     fn target(expr: &Expr, out: &mut Vec<String>) {
         match expr {
@@ -286,40 +296,130 @@ fn bound_names(stmt: &Stmt) -> Vec<String> {
             _ => {}
         }
     }
-    let mut out = Vec::new();
-    match stmt {
-        Stmt::Assign(assign) => assign.targets.iter().for_each(|t| target(t, &mut out)),
-        Stmt::AnnAssign(assign) => target(&assign.target, &mut out),
-        Stmt::AugAssign(assign) => target(&assign.target, &mut out),
-        Stmt::Import(import) => {
-            for alias in &import.names {
-                let bound = alias.asname.as_ref().map_or_else(
-                    || alias.name.split('.').next().unwrap_or_default().to_string(),
-                    |asname| asname.to_string(),
-                );
-                out.push(bound);
-            }
+    fn body(stmts: &[Stmt], out: &mut Vec<String>) {
+        for stmt in stmts {
+            walk(stmt, out);
         }
-        Stmt::ImportFrom(import) => {
-            for alias in &import.names {
-                out.push(
-                    alias
-                        .asname
-                        .as_ref()
-                        .map_or_else(|| alias.name.to_string(), |asname| asname.to_string()),
-                );
-            }
-        }
-        _ => {}
     }
+    fn handlers(handlers: &[rustpython_parser::ast::ExceptHandler], out: &mut Vec<String>) {
+        for handler in handlers {
+            let rustpython_parser::ast::ExceptHandler::ExceptHandler(handler) = handler;
+            if let Some(name) = &handler.name {
+                out.push(name.to_string());
+            }
+            body(&handler.body, out);
+        }
+    }
+    fn walk(stmt: &Stmt, out: &mut Vec<String>) {
+        match stmt {
+            Stmt::Assign(assign) => assign.targets.iter().for_each(|t| target(t, out)),
+            Stmt::AnnAssign(assign) => {
+                if assign.value.is_some() {
+                    target(&assign.target, out);
+                }
+            }
+            Stmt::AugAssign(assign) => target(&assign.target, out),
+            Stmt::Delete(delete) => delete.targets.iter().for_each(|t| target(t, out)),
+            Stmt::FunctionDef(function) => out.push(function.name.to_string()),
+            Stmt::AsyncFunctionDef(function) => out.push(function.name.to_string()),
+            Stmt::ClassDef(class) => out.push(class.name.to_string()),
+            Stmt::Import(import) => {
+                for alias in &import.names {
+                    let bound = alias.asname.as_ref().map_or_else(
+                        || alias.name.split('.').next().unwrap_or_default().to_string(),
+                        |asname| asname.to_string(),
+                    );
+                    out.push(bound);
+                }
+            }
+            Stmt::ImportFrom(import) => {
+                for alias in &import.names {
+                    if alias.name.as_str() == "*" {
+                        out.push(REBINDS_ANY_NAME.to_string());
+                    }
+                    out.push(
+                        alias
+                            .asname
+                            .as_ref()
+                            .map_or_else(|| alias.name.to_string(), |asname| asname.to_string()),
+                    );
+                }
+            }
+            Stmt::If(node) => {
+                body(&node.body, out);
+                body(&node.orelse, out);
+            }
+            Stmt::While(node) => {
+                body(&node.body, out);
+                body(&node.orelse, out);
+            }
+            Stmt::For(node) => {
+                target(&node.target, out);
+                body(&node.body, out);
+                body(&node.orelse, out);
+            }
+            Stmt::AsyncFor(node) => {
+                target(&node.target, out);
+                body(&node.body, out);
+                body(&node.orelse, out);
+            }
+            Stmt::With(node) => {
+                for item in &node.items {
+                    if let Some(vars) = &item.optional_vars {
+                        target(vars, out);
+                    }
+                }
+                body(&node.body, out);
+            }
+            Stmt::AsyncWith(node) => {
+                for item in &node.items {
+                    if let Some(vars) = &item.optional_vars {
+                        target(vars, out);
+                    }
+                }
+                body(&node.body, out);
+            }
+            Stmt::Try(node) => {
+                body(&node.body, out);
+                handlers(&node.handlers, out);
+                body(&node.orelse, out);
+                body(&node.finalbody, out);
+            }
+            Stmt::TryStar(node) => {
+                body(&node.body, out);
+                handlers(&node.handlers, out);
+                body(&node.orelse, out);
+                body(&node.finalbody, out);
+            }
+            // Pattern captures are not enumerated.
+            Stmt::Match(_) => out.push(REBINDS_ANY_NAME.to_string()),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    walk(stmt, &mut out);
     out
+}
+
+/// Whether a module-level statement's text can rebind names by a route the
+/// AST walk does not enumerate: a walrus, or a namespace-dict write.
+fn text_may_rebind_any_name(text: &str) -> bool {
+    [
+        ":=", "globals(", "vars(", "locals(", "exec(", "__dict__", "setattr(",
+    ]
+    .iter()
+    .any(|marker| text.contains(marker))
 }
 
 /// A non-fixture binding of `names` in `class` (or the module) rebinds the
 /// attribute an earlier fixture def of that name was bound to (#18278).
 fn mark_rebound(scope: &mut SubstitutionScope, class: Option<&str>, names: &[String]) {
     for fixture in &mut scope.fixtures {
-        if fixture.class.as_deref() == class && names.iter().any(|name| *name == fixture.names[0]) {
+        if fixture.class.as_deref() == class
+            && names
+                .iter()
+                .any(|name| name == REBINDS_ANY_NAME || *name == fixture.names[0])
+        {
             fixture.rebound = true;
         }
     }

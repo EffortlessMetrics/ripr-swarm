@@ -501,6 +501,18 @@ fn a_later_non_fixture_binding_of_the_override_name_keeps_the_control() -> Resul
         "backend = 2\n",
         "from helpers import backend\n",
         "class backend:\n    pass\n",
+        "if True:\n    backend = 2\n",
+        "try:\n    from helpers import backend\nexcept ImportError:\n    backend = 2\n",
+        "try:\n    pass\nexcept ImportError:\n    backend = 2\n",
+        "try:\n    pass\nfinally:\n    backend = 2\n",
+        "for backend in [2]:\n    pass\n",
+        "import contextlib\nwith contextlib.nullcontext() as backend:\n    pass\n",
+        "del backend\n",
+        "(backend := 2)\n",
+        "if True:\n    def backend():\n        return 2\n",
+        "globals()['backend'] = 2\n",
+        "from helpers import *\n",
+        "while True:\n    backend = 2\n    break\n",
     ] {
         let source = format!(
             "import calc\nimport pytest\n\n\n@pytest.fixture\ndef backend():\n    return 1\n\n\n{rebind}\n\ndef test_p(backend):\n    assert calc.price(3) == 6\n"
@@ -513,6 +525,15 @@ fn a_later_non_fixture_binding_of_the_override_name_keeps_the_control() -> Resul
             rebind,
         )?;
     }
+    // A bare annotation binds nothing.
+    let annotation = "import calc\nimport pytest\n\n\n@pytest.fixture\ndef backend():\n    return 1\n\n\nbackend: int\n\n\ndef test_p(backend):\n    assert calc.price(3) == 6\n";
+    assert_credited(
+        &[
+            ("tests/conftest.py", SKIPPING_CONFTEST),
+            ("tests/test_calc.py", annotation),
+        ],
+        "bare annotation",
+    )?;
     // A binding before the fixture def does not rebind it.
     let before = "import calc\nimport pytest\n\nbackend = 2\n\n\n@pytest.fixture\ndef backend():\n    return 1\n\n\ndef test_p(backend):\n    assert calc.price(3) == 6\n";
     assert_credited(
