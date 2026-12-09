@@ -4754,14 +4754,15 @@ fn message_only_change_stays_exposed_when_a_pattern_pins_the_changed_raise() -> 
 
 #[test]
 fn sibling_raise_pattern_fails_open_when_str_may_not_be_the_message() -> Result<(), String> {
-    // A custom class may define `__str__`, `KeyError` quotes its argument, and
+    // A custom class that defines `__str__` (an empty one keeps the message,
+    // #17973), `KeyError` quotes its argument, and
     // a module-level rebinding of the builtin can be either: a pattern that
     // misses the raw messages is not read as pinning another raise.
     let custom = SIBLING_SOURCE
         .replace("ValueError(\"negative", "BadInput(\"negative")
         .replace(
             "def check",
-            "class BadInput(Exception):\n    pass\n\n\ndef check",
+            "class BadInput(Exception):\n    def __str__(self):\n        return \"bad input\"\n\n\ndef check",
         );
     let custom_old = CHECK_OLD_LINE.replace("ValueError", "BadInput");
     let custom_new = CHECK_NEW_LINE.replace("ValueError", "BadInput");
@@ -4773,7 +4774,7 @@ fn sibling_raise_pattern_fails_open_when_str_may_not_be_the_message() -> Result<
     for (source, line, new_line, old_line, exception) in [
         (
             custom.as_str(),
-            7,
+            8,
             custom_new.as_str(),
             custom_old.as_str(),
             "BadInput",
