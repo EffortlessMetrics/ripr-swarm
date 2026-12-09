@@ -1617,3 +1617,74 @@ fn a_member_integration_test_calling_another_crates_receiver_does_not_reach_the_
     }
     Ok(())
 }
+
+/// #17528 cross-package: the test lives in `crates/app`, a second member
+/// whose manifest `app_toml` may or may not depend on `mk`.
+fn cross_member_case(app_toml: &str, test: &str) -> Case {
+    Case {
+        files: vec![
+            (
+                "Cargo.toml",
+                "[workspace]\nresolver = \"2\"\nmembers = [\"crates/mk\", \"crates/app\"]\n"
+                    .to_string(),
+            ),
+            (
+                "crates/mk/Cargo.toml",
+                MEMBER_OTHER_TOML.replace("other", "mk"),
+            ),
+            ("crates/mk/src/lib.rs", member_meta_lib(1)),
+            ("crates/app/Cargo.toml", app_toml.to_string()),
+            ("crates/app/src/lib.rs", String::new()),
+            ("crates/app/tests/it.rs", test.to_string()),
+        ],
+        changed: ("crates/mk/src/lib.rs", member_meta_lib(3)),
+        location: "./crates/mk/src/lib.rs:11",
+    }
+}
+
+const APP_HEADER: &str = "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
+const CROSS_METHOD_TEST: &str =
+    "#[test]\nfn method_call() {\n    let m = mk::Meta::new(1);\n    assert!(m.is_event());\n}\n";
+
+#[test]
+fn another_members_integration_test_calling_a_method_on_a_dependency_type_reaches_the_owner()
+-> Result<(), String> {
+    for dependency in [
+        "[dependencies]\nmk = { path = \"../mk\" }\n",
+        "[dev-dependencies]\nmk = { path = \"../mk\" }\n",
+    ] {
+        let case = cross_member_case(&format!("{APP_HEADER}\n{dependency}"), CROSS_METHOD_TEST);
+        let (reach, reason) = member_method_reach(&case, "method_call")?;
+        assert_eq!(
+            (reach.as_str(), reason.as_str()),
+            ("yes", "direct_owner_call"),
+            "{dependency}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn another_members_test_without_the_dependency_or_test_discovery_stays_name_only()
+-> Result<(), String> {
+    // No manifest edge to `mk`; `mk` renamed so the spelled name is not it;
+    // and `autotests = false`, so `tests/it.rs` is no test crate root.
+    for app_toml in [
+        APP_HEADER.to_string(),
+        format!(
+            "{APP_HEADER}\n[dependencies]\nmeta_kit = {{ path = \"../mk\", package = \"mk\" }}\n"
+        ),
+        format!(
+            "{}autotests = false\n\n[dependencies]\nmk = {{ path = \"../mk\" }}\n",
+            APP_HEADER
+        ),
+    ] {
+        let case = cross_member_case(&app_toml, CROSS_METHOD_TEST);
+        let (reach, reason) = member_method_reach(&case, "method_call")?;
+        assert!(
+            reach != "yes" && reason != "direct_owner_call",
+            "{app_toml}: reach {reach}, relation {reason}"
+        );
+    }
+    Ok(())
+}

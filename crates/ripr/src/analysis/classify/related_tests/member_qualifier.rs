@@ -20,8 +20,15 @@
 //!
 //! The caller still requires a unique workspace type name and a constructor
 //! that returns the type, so a same-named type in another member keeps the
-//! name-only relation. A test in another package, a re-export through a
-//! facade crate and a struct literal are not read here.
+//! name-only relation.
+//!
+//! A test of another workspace package (`crates/b/tests/it.rs` calling
+//! `mk::Meta::new(..)`) reads the same way, because `import_names` resolves
+//! `mk` through that package's own manifest edge to the owner's library: the
+//! test must then be an integration-test crate root Cargo auto-discovers for
+//! its package (`<package>/tests/<name>.rs`), so the shadowing reading of its
+//! file is the crate root's. A re-export through a facade crate
+//! (`facade::Meta`) and a struct literal are not read here.
 
 use super::{
     FunctionSummary, RustIndex, TestSummary, crate_name_unshadowed_in_file,
@@ -52,17 +59,24 @@ pub(super) fn member_test_names_owner_type(
         .ends_with(Path::new("src/lib.rs"))
         .then(|| owner_root.parent().and_then(Path::parent))
         .flatten()
-        .filter(|package| !package.as_os_str().is_empty())
     else {
-        // The root package keeps `own_crate_qualifier`.
         return false;
     };
-    let Ok(relative) = test.file.strip_prefix(package) else {
+    let own_package_test = test.file.strip_prefix(package).is_ok_and(|relative| {
+        let relative = normalize_path(relative);
+        let segments: Vec<&str> = relative.split('/').collect();
+        is_test_crate_root_shape(&segments)
+    });
+    if package.as_os_str().is_empty() && own_package_test {
+        // The root package's own tests keep `own_crate_qualifier`.
         return false;
-    };
-    let relative = normalize_path(relative);
-    let segments: Vec<&str> = relative.split('/').collect();
-    is_test_crate_root_shape(&segments)
+    }
+    // #17528 cross-package: a test of another package, at a crate root
+    // Cargo discovers for that package.
+    let test_crate_root = (own_package_test && !package.as_os_str().is_empty())
+        || (!test.file.starts_with(package) || package.as_os_str().is_empty())
+            && index.member_crates.auto_discovers_target_root(&test.file);
+    test_crate_root
         && index
             .member_crates
             .import_names(&test.file, &owner_root)
