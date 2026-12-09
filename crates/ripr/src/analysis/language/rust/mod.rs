@@ -3374,7 +3374,7 @@ impl RustAdapter {
                     && index.files().get(path).is_some_and(|file| {
                         !file.used_lexical_fallback
                             && file.unresolved_property_macros.is_empty()
-                            && !rust_index::source_may_hold_rust_tests(&file.source)
+                            && !rust_index::mentions_rust_test_marker(&file.source)
                     })
             });
         let index_file_set: std::collections::BTreeSet<&PathBuf> = index_files.iter().collect();

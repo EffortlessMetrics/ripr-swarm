@@ -192,10 +192,15 @@ fn first_test_guidance_requires_an_empty_complete_rust_index() -> Result<(), Str
     {
         return Err(format!("unexpected first-test guidance: {first}"));
     }
-    workspace.write("src/lib.rs", "#[cfg(any())]\n#[test]\nfn hidden() {}\n")?;
-    let disabled = run(true)?;
-    if disabled.contains("first Rust test") || disabled.contains("found no Rust tests") {
-        return Err(format!("disabled test treated as absent: {disabled}"));
+    for disabled_test in [
+        "#[cfg(any())]\n#[test]\nfn hidden() {}\n",
+        "mod helpers { #[cfg(any())] #[test] fn hidden() {} }\n",
+    ] {
+        workspace.write("src/lib.rs", disabled_test)?;
+        let disabled = run(true)?;
+        if disabled.contains("first Rust test") || disabled.contains("found no Rust tests") {
+            return Err(format!("disabled test treated as absent: {disabled}"));
+        }
     }
     workspace.write("src/lib.rs", "")?;
     std::fs::create_dir(workspace.0.join("benches")).map_err(|e| e.to_string())?;
