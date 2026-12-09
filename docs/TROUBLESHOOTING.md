@@ -380,7 +380,7 @@ ripr: timing [worktree] completed after 74 ms total
 
 When the run reads or stores Rust file facts, a
 `ripr: rust file facts: <N> reused, <N> recomputed, <N> stored` line follows
-the `analysis complete` line. It names the analyzed languages, the mode and diff scope, how long each phase
+the `analysis complete` line. The log names the analyzed languages, the mode and diff scope, how long each phase
 took, and one `ripr: verdict` line per reported finding (at most 50) with its
 class, the five stage states and the first stage that is not `yes`, with the
 reason ripr recorded for it. The log carries file paths and short source excerpts
