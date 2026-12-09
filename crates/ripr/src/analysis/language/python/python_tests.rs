@@ -1538,6 +1538,49 @@ fn is_unittest_class_accepts_bare_and_dotted_test_case_bases() -> Result<(), Str
     Ok(())
 }
 
+/// #17441: Django's test case classes are `unittest.TestCase` subclasses that
+/// Django's runner and plain unittest collect; a project base whose name only
+/// ends with one is not one of them.
+#[test]
+fn is_unittest_class_accepts_django_test_case_bases() -> Result<(), String> {
+    for (file, source) in [
+        (
+            "tests/test_simple.py",
+            "from django.test import SimpleTestCase\nclass A(SimpleTestCase):\n    def test_a(self):\n        pass\n",
+        ),
+        (
+            "tests/test_dotted.py",
+            "import django.test\nclass B(django.test.TransactionTestCase):\n    def test_b(self):\n        pass\n",
+        ),
+        (
+            "tests/test_live.py",
+            "from django.test import LiveServerTestCase\nclass C(LiveServerTestCase):\n    def test_c(self):\n        pass\n",
+        ),
+        (
+            "tests/test_static.py",
+            "from django.contrib.staticfiles.testing import StaticLiveServerTestCase\nclass D(StaticLiveServerTestCase):\n    def test_d(self):\n        pass\n",
+        ),
+    ] {
+        let tests = extract_tests(Path::new(file), source);
+        if tests.first().map(|t| t.framework) != Some(PythonFramework::Unittest) {
+            return Err(format!(
+                "{file}: a Django test case base should mark unittest"
+            ));
+        }
+    }
+    let lookalike = extract_tests(
+        Path::new("tests/test_lookalike.py"),
+        "from helpers import MySimpleTestCase\nclass E(MySimpleTestCase):\n    def test_e(self):\n        pass\n",
+    );
+    if lookalike
+        .iter()
+        .any(|t| t.framework == PythonFramework::Unittest)
+    {
+        return Err("`MySimpleTestCase` must not read as a unittest base".to_string());
+    }
+    Ok(())
+}
+
 #[test]
 fn is_unittest_class_accepts_isolated_asyncio_test_case_bases_only_by_name() -> Result<(), String> {
     for (file, source) in [
