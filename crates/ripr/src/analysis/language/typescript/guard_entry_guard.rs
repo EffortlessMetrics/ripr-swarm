@@ -1796,6 +1796,18 @@ pub(crate) fn call_excludes_arm(inputs: &CallInputs<'_>, conditions: &[GuardCond
     {
         return false;
     }
+    // The evaluator reads these words as literals before it looks up a
+    // binding, so a parameter that takes one of them as its name is unread.
+    let literal_word = |name: &str| matches!(name, "undefined" | "NaN" | "Infinity");
+    if inputs.params.iter().any(|param| literal_word(param))
+        || inputs
+            .options
+            .iter()
+            .flat_map(|options| options.props.iter())
+            .any(|prop| literal_word(&prop.local))
+    {
+        return false;
+    }
     conditions
         .iter()
         .any(|condition| inputs.evaluate(condition) == Some(!condition.want))
