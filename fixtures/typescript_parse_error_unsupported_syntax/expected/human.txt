@@ -12,7 +12,7 @@ Analysis outcome: limitations below (analysis incomplete)
   Limitation: some files were not fully analyzed during language analysis; file: src/broken.ts; affected items: 1; 1 parser error(s): Unexpected token; recovery: retry — Fix the TypeScript or JavaScript parse error, then re-run the analysis.
 
 Start here:
-  State: preview language, advisory only
+  State: reading the code was not enough for ripr to judge (analysis limited, not a verdict) (preview language, advisory only)
   Safe next action: preview-language evidence is advisory; the repair packet is blocked by the named static limitation, not by missing fields; resolve the limitation and rerun preview evidence before acting
   File: src/broken.ts:2
   Language: typescript

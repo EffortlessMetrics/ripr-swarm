@@ -12,7 +12,7 @@ Analysis outcome: limitations below (analysis incomplete)
   Limitation: some files were not fully analyzed during language analysis; file: src/deep_over_budget.ts; affected items: 1; estimated expression nesting depth 2101 exceeds the 2000-level parse budget; parse refused to avoid a parser stack overflow; recovery: retry — Fix the TypeScript or JavaScript parse error, then re-run the analysis.
 
 Start here:
-  State: preview language, advisory only
+  State: no test path was found (preview language, advisory only)
   Safe next action: this TypeScript preview finding's repair packet is not ready (no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route); `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; check by hand whether a test observes this change, then rerun `ripr check`
   File: src/deep_under_budget.ts:2
   Language: typescript

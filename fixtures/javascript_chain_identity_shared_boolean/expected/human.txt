@@ -11,7 +11,7 @@ Analysis outcome: findings below (analysis complete)
   Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
 
 Start here:
-  State: preview language, advisory only
+  State: partly noticed by tests (preview language, advisory only)
   Safe next action: ripr cannot tell whether the test at `test/command.test.js:8` covers this change: its `.equal(...)` compares against a variable or computed value, not a literal; replace that expected value with a literal, or check by hand that the test covers this change, then rerun `ripr check`. No repair is started for this finding: `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it
   File: lib/command.js:4
   Language: javascript

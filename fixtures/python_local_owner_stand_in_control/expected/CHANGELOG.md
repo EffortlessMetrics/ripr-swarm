@@ -314,3 +314,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_local_owner_stand_in_control (26)
+
+Reason:
+RIPR-SPEC-0028: hosted formatting-only re-bless (renderer prose drift; PR #18418 merge 634b9c34baee15240a139d092bfe5d2d0cb2cc12; run https://github.com/EffortlessMetrics/ripr-swarm/actions/runs/48418678811); note: RIPR-SPEC-0122: print the selected preview verdict on the first State line
+
+Command:
+`cargo xtask goldens bless python_local_owner_stand_in_control --reason "..."`
+
+Updated:
+- `expected/human.txt`

@@ -12,7 +12,7 @@ Analysis outcome: limitations below (analysis incomplete)
   Limitation: some files were not fully analyzed during language analysis; affected items: 2; 2 test file(s) register tests the extractor does not index; e.g. test/it call in loop/callback/nested body at tests/describe.test.ts:5; test/it call in loop/callback/nested body at tests/test.test.ts:5; recovery: inspect the failure — Some test files (affected items) register tests in shapes the TypeScript extractor does not index; the JSON limitation detail names samples. Check whether they exercise the changed code before trusting a no-path or weak result, or register them as top-level `test`/`it` calls with plain string titles (array-form `.each` is indexed).
 
 Start here:
-  State: preview language, advisory only
+  State: no test path was found (preview language, advisory only)
   Safe next action: this TypeScript preview finding's repair packet is not ready (no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route); `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; check by hand whether a test observes this change, then rerun `ripr check`
   File: src/subject.ts:2
   Language: typescript
