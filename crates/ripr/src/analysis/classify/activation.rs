@@ -5245,36 +5245,56 @@ fn missing_guard_entry_discriminator(
 pub(in crate::analysis) fn mounts_path_module(
     index: &crate::analysis::rust_index::RustIndex,
 ) -> bool {
-    // Spacing is free inside an attribute (`#[ path = ..]`), and
-    // `#[cfg_attr(cond, path = ..)]` mounts one too, so read the source with
-    // whitespace removed and refuse on any `cfg_attr` naming `path`.
-    index.files().values().any(|file| {
-        let compact = file
-            .source
-            .chars()
-            .filter(|ch| !ch.is_whitespace())
-            .collect::<String>();
-        compact.contains("#[path")
-            || (compact.contains("cfg_attr(") && compact.contains("path="))
-    })
+    index
+        .files()
+        .values()
+        .any(|file| source_mounts_path_module(&file.source))
 }
 
-/// Whether `test` calls an indexed helper that (transitively) names `owner`
-/// or invokes an unread macro, or itself invokes an unread macro, so it may
-/// run the owner without spelling it (#18328 review).
-pub(in crate::analysis) fn test_may_reach_owner_unread(
-    test: &TestSummary,
+/// Spacing is free inside an attribute (`#[ path = ..]`), and
+/// `#[cfg_attr(cond, path = ..)]` mounts a module too, so any `path =` in a
+/// file that uses `cfg_attr` counts. Reads without allocating, since a
+/// reading may ask once per finding.
+fn source_mounts_path_module(source: &str) -> bool {
+    let assigns = |rest: &str| rest.trim_start().starts_with('=');
+    let attr_path = source.match_indices('#').any(|(at, _)| {
+        source[at + 1..]
+            .trim_start()
+            .strip_prefix('[')
+            .and_then(|rest| rest.trim_start().strip_prefix("path"))
+            .is_some_and(assigns)
+    });
+    attr_path
+        || (source.contains("cfg_attr")
+            && source.match_indices("path").any(|(at, _)| {
+                let before = source[..at].chars().next_back();
+                !before.is_some_and(|ch| ch.is_alphanumeric() || ch == '_')
+                    && assigns(&source[at + 4..])
+            }))
+}
+
+/// Whether any of `tests` calls an indexed helper that (transitively) names
+/// `owner` or invokes an unread macro, or itself invokes an unread macro, so
+/// it may run the owner without spelling it (#18328 review). The function map
+/// is built only when there is a test to check.
+pub(in crate::analysis) fn tests_may_reach_owner_unread<'t>(
+    tests: impl IntoIterator<Item = &'t TestSummary>,
     owner: &str,
     index: &crate::analysis::rust_index::RustIndex,
 ) -> bool {
-    let mut functions_by_name = std::collections::BTreeMap::<&str, Vec<_>>::new();
-    for function in index.functions() {
-        functions_by_name
-            .entry(function.name.as_str())
-            .or_default()
-            .push(function);
-    }
-    may_reach_owner_unread(test, owner, &functions_by_name)
+    let mut functions_by_name = None;
+    tests.into_iter().any(|test| {
+        let functions_by_name = functions_by_name.get_or_insert_with(|| {
+            let mut map = std::collections::BTreeMap::<&str, Vec<_>>::new();
+            for function in index.functions() {
+                map.entry(function.name.as_str())
+                    .or_default()
+                    .push(function);
+            }
+            map
+        });
+        may_reach_owner_unread(test, owner, functions_by_name)
+    })
 }
 
 /// Whether `test`'s body or attributes spell `name` as a whole word, or the

@@ -4117,11 +4117,14 @@ fn owner_reaching_related_tests<'a>(
     // A dropped test that calls a helper reaching the owner, or invokes a
     // macro whose expansion is not read (`paste!` can build the owner's
     // name), may run it without spelling it: keep every test.
-    if related
-        .iter()
-        .filter(|row| !keeps(row))
-        .any(|(test, _)| crate::analysis::classify::test_may_reach_owner_unread(test, name, index))
-    {
+    if crate::analysis::classify::tests_may_reach_owner_unread(
+        related
+            .iter()
+            .filter(|row| !keeps(row))
+            .map(|(test, _)| *test),
+        name,
+        index,
+    ) {
         return related.to_vec();
     }
     let kept = related

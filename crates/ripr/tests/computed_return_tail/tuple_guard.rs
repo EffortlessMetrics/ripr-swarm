@@ -182,3 +182,22 @@ fn a_neighbour_reaching_a_trait_owner_implicitly_keeps_its_credit() -> Result<()
     assert_eq!(found.class, ExposureClass::Exposed);
     Ok(())
 }
+
+/// #18328 review: a module mounted through `#[cfg_attr(.., path = ..)]` may
+/// sit outside the index and hold a call to the owner, so a neighbour that
+/// never names it is kept and credit stays.
+#[test]
+fn a_cfg_attr_path_module_keeps_every_neighbour() -> Result<(), String> {
+    let missed = test_fn("assert_eq!(f(Money(2), Money(3)), Money(0));");
+    let neighbour = "    #[test]\n    fn zz_unrelated() {\n        assert_eq!(1 + 1, 2);\n    }\n";
+    let source =
+        format!("{FREE}\n#[cfg_attr(test, path = \"generated_calls.rs\")]\nmod generated;\n");
+    let found = finding_with_tests(
+        &source,
+        "Money(a.0 + b.0)",
+        "Money(b.0 + a.0)",
+        &format!("{missed}{neighbour}"),
+    )?;
+    assert_eq!(found.class, ExposureClass::Exposed);
+    Ok(())
+}
