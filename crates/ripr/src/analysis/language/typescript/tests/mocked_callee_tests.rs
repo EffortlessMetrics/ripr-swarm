@@ -365,7 +365,7 @@ fn mock_names_import_module_resolves_each_specifier_from_its_own_file() {
         (UNRESOLVED_MOCK_SPECIFIER, "./anything", true),
     ] {
         assert_eq!(
-            mock_names_import_module(mock, test, &import(source), owner, None, None),
+            mock_names_import_module(mock, test, &import(source), owner, None, None, true),
             expected,
             "mock {mock} against owner import {source}"
         );

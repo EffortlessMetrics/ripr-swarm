@@ -3991,8 +3991,12 @@ keys); do not take the next number.
   (`static_limit_for_change`, `imported_symbol_call`,
   `named_limitation_for_static_limit`).
 - `crates/ripr/src/analysis/language/typescript/oracle.rs`:
-  `mock_paths_from_candidates`, unchanged for the advisory limit; rule 8
-  reads mock paths per test file.
+  `mock_paths_from_candidates` projects file-local mock registrations. Rule 8
+  also reads mocks from the governing runner setup. An inherited module
+  matches the changed-line callee by import identity, including resolved
+  aliases; an external package and a relative file with the same basename
+  are distinct. A weak finding retains its verdict and names the substitution
+  when every reached test uses it (#18083).
 - #8569: `crates/ripr/src/analysis/language/typescript/guard_entry_guard.rs`
   reads the enclosing conditions and evaluates literal call inputs;
   `ts_unentered_guard` in `classifier.rs` applies it as a post-ladder rule in

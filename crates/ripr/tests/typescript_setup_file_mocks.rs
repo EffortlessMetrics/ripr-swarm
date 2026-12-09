@@ -213,34 +213,70 @@ fn a_global_package_mock_does_not_limit_an_independent_owner() -> Result<(), Str
 }
 
 #[test]
-fn a_setup_mock_of_the_changed_lines_callee_still_withholds_exposure() -> Result<(), String> {
-    let finding = owner_finding(
-        "changed-fee",
-        &[
-            ("vitest.config.ts", VITEST_CONFIG),
-            (
-                "test/setup.ts",
-                "import { vi } from 'vitest';\nvi.mock('../src/other');\n",
-            ),
-            (
-                "src/other.ts",
-                "export function fee(amount: number) { return amount; }\n",
-            ),
-            (
-                "src/price.ts",
-                "import { fee } from './other';\nexport function price(amount: number) {\n  if (amount > 100) {\n    return fee(amount - 20);\n  }\n  return amount;\n}\n",
-            ),
-            (
-                "test/price.test.ts",
-                "import { it, expect } from 'vitest';\nimport { price } from '../src/price';\nit('discounts', () => { expect(price(150)).toBe(130); });\n",
-            ),
-        ],
-        "src/price.ts",
-        (4, "    return fee(amount - 10);"),
-        "price",
-    )?;
-    assert_eq!(finding.static_limit.as_deref(), Some("mocked_module"));
-    assert_eq!(finding.class, "static_unknown");
+fn a_setup_mock_is_attributed_to_the_changed_lines_actual_callee() -> Result<(), String> {
+    let strong = "expect(price(150)).toBe(130);";
+    for (label, mock, statement, expected, limit) in [
+        (
+            "substituted",
+            "../src/other",
+            strong,
+            "static_unknown",
+            "mocked_module",
+        ),
+        (
+            "substituted-weak",
+            "../src/other",
+            "price(150);",
+            "weakly_exposed",
+            "mocked_module",
+        ),
+        (
+            "package-twin",
+            "other",
+            strong,
+            "exposed",
+            "missing_import_graph",
+        ),
+        (
+            "package-twin-weak",
+            "other",
+            "price(150);",
+            "weakly_exposed",
+            "missing_import_graph",
+        ),
+    ] {
+        let setup = format!("import {{ vi }} from 'vitest';\nvi.mock('{mock}');\n");
+        let test = format!(
+            "import {{ it, expect }} from 'vitest';\nimport {{ price }} from '../src/price';\nit('discounts', () => {{ {statement} }});\n"
+        );
+        let finding = owner_finding(
+            label,
+            &[
+                ("vitest.config.ts", VITEST_CONFIG),
+                ("test/setup.ts", &setup),
+                ("package.json", r#"{"dependencies":{"other":"1.0.0"}}"#),
+                (
+                    "src/other.ts",
+                    "export function fee(amount: number) { return amount; }\n",
+                ),
+                (
+                    "src/price.ts",
+                    "import { fee } from './other';\nexport function price(amount: number) {\n  if (amount > 100) {\n    return fee(amount - 20);\n  }\n  return amount;\n}\n",
+                ),
+                ("test/price.test.ts", &test),
+            ],
+            "src/price.ts",
+            (4, "    return fee(amount - 10);"),
+            "price",
+        )?;
+        assert_eq!(finding.class, expected, "{label}");
+        assert_eq!(finding.static_limit.as_deref(), Some(limit), "{label}");
+        assert_eq!(
+            finding.has_mock_only_observer,
+            limit == "mocked_module",
+            "{label}"
+        );
+    }
     Ok(())
 }
 
