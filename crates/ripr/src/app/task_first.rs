@@ -2778,6 +2778,10 @@ pub(crate) struct RepairStartRefusal {
     /// the by-hand work targets that test, not an existing related test the
     /// edit cage forbids changing.
     pub(crate) edited_test: Option<String>,
+    /// The recorded diff base of the gap-bound attempt that edited
+    /// `edited_test`, when it has one (#17339): the by-hand recheck names it
+    /// instead of a placeholder for the commit before the source change.
+    pub(crate) recheck_base: Option<String>,
     /// What kind of refusal this is; `Unverified` when the gate could not
     /// decide and the start is withheld because it could not be verified.
     pub(crate) kind: RefusalKind,
@@ -2789,6 +2793,7 @@ impl RepairStartRefusal {
             reason,
             related_test: None,
             edited_test: None,
+            recheck_base: None,
             kind: RefusalKind::Unverified,
         }
     }
@@ -2922,6 +2927,7 @@ impl RepairStartGate {
                 reason: format!("{refusal}; rerun the start from the Git top-level"),
                 related_test: None,
                 edited_test: None,
+                recheck_base: None,
                 kind: RefusalKind::Other,
             });
         }
@@ -3041,6 +3047,7 @@ fn check_state(
             reason: format!("{refusal}; rerun the start from the Git top-level"),
             related_test: None,
             edited_test: None,
+            recheck_base: None,
             kind: RefusalKind::Other,
         });
     }
@@ -3289,6 +3296,7 @@ pub(crate) fn repair_start_refusal_for_entry(
         reason,
         related_test,
         edited_test: None,
+        recheck_base: None,
         kind,
     })
 }
@@ -3333,12 +3341,17 @@ pub(crate) fn repair_start_withheld_note(
             };
             // The ended attempt's source change is committed, so a recheck
             // without a base would read only the test edit.
-            let recheck = match refusal.edited_test {
-                Some(_) => format!(
+            let recheck = match (&refusal.edited_test, &refusal.recheck_base) {
+                (Some(_), Some(base)) => format!(
+                    "rerun `ripr check --root {} --base {}`",
+                    shell_arg(root_display),
+                    shell_arg(base)
+                ),
+                (Some(_), None) => format!(
                     "rerun `ripr check --root {} --base <commit before your source change>`",
                     shell_arg(root_display)
                 ),
-                None => recheck,
+                (None, _) => recheck,
             };
             format!(
                 "no new repair attempt is offered for {subject}: {} (the repair eligibility gate behind `ripr repair` and the before phase refuses it). The remaining work is {work}; then {recheck} to re-read the gap",

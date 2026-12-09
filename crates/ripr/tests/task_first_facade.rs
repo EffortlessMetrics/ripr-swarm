@@ -1776,14 +1776,21 @@ fn run_ripr_env(
     args: &[&str],
     envs: &[(&str, &str)],
 ) -> Result<Output, String> {
-    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"));
-    command.current_dir(current_dir).args(args);
+    let mut command = ripr_command(current_dir);
+    command.args(args);
     for (key, value) in envs {
         command.env(key, value);
     }
     command
         .output()
         .map_err(|error| format!("spawn ripr {args:?}: {error}"))
+}
+
+/// The worktree-built CLI binary, run from `current_dir`.
+fn ripr_command(current_dir: &Path) -> std::process::Command {
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"));
+    command.current_dir(current_dir);
+    command
 }
 
 /// Weaken the boundary predicate (`>=` becomes `>`) as an uncommitted
@@ -3922,6 +3929,7 @@ fn unchanged_continue_withholds_the_restart_the_gate_refuses() -> Result<(), Str
 
     let start = run_ripr(root, &["repair", FIXTURE_SEAM, "--root", "."])?;
     assert_exit(&start, 0, "start selected seam");
+    let attempt_id = attempt_id_from_before(&start)?;
     let tests = root.join("tests/pricing.rs");
     let original = std::fs::read_to_string(&tests).map_err(|e| e.to_string())?;
     let weak = FIXTURE_BOUNDARY_TEST.replace(
@@ -3973,7 +3981,86 @@ fn unchanged_continue_withholds_the_restart_the_gate_refuses() -> Result<(), Str
             && !status_text.contains("the oracle of the related test"),
         "{status_text}"
     );
+    // The selected-attempt reading (`status --attempt`, its JSON, and MCP
+    // `ripr_get_repair_attempt`) names the same added test (#17339 review).
+    let added_test_note = |note: &str| {
+        note.contains("strengthening the assertion of the test you added (`tests/pricing.rs`)")
+            && note.contains("--base <commit before your source change>")
+            && !note.contains("the oracle of the related test")
+    };
+    let selected = run_ripr(root, &["status", "--attempt", &attempt_id, "--root", "."])?;
+    assert_exit(&selected, 0, "status --attempt after the ended attempt");
+    let selected_text = stdout_text(&selected);
+    assert!(added_test_note(&selected_text), "{selected_text}");
+    let selected_json = run_ripr(
+        root,
+        &["status", "--attempt", &attempt_id, "--root", ".", "--json"],
+    )?;
+    assert_exit(&selected_json, 0, "status --attempt --json");
+    let report: serde_json::Value = serde_json::from_slice(&selected_json.stdout)
+        .map_err(|error| format!("status --attempt JSON: {error}"))?;
+    let withheld = report["claim_boundary"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+        .filter(|line| line.contains("no new repair attempt is offered"))
+        .collect::<Vec<_>>();
+    assert!(
+        matches!(withheld.as_slice(), [note] if added_test_note(note)),
+        "{report}"
+    );
+    let mcp = mcp_get_repair_attempt(root, &attempt_id)?;
+    let withheld = mcp["limitations"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+        .filter(|line| line.contains("no new repair attempt is offered"))
+        .collect::<Vec<_>>();
+    assert!(
+        matches!(withheld.as_slice(), [note] if added_test_note(note)),
+        "{mcp}"
+    );
     Ok(())
+}
+
+/// One `ripr_get_repair_attempt` call over `ripr mcp --stdio`, returning its
+/// structured content.
+fn mcp_get_repair_attempt(root: &Path, attempt_id: &str) -> Result<serde_json::Value, String> {
+    use std::io::Write as _;
+    let requests = [
+        serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {},
+            "clientInfo": {"name": "task-first-facade", "version": "0"}}}),
+        serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+            "name": "ripr_get_repair_attempt", "arguments": {"attempt_id": attempt_id}}}),
+    ];
+    let mut child = ripr_command(root)
+        .args(["mcp", "--stdio"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("spawn ripr mcp: {error}"))?;
+    {
+        let mut stdin = child.stdin.take().ok_or("mcp stdin")?;
+        for request in &requests {
+            writeln!(stdin, "{request}").map_err(|error| format!("write mcp: {error}"))?;
+        }
+    }
+    let output = child
+        .wait_with_output()
+        .map_err(|error| format!("wait ripr mcp: {error}"))?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    stdout
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find(|reply| reply["id"] == 2)
+        .map(|reply| reply["result"]["structuredContent"].clone())
+        .filter(|content| content.is_object())
+        .ok_or_else(|| format!("no ripr_get_repair_attempt result:\n{stdout}"))
 }
 
 /// Control 4: one current attempt — `ripr continue` advances that exact

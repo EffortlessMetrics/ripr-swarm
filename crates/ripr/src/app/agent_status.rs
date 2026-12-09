@@ -1264,13 +1264,19 @@ fn with_edited_test(
     mut refusal: RepairStartRefusal,
     ended: &[&AgentStatusRepairAttempt],
 ) -> RepairStartRefusal {
-    refusal.edited_test = ended
+    if let Some((edited, attempt)) = ended
         .iter()
         .filter(|attempt| attempt.disposition == "gap_open")
         .find_map(|attempt| match &attempt.receipt {
-            AgentStatusAttemptReceipt::Issued { reading, .. } => reading.test_changed.clone(),
+            AgentStatusAttemptReceipt::Issued { reading, .. } => {
+                reading.test_changed.clone().map(|edited| (edited, attempt))
+            }
             _ => None,
-        });
+        })
+    {
+        refusal.edited_test = Some(edited);
+        refusal.recheck_base = attempt.gap_base.clone();
+    }
     refusal
 }
 
@@ -3311,8 +3317,15 @@ pub(crate) fn selected_attempt_status_reading(
     // #8766: a restart is recommended only when the shared repair gate
     // admits the seam; otherwise status names the by-hand work instead.
     let restart_withheld = if restart_recommended_for(status_class, &view) {
-        gate.check(&manifest.seam_id)
-            .map(|refusal| repair_start_withheld_note(command_root, &manifest.seam_id, &refusal))
+        // #17339: the same edited-test reading the inventory path uses, so
+        // `status --attempt` and MCP name the test this attempt added.
+        gate.check(&manifest.seam_id).map(|refusal| {
+            repair_start_withheld_note(
+                command_root,
+                &manifest.seam_id,
+                &with_edited_test(refusal, &[&view]),
+            )
+        })
     } else {
         None
     };

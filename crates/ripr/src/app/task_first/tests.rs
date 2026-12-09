@@ -1906,6 +1906,7 @@ fn route_not_ready_seam_is_refused_with_the_related_test_named() -> Result<(), S
     // the caged existing test, and the recheck carries an explicit base.
     let ended = RepairStartRefusal {
         edited_test: Some("tests/pricing.rs".to_string()),
+        recheck_base: None,
         ..refusal
     };
     let ended_note = repair_start_withheld_note("/repo", "seam-1", &ended);
@@ -1915,6 +1916,17 @@ fn route_not_ready_seam_is_refused_with_the_related_test_named() -> Result<(), S
             && ended_note.contains("--base <commit before your source change>")
             && !ended_note.contains("at_threshold_runs"),
         "{ended_note}"
+    );
+    // A gap-bound attempt recorded its diff base: the recheck names it.
+    let gap_bound = RepairStartRefusal {
+        recheck_base: Some("abc123".to_string()),
+        ..ended
+    };
+    let gap_note = repair_start_withheld_note("/repo", "seam-1", &gap_bound);
+    assert!(
+        gap_note.contains("ripr check --root /repo --base abc123")
+            && !gap_note.contains("<commit before your source change>"),
+        "{gap_note}"
     );
 
     // An already-gripped seam is refused with the exposed wording and,
@@ -1947,6 +1959,7 @@ fn route_not_ready_seam_is_refused_with_the_related_test_named() -> Result<(), S
         reason: "not a headline repair target".to_string(),
         related_test: None,
         edited_test: None,
+        recheck_base: None,
         kind: RefusalKind::Other,
     };
     let other_note = repair_start_withheld_note("/repo", "seam-3", &other);
@@ -2082,6 +2095,7 @@ fn held_by_uncommitted_target_reads_only_the_held_inline_reason() {
         reason,
         related_test: None,
         edited_test: None,
+        recheck_base: None,
         kind: RefusalKind::Other,
     };
     assert!(refusal(held_inline_reason("src/lib.rs")).held_by_uncommitted_target());

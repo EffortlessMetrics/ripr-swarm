@@ -4823,11 +4823,15 @@ pub(super) struct OpenAttemptEnd {
     restart: Option<String>,
     /// The shell-quoted root the by-hand recheck names.
     root_arg: String,
+    /// The shell-quoted recorded diff base of a gap-bound attempt, which the
+    /// by-hand recheck names when known instead of a placeholder.
+    base_arg: Option<String>,
 }
 
 /// Read status's disposition for the attempt that just finished: `Some` only
 /// when status reads its gap as open, with the same admitted restart status
-/// prints (or none when the gate withholds it).
+/// prints (or none when the gate withholds it). An open attempt with neither
+/// a restart nor a gate-withheld start is not read as withheld.
 fn open_attempt_end(
     report: &app::agent_status::AgentStatusReport,
     attempt_id: &str,
@@ -4837,11 +4841,20 @@ fn open_attempt_end(
         .repair_attempts
         .iter()
         .find(|attempt| attempt.attempt_id == attempt_id && attempt.disposition == "gap_open")?;
+    let restart = if attempt.start_withheld {
+        None
+    } else {
+        Some(attempt.command.clone()?)
+    };
     Some(OpenAttemptEnd {
-        restart: attempt.command.clone(),
+        restart,
         root_arg: crate::agent::loop_commands::shell_arg(&crate::agent::loop_commands::bound_root(
             &root.to_string_lossy(),
         )),
+        base_arg: attempt
+            .gap_base
+            .as_deref()
+            .map(crate::agent::loop_commands::shell_arg),
     })
 }
 
@@ -6098,8 +6111,13 @@ fn repair_receipt_summary_lines(
             // restart nor another `ripr continue` is offered; the gap stays
             // open and the remaining work is by hand.
             None => lines.push(format!(
-                "next: this attempt has ended with the gap still open, and ripr offers no new repair attempt for it, so `ripr continue` has nothing left to run. By hand, make the test you added in `{target}` assert the exact value the changed code produces now at the changed input, then rerun `ripr check --root {} --base <commit before your source change>` to re-read the gap; `ripr status --root {}` says why no new attempt is offered.",
-                ended.root_arg, ended.root_arg
+                "next: this attempt has ended with the gap still open, and ripr offers no new repair attempt for it, so `ripr continue` has nothing left to run. By hand, make the test you added in `{target}` assert the exact value the changed code produces now at the changed input, then rerun `ripr check --root {} --base {}` to re-read the gap; `ripr status --root {}` says why no new attempt is offered.",
+                ended.root_arg,
+                ended
+                    .base_arg
+                    .as_deref()
+                    .unwrap_or("<commit before your source change>"),
+                ended.root_arg
             )),
         }
     } else if text("/status").is_some()
