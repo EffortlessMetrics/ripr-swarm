@@ -1,0 +1,2 @@
+crates/ripr/tests/plus_refused_summary.rs|Command::new|2|plus-refused-summary|#18304: runs the built ripr binary's `check --format repo-exposure-summary-json` and `plus --repo-exposure-summary` over a temp one-commit repository; no network or credential operation.
+crates/ripr/tests/plus_refused_summary.rs|use std::process::Command|1|plus-refused-summary|#18304: imports Command only for the bounded binary invocations described above.
