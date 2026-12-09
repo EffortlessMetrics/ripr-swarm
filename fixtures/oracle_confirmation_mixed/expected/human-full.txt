@@ -2,7 +2,7 @@ ripr static RIPR exposure analysis
 mode: fast
 root: fixtures/oracle_confirmation_mixed/input
 
-Summary: 1 changed behavior(s) checked: 0 exposed, 1 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 1 of 1 finding(s) unsuppressed
+Summary: 1 changed behavior(s) checked: 0 exposed, 0 weakly_exposed, 1 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 1 of 1 finding(s) unsuppressed
 Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
   only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
   (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
@@ -28,25 +28,27 @@ Change type
   gap id (for scripts): gap:rust:src/lib.rs:analyze_diff:call_deletion:call_deletion:record_effect_rows
 
 Static exposure
-  weakly_exposed (warning, confidence 0.92)
+  reachable_unrevealed (warning, confidence 0.79)
 
 Evidence
   - reach yes: Related tests appear to reach analyze_diff: calls_owner_without_observing_effect
   - infection yes: Reachable tests can plausibly activate this changed behavior
   - propagation yes: Changed behavior appears to influence call effect: record_effect(rows)
-  - observation yes: A related test observes a value or effect near the changed behavior
-  - discriminator weak: Strongest oracle does not confirm observation of the changed expression; a weaker assertion cannot supply its confirmation (oracle_confirmation_mixed)
+  - observation no: Related tests were found, but no assertion appears to observe the changed value, error, field, or effect
+  - discriminator no: Related tests contain assertions, but none is established as observing the changed behavior
   - local flow reaches call effect: record_effect(rows) (line 2)
   - related test src/lib.rs:12 calls_owner_without_observing_effect uses no oracle; misses: has no assertion
-  - related test src/lib.rs:17 unrelated_exact_oracle uses strong exact value oracle: assert_eq!(store, expected); unconfirmed: ripr could not confirm that this assertion observes the changed behavior
-  - related test src/lib.rs:17 unrelated_exact_oracle uses weak relational check oracle: assert!(label.contains("record_effect")); misses: assertion too weak to tell the old behavior from the new
+  - related test src/lib.rs:17 unrelated_exact_oracle uses strong exact value oracle: assert_eq!(store, expected); misses: no established call path to the changed code; linked by file location only
+  - related test src/lib.rs:17 unrelated_exact_oracle uses weak relational check oracle: assert!(label.contains("record_effect")); misses
   - source assertion argument value "record_effect" at line 22
 
 Weakness
+  - No detected assertion observes the changed value, error, field, or effect
+  - No relevant oracle was detected
   - No strong discriminator was detected
 
 Next step
-  Strengthen the related assertion so it discriminates the changed behavior
+  Add a meaningful assertion that observes the changed value, branch, error, field, event, or side effect
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/oracle_confirmation_mixed/input --diff <cwd>/fixtures/oracle_confirmation_mixed/diff.patch --mode fast probe:src_lib.rs:call_deletion:ed1574df
