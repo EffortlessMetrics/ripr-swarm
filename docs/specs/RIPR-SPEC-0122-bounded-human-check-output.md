@@ -404,7 +404,9 @@ The same unsupported-reach rule (#15295) also sets the finding's human
 severity and the `State:` words (#15336). Such a finding is a possible gap,
 not a confirmed one: the digest, the full render and the `ripr explain`
 render show a configured `warning` for it as `note` (a configured `off`,
-`info` or `note` is kept), and when it is the selected top gap the
+`info` or `note` is kept). Since #17794 check JSON `severity`, `ripr context`,
+GitHub annotations, SARIF `level` and LSP diagnostics read the same effective
+severity, so no machine or CI surface says `warning` for it. When it is the selected top gap the
 digest's `State:` line reads `a possible test gap (test reach not confirmed)`. The `top_gap` state id and the next action are
 unchanged. The first-run Evidence legend, explicit `--legend` and the
 `--format human-full` `Terms:` line describe both reached buckets as linked
