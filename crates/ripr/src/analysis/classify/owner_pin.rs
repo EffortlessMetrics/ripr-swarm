@@ -3611,6 +3611,12 @@ fn unindexed_inert_fragment(index: &RustIndex, fragment: &Path) -> Option<String
     if !target.starts_with(&canonical_root) {
         return None;
     }
+    // A FIFO named by `include!` would block `open` forever (#18168); an
+    // oversized fragment is refused before it is buffered.
+    let metadata = std::fs::metadata(&target).ok()?;
+    if !metadata.is_file() || metadata.len() > UNINDEXED_MEMBER_SOURCE_BYTES as u64 {
+        return None;
+    }
     let bytes = std::fs::read(&target).ok()?;
     if bytes.len() > UNINDEXED_MEMBER_SOURCE_BYTES {
         return None;
@@ -5209,7 +5215,7 @@ fn own_scope_manifests_defeat_names(
         return true;
     };
     let read = |directory: &str| {
-        std::fs::read_to_string(workspace.join(directory).join("Cargo.toml")).ok()
+        crate::bounded_input::read_metadata_toml(workspace.join(directory).join("Cargo.toml")).ok()
     };
     let renames = |text: &str| {
         text.match_indices("package").any(|(at, _)| {
