@@ -171,6 +171,9 @@ fn generated_workflow_smoke_fixture() -> GeneratedWorkflowSmokeFixture<'static> 
             "Capture existing RIPR inline comments",
             "Publish RIPR summary comment",
             "Publish RIPR inline comments",
+            // #17655: a read-only token makes a publish step fail behind
+            // continue-on-error, so this step names the cause.
+            "Explain failed RIPR comment publish",
             "Add RIPR advisory summary",
             "Upload RIPR report artifacts",
             // Upload infra is not analysis authority (#2009 review): a
@@ -4155,6 +4158,37 @@ fn init_generated_github_workflow_matches_smoke_fixture() -> Result<(), String> 
         explain.contains("Usual causes include")
             && explain.contains("log of the failed upload step"),
         "the warning must hedge the cause and point at the failed step's log: {explain}"
+    );
+    // #17655: a read-only `pull-requests` token fails a publish step with a
+    // bare HTTP 403 behind continue-on-error. The explanation fires on the
+    // publish steps' own outcome, names the permission and the switches.
+    for (step, id) in [
+        ("Publish RIPR summary comment", "id: summary_comment"),
+        ("Publish RIPR inline comments", "id: inline_comments"),
+    ] {
+        assert!(
+            workflow_step(&workflow, step).contains(id),
+            "`{step}` needs `{id}`"
+        );
+    }
+    let explain_comments = workflow_step(&workflow, "Explain failed RIPR comment publish");
+    assert!(
+        explain_comments.contains(
+            "if: always() && (steps.summary_comment.outcome == 'failure' || steps.inline_comments.outcome == 'failure')\n"
+        ),
+        "{explain_comments}"
+    );
+    assert!(
+        explain_comments.contains("continue-on-error: true"),
+        "{explain_comments}"
+    );
+    assert!(
+        explain_comments.contains("::warning title=RIPR comment publish failed::")
+            && explain_comments.contains("pull-requests: write")
+            && explain_comments.contains("RIPR_SUMMARY_COMMENT repository variable to false")
+            && explain_comments.contains("keep RIPR_COMMENT_MODE off")
+            && explain_comments.contains("forks and Dependabot never write"),
+        "{explain_comments}"
     );
     // The SARIF renders stay gated by RIPR_UPLOAD_SARIF inside the packet.
     assert!(packet.contains("--format sarif"));
