@@ -42,12 +42,16 @@ const BOUNDARY_REASON: &str = "passes `amount` the result of a call";
 
 /// Findings for the changed predicate, with the test body as `body`.
 fn predicate_finding(body: &str) -> Result<Value, String> {
+    predicate_finding_with(LIB, body)
+}
+
+fn predicate_finding_with(lib: &str, body: &str) -> Result<Value, String> {
     let scratch = Scratch::create()?;
     let write = |path: &str, text: &str| {
         std::fs::write(scratch.0.join(path), text).map_err(|error| error.to_string())
     };
     write("Cargo.toml", MANIFEST)?;
-    write("src/lib.rs", LIB)?;
+    write("src/lib.rs", lib)?;
     write(
         "tests/api.rs",
         &format!(
@@ -131,4 +135,23 @@ fn unparsable_owner_call_stays_unresolved_not_call_built() -> Result<(), String>
     // be parsed: neither names a call-built input.
     assert_call_built("    assert_eq!(score(big()), 25);", false)?;
     assert_call_built("    assert_eq!(scorer.score(big(, 25);", false)
+}
+
+#[test]
+fn lifetime_self_receiver_and_turbofish_controls() -> Result<(), String> {
+    // `&'a self` still takes the receiver as UFCS argument 0, so a call-built
+    // receiver alone is not the compared input.
+    let lifetime = LIB.replace("pub fn score(&self,", "pub fn score<'a>(&'a self,");
+    let finding = predicate_finding_with(
+        &lifetime,
+        "    assert_eq!(Scorer::score(&Scorer::default_for(big()), x), 25);",
+    )?;
+    assert!(!names_call_built_input(&finding), "{finding}");
+    let finding = predicate_finding_with(
+        &lifetime,
+        "    assert_eq!(Scorer::score(&scorer, big()), 25);",
+    )?;
+    assert!(names_call_built_input(&finding), "{finding}");
+    // A turbofish spelling is not located: unresolved, not call-built.
+    assert_call_built("    assert_eq!(scorer.score::<>(big()), 25);", false)
 }

@@ -4516,6 +4516,13 @@ fn owner_takes_self_receiver(owner: &FunctionSummary) -> bool {
         .is_some_and(|first| {
             let first = first.trim();
             let first = first.strip_prefix('&').unwrap_or(first).trim_start();
+            // `&'a self` / `&'a mut self`: step past the lifetime.
+            let first = match first.strip_prefix('\'') {
+                Some(rest) => rest
+                    .trim_start_matches(|ch: char| ch == '_' || ch.is_ascii_alphanumeric())
+                    .trim_start(),
+                None => first,
+            };
             let first = first.strip_prefix("mut ").unwrap_or(first).trim_start();
             first == "self" || first.starts_with("self:")
         })
