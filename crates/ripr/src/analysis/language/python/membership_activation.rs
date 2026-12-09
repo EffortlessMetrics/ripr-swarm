@@ -44,20 +44,24 @@
 //!
 //! A computed subject (`value % 100 in (11, 12, 13)`; #18094) engages when
 //! the expression is arithmetic (`+ - * // %`, unary minus, a call) and names
-//! exactly one owner parameter. Integer arithmetic of that parameter with
+//! an owner parameter; one that reads several parameters withholds credit too.
+//! Integer arithmetic of that parameter with
 //! integer literals (`p % N`, `p // N`, `p + N`, `p - N`, `p * N`, `abs(p)`,
 //! nested) is evaluated with Python semantics (floor division and modulo, so
 //! a negative input floors); a row hits an altered member only when its
-//! literal input evaluates through the expression to that member. Any other
+//! literal input evaluates through the expression to that member. An integer
+//! spelling is exact; a float spelling places only an integral value of at
+//! most 2^53 whose evaluation stays within it. Any other
 //! expression of the parameter (`len(p)`, `p ** 2`, a divisor of zero, a
 //! constant name) places no input, so every altered member is missing and
-//! credit is withheld. The parameter must be unrebound before the
+//! credit is withheld, with a reason that ripr could not evaluate the operand.
+//! The parameter must be unrebound before the
 //! comparison: a normalization or any other rebinding places no input.
 //!
 //! Not engaged, so the existing verdict stands: a whole-collection
 //! replacement with nothing else changed, a non-literal or computed display,
 //! a subject that is not a parameter, one of the transforms above or an
-//! arithmetic expression of exactly one parameter (an alias, `self.attr`,
+//! arithmetic expression of no owner parameter (an alias, `self.attr`,
 //! `cfg["key"]`), a source that does not parse, and a `match` arm.
 
 use super::PythonOwner;
@@ -164,15 +168,19 @@ enum ArithOp {
 
 impl Arith {
     /// The value for `parameter = input`, or None when any other name is
-    /// read, the divisor is zero or the result overflows.
-    fn eval(&self, parameter: &str, input: i128) -> Option<i128> {
-        match self {
+    /// read, the divisor is zero, the result overflows or a step exceeds
+    /// `bound` in magnitude.
+    fn eval(&self, parameter: &str, input: i128, bound: i128) -> Option<i128> {
+        let value = match self {
             Arith::Name(name) => (name == parameter).then_some(input),
             Arith::Literal(value) => Some(*value),
-            Arith::Negate(inner) => inner.eval(parameter, input)?.checked_neg(),
-            Arith::Abs(inner) => inner.eval(parameter, input)?.checked_abs(),
+            Arith::Negate(inner) => inner.eval(parameter, input, bound)?.checked_neg(),
+            Arith::Abs(inner) => inner.eval(parameter, input, bound)?.checked_abs(),
             Arith::Binary(op, left, right) => {
-                let (left, right) = (left.eval(parameter, input)?, right.eval(parameter, input)?);
+                let (left, right) = (
+                    left.eval(parameter, input, bound)?,
+                    right.eval(parameter, input, bound)?,
+                );
                 match op {
                     ArithOp::Add => left.checked_add(right),
                     ArithOp::Sub => left.checked_sub(right),
@@ -197,6 +205,21 @@ impl Arith {
                         }
                     }
                 }
+            }
+        };
+        // A step past `bound` is not exact in the input's own type (a float
+        // input rounds above 2^53), so it places nothing.
+        value.filter(|value| value.unsigned_abs() <= bound.unsigned_abs())
+    }
+
+    /// Whether every name this arithmetic reads is `parameter`.
+    fn reads_only(&self, parameter: &str) -> bool {
+        match self {
+            Arith::Name(name) => name == parameter,
+            Arith::Literal(_) => true,
+            Arith::Negate(inner) | Arith::Abs(inner) => inner.reads_only(parameter),
+            Arith::Binary(_, left, right) => {
+                left.reads_only(parameter) && right.reads_only(parameter)
             }
         }
     }
@@ -441,7 +464,16 @@ fn member_gap(
 ) -> Option<PythonBoundaryEvidence> {
     let (old_resolved, new_resolved);
     let (old, new) = if new.transform == Transform::Computed {
-        let parameter = computed_parameter(owner, new)?;
+        let parameter = match computed_parameter(owner, new) {
+            ComputedParameter::None => return None,
+            ComputedParameter::One(parameter) => parameter,
+            // Several parameters feed the operand: the rule cannot place an
+            // input on it, so credit is withheld.
+            ComputedParameter::Several => {
+                let readable = readable_altered(&old.members, &new.members);
+                return Some(unevaluable_gap(new, readable.first()));
+            }
+        };
         old_resolved = Site {
             parameter: parameter.clone(),
             ..old.clone()
@@ -478,6 +510,17 @@ fn member_gap(
                 "a member of the collection is not a scalar literal static evidence reads, so no test input is placed on the altered members"
             },
         ));
+    }
+    if new.transform == Transform::Computed
+        && !new
+            .arith
+            .as_ref()
+            .is_some_and(|arith| arith.reads_only(subject))
+    {
+        // An operand the rule cannot evaluate (`len(p)`, `p ** 2`, a module
+        // constant): no input is placed, so credit is withheld (#18094).
+        let readable = readable_altered(&old.members, &new.members);
+        return Some(unevaluable_gap(new, readable.first()));
     }
     let altered = altered_members(&old.members, &new.members)?;
     let rebinding = subject_rebinding(owner, owner_source, new.lines.0 - 1, subject)?;
@@ -544,17 +587,54 @@ fn member_gap(
     })
 }
 
-/// The one owner parameter a computed subject reads; None when it reads no
-/// parameter or several (the rule does not engage).
-fn computed_parameter(owner: &PythonOwner, site: &Site) -> Option<String> {
+/// The owner parameters a computed subject reads.
+enum ComputedParameter {
+    None,
+    One(String),
+    Several,
+}
+
+fn computed_parameter(owner: &PythonOwner, site: &Site) -> ComputedParameter {
     let mut readable = site.parameter.split(',').filter(|name| {
         owner
             .parameters
             .iter()
             .any(|parameter| parameter.name == *name)
     });
-    let first = readable.next()?;
-    readable.next().is_none().then(|| first.to_string())
+    let Some(first) = readable.next() else {
+        return ComputedParameter::None;
+    };
+    if readable.next().is_some() {
+        ComputedParameter::Several
+    } else {
+        ComputedParameter::One(first.to_string())
+    }
+}
+
+/// The gap for a computed operand the rule cannot evaluate: it names the
+/// altered member without claiming an input evaluates to it.
+fn unevaluable_gap(site: &Site, first: Option<&Member>) -> PythonBoundaryEvidence {
+    let subject = subject_text(site);
+    let operator = if site.negated { "not in" } else { "in" };
+    let reach = first.map_or_else(
+        || "any of the altered members".to_string(),
+        |member| member.text.clone(),
+    );
+    PythonBoundaryEvidence {
+        activation: BoundaryActivation::Missing,
+        observed_calls: Default::default(),
+        discriminator: first.map(|member| format!("{subject} == {}", member.text)),
+        observed_values: Vec::new(),
+        reason: format!(
+            "The edit changes the members of a literal `{subject} {operator}` collection, and ripr cannot evaluate `{subject}` for the tested inputs, so it cannot tell whether any reaches {reach}{}",
+            first
+                .map(|member| format!(
+                    ". Add a test case for which `{subject}` equals {}",
+                    member.text
+                ))
+                .unwrap_or_default()
+        ),
+    }
 }
 
 /// A gap that withholds `exposed` without reading rows, naming `first` as
@@ -985,10 +1065,10 @@ fn row_hits(row: &CallRow, member: &Member, old: &Site, new: &Site, rebinding: R
         else {
             return false;
         };
-        let Some(input) = text.parse::<i128>().ok() else {
+        let Some((input, bound)) = exact_input(&binding.value, text) else {
             return false;
         };
-        let Some(computed) = arith.eval(&new.parameter, input) else {
+        let Some(computed) = arith.eval(&new.parameter, input, bound) else {
             return false;
         };
         Scalar::Number(computed.to_string())
@@ -1033,6 +1113,22 @@ fn row_hits(row: &CallRow, member: &Member, old: &Site, new: &Site, rebinding: R
             .any(|m| m.value.as_ref() == Some(&value))
     };
     member.value.as_ref() == Some(&value) && holds(old) != holds(new)
+}
+
+/// The integer a call input places and the magnitude every evaluation step
+/// must stay within. An integer spelling is exact; a float spelling counts
+/// only when integral and at most 2^53 (every integer up to there is a
+/// double), and then its arithmetic must stay within 2^53 too.
+fn exact_input(raw: &str, canonical: &str) -> Option<(i128, i128)> {
+    const FLOAT_EXACT: i128 = 1 << 53;
+    let input = canonical.parse::<i128>().ok()?;
+    let raw = raw.trim();
+    if !raw.contains('.') {
+        return Some((input, i128::MAX));
+    }
+    let float = raw.parse::<f64>().ok()?;
+    (float.is_finite() && float.fract() == 0.0 && input.abs() <= FLOAT_EXACT)
+        .then_some((input, FLOAT_EXACT))
 }
 
 /// Whether `transform` maps the ASCII string `content` to itself.

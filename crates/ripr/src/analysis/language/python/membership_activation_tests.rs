@@ -639,13 +639,102 @@ fn an_unevaluable_computed_operand_withholds_credit() -> Result<(), String> {
     Ok(())
 }
 
+/// The whole finding as text, to read the reason wording.
+fn finding_text(finding: &Finding) -> String {
+    format!("{finding:?}")
+}
+
 #[test]
-fn a_computed_operand_over_two_parameters_does_not_engage() -> Result<(), String> {
-    // Not one owner parameter: the existing verdict stands, no discriminator.
-    let owner = "def f(value, step):\n    if value % step in (11, 12, 13):\n        return True\n    return False\n";
-    let old = "    if value % step in (11, 12):";
-    let body = "from src.conv import f\n\n\ndef test_f():\n    assert f(13, 100) is True\n";
-    let finding = finding_at(owner, 2, old, body)?;
-    assert!(discriminators(&finding).is_empty(), "{finding:?}");
+fn a_computed_operand_over_two_parameters_withholds_credit() -> Result<(), String> {
+    // #18094 review: several parameters feed the operand, so no input is
+    // placed on it; a row passing the added member's own value must not
+    // credit the edit, and the altered member is named.
+    for (expr, args) in [
+        ("value % step", "13, 100"),
+        ("(value + step) % 100", "13, 0"),
+        ("(value + step) % 100", "6, 7"),
+    ] {
+        let owner = format!(
+            "def f(value, step):\n    if {expr} in (11, 12, 13):\n        return True\n    return False\n"
+        );
+        let old = format!("    if {expr} in (11, 12):");
+        let body =
+            format!("from src.conv import f\n\n\ndef test_f():\n    assert f({args}) is True\n");
+        let finding = finding_at(&owner, 2, &old, &body)?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{expr}");
+        assert_eq!(
+            discriminators(&finding),
+            vec![format!("{} == 13", expr.replace(' ', ""))],
+            "{expr}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn an_unevaluable_operand_reason_says_it_could_not_be_evaluated() -> Result<(), String> {
+    for (expr, params) in [
+        ("len(value)", "value"),
+        ("value & 3", "value"),
+        ("value ** 2", "value"),
+        ("value / 2", "value"),
+        ("int(value) % 10", "value"),
+        ("value % MOD", "value"),
+        ("(value + step) % 100", "value, step"),
+    ] {
+        let owner = format!(
+            "def f({params}):\n    if {expr} in (11, 12, 13):\n        return True\n    return False\n"
+        );
+        let old = format!("    if {expr} in (11, 12):");
+        let call = if params == "value" { "13" } else { "13, 0" };
+        let body =
+            format!("from src.conv import f\n\n\ndef test_f():\n    assert f({call}) is True\n");
+        let finding = finding_at(&owner, 2, &old, &body)?;
+        let text = finding_text(&finding);
+        let compact = expr.replace(' ', "");
+        assert!(
+            text.contains(&format!(
+                "ripr cannot evaluate `{compact}` for the tested inputs"
+            )),
+            "{expr}: {text}"
+        );
+        assert!(!text.contains("a value that evaluates to it"), "{expr}");
+        assert!(text.contains(&format!("{compact} == 13")), "{expr}");
+    }
+    // An evaluable operand keeps the evaluated-input wording.
+    let finding = finding_at(ORDINAL, 2, ORDINAL_OLD, &ordinal_tests(&["1", "22"]))?;
+    assert!(
+        finding_text(&finding).contains("a value that evaluates to it"),
+        "{finding:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_float_input_places_only_an_exactly_representable_integer() -> Result<(), String> {
+    let owner = "def f(value):\n    if value % 100 in (91, 92, 93):\n        return True\n    return False\n";
+    let old = "    if value % 100 in (91, 92):";
+    let body = |input: &str| {
+        format!("from src.conv import f\n\n\ndef test_f():\n    assert f({input}) is True\n")
+    };
+    // 9007199254740993.0 is the double ...992 (92), not ...993 (93).
+    assert_eq!(
+        class_at(owner, 2, old, &body("9007199254740993.0"))?,
+        ExposureClass::WeaklyExposed
+    );
+    // An exactly representable float at or below 2^53 still places.
+    assert_eq!(
+        class_at(owner, 2, old, &body("9007199254740893.0"))?,
+        ExposureClass::Exposed
+    );
+    assert_eq!(
+        class_at(owner, 2, old, &body("93.0"))?,
+        ExposureClass::Exposed
+    );
+    // An integer spelling above 2^53 stays exact.
+    assert_eq!(
+        class_at(owner, 2, old, &body("9007199254740993"))?,
+        ExposureClass::Exposed
+    );
     Ok(())
 }
