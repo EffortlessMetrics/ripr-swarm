@@ -38,6 +38,36 @@ fn classify_finding_with_delta(
     test_source: &str,
     sole_line_replacement: bool,
 ) -> Result<crate::domain::Finding, String> {
+    classify_finding_with_source(
+        owner,
+        line,
+        old_line,
+        test_source,
+        sole_line_replacement,
+        None,
+    )
+}
+
+/// Classifies with the owner module's text available, as the workspace pass
+/// supplies it, for gates that read the owner's source (#17850).
+fn classify_with_owner_source(
+    owner: &str,
+    line: usize,
+    old_line: &str,
+    test_source: &str,
+) -> Result<ExposureClass, String> {
+    classify_finding_with_source(owner, line, old_line, test_source, false, Some(owner))
+        .map(|finding| finding.class)
+}
+
+fn classify_finding_with_source(
+    owner: &str,
+    line: usize,
+    old_line: &str,
+    test_source: &str,
+    sole_line_replacement: bool,
+    owner_source: Option<&str>,
+) -> Result<crate::domain::Finding, String> {
     let mut owners = extract_owners(Path::new(OWNER_FILE), owner);
     // The workspace pass fills the star-export fact from the module source.
     reexports::apply_package_reexports(
@@ -61,7 +91,7 @@ fn classify_finding_with_delta(
             sole_line_replacement,
             ..Default::default()
         },
-        None,
+        owner_source,
     )
     .ok_or_else(|| "changed line should classify".to_string())
 }
@@ -2904,12 +2934,12 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
         format!("{off_boundary}\n\ndef test_zero():\n    assert Config(retries=0).retries == 0\n");
     for (owner, line) in [(dataclass, 9), (init, 4)] {
         assert_eq!(
-            classify(owner, line, old, &test_module(imports, off_boundary))?,
+            classify_with_owner_source(owner, line, old, &test_module(imports, off_boundary))?,
             ExposureClass::WeaklyExposed,
             "{owner}"
         );
         assert_eq!(
-            classify(owner, line, old, &test_module(imports, &on_boundary))?,
+            classify_with_owner_source(owner, line, old, &test_module(imports, &on_boundary))?,
             ExposureClass::Exposed,
             "{owner}"
         );
