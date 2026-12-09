@@ -306,8 +306,8 @@ such a pulled-in file. It does so only when all of these hold:
   control file changed;
 - no changed path lies under `policy/`, and no `Cargo.toml` changed (a
   member manifest can change the features a dependent compiles with);
-- no workspace package is a procedural-macro crate, and no changed Rust file
-  declares `#[macro_export]` or a procedural macro in code, in the working
+- no workspace package is a procedural-macro crate, and no changed Rust
+  source (`.rs`, or an `.inc`/`.in` file `include!` may splice in) declares `#[macro_export]` or a procedural macro in code, in the working
   tree or at the merge base, nor is unreadable in both (a dependent's tests
   could expand it);
 - the workspace package graph is known.
@@ -331,8 +331,9 @@ files are scanned in turn; a `#[path]` (plain, raw-string or inside `cfg_attr`) 
 every inline-module nesting depth, and a package is reached when one of its
 files cannot be read or holds an `include!` or `#[path]` whose argument is not
 a plain string literal (`include!(concat!(..))`, a macro metavariable, an
-escaped literal), or when its manifest's `[package]` `build` or a target
-table's `path` climbs out of its directory. Directories named `target`,
+escaped literal), or when a quoted value outside its manifest's dependency,
+`patch` and `replace` tables has a `..` component or is absolute (a target or
+build-script path may leave the package). Directories named `target`,
 hidden directories and symbolic links are not scanned; no workspace package
 compiles from them. Over-reaching only costs a
 build. Hosted `ci-policy` and the standalone `cargo xtask check-file-policy`

@@ -116,27 +116,33 @@ fn external_reach(root: &Path, package_root: &str) -> Option<BTreeSet<String>> {
     Some(directories)
 }
 
-/// Whether a target table (`[lib]`, `[[bin]]`, `[[test]]`, `[[bench]]`,
-/// `[[example]]`) or `[package]`'s `build` names a path that climbs out of the
-/// package directory. Read line by line; a dependency's `path` does not count.
+/// Whether the manifest may name a target or build-script path outside the
+/// package directory. Every line outside a dependency, `patch` or `replace`
+/// table counts, whatever its key or shape (`[lib]`, `lib.path`, an inline
+/// `[[bin]]` table): a quoted value with a `..` component or an absolute path
+/// makes it so. Over-reading only costs a build.
 fn manifest_targets_leave_package(manifest: &str) -> bool {
-    let mut in_target = false;
+    let mut in_dependencies = false;
     for line in manifest.lines() {
-        let line = line.trim();
-        if line.starts_with('[') {
-            in_target = matches!(
-                line,
-                "[package]" | "[lib]" | "[[bin]]" | "[[test]]" | "[[bench]]" | "[[example]]"
-            );
+        let compact: String = line.chars().filter(|c| !c.is_whitespace()).collect();
+        if compact.starts_with('[') {
+            let header = compact.split(']').next().unwrap_or_default();
+            in_dependencies = header.contains("dependencies")
+                || header.starts_with("[patch")
+                || header.starts_with("[replace");
             continue;
         }
-        let Some((key, value)) = line.split_once('=') else {
+        if in_dependencies {
             continue;
+        }
+        let leaves = |value: &str| {
+            value.starts_with('/')
+                || value.starts_with('\\')
+                || value.get(1..2) == Some(":")
+                || value.split(['/', '\\']).any(|component| component == "..")
         };
-        if in_target
-            && matches!(key.trim(), "path" | "build")
-            && value.trim().trim_matches(['"', '\'']).starts_with("..")
-        {
+        let quoted = line.split(['"', '\'']).skip(1).step_by(2).any(leaves);
+        if quoted {
             return true;
         }
     }
@@ -769,8 +775,17 @@ mod tests {
         ] {
             assert!(manifest_targets_leave_package(manifest), "{manifest}");
         }
+        for manifest in [
+            "[lib] # shared\npath = \"../shared/lib.rs\"\n",
+            "[ lib ]\npath = \"src/../../x.rs\"\n",
+            "lib = { path = \"./../x.rs\" }\n",
+            "bin = [{ name = \"b\", path = \"/abs/b.rs\" }]\n",
+            "[target.'cfg(unix)'.dependencies]\nx = { path = \"../x\" }\n[[bin]]\npath = \"../b.rs\"\n",
+        ] {
+            assert!(manifest_targets_leave_package(manifest), "{manifest}");
+        }
         assert!(!manifest_targets_leave_package(
-            "[lib]\npath = \"src/lib.rs\"\n[dependencies]\nother = { path = \"../other\" }\n[dependencies.x]\npath = \"../x\"\n"
+            "[lib]\npath = \"src/lib.rs\"\n[dependencies]\nother = { path = \"../other\" }\n[dependencies.x]\npath = \"../x\"\n[target.'cfg(unix)'.dev-dependencies]\ny = { path = \"../y\" }\n[patch.crates-io]\nz = { path = \"../z\" }\n"
         ));
     }
 }

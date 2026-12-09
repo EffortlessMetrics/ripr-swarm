@@ -1096,7 +1096,7 @@ fn unreached_coverage_packages(
         || roots.iter().any(|package| package.proc_macro)
         || paths
             .iter()
-            .any(|path| path.ends_with(".rs") && may_change_exported_macro(root, merge_base, path))
+            .any(|path| may_change_exported_macro(root, merge_base, path))
     {
         return Vec::new();
     }
@@ -1110,10 +1110,18 @@ fn unreached_coverage_packages(
     crate::covered_by_reach::unreached_packages(root, &paths, &packages)
 }
 
-/// Whether the changed Rust file `path` defines an exported macro now or at
-/// the merge base, so removing one counts too. A file readable in neither
+/// Whether the changed Rust source `path` (`.rs`, or an `.inc`/`.in` file
+/// `include!` may splice in) defines an exported macro now or at the merge
+/// base, so removing one counts too. A file readable in neither
 /// place may have, so it counts as well.
 fn may_change_exported_macro(root: &Path, merge_base: Option<&str>, path: &str) -> bool {
+    // `include!` can splice in any file; these are the Rust-source shapes.
+    if ![".rs", ".inc", ".in"]
+        .iter()
+        .any(|extension| path.ends_with(extension))
+    {
+        return false;
+    }
     let current = fs::read_to_string(root.join(path)).ok();
     let base = merge_base.and_then(|base| {
         git_text(
@@ -2455,6 +2463,29 @@ mod tests {
         require(
             unreached(&a_only, &[]).is_empty(),
             "an unknown package graph leaves nothing unreached",
+        )?;
+        // A macro removed since the merge base still counts.
+        fixture.write(
+            "crates/a/src/removed.rs",
+            "#[macro_export]\nmacro_rules! gone { () => {} }\n",
+        )?;
+        fixture.git(&["add", "-A"])?;
+        fixture.git(&["commit", "-q", "-m", "base"])?;
+        let base = fixture.git_text(&["rev-parse", "HEAD"])?;
+        fixture.write("crates/a/src/removed.rs", "pub fn kept() {}\n")?;
+        let removed = single_path_change_set("crates/a/src/removed.rs", None, true);
+        let with_base = |base: Option<&str>| {
+            unreached_coverage_packages(
+                &root,
+                base,
+                &removed,
+                &build_impact_plan(&removed, &roots),
+                &roots,
+            )
+        };
+        require(
+            with_base(None) == ["b"] && with_base(Some(base.trim())).is_empty(),
+            "a macro removed since the merge base leaves nothing unreached",
         )?;
         let mut with_proc_macro = roots.to_vec();
         with_proc_macro[0].proc_macro = true;
