@@ -1251,3 +1251,60 @@ fn ambiguous_name_only_test_dual_layout_is_not_an_evidence_root() -> Result<(), 
     std::fs::remove_dir_all(root).map_err(|error| error.to_string())?;
     std::fs::remove_dir_all(sole_file).map_err(|error| error.to_string())
 }
+
+/// #17734: the cache-key text names each resolved link, where it lands and
+/// what kind of target it is, and nothing for a workspace without links.
+#[cfg(unix)]
+#[test]
+fn symlink_identity_follows_each_link_and_its_target() -> Result<(), String> {
+    let root = fixture(
+        "symlink-identity",
+        &[
+            ("Cargo.toml", MANIFEST),
+            ("src/lib.rs", ""),
+            ("docs/notes.txt", ""),
+            ("docs/more/notes.txt", ""),
+            ("target/debug/out.txt", ""),
+        ],
+    )?;
+    let link = |name: &str, target: &str| {
+        let path = root.join(name);
+        let _ = std::fs::remove_file(&path);
+        std::os::unix::fs::symlink(root.join(target), &path).map_err(|error| error.to_string())
+    };
+    let none = workspace_symlink_identity(&root);
+    link("alias", "docs")?;
+    let docs = workspace_symlink_identity(&root);
+    link("alias", "docs/more")?;
+    let retargeted = workspace_symlink_identity(&root);
+    link("alias", "docs/notes.txt")?;
+    let file = workspace_symlink_identity(&root);
+    link("alias", "docs")?;
+    let back = workspace_symlink_identity(&root);
+    link("other", "docs")?;
+    let moved_only = {
+        std::fs::remove_file(root.join("alias")).map_err(|error| error.to_string())?;
+        workspace_symlink_identity(&root)
+    };
+    // Build output is listed too: the manifest inventory reads it.
+    link("target/debug/latest", "docs")?;
+    let in_target = workspace_symlink_identity(&root);
+    std::fs::remove_file(root.join("other")).map_err(|error| error.to_string())?;
+    std::fs::remove_file(root.join("target/debug/latest")).map_err(|error| error.to_string())?;
+    link("dangling", "missing")?;
+    let dangling = workspace_symlink_identity(&root);
+    let _ = std::fs::remove_dir_all(&root);
+
+    assert_eq!(none, None);
+    assert_eq!(dangling, None, "a dangling link aliases nothing");
+    assert_eq!(docs.as_deref(), Some("alias\0in\0docs\0dir"));
+    assert_eq!(retargeted.as_deref(), Some("alias\0in\0docs/more\0dir"));
+    assert_eq!(file.as_deref(), Some("alias\0in\0docs/notes.txt\0file"));
+    assert_eq!(back, docs);
+    assert_eq!(moved_only.as_deref(), Some("other\0in\0docs\0dir"));
+    assert_eq!(
+        in_target.as_deref(),
+        Some("other\0in\0docs\0dir\ntarget/debug/latest\0in\0docs\0dir")
+    );
+    Ok(())
+}

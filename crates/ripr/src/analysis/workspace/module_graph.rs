@@ -419,6 +419,8 @@ struct WorkspaceListing {
     manifest_dirs: Vec<PathBuf>,
     /// Canonical targets of every symlink in the workspace.
     symlink_targets: Vec<PathBuf>,
+    /// Where each of those symlinks sits, in the same order.
+    symlink_paths: Vec<PathBuf>,
 }
 
 /// Complete manifest-directory inventory for negative target-identity checks.
@@ -433,6 +435,50 @@ pub(crate) fn target_manifest_directories(workspace_root: &Path) -> Option<Vec<P
         .symlink_targets
         .is_empty()
         .then_some(listing.manifest_dirs)
+}
+
+/// The symlinks the bounded listings read, as text for the analysis cache
+/// key (#17734): `None` for a complete listing without symlinks, so such a
+/// workspace keeps its key.
+///
+/// [`target_manifest_directories`], [`covered_rust_source_manifest_dirs`],
+/// [`standalone_packages_have_no_source_aliases`] and the orphan reach all
+/// answer by the symlinks a listing finds, and a link can appear, go or be
+/// retargeted with no listed file changing. This reads the widest of those
+/// listings (build output included). Each resolved link contributes its
+/// root-relative path, its canonical target (root-relative when inside the
+/// root) and whether that target is a directory. A dangling link aliases
+/// nothing and contributes nothing, as in the listings. An incomplete
+/// listing is its own state: it leaves every such answer unknown whatever
+/// the links are.
+pub(crate) fn workspace_symlink_identity(workspace_root: &Path) -> Option<String> {
+    let Some(listing) = list_workspace_including_targets(workspace_root, true) else {
+        return Some("incomplete".to_string());
+    };
+    if listing.symlink_paths.is_empty() {
+        return None;
+    }
+    let lexical_root = lexical(&normalize(workspace_root));
+    let canonical_root = std::fs::canonicalize(workspace_root).ok();
+    let spell = |path: &Path| path.to_string_lossy().replace('\\', "/");
+    let mut lines: Vec<String> = listing
+        .symlink_paths
+        .iter()
+        .zip(&listing.symlink_targets)
+        .map(|(link, target)| {
+            let link = link.strip_prefix(&lexical_root).unwrap_or(link);
+            let inside = canonical_root
+                .as_deref()
+                .and_then(|root| target.strip_prefix(root).ok());
+            let kind = if target.is_dir() { "dir" } else { "file" };
+            match inside {
+                Some(relative) => format!("{}\0in\0{}\0{kind}", spell(link), spell(relative)),
+                None => format!("{}\0out\0{}\0{kind}", spell(link), spell(target)),
+            }
+        })
+        .collect();
+    lines.sort();
+    Some(lines.join("\n"))
 }
 
 /// Manifest directories in the requested Cargo workspaces when the bounded
@@ -519,6 +565,7 @@ fn list_workspace_from(
         rust_files: Vec::new(),
         manifest_dirs: Vec::new(),
         symlink_targets: Vec::new(),
+        symlink_paths: Vec::new(),
     };
     let mut visited_entries = 0usize;
     while let Some(dir) = pending.pop() {
@@ -543,6 +590,7 @@ fn list_workspace_from(
                 // A dangling link aliases nothing.
                 if let Ok(target) = std::fs::canonicalize(&path) {
                     listing.symlink_targets.push(target);
+                    listing.symlink_paths.push(lexical(&normalize(&path)));
                 }
             } else if file_type.is_dir() {
                 if !escaping_scan_skips(&path) || (include_targets && entry.file_name() != ".git") {
