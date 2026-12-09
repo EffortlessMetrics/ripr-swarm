@@ -1,14 +1,11 @@
 //! Represent an actionable gap or recovery and project it into a start-here packet.
 
 use super::STATIC_EVIDENCE_BOUNDARY;
-use super::ledger_selection::regenerate_gap_ledger_command;
-use super::options::FirstPrOptions;
 use crate::domain::CommandSpec;
 use crate::output::start_here_state::{
     START_HERE_PREVIEW_LIMITED, normalize_start_here_output_state,
 };
-use serde_json::{Map, Value, json};
-use std::path::Path;
+use serde_json::{Value, json};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum Selection {
@@ -102,81 +99,6 @@ impl Selection {
             Self::Blocked { message, .. } => Some(message.clone()),
             Self::TopGap(_) | Self::NoAction { .. } => None,
         }
-    }
-
-    pub(super) fn is_unbound_no_action_limit(&self) -> bool {
-        matches!(self, Self::Blocked { reason_code: Some(code), .. }
-            if matches!(code.as_str(), "check_output_wrong_root" | "source_currentness_unavailable"))
-    }
-
-    pub(super) fn agent_packet_command(&self) -> Option<String> {
-        let Self::TopGap(top_gap) = self else {
-            return None;
-        };
-        top_gap.agent_packet_command.clone()
-    }
-
-    pub(super) fn gap_ledger_regeneration_command(
-        &self,
-        root: &Path,
-        options: &FirstPrOptions,
-    ) -> Option<String> {
-        // The normal generator writes to the selected ledger path, so it
-        // cannot be offered for an explicitly supplied malformed or unread input.
-        (!self.is_unbound_no_action_limit()
-            && !matches!(
-                self,
-                Self::Blocked {
-                    withhold_gap_ledger_regeneration: true,
-                    ..
-                }
-            ))
-        .then(|| regenerate_gap_ledger_command(root, options))
-    }
-
-    pub(super) fn commands_json(&self, root: &Path, options: &FirstPrOptions) -> Value {
-        let mut commands = Map::new();
-        if let Some(command) = self.gap_ledger_regeneration_command(root, options) {
-            commands.insert("regenerate_gap_ledger".to_string(), Value::String(command));
-        }
-        match self {
-            Self::TopGap(top_gap) => {
-                if let Some(command) = &top_gap.agent_packet_command {
-                    commands.insert("agent_packet".to_string(), Value::String(command.clone()));
-                }
-                // The review card's repair start stays on `selected` only: the
-                // editor's first-pr projection fails the whole packet closed on
-                // a `commands` value outside its allowlist, and `agent repair`
-                // is not on it.
-                // The carried analysis-outcome step also stays in selected
-                // metadata and Markdown: `ripr check` is outside that editor
-                // allowlist. Do not make an otherwise usable packet unsafe.
-                commands.insert(
-                    "verify".to_string(),
-                    Value::String(top_gap.verify_command.clone()),
-                );
-                commands.insert(
-                    "receipt".to_string(),
-                    Value::String(top_gap.receipt_command.clone()),
-                );
-            }
-            Self::MissingArtifact {
-                regeneration_command,
-                ..
-            } => {
-                commands.insert(
-                    "next".to_string(),
-                    Value::String(regeneration_command.clone()),
-                );
-            }
-            Self::Blocked { next_command, .. } => {
-                if let Some(command) = next_command {
-                    commands.insert("next".to_string(), Value::String(command.clone()));
-                }
-            }
-            Self::NoAction { .. } => {}
-        }
-        Value::Object(commands)
     }
 
     pub(super) fn to_json(&self) -> Value {
@@ -352,7 +274,7 @@ impl TopGapSelection {
         value
     }
 
-    pub(super) fn output_state(&self) -> &'static str {
+    fn output_state(&self) -> &'static str {
         if self.language_status.as_deref() == Some("preview") || self.static_limit_kind.is_some() {
             START_HERE_PREVIEW_LIMITED
         } else {

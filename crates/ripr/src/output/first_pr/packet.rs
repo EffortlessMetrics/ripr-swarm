@@ -12,7 +12,7 @@ use super::{
 };
 use crate::agent::loop_commands::shell_arg;
 use crate::output::first_run_ledger;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -348,6 +348,83 @@ pub(super) fn render_start_here_packet_with_selection(
         packet["preflight"] = preflight.to_json();
     }
     packet
+}
+
+impl Selection {
+    fn is_unbound_no_action_limit(&self) -> bool {
+        matches!(self, Self::Blocked { reason_code: Some(code), .. }
+            if matches!(code.as_str(), "check_output_wrong_root" | "source_currentness_unavailable"))
+    }
+
+    fn agent_packet_command(&self) -> Option<String> {
+        let Self::TopGap(top_gap) = self else {
+            return None;
+        };
+        top_gap.agent_packet_command.clone()
+    }
+
+    fn gap_ledger_regeneration_command(
+        &self,
+        root: &Path,
+        options: &FirstPrOptions,
+    ) -> Option<String> {
+        // The normal generator writes to the selected ledger path, so it
+        // cannot be offered for an explicitly supplied malformed or unread input.
+        (!self.is_unbound_no_action_limit()
+            && !matches!(
+                self,
+                Self::Blocked {
+                    withhold_gap_ledger_regeneration: true,
+                    ..
+                }
+            ))
+        .then(|| regenerate_gap_ledger_command(root, options))
+    }
+
+    pub(super) fn commands_json(&self, root: &Path, options: &FirstPrOptions) -> Value {
+        let mut commands = Map::new();
+        if let Some(command) = self.gap_ledger_regeneration_command(root, options) {
+            commands.insert("regenerate_gap_ledger".to_string(), Value::String(command));
+        }
+        match self {
+            Self::TopGap(top_gap) => {
+                if let Some(command) = &top_gap.agent_packet_command {
+                    commands.insert("agent_packet".to_string(), Value::String(command.clone()));
+                }
+                // The review card's repair start stays on `selected` only: the
+                // editor's first-pr projection fails the whole packet closed on
+                // a `commands` value outside its allowlist, and `agent repair`
+                // is not on it.
+                // The carried analysis-outcome step also stays in selected
+                // metadata and Markdown: `ripr check` is outside that editor
+                // allowlist. Do not make an otherwise usable packet unsafe.
+                commands.insert(
+                    "verify".to_string(),
+                    Value::String(top_gap.verify_command.clone()),
+                );
+                commands.insert(
+                    "receipt".to_string(),
+                    Value::String(top_gap.receipt_command.clone()),
+                );
+            }
+            Self::MissingArtifact {
+                regeneration_command,
+                ..
+            } => {
+                commands.insert(
+                    "next".to_string(),
+                    Value::String(regeneration_command.clone()),
+                );
+            }
+            Self::Blocked { next_command, .. } => {
+                if let Some(command) = next_command {
+                    commands.insert("next".to_string(), Value::String(command.clone()));
+                }
+            }
+            Self::NoAction { .. } => {}
+        }
+        Value::Object(commands)
+    }
 }
 
 /// The derived `--gap-ledger` file needs its parent directory. A file in the
