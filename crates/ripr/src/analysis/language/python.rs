@@ -365,6 +365,7 @@ mod nested_result;
 mod no_behavior;
 mod oracles;
 mod owner_exact;
+mod owner_method_result;
 mod owner_result_field;
 mod owners_tests;
 mod package_aliases;
