@@ -95,7 +95,7 @@ fn an_inconsistent_callback_stores_nothing() -> Result<(), String> {
     // Answers the same question differently each time it is asked.
     let flipping = |_: &str| {
         asked.set(asked.get() + 1);
-        asked.get() % 2 == 0
+        asked.get().is_multiple_of(2)
     };
     let _ = trusted_macro_binding_site_sets_reused(
         Some(&cache),
