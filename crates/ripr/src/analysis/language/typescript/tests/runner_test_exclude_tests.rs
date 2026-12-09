@@ -73,6 +73,29 @@ fn a_file_test_match_names_stays_a_test() -> Result<(), String> {
 }
 
 #[test]
+fn a_test_match_of_only_negations_excludes_nothing() -> Result<(), String> {
+    // Jest runs every file no negation removes, so `test.js` is a suite.
+    let out = excluded(&[
+        (
+            "jest.config.js",
+            "module.exports = {testMatch: ['!**/node_modules/**']}",
+        ),
+        ("src/scripts/test.js", SCRIPT),
+    ])?;
+    assert!(out.is_empty(), "{out:?}");
+    // One positive pattern beside the negation is read as before.
+    let out = excluded(&[
+        (
+            "jest.config.js",
+            "module.exports = {testMatch: ['**/__tests__/**/*.js', '!**/node_modules/**']}",
+        ),
+        ("src/scripts/test.js", SCRIPT),
+    ])?;
+    assert_eq!(out, set(&["src/scripts/test.js"]));
+    Ok(())
+}
+
+#[test]
 fn a_file_with_a_test_shape_stays_a_test() -> Result<(), String> {
     let out = excluded(&[
         (

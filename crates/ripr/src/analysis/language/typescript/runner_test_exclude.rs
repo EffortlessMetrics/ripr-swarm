@@ -43,7 +43,8 @@
 //!   group that spans `/` counts as matching every file. `{..}`, `[..]` and
 //!   extglob groups expand to plain globs whose union is a superset of
 //!   Jest's match, so "matches no pattern" is never wrong. A negated
-//!   pattern is ignored, which also only widens the match.
+//!   pattern is ignored, which also only widens the match; a `testMatch`
+//!   of only negations matches everything they leave, so it is refused.
 //!
 //! A file that matches any configured pattern stays a test.
 
@@ -308,8 +309,12 @@ fn dir_jest(root: &Path, dir: &str) -> DirJest {
     match configs.as_slice() {
         [] if runs_jest => DirJest::Refused,
         [] => DirJest::Silent,
-        // An empty `testMatch` is left to Jest's own reading.
-        [Some(patterns)] if !patterns.is_empty() => DirJest::Patterns(patterns.clone()),
+        // An empty `testMatch` is left to Jest's own reading. A list of only
+        // negations matches every path none of them removes (Jest's glob
+        // matcher), so it cannot exclude a file and is refused.
+        [Some(patterns)] if patterns.iter().any(|pattern| !pattern.starts_with('!')) => {
+            DirJest::Patterns(patterns.clone())
+        }
         _ => DirJest::Refused,
     }
 }
