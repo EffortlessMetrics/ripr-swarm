@@ -12118,6 +12118,36 @@ fn whole_collection_credit_needs_a_literal_display_compared_to_a_result() {
 }
 
 #[test]
+fn whole_collection_compare_reads_expected_first_display_too() {
+    // #18369: equality is symmetric, so the display may be written first.
+    assert!(oracle_compares_whole_collection(
+        "assert {'high': 80, 'low': 10} == labels()"
+    ));
+    assert!(oracle_compares_whole_collection(
+        "assert [80, 10] == list(staff())"
+    ));
+    assert!(oracle_compares_whole_collection(
+        "assert {'a': [1, 2]}==result"
+    ));
+    // The display must be the whole left operand and hold only literals, and
+    // the other side must name data.
+    assert!(!oracle_compares_whole_collection(
+        "assert {'low': labels()['low']} == labels()"
+    ));
+    assert!(!oracle_compares_whole_collection(
+        "assert len([1, 2]) == count()"
+    ));
+    assert!(!oracle_compares_whole_collection(
+        "assert [1] + extra() == combined()"
+    ));
+    assert!(!oracle_compares_whole_collection(
+        "assert [10] == list((10,))"
+    ));
+    assert!(!oracle_compares_whole_collection("assert [1] != result"));
+    assert!(!oracle_compares_whole_collection("assert [1] <= result"));
+}
+
+#[test]
 fn numeric_value_is_not_found_inside_a_quoted_string() {
     assert!(!oracle_contains_value_literal(
         "assert labels() is not None and str('80') == '80'",
