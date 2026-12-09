@@ -479,13 +479,46 @@ fn a_nested_callback_parameter_is_not_the_owner_parameter() -> Result<(), String
         "label",
         owner,
         (2, "  return xs.map((name) => name);"),
-        "(name) => name",
+        "name",
         &[(
             "callback-shadow",
             "expect(label('', ['a'])).toEqual(['a']);",
             "weakly_exposed",
         )],
     )
+}
+
+#[test]
+fn a_callback_fallback_names_the_arrow_body_operand() -> Result<(), String> {
+    // #17028: the limitation names the value the fallback tests (`i.name`),
+    // not the callback's arrow head (`(i) => i.name`). The class stays
+    // `weakly_exposed`: no owner argument reaches the callback parameter.
+    let owner = "export function names(items: { name?: string }[]): string[] {\n  return items.map((i) => i.name || 'none');\n}\n";
+    assert_rows(
+        "names",
+        owner,
+        (2, "  return items.map((i) => i.name);"),
+        "i.name",
+        &[(
+            "callback-field",
+            "expect(names([{ name: 'a' }])).toEqual(['a']);",
+            "weakly_exposed",
+        )],
+    )?;
+    let found = finding(
+        "callback-field-head",
+        "names",
+        owner,
+        (2, "  return items.map((i) => i.name);"),
+        "expect(names([{}])).toEqual(['none']);",
+    )?;
+    if found.text.contains("`(i) => i.name`") {
+        return Err(format!(
+            "callback-field-head: limitation still prints the arrow head: {}",
+            found.text
+        ));
+    }
+    Ok(())
 }
 
 #[test]
@@ -977,4 +1010,110 @@ fn the_advice_names_only_inputs_that_change_the_result() -> Result<(), String> {
     } else {
         Err(misses.join("; "))
     }
+}
+
+#[test]
+fn a_bare_arrow_owner_that_reassigns_its_parameter_after_a_call_is_withheld() -> Result<(), String>
+{
+    // `name.trim()` puts a call parenthesis pair before the body's `return`;
+    // the reassignment scan must still find the bare parameter and see the
+    // write, so `label('')` is not read as reaching the fallback.
+    let owner = "export const label = name => {\n  name = name.trim() || 'pre';\n  return name || 'anon';\n};\n";
+    assert_rows(
+        "label",
+        owner,
+        (3, "  return name;"),
+        "name",
+        &[(
+            "bare-arrow-call-then-write",
+            "expect(label('')).toBe('pre');",
+            "weakly_exposed",
+        )],
+    )
+}
+
+#[test]
+fn a_nested_callback_spelled_like_the_owner_arrow_is_not_the_owner_parameter() -> Result<(), String>
+{
+    let owner = "export const label = (name) => ['a'].map((name) => name || 'd');\n";
+    assert_rows(
+        "label",
+        owner,
+        (
+            1,
+            "export const label = (name) => ['a'].map((name) => name);",
+        ),
+        "name",
+        &[(
+            "same-spelled-callback",
+            "expect(label('')).toEqual(['a']);",
+            "weakly_exposed",
+        )],
+    )
+}
+
+#[test]
+fn a_field_written_with_a_fallback_before_the_fallback_unbinds_the_argument() -> Result<(), String>
+{
+    let owner = "export function title(opts: { name?: string }): string {\n  opts.name = opts.name || 'pre';\n  return opts.name || 'untitled';\n}\n";
+    assert_rows(
+        "title",
+        owner,
+        (3, "  return opts.name;"),
+        "opts.name",
+        &[(
+            "field-fallback-write",
+            "expect(title({})).toBe('pre');",
+            "weakly_exposed",
+        )],
+    )
+}
+
+#[test]
+fn a_fallback_behind_a_short_circuit_guard_is_not_witnessed_by_the_operand_alone()
+-> Result<(), String> {
+    // `a && (b || 'd')` never evaluates the fallback when `a` is falsy, so an
+    // empty `b` beside a falsy guard does not discriminate the edit.
+    let owner = "export function pick(a: boolean, b: string): string | boolean {\n  return a && (b || 'd');\n}\n";
+    assert_rows(
+        "pick",
+        owner,
+        (2, "  return a && (b);"),
+        "b",
+        &[
+            (
+                "guard-falsy",
+                "expect(pick(false, '')).toBe(false);",
+                "weakly_exposed",
+            ),
+            (
+                "guard-truthy",
+                "expect(pick(true, '')).toBe('d');",
+                "weakly_exposed",
+            ),
+        ],
+    )
+}
+
+#[test]
+fn a_bare_undefined_is_not_a_witness_because_a_test_may_shadow_it() -> Result<(), String> {
+    let owner = "export function title(opts: { name?: string }): string {\n  return opts.name || 'untitled';\n}\n";
+    assert_rows(
+        "title",
+        owner,
+        (2, "  return opts.name;"),
+        "opts.name",
+        &[
+            (
+                "undefined-field",
+                "expect(title({ name: undefined })).toBe('untitled');",
+                "weakly_exposed",
+            ),
+            (
+                "void-zero-field",
+                "expect(title({ name: void 0 })).toBe('untitled');",
+                "exposed",
+            ),
+        ],
+    )
 }

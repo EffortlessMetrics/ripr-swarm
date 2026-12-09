@@ -87,7 +87,7 @@ TypeScript repair packet (advisory)
   next capability needed: safe probe discriminator, repair kind, target shape, verify command, receipt command, and edit boundaries
 
 Next step
-  TypeScript preview advisory: the related test reaches the changed owner only through an exported function of another module that imports and calls it, so no new assertion is needed on that evidence; no repair packet is emitted
+  TypeScript preview advisory: the related test reaches the changed owner only through an exported function of another module that imports and calls it, so that evidence cannot show whether a new assertion is needed; check that path by hand. No repair packet is emitted
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/ts_cross_module_reach_chain/input --diff <cwd>/fixtures/ts_cross_module_reach_chain/diff.patch --mode fast probe:src_a.ts:typescript_preview:0785697a

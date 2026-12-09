@@ -4109,6 +4109,20 @@ fn finished_gap_attempt_is_not_incomplete_for_absent_legacy_artifacts() {
     };
     assert_eq!(report(finished()).status(), "complete");
 
+    let mut aggregate = report(finished());
+    let mut second = finished();
+    second.attempt_id = "repair-attempt-000000000000000000000002".to_string();
+    aggregate.repair_attempts.push(second);
+    assert_eq!(aggregate.status(), "complete");
+
+    aggregate.repair_attempts[1].head_current = Some(false);
+    assert_eq!(aggregate.status(), "incomplete");
+    aggregate.repair_attempts.reverse();
+    assert_eq!(aggregate.status(), "incomplete");
+
+    aggregate.repair_attempts.clear();
+    assert_eq!(aggregate.status(), "incomplete");
+
     let mut seam_bound = finished();
     seam_bound.gap_base = None;
     assert_eq!(report(seam_bound).status(), "incomplete");

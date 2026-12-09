@@ -17,6 +17,29 @@ fn scratch(name: &str, files: &[&str]) -> Result<std::path::PathBuf, String> {
     Ok(root)
 }
 
+#[cfg(unix)]
+#[test]
+fn shallow_extensions_follow_one_directory_link_and_match_entry_names() -> std::io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let external = tempfile::tempdir()?;
+    std::fs::create_dir(external.path().join("deep"))?;
+    std::fs::write(external.path().join("deep/ignored.ts"), "")?;
+    std::fs::write(external.path().join("visible.mjs"), "")?;
+    std::os::unix::fs::symlink(external.path(), root.path().join("linked"))?;
+    std::os::unix::fs::symlink("missing", root.path().join("dangling.py"))?;
+    assert_eq!(
+        detect_languages(root.path()),
+        [LanguageId::JavaScript, LanguageId::Python]
+    );
+
+    std::fs::create_dir(root.path().join("named.ts"))?;
+    assert_eq!(
+        detect_languages(root.path()),
+        [LanguageId::TypeScript, LanguageId::Python]
+    );
+    Ok(())
+}
+
 #[test]
 fn nested_package_detects_python_only_when_no_other_language_claims_the_root() -> Result<(), String>
 {

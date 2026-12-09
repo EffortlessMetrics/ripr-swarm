@@ -75,6 +75,7 @@ pub(crate) fn ratio_sample(metric: &str, path: &str, pointer: &str, json: &Value
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::reports::dx_scoreboard::{DEFAULT_CONFIG, load_config, workloads};
     use crate::reports::dx_scoreboard::{RunContext, build_report, file_samples, parse_config};
     use serde_json::json;
     use std::fs;
@@ -117,6 +118,11 @@ mod tests {
         });
         assert_eq!(check_baseline(partial.clone())?, partial);
         let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../metrics/dx-scoreboard");
+        let config = load_config(
+            &Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("..")
+                .join(DEFAULT_CONFIG),
+        )?;
         let mut count = 0;
         for entry in fs::read_dir(directory).map_err(|error| error.to_string())? {
             let path = entry.map_err(|error| error.to_string())?.path();
@@ -125,7 +131,10 @@ mod tests {
             }
             let text = fs::read_to_string(&path).map_err(|error| error.to_string())?;
             let value = serde_json::from_str(&text).map_err(|error| error.to_string())?;
-            check_baseline(value).map_err(|error| format!("{}: {error}", path.display()))?;
+            let baseline =
+                check_baseline(value).map_err(|error| format!("{}: {error}", path.display()))?;
+            workloads::check_committed_corpus(&baseline, &config)
+                .map_err(|error| format!("{}: {error}", path.display()))?;
             count += 1;
         }
         assert!(

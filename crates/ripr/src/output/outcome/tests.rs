@@ -1,6 +1,6 @@
 use super::*;
 
-fn snapshot_with_head(head: Option<&str>) -> String {
+fn snapshot_with_head(head: Option<&str>) -> Value {
     match head {
         Some(head) => serde_json::json!({
             "schema_version": "0.3",
@@ -9,12 +9,17 @@ fn snapshot_with_head(head: Option<&str>) -> String {
         // The shape `ripr pilot` writes: no artifact identity at all.
         None => serde_json::json!({ "schema_version": "0.3" }),
     }
-    .to_string()
 }
 
-/// The disclosure must follow the artifacts. The three arms are the whole
-/// value domain, and the negative that matters is that no arm keeps the
-/// pre-#3963 claim that the artifacts carry no head when they do.
+fn head_provenance_disclosure(before: &Value, after: &Value) -> String {
+    OutcomeHeadIdentity {
+        before: ReportedHead::read(before),
+        after: ReportedHead::read(after),
+    }
+    .disclosure()
+}
+
+/// Two legacy repo-exposure artifacts naming the same commit still agree.
 #[test]
 fn head_disclosure_reports_matching_heads_instead_of_claiming_none_exist() {
     let head = "2bd22c0b0718157870e2e78c9a70b9da1c9c1b21";
@@ -63,7 +68,7 @@ fn head_disclosure_keeps_the_warning_when_either_side_has_no_head() {
         let line =
             head_provenance_disclosure(&snapshot_with_head(before), &snapshot_with_head(after));
         assert!(
-            line.contains("does not carry a head SHA"),
+            line.contains("does not carry a repository head"),
             "a missing head must keep the warning ({before:?}, {after:?}): {line}"
         );
     }
@@ -75,11 +80,11 @@ fn head_disclosure_keeps_the_warning_when_either_side_has_no_head() {
 ///
 /// The cases beyond today's `"unavailable"` are the point: the reader asks
 /// the producer's `is_full_sha` rather than matching that one spelling, so
-/// a renamed sentinel, a short SHA, or a non-hex value is still an absent
-/// head. A reader coupled to the string would pass every line below the
+/// a renamed sentinel, a short SHA, or a non-hex value is still unusable
+/// as a head. A reader coupled to the string would pass every line below the
 /// first.
 #[test]
-fn head_disclosure_treats_a_placeholder_as_no_head() {
+fn head_disclosure_reports_malformed_head_fields() {
     for placeholder in [
         "unavailable",
         "not_available",
@@ -93,9 +98,8 @@ fn head_disclosure_treats_a_placeholder_as_no_head() {
             &snapshot_with_head(Some(placeholder)),
         );
         assert!(
-            line.contains("does not carry a head SHA")
-                && !line.contains(&format!("head {placeholder}")),
-            "{placeholder:?} is not a Git object name and must read as an absent head: {line}"
+            line.contains("malformed repository head") && !line.contains(placeholder),
+            "{placeholder:?} is not a Git object name and must be disclosed as malformed: {line}"
         );
     }
 }
@@ -2198,13 +2202,14 @@ fn test_agent_verify_binding() -> AgentVerifyArtifactBinding {
 // and the cross-head mismatch as typed fields ---
 
 fn snapshot_json_with_head(head: Option<&str>) -> String {
-    let head_field = match head {
-        Some(head) => format!(r#""head": "{head}""#),
-        None => r#""head": "unavailable""#.to_string(),
-    };
-    format!(
-        r#"{{ "schema_version": "0.2", "artifact": {{ "repository": {{ "root": "/w", {head_field} }} }}, "seams": [{{ "seam_id": "seam-a", "kind": "predicate_boundary", "file": "src/pricing.rs", "line": 3, "grip_class": "weakly_gripped" }}] }}"#
-    )
+    let mut snapshot = serde_json::json!({
+        "schema_version": "0.2",
+        "seams": [{"seam_id": "seam-a", "kind": "predicate_boundary", "file": "src/pricing.rs", "line": 3, "grip_class": "weakly_gripped"}]
+    });
+    if let Some(head) = head {
+        snapshot["artifact"] = serde_json::json!({"repository": {"root": "/w", "head": head}});
+    }
+    snapshot.to_string()
 }
 
 /// A cross-head pair (two different repositories or a stale checkout) must

@@ -39,7 +39,7 @@
         "infect": {"state":"yes","confidence":"medium","summary":"Reachable tests can plausibly activate this changed behavior"},
         "propagate": {"state":"yes","confidence":"high","summary":"Complete propagation witness reaches constructed field: lift: 1"},
         "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
-        "discriminate": {"state":"weak","confidence":"medium","summary":"Discriminator unconfirmed: no field-value assertion observes the constructed field"}
+        "discriminate": {"state":"weak","confidence":"medium","summary":"Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)"}
        },
       "evidence_stages": [
         {"stage":"reach","state":"yes","confidence":"medium"},
@@ -48,11 +48,11 @@
         {"stage":"observe","state":"yes","confidence":"medium"},
         {"stage":"discriminate","state":"weak","confidence":"medium"}
       ],
-      "evidence_path": ["reach yes: Related tests appear to reach origin_shift: shift_then_loop", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches constructed field: lift: 1", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: no field-value assertion observes the constructed field", "local flow reaches constructed field: lift: 1 (line 8)", "related test src/lib.rs:16 shift_then_loop uses strong exact value oracle: assert_eq!(p.x, 3);", "related test src/lib.rs:16 shift_then_loop uses strong exact value oracle: assert_eq!(p.lift, 1);", "source function argument value dx = 3 at line 17", "source assertion argument value 3 at line 18", "source assertion argument value 1 at line 20", "missing discriminator lift: 1: No field-value assertion observes the constructed field: lift: 1"],
+      "evidence_path": ["reach yes: Related tests appear to reach origin_shift: shift_then_loop", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches constructed field: lift: 1", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "local flow reaches constructed field: lift: 1 (line 8)", "related test src/lib.rs:16 shift_then_loop uses strong exact value oracle: assert_eq!(p.x, 3);", "source function argument value dx = 3 at line 17", "source assertion argument value 3 at line 18", "source assertion argument value 1 at line 20", "missing discriminator lift: 1: No field-value assertion observes the constructed field: lift: 1"],
       "flow_sinks": [
         {"kind":"struct_field","text":"lift: 1","line":8}
       ],
-      "evidence": ["A related test observes a value or effect near the changed behavior", "Complete propagation witness reaches constructed field: lift: 1", "Discriminator unconfirmed: no field-value assertion observes the constructed field", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach origin_shift: shift_then_loop"],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "Complete propagation witness reaches constructed field: lift: 1", "Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach origin_shift: shift_then_loop"],
       "missing": ["Missing check value: lift: 1", "No strong discriminator was detected"],
       "assertion_texts": {
         "17": "let p = origin_shift(3);",
@@ -109,7 +109,7 @@
           "flow_sink": {"kind":"struct_field","text":"lift: 1","line":8}
         }
       ],
-      "related_tests_total": 2,
+      "related_tests_total": 1,
       "related_tests": [
         {
           "name": "shift_then_loop",
@@ -118,18 +118,6 @@
           "oracle_strength": "strong",
           "oracle_kind": "exact_value",
           "oracle": "assert_eq!(p.x, 3);",
-          "relation_reason": "direct_owner_call",
-          "relation_confidence": "high",
-          "miss": "missing_exact_assertion",
-          "why": "no assertion pins `lift: 1`"
-        },
-        {
-          "name": "shift_then_loop",
-          "file": "src/lib.rs",
-          "line": 16,
-          "oracle_strength": "strong",
-          "oracle_kind": "exact_value",
-          "oracle": "assert_eq!(p.lift, 1);",
           "relation_reason": "direct_owner_call",
           "relation_confidence": "high",
           "miss": "missing_exact_assertion",
@@ -183,7 +171,7 @@
         {"stage":"observe","state":"yes","confidence":"medium"},
         {"stage":"discriminate","state":"weak","confidence":"medium"}
       ],
-      "evidence_path": ["reach yes: Related tests appear to reach origin_shift: shift_then_loop", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches returned value: Point { x: dx, lift: 1 }", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "local flow reaches returned value: Point { x: dx, lift: 1 } (line 8)", "related test src/lib.rs:16 shift_then_loop uses strong exact value oracle: assert_eq!(p.x, 3);", "related test src/lib.rs:16 shift_then_loop uses strong exact value oracle: assert_eq!(p.lift, 1);", "source function argument value dx = 3 at line 17", "source assertion argument value 3 at line 18", "source assertion argument value 1 at line 20"],
+      "evidence_path": ["reach yes: Related tests appear to reach origin_shift: shift_then_loop", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches returned value: Point { x: dx, lift: 1 }", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "local flow reaches returned value: Point { x: dx, lift: 1 } (line 8)", "related test src/lib.rs:16 shift_then_loop uses strong exact value oracle: assert_eq!(p.x, 3);", "source function argument value dx = 3 at line 17", "source assertion argument value 3 at line 18", "source assertion argument value 1 at line 20"],
       "flow_sinks": [
         {"kind":"return_value","text":"Point { x: dx, lift: 1 }","line":8}
       ],
@@ -234,7 +222,7 @@
       ],
       "missing_discriminators": [
       ],
-      "related_tests_total": 2,
+      "related_tests_total": 1,
       "related_tests": [
         {
           "name": "shift_then_loop",
@@ -243,18 +231,6 @@
           "oracle_strength": "strong",
           "oracle_kind": "exact_value",
           "oracle": "assert_eq!(p.x, 3);",
-          "relation_reason": "direct_owner_call",
-          "relation_confidence": "high",
-          "miss": "observation_unconfirmed",
-          "why": "ripr could not confirm that this assertion observes the changed behavior"
-        },
-        {
-          "name": "shift_then_loop",
-          "file": "src/lib.rs",
-          "line": 16,
-          "oracle_strength": "strong",
-          "oracle_kind": "exact_value",
-          "oracle": "assert_eq!(p.lift, 1);",
           "relation_reason": "direct_owner_call",
           "relation_confidence": "high",
           "miss": "observation_unconfirmed",

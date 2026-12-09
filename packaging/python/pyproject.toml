@@ -37,4 +37,5 @@ targets = [{ name = "ripr", kind = "bin" }]
 manifest-path = "../../crates/ripr/Cargo.toml"
 locked = true
 strip = true
+no-default-features = true
 features = ["lang-python", "lang-rust", "lang-typescript"]
