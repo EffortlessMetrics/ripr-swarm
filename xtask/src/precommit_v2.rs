@@ -1032,7 +1032,7 @@ pub(crate) fn impact_plan_disclosure(plan: &ImpactPlan) -> String {
 }
 
 /// Skipped-row text for a local run that built no `covered_by` test binary.
-const COVERAGE_ENUMERATION_SKIPPED: &str = "check-file-policy did not build or list test-valued covered_by selectors: no Rust source, manifest, workspace-wide Rust control file or policy/ path changed and no path was deleted or renamed. Hosted qualification enumerates them.";
+const COVERAGE_ENUMERATION_SKIPPED: &str = "check-file-policy did not build or list test-valued covered_by selectors: only readable UTF-8 text changed, no Rust source, manifest, workspace-wide Rust control file or policy/ path changed, and no path was deleted or renamed. This run supplies no fresh listing.";
 
 /// Environment switch for the hosted H admission policy preflight (#17438).
 const CI_POLICY_COVERAGE_ENV: &str = "RIPR_CI_POLICY_COVERAGE";
