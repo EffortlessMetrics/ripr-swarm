@@ -2768,6 +2768,13 @@ the masker.
     `delete` or `Reflect.deleteProperty` (including an owner-side
     `delete (Cached as any).prototype.value`), and rebinds spelled through
     `eval`.
+    A bodiless class method (a TypeScript overload signature, an `abstract`
+    method, or a `declare class` member) defines nothing at runtime and is
+    not an owner (#18442). The overloaded implementation is then the only
+    member of its name, so the "second member of the name" refusal above no
+    longer fires on overloads, and a factory-built receiver (`const r =
+    okAsync(1); r.andThen(...)`) relates the implementation. A diff that
+    touches only a signature line maps to no method owner.
 
 ### Counted removal receiver witness (#10157)
 

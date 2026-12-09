@@ -12,17 +12,26 @@ const RETURN_LINE: usize = 7;
 const TEST: &str = "import { it, expect } from 'vitest';\nimport { box } from '../src/box';\n\nit('chains', () => {\n  const b = box(1);\n  expect(b.andThen((x: number) => x + 1).value).toBe(2);\n});\n";
 
 fn and_then_finding(label: &str, source: &str, test: &str) -> Result<Finding, String> {
+    and_then_finding_at(label, source, test, RETURN_LINE)
+}
+
+fn and_then_finding_at(
+    label: &str,
+    source: &str,
+    test: &str,
+    line_number: usize,
+) -> Result<Finding, String> {
     let root = ts_unique_tempdir(label)?;
     ts_write_file(&root.join("src/box.ts"), source)?;
     ts_write_file(&root.join("tests/box.test.ts"), test)?;
     let line = source
         .lines()
-        .nth(RETURN_LINE - 1)
-        .ok_or_else(|| format!("{label}: no line {RETURN_LINE}"))?;
+        .nth(line_number - 1)
+        .ok_or_else(|| format!("{label}: no line {line_number}"))?;
     let result = TypeScriptAdapter.analyze_diff(
         &ts_analysis_options(root.clone()),
         &OraclePolicy::default(),
-        &[changed_with_lines("src/box.ts", &[(RETURN_LINE, line)])],
+        &[changed_with_lines("src/box.ts", &[(line_number, line)])],
     )?;
     let _ = std::fs::remove_dir_all(&root);
     result
@@ -68,30 +77,9 @@ fn a_factory_receiver_relates_the_overloaded_implementation() -> Result<(), Stri
     let plain = BOX
         .replace("  andThen<U>(f: (t: T) => Box<U>): Box<U>;\n", "")
         .replace("  andThen<U>(f: (t: T) => U): Box<U>;\n", "");
-    let without = and_then_finding_at(&plain, TEST, RETURN_LINE - 2)?;
+    let without = and_then_finding_at("overload-plain", &plain, TEST, RETURN_LINE - 2)?;
     assert_eq!(finding.class, without.class);
     Ok(())
-}
-
-fn and_then_finding_at(source: &str, test: &str, line_number: usize) -> Result<Finding, String> {
-    let root = ts_unique_tempdir("overload-plain")?;
-    ts_write_file(&root.join("src/box.ts"), source)?;
-    ts_write_file(&root.join("tests/box.test.ts"), test)?;
-    let line = source
-        .lines()
-        .nth(line_number - 1)
-        .ok_or_else(|| format!("no line {line_number}"))?;
-    let result = TypeScriptAdapter.analyze_diff(
-        &ts_analysis_options(root.clone()),
-        &OraclePolicy::default(),
-        &[changed_with_lines("src/box.ts", &[(line_number, line)])],
-    )?;
-    let _ = std::fs::remove_dir_all(&root);
-    result
-        .findings
-        .into_iter()
-        .next()
-        .ok_or_else(|| "expected a finding".to_string())
 }
 
 #[test]
