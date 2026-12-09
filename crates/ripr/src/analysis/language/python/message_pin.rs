@@ -102,8 +102,9 @@ pub(super) fn python_message_pin_gap(
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
 ) -> Option<MessagePinGap> {
+    let old_line_text = old_line_text?;
     let (new_exception, old_message, new_message) =
-        changed_message(line_text, old_line_text?, owner, owner_source, line)?;
+        changed_message(line_text, old_line_text, owner, owner_source, line)?;
     if old_message == new_message {
         return None;
     }
@@ -117,7 +118,10 @@ pub(super) fn python_message_pin_gap(
     let mut message_is_str = || {
         *str_memo.get_or_insert_with(|| {
             builtin_str_is_message(owner, owner_source, &new_exception)
-                && owner_raise_unwrapped(owner, owner_source, line)
+                && changed_raise_line(line_text, old_line_text, owner, owner_source, line)
+                    .is_some_and(|raise_line| {
+                        owner_raise_unwrapped(owner, owner_source, raise_line)
+                    })
                 && !related_tests_may_rebind(related_candidates, &new_exception)
         })
     };
@@ -1089,6 +1093,16 @@ fn raised_through_local(
     line: usize,
     name: &str,
 ) -> Option<String> {
+    raised_through_local_at(owner, owner_source, line, name).map(|(exception, _)| exception)
+}
+
+/// [`raised_through_local`] with the 1-based line of the resolved raise.
+fn raised_through_local_at(
+    owner: &PythonOwner,
+    owner_source: &str,
+    line: usize,
+    name: &str,
+) -> Option<(String, usize)> {
     let lines: Vec<&str> = owner_source.lines().collect();
     let start = owner.start_line.checked_sub(1)?;
     let changed = line.checked_sub(1)?;
@@ -1122,8 +1136,29 @@ fn raised_through_local(
         return None;
     }
     match single_raise_argument(text)? {
-        (exception, RaiseArgument::Name(raised_name)) if raised_name == name => Some(exception),
+        (exception, RaiseArgument::Name(raised_name)) if raised_name == name => {
+            Some((exception, index + 1))
+        }
         _ => None,
+    }
+}
+
+/// The 1-based line of the raise a message edit changes: the changed line
+/// itself, or for the two-step `name = "..."` form the later
+/// `raise Exc(name)` it resolves through (#17580 review). `None` when the
+/// two-step raise cannot be resolved.
+fn changed_raise_line(
+    line_text: &str,
+    old_line_text: &str,
+    owner: &PythonOwner,
+    owner_source: Option<&str>,
+    line: usize,
+) -> Option<usize> {
+    match (assigned_message(old_line_text), assigned_message(line_text)) {
+        (Some((old_name, _)), Some((new_name, _))) if old_name == new_name => {
+            raised_through_local_at(owner, owner_source?, line, &new_name).map(|(_, at)| at)
+        }
+        _ => Some(line),
     }
 }
 

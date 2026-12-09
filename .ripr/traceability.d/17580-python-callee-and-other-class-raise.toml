@@ -8,6 +8,7 @@ tests = [
   "crates/ripr/src/analysis/language/python/classify/tests.rs::sibling_raise_pattern_fails_open_when_the_changed_raise_may_be_wrapped",
   "crates/ripr/src/analysis/language/python/classify/tests.rs::other_class_assertion_does_not_credit_a_message_edit",
   "crates/ripr/src/analysis/language/python/classify/tests.rs::class_that_may_catch_the_raise_keeps_its_credit",
+  "crates/ripr/src/analysis/language/python/classify/tests.rs::two_step_message_reads_the_wrapping_block_around_its_raise",
 ]
 fixtures = [
   "fixtures/python_callee_and_other_class_raise_no_credit",

@@ -8105,3 +8105,47 @@ fn class_that_may_catch_the_raise_keeps_its_credit() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn two_step_message_reads_the_wrapping_block_around_its_raise() -> Result<(), String> {
+    // #17580 review: in the two-step `msg = "..."` form the changed line is
+    // the assignment, so the enclosing-block check reads the resolved
+    // `raise ValueError(msg)`. A `try` around that raise (not the assignment)
+    // can re-raise the message wrapped, and a pattern on the wrapped text
+    // tells the edit apart; without the `try` the matches-neither pattern pins
+    // the sibling raise.
+    let wrapped = "def check(x):\n    if x > 9:\n        raise ValueError(\"too large\")\n    if x < 0:\n        msg = \"negative value: must be at most zero\"\n        try:\n            raise ValueError(msg)\n        except ValueError as error:\n            raise ValueError(f\"check: {error}\")\n    return x\n";
+    let plain = "def check(x):\n    if x > 9:\n        raise ValueError(\"too large\")\n    if x < 0:\n        msg = \"negative value: must be at most zero\"\n        raise ValueError(msg)\n    return x\n";
+    for (shape, source, pattern, class) in [
+        (
+            "try around the raise",
+            wrapped,
+            "check. negative value. must be at least",
+            ExposureClass::Exposed,
+        ),
+        ("no try", plain, "too large", ExposureClass::WeaklyExposed),
+    ] {
+        let file = Path::new("src/subject.py");
+        let owners = extract_owners(file, source);
+        let tests_text = sibling_tests("ValueError", &[(pattern, -1)]);
+        let tests = extract_tests(Path::new("tests/test_subject.py"), &tests_text);
+        let finding = classify_change_with_source(
+            file,
+            5,
+            LOCAL_NEW_LINE,
+            Some(LOCAL_OLD_LINE),
+            &owners,
+            &tests,
+            Some(source),
+        )
+        .ok_or_else(|| format!("{shape}: message change must produce a finding"))?;
+        assert_eq!(
+            missing_boundary(&finding, "message \"negative value: must be at most zero\"")
+                .is_some(),
+            class == ExposureClass::WeaklyExposed,
+            "{shape}: {finding:?}"
+        );
+        assert_eq!(finding.class, class, "{shape}: {finding:?}");
+    }
+    Ok(())
+}

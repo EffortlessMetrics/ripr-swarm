@@ -359,7 +359,11 @@ one changed raise only (#12952); the general class-only table row stays weak.
    name. `Exception`, `BaseException`, a custom class and an `OSError`-family
    class are not read. A missed binding there can only skip an assertion that
    does catch the raise, a missed credit, never an `exposed` reading for one
-   that does not. One pattern that matches exactly one of the two
+   that does not. The wrapper residual above applies here too: a caller or
+   decorator outside the owner that re-raises the message as another class
+   (`raise RuntimeError(f"... {error}")`) is not read. In the two-step
+   `name = "..."` form, the enclosing-block conditions are read at the
+   resolved `raise Exc(name)` line, not the changed assignment. One pattern that matches exactly one of the two
    messages, regex syntax in a pattern, a non-literal pattern, a comparison of
    `str(exc.value)`, an unreadable interpolated message (a call, subscript or
    operator value, a changed value, or an unreadable `%` / `format`
