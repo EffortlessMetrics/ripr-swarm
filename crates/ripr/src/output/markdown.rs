@@ -1407,6 +1407,12 @@ fn powershell_literal(value: &str) -> String {
     if value.len() >= 2 && value.starts_with('\'') && value.ends_with('\'') {
         return value.to_string();
     }
+    powershell_literal_from_value(value)
+}
+
+/// Quote raw argument data, including a path whose first and last characters
+/// are themselves apostrophes. Only command translation accepts existing syntax.
+fn powershell_literal_from_value(value: &str) -> String {
     let mut literal = String::from("'");
     for ch in value.chars() {
         literal.push(ch);
@@ -1439,3 +1445,6 @@ pub(crate) fn powershell_text_variant(command: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests;
+
+mod windows_python;
+pub(crate) use windows_python::windows_python_pytest_forms;
