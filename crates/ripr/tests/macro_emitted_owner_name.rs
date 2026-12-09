@@ -141,3 +141,12 @@ fn std_and_unrelated_macros_keep_the_credit() -> Result<(), String> {
     assert_eq!(class_of("", "", &body)?, ExposureClass::Exposed);
     Ok(())
 }
+
+#[test]
+fn an_item_producing_test_macro_with_input_keeps_the_credit() -> Result<(), String> {
+    // `proptest!`-shaped: unseen macro, non-empty input that declares only its
+    // own test fn and never spells `render` as a declaration.
+    let items = "    proptest! { #[test] fn p(x in 0..9) { assert_eq!(render(x), render(x)); } }\n";
+    assert_eq!(class_of("", items, CALLS)?, ExposureClass::Exposed);
+    Ok(())
+}

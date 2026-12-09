@@ -205,7 +205,13 @@ share one rule in `analysis/classify/call_identity.rs`:
   ..) not redefined in the file, a call used as an expression, and a macro
   that never spells the name bind nothing here. A third-party macro that
   builds the name itself (`paste!`) or one reached only through a glob of
-  another module is a residual of this syntax scan. The reading follows the
+  another module is a residual of this syntax scan. An item-producing test
+  macro with input (`proptest! { #[test] fn p(x in 0..9) { render(x) } }`,
+  `thread_local!`, `rstest!`) is read by its input like any other unseen
+  macro: it binds only a name its input declares after an item keyword, in a
+  `use`, or hands over as a sole argument, so a call of the owner inside such a
+  test body keeps its credit; the same macros with an empty input cannot be
+  told from an emitter and bind any name. The reading follows the
   scopes a bare name sees (the body, the first module, then each module a
   `use super::*;` reaches);
 - a test whose every call of the name settles on another definition is not
