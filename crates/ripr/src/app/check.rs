@@ -775,6 +775,32 @@ fn apply_owner_opt_outs(output: &mut CheckOutput) {
     output.summary.proof_harness_only = proof_harness_only;
 }
 
+/// Resolve the default (bare-named) Perl exporter on `PATH` before it is
+/// spawned with the analyzed root as its working directory (#17514). A bare
+/// name handed to the process spawner is looked up after `current_dir` applies, so a
+/// relative or empty `PATH` entry would find an executable committed to the
+/// analyzed repository. Resolution happens from ripr's own process instead,
+/// and a hit whose real location is inside the root is refused unless the
+/// user opted in, matching `ripr doctor`'s probe (#5349). The judged absolute
+/// path is the one executed.
+fn resolve_default_perl_exporter(name: &Path, root: &Path) -> Result<PathBuf, String> {
+    use crate::process_owner::program_path::{ProgramResolution, resolve_program_outside_root};
+    let name_text = name.display().to_string();
+    match resolve_program_outside_root(&name_text, root, crate::config::perl_executable_opt_in()) {
+        Ok(resolved) => Ok(resolved),
+        Err(ProgramResolution::NotFound) => Err(format!(
+            "Perl facts exporter `{name_text}` was not found on PATH. Configure \
+             [perl].executable or put `perl-ripr-facts` on PATH."
+        )),
+        Err(ProgramResolution::InsideRoot(judged)) => Err(format!(
+            "refusing to run Perl facts exporter `{}`: PATH resolves `{name_text}` to a file \
+             inside the analyzed repository; set {}=1 to trust it",
+            crate::output::path::human_path(&judged),
+            crate::config::PERL_EXECUTABLE_OPT_IN_ENV,
+        )),
+    }
+}
+
 /// Build the SPEC-0064-canonical argv for the Perl facts exporter's
 /// `ripr-facts` invocation (Campaign 31 item 4). This is the single source
 /// of truth for the managed-mode arg surface. It mirrors
@@ -1055,10 +1081,14 @@ fn invoke_perl_lsp_producer(
             ))
         );
     }
-    let executable = perl_config
-        .executable()
-        .map(|p| p.to_path_buf())
-        .unwrap_or_else(|| default_executable_for_producer(perl_config.producer()));
+    let executable = match perl_config.executable() {
+        // Only present when the user opted in to a repository-chosen program.
+        Some(explicit) => explicit.to_path_buf(),
+        None => resolve_default_perl_exporter(
+            &default_executable_for_producer(perl_config.producer()),
+            &input.root,
+        )?,
+    };
 
     let cache_dir = perl_facts_cache_dir(perl_config, &input.root);
 
