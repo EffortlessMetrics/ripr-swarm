@@ -14,6 +14,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static SERIAL: AtomicU64 = AtomicU64::new(0);
 
+/// Files added to a workspace, as (path, text).
+type ExtraFiles<'a> = &'a [(&'a str, &'a str)];
+
 const SOURCE: &str = "def price(n):\n    return n * 4\n";
 
 const DIFF: &str = "diff --git a/src/pricing.py b/src/pricing.py
@@ -42,7 +45,12 @@ class PriceChecks(TestCase):
         self.assertEqual(price(2), 6)
 ";
 
-fn workspace(label: &str, test: &str, support: Option<&str>) -> Result<PathBuf, String> {
+fn workspace(
+    label: &str,
+    test: &str,
+    support: Option<&str>,
+    extra: &[(&str, &str)],
+) -> Result<PathBuf, String> {
     let root = std::env::temp_dir().join(format!(
         "ripr-py-plain-case-base-{label}-{}-{}",
         std::process::id(),
@@ -62,6 +70,7 @@ fn workspace(label: &str, test: &str, support: Option<&str>) -> Result<PathBuf, 
     if let Some(support) = support {
         files.push(("tests/support.py", support));
     }
+    files.extend_from_slice(extra);
     for (path, text) in files {
         fs::write(root.join(path), text).map_err(|error| format!("write {path}: {error}"))?;
     }
@@ -99,7 +108,16 @@ fn finding_classes(root: &Path) -> Result<Vec<String>, String> {
 }
 
 fn classes_for(label: &str, test: &str, support: Option<&str>) -> Result<Vec<String>, String> {
-    let root = workspace(label, test, support)?;
+    classes_with(label, test, support, &[])
+}
+
+fn classes_with(
+    label: &str,
+    test: &str,
+    support: Option<&str>,
+    extra: &[(&str, &str)],
+) -> Result<Vec<String>, String> {
+    let root = workspace(label, test, support, extra)?;
     let classes = finding_classes(&root);
     let _ = fs::remove_dir_all(&root);
     classes
@@ -180,6 +198,121 @@ fn a_base_that_may_be_a_real_case_base_keeps_the_test_class() -> Result<(), Stri
             return Err(format!(
                 "{label}: the class is collected and its exact assertion reads the change; \
                  expected one exposed finding, got {classes:?}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Controls from review of the first version of the pass: pytest runs the
+/// class's test another way, so the class keeps its reading. Each native
+/// pytest run passes on the old `price` and stops passing on the new one.
+#[test]
+fn a_plain_base_class_that_something_else_can_collect_keeps_its_tests() -> Result<(), String> {
+    let imported =
+        format!("from src.pricing import price\nfrom tests.support import TestCase\n{CHECKS}");
+    let subclass = format!("{imported}\n\nclass TestPrices(PriceChecks):\n    pass\n");
+    let alias = format!("{imported}\n\nTestPriceChecks = PriceChecks\n");
+    let caller = format!("{imported}\n\ndef test_all():\n    PriceChecks().test_price()\n");
+    let renamed_real_base = "from unittest import TestCase as BaseCase\n\nfrom src.pricing import price\n\n\nclass TestCase(BaseCase):\n    pass\n\n\nclass PriceChecks(TestCase):\n    def test_price(self):\n        self.assertEqual(price(2), 6)\n";
+    let real_behind_local_base = "import unittest\n\n\nclass Base(unittest.TestCase):\n    pass\n\n\nclass TestCase(Base):\n    pass\n";
+    let other_file: &[(&str, &str)] = &[(
+        "tests/test_more.py",
+        "from tests.test_pricing import PriceChecks\n\n\nclass TestMore(PriceChecks):\n    pass\n",
+    )];
+    let cases: [(&str, &str, Option<&str>, ExtraFiles<'_>); 10] = [
+        ("test-subclass", subclass.as_str(), Some(PLAIN_SUPPORT), &[]),
+        ("test-alias", alias.as_str(), Some(PLAIN_SUPPORT), &[]),
+        (
+            "test-function-caller",
+            caller.as_str(),
+            Some(PLAIN_SUPPORT),
+            &[],
+        ),
+        ("renamed-real-base", renamed_real_base, None, &[]),
+        (
+            "real-behind-local-base",
+            imported.as_str(),
+            Some(real_behind_local_base),
+            &[],
+        ),
+        (
+            "subclass-in-another-file",
+            imported.as_str(),
+            Some(PLAIN_SUPPORT),
+            other_file,
+        ),
+        (
+            "pytest-ini-python-classes",
+            imported.as_str(),
+            Some(PLAIN_SUPPORT),
+            &[("pytest.ini", "[pytest]\npython_classes = *Checks\n")],
+        ),
+        (
+            "pyproject-python-classes",
+            imported.as_str(),
+            Some(PLAIN_SUPPORT),
+            &[(
+                "pyproject.toml",
+                "[tool.pytest.ini_options]\npython_classes = [\"*Checks\", \"Test*\"]\n",
+            )],
+        ),
+        (
+            "tox-ini-python-classes",
+            imported.as_str(),
+            Some(PLAIN_SUPPORT),
+            &[("tox.ini", "[pytest]\npython_classes = *Checks\n")],
+        ),
+        (
+            "setup-cfg-python-classes",
+            imported.as_str(),
+            Some(PLAIN_SUPPORT),
+            &[("setup.cfg", "[tool:pytest]\npython_classes = *Checks\n")],
+        ),
+    ];
+    for (label, test, support, extra) in cases {
+        let classes = classes_with(label, test, support, extra)?;
+        if !classes.iter().any(|class| class == "exposed")
+            || classes.iter().any(|class| class == "no_static_path")
+        {
+            return Err(format!(
+                "{label}: pytest runs the test and its exact assertion reads the change; \
+                 expected an exposed finding and no no_static_path, got {classes:?}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// A pytest configuration that sets no collection option, and a comment
+/// that names the class, change nothing: no runner collects the class.
+#[test]
+fn an_unrelated_config_or_comment_does_not_keep_the_class() -> Result<(), String> {
+    let imported =
+        format!("from src.pricing import price\nfrom tests.support import TestCase\n{CHECKS}");
+    let commented = format!("{imported}\n# PriceChecks holds shared checks\n");
+    let through_plain_chain = "class Base:\n    def assertEqual(self, first, second):\n        assert first == second\n\n\nclass TestCase(Base):\n    pass\n";
+    let cases: [(&str, &str, &str, ExtraFiles<'_>); 3] = [
+        (
+            "unrelated-pytest-ini",
+            imported.as_str(),
+            PLAIN_SUPPORT,
+            &[("pytest.ini", "[pytest]\naddopts = -q\n")],
+        ),
+        ("comment-mention", commented.as_str(), PLAIN_SUPPORT, &[]),
+        (
+            "plain-chain-in-support",
+            imported.as_str(),
+            through_plain_chain,
+            &[],
+        ),
+    ];
+    for (label, test, support, extra) in cases {
+        let classes = classes_with(label, test, Some(support), extra)?;
+        if classes != ["no_static_path"] {
+            return Err(format!(
+                "{label}: no runner collects the class; \
+                 expected one no_static_path finding, got {classes:?}"
             ));
         }
     }

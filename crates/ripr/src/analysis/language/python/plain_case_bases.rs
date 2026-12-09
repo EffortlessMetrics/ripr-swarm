@@ -10,39 +10,64 @@
 //!
 //! This pass runs once every file is read. It drops the unittest tests of a
 //! top-level class only on positive evidence, because a dropped test hides a
-//! real observation:
+//! real observation. Every one of these must hold:
 //!
 //! - the class name does not start with `Test` (pytest would collect it);
 //! - the class is bound once at the top level of its file and has no class
 //!   keyword (`metaclass=`);
-//! - at least one base, through same-file bases, spells a unittest case base
-//!   name, and every base that does is shown to be plain;
-//! - shown to be plain means a bare name that is either a same-file class bound
-//!   once before its use, or bound once by a top-level `from M import X`
-//!   where `M` is a file of this workspace and binds `X` once, by a class
-//!   statement, and in both cases that class has no decorator, no keyword
-//!   and no base other than `object` or classes shown plain the same way.
+//! - every base, through every class it leads to, is `object` or a class
+//!   shown to be plain: a bare name that is a same-file class bound once
+//!   before its use, or a name bound once by a top-level `from M import X`
+//!   where `M` is a file of this workspace that binds `X` once, by a class
+//!   statement; such a class has no decorator, no keyword, and bases that
+//!   pass this same rule. One unread base anywhere keeps the class;
+//! - at least one base in the test file's own chain spells a unittest case
+//!   base name (otherwise collection never read the class as unittest's);
+//! - nothing else names the class: no other mention of its name in its own
+//!   file outside comments and strings (a `Test*` subclass, an alias, a
+//!   test function that calls its methods), and none in any other workspace
+//!   file;
+//! - no pytest configuration or `conftest.py` above the test file mentions
+//!   `python_classes` or `pytest_pycollect_makeitem`, which can make pytest
+//!   collect a class by another name.
 //!
 //! Everything else keeps its reading: a dotted base (`support.TestCase`), a
 //! module outside the workspace, a re-exported name, a rebound name, a star
-//! import in the test file, or a file that does not parse.
+//! import, or a file that does not parse.
 
 use super::owners_tests::{import_source_module, names_unittest_case_base};
+use super::related_tests::PythonHiddenCode;
 use super::source_facts::parse_module_result;
 use super::test_activation::binding_count;
-use super::{PythonFramework, PythonTest, expr_full_name};
+use super::{PythonFramework, PythonTest};
 use rustpython_parser::ast::{self, Expr, Mod, Stmt};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
-/// Bound on same-file base chains; a deeper chain keeps its reading.
+/// Bound on base chains; a deeper chain keeps its reading.
 const MAX_BASE_DEPTH: usize = 16;
+
+/// Files whose mention of a collection option keeps every class below them.
+const COLLECTION_CONFIG_FILES: [&str; 8] = [
+    "pytest.ini",
+    ".pytest.ini",
+    "pytest.toml",
+    ".pytest.toml",
+    "pyproject.toml",
+    "tox.ini",
+    "setup.cfg",
+    "conftest.py",
+];
+
+/// Text that can make pytest collect a class whose name is not `Test*`.
+const COLLECTION_OPTIONS: [&str; 2] = ["python_classes", "pytest_pycollect_makeitem"];
 
 /// Drop the unittest tests of classes that only a plain project class named
 /// like a unittest case base made look collected.
-pub(super) fn drop_tests_of_plain_case_base_classes<'a>(
+pub(super) fn drop_tests_of_plain_case_base_classes(
     tests: &mut Vec<PythonTest>,
-    read_source: impl Fn(&Path) -> Option<&'a str>,
+    sources: &HashMap<PathBuf, String>,
+    root: &Path,
 ) {
     let files: BTreeSet<PathBuf> = tests
         .iter()
@@ -50,12 +75,12 @@ pub(super) fn drop_tests_of_plain_case_base_classes<'a>(
         .map(|test| test.file.clone())
         .collect();
     let mut modules = Modules {
-        read_source: &read_source,
+        sources,
         parsed: BTreeMap::new(),
     };
     let mut uncollected: BTreeSet<(PathBuf, String)> = BTreeSet::new();
     for file in files {
-        for class in uncollected_classes(&file, &mut modules) {
+        for class in uncollected_classes(&file, &mut modules, root) {
             uncollected.insert((file.clone(), class));
         }
     }
@@ -75,15 +100,15 @@ pub(super) fn drop_tests_of_plain_case_base_classes<'a>(
 }
 
 /// Parsed top-level statements per workspace file, read at most once.
-struct Modules<'r, 'a> {
-    read_source: &'r dyn Fn(&Path) -> Option<&'a str>,
+struct Modules<'a> {
+    sources: &'a HashMap<PathBuf, String>,
     parsed: BTreeMap<PathBuf, Option<Vec<Stmt>>>,
 }
 
-impl Modules<'_, '_> {
+impl Modules<'_> {
     fn statements(&mut self, file: &Path) -> Option<&[Stmt]> {
         if !self.parsed.contains_key(file) {
-            let body = (self.read_source)(file).and_then(|source| {
+            let body = self.sources.get(file).and_then(|source| {
                 // A star import can bind any name after the fact.
                 if source.contains("import *") {
                     return None;
@@ -99,20 +124,9 @@ impl Modules<'_, '_> {
     }
 }
 
-/// How a class's bases read for unittest collection.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum CaseBases {
-    /// No base spells a unittest case base name.
-    None,
-    /// At least one does, and each is shown to be a plain class.
-    AllPlain,
-    /// One may be a real unittest case base, or cannot be read.
-    Kept,
-}
-
-/// The top-level classes of `file` whose unittest collection rests only on
-/// classes shown to be plain.
-fn uncollected_classes(file: &Path, modules: &mut Modules<'_, '_>) -> Vec<String> {
+/// The top-level classes of `file` that no runner collects; see the module
+/// documentation.
+fn uncollected_classes(file: &Path, modules: &mut Modules<'_>, root: &Path) -> Vec<String> {
     let Some(statements) = modules.statements(file).map(<[Stmt]>::to_vec) else {
         return Vec::new();
     };
@@ -124,7 +138,9 @@ fn uncollected_classes(file: &Path, modules: &mut Modules<'_, '_>) -> Vec<String
         let name = class.name.as_str();
         if !name.starts_with("Test")
             && binding_count(&statements, name) == 1
-            && case_bases(file, &statements, class, modules, 0) == CaseBases::AllPlain
+            && plain_chain(file, &statements, class, modules, 0) == Some(true)
+            && !named_elsewhere(file, name, modules.sources)
+            && !collection_option_above(file, modules.sources, root)
         {
             found.push(name.to_string());
         }
@@ -132,64 +148,48 @@ fn uncollected_classes(file: &Path, modules: &mut Modules<'_, '_>) -> Vec<String
     found
 }
 
-fn case_bases(
+/// `Some` when the whole base chain of `class` is read: no keyword, and every
+/// base is `object` or a class shown to be plain the same way. The value
+/// says whether a base of this file's chain spells a unittest case base
+/// name. `None` when any base is unread.
+fn plain_chain(
     file: &Path,
     statements: &[Stmt],
     class: &ast::StmtClassDef,
-    modules: &mut Modules<'_, '_>,
+    modules: &mut Modules<'_>,
     depth: usize,
-) -> CaseBases {
+) -> Option<bool> {
     if depth > MAX_BASE_DEPTH || !class.keywords.is_empty() {
-        return CaseBases::Kept;
+        return None;
     }
-    let mut plain_seen = false;
+    let mut names_case = false;
     for base in &class.bases {
-        let Some(full) = expr_full_name(base) else {
-            continue;
+        let Expr::Name(base_name) = base else {
+            return None;
         };
-        if full == "object" {
+        let spelled = base_name.id.as_str();
+        if spelled == "object" {
+            if binding_count(statements, "object") != 0 {
+                return None;
+            }
             continue;
         }
-        let bare = matches!(base, Expr::Name(_));
-        let names_case = names_unittest_case_base(&full);
-        let local = bare
-            .then(|| local_class_before(statements, &full, class))
-            .flatten();
-        let reading = match local {
-            Some(local) => match case_bases(file, statements, local, modules, depth + 1) {
-                CaseBases::Kept => CaseBases::Kept,
-                // A same-file class named like a case base that is not one
-                // itself only looked like unittest's.
-                _ if names_case => plain_or_kept(is_undecorated(local)),
-                other => other,
-            },
-            None if !names_case => CaseBases::None,
-            None if bare => plain_or_kept(imported_plain_class(file, statements, &full, modules)),
-            None => CaseBases::Kept,
-        };
-        match reading {
-            CaseBases::Kept => return CaseBases::Kept,
-            CaseBases::AllPlain => plain_seen = true,
-            CaseBases::None => {}
+        names_case |= names_unittest_case_base(spelled);
+        match local_class_before(statements, spelled, class) {
+            Some(local) => {
+                if !local.decorator_list.is_empty() {
+                    return None;
+                }
+                names_case |= plain_chain(file, statements, local, modules, depth + 1)?;
+            }
+            None => {
+                if !imported_plain_class(file, statements, spelled, modules, depth) {
+                    return None;
+                }
+            }
         }
     }
-    if plain_seen {
-        CaseBases::AllPlain
-    } else {
-        CaseBases::None
-    }
-}
-
-fn plain_or_kept(plain: bool) -> CaseBases {
-    if plain {
-        CaseBases::AllPlain
-    } else {
-        CaseBases::Kept
-    }
-}
-
-fn is_undecorated(class: &ast::StmtClassDef) -> bool {
-    class.decorator_list.is_empty()
+    Some(names_case)
 }
 
 /// The top-level class statement that is the file's one binding of `name`
@@ -211,14 +211,15 @@ fn local_class_before<'s>(
         })
 }
 
-/// Whether `alias` is bound once in the test file, by a top-level
+/// Whether `alias` is bound once in `file`, by a top-level
 /// `from M import X [as alias]`, and `M` is a workspace file whose one
-/// binding of `X` is a plain class statement.
+/// binding of `X` is an undecorated class statement with a plain chain.
 fn imported_plain_class(
     file: &Path,
     statements: &[Stmt],
     alias: &str,
-    modules: &mut Modules<'_, '_>,
+    modules: &mut Modules<'_>,
+    depth: usize,
 ) -> bool {
     if binding_count(statements, alias) != 1 {
         return false;
@@ -259,16 +260,68 @@ fn imported_plain_class(
     }
     target_statements.iter().any(|stmt| match stmt {
         Stmt::ClassDef(def) if def.name.as_str() == imported => {
-            is_undecorated(def)
-                && case_bases(&target, &target_statements, def, modules, 1) == CaseBases::None
-                && def.bases.iter().all(|base| {
-                    expr_full_name(base).is_some_and(|full| {
-                        full == "object"
-                            || (matches!(base, Expr::Name(_))
-                                && local_class_before(&target_statements, &full, def).is_some())
-                    })
-                })
+            def.decorator_list.is_empty()
+                && plain_chain(&target, &target_statements, def, modules, depth + 1).is_some()
         }
         _ => false,
     })
+}
+
+/// Whether anything but the class statement itself names the class: another
+/// mention in its own file outside comments and strings, or any mention in
+/// another workspace file. A subclass, an alias or a caller may be collected
+/// and run the class's methods.
+fn named_elsewhere(file: &Path, name: &str, sources: &HashMap<PathBuf, String>) -> bool {
+    sources.iter().any(|(path, text)| {
+        let own_file = path == file;
+        let mut hidden = PythonHiddenCode::new(text);
+        text.match_indices(name).any(|(at, _)| {
+            let end = at + name.len();
+            let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+            if text[..at].chars().next_back().is_some_and(is_word)
+                || text[end..].chars().next().is_some_and(is_word)
+            {
+                return false;
+            }
+            if !own_file {
+                return true;
+            }
+            let line_start = text[..at].rfind('\n').map_or(0, |newline| newline + 1);
+            let defines = text[line_start..at].trim() == "class";
+            !defines && !hidden.hides(at)
+        })
+    })
+}
+
+/// Whether a pytest configuration file or `conftest.py` in the test file's
+/// directory or above it, up to the workspace root, mentions an option that
+/// changes which classes pytest collects.
+fn collection_option_above(file: &Path, sources: &HashMap<PathBuf, String>, root: &Path) -> bool {
+    let mut dir = file.parent();
+    loop {
+        let here = dir.unwrap_or_else(|| Path::new(""));
+        for name in COLLECTION_CONFIG_FILES {
+            let relative = here.join(name);
+            let mentions = |text: &str| {
+                COLLECTION_OPTIONS
+                    .iter()
+                    .any(|option| text.contains(option))
+            };
+            let found = match sources.get(&relative) {
+                Some(text) => mentions(text),
+                None => match std::fs::read_to_string(root.join(&relative)) {
+                    Ok(text) => mentions(&text),
+                    // A file that exists but cannot be read may set the option.
+                    Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+                },
+            };
+            if found {
+                return true;
+            }
+        }
+        match dir {
+            Some(parent) if !parent.as_os_str().is_empty() => dir = parent.parent(),
+            _ => return false,
+        }
+    }
 }
