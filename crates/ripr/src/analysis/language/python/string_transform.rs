@@ -144,14 +144,15 @@ fn changed_chain(old_line: &str, new_line: &str) -> Option<ChangedChain> {
     }
     let (old_param, old_steps) = chain(&old_expr)?;
     let (new_param, new_steps) = chain(&new_expr)?;
-    (old_param == new_param && !old_steps.is_empty() && old_steps != new_steps)
-        .then_some(ChangedChain {
+    (old_param == new_param && !old_steps.is_empty() && old_steps != new_steps).then_some(
+        ChangedChain {
             param: old_param,
             old_steps,
             new_steps,
             old_text,
             new_text,
-        })
+        },
+    )
 }
 
 /// The root parameter and the steps applied to it, innermost first.
