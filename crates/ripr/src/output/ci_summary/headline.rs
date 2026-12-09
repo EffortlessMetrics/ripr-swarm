@@ -73,6 +73,7 @@ pub(super) fn headline_lines(report: &Value) -> Vec<String> {
         lines.push("No changed-behavior spot with weak test evidence (static and advisory; not a statement that the tests are sufficient).".into());
     }
     lines.extend(notes);
+    lines.extend(digest.context_note());
     lines
 }
 
