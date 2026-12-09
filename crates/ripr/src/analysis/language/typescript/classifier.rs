@@ -684,6 +684,18 @@ pub(crate) fn ts_candidate_changed_sink_observation(
                     merged = merged.merge(TypeScriptChangedSinkObservation::AffirmativelyOtherSink);
                     continue;
                 }
+                // #18059: an exact assertion on state the changed statement
+                // cannot write does not witness it.
+                if !ts_effect_observed_may_reach_changed_statement(
+                    observed,
+                    line_text,
+                    owner,
+                    candidate.test,
+                    workspace_root,
+                ) {
+                    merged = merged.merge(TypeScriptChangedSinkObservation::AffirmativelyOtherSink);
+                    continue;
+                }
                 return TypeScriptChangedSinkObservation::ConfirmedChangedSink;
             }
         }
@@ -1581,6 +1593,45 @@ fn ts_effect_local_holds_owner_result(
         .filter(|rest| rest.starts_with(char::is_whitespace))
         .map_or(initializer, str::trim_start);
     ts_effect_bare_call_callee(call).is_some_and(|callee| owner_names.contains(&callee))
+}
+
+/// #18059: whether the state `observed` reads may be written by the changed
+/// statement. Only a plain state read whose binding and callees resolve to
+/// something unrelated answers `false`.
+fn ts_effect_observed_may_reach_changed_statement(
+    observed: &str,
+    line_text: &str,
+    owner: &TypeScriptOwner,
+    test: &TypeScriptTest,
+    workspace_root: Option<&Path>,
+) -> bool {
+    let root: String = observed
+        .trim()
+        .chars()
+        .take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '$'))
+        .collect();
+    let binding = if test.imports_in_file.iter().any(|import| import.local == root) {
+        effect_target::ObservedRoot::Plain
+    } else {
+        match single_local_initializer(&test.body_text, &root) {
+            Some(declaration) => {
+                let init = ts_mask_literals_and_comments(&declaration.initializer);
+                if init.contains('(') || init.contains("new ") {
+                    effect_target::ObservedRoot::Built
+                } else {
+                    effect_target::ObservedRoot::Plain
+                }
+            }
+            None => effect_target::ObservedRoot::Built,
+        }
+    };
+    let source = workspace_root.and_then(|root| std::fs::read_to_string(root.join(&owner.file)).ok());
+    effect_target::observed_may_reach_changed_statement(
+        observed,
+        binding,
+        line_text,
+        source.as_deref(),
+    )
 }
 
 /// `true` when `expr` is shaped as a call to a BARE callee (`callee(...)`)
