@@ -3429,26 +3429,26 @@ fn agreed_phrase(agreed: &[bool]) -> &'static str {
 /// The attribute names a line reads through `self.` / `cls.`, each also
 /// without its leading underscores (`self._max_table_width` gives
 /// `_max_table_width` and `max_table_width`), the public spelling a test
-/// sets through a property.
+/// sets through a property. A method call (`self._clamp(`) is not an
+/// attribute read, and a receiver must start a name (`myself.`, `a.self.`
+/// and `self.self.` inner receivers do not count).
 fn self_attribute_names(line: &str) -> Vec<String> {
+    let is_ident = |c: char| c.is_alphanumeric() || c == '_';
     let mut names = Vec::new();
     for receiver in ["self.", "cls."] {
-        let mut rest = line;
-        while let Some(index) = rest.find(receiver) {
-            let before = &rest[..index];
-            let after = &rest[index + receiver.len()..];
-            rest = after;
-            if before
+        for (index, _) in line.match_indices(receiver) {
+            if line[..index]
                 .chars()
                 .next_back()
-                .is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '.')
+                .is_some_and(|c| is_ident(c) || c == '.')
             {
                 continue;
             }
-            let name: String = after
-                .chars()
-                .take_while(|c| c.is_alphanumeric() || *c == '_')
-                .collect();
+            let after = &line[index + receiver.len()..];
+            let name: String = after.chars().take_while(|c| is_ident(*c)).collect();
+            if after[name.len()..].trim_start().starts_with('(') {
+                continue;
+            }
             let public = name.trim_start_matches('_').to_string();
             for candidate in [name, public] {
                 if !candidate.is_empty() && !names.contains(&candidate) {

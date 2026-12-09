@@ -7975,7 +7975,8 @@ fn related_rows_prefer_a_test_passing_the_changed_parameter_by_keyword() -> Resu
 
 // #18345: the related-row reorder keys on the attributes a changed line reads
 // through `self.` / `cls.`, with and without leading underscores, and never on
-// a longer receiver (`myself.`) or a chained attribute (`a.self.`).
+// a longer receiver (`myself.`), a chained attribute (`a.self.`, the inner
+// receiver of `self.self.`) or a method call (`self._clamp(`).
 #[test]
 fn self_attribute_names_reads_self_and_cls_attributes_only() {
     assert_eq!(
@@ -7987,6 +7988,10 @@ fn self_attribute_names_reads_self_and_cls_attributes_only() {
         vec!["limit".to_string()]
     );
     assert!(super::self_attribute_names("if value > limit:").is_empty());
+    assert_eq!(
+        super::self_attribute_names("if self.self.depth > self._clamp(x):"),
+        vec!["self".to_string()]
+    );
 }
 
 #[test]
