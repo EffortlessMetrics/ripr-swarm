@@ -10152,6 +10152,47 @@ fn seam_code_actions_skip_proximity_only_related_tests() -> Result<(), String> {
             .any(|(title, _, _)| title == "Write targeted test: open best related test"),
         "a proximity-only related test must not be opened: {proximity_only:?}"
     );
+
+    // #18052: an assertion-target affinity on a function-bodied owner is a
+    // shared token (a doctest asserting `LevelFilter::Warn` beside a changed
+    // `LevelFilter::max`), not a link to the owner. Unconfirmed (`None`) or
+    // function owners (`Some(false)`) never navigate.
+    let affinity = |non_function: Option<bool>| {
+        std::sync::Arc::new(RelatedTestGrip {
+            assertion_targets_non_function: non_function,
+            test_name: "asserts_shared_token".to_string(),
+            file: PathBuf::from("tests/token_assert.rs"),
+            line: 8,
+            test_target: None,
+            oracle_kind: OracleKind::ExactValue,
+            oracle_strength: OracleStrength::Strong,
+            evidence_summary: "exact value assertion on other code".to_string(),
+            relation_reason: RelationReason::AssertionTargetAffinity,
+            relation_confidence: RelationConfidence::Medium,
+        })
+    };
+    for non_function in [None, Some(false)] {
+        let token_only = commands_for(vec![affinity(non_function)])?;
+        assert!(
+            !token_only
+                .iter()
+                .any(|(title, _, _)| title == "Write targeted test: open best related test"),
+            "an assertion-target affinity on a function owner ({non_function:?}) must not be \
+             opened: {token_only:?}"
+        );
+    }
+    // A confirmed non-function owner is observed through that assertion, so
+    // the affinity reaches it and is offered.
+    let field_owner = commands_for(vec![affinity(Some(true))])?;
+    let Some((_, _, args)) = field_owner
+        .iter()
+        .find(|(title, _, _)| title == "Write targeted test: open best related test")
+    else {
+        return Err(format!(
+            "a confirmed non-function assertion affinity stays a target, got {field_owner:?}"
+        ));
+    };
+    assert_eq!(args[0]["test_name"], "asserts_shared_token");
     Ok(())
 }
 
