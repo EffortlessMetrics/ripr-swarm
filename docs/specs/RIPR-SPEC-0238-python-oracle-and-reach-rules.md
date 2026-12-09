@@ -1764,6 +1764,10 @@ mutant calibrates the rule; ripr reports only the static shape.
     bare `raise`. The chosen suite must contain imports only. A handler that
     supplies a fallback, an unreadable condition, or an intervening assignment
     in the suite cannot establish the alias through this rule (#6344).
+    A top-level test whose first executable statement calls an imported
+    `pytest.importorskip` is activation-controlled when module availability
+    is unknown. An optional import after an assertion or inside a conditional
+    in the test does not establish that all of its assertions are gated.
 
 26. **A doctest example is a test only when pytest collects it and running it
     notices the edit.** With `--doctest-modules` in the `addopts` of the

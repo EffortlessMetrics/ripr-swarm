@@ -673,3 +673,25 @@ fn decorators_use_imports_that_reached_the_definition() {
         assert!(activation_control(&extract(imports)).is_none(), "{imports}");
     }
 }
+
+#[test]
+fn an_optional_import_at_test_entry_withholds_only_that_tests_credit() {
+    let module = "import pytest as pt\nfrom pytest import importorskip as optional\n";
+    for (body, gated) in [
+        ("pt.importorskip('optional_dep')", true),
+        ("m = optional('optional_dep')", true),
+        ("pt.importorskip('os')", false),
+        ("if False:\n        pt.importorskip('optional_dep')", false),
+        (
+            "assert answer() == 1\n    pt.importorskip('optional_dep')",
+            false,
+        ),
+        ("pt = shim\n    pt.importorskip('optional_dep')", false),
+    ] {
+        let tests = parse(&format!(
+            "{module}\ndef test_one():\n    {body}\n    assert answer() == 2\n\ndef test_control():\n    assert answer() == 2\n"
+        ));
+        assert_eq!(activation_control(&tests[0]).is_some(), gated, "{body}");
+        assert!(activation_control(&tests[1]).is_none());
+    }
+}

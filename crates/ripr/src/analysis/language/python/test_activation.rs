@@ -987,6 +987,7 @@ pub(super) fn apply_module_controls(
     unresolved_case_id: bool,
     tests: &mut [PythonTest],
 ) {
+    apply_body_importorskip(source, statements, imports, tests);
     let mut controls: Vec<PythonActivationControl> = statements
         .iter()
         .flat_map(|stmt| module_statement_controls(stmt, imports))
@@ -1006,6 +1007,76 @@ pub(super) fn apply_module_controls(
     }
     for test in tests {
         test.activation_controls.extend(controls.iter().cloned());
+    }
+}
+
+/// A direct optional import at the start of a test can prevent every
+/// assertion from running. A call after an assertion or inside a branch
+/// cannot justify marking the entire test. Only use an imported pytest
+/// callable whose name and attribute have no competing binding.
+fn apply_body_importorskip(
+    source: &str,
+    statements: &[Stmt],
+    imports: &[PythonImport],
+    tests: &mut [PythonTest],
+) {
+    if !source.contains("importorskip") || tests.is_empty() {
+        return;
+    }
+    let text = SourceText::new(source);
+    let mut controls = std::collections::BTreeMap::new();
+    for statement in statements {
+        let body = match statement {
+            Stmt::FunctionDef(f) => &f.body,
+            Stmt::AsyncFunctionDef(f) => &f.body,
+            _ => continue,
+        };
+        let first = body.iter().find(|s| !matches!(s, Stmt::Expr(e)
+            if matches!(e.value.as_ref(), Expr::Constant(c) if matches!(c.value, ast::Constant::Str(_)))));
+        let value = match first {
+            Some(Stmt::Expr(e)) => &e.value,
+            Some(Stmt::Assign(a)) => &a.value,
+            _ => continue,
+        };
+        let Expr::Call(call) = value.as_ref() else {
+            continue;
+        };
+        if imports_always_present_module(call) {
+            continue;
+        }
+        let (name, direct) = match call.func.as_ref() {
+            Expr::Name(n) => (n.id.as_str(), true),
+            Expr::Attribute(a) if a.attr.as_str() == "importorskip" => {
+                let Expr::Name(n) = a.value.as_ref() else {
+                    continue;
+                };
+                (n.id.as_str(), false)
+            }
+            _ => continue,
+        };
+        let mut bindings = imports.iter().filter(|i| i.alias == name);
+        if let Some(binding) = bindings.next()
+            && bindings.next().is_none()
+            && if direct {
+                binding.source_module == "pytest" && binding.imported == "importorskip"
+            } else {
+                binding.source_module.is_empty() && binding.imported == "pytest"
+            }
+        {
+            controls.insert(text.line_for_offset(usize::from(statement.start())), name);
+        }
+    }
+    for test in tests {
+        if let Some(name) = controls.get(&test.line)
+            && !test.constant_rebinding.rebinds(name)
+            && !test.constant_rebinding.assigns_attribute("importorskip")
+            && !test.fixtures.iter().any(|f| f.as_str() == *name)
+        {
+            test.activation_controls.push(PythonActivationControl {
+                name: "pytest.importorskip".into(),
+                site: DeclarationSite::Function,
+            });
+        }
     }
 }
 
