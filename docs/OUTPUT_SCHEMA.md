@@ -5048,11 +5048,11 @@ Field contract:
   clean Rust-grade result. Always present as an array (possibly empty). On
   `repo-badge-json` / `repo-badge-shields` it names the diff-first preview
   languages (`python`, `typescript`, `javascript`) present at the root, which
-  repo mode never analyzes (#18309). When no seam was analyzed the public
-  projection is `limited` with `run_status` `limited_diff_first_preview` and
-  a `limited_reason` naming the language, never a clean `0 actionable`; when
-  Rust seams were analyzed the Rust verdict stands and the list discloses the
-  skipped languages.
+  repo mode never analyzes (#18309). When no seam was analyzed and the root
+  holds no Rust source, the public projection is `limited` with `run_status`
+  `limited_diff_first_preview` and a `limited_reason` naming the language,
+  never a clean `0 actionable`; when the root holds Rust source the Rust
+  verdict stands and the list discloses the skipped languages.
 - `analysis_complete` — (v0.8) nullable Boolean derived from the typed
   diff-scoped `analysis_outcome`; `false` means the badge is not a clean
   result even when its finding count is zero, while `null` means the badge is

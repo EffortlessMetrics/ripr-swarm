@@ -147,7 +147,12 @@ pub(crate) fn render_check_with_config_and_progress(
                     &output.root,
                     REPO_RIPR_BADGE_SOURCE_REPORT,
                     |summary, source| {
-                        attach_repo_badge_projection(summary, limit_info.as_ref(), source)
+                        attach_repo_badge_projection(
+                            summary,
+                            limit_info.as_ref(),
+                            source,
+                            &output.root,
+                        )
                     },
                 ))
             },
@@ -167,6 +172,7 @@ pub(crate) fn render_check_with_config_and_progress(
                     &mut summary,
                     limit_info.as_ref(),
                     Some(REPO_RIPR_BADGE_SOURCE_REPORT),
+                    &output.root,
                 );
                 Ok(badge::render_shields_json(&summary))
             },
@@ -795,6 +801,7 @@ fn attach_repo_badge_projection(
     summary: &mut badge::BadgeSummary,
     limit_info: Option<&analysis::SeamLimitInfo>,
     source_report: Option<&str>,
+    root: &std::path::Path,
 ) {
     match limit_info {
         Some(limit) => {
@@ -813,9 +820,13 @@ fn attach_repo_badge_projection(
         // #18309: no seam was analyzed and diff-first preview languages are
         // present, so the repo run produced no verdict at all. Resolve to the
         // existing `limited` state instead of a clean `0 actionable`. When
-        // seams were analyzed (a mixed root) the Rust verdict stands and
-        // `preview_skipped` discloses the skipped languages.
-        None if summary.counts.analyzed_seams == 0 && !summary.preview_skipped.is_empty() => {
+        // the root holds Rust source (a mixed root), the Rust verdict stands,
+        // even at zero seams, and `preview_skipped` discloses the skipped
+        // languages.
+        None if summary.counts.analyzed_seams == 0
+            && !summary.preview_skipped.is_empty()
+            && !analysis::workspace_has_rust_source(root) =>
+        {
             let reason = format!(
                 "diff_first_preview_language: {} is analyzed diff-first and repo mode emits no \
                  seams for it, so zero seams analyzed is not a clean result; run 'ripr check' \

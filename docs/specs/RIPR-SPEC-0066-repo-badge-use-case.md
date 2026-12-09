@@ -277,8 +277,8 @@ artifact — never a silent green.
 - Badge: `ripr: limited`, `run_status = "limited_diff_first_preview"`,
   `limited_reason` names the language and the diff-first route, and
   `preview_skipped` lists the language. Never `0 actionable`. A mixed root
-  with analyzed Rust seams keeps the Rust verdict and lists the skipped
-  language in `preview_skipped`.
+  that holds Rust source keeps the Rust verdict (even with zero analyzed
+  seams) and lists the skipped language in `preview_skipped`.
 
 ### Stale endpoint
 

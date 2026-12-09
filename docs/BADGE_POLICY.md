@@ -406,8 +406,8 @@ native artifact.
 Diff-scoped native JSON carries `preview_skipped` when a preview-language file
 was detected but its adapter was not enabled. Repo-scoped native JSON carries
 it for diff-first preview languages (Python, TypeScript, JavaScript) at the
-root, and a root with no analyzed seam resolves to the `limited` public state
-instead of `0 actionable` (#18309).
+root, and a root with no analyzed seam and no Rust source resolves to the
+`limited` public state instead of `0 actionable` (#18309).
 
 A non-empty value is not a clean Rust-grade result. When the count would
 otherwise be zero, the badge is downgraded to a warning state such as:

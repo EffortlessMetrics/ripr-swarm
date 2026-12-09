@@ -2,7 +2,7 @@
 //! diff-first previews (Python, TypeScript) as a clean `0 actionable` pass.
 //! Repo mode emits no seams for those languages, so the badge resolves to the
 //! existing `limited` public state, names the language in `preview_skipped`
-//! and keeps a real Rust verdict when Rust seams were analyzed.
+//! and keeps the Rust verdict whenever the root holds Rust source.
 
 use serde_json::Value;
 use std::fs;
@@ -171,6 +171,27 @@ fn mixed_rust_and_python_root_keeps_rust_verdict_and_names_python() -> Result<()
         "{badge}"
     );
     assert_eq!(badge["status"], "pass", "{badge}");
+    assert_eq!(skipped(&badge), vec!["python"], "{badge}");
+    Ok(())
+}
+
+#[test]
+fn rust_root_with_zero_seams_and_a_script_keeps_rust_verdict() -> Result<(), String> {
+    // A Rust crate whose repo run analyzes no seam still owns the verdict;
+    // a stray Python script is disclosed, not promoted to `limited`.
+    let fx = Fixture::new("rust-zero")?;
+    fx.write(
+        "Cargo.toml",
+        "[package]\nname = \"fx\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[workspace]\n",
+    )?;
+    fx.write("src/lib.rs", "pub const LIMIT: i32 = 1;\n")?;
+    fx.python()?;
+    let badge = fx.badge_json()?;
+    assert_eq!(badge["counts"]["analyzed_seams"], 0, "{badge}");
+    assert_eq!(
+        badge["public_projection"]["state"], "zero_actionable",
+        "{badge}"
+    );
     assert_eq!(skipped(&badge), vec!["python"], "{badge}");
     Ok(())
 }
