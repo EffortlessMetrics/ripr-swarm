@@ -1,0 +1,57 @@
+# Scratch: hosted Windows proof for #17936 and #17951 (thread "Fix Windows sweep findings").
+# Runs only on a push to its own scratch branch; never merged, no PR.
+name: windows proof scratch hj3bxb
+on:
+  push:
+    branches: [claude/windows-proof-scratch-hj3bxb]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: winproof-hj3bxb
+      - name: Build ripr (release)
+        shell: bash
+        env:
+          CARGO_PROFILE_RELEASE_DEBUG: "0"
+        run: cargo build --release -p ripr --locked
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: ripr-windows-exe
+          run-id: "48214953694"
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/old
+      - name: "before: main eb0e19f5"
+        continue-on-error: true
+        shell: pwsh
+        run: python scratch/winproof/probe.py --bin "$env:RUNNER_TEMP\old\ripr.exe" --work "$env:RUNNER_TEMP\wo" --out "$env:RUNNER_TEMP\out\old"
+      - name: "after: both fixes"
+        shell: pwsh
+        run: python scratch/winproof/probe.py --bin "target\release\ripr.exe" --work "$env:RUNNER_TEMP\wn" --out "$env:RUNNER_TEMP\out\new" --expect-fixed
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: proof-out
+          path: ${{ runner.temp }}/out
+          retention-days: 14
+  unit:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: winproof-hj3bxb-unit
+      - name: Windows unit tests for the changes
+        shell: bash
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_PROFILE_TEST_DEBUG: "0"
+        run: cargo test -p ripr --lib --locked -- positional_scope diff_scope_filter replace_retry review_comments_receipt scope_filter
