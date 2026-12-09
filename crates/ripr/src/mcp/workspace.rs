@@ -1013,7 +1013,8 @@ fn freshness_state(session: &WorkspaceSession) -> &'static str {
 /// Marks a retained last-good summary or scope as unverified when the latest
 /// attempt failed (#17007), on the fields an agent reads first. Additive: the
 /// retained data keeps its shape; `stale`, `freshness_state`, `retained_from`
-/// and `failed_request_base` say it does not answer the latest request. A null value stays null.
+/// and `failed_request_base` say it does not answer the latest request. A
+/// null value stays null.
 fn mark_stale_after_failure(value: &mut Value, session: &WorkspaceSession) {
     if session.last_failure.is_none() || session.last_good.is_none() {
         return;
