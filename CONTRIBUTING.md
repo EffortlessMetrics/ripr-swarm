@@ -394,15 +394,20 @@ blockers when performing that explicit verification.
 4. For focused Rust product work, use the memory-safe route first: select the
    package, target and features with the
    [focused local iteration examples](docs/TESTING.md#focused-local-iteration),
-   for example `cargo test -p ripr --test <name> <filter>`, and run the local
-   gate with `cargo xtask check-fast` (see
-   [its scope](docs/TESTING.md#focused-local-iteration)); its Clippy step runs
-   `--all-targets` on each impacted package, so a `ripr` change can reach the
-   same build. Avoid `--lib`, `--all-targets` and `--workspace` builds on a
-   machine with less than about 16 GB free: the full `ripr` lib-test build
-   peaks around 13-14 GB RSS.
+   for example `cargo test -p ripr --test <name> <filter>`. Integration targets
+   like this are the low-memory option. Run the local gate with
+   `cargo xtask check-fast` (see
+   [its scope](docs/TESTING.md#focused-local-iteration)). It is narrower than
+   the workspace commands, but on a `ripr` change its Clippy step still runs
+   `cargo clippy -p ripr --all-targets`, which type-checks `ripr`'s test
+   targets, so it is not memory-safe on a small machine.
 
-   If you have at least 16 GB free, or are reproducing what CI does, run the
+   Avoid `--lib`, `--all-targets` and `--workspace` builds unless you have
+   enough memory available at build time. The unit-test build of the `ripr`
+   library peaks around 13-14 GB RSS, so a 16 GB machine with other programs
+   open can still fail.
+
+   If you have well over 14 GB of memory available, or are reproducing what CI does, run the
    workspace-wide compilation feedback and then the full test suite. These are
    slower and compile more of the workspace, including test-only code:
 
