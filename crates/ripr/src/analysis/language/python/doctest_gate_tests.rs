@@ -67,6 +67,14 @@ fn module_doctest_points_at_real_prompt_without_inventing_a_pytest_node() -> Res
         Some(">>> clip('abcdef', 3)")
     );
     assert!(super::related_tests::verify_command_for_test(test).is_none());
+    let sibling_source = format!("{new}\ndef other():\n    return 8\n");
+    let facts = super::source_facts::extract_source_facts(&test.file, &sibling_source);
+    let sibling = facts
+        .owners
+        .iter()
+        .find(|owner| owner.name == "other")
+        .ok_or_else(|| "missing sibling owner".to_string())?;
+    assert!(!super::related_tests::same_stem_related(test, sibling));
     Ok(())
 }
 
