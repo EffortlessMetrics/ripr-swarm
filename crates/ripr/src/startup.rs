@@ -67,7 +67,7 @@ fn utf8_args(
         .map(|arg| {
             arg.into_string().map_err(|bad| {
                 CommandError::Failure(format!(
-                    "argument {:?} is not valid UTF-8; rename the file or pass a UTF-8 path",
+                    "argument {:?} is not valid UTF-8; pass UTF-8 arguments (rename the file or use a UTF-8 path)",
                     bad.to_string_lossy()
                 ))
             })

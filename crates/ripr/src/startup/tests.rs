@@ -80,3 +80,24 @@ fn startup_refuses_a_non_utf8_argument_instead_of_panicking() -> Result<(), Stri
     assert!(error.message().contains("not valid UTF-8"));
     Ok(())
 }
+
+#[cfg(windows)]
+#[test]
+fn startup_refuses_an_unpaired_surrogate_argument_instead_of_panicking() -> Result<(), String> {
+    use std::os::windows::ffi::OsStringExt;
+    // "bad" + unpaired high surrogate + ".diff" is valid WTF-16 but not UTF-8.
+    let wide: Vec<u16> = "bad"
+        .encode_utf16()
+        .chain(std::iter::once(0xD800))
+        .chain(".diff".encode_utf16())
+        .collect();
+    let bad = std::ffi::OsString::from_wide(&wide);
+    let error = match super::utf8_args(vec!["ripr".into(), "check".into(), bad]) {
+        Ok(args) => return Err(format!("non-UTF-8 argv must be refused, got {args:?}")),
+        Err(error) => error,
+    };
+    assert_eq!(error.exit_code(), 2);
+    assert!(error.message().contains("bad\u{FFFD}.diff"));
+    assert!(error.message().contains("not valid UTF-8"));
+    Ok(())
+}
