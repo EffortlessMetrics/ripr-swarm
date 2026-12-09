@@ -772,6 +772,78 @@ fn fifo_source_and_member_files_do_not_block_the_run() -> Result<(), String> {
     Ok(())
 }
 
+/// #18168: a FIFO named by `include!`, `include_str!`,
+/// `include_bytes!` or a crate-level `#![doc = include_str!(..)]` blocked
+/// `open` forever in the unindexed-fragment and resource-identity reads. The
+/// directive sits in both commits so the change stays one behavior; the FIFO
+/// is planted untracked after the change is committed.
+#[cfg(unix)]
+#[test]
+fn fifo_include_targets_do_not_block_the_run() -> Result<(), String> {
+    let scratch = Scratch::new("fifo-include")?;
+    let cases = [
+        (
+            "include",
+            "mod hidden { include!(\"frag.rs\"); }\n",
+            "src/frag.rs",
+        ),
+        (
+            "include-str",
+            "pub const S: &str = include_str!(\"data.txt\");\n",
+            "src/data.txt",
+        ),
+        (
+            "include-bytes",
+            "pub const B: &[u8] = include_bytes!(\"data.bin\");\n",
+            "src/data.bin",
+        ),
+        (
+            "crate-doc",
+            "#![doc = include_str!(\"../README.md\")]\n",
+            "README.md",
+        ),
+    ];
+    for (label, directive, fifo) in cases {
+        let root = scratch.path.join(label);
+        init_repo_with_test(&root, TEST)?;
+        let lib = |body: &str| {
+            fs::write(root.join("src/lib.rs"), format!("{directive}{body}"))
+                .map_err(|e| format!("write failed: {e}"))
+        };
+        lib(BASE_LIB)?;
+        git(&root, &["add", "-A"])?;
+        git(&root, &["commit", "-q", "-m", "base"])?;
+        git(&root, &["checkout", "-q", "-b", "feat"])?;
+        lib(CHANGED_LIB)?;
+        git(&root, &["commit", "-q", "-am", "change"])?;
+        plant_fifo(&root.join(fifo))?;
+        assert_found_change(&ripr(&root, &["check"], &[])?, &format!("FIFO {label}"))?;
+    }
+    Ok(())
+}
+
+/// A tracked source file replaced by a FIFO in the working tree is never
+/// opened under `--committed`, and the run says it is incomplete rather than
+/// reporting a clean zero.
+#[cfg(unix)]
+#[test]
+fn fifo_replacing_a_tracked_source_is_an_incomplete_committed_run() -> Result<(), String> {
+    let scratch = Scratch::new("fifo-tracked")?;
+    let root = scratch.path.join("r");
+    repo(&root, change_lib)?;
+    fs::remove_file(root.join("src/lib.rs")).map_err(|e| format!("remove failed: {e}"))?;
+    plant_fifo(&root.join("src/lib.rs"))?;
+    let ran = ripr(&root, &["check", "--committed", "--base", "main"], &[])?;
+    assert_sane(&ran, "FIFO tracked lib.rs")?;
+    if ran.code != Some(0) || !ran.stdout.contains("not a clean result") {
+        return Err(format!(
+            "expected an incomplete, not clean, committed run\n{:?}\n{}\n{}",
+            ran.code, ran.stdout, ran.stderr
+        ));
+    }
+    Ok(())
+}
+
 /// #11563: a FIFO named `ripr.toml` or `Cargo.toml` blocked `open` forever.
 #[cfg(unix)]
 #[test]
