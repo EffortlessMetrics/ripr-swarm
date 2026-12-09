@@ -129,7 +129,10 @@ fn classes_for(label: &str, test_tail: &str) -> Result<Vec<String>, String> {
 fn a_receiver_rebound_by_another_target_form_is_not_bound_once() -> Result<(), String> {
     let assertion = "    assert v.bump_pre(\"\").patch == 9\n";
     let rebindings = [
-        ("tuple-swap", "    old = make_legacy()\n    v, old = old, v\n"),
+        (
+            "tuple-swap",
+            "    old = make_legacy()\n    v, old = old, v\n",
+        ),
         ("chained", "    w = v = make_legacy()\n"),
         ("semicolon", "    w = 1; v = make_legacy()\n"),
         ("starred", "    *rest, v = [1, make_legacy()]\n"),

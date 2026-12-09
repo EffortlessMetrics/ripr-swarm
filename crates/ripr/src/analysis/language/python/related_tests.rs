@@ -2527,7 +2527,7 @@ pub(super) fn local_binding_calls_owner(test: &PythonTest, owner: &PythonOwner) 
         return false;
     };
     // Guard E: the bound local is called, and assigned exactly once.
-    contains_call_name(body, &local_var) && bound_exactly_once(body, &local_var)
+    contains_call_name(body, &local_var) && assignment_count(body, &local_var) == 1
 }
 
 /// Given the byte index of a `Class(` construction, returns the single local
@@ -2561,10 +2561,27 @@ pub(super) fn binding_target_for_construction(
     Some(name.to_string())
 }
 
-/// Counts direct assignments `name = ...` (whole-token target, not `==`, not an
-/// augmented assignment, not a substring of a longer identifier or an attribute
-/// like `self.name`) across the test body, so a reassigned binding is rejected.
+/// Counts the test body's bindings of `name` by assignment, so a reassigned
+/// binding is rejected. The count is the plain `name = ...` lines; one such
+/// line counts as two when the parsed scope holds another binding of the
+/// name. The line reading alone misses a tuple target (`v, old = old, v`), a
+/// chained target (`w = v = other`), a starred or bracketed target, an
+/// annotated assignment and a second statement after `;`, so a local rebound
+/// that way still read as bound once to its first value (#17878). A tuple
+/// value, a subscript index and a call argument never bind the name.
 fn assignment_count(body_text: &str, name: &str) -> usize {
+    let lines = plain_assignment_lines(body_text, name);
+    if lines == 1 && parsed_receiver_rebound(body_text, name) {
+        2
+    } else {
+        lines
+    }
+}
+
+/// Counts lines that are a direct assignment `name = ...` (whole-token
+/// target, not `==`, not an augmented assignment, not a substring of a longer
+/// identifier or an attribute like `self.name`).
+fn plain_assignment_lines(body_text: &str, name: &str) -> usize {
     body_text
         .lines()
         .filter(|line| {
@@ -2580,18 +2597,6 @@ fn assignment_count(body_text: &str, name: &str) -> usize {
             rest.starts_with('=') && !rest.starts_with("==")
         })
         .count()
-}
-
-/// Whether `name` has exactly one binding in the test body: one plain
-/// `name = ...` line and no second binding of any other form. The line count
-/// alone reads only lines that start with `name =`, so a tuple target
-/// (`v, old = old, v`), a chained target (`w = v = other`), a starred target
-/// (`*rest, v = items`), a second statement after `;` and an annotated
-/// assignment rebound the name unseen and the local still read as bound to
-/// its first value (#17878). The parsed scope answers those forms; a tuple
-/// value, a subscript index and a call argument never bind the name.
-fn bound_exactly_once(body_text: &str, name: &str) -> bool {
-    assignment_count(body_text, name) == 1 && !parsed_receiver_rebound(body_text, name)
 }
 
 fn import_alias_calls_owner(test: &PythonTest, owner: &PythonOwner) -> bool {
@@ -2736,7 +2741,7 @@ pub(super) fn owner_result_locals(
             && is_whole_call
             && !python_text_hides_code(body, start + (line.len() - line.trim_start().len()))
             && bracket_depth_at(body, start) == 0
-            && bound_exactly_once(body, target)
+            && assignment_count(body, target) == 1
             && !binds_other_than_assignment(test, target)
             && !test.fixtures.iter().any(|fixture| fixture == target)
         {
@@ -4135,7 +4140,7 @@ pub(super) fn body_calls_method_on_owner_bound_receiver(
     // assignment of the bound local) then a method call on that local.
     if constructions.len() == 1
         && let Some(var) = binding_target_for_construction(body, constructions[0])
-        && bound_exactly_once(body, &var)
+        && assignment_count(body, &var) == 1
         && contains_attribute_call(body, &var, method)
     {
         return true;
@@ -4167,7 +4172,7 @@ pub(super) fn owner_method_bound_locals(
             .collect();
         if constructions.len() == 1
             && let Some(var) = binding_target_for_construction(body, constructions[0])
-            && bound_exactly_once(body, &var)
+            && assignment_count(body, &var) == 1
             && !binds_other_than_assignment(test, &var)
             && contains_attribute_call(body, &var, method)
             && !locals.contains(&var)
@@ -4493,7 +4498,7 @@ fn binds_other_than_assignment(test: &PythonTest, name: &str) -> bool {
 /// Whether `text` binds `name` by assignment, `def`/`class`/`for`/`as`/import,
 /// augmented assignment or walrus. Shared by test-body and owner-body checks.
 pub(super) fn text_binds_name(text: &str, name: &str) -> bool {
-    assignment_count(text, name) > 0 || keyword_or_operator_binds_text(text, name, true)
+    plain_assignment_lines(text, name) > 0 || keyword_or_operator_binds_text(text, name, true)
 }
 
 /// [`test_binds_local`] for an imported alias: the test body's own
@@ -4501,7 +4506,7 @@ pub(super) fn text_binds_name(text: &str, name: &str) -> bool {
 /// records it among the test's imports), not a rebinding of it.
 pub(super) fn test_rebinds_import_alias(test: &PythonTest, alias: &str) -> bool {
     test.fixtures.iter().any(|fixture| fixture == alias)
-        || assignment_count(&test.body_text, alias) > 0
+        || plain_assignment_lines(&test.body_text, alias) > 0
         || keyword_or_operator_binds_text(&test.body_text, alias, false)
 }
 
