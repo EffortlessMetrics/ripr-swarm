@@ -1864,6 +1864,14 @@ impl ClassifiedProbeEvidence {
                     direct_collection_mutation_receiver(&context.probe.expression)
                         .zip(context.owner_fn)
                         .is_some_and(|(receiver, owner)| {
+                            // A nonzero call that only checks length does not lend
+                            // payload discrimination to this call's contents assertion.
+                            if context.probe.family == ProbeFamily::SideEffect
+                                && context.owner_sole_change.as_deref().is_some_and(|before| {
+                                    crate::analysis::classify::pushed_multiplier_lacks_separating_input(
+                                        before, &context.probe.expression, owner, context.index, &[test], pin_syntax,
+                                    )
+                                }) { return false; }
                             assertion_observes_collection_argument(
                                 receiver,
                                 owner,
@@ -1883,12 +1891,7 @@ impl ClassifiedProbeEvidence {
                                     test,
                                     assertion,
                                     pin_syntax,
-                                )) && !(context.probe.family == ProbeFamily::SideEffect
-                                && context.owner_sole_change.as_deref().is_some_and(|before| {
-                                    crate::analysis::classify::pushed_multiplier_lacks_separating_input(
-                                        before, &context.probe.expression, owner, context.index, &[test], pin_syntax,
-                                    )
-                                }))
+                                ))
                         })
                 },
                 pushed_literal_observed: &|test, assertion| {
