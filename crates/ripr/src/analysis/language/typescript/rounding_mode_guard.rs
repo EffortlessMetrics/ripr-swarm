@@ -195,6 +195,39 @@ pub(crate) fn observed_numeric_calls(
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
 ) -> Option<Vec<Vec<(String, f64)>>> {
+    let calls = observed_call_arguments(owner, candidates, all_tests, alias_map, workspace_root)?;
+    Some(
+        calls
+            .into_iter()
+            .map(|arguments| {
+                owner
+                    .params
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, param)| {
+                        arguments
+                            .get(index)
+                            .and_then(|a| signed_literal_argument(a))
+                            .map(|value| (param.clone(), value))
+                    })
+                    .collect()
+            })
+            .collect(),
+    )
+}
+
+/// The written arguments of every owner call in every related test, one list
+/// per call (after test-scope constant substitution and loop-row expansion).
+/// `None` under the same refusals as [`observed_numeric_calls`]: an unmapped
+/// relation, an unstable parameter, a test file that feeds the owner an input
+/// this reader never sees, or no call at all.
+pub(crate) fn observed_call_arguments(
+    owner: &TypeScriptOwner,
+    candidates: &[TypeScriptRelatedCandidate<'_>],
+    all_tests: &[TypeScriptTest],
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> Option<Vec<Vec<String>>> {
     let root = workspace_root?;
     let source = owner.source_text.as_deref()?;
     if candidates.is_empty()
@@ -279,18 +312,7 @@ pub(crate) fn observed_numeric_calls(
                     Some(rows) => rows.expand(&arguments),
                     None => vec![arguments],
                 };
-                for arguments in argument_sets {
-                    let mut bindings = Vec::new();
-                    for (index, param) in owner.params.iter().enumerate() {
-                        if let Some(value) = arguments
-                            .get(index)
-                            .and_then(|a| signed_literal_argument(a))
-                        {
-                            bindings.push((param.clone(), value));
-                        }
-                    }
-                    observed.push(bindings);
-                }
+                observed.extend(argument_sets);
             }
         }
     }

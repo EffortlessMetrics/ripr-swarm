@@ -12270,6 +12270,17 @@ fn ts_apply_post_ladder_rules(
         )];
         return;
     }
+    // #17777: a changed line in a `catch` arm that guards only
+    // `JSON.parse(param)`, where every related owner call passes valid JSON.
+    if let Some(param) = ts_catch_arm_json_parse_unreached(context) {
+        verdict.class = ExposureClass::WeaklyExposed;
+        verdict.discriminate_state = StageState::Weak;
+        verdict.missing = vec![format!(
+            "The change to `{}` sits inside a `catch` arm that runs only when `JSON.parse({param})` throws, and every related test call passes valid JSON for `{param}`, so the catch arm is never exercised by the related tests. The changed line never runs under the tests, so no assertion can observe it. Add a test that passes text that is not JSON.",
+            context.owner.name
+        )];
+        return;
+    }
     // A value seam only: an error message, a mock payload or a state write
     // is observed by matchers the fold cannot read, and demoting it would
     // ask for a repair the test does not need.
@@ -12485,6 +12496,47 @@ fn ts_catch_arm_unreached(context: &TsPostLadderContext<'_>) -> bool {
             && std::fs::read_to_string(root.join(&test.file))
                 .is_ok_and(|text| !super::catch_arm_guard::may_throw_or_reject(&text))
     })
+}
+
+/// #17777: the parameter whose `JSON.parse` the changed line's `catch` arm
+/// guards, when every owner call of every related test passes a valid JSON
+/// string literal at that parameter's position, with no spread at or before
+/// it. Any call this reader cannot enumerate keeps the verdict.
+fn ts_catch_arm_json_parse_unreached(context: &TsPostLadderContext<'_>) -> Option<String> {
+    let owner = context.owner;
+    let source = owner.source_text.as_deref()?;
+    let param = super::catch_arm_guard::catch_arm_guarding_json_parse(
+        source,
+        owner.start_line,
+        context.line,
+        context.line_text,
+        &owner.params,
+    )?;
+    // A local `JSON` binding in the owner's module is not the built-in.
+    let masked_source = ts_mask_literals_and_comments(source);
+    if word_occurrences(&masked_source, "JSON") != masked_source.matches("JSON.parse(").count() {
+        return None;
+    }
+    let index = owner.params.iter().position(|name| *name == param)?;
+    let calls = super::rounding_mode_guard::observed_call_arguments(
+        owner,
+        context.candidates,
+        context.all_tests,
+        context.alias_map,
+        context.workspace_root,
+    )?;
+    calls
+        .iter()
+        .all(|arguments| {
+            arguments
+                .iter()
+                .take(index + 1)
+                .all(|argument| !argument.trim_start().starts_with("..."))
+                && arguments.get(index).is_some_and(|argument| {
+                    super::catch_arm_guard::argument_is_valid_json_literal(argument)
+                })
+        })
+        .then_some(param)
 }
 
 /// The guard no related test call enters, and what the tests pass instead.
