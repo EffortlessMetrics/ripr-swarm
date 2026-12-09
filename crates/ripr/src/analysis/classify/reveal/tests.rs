@@ -8934,4 +8934,21 @@ fn operators_dispatched_traits_and_crate_macros_reach_the_owner() {
     // A binding to a numeric literal feeding the twin.
     assert!(ok("    let x = 20;\n    let d = Bag { items: vec![x] };"));
     assert!(ok("    let x = 20u32;\n    let d = Some(vec![x]);"));
+    // A range or a method on a literal is not a literal.
+    let owner_lib: &[(&str, &str)] = &[(
+        "make_bag",
+        "fn make_bag(x: u32) -> Bag { let mut b = Bag::new(); b.add(x); b }",
+    )];
+    let bad_lib = |lines: &str| !twin_independent(lines, "d", owner_lib, &["c"]);
+    assert!(bad_lib(
+        "    let n = make_bag(20).items[0];\n    let r = 0..n;\n    let d = Bag { items: vec![r.end] };"
+    ));
+    assert!(bad_lib(
+        "    let n = make_bag(20).items[0];\n    let r = 1.max(n);\n    let d = Bag { items: vec![r] };"
+    ));
+    assert!(twin_numeric_literal("1_000u64"));
+    assert!(twin_numeric_literal("1.5f32"));
+    assert!(!twin_numeric_literal("0..n"));
+    assert!(!twin_numeric_literal("1.max"));
+    assert!(!twin_numeric_literal("20abc"));
 }

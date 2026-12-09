@@ -1253,6 +1253,47 @@ fn twin_std_macro(word: &str) -> bool {
     )
 }
 
+/// A numeric literal with an optional fraction and type suffix (`20`,
+/// `1_000u64`, `1.5f32`), and nothing else.
+fn twin_numeric_literal(text: &str) -> bool {
+    let (int, rest) = text.split_at(
+        text.find(|ch: char| !(ch.is_ascii_digit() || ch == '_'))
+            .unwrap_or(text.len()),
+    );
+    if !int.starts_with(|ch: char| ch.is_ascii_digit()) {
+        return false;
+    }
+    let suffix = match rest.strip_prefix('.') {
+        Some(fraction) => {
+            let digits = fraction
+                .find(|ch: char| !(ch.is_ascii_digit() || ch == '_'))
+                .unwrap_or(fraction.len());
+            if !fraction.starts_with(|ch: char| ch.is_ascii_digit()) {
+                return false;
+            }
+            &fraction[digits..]
+        }
+        None => rest,
+    };
+    suffix.is_empty()
+        || matches!(
+            suffix,
+            "u8" | "u16"
+                | "u32"
+                | "u64"
+                | "u128"
+                | "usize"
+                | "i8"
+                | "i16"
+                | "i32"
+                | "i64"
+                | "i128"
+                | "isize"
+                | "f32"
+                | "f64"
+        )
+}
+
 /// Whether the identifier ending at `to` is a macro invocation (`name!`, not
 /// `name != x`).
 fn twin_macro_call(text: &str, to: usize) -> bool {
@@ -1629,10 +1670,9 @@ impl TwinIndependence<'_> {
     /// binding of which is itself independent.
     fn rhs_independent(&self, rhs: &str, depth: usize) -> bool {
         let rhs = rhs.trim();
-        // A plain numeric literal (`20`, `20u32`, `1.5`) is independent.
-        if rhs.starts_with(|ch: char| ch.is_ascii_digit())
-            && rhs.chars().all(|ch| twin_ident(ch) || ch == '.')
-        {
+        // A plain numeric literal (`20`, `20u32`, `1.5`) is independent; a
+        // range (`0..n`) or a method on a literal (`1.max(n)`) is not.
+        if twin_numeric_literal(rhs) {
             return true;
         }
         let first = rhs.chars().next();
