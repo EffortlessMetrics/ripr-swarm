@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript and JavaScript: a change to one arm of a JSX ternary over a component prop (`{loading ? 'wait' : 'go'}`) no longer reads `exposed` when every related test renders the component with props that never select that arm (`<Btn />` leaves `loading` undefined). It reads `reachable_unrevealed` with infection `no` and names the observed renders. A render that passes the prop, spreads props or passes a non-literal value keeps the previous reading (#18263).

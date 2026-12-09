@@ -3589,6 +3589,30 @@ keys); do not take the next number.
   and `a_switch_clause_no_test_input_selects_withdraws_exposed` and
   `a_switch_clause_some_test_input_can_select_keeps_exposed` are the
   production-path positive and negative.
+- #18263: the same rule reads a changed arm of a JSX ternary. When a
+  single-line replacement edits one arm of one top-level `{p ? a : b}` (or
+  `{!p ? a : b}`) in a `.tsx` / `.jsx` component whose only parameter is a
+  destructured props object binding `p` by name with no default or rename,
+  and the component names `p` nowhere else, a JSX element `<Owner .../>` is
+  read as a call whose props object holds its literal attributes: an absent
+  attribute is `undefined`, a bare `p` is `true`, `p="x"` and `p={literal}`
+  are that literal. When every element of every related test leaves the arm
+  untaken, the finding reads `reachable_unrevealed` with infection `no`.
+  Each related test must relate by a direct, aliased or re-export-chain
+  import of the owner, import nothing beyond the owner, the test runner and
+  `@testing-library/*`, name the owner only as JSX tags inside its test
+  bodies, and not mention `cloneElement`, `createElement`, `React`,
+  `require` or `import`, since each can feed the component props this
+  reader does not see. A spread attribute, a non-literal or repeated
+  attribute, a defaulted, renamed or reused prop, a second parameter, an
+  owner its module names twice (`defaultProps`, recursion) and any other
+  shape keep the ladder verdict. The `jsx_prop_arm` unit tests pin the
+  reader, `a_render_that_never_selects_the_changed_arm_withdraws_exposed`
+  and `a_render_that_may_select_the_changed_arm_keeps_exposed` are the
+  production-path positive and negatives, and the fixtures
+  `typescript_jsx_untaken_ternary_arm` (`reachable_unrevealed`) and
+  `typescript_jsx_selected_ternary_arm_exposed` (`exposed`,
+  `must_stay_exposed`) pin the CLI reading with honesty-corpus cases.
 - #15261: the same rule reads `Array.isArray(p)` and a strict
   `typeof p === 'lit'` / `!==` (either operand order) on a stable parameter
   `p` against the literal argument of every related test call: primitives,
@@ -3997,6 +4021,10 @@ keys); do not take the next number.
   reads the enclosing conditions and evaluates literal call inputs;
   `ts_unentered_guard` in `classifier.rs` applies it as a post-ladder rule in
   `ts_apply_post_ladder_rules`, withdrawing the credit only on proof.
+- #18263: `crates/ripr/src/analysis/language/typescript/guard_entry_guard/jsx_prop_arm.rs`
+  reads the changed JSX ternary arm and each render's literal props;
+  `ts_unrendered_jsx_arm` in `classifier.rs` applies it beside
+  `ts_unentered_guard`.
 - #15306: `crates/ripr/src/analysis/language/typescript/literal_arm_return_guard.rs`
   reads the owner's literal returns and the related assertions' expected
   values; `classify_resolved_owner` in `classifier.rs` withholds
