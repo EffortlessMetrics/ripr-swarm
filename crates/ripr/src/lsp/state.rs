@@ -2821,12 +2821,15 @@ impl DocumentStore {
     /// open non-Rust document at refresh time; the caller has already checked
     /// that a committed snapshot exists and no refresh is in flight. Returns
     /// `false`, leaving the state untouched, for a Rust path, an unreadable
-    /// saved identity, an unknown buffer authority, or a buffer that differs
-    /// from the saved bytes.
+    /// saved identity, an unknown buffer authority, a buffer that differs
+    /// from the saved bytes, or a file whose persisted bytes may postdate
+    /// `analysis_started` (created or rewritten on disk after the committed
+    /// analysis began, which that analysis may not have read).
     pub(super) fn adopt_persisted_non_rust_identity(
         &mut self,
         uri: &Uri,
         input_identity: Option<String>,
+        analysis_started: SystemTime,
     ) -> bool {
         let Some(mut state) = self.documents.get_mut(uri) else {
             return false;
@@ -2840,6 +2843,7 @@ impl DocumentStore {
             .is_some_and(|extension| extension == "rs")
             || state.buffer_authority_unknown
             || state.buffer_digest() != saved
+            || !persisted_file_predates(&state.path, analysis_started)
         {
             return false;
         }
@@ -3288,6 +3292,48 @@ pub(super) fn format_duration(duration: Duration) -> String {
         return "1 second".to_string();
     }
     format!("{} seconds", duration.as_secs())
+}
+
+/// Timestamp slack for [`persisted_file_predates`]: a write within this
+/// window of the analysis start may share a coarse filesystem timestamp tick
+/// with it, so it is not treated as older (#18070).
+const PERSISTED_PREDATES_SLACK: Duration = Duration::from_secs(2);
+
+/// Whether the file at `path` was last written (and, on Unix, last changed)
+/// clearly before `analysis_started`, so an analysis that began then read
+/// its current bytes. Unreadable metadata, a missing timestamp, or a write
+/// within [`PERSISTED_PREDATES_SLACK`] of the start returns `false`, the
+/// conservative answer (#18070).
+pub(super) fn persisted_file_predates(path: &Path, analysis_started: SystemTime) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    let predates = |instant: SystemTime| {
+        analysis_started
+            .duration_since(instant)
+            .is_ok_and(|age| age > PERSISTED_PREDATES_SLACK)
+    };
+    let Ok(modified) = meta.modified() else {
+        return false;
+    };
+    if !predates(modified) {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let changed = match (
+            u64::try_from(meta.ctime()),
+            u32::try_from(meta.ctime_nsec()),
+        ) {
+            (Ok(secs), Ok(nanos)) => SystemTime::UNIX_EPOCH.checked_add(Duration::new(secs, nanos)),
+            _ => None,
+        };
+        if !changed.is_some_and(predates) {
+            return false;
+        }
+    }
+    true
 }
 
 #[cfg(test)]

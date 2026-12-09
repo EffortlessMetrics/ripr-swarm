@@ -834,3 +834,31 @@ fn unresolved_requested_base_is_typed_once_and_shared_with_identity() -> Result<
     }
     Ok(())
 }
+
+/// #18070: a non-Rust clean open adopts the committed snapshot's basis only
+/// while no refresh is running or queued.
+#[test]
+fn has_active_or_pending_tracks_running_and_queued_work() -> Result<(), String> {
+    let scheduler = RefreshScheduler::default();
+    if scheduler.has_active_or_pending() {
+        return Err("an idle scheduler has no active or pending work".to_string());
+    }
+    let RefreshDecision::Start(active) = request(&scheduler, 1, RefreshScope::Interactive) else {
+        return Err("request should start".to_string());
+    };
+    let active = *active;
+    if !scheduler.has_active_or_pending() {
+        return Err("a running refresh is active".to_string());
+    }
+    if !matches!(
+        request(&scheduler, 2, RefreshScope::Interactive),
+        RefreshDecision::Queued { .. }
+    ) || !scheduler.has_active_or_pending()
+    {
+        return Err("a queued refresh is pending".to_string());
+    }
+    if !scheduler.cancel(&active) || scheduler.has_active_or_pending() {
+        return Err("cancellation clears active and pending work".to_string());
+    }
+    Ok(())
+}
