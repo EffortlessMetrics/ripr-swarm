@@ -33,8 +33,8 @@
 //! route.
 
 use super::{
-    DependencyEdgeContext, FunctionSummary, PathDependencyGraphStatus, RelationReason,
-    TestSummary, has_callable_forward_dependency, nearest_manifest_identity,
+    DependencyEdgeContext, FunctionSummary, PathDependencyGraphStatus, RelationReason, TestSummary,
+    has_callable_forward_dependency, nearest_manifest_identity,
     requires_inherent_receiver_identity,
 };
 

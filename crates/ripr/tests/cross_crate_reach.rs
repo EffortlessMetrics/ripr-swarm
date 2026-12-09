@@ -2155,7 +2155,8 @@ fn shared_method_name_case(app_toml: &str, extra: &[(&'static str, String)], tes
 }
 
 const APP_DEPENDS_ON_MK: &str = "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nmk = { path = \"../mk\" }\n";
-const THREE_MEMBERS_TOML: &str = "[workspace]\nresolver = \"2\"\nmembers = [\"crates/mk\", \"crates/app\", \"crates/other\"]\n";
+const THREE_MEMBERS_TOML: &str =
+    "[workspace]\nresolver = \"2\"\nmembers = [\"crates/mk\", \"crates/app\", \"crates/other\"]\n";
 
 #[test]
 fn a_dependent_members_typed_receiver_call_reaches_the_owner_when_the_method_name_is_shared()
@@ -2171,8 +2172,7 @@ fn a_dependent_members_typed_receiver_call_reaches_the_owner_when_the_method_nam
             "[dependencies]\nmk = { path = \"../mk\" }\n",
             "[dev-dependencies]\nmk = { path = \"../mk\" }\n",
         ] {
-            let case =
-                shared_method_name_case(&format!("{APP_HEADER}\n{dependency}"), &[], test);
+            let case = shared_method_name_case(&format!("{APP_HEADER}\n{dependency}"), &[], test);
             let (reach, reason) = member_method_reach(&case, "method_call")?;
             assert_eq!(
                 (reach.as_str(), reason.as_str()),
@@ -2269,8 +2269,8 @@ fn a_shared_method_name_is_not_reached_through_a_same_named_type_of_another_crat
 }
 
 #[test]
-fn a_shared_method_name_needs_a_callable_manifest_edge_to_the_owners_package()
--> Result<(), String> {
+fn a_shared_method_name_needs_a_callable_manifest_edge_to_the_owners_package() -> Result<(), String>
+{
     // No edge, a build-only edge, and a test file Cargo does not discover.
     for app_toml in [
         APP_HEADER.to_string(),
