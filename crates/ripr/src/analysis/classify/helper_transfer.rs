@@ -1512,10 +1512,14 @@ pub(crate) fn chain_has_method_hop(chain: &HelperChain) -> bool {
 ///   or an inline constructor, read by the owner-pin receiver reader. A std
 ///   or external receiver, a parameter, a rebound name or a foreign import of
 ///   the type never relates the test (`Vec::len` is not a forwarder `len`).
+/// - #18017: a name shared with other workspace functions is allowed (the
+///   receiver type above is the identity), but only when the entry is the one
+///   inherent function of its name on its bare impl type and no trait, trait
+///   impl or unplaced function shares the name
+///   (`inherent_entry_type_is_unambiguous`).
 ///
 /// Not decided here (upstream chain construction, not pinned by a negative in
-/// this rule): that the entry is the one workspace function of its name and
-/// that each hop is a direct or identity-bound `self.` call. The in-package
+/// this rule): that each hop is a direct or identity-bound `self.` call. The in-package
 /// condition is applied by `find_related_tests`, and a test in another
 /// package is refused end to end (`forwarder_method_called_from_another_package_is_not_related`),
 /// though no single guard of it is mutation-pinned.
@@ -1574,23 +1578,36 @@ pub(crate) fn test_calls_method_entry(
 /// `impl Foo<u16>`, `a::Marks` and `b::Marks`, cfg-duplicated impls) cannot be
 /// told apart by a declared receiver type. Refuse, fail closed, unless the
 /// entry is the only inherent function of its name on that bare type.
+///
+/// A trait method of the same name can also answer `receiver.name()` on the
+/// entry's type (method probing may pick `impl Trait for Marks`, a trait
+/// default, or a blanket `impl<T> Trait for T` before the inherent `&mut self`
+/// method), and a function whose container is not established cannot be
+/// placed. So any workspace function of this name that is not a free, local
+/// or inherent function refuses too.
 fn inherent_entry_type_is_unambiguous(index: &RustIndex, entry: &FunctionSummary) -> bool {
+    use crate::analysis::facts::FunctionContainer;
     let Some(entry_type) = impl_self_type(entry) else {
         return false;
     };
-    index
-        .functions()
-        .iter()
-        .filter(|function| {
-            function.name == entry.name
-                && matches!(
-                    function.item.container,
-                    crate::analysis::facts::FunctionContainer::Inherent { .. }
-                )
-                && impl_self_type(function).as_deref() == Some(entry_type.as_str())
-        })
-        .count()
-        == 1
+    let mut same_type_inherent = 0usize;
+    for function in index.functions().iter() {
+        if function.name != entry.name {
+            continue;
+        }
+        match function.item.container {
+            FunctionContainer::Free | FunctionContainer::Local => {}
+            FunctionContainer::Inherent { .. } => {
+                if impl_self_type(function).as_deref() == Some(entry_type.as_str()) {
+                    same_type_inherent += 1;
+                }
+            }
+            FunctionContainer::TraitImpl { .. }
+            | FunctionContainer::Trait { .. }
+            | FunctionContainer::Unknown => return false,
+        }
+    }
+    same_type_inherent == 1
 }
 
 /// #9638 (false-credit review F1): every `.<entry>(` on the call line has a

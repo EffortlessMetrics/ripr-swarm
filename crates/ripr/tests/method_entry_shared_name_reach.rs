@@ -485,3 +485,82 @@ fn dedups_macro() {
     assert_no_exposed(&findings);
     Ok(())
 }
+
+fn assert_unrelated(findings: &[Finding]) {
+    assert_eq!(call_related(findings), Vec::<String>::new(), "{findings:?}");
+    assert_reach_not_yes(findings);
+    assert_no_exposed(findings);
+}
+
+const MARKS_TEST: &str = "fn updates_marks() {
+    let mut m: Marks = Marks(3);
+    m.update();
+    assert_eq!(m.0, 4);
+}
+";
+
+#[test]
+fn a_same_named_trait_impl_on_the_type_fails_closed() -> Result<(), String> {
+    // `m.update()` may resolve to `<Marks as Touch>::update` (by-reference
+    // probing comes before `&mut self`), so the declared type is not identity.
+    let lib = format!(
+        "{}\npub trait Touch {{\n    fn update(&self);\n}}\n\nimpl Touch for Marks {{\n    fn update(&self) {{}}\n}}\n",
+        lib_source("!pick(self.0)")
+    );
+    let repo = TempRepo::create_with(&lib, &api_tests(MARKS_TEST))?;
+    assert_unrelated(&repo.findings()?);
+    Ok(())
+}
+
+#[test]
+fn a_same_named_trait_default_method_fails_closed() -> Result<(), String> {
+    let lib = format!(
+        "{}\npub trait Touch {{\n    fn update(&self) {{}}\n}}\n\nimpl Touch for Marks {{}}\n",
+        lib_source("!pick(self.0)")
+    );
+    let repo = TempRepo::create_with(&lib, &api_tests(MARKS_TEST))?;
+    assert_unrelated(&repo.findings()?);
+    Ok(())
+}
+
+#[test]
+fn a_field_receiver_is_not_credited_by_name() -> Result<(), String> {
+    let repo = TempRepo::create(&format!(
+        "use marks::{{Marks, Other, build}};\n\nstruct Holder {{\n    inner: Marks,\n}}\n\n#[test]\n{}",
+        "fn updates_field() {
+    let mut h = Holder { inner: Marks(3) };
+    h.inner.update();
+    assert_eq!(h.inner.0, 4);
+}
+"
+    ))?;
+    assert_unrelated(&repo.findings()?);
+    Ok(())
+}
+
+#[test]
+fn a_chained_call_on_a_builder_result_is_not_credited_by_name() -> Result<(), String> {
+    let repo = TempRepo::create(&api_tests(
+        "fn updates_chained() {
+    build().update();
+    assert_eq!(build().0, 3);
+}
+",
+    ))?;
+    assert_unrelated(&repo.findings()?);
+    Ok(())
+}
+
+#[test]
+fn a_path_call_of_the_wrapper_is_not_credited_by_name() -> Result<(), String> {
+    let repo = TempRepo::create(&api_tests(
+        "fn updates_by_path() {
+    let mut m: Marks = Marks(3);
+    Marks::update(&mut m);
+    assert_eq!(m.0, 4);
+}
+",
+    ))?;
+    assert_unrelated(&repo.findings()?);
+    Ok(())
+}
