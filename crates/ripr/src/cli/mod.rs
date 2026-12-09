@@ -31,6 +31,8 @@ pub(crate) use suggest::unknown_argument;
 
 #[doc(hidden)]
 pub use commands::impacted_evidence_command::run_impacted_evidence_at;
+#[doc(hidden)]
+pub use commands_context::{CLOSED_PIPE_MARKERS, is_closed_stdout_error};
 
 /// The command completed. Shared by `Ok(())` paths and by the
 /// `help --json` exit contract (`docs/EXIT_CODES.md`).
@@ -926,6 +928,10 @@ fn persist_before_repair_attempt(
         // guidance matches the seam-bound one except for the committed test.
         let edit = if first_packet.and_then(existing_python_repair_test).is_some() {
             "strengthen the named existing test in the packet's test file and commit it"
+        } else if policy.external_test_file_target {
+            // #17030: a Rust test-file cage admits only newly inserted test
+            // functions, so "strengthen" an existing test fails the attempt.
+            "add one new focused test function to the packet's test file, leave existing tests unchanged, and commit it"
         } else {
             "add or strengthen one focused test in the packet's test file and commit it"
         };
@@ -940,6 +946,13 @@ fn persist_before_repair_attempt(
         // any other byte of the production file, would fail the attempt.
         eprintln!(
             "ripr: repair started. Next: add one new focused test function inside the existing `#[cfg(test)]` module of {} (leave production code, the module declaration, and existing tests unchanged), then run the command printed below. Any other edit fails the attempt.",
+            policy.selected_target.path()
+        );
+    } else if policy.external_test_file_target {
+        // #17030: the external Rust test-file cage admits only a pure
+        // insertion of new test functions (#8710).
+        eprintln!(
+            "ripr: repair started. Next: add one new focused test function to {} (leave production code and existing tests unchanged), then run the command printed below. Any other edit fails the attempt.",
             policy.selected_target.path()
         );
     } else {

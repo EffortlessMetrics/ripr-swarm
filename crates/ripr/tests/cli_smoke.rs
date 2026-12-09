@@ -53,6 +53,9 @@ mod cli_value_contracts;
 mod closed_stderr;
 #[path = "common/mod.rs"]
 mod common;
+#[cfg(all(target_os = "linux", feature = "lang-python", feature = "lang-rust"))]
+#[path = "cli_smoke/coverage_analyzer.rs"]
+mod coverage_analyzer;
 #[cfg(feature = "lang-rust")]
 #[path = "cli_smoke/diff_absolute_root.rs"]
 mod diff_absolute_root;
@@ -70,6 +73,9 @@ mod diff_selection;
 #[cfg(feature = "lang-rust")]
 #[path = "cli_smoke/discarded_matches.rs"]
 mod discarded_matches;
+#[cfg(feature = "lang-rust")]
+#[path = "cli_smoke/doctest_selected_package.rs"]
+mod doctest_selected_package;
 #[path = "cli_smoke/removed_base_line.rs"]
 mod removed_base_line;
 // The fixtures assert the Rust + Python enablement tip, which only names
@@ -132,6 +138,8 @@ mod next_action;
 #[cfg(feature = "lang-rust")]
 #[path = "cli_smoke/offline_network.rs"]
 mod offline_network;
+#[path = "cli_smoke/outcome_heads.rs"]
+mod outcome_heads;
 #[path = "cli_smoke/output_leaf_identity.rs"]
 mod output_leaf_identity;
 #[cfg(all(
@@ -182,6 +190,12 @@ mod receipt_recovery_root;
 mod receipt_write_containment;
 #[path = "cli_smoke/related_test_count.rs"]
 mod related_test_count;
+#[cfg(feature = "lang-typescript")]
+#[path = "cli_smoke/related_test_headline.rs"]
+mod related_test_headline;
+#[cfg(feature = "lang-rust")]
+#[path = "cli_smoke/related_test_miss.rs"]
+mod related_test_miss;
 #[cfg(feature = "lang-rust")]
 #[path = "cli_smoke/repair_orderfile.rs"]
 mod repair_orderfile;
@@ -243,11 +257,17 @@ mod typescript_finally_completion;
 #[path = "cli_smoke/typescript_generator_promise.rs"]
 mod typescript_generator_promise;
 #[cfg(feature = "lang-typescript")]
+#[path = "cli_smoke/typescript_nested_owner_packet.rs"]
+mod typescript_nested_owner_packet;
+#[cfg(feature = "lang-typescript")]
 #[path = "cli_smoke/typescript_partial_star.rs"]
 mod typescript_partial_star;
 #[cfg(feature = "lang-typescript")]
 #[path = "cli_smoke/typescript_private_methods.rs"]
 mod typescript_private_methods;
+#[cfg(feature = "lang-typescript")]
+#[path = "cli_smoke/typescript_repair_owner_alias.rs"]
+mod typescript_repair_owner_alias;
 #[cfg(feature = "lang-rust")]
 #[path = "cli_smoke/unknown_explain.rs"]
 mod unknown_explain;
@@ -2538,11 +2558,15 @@ fn check_no_unchanged_tests_restates_the_recall_tradeoff_on_stderr() -> sample_o
 /// The tests analyze the live temp tree and may write caches under it, so
 /// they never point the binary at this repository.
 fn config_unchanged_fixture(tag: &str) -> Result<std::path::PathBuf, String> {
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let root = std::env::temp_dir().join(format!("ripr-cli-smoke-{tag}-{stamp}"));
+    // A clock stamp is not unique across concurrent nextest processes
+    // (#17292); `tempfile` creates the root exclusively.
+    let parent = std::env::temp_dir();
+    std::fs::create_dir_all(&parent).map_err(|error| format!("create temp parent: {error}"))?;
+    let root = tempfile::Builder::new()
+        .prefix(&format!("ripr-cli-smoke-{tag}-"))
+        .tempdir_in(&parent)
+        .map_err(|error| format!("create fixture root: {error}"))?
+        .keep();
     std::fs::create_dir_all(root.join("src"))
         .map_err(|error| format!("create src dir: {error}"))?;
     std::fs::write(
@@ -2765,6 +2789,85 @@ fn check_from_a_member_crate_warns_when_it_skips_the_closer_ripr_toml() -> Resul
         explicit_report.get("mode").and_then(|value| value.as_str()),
         Some("instant"),
         "explicit --root at the member must apply the closer file: {explicit_report}"
+    );
+    Ok(())
+}
+
+/// #17530: from below a member that has its own `ripr.toml`, the skip warning
+/// names the member directory (`--root ..` from `src`), and following it
+/// applies the member file. `--root .` there would analyze only `src`.
+#[test]
+fn check_below_a_member_names_the_closer_config_directory_as_the_recovery_root()
+-> Result<(), String> {
+    let bin = env!("CARGO_BIN_EXE_ripr");
+    let workspace = unique_temp_workspace("check-skipped-closer-config-deeper");
+    let member = workspace.join("crates/alpha");
+    let source = member.join("src");
+    std::fs::create_dir_all(&source).map_err(|error| format!("create member src: {error}"))?;
+    run_git(&workspace, &["init", "-q", "-b", "main"])
+        .map_err(|error| format!("git init fixture: {error}"))?;
+    std::fs::write(
+        workspace.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"crates/alpha\"]\n",
+    )
+    .map_err(|error| format!("write workspace manifest: {error}"))?;
+    std::fs::write(
+        member.join("Cargo.toml"),
+        "[package]\nname = \"alpha\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .map_err(|error| format!("write member manifest: {error}"))?;
+    std::fs::write(source.join("lib.rs"), "pub fn value() -> i32 { 1 }\n")
+        .map_err(|error| format!("write member source: {error}"))?;
+    std::fs::write(workspace.join("ripr.toml"), "[analysis]\nmode = \"deep\"\n")
+        .map_err(|error| format!("write workspace config: {error}"))?;
+    std::fs::write(member.join("ripr.toml"), "[analysis]\nmode = \"instant\"\n")
+        .map_err(|error| format!("write member config: {error}"))?;
+    let diff = member.join("change.diff");
+    std::fs::write(
+        &diff,
+        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-pub fn value() -> i32 { 1 }\n+pub fn value() -> i32 { 2 }\n",
+    )
+    .map_err(|error| format!("write member diff: {error}"))?;
+    let diff_arg = diff.display().to_string();
+
+    let implicit = run_command(
+        bin,
+        Some(&source),
+        &["check", "--diff", &diff_arg, "--format", "json"],
+    )
+    .map_err(|error| format!("run implicit check below the member: {error}"))?;
+    let recovered = run_command(
+        bin,
+        Some(&source),
+        &[
+            "check", "--root", "..", "--diff", &diff_arg, "--format", "json",
+        ],
+    )
+    .map_err(|error| format!("run the recovery command: {error}"))?;
+    std::fs::remove_dir_all(&workspace).map_err(|error| format!("remove fixture: {error}"))?;
+
+    let implicit_stderr = String::from_utf8_lossy(&implicit.stderr).into_owned();
+    if !implicit.status.success() {
+        return Err(format!("implicit check failed:\n{implicit_stderr}"));
+    }
+    assert!(
+        implicit_stderr.contains("ignored closer")
+            && implicit_stderr.contains("Pass `--root ..`")
+            && implicit_stderr.contains("tests outside it are then not read"),
+        "the recovery must name the member directory from src:\n{implicit_stderr}"
+    );
+    if !recovered.status.success() {
+        return Err(format!(
+            "recovery check failed:\n{}",
+            String::from_utf8_lossy(&recovered.stderr)
+        ));
+    }
+    let report: serde_json::Value = serde_json::from_slice(&recovered.stdout)
+        .map_err(|error| format!("parse recovery json: {error}"))?;
+    assert_eq!(
+        report.get("mode").and_then(|value| value.as_str()),
+        Some("instant"),
+        "following the recovery must apply the member file: {report}"
     );
     Ok(())
 }
@@ -3183,7 +3286,7 @@ fn selector_ambiguity_and_gap_identity_route_through_explain_and_context()
     let second_id = "probe:src_lib.rs:side_effect:3ceb2918";
     let gap_id = "gap:rust:src/lib.rs:add:call_deletion:call_deletion:v.push_x*1";
 
-    for command in ["explain", "context"] {
+    for (command, use_at) in [("explain", false), ("explain", true), ("context", true)] {
         for (selector, success_id) in [
             ("src/lib.rs:3", None),
             (gap_id, Some(first_id)),
@@ -3194,7 +3297,7 @@ fn selector_ambiguity_and_gap_identity_route_through_explain_and_context()
             let mut args = vec![
                 command, "--root", &root_arg, "--diff", &diff_arg, "--mode", "draft",
             ];
-            if command == "context" {
+            if use_at {
                 args.push("--at");
             }
             args.push(selector);
@@ -3250,6 +3353,55 @@ fn selector_ambiguity_and_gap_identity_route_through_explain_and_context()
                 }
             }
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn finding_selector_flags_refuse_duplicates_and_typos() -> Result<(), Box<dyn std::error::Error>> {
+    for (args, expected) in [
+        (
+            &["explain", "first", "--at", "second"][..],
+            "takes one finding selector",
+        ),
+        (
+            &["explain", "--at", "first", "--at", "first"],
+            "takes one finding selector",
+        ),
+        (
+            &["explain", "--at", "first", "second"],
+            "unknown explain argument \"second\"",
+        ),
+        (
+            &["context", "--at", "first", "--at", "second"],
+            "takes one finding selector",
+        ),
+        (
+            &["context", "--finding", "first", "--at", "first"],
+            "takes one finding selector",
+        ),
+        (
+            &["explain", "--att", "first"],
+            "unknown explain argument \"--att\". Did you mean `--at`?",
+        ),
+        (
+            &["explain", "--at", "first", "--fromm"],
+            "unknown explain argument \"--fromm\". Did you mean `--from`?",
+        ),
+        (
+            &["context", "--att", "first"],
+            "unknown context argument \"--att\". Did you mean `--at`?",
+        ),
+        (&["explain", "--at"], "missing value for --at"),
+        (&["explain", "--at", "--fromm"], "missing value for --at"),
+    ] {
+        let output = run_command(env!("CARGO_BIN_EXE_ripr"), None, args)?;
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+        assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(expected),
+            "{args:?}: {output:?}"
+        );
     }
     Ok(())
 }
@@ -6507,21 +6659,19 @@ fn check_json_bound_subject_config_timeout_names_timeout_identity() -> Result<()
         "check waited: the hang ran to its end instead of being cut by the timeout"
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
-    if !stderr.contains("git_invocation_timeout") {
-        return Err(format!("stderr must keep the timeout prose: {stderr}"));
-    }
     let message = value["run_limitations"][0]["message"]
         .as_str()
         .ok_or("refusal must carry a message")?;
-    if !message.contains("git_invocation_timeout") {
-        return Err(format!(
-            "the envelope message must echo the timeout diagnostic: {message}"
-        ));
-    }
-    if !message.contains("1000ms") {
-        return Err(format!(
-            "the timeout must name the caller-supplied 1s deadline, got: {message}"
-        ));
+    // Every Git command stalls. A timeout on another object would otherwise
+    // satisfy the same refusal family, repair route, and one-second deadline.
+    let expected =
+        format!(" show {tree}:ripr.toml exceeded the 1000ms deadline (process terminated)");
+    for (surface, diagnostic) in [("stderr", stderr.as_ref()), ("envelope", message)] {
+        if !diagnostic.contains("git_invocation_timeout") || !diagnostic.contains(&expected) {
+            return Err(format!(
+                "{surface} must identify the timed-out candidate config read {expected:?}, got: {diagnostic}"
+            ));
+        }
     }
     ignore_remove_dir_all(&root);
     ignore_remove_dir_all(&shim_dir);
@@ -8045,6 +8195,17 @@ fn agent_packet_unknown_seam_id_names_the_seam_id_source() -> Result<(), Box<dyn
         stderr.contains("ripr pilot --root ") && stderr.contains("agent-packet-unknown-seam"),
         "{stderr}"
     );
+    // #16355: a stale `gap:` value names the spellings the flag takes, so a
+    // reader who copied the canonical shape learns that pilot's bare repair
+    // ID is accepted too.
+    assert!(
+        stderr.contains("a canonical gap ID maps to no seam when it is stale, was not printed by ripr check --format json for this root, or names a finding without a repair seam (such as static_unknown)")
+            && stderr.contains("the bare repair ID that ripr pilot prints after gap")
+            // The explanation carries no backticked command, so the pilot
+            // listing stays the one instructed step.
+            && !stderr.contains("`ripr check --format json`"),
+        "{stderr}"
+    );
 
     // A whole-repo `repo-probe:...` finding ID gets the same family-named
     // refusal as `probe:...` (#8166 review).
@@ -8254,7 +8415,7 @@ fn agent_card_hands_off_one_seam_as_the_default_repair_card()
         "--seam-id 67fc764ba37d77bd --json",
         // #5008/#9244: the human summary words the dirty-draft state for a
         // newcomer, not the `{:?}` debug or snake_case wire spelling.
-        "(your uncommitted working tree)",
+        "(uncommitted changes in this seam's files)",
         "  done when: the selected route closes the gap;",
     ] {
         assert!(
@@ -10319,7 +10480,7 @@ fn agent_repair_phases_materialize_snapshots_and_verify_json()
     let before_stderr = String::from_utf8_lossy(&before.stderr);
     assert!(
         before_stderr
-            .contains("add or strengthen one focused test (leave production code unchanged)"),
+            .contains("add one new focused test function to tests/pricing.rs (leave production code and existing tests unchanged)"),
         "before phase must name a test-only edit:\n{before_stderr}"
     );
     assert!(
@@ -15605,13 +15766,10 @@ fn doctor_json_reports_an_unpinned_generated_workflow_as_advisory() -> Result<()
 fn doctor_verifies_mcp_json_in_human_and_json_without_changing_exit() -> Result<(), String> {
     let workspace = make_temp_workspace(None)?;
     let root = workspace.display().to_string();
-    let mcp_check = |report: &serde_json::Value| {
-        report["checks"].as_array().and_then(|checks| {
-            checks
-                .iter()
-                .find(|check| check["name"] == "mcp_config")
-                .cloned()
-        })
+    let named_check = |report: &serde_json::Value, name: &str| {
+        report["checks"]
+            .as_array()
+            .and_then(|checks| checks.iter().find(|check| check["name"] == name).cloned())
     };
     let json_of = |output: &std::process::Output| -> Result<serde_json::Value, String> {
         serde_json::from_slice(&output.stdout)
@@ -15625,7 +15783,8 @@ fn doctor_verifies_mcp_json_in_human_and_json_without_changing_exit() -> Result<
         !String::from_utf8_lossy(&absent_human.stdout).contains(".mcp.json"),
         "absent .mcp.json must add no line"
     );
-    assert!(mcp_check(&absent_json).is_none());
+    assert!(named_check(&absent_json, "mcp_config").is_none());
+    assert!(named_check(&absent_json, "mcp_stdio_executable").is_none());
 
     // The entry `ripr init --mcp` writes: ✓ line, pass check.
     std::fs::write(
@@ -15637,13 +15796,92 @@ fn doctor_verifies_mcp_json_in_human_and_json_without_changing_exit() -> Result<
     let ok_json = json_of(&run_ripr(&["doctor", "--root", &root, "--json"]))?;
     let ok_text = String::from_utf8_lossy(&ok_human.stdout).to_string();
     assert!(
-        ok_text.contains("✓ .mcp.json: `ripr` MCP server runs `ripr mcp --stdio`"),
+        ok_text.contains("✓ .mcp.json: `ripr` server entry specifies `ripr mcp --stdio`"),
         "{ok_text}"
     );
     assert_eq!(
-        mcp_check(&ok_json).map(|check| check["status"].clone()),
+        named_check(&ok_json, "mcp_config").map(|check| check["status"].clone()),
         Some(serde_json::json!("pass"))
     );
+
+    // Hold the file fixed and vary only local executable lookup. Invoking doctor
+    // by absolute path lets the empty directory stand in for a missing PATH ripr.
+    let empty_bin = workspace.join("empty-bin");
+    std::fs::create_dir(&empty_bin).map_err(|err| format!("create empty bin: {err}"))?;
+    let empty_path = empty_bin.to_str().ok_or("empty bin path is not UTF-8")?;
+    let args = ["doctor", "--root", &root, "--json"];
+    let missing = json_of(&run_ripr_with_env(&args, &[("PATH", empty_path)]))?;
+    let check = named_check(&missing, "mcp_stdio_executable").ok_or("missing executable check")?;
+    assert_eq!(check["status"], "advisory");
+    assert_eq!(
+        named_check(&missing, "mcp_config").ok_or("missing config")?["status"],
+        "pass"
+    );
+    let message = check["evidence"].as_str().ok_or("missing recovery")?;
+    assert!(message.contains("this shell's PATH") && message.contains("directory"));
+    let human = run_ripr_with_env(&["doctor", "--root", &root], &[("PATH", empty_path)]);
+    assert!(String::from_utf8_lossy(&human.stdout).contains(&format!("~ {message}")));
+
+    let built = Path::new(env!("CARGO_BIN_EXE_ripr"));
+    let (_, found) = doctor_json_with_path_prefix(
+        built,
+        &workspace,
+        &[built.parent().ok_or("missing binary directory")?],
+    )?;
+    assert_eq!(
+        named_check(&found, "mcp_stdio_executable").ok_or("missing executable check")?["status"],
+        "pass"
+    );
+
+    // An unreachable stdio command is a PATH problem only for a local
+    // registration. A valid sibling may still need the same executable.
+    for (servers, expects_warning) in [
+        (
+            serde_json::json!({"ripr":{"type":"http","command":"ripr","args":["mcp","--stdio"]}}),
+            false,
+        ),
+        (
+            serde_json::json!({"ripr":{"url":"https://example.invalid","command":"ripr","args":["mcp","--stdio"]}}),
+            false,
+        ),
+        (
+            serde_json::json!({"ripr":{"type":"http","command":"ripr","args":["mcp","--stdio"]},
+                           "other":{"type":"stdio","command":"ripr","args":["mcp","--stdio"]}}),
+            true,
+        ),
+    ] {
+        let document = serde_json::json!({"mcpServers": servers});
+        std::fs::write(workspace.join(".mcp.json"), document.to_string())
+            .map_err(|err| format!("write .mcp.json: {err}"))?;
+        let report = json_of(&run_ripr_with_env(&args, &[("PATH", empty_path)]))?;
+        assert_eq!(
+            named_check(&report, "mcp_config").ok_or("missing config")?["status"],
+            "advisory"
+        );
+        assert!(named_check(&report, "mcp_stdio_executable").is_none());
+        let warnings = report["binary"]["warnings"]
+            .as_array()
+            .ok_or("missing binary warnings")?;
+        let path_advisory = "not on this shell's PATH";
+        assert_eq!(
+            warnings
+                .iter()
+                .any(|warning| warning.as_str().is_some_and(|s| s.contains(path_advisory))),
+            expects_warning,
+            "{document}: {warnings:?}"
+        );
+        let human = run_ripr_with_env(&["doctor", "--root", &root], &[("PATH", empty_path)]);
+        let text = String::from_utf8_lossy(&human.stdout);
+        assert!(
+            text.contains("specifies a URL or a transport other than stdio"),
+            "{text}"
+        );
+        assert_eq!(
+            text.contains(path_advisory),
+            expects_warning,
+            "{document}: {text}"
+        );
+    }
 
     // A different server only: ~ line, advisory check, same exit status.
     std::fs::write(
@@ -15654,14 +15892,15 @@ fn doctor_verifies_mcp_json_in_human_and_json_without_changing_exit() -> Result<
     let bad_human = run_ripr(&["doctor", "--root", &root]);
     let bad_json = json_of(&run_ripr(&["doctor", "--root", &root, "--json"]))?;
     let bad_text = String::from_utf8_lossy(&bad_human.stdout).to_string();
-    let bad_check =
-        mcp_check(&bad_json).ok_or_else(|| format!("missing mcp_config: {bad_json}"))?;
+    let bad_check = named_check(&bad_json, "mcp_config")
+        .ok_or_else(|| format!("missing mcp_config: {bad_json}"))?;
     std::fs::remove_dir_all(workspace).map_err(|err| format!("remove workspace: {err}"))?;
     assert!(
         bad_text.contains("~ .mcp.json: has no `ripr` server entry"),
         "{bad_text}"
     );
     assert_eq!(bad_check["status"], "advisory");
+    assert!(named_check(&bad_json, "mcp_stdio_executable").is_none());
     assert!(
         bad_check["evidence"]
             .as_str()
@@ -18655,10 +18894,14 @@ fn init_agents_appends_marked_section_idempotently_and_never_clobbers() -> Resul
     // `--agents all` already writes `.cursor/mcp.json`, so the hint to add
     // `--agents cursor` is not offered.
     let first_stdout = String::from_utf8_lossy(&first.stdout);
+    // #17573: `--agents codex --mcp` writes Codex's project config.
     assert!(
-        first_stdout.contains("For Codex run `codex mcp add"),
+        first_stdout.contains("Codex reads `.codex/config.toml`"),
         "{first_stdout}"
     );
+    let codex_mcp =
+        std::fs::read_to_string(workspace.join(".codex/config.toml")).map_err(|e| e.to_string())?;
+    assert!(codex_mcp.contains("[mcp_servers.ripr]"), "{codex_mcp}");
     assert!(!first_stdout.contains("For Cursor add"), "{first_stdout}");
     // Fresh project config already gets client-specific hints.
     assert!(!first_stdout.contains("MCP is optional"), "{first_stdout}");
@@ -18700,6 +18943,11 @@ fn init_agents_appends_marked_section_idempotently_and_never_clobbers() -> Resul
         std::fs::read_to_string(workspace.join(".cursor/rules/ripr.mdc"))
             .map_err(|e| e.to_string())?,
         rule
+    );
+    assert_eq!(
+        std::fs::read_to_string(workspace.join(".codex/config.toml")).map_err(|e| e.to_string())?,
+        codex_mcp,
+        "a rerun must not change .codex/config.toml"
     );
 
     // Negative: an unterminated marker fails the whole run before any write.
@@ -25080,7 +25328,7 @@ fn outcome_disclosure_follows_the_artifacts_it_was_given() -> Result<(), String>
     let without_identity = run_ripr(&["outcome", "--before", &before, "--after", &after]);
     assert_success(&without_identity);
     let stderr = String::from_utf8_lossy(&without_identity.stderr).to_string();
-    let missing_head_is_disclosed = stderr.contains("does not carry a head SHA");
+    let missing_head_is_disclosed = stderr.contains("does not carry a repository head");
 
     let head = "2bd22c0b0718157870e2e78c9a70b9da1c9c1b21";
     stamp_outcome_snapshot_head(&workspace.join("before.json"), head)?;
@@ -28693,6 +28941,76 @@ fn check_with_base_scope_does_not_show_no_scope_disclosure_smoke() {
     ignore_remove_dir_all(&root);
 }
 
+/// #17012: an explicit `--base` whose range is empty gets the same `Start
+/// here` block and `Safe next action` as the default-base empty range, and its
+/// canonical next action names missing scope instead of a static limitation.
+/// Control: an empty `--diff FILE` (no Git range was read) keeps its own
+/// `static_limited` case, so the predicate does not widen to every empty run.
+#[test]
+fn check_explicit_base_empty_range_prints_safe_next_action() -> Result<(), String> {
+    let root = unique_temp_workspace("explicit-base-empty-next-action");
+    std::fs::create_dir_all(root.join("src")).map_err(|e| format!("mkdir: {e}"))?;
+    run_git(&root, &["init", "-b", "main"])?;
+    run_git(&root, &["config", "user.email", "test@test.com"])?;
+    run_git(&root, &["config", "user.name", "Test"])?;
+    std::fs::write(root.join("src/lib.rs"), "pub fn one() -> i32 { 1 }\n")
+        .map_err(|e| format!("write lib: {e}"))?;
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"explicit-empty\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .map_err(|e| format!("write Cargo.toml: {e}"))?;
+    std::fs::write(root.join(".gitignore"), "target/\n").map_err(|e| format!("gitignore: {e}"))?;
+    run_git(&root, &["add", "."])?;
+    run_git(&root, &["commit", "-m", "initial"])?;
+    run_git(&root, &["checkout", "-b", "feat"])?;
+    let root_str = root.to_string_lossy().into_owned();
+
+    let human = run_ripr(&["check", "--root", &root_str, "--base", "main"]);
+    let stdout = String::from_utf8_lossy(&human.stdout);
+    if !stdout.contains("Start here:")
+        || !stdout.contains("State: nothing in scope")
+        || !stdout.contains("Safe next action: no changed files were compared against `main`")
+    {
+        return Err(format!(
+            "an explicit-base empty range must print the missing-scope next action:\n{stdout}"
+        ));
+    }
+    // The #9033 range note is kept, since it names the exact range.
+    if !stdout.contains("`main...HEAD` has no analyzable changed files") {
+        return Err(format!("expected the range note:\n{stdout}"));
+    }
+
+    let case_of = |args: &[&str]| -> Result<String, String> {
+        let output = run_ripr(args);
+        let json: serde_json::Value = serde_json::from_slice(&output.stdout)
+            .map_err(|e| format!("json: {e}: {}", String::from_utf8_lossy(&output.stdout)))?;
+        json.pointer("/canonical_next_action/stop/case")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| format!("no canonical case in {json}"))
+    };
+    let explicit = case_of(&[
+        "check", "--root", &root_str, "--base", "main", "--format", "json",
+    ])?;
+    if explicit != "scope_missing" {
+        return Err(format!("explicit-base empty range case: {explicit}"));
+    }
+    let empty_patch = root.join("empty.patch");
+    std::fs::write(&empty_patch, "").map_err(|e| format!("write patch: {e}"))?;
+    let patch_str = empty_patch.to_string_lossy().into_owned();
+    let diff_case = case_of(&[
+        "check", "--root", &root_str, "--diff", &patch_str, "--base", "main", "--format", "json",
+    ])?;
+    if diff_case != "static_limited" {
+        return Err(format!(
+            "an empty --diff file must keep its own case: {diff_case}"
+        ));
+    }
+    ignore_remove_dir_all(&root);
+    Ok(())
+}
+
 /// #13157: the `check --format agent` drill-in keeps the compact format and
 /// the full navigation scope: the printed `next=` command carries exactly
 /// one `--format agent`, preserves the `--root`/`--base` scope, and following
@@ -32301,16 +32619,52 @@ fn agent_status_refuses_non_default_out_dir() -> Result<(), String> {
         return Err(format!("expected a named --out refusal; got:\n{stderr}"));
     }
 
-    let default = run_ripr(&[
-        "agent",
-        "status",
-        "--root",
-        &root_str,
-        "--out",
-        "target/ripr/workflow",
-        "--json",
-    ]);
-    assert_success(&default);
+    // Run from outside the selected project so a relative --root cannot
+    // accidentally be treated as the process working directory (#16354).
+    let cwd = root.parent().ok_or("fixture needs a parent directory")?;
+    let relative_root = root.strip_prefix(cwd).map_err(|err| err.to_string())?;
+    let workflow = root.join("target/ripr/workflow");
+    let status = |root_arg: &Path, out: &Path| {
+        let root_arg = root_arg.to_string_lossy();
+        let out = out.to_string_lossy();
+        run_command(
+            env!("CARGO_BIN_EXE_ripr"),
+            Some(cwd),
+            &[
+                "agent", "status", "--root", &root_arg, "--out", &out, "--json",
+            ],
+        )
+        .map_err(|err| err.to_string())
+    };
+    for root_arg in [relative_root, root.as_path()] {
+        for out in [Path::new("target/ripr/workflow"), workflow.as_path()] {
+            let output = status(root_arg, out)?;
+            assert_success(&output);
+            let report: serde_json::Value =
+                serde_json::from_slice(&output.stdout).map_err(|err| err.to_string())?;
+            assert_eq!(
+                report["root"],
+                root_arg.to_string_lossy().replace('\\', "/")
+            );
+        }
+    }
+    assert_success(&status(&relative_root.join("src/.."), &workflow)?);
+    assert_success(&status(
+        relative_root,
+        &root.join("src/../target/ripr/workflow"),
+    )?);
+    let refused = |root_arg: &Path, out: &Path| -> Result<(), String> {
+        let output = status(root_arg, out)?;
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("is not supported"));
+        Ok(())
+    };
+    refused(relative_root, &workflow.join("status.json"))?;
+    refused(relative_root, &cwd.join("target/ripr/workflow"))?;
+    refused(
+        relative_root,
+        &root.join("Cargo.toml/../target/ripr/workflow"),
+    )?;
 
     // A path-equivalent spelling names exactly the accepted directory; only
     // genuinely different directories stay refused (#10542).
@@ -32359,6 +32713,11 @@ fn agent_status_refuses_non_default_out_dir() -> Result<(), String> {
             .map_err(|err| format!("create target/ripr: {err}"))?;
         std::os::unix::fs::symlink(root.join("other"), root.join("target/ripr/alias"))
             .map_err(|err| format!("create alias symlink: {err}"))?;
+        refused(relative_root, &root.join("target/ripr/alias/../workflow"))?;
+        refused(
+            &relative_root.join("target/ripr/alias/.."),
+            &root.join("target/ripr/target/ripr/workflow"),
+        )?;
         let trick = run_ripr(&[
             "agent",
             "status",
@@ -38344,6 +38703,36 @@ fn check_json_into_closed_stdout_exits_two_quietly() -> Result<(), std::io::Erro
     Ok(())
 }
 
+/// docs/EXIT_CODES.md / #17037: human `check` into a closed stdout pipe exits
+/// `2` quietly without leaving a bare `ripr progress: failed` line on stderr.
+#[test]
+fn check_human_into_closed_stdout_exits_two_without_bare_progress_failed()
+-> Result<(), std::io::Error> {
+    let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/sample");
+    let (reader, writer) = std::io::pipe()?;
+    drop(reader);
+    let output = probe_command(env!("CARGO_BIN_EXE_ripr"))
+        .args(["check", "--root"])
+        .arg(&sample)
+        .arg("--diff")
+        .arg(sample.join("example.diff"))
+        .stdin(Stdio::null())
+        .stdout(writer)
+        .stderr(Stdio::piped())
+        .output()?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
+    assert!(
+        !stderr.contains("ripr progress: failed"),
+        "closed stdout pipe must not leave bare progress failure on stderr: {stderr}"
+    );
+    assert!(
+        !stderr.contains("stdout failed") && !stderr.contains("Broken pipe"),
+        "a closed reader must not produce an error report: {stderr}"
+    );
+    Ok(())
+}
+
 /// docs/EXIT_CODES.md: an unknown `--seam-id` is one typed refusal with one
 /// exit, `3`, on `agent repair --phase before` too. A stale cross-namespace
 /// id (`probe:`, `gap:`, `file:line`) used to exit `2` there while a plain
@@ -38479,6 +38868,11 @@ fn review_guidance_windows_preserve_output_and_bound_retained_payloads()
     let mut expected = None;
     for width in ["1", "7", "32", "33"] {
         let out = root.join("target").join("window/comments.json");
+        if expected.is_some() {
+            // Each width must publish both files at the same paths.
+            std::fs::remove_file(&out)?;
+            std::fs::remove_file(out.with_extension("md"))?;
+        }
         let output = run_command_with_env(
             env!("CARGO_BIN_EXE_ripr"),
             &root,
@@ -38535,6 +38929,45 @@ fn review_guidance_windows_preserve_output_and_bound_retained_payloads()
             assert!(retained <= 10);
         }
         assert!(windows > 1, "fixture must span windows: {trace}");
+        // Live payloads (evidence the pass issued that the consumer has not
+        // yet observed, plus the consumer's retained set) stay within one
+        // window plus the retained cap at every stage. The count is taken at
+        // the producer/consumer boundary, so a design that holds every window
+        // until a terminal check, before or after classification, holds all
+        // 80 seams here, past the bound at every width (#4292).
+        let width = width.parse::<usize>()?;
+        let mut stages = 0;
+        let mut max_peak = 0;
+        for line in trace
+            .lines()
+            .filter(|line| line.contains("phase=review_evidence_live"))
+        {
+            stages += 1;
+            let peak = line
+                .split("peak_live_payloads_")
+                .nth(1)
+                .and_then(|rest| rest.split_once("_width_"))
+                .ok_or("missing live payload trace")?;
+            assert_eq!(
+                peak.1.split_whitespace().next(),
+                Some(width.to_string().as_str())
+            );
+            let peak = peak.0.parse::<usize>()?;
+            assert!(
+                peak <= width + 10,
+                "width {width}: peak live payloads {peak} exceed width + 10"
+            );
+            max_peak = max_peak.max(peak);
+        }
+        assert!(
+            stages >= 1,
+            "every evidence stage reports its live peak: {trace}"
+        );
+        // The count is not vacuous: one complete window was live at once.
+        assert!(
+            max_peak >= width.min(40),
+            "width {width}: peak {max_peak} never held a full window"
+        );
         let receipt: serde_json::Value = serde_json::from_slice(&std::fs::read(
             out.parent()
                 .ok_or("output parent")?

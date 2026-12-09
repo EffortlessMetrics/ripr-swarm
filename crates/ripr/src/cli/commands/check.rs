@@ -13,7 +13,7 @@ use crate::cli::commands_context::{
 use crate::cli::help;
 use crate::cli::parse::{
     disclose_attached_terminal_stdin_read, expect_path_value, expect_value, parse_format,
-    parse_mode, reconcile_root,
+    parse_mode, reconcile_root, reconcile_value,
 };
 use crate::cli::suggest::unknown_argument;
 use crate::config::{CheckInputExplicit, RiprConfig, apply_to_check_input, load_for_root};
@@ -449,10 +449,15 @@ pub(super) fn resolve_implicit_workspace_root(input: &mut CheckInput) -> Result<
 }
 
 /// Stderr line when implicit root resolution skipped a closer `ripr.toml`
-/// (#7468). Recovery is `--root .`: the warning only fires for implicit
-/// check, so cwd is still the invocation directory. That spelling is
-/// shell-neutral (Bash and PowerShell). Explicit `--root` skips the
-/// workspace walk, and config discovery from there loads the closer file.
+/// (#7468). Recovery is `--root` at the directory that holds the closer file,
+/// spelled relative to the invocation directory (#17530): `.` when the file
+/// sits there, `..`/`../..` from below it. `--root .` from a deeper directory
+/// would load the file but analyze a narrower root, where its root-relative
+/// patterns stop matching. Both spellings are shell-neutral (Bash and
+/// PowerShell). Explicit `--root` skips the workspace walk, and config
+/// discovery from there loads the closer file. The narrower root no longer
+/// reads tests outside it, which the line says, because in a workspace those
+/// are often the tests that notice the change.
 fn skipped_closer_config_warning(invocation_root: &Path, analysis_root: &Path) -> Option<String> {
     let (closer, loaded) =
         crate::config::closer_config_skipped_by_analysis_root(invocation_root, analysis_root)?;
@@ -462,9 +467,36 @@ fn skipped_closer_config_warning(invocation_root: &Path, analysis_root: &Path) -
         Some(path) => format!("applied `{}`", output::path::human_path(&path)),
         None => "used built-in defaults".to_string(),
     };
+    let recovery_root = closer
+        .parent()
+        .and_then(|directory| relative_ancestor_spelling(invocation_root, directory))
+        .unwrap_or_else(|| ".".to_string());
+    let target = match closer.parent() {
+        Some(directory) if recovery_root != "." => {
+            format!("`{}`", output::path::human_path(directory))
+        }
+        _ => "this directory".to_string(),
+    };
     Some(format!(
-        "ripr: warning: resolved analysis root `{shown_analysis}` {governed}; ignored closer `{shown_closer}`. Pass `--root .` to analyze this directory with the closer file."
+        "ripr: warning: resolved analysis root `{shown_analysis}` {governed}; ignored closer `{shown_closer}`. Pass `--root {recovery_root}` to analyze {target} with the closer file; tests outside it are then not read."
     ))
+}
+
+/// `.`, `..`, `../..`, ... when `ancestor` is `directory` or one of its
+/// ancestors; `None` otherwise.
+fn relative_ancestor_spelling(directory: &Path, ancestor: &Path) -> Option<String> {
+    let directory = std::fs::canonicalize(directory).ok()?;
+    let ancestor = std::fs::canonicalize(ancestor).ok()?;
+    let below = directory.strip_prefix(&ancestor).ok()?;
+    let depth = below
+        .components()
+        .filter(|component| matches!(component, std::path::Component::Normal(_)))
+        .count();
+    Some(if depth == 0 {
+        ".".to_string()
+    } else {
+        vec![".."; depth].join("/")
+    })
 }
 
 /// Options that consume the next argument as a value. `help_request` skips
@@ -574,6 +606,12 @@ pub(super) fn git_timeout_from_env(
         return Ok(None);
     }
     crate::app::git_timeout_from_env_value(env_value)
+}
+
+/// The argv spelling of a path flag already taken. Every such slot is built
+/// from a UTF-8 argv string, so the round trip is exact (#17579).
+fn path_text(slot: &Option<PathBuf>) -> Option<&str> {
+    slot.as_deref().and_then(Path::to_str)
 }
 
 /// Record one argv output selection, refusing a second one that disagrees
@@ -960,13 +998,17 @@ fn check_inner(
             }
             "--base" => {
                 i += 1;
-                input.base = Some(expect_value(args, i, "--base")?.to_string());
+                let value = expect_value(args, i, "--base")?;
+                reconcile_value(input.base.as_deref(), "--base", value, "check")?;
+                input.base = Some(value.to_string());
                 scope_explicitly_provided = true;
                 base_explicitly_provided = true;
             }
             "--diff" => {
                 i += 1;
-                input.diff_file = Some(PathBuf::from(expect_path_value(args, i, "--diff")?));
+                let value = expect_path_value(args, i, "--diff")?;
+                reconcile_value(path_text(&input.diff_file), "--diff", value, "check")?;
+                input.diff_file = Some(PathBuf::from(value));
                 scope_explicitly_provided = true;
             }
             // #3237/#3278: immutable Git candidate input. The subject
@@ -974,12 +1016,26 @@ fn check_inner(
             // rejected at binding (app::analysis_subject).
             "--candidate-tree" => {
                 i += 1;
-                candidate_tree = Some(expect_value(args, i, "--candidate-tree")?.to_string());
+                let value = expect_value(args, i, "--candidate-tree")?;
+                reconcile_value(
+                    candidate_tree.as_deref(),
+                    "--candidate-tree",
+                    value,
+                    "check",
+                )?;
+                candidate_tree = Some(value.to_string());
                 scope_explicitly_provided = true;
             }
             "--candidate-base" => {
                 i += 1;
-                candidate_base = Some(expect_value(args, i, "--candidate-base")?.to_string());
+                let value = expect_value(args, i, "--candidate-base")?;
+                reconcile_value(
+                    candidate_base.as_deref(),
+                    "--candidate-base",
+                    value,
+                    "check",
+                )?;
+                candidate_base = Some(value.to_string());
             }
             // #9277: repeatable file-scope narrowing. Not a scope provider: it
             // filters the diff another flag (or the default base) supplies.
@@ -1038,7 +1094,9 @@ fn check_inner(
             }
             "--gap-ledger" => {
                 i += 1;
-                gap_ledger = Some(PathBuf::from(expect_value(args, i, "--gap-ledger")?));
+                let value = expect_value(args, i, "--gap-ledger")?;
+                reconcile_value(path_text(&gap_ledger), "--gap-ledger", value, "check")?;
+                gap_ledger = Some(PathBuf::from(value));
             }
             "--no-unchanged-tests" => {
                 input.include_unchanged_tests = false;
@@ -1046,15 +1104,25 @@ fn check_inner(
             }
             "--perl-facts" => {
                 i += 1;
-                input.perl_facts_path = Some(PathBuf::from(expect_value(args, i, "--perl-facts")?));
+                let value = expect_value(args, i, "--perl-facts")?;
+                reconcile_value(
+                    path_text(&input.perl_facts_path),
+                    "--perl-facts",
+                    value,
+                    "check",
+                )?;
+                input.perl_facts_path = Some(PathBuf::from(value));
             }
             "--suppression-policy" => {
                 i += 1;
-                input.suppression_policy = Some(PathBuf::from(expect_path_value(
-                    args,
-                    i,
+                let value = expect_path_value(args, i, "--suppression-policy")?;
+                reconcile_value(
+                    path_text(&input.suppression_policy),
                     "--suppression-policy",
-                )?));
+                    value,
+                    "check",
+                )?;
+                input.suppression_policy = Some(PathBuf::from(value));
             }
             "--output-dir" => {
                 i += 1;
@@ -1065,11 +1133,14 @@ fn check_inner(
             }
             "--write-artifact" => {
                 i += 1;
-                write_artifact = Some(PathBuf::from(expect_path_value(
-                    args,
-                    i,
+                let value = expect_path_value(args, i, "--write-artifact")?;
+                reconcile_value(
+                    path_text(&write_artifact),
                     "--write-artifact",
-                )?));
+                    value,
+                    "check",
+                )?;
+                write_artifact = Some(PathBuf::from(value));
             }
             "--git-timeout" => {
                 i += 1;
@@ -1284,6 +1355,9 @@ fn check_inner(
     // format reads no diff, so accepting them there would claim a bound the
     // run never applied; refuse instead. Pattern shape errors surface here,
     // before any analysis starts.
+    // #16956: the outside-root hint names a bare `ripr check --root <top>`,
+    // so it only fits a run that chose no diff source, base or file scope.
+    let file_scope_provided = !scope_include.is_empty() || !scope_exclude.is_empty();
     if !scope_include.is_empty() || !scope_exclude.is_empty() {
         let refusal = if input.format.is_repo_scope() {
             Some(format!(
@@ -2210,6 +2284,32 @@ fn check_inner(
             }
         }
     }
+    // #16956: an empty diff at a nested root hides edits made elsewhere in the
+    // same repository. Computed once here; the human render formats it in its
+    // next action, other formats get the same fact as one stderr note. Only a
+    // default-scope run gets it: the suggested `ripr check --root <top>` keeps
+    // the default source and base, so after an explicit --base, --worktree,
+    // --committed or --path it would analyze a different file set.
+    if output.findings.is_empty()
+        && !scope_explicitly_provided
+        && !committed_explicitly_provided
+        && !file_scope_provided
+        && !analyzed_changed_files
+        && !input_diff_file_is_some
+        && candidate_tree.is_none()
+        && !format.is_repo_scope()
+    {
+        output.outside_root_changes = crate::git::outside_root_changes(
+            &limited_check_input.root,
+            output.base.as_deref(),
+            limited_check_input.git_timeout,
+        );
+        if !matches!(format, OutputFormat::Human)
+            && let Some(changes) = output.outside_root_changes.as_ref()
+        {
+            eprintln!("{}", terminal_safe(changes.note()));
+        }
+    }
     // #2425: when --diff was explicitly provided but produced zero findings
     // on a diff-scoped format, disclose on stderr why the result is empty.
     // This does NOT change the exit code or the JSON contract — stderr
@@ -2454,17 +2554,29 @@ fn check_inner(
             err,
         )
     })?;
-    write_stdout_chunked(&rendered).map_err(|err| {
-        super::check_fanout::refuse(
-            super::check_fanout::refusal_destination(
-                fanout_custody.as_ref(),
-                output_dir.as_deref(),
-            ),
-            &envelope_input,
-            effective_format,
-            err,
-        )
-    })?;
+    write_stdout_chunked(&rendered)
+        .inspect_err(|err| {
+            if let Some(sink) = &progress
+                && crate::cli::is_closed_stdout_error(err)
+            {
+                // #17037: the reader closed stdout early; `main` stops quietly
+                // with exit 2 (docs/EXIT_CODES.md), so dropping the held-success
+                // progress sink must not leave a bare `ripr progress: failed`
+                // line on stderr with no accompanying error.
+                sink.suppress_held_failure();
+            }
+        })
+        .map_err(|err| {
+            super::check_fanout::refuse(
+                super::check_fanout::refusal_destination(
+                    fanout_custody.as_ref(),
+                    output_dir.as_deref(),
+                ),
+                &envelope_input,
+                effective_format,
+                err,
+            )
+        })?;
     // Record only a legend that was actually printed: a root whose name echoes
     // a legend line must not count, so match the renderer's whole block.
     // An explicit `--legend` is a lookup, not a first run: it must not write

@@ -96,13 +96,8 @@ pub(in crate::cli) fn context(args: &[String]) -> Result<(), String> {
                 i += 1;
                 scope_exclude.push(expect_value(args, i, "--exclude")?.to_string());
             }
-            "--at" => {
-                i += 1;
-                selector = Some(expect_value(args, i, "--at")?.to_string());
-            }
-            "--finding" => {
-                i += 1;
-                selector = Some(expect_value(args, i, "--finding")?.to_string());
+            "--at" | "--finding" => {
+                super::take_flagged_finding_selector("context", args, &mut i, &mut selector)?;
             }
             "--max-related-tests" => {
                 i += 1;

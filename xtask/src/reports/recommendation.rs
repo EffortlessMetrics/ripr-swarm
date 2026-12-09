@@ -1262,7 +1262,6 @@ fn md_escape(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
     fn recommendation_calibration_args_parse_defaults_and_inputs() -> Result<(), String> {
@@ -1518,10 +1517,7 @@ mod tests {
 
     fn temp_dir(name: &str) -> Result<PathBuf, String> {
         let mut path = std::env::temp_dir();
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|err| format!("system time before unix epoch: {err}"))?
-            .as_nanos();
+        let stamp = crate::tests::unique_temp_suffix();
         path.push(format!("ripr-{name}-{stamp}"));
         fs::create_dir_all(&path).map_err(|err| format!("create temp dir failed: {err}"))?;
         Ok(path)

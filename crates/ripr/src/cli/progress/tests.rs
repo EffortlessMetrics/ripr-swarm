@@ -554,6 +554,22 @@ fn held_success_then_user_fixable_refusal_prints_no_failed_line_but_unflagged_dr
 }
 
 #[test]
+fn suppress_held_failure_drops_without_emitting_failed_line() {
+    let suppressed = Buffer::new();
+    {
+        let sink =
+            CliProgressSink::with_writer(Box::new(suppressed.clone()), false, non_tty_policy());
+        sink.hold_success_terminal();
+        sink.emit(event(AnalysisProgressStage::BuildingOutput));
+        sink.emit(event(AnalysisProgressStage::Completed));
+        sink.suppress_held_failure();
+    }
+    let text = suppressed.text();
+    assert!(!text.contains("failed"), "#17037: got {text:?}");
+    assert!(!text.contains("completed"), "#17037: got {text:?}");
+}
+
+#[test]
 fn failure_terminal_never_emits_completed() {
     let buffer = Buffer::new();
     let sink = CliProgressSink::with_writer(Box::new(buffer.clone()), false, non_tty_policy());
@@ -1266,30 +1282,31 @@ fn heartbeat_after_notice_starts_a_new_in_place_line() {
     );
 }
 
-/// Restores any previous stderr owner so this control cannot steal
-/// `for_stderr` from a parallel command test for the rest of the process.
-struct ActiveStderrOwnerGuard {
-    previous: Option<Weak<SinkInner>>,
-}
-
-impl ActiveStderrOwnerGuard {
-    fn install(sink: &CliProgressSink) -> Self {
-        let previous = lock_active_stderr_sink().replace(Arc::downgrade(&sink.inner));
-        Self { previous }
-    }
-}
-
-impl Drop for ActiveStderrOwnerGuard {
-    fn drop(&mut self) {
-        *lock_active_stderr_sink() = self.previous.take();
-    }
-}
-
 #[test]
-fn shadowed_eprintln_finishes_the_open_tty_row_through_the_active_sink() {
+fn shadowed_eprintln_finishes_the_open_tty_row_through_the_active_sink() -> Result<(), String> {
+    const TEST: &str =
+        "cli::progress::tests::shadowed_eprintln_finishes_the_open_tty_row_through_the_active_sink";
+    // Only install an owner in a harness running this test alone. Other
+    // in-process CLI tests also install owners through `for_stderr`.
+    let mut child = progress_probe(TEST)?;
+    child.arg("--format=pretty");
+    if !child.get_args().eq(std::env::args_os().skip(1)) {
+        let output = child
+            .output()
+            .map_err(|err| format!("spawn isolated stderr owner test: {err}"))?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let pass = format!("test {TEST} ... ok");
+        assert!(
+            output.status.success() && stdout.lines().any(|line| line == pass),
+            "isolated stderr owner test must run and pass: {stdout}\n{stderr}"
+        );
+        return Ok(());
+    }
+
     let buffer = Buffer::new();
     let sink = CliProgressSink::with_writer(Box::new(buffer.clone()), true, tty_immediate_policy());
-    let _owner = ActiveStderrOwnerGuard::install(&sink);
+    sink.install_as_stderr_notice_owner();
     sink.emit(event(AnalysisProgressStage::Analyzing));
     eprintln!("{LONG_UNAVAILABLE_NOTICE}");
     sink.emit(event(AnalysisProgressStage::BuildingOutput));
@@ -1310,6 +1327,7 @@ fn shadowed_eprintln_finishes_the_open_tty_row_through_the_active_sink() {
         buffer.text().contains("ripr: second notice"),
         "try_emit_notice must use the sink writer"
     );
+    Ok(())
 }
 
 // Probe child for `stderr_progress_is_captured_in_test_builds`: the real

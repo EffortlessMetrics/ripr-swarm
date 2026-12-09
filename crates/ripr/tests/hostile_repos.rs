@@ -883,18 +883,16 @@ fn unresolved_commit_id_and_tag_bases_name_a_fetch_that_can_supply_them() -> Res
     Ok(())
 }
 
-/// A changed package larger than the 1,200-file narrowing threshold runs at
-/// default settings: that threshold bounds time, and only the higher
-/// `RIPR_MAX_DIFF_INDEX_FILES` memory guard refuses. Before the split, the
-/// same 1,200 bounded both and this run was refused. The control lowers the
-/// hard limit back to 1,200 and must refuse, so the fixture really selects
-/// more files than the threshold.
+/// Crossing the narrowing threshold must still analyze the changed package.
+/// Use the real CLI overrides so the fixture needs only 25 unchanged modules.
+/// The control keeps the same files and narrowing threshold, then lowers the
+/// hard limit to require a named refusal for the complete 27-file index.
 #[test]
 fn package_over_the_narrowing_threshold_runs_until_the_memory_guard() -> Result<(), String> {
     let scratch = Scratch::new("narrow")?;
     let root = scratch.path.join("r");
     init_repo_with_test(&root, TEST)?;
-    for i in 0..1_250 {
+    for i in 0..25 {
         fs::write(
             root.join(format!("src/m{i}.rs")),
             format!("pub fn m{i}(a: u32) -> u32 {{ a + {i} }}\n"),
@@ -908,18 +906,28 @@ fn package_over_the_narrowing_threshold_runs_until_the_memory_guard() -> Result<
     // The unchanged modules are already in main. Stage only the changed file.
     git(&root, &["add", "--", "src/lib.rs"])?;
     git(&root, &["commit", "-q", "-m", "change"])?;
-    let ran = ripr(&root, &["check"], &[])?;
+    let narrowing = ("RIPR_DIFF_NARROW_INDEX_FILES", "20");
+    let ran = ripr(
+        &root,
+        &["check"],
+        &[narrowing, ("RIPR_MAX_DIFF_INDEX_FILES", "100")],
+    )
+    .map_err(|e| format!("above the narrowing threshold: {e}"))?;
     assert_found_change(&ran, "package over the narrowing threshold")?;
     if ran.stderr.contains("diff_scope_oversized") {
         return Err(format!("the narrowing threshold refused\n{}", ran.stderr));
     }
-    let refused = ripr(&root, &["check"], &[("RIPR_MAX_DIFF_INDEX_FILES", "1200")])?;
+    let refused = ripr(
+        &root,
+        &["check"],
+        &[narrowing, ("RIPR_MAX_DIFF_INDEX_FILES", "20")],
+    )
+    .map_err(|e| format!("above the memory guard: {e}"))?;
     assert_sane(&refused, "package over the memory guard")?;
     if refused.code != Some(2)
-        || !refused.stderr.contains("diff_scope_oversized")
-        || !refused
-            .stderr
-            .contains("RIPR_MAX_DIFF_INDEX_FILES limit (1200)")
+        || !refused.stderr.contains(
+            "diff_scope_oversized: 27 indexed Rust files exceed the RIPR_MAX_DIFF_INDEX_FILES limit (20)",
+        )
     {
         return Err(format!(
             "expected the memory guard to refuse\n{}",
@@ -1583,7 +1591,7 @@ fn user_git_configuration_does_not_change_the_result() -> Result<(), String> {
         ("core.pager", "/bin/false"),
         ("log.showSignature", "true"),
         // #5325: a dangling orderfile must not abort the run; the diff
-        // invocation pins `diff.orderFile=/dev/null`.
+        // runner pins diff.orderFile to the platform's null device.
         ("diff.orderFile", "/nonexistent-ripr-orderfile"),
     ];
     for (key, value) in settings {
@@ -1666,6 +1674,56 @@ fn user_git_configuration_does_not_change_the_result() -> Result<(), String> {
             plain_run.code, ordered_run.code, plain_run.stdout, ordered_run.stdout
         ));
     }
+    Ok(())
+}
+
+#[test]
+fn shared_diff_uses_one_platform_orderfile_pin() -> Result<(), String> {
+    let scratch = Scratch::new("orderfile-argv")?;
+    let root = plain(&scratch, "r")?;
+    git(
+        &root,
+        &["config", "--local", "diff.orderFile", "missing-orderfile"],
+    )?;
+    let Err(raw) = fixture_git_output(&root, &["diff", "main...HEAD"]) else {
+        return Err("raw git diff accepted the dangling orderfile".into());
+    };
+    assert!(raw.contains("failed to read orderfile"), "{raw}");
+
+    let trace = scratch.path.join("git-trace.jsonl");
+    let trace_path = trace.to_str().ok_or("trace path is not UTF-8")?;
+    let ran = ripr(&root, &["check"], &[("GIT_TRACE2_EVENT", trace_path)])?;
+    assert_found_change(&ran, "check with dangling diff.orderFile")?;
+
+    let expected = if cfg!(windows) { "NUL" } else { "/dev/null" };
+    let mut saw_shared_diff = false;
+    let trace = fs::read_to_string(trace).map_err(|err| format!("read Git trace: {err}"))?;
+    for line in trace.lines() {
+        let event: serde_json::Value =
+            serde_json::from_str(line).map_err(|err| format!("parse Git trace: {err}"))?;
+        let Some(argv) = event["argv"]
+            .as_array()
+            .filter(|_| event["event"] == "start")
+        else {
+            continue;
+        };
+        if !argv.iter().any(|arg| arg == "diff")
+            || !argv.iter().any(|arg| arg == "--inter-hunk-context=0")
+        {
+            continue;
+        }
+        saw_shared_diff = true;
+        let pins: Vec<_> = argv
+            .windows(2)
+            .filter(|pair| pair[0] == "-c")
+            .filter_map(|pair| pair[1].as_str()?.strip_prefix("diff.orderFile="))
+            .collect();
+        assert_eq!(pins, [expected], "shared git diff argv: {argv:?}");
+    }
+    assert!(
+        saw_shared_diff,
+        "Git trace omitted the shared analysis diff"
+    );
     Ok(())
 }
 
@@ -3086,5 +3144,71 @@ fn committed_run_keeps_a_declared_bin_despite_a_staged_alternate_layout() -> Res
         "a staged alternate layout must not change the committed run\n{}",
         after.stdout
     );
+    Ok(())
+}
+
+/// #17494: a workspace member `Cargo.toml` that is a symlink to a file
+/// outside the repository is not read through the link. Before, `ripr rerun`
+/// JSON quoted that file's offending line in its package-graph detail (the
+/// TOML parse error's source excerpt), and a link to `/dev/zero` read without
+/// bound. The outside file's text must not reach any output, and an in-repo
+/// manifest that fails to parse is reported by line, not quoted.
+#[cfg(unix)]
+#[test]
+fn symlinked_member_manifest_outside_the_root_is_not_read() -> Result<(), String> {
+    const SECRET: &str = "OUTSIDE_SECRET_TOKEN_17494";
+    let scratch = Scratch::new("manifest-link")?;
+    let outside = scratch.path.join("outside.txt");
+    fs::write(&outside, format!("{SECRET}=value not toml = = [\n"))
+        .map_err(|e| format!("write outside failed: {e}"))?;
+    let root = scratch.path.join("repo");
+    repo(&root, |root| {
+        change_lib(root)?;
+        fs::create_dir_all(root.join("member")).map_err(|e| format!("mkdir failed: {e}"))?;
+        std::os::unix::fs::symlink(&outside, root.join("member/Cargo.toml"))
+            .map_err(|e| format!("symlink failed: {e}"))?;
+        fs::create_dir_all(root.join("broken")).map_err(|e| format!("mkdir failed: {e}"))?;
+        fs::write(
+            root.join("broken/Cargo.toml"),
+            "[package]\nname = \"broken\"\nIN_REPO_LINE = = [\n",
+        )
+        .map_err(|e| format!("write broken failed: {e}"))
+    })?;
+    // Fixture premise: the member manifest really is a link to the outside
+    // file, which really holds the secret.
+    let link = fs::symlink_metadata(root.join("member/Cargo.toml"))
+        .map_err(|e| format!("stat link failed: {e}"))?;
+    assert!(link.file_type().is_symlink());
+    assert!(
+        fs::read_to_string(&outside)
+            .map_err(|e| format!("read outside failed: {e}"))?
+            .contains(SECRET)
+    );
+
+    let rerun = ripr(
+        &root,
+        &["rerun", "--changed-test", "tests/t.rs", "--json"],
+        &[],
+    )?;
+    assert_sane(&rerun, "rerun with a linked member manifest")?;
+    let check = ripr(&root, &["check", "--base", "main", "--format", "json"], &[])?;
+    assert_sane(&check, "check with a linked member manifest")?;
+    for (what, ran) in [("rerun", &rerun), ("check", &check)] {
+        assert!(
+            !ran.stdout.contains(SECRET) && !ran.stderr.contains(SECRET),
+            "{what} printed the outside file's text:\n{}\n{}",
+            ran.stdout,
+            ran.stderr
+        );
+    }
+    // The in-repo parse failure is still disclosed, by line, without its text.
+    assert!(
+        rerun
+            .stdout
+            .contains("broken/Cargo.toml: TOML parse error at line 3"),
+        "{}",
+        rerun.stdout
+    );
+    assert!(!rerun.stdout.contains("IN_REPO_LINE"), "{}", rerun.stdout);
     Ok(())
 }

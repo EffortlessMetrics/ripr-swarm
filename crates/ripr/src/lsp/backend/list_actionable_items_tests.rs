@@ -642,6 +642,76 @@ fn list_actionable_items_discloses_an_empty_scope() -> Result<(), String> {
     Ok(())
 }
 
+/// #16992: a saved diff that only deleted files names the deletion and drops
+/// the set-a-base route, which cannot help (deleted code has no new side).
+/// The list response, the empty-scope marker diagnostic and hover read the
+/// same disclosure; a no-scope diff that also held another file section (a
+/// submodule bump, an empty added file) keeps the base retry.
+#[test]
+fn list_actionable_items_names_a_deletion_only_saved_diff() -> Result<(), String> {
+    let deletion_outcome = |other_section: bool| -> Result<_, String> {
+        let mut outcome = no_scope_outcome()?;
+        let mut index = crate::analysis_outcome::ChangedLineIndex::default();
+        index.record_deleted("src/old.rs".to_string());
+        if other_section {
+            index.record_other_file_sections();
+        }
+        outcome.changed_lines = Some(index);
+        Ok(outcome)
+    };
+
+    let mut snapshot = snapshot_with_selection(Some(zero_item_applied_selection()));
+    snapshot.analysis_outcome = Some(deletion_outcome(false)?);
+    let harness = handler_harness()?;
+    install_snapshot(&harness, snapshot.clone())?;
+    let response = call_handler(&harness)?;
+    let disclosure = response["scope_disclosure"]
+        .as_str()
+        .ok_or_else(|| format!("a deletion-only scope must disclose: {response:#}"))?;
+    assert!(
+        disclosure.contains("only deleted files") && disclosure.contains("src/old.rs"),
+        "the disclosure must name the deletion: {disclosure}"
+    );
+    assert!(
+        disclosure.contains("saved diff"),
+        "the LSP names the saved diff, not a committed one: {disclosure}"
+    );
+    assert!(
+        !disclosure.contains("baseRef") && !disclosure.contains("Set the analysis base"),
+        "a base retry cannot help a deletion-only diff: {disclosure}"
+    );
+    assert!(disclosure.contains("not an all-clear"), "{disclosure}");
+
+    let marker = crate::lsp::diagnostics::empty_scope_diagnostic(&snapshot);
+    assert!(
+        marker.message.contains("only deleted files")
+            && !marker.message.contains("Set the analysis base"),
+        "{}",
+        marker.message
+    );
+    let recovery = marker
+        .data
+        .as_ref()
+        .and_then(|data| data["recovery"].as_str())
+        .unwrap_or_default();
+    assert!(!recovery.contains("analysis base"), "{recovery}");
+
+    // Control: another file section beside the deletion keeps the retry.
+    let mut snapshot = snapshot_with_selection(Some(zero_item_applied_selection()));
+    snapshot.analysis_outcome = Some(deletion_outcome(true)?);
+    let harness = handler_harness()?;
+    install_snapshot(&harness, snapshot)?;
+    let response = call_handler(&harness)?;
+    let disclosure = response["scope_disclosure"]
+        .as_str()
+        .ok_or_else(|| format!("an empty scope must disclose: {response:#}"))?;
+    assert!(
+        !disclosure.contains("only deleted files") && disclosure.contains("baseRef"),
+        "{disclosure}"
+    );
+    Ok(())
+}
+
 /// #12416 anti-over-disclosure controls: a complete-clean or
 /// finding-bearing snapshot invents no scope sentence, and a
 /// no-changed-lines snapshot with a requested base names that base
@@ -1009,6 +1079,154 @@ fn list_actionable_items_oversized_params_are_rejected_before_handler_work() -> 
             .message
             .contains("ripr/listActionableItems params exceed 16384 bytes"),
         "rejection must name the bound, got: {}",
+        error.message
+    );
+    Ok(())
+}
+
+/// A finding with a canonical gap, as the snapshot holds it, plus the id
+/// its published diagnostic carries in `data.diagnostic_id`.
+fn canonical_gap_finding() -> Result<(crate::domain::Finding, String), String> {
+    let mut finding = crate::lsp::tests::sample_finding();
+    finding.probe.location.file = PathBuf::from("/workspace/src/main.rs");
+    finding.canonical_gap = Some(crate::lsp::tests::sample_canonical_gap());
+    let diagnostic =
+        crate::lsp::diagnostics::diagnostic_for_finding(Path::new("/workspace"), &finding);
+    let data = diagnostic
+        .data
+        .as_ref()
+        .ok_or_else(|| "finding diagnostic must carry data".to_string())?;
+    let published = data["diagnostic_id"]
+        .as_str()
+        .ok_or_else(|| format!("diagnostic data must carry diagnostic_id: {data}"))?
+        .to_string();
+    // Fixture construction: the published id is the canonical gap id, not
+    // the finding id, so the gap_id route is what a client copying it uses.
+    if published != crate::lsp::tests::sample_canonical_gap().id
+        || data["canonical_gap_id"] != serde_json::json!(published)
+        || published == finding.id
+    {
+        return Err(format!(
+            "fixture: diagnostic_id must be the canonical gap id: {data}"
+        ));
+    }
+    Ok((finding, published))
+}
+
+/// #16984: `ripr.collectContext {gap_id}` accepts the canonical gap id a
+/// finding diagnostic publishes as `data.diagnostic_id` and answers with the
+/// same packet as the `finding_id` route. Before the fix the gap_id route
+/// read only the gap ledger file, which the LSP never writes, so the
+/// published id was rejected however often the client refreshed.
+#[test]
+fn collect_context_gap_id_resolves_the_published_canonical_gap_id() -> Result<(), String> {
+    let harness = handler_harness()?;
+    let (finding, published) = canonical_gap_finding()?;
+    let finding_id = finding.id.clone();
+    let mut snapshot = snapshot_with_selection(None);
+    snapshot.findings = vec![finding];
+    install_snapshot(&harness, snapshot)?;
+    let backend = harness.service.inner();
+
+    let by_gap = harness
+        .runtime
+        .block_on(backend.collect_context_packet(&[serde_json::json!({ "gap_id": published })]))
+        .ok_or_else(|| format!("published canonical gap id {published} must resolve"))?;
+    let by_finding = harness
+        .runtime
+        .block_on(
+            backend.collect_context_packet(&[serde_json::json!({ "finding_id": finding_id })]),
+        )
+        .ok_or_else(|| "finding_id route must resolve".to_string())?;
+    assert_eq!(
+        by_gap, by_finding,
+        "the canonical gap id must resolve to its finding's context packet"
+    );
+    Ok(())
+}
+
+/// The canonical-gap-id route resolves only an unambiguous finding, and an
+/// explicitly named gap ledger stays the only source for `gap_id`.
+#[test]
+fn collect_context_gap_id_refuses_ambiguous_ids_and_explicit_ledgers() -> Result<(), String> {
+    let harness = handler_harness()?;
+    let (finding, published) = canonical_gap_finding()?;
+    let mut twin = finding.clone();
+    twin.id = "probe:pricing:99:predicate".to_string();
+    let backend = harness.service.inner();
+
+    // Positive control on the same snapshot shape: one finding resolves.
+    let mut single = snapshot_with_selection(None);
+    single.findings = vec![finding.clone()];
+    install_snapshot(&harness, single)?;
+    if harness
+        .runtime
+        .block_on(backend.collect_context_packet(&[serde_json::json!({ "gap_id": published })]))
+        .is_none()
+    {
+        return Err("control: a unique canonical gap id must resolve".to_string());
+    }
+    let explicit = harness.runtime.block_on(backend.collect_context_packet(&[
+        serde_json::json!({ "gap_id": published, "gap_ledger": "target/ripr/reports/other.json" }),
+    ]));
+    assert_eq!(
+        explicit, None,
+        "an explicitly named gap ledger must stay the only gap_id source"
+    );
+
+    let mut ambiguous = snapshot_with_selection(None);
+    ambiguous.findings = vec![finding, twin];
+    install_snapshot(&harness, ambiguous)?;
+    let shared = harness
+        .runtime
+        .block_on(backend.collect_context_packet(&[serde_json::json!({ "gap_id": published })]));
+    assert_eq!(
+        shared, None,
+        "a canonical gap id two findings share must not pick one of them"
+    );
+    Ok(())
+}
+
+/// The unresolved-`gap_id` error names the argument that does resolve
+/// instead of a refresh that cannot add the id to a ledger the server never
+/// writes (#16984).
+#[test]
+fn collect_context_unknown_gap_id_error_names_the_finding_id_route() -> Result<(), String> {
+    let harness = handler_harness()?;
+    install_snapshot(&harness, snapshot_with_selection(None))?;
+    let result = harness
+        .runtime
+        .block_on(harness.service.inner().execute_command(
+            tower_lsp_server::ls_types::ExecuteCommandParams {
+                command: COLLECT_CONTEXT_COMMAND.to_string(),
+                arguments: vec![serde_json::json!({ "gap_id": "gap:rust:absent" })],
+                work_done_progress_params: Default::default(),
+            },
+        ));
+    let error = match result {
+        Err(error) => error,
+        Ok(value) => {
+            return Err(format!("unknown gap_id must be an error, got {value:?}"));
+        }
+    };
+    assert_eq!(
+        error.code,
+        tower_lsp_server::jsonrpc::ErrorCode::InvalidParams
+    );
+    assert!(
+        error
+            .message
+            .contains("`gap_id` `gap:rust:absent` is not in the gap ledger")
+            && error
+                .message
+                .contains("canonical gap id of exactly one finding")
+            && error.message.contains("`finding_id`"),
+        "the error must name the resolving route: {}",
+        error.message
+    );
+    assert!(
+        !error.message.contains("run `ripr.refresh` and retry"),
+        "the error must not offer refresh as the recovery for a present snapshot: {}",
         error.message
     );
     Ok(())

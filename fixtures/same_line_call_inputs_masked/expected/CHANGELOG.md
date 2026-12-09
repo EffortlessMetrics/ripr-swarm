@@ -69,3 +69,25 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — same_line_call_inputs_masked (7)
+
+Reason:
+RIPR-SPEC-0094: #17066 an owner value passed to a one-argument helper that never reads it is masked, so the ignored test's oracle is weak
+
+Command:
+`cargo xtask goldens bless same_line_call_inputs_masked --reason "..."`
+
+Updated:
+- `expected/check.json`
+
+## Pending — same_line_call_inputs_masked (8)
+
+Reason:
+RIPR-SPEC-0001: hosted formatting-only re-bless (renderer prose drift; PR #17185 merge 775a7772cd68208d06e36ba827c2d16b89e3dcd1; run https://github.com/EffortlessMetrics/ripr-swarm/actions/runs/47878954238); note: Evidence legend prints once after the top finding (DX default-output layout); re-bless after main merge 775a7772
+
+Command:
+`cargo xtask goldens bless same_line_call_inputs_masked --reason "..."`
+
+Updated:
+- `expected/human.txt`

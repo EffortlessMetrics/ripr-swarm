@@ -6,9 +6,7 @@ use crate::analysis::facts::{
     RustIndex, SourceRoleProvenanceEdgeKind, TestSummary,
 };
 use crate::analysis::syntax::{decimal_u8, literal_check_syntax, literal_owner_syntax};
-use crate::analysis::workspace::{
-    AnyhowIdentity, config_snapshot_identity, verified_anyhow_identity,
-};
+use crate::analysis::workspace::{AnyhowIdentity, config_snapshot_identity};
 use crate::domain::{Probe, ProbeFamily, SymbolId};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -111,7 +109,7 @@ impl FallibleCheckReceipt {
 }
 
 impl OwnerPinSyntax {
-    fn fallible_dependency(&self, root: &Path) -> Option<AnyhowIdentity> {
+    fn fallible_dependency(&self, root: &Path, index: &RustIndex) -> Option<AnyhowIdentity> {
         let snapshot = config_snapshot_identity(root)?;
         let mut memo = self.fallible_dependencies.borrow_mut();
         if let Some((previous, identity)) = memo.get(root)
@@ -119,7 +117,17 @@ impl OwnerPinSyntax {
         {
             return identity.clone();
         }
-        let identity = verified_anyhow_identity(root);
+        // The index root may have been supplied as a relative path. The caller
+        // established its canonical identity before selecting this standalone package.
+        let indexed_root = &index.workspace_authority.as_ref()?.root;
+        let providers = index.drop_in_manifests.providers_for(indexed_root);
+        let identity = providers
+            .anyhow()
+            .result()
+            .ok()
+            .flatten()
+            .filter(|receipt| receipt.config_digest == snapshot)
+            .cloned();
         memo.insert(root.to_path_buf(), (snapshot, identity.clone()));
         identity
     }
@@ -268,7 +276,7 @@ pub(in crate::analysis) fn fallible_check_receipt(
     {
         return None;
     }
-    let dependency = syntax.fallible_dependency(root)?;
+    let dependency = syntax.fallible_dependency(root, index)?;
     if owner_path.canonicalize().ok()? != dependency.library_root
         || std::fs::read_to_string(&owner_path).ok()?.as_str() != parent.source.as_ref()
         || std::fs::read_to_string(&test_path).ok()?.as_str() != child.source.as_ref()
