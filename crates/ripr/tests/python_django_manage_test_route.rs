@@ -218,9 +218,24 @@ fn routes_without_django_manage_py_evidence_stay_unittest() -> Result<(), String
     )?;
     assert_eq!(
         route(&plain.finding),
-        (Some(unittest), Some("high".to_string()), None),
+        (Some(unittest.clone()), Some("high".to_string()), None),
         "{}",
         plain.finding
+    );
+    // A Django test module that configures settings itself already runs
+    // under unittest; manage.py beside it does not rewrite or downgrade it.
+    let configured = run(
+        Some(MANAGE_PY),
+        &DJANGO_TEST.replace(
+            "from django.test import TestCase\n",
+            "import os\n\nos.environ.setdefault(\"DJANGO_SETTINGS_MODULE\", \"proj.settings\")\n\nfrom django.test import TestCase\n",
+        ),
+    )?;
+    assert_eq!(
+        route(&configured.finding),
+        (Some(unittest), Some("high".to_string()), None),
+        "{}",
+        configured.finding
     );
     Ok(())
 }
