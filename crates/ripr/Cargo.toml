@@ -43,6 +43,7 @@ include = [
   "!src/analysis/classification_properties.rs",
   "!src/analysis/classify/activation/method_hop_rows.rs",
   "!src/analysis/classify/activation/rebinding_scan.rs",
+  "!src/analysis/classify/activation/receiver_boundary.rs",
   "!src/analysis/classify/reveal/cap_contract.rs",
   "!src/analysis/classify/stop_reason_contract.rs",
   "!src/analysis/language/python/may_reach.rs",
