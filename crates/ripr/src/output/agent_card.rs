@@ -327,9 +327,7 @@ fn plain_done_when_line(done: &RepairCardDoneWhen) -> String {
         }
     };
     let gap = match done.static_movement {
-        StaticMovementGoal::ClosedBySelectedRoute => {
-            "`ripr check` reports no test gap for this change"
-        }
+        StaticMovementGoal::ClosedBySelectedRoute => "`ripr check` reports no test gap for it",
         StaticMovementGoal::ImprovedAccordingToSelectedRoute => {
             "`ripr check` shows the gap improved"
         }

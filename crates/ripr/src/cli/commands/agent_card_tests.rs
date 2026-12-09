@@ -544,8 +544,7 @@ fn plain_brief_joins_sentence_limits_and_names_the_check_result() -> Result<(), 
     if !lines.iter().any(|line| *line == capped) {
         return Err(format!("capped limits line wrong:\n{}", lines.join("\n")));
     }
-    let done = "  Done when: the new test passes and `ripr check` reports no test gap for this \
-                change.";
+    let done = "  Done when: the new test passes and `ripr check` reports no test gap for it.";
     if !lines.iter().any(|line| line == done) {
         return Err(format!("done-when line wrong:\n{}", lines.join("\n")));
     }
