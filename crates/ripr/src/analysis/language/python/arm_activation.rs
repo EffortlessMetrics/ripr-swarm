@@ -343,7 +343,9 @@ pub(super) fn builtin_names_intact(
     let lines: Vec<&str> = owner_source.lines().collect();
     let modules = builtin_module_names(&lines);
     builtins.iter().all(|name| {
-        !lines.iter().any(|line| binds_name(line.trim(), name))
+        !lines
+            .iter()
+            .any(|line| binds_name(&string_contents_blanked(line.trim()), name))
             && !(0..lines.len()).any(|index| patches_builtin(&lines, index, name, &modules))
             && !lines.iter().any(|line| {
                 let trimmed = line.trim();
@@ -362,6 +364,19 @@ pub(super) fn builtin_names_intact(
                     || (trimmed.starts_with("from ") && trimmed.ends_with("import *"))
             })
     })
+}
+
+/// `line` with the contents of its quoted strings blanked, so message text
+/// such as `f"cannot convert to bool: {val!r}"` is not read as an annotated
+/// binding of `bool` (#17393). A walrus can bind inside an f-string
+/// replacement field (`f"{(bool := 1)}"`), so a line holding `:=` is kept
+/// whole and keeps refusing.
+fn string_contents_blanked(line: &str) -> std::borrow::Cow<'_, str> {
+    if line.contains(":=") {
+        std::borrow::Cow::Borrowed(line)
+    } else {
+        std::borrow::Cow::Owned(super::sink_alignment::blank_quoted_strings(line))
+    }
 }
 
 /// The names the file can reach the builtins module by: `builtins`,

@@ -136,7 +136,12 @@ an `and` chain (split outside quotes and brackets) may be:
   annotation, a use inside a call or subscript key, a comparison, a
   right-hand-side, iterable or context-expression read and a plain
   `for x in items` / `with ctx() as x` are not rebindings (#12183, #12206,
-  #12222, #12592, #12593, #12591);
+  #12222, #12592, #12593, #12591), and neither is text inside a string
+  literal (`f"cannot convert to bool: {val!r}"`), unless the line holds a
+  walrus, which can bind inside an f-string (#17393). A literal list, tuple,
+  set or dict display bound to `NAME` satisfies none of these classes
+  (`to_bool([])` never enters `if isinstance(val, str):`, #17393); a class
+  outside the list (`list`, a user class) is still not read;
 - a `for TARGET in NAME:` header, read as `len(NAME) > 0` over a literal
   display or string, so a loop body never runs for `total([])`.
 

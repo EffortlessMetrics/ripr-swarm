@@ -20734,6 +20734,51 @@
       ]
     },
     {
+      "id": "python_isinstance_guard_container_input_no_exposed_credit",
+      "language": "python",
+      "tier": "pure",
+      "source_fixture": "fixtures/python_isinstance_guard_container_input_no_exposed_credit",
+      "vector": "error_oracle_whose_container_input_never_satisfies_an_isinstance_guard_cannot_credit_the_guarded_edit",
+      "probe_family": "side_effect",
+      "assertions": [
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
+      "id": "python_isinstance_guard_str_input_entered_control",
+      "language": "python",
+      "tier": "pure",
+      "source_fixture": "fixtures/python_isinstance_guard_str_input_entered_control",
+      "vector": "error_oracle_whose_str_input_enters_the_isinstance_guard_keeps_credit",
+      "control": "must_stay_exposed",
+      "assertions": [
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "exposed"
+        }
+      ]
+    },
+    {
       "id": "python_effect_order_module_before_call",
       "language": "python",
       "tier": "pure",
