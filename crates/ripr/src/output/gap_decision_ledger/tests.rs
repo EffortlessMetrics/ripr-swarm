@@ -2152,7 +2152,9 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
             "corpus inventory drift: direct_through_module={direct_through_module}"
         ));
     }
-    if (direct, no_strong, orthogonal, family_selection) != (45, 37, 51, 5) {
+    // #17798: `python_string_transform_far_input_no_exposed_credit` adds one
+    // direct-aligned card: the far-input string edit reads `weakly_exposed`.
+    if (direct, no_strong, orthogonal, family_selection) != (46, 37, 51, 5) {
         return Err(format!(
             "corpus inventory drift: direct={direct}, unknown={no_strong}, orthogonal={orthogonal}, family_selection={family_selection}"
         ));
