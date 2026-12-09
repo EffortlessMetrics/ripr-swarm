@@ -1650,14 +1650,18 @@ fn ufcs_call_offsets(masked: &str, entry_type: &str, name: &str) -> Vec<usize> {
     let is_path = |ch: char| ch.is_ascii_alphanumeric() || ch == '_' || ch == ':';
     masked
         .match_indices(&needle)
-        // Skip whitespace (masked comments included) so a spaced qualifier
-        // (`other:: Window::name`) still reads as a path above the type.
+        // A spaced qualifier (`other:: Window::name`, whitespace or a masked
+        // comment after the `::`) is still a path above the type. Whitespace
+        // after anything else (`return Window::name(`) is not.
         .filter(|(at, _)| {
-            !masked[..*at]
-                .trim_end()
-                .chars()
-                .next_back()
-                .is_some_and(is_path)
+            let before = &masked[..*at];
+            let trimmed = before.trim_end();
+            let before = if trimmed.ends_with("::") {
+                trimmed
+            } else {
+                before
+            };
+            !before.chars().next_back().is_some_and(is_path)
         })
         .filter_map(|(at, _)| {
             let after = at + needle.len();

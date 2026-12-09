@@ -491,10 +491,24 @@ fn an_inherent_default_returning_another_type_does_not_select_the_arm() -> Resul
     let inherent_default =
         "impl Window {\n    pub fn default() -> Other {\n        Other { tier: 0 }\n    }\n}\n";
     let class = source_grip(inherent_default, body)?;
-    if class == "strongly_gripped" {
+    if class != "opaque" {
         return Err(format!(
-            "an inherent `default` returning `Other` must not grip, got {class}"
+            "an inherent `default` returning `Other` must leave the arm opaque, got {class}"
         ));
     }
     Ok(())
+}
+
+/// A keyword before the type (`break Window::rate(..)`) is not a path above
+/// it: the call still counts as the bare UFCS spelling, like `break w.rate(..)`.
+#[test]
+fn a_ufcs_call_after_a_keyword_selects_the_arm() -> Result<(), String> {
+    assert_gripped(
+        PRELUDE,
+        "let w = Window::new(1); let r = loop { break w.rate(\"silver\"); }; assert_eq!(r, \"silver-v2\");",
+    )?;
+    assert_gripped(
+        PRELUDE,
+        "let w = Window::new(1); let r = loop { break Window::rate(&w, \"silver\"); }; assert_eq!(r, \"silver-v2\");",
+    )
 }
