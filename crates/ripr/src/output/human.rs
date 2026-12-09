@@ -352,6 +352,11 @@ fn no_behavior_base_hint(output: &CheckOutput) -> String {
     if output.analyzed_revisions.is_none() || no_source_examined(output) {
         return String::new();
     }
+    // #18038: the evidence-only disclosure's recovery already names this
+    // base route, with the files that triggered it.
+    if evidence_only_change(output) {
+        return String::new();
+    }
     let applies = output.analysis_outcome.as_ref().is_some_and(|outcome| {
         outcome.kind == NoBehavioralCandidates && outcome.counts.changed_file_count > 0
     });
@@ -386,8 +391,23 @@ fn no_findings_line(output: &CheckOutput) -> &'static str {
         _ if no_source_examined(output) => {
             "Nothing to check: no changed source file in a language ripr analyzes was available, so ripr examined no behavior.\n"
         }
+        // #18038: every changed Rust file is test, bench or example code;
+        // name that instead of a bare "checked no changed behavior".
+        _ if evidence_only_change(output) => {
+            "Nothing to check: only test, bench or example code changed, so ripr examined no production behavior.\n"
+        }
         _ => "No findings: ripr checked no changed behavior.\n",
     }
+}
+
+/// Whether the producer disclosed that every changed Rust file is test,
+/// bench or example code (#18038).
+fn evidence_only_change(output: &CheckOutput) -> bool {
+    output.analysis_outcome.as_ref().is_some_and(|outcome| {
+        outcome.limitations.iter().any(|limitation| {
+            limitation.kind == crate::analysis_outcome::AnalysisLimitationKind::EvidenceOnlyChange
+        })
+    })
 }
 
 pub(crate) fn render_bounded_with_config_and_navigation(

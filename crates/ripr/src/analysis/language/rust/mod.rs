@@ -3447,6 +3447,14 @@ impl RustAdapter {
         let mut files_with_findings = std::collections::BTreeSet::new();
         let mut seeded_probes = Vec::new();
         let mut verification_only_files: Vec<(String, usize)> = Vec::new();
+        // #18038: changed files that seed no probe because of their source
+        // role (tests, benches, examples, loose files outside `src`), and
+        // whether any other changed file was in scope (seeded, orphaned,
+        // absent or unnameable). When every changed file is evidence by role,
+        // the run names them instead of reading "no changed behavior" with no
+        // reason.
+        let mut evidence_only_files: Vec<(String, workspace::SourceRole)> = Vec::new();
+        let mut any_non_evidence_file = false;
         let mut panicked_files: BTreeSet<PathBuf> = BTreeSet::new();
         for changed in analyzable_changed_files
             .iter()
@@ -3467,15 +3475,34 @@ impl RustAdapter {
             // and seed too. `seeds_diff_probes` is shared with
             // the LSP scope partition so the editor keeps what this loop
             // reports.
-            if non_utf8_changed_rust_paths.contains(&changed.path)
-                || !workspace::seeds_diff_probes(&changed.path, &source_role_context)
-            {
+            if non_utf8_changed_rust_paths.contains(&changed.path) {
+                any_non_evidence_file = true;
                 continue;
             }
             // #4586: a changed file the working tree does not contain has no
             // owner in the disk-built index. Building a probe from the diff
             // text alone yields a false `no_static_path`.
-            if absent_changed_set.contains(&workspace::normalize_path(&changed.path)) {
+            let absent = absent_changed_set.contains(&workspace::normalize_path(&changed.path));
+            if !workspace::seeds_diff_probes(&changed.path, &source_role_context) {
+                // An orphan the layout would seed keeps its own incomplete
+                // `language_scope_unsupported` record, and an absent file its
+                // absent-file record; neither is evidence by role.
+                let orphan = layout_seeded_rust_paths.contains(&changed.path)
+                    && source_role_context
+                        .module_graph_orphans
+                        .contains(&changed.path);
+                if orphan || absent {
+                    any_non_evidence_file = true;
+                } else {
+                    evidence_only_files.push((
+                        changed.path.to_string_lossy().replace('\\', "/"),
+                        workspace::classify_with(&changed.path, &source_role_context),
+                    ));
+                }
+                continue;
+            }
+            any_non_evidence_file = true;
+            if absent {
                 continue;
             }
             // RIPR-SPEC-0367: lines changed inside a proof harness seed no
@@ -3525,6 +3552,9 @@ impl RustAdapter {
         }
 
         limitations.extend(verification_only_limitation(&verification_only_files)?);
+        if !any_non_evidence_file {
+            limitations.extend(evidence_only_limitation(&evidence_only_files)?);
+        }
 
         // Classifying a probe reads the immutable index and the run-shared
         // candidate index, whose memos are thread-safe and pure in their keys
@@ -4387,6 +4417,73 @@ fn verification_only_limitation(
                 "{lines} changed line(s) in {} file(s) are verification-only text (contract \
                  attribute, logic/ghost item or proof macro) and were not probed: {listed}",
                 files.len()
+            )
+            .chars()
+            .take(crate::analysis_outcome::MAX_ANALYSIS_LIMITATION_DETAIL_CHARS)
+            .collect::<String>(),
+        )?,
+    ))
+}
+
+/// One aggregate disclosure for a run whose changed Rust files are all test,
+/// bench or example code, or loose files outside any `src` layout (#18038).
+/// ripr reads those as test evidence for production code and seeds no probe
+/// from them, so the run checked no behavior. The disclosure says so and
+/// names the files, so the empty result does not read as "checked and
+/// clean". It is not an incomplete analysis: the whole changed scope was read.
+fn evidence_only_limitation(
+    files: &[(String, workspace::SourceRole)],
+) -> Result<Option<crate::analysis_outcome::AnalysisLimitation>, String> {
+    use crate::analysis_outcome::{
+        AnalysisLimitation, AnalysisLimitationKind, AnalysisRecovery, AnalysisRecoveryKind,
+        AnalysisStage,
+    };
+    use workspace::SourceRole;
+    if files.is_empty() {
+        return Ok(None);
+    }
+    let mut kinds = Vec::new();
+    for (label, matches) in [
+        ("test", &[SourceRole::TestEvidence][..]),
+        ("bench", &[SourceRole::BenchEvidence][..]),
+        ("example", &[SourceRole::ExampleEvidence][..]),
+        (
+            "outside a Cargo source layout",
+            &[SourceRole::FixtureOrReceiptEvidence][..],
+        ),
+    ] {
+        let count = files
+            .iter()
+            .filter(|(_, role)| matches.contains(role))
+            .count();
+        if count > 0 {
+            kinds.push(format!("{label}: {count}"));
+        }
+    }
+    let paths = files
+        .iter()
+        .map(|(path, _)| path.clone())
+        .collect::<Vec<_>>();
+    let listed = crate::analysis::pipeline::bounded_path_listing(&paths);
+    Ok(Some(
+        AnalysisLimitation::new(
+            AnalysisLimitationKind::EvidenceOnlyChange,
+            AnalysisStage::ProbeGeneration,
+            AnalysisRecovery::new(
+                AnalysisRecoveryKind::InspectFailure,
+                "Only test, bench or example code changed, so ripr had no production \
+                 behavior to check; it reads these files as test evidence. To check \
+                 whether these tests notice a production change, rerun with a base \
+                 before that change (`ripr check --base <commit before the change>`).",
+            )?,
+        )
+        .with_affected_items(files.len() as u64)?
+        .with_detail(
+            format!(
+                "{} changed Rust file(s) are test, bench or example code or sit outside a \
+                 Cargo source layout ({}), so they seed no probe: {listed}",
+                files.len(),
+                kinds.join(", ")
             )
             .chars()
             .take(crate::analysis_outcome::MAX_ANALYSIS_LIMITATION_DETAIL_CHARS)

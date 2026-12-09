@@ -1195,7 +1195,12 @@ stream carries a `ripr nothing analyzed` warning instead of
 the clean notice (#13658). `--format agent` likewise prints
 `stop=nothing was analyzed (no changed source in scope); not a clean result`
 instead of `done=`. A diff that changed analyzable source and found nothing
-keeps the clean notice and `done=`. A non-empty unparseable diff is the
+keeps the clean notice and `done=`. When that empty complete run carries an
+advisory disclosure other than `requested_scope_excluded` (for example
+`evidence_only_change` or `verification_only_change`), `--format agent` prints
+one `note=<kind>|reason=<detail>|recovery=<recovery>` line per disclosure and
+ends with a `done=no changed production behavior was checked; ...` line that
+points at those `note=` lines, instead of the bare `done=` (#18038). A non-empty unparseable diff is the
 `unsupported_input` outcome and keeps its `analysis incomplete` handling.
 
 `ripr check --format agent` (#11580) is a compact, deterministic, line-oriented
@@ -1836,6 +1841,22 @@ condition rather than claiming files were not analyzed. Unlike `eol_only_churn`,
 this kind still marks the outcome incomplete — consumers gating on
 `analysis_complete` see these runs as partial; letting it ride a complete
 outcome is a separate, consumer-visible design decision (#8714 review).
+
+`evidence_only_change` (#18038) names why a Rust run checked no behavior when
+every changed Rust file in scope is test, bench or example code, or a loose
+file outside any `src` layout (source roles `TestEvidence`, `BenchEvidence`,
+`ExampleEvidence`, `FixtureOrReceiptEvidence`). ripr reads those files as test
+evidence for production code and seeds no probe from them, so the run is
+complete and stays `no_behavioral_candidates`; this advisory kind rides on it
+like `verification_only_change`. One aggregate limitation at
+`probe_generation` gives the file count, the count per role and a bounded file
+list, with the recovery to rerun against a base before the production change.
+It is emitted only when no other changed Rust file is in scope: a production
+file that changed (even comment-only), an orphan module, an absent file or a
+non-UTF-8 name suppresses it, so an ordinary source-plus-test diff gains no
+disclosure. Human output says `Nothing to check: only test, bench or example
+code changed, so ripr examined no production behavior.` in place of
+`No findings: ripr checked no changed behavior.`
 
 `requested_scope_excluded` (#13894) is the scope note for files the operator
 left out on purpose: `--path`/`--exclude` on `ripr check`, a configured
