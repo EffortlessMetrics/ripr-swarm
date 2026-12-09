@@ -1664,8 +1664,6 @@ fn run_pipeline_for_diff_text_with_language_config(
     if out_of_scope.count > 0 {
         limitations.push(out_of_scope_limitation(diff_scope, &out_of_scope)?);
     }
-    limitations.extend(linguist.note);
-    configured_exclusions.extend(linguist.exclusions);
     if !lfs_pointer_sources.is_empty() {
         limitations.push(
             AnalysisLimitation::new(
@@ -1680,6 +1678,8 @@ fn run_pipeline_for_diff_text_with_language_config(
             .with_detail(lfs_pointer_source_detail(&lfs_pointer_sources))?,
         );
     }
+    limitations.extend(linguist.note);
+    configured_exclusions.extend(linguist.exclusions);
     let mut harness_projections: Vec<crate::analysis::harness_projection::TestHarnessProjection> =
         Vec::new();
     let deleted_file_count = parsed_diff.deleted_file_count;
