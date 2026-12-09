@@ -22,3 +22,14 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — typescript_effect_method_result_local (3)
+
+Reason:
+RIPR-SPEC-0108: fixture diff.patch drops a trailing blank context line; input identity only
+
+Command:
+`cargo xtask goldens bless typescript_effect_method_result_local --reason "..."`
+
+Updated:
+- `expected/check.json`
