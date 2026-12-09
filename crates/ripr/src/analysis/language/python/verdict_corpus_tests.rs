@@ -2975,6 +2975,11 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
     for test in [
         "def make(n):\n    return Config(n)\n\n\ndef test_factory():\n    c = Config(2)\n    assert c.retries == 2\n    assert make(0).retries == 0\n",
         "class Sub(Config):\n    def __init__(self):\n        super().__init__(0)\n\n\ndef test_subclass():\n    assert Config(2).retries == 2\n    assert Sub().retries == 0\n",
+        // #18123 second review: the boundary instance is built outside the
+        // test body, in a setup hook, a fixture or at module level.
+        "import unittest\n\n\nclass TestConfig(unittest.TestCase):\n    def setUp(self):\n        self.cfg = Config(0)\n\n    def test_a(self):\n        self.assertEqual(Config(2).retries, 2)\n\n    def test_b(self):\n        self.assertEqual(self.cfg.retries, 0)\n",
+        "@pytest.fixture\ndef cfg():\n    return Config(0)\n\n\ndef test_a():\n    assert Config(2).retries == 2\n\n\ndef test_b(cfg):\n    assert cfg.retries == 0\n",
+        "CFG = Config(0)\n\n\ndef test_a():\n    assert Config(2).retries == 2\n\n\ndef test_b():\n    assert CFG.retries == 0\n",
     ] {
         assert_eq!(
             classify_with_owner_source(plain, 4, old, &test_module(imports, test))?,
