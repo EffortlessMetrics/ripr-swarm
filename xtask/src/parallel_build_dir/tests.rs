@@ -168,13 +168,22 @@ fn parallel_build_dir_stale_marker_is_reclaimed_and_live_foreign_names_marker() 
     let root = canonical(&a);
     let worktrees = canonical_worktrees(&facts(&a, &tgt, &[&b]), &root);
 
-    // Unregistered owner that exists, and a registered owner that is gone.
+    // An unregistered directory that is not a checkout, and a registered owner
+    // that is gone, are stale.
     let unregistered = Some(canonical(&base.join("a")).join("x"));
     mkdirs(&[&a.join("x")])?;
     assert!(matches!(
         marker_state(&unregistered, &root, &worktrees),
         MarkerState::Stale(_)
     ));
+    // A live separate clone (unregistered here, but a Git checkout) keeps its
+    // claim.
+    let clone = base.join("clone");
+    mkdirs(&[&clone.join(".git")])?;
+    assert_eq!(
+        marker_state(&Some(clone.clone()), &root, &worktrees),
+        MarkerState::Foreign(canonical(&clone))
+    );
     let mut with_gone = facts(&a, &tgt, &[&b, &gone]);
     with_gone.target_marker = Some(gone.clone());
     judge(&with_gone, path_contains).map_err(|err| format!("stale marker refused: {err}"))?;
@@ -269,4 +278,88 @@ fn parallel_build_dir_negative_control_marker_branch() -> Result<(), String> {
     assert!(judge(&f, path_contains).is_err());
     f.target_marker = Some(base.join("gone"));
     judge(&f, path_contains)
+}
+
+/// A claimant that judged a marker stale must not delete a live claim that
+/// replaced it before the reclaim: the moved marker is re-read and put back.
+#[test]
+fn parallel_build_dir_reclaim_restores_a_live_claim_written_after_the_stale_read()
+-> Result<(), String> {
+    let base = temp_dir("pbd-race");
+    let (a, b, tgt) = (base.join("a"), base.join("b"), base.join("tgt"));
+    mkdirs(&[&a, &b, &tgt])?;
+    let root = canonical(&a);
+    let worktrees = canonical_worktrees(&facts(&a, &tgt, &[&b]), &root);
+    let marker = tgt.join(OWNER_MARKER);
+    // The live claim that landed after this claimant read a stale marker.
+    fs::write(&marker, format!("{}\n", canonical(&b).display())).map_err(|err| err.to_string())?;
+    let message = retire_marker(&canonical(&tgt), &marker, &root, &worktrees)
+        .expect_err("a live claim must not be retired");
+    assert!(message.contains("already claimed"), "{message}");
+    assert_eq!(marker_text(&tgt), format!("{}\n", canonical(&b).display()));
+    // A genuinely stale marker is retired and reported.
+    let gone = base.join("gone");
+    fs::write(&marker, format!("{}\n", gone.display())).map_err(|err| err.to_string())?;
+    assert_eq!(
+        retire_marker(&canonical(&tgt), &marker, &root, &worktrees)?,
+        Some(canonical(&gone))
+    );
+    assert!(!marker.exists(), "stale marker must be moved away");
+    let leftovers: Vec<_> = fs::read_dir(&tgt)
+        .map_err(|err| err.to_string())?
+        .filter_map(Result::ok)
+        .map(|entry| entry.file_name())
+        .collect();
+    assert!(leftovers.is_empty(), "{leftovers:?}");
+    Ok(())
+}
+
+/// The wiring from `cargo metadata` and `git worktree list` output to the
+/// marker claim: the reported build directory is read and claimed, a foreign
+/// marker in it is refused, and an in-worktree target gets no marker.
+#[test]
+fn parallel_build_dir_facts_and_claim_wiring() -> Result<(), String> {
+    let base = temp_dir("pbd-wiring");
+    let (a, b) = (base.join("a"), base.join("b"));
+    let (tgt, bld) = (base.join("tgt"), base.join("bld"));
+    mkdirs(&[&a, &b, &tgt, &bld])?;
+    fs::write(bld.join(OWNER_MARKER), format!("{}\n", b.display()))
+        .map_err(|err| err.to_string())?;
+    let metadata = serde_json::json!({
+        "workspace_root": a,
+        "target_directory": tgt,
+        "build_directory": bld,
+    })
+    .to_string();
+    let porcelain = format!(
+        "worktree {}\nHEAD abc\n\nworktree {}\nHEAD def\n",
+        a.display(),
+        b.display()
+    );
+    let read = facts_from(&metadata, &porcelain)?;
+    assert_eq!(read.build_directory.as_deref(), Some(bld.as_path()));
+    assert_eq!(read.build_marker.as_deref(), Some(b.as_path()));
+    assert_eq!(read.target_marker, None);
+    let message = judge(&read, path_contains).expect_err("foreign build-dir marker");
+    assert!(message.starts_with("build_directory"), "{message}");
+
+    // Without the foreign marker both external directories are claimed.
+    fs::remove_file(bld.join(OWNER_MARKER)).map_err(|err| err.to_string())?;
+    let read = facts_from(&metadata, &porcelain)?;
+    judge(&read, path_contains)?;
+    claim_external_markers(&read)?;
+    let root = canonical(&a);
+    assert_eq!(marker_text(&tgt), format!("{}\n", root.display()));
+    assert_eq!(marker_text(&bld), format!("{}\n", root.display()));
+
+    // An in-worktree target is judged by containment and never marked.
+    let inside = serde_json::json!({
+        "workspace_root": a,
+        "target_directory": a.join("target"),
+    })
+    .to_string();
+    let read = facts_from(&inside, &porcelain)?;
+    claim_external_markers(&read)?;
+    assert!(!a.join("target").join(OWNER_MARKER).exists());
+    Ok(())
 }

@@ -114,23 +114,26 @@ and refuses when the effective target or build directory
 - lies inside another registered worktree, including its default `target/`;
 - contains a registered worktree, such as a shared `~/wt`; or
 - lies outside every worktree and its `.ripr-build-dir-owner` marker names a
-  different registered worktree that still exists (the message names the marker
-  file to delete if the claim is wrong). A marker naming an unregistered or
-  missing worktree is stale: the directory is re-claimed and the command says
-  so. A passing external directory is claimed with an exclusive marker create,
-  so a second worktree pointed at it is refused.
+  different live checkout: a registered worktree, or any existing directory
+  with a `.git` entry, such as a separate clone (the message names the marker
+  file to delete if the claim is wrong). A marker naming a directory that is
+  gone or is not a Git checkout is stale: the directory is re-claimed and the
+  command says so. A passing external directory is claimed by hard-linking a
+  complete marker into place, so only one of two racing worktrees wins and a
+  later worktree pointed at it is refused.
 
 Run it in the same environment as the proof, before compiling. It is an
 operator helper and is not part of `cargo xtask precommit`: it spawns
 `cargo metadata` and `git`, and a single checkout has nothing to guard. Its
-negative control is
-`cargo test -p xtask --bin xtask parallel_build_dir`: the control test shows a
-shared directory is accepted when the identity check is replaced by one that
-never matches, and the refusal tests fail in that state.
+tests run with
+`cargo test -p xtask --bin xtask parallel_build_dir`. Two negative controls
+bind the refusals to their checks: the shared-directory fixture is accepted
+when the path identity check is replaced by one that never matches, and the
+marker fixture passes until the marker names a live foreign owner.
 
 Limits: the guard sees only worktrees Git has registered and only markers it
-wrote itself, so two unrelated clones sharing an unclaimed external directory
-are not detected until one has claimed it. It does not stop a build that
+wrote itself, so a clone that never ran the guard is not detected when it
+shares an external directory. It does not stop a build that
 overrides the directory after the check. Native Windows (junction aliases,
 runner environment) has not had a leaf run of this procedure; that gap stays
 open on #18026 until one is recorded. Linux symlink aliasing is covered by the

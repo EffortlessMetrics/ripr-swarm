@@ -11,7 +11,7 @@
 //!   default `target/`),
 //! - contains any registered worktree (a shared parent such as `~/wt`), or
 //! - sits outside every worktree but carries an ownership marker naming a
-//!   different worktree.
+//!   different live checkout (a registered worktree or a separate clone).
 //!
 //! Every path is canonicalized first, so a symlink or junction that aliases
 //! another worktree's directory is judged by its destination. A directory
@@ -122,7 +122,11 @@ pub(crate) fn parse_worktrees(text: &str) -> Vec<PathBuf> {
 }
 
 fn read_marker(dir: &Path) -> Option<PathBuf> {
-    let text = fs::read_to_string(dir.join(OWNER_MARKER)).ok()?;
+    read_marker_file(&dir.join(OWNER_MARKER))
+}
+
+fn read_marker_file(path: &Path) -> Option<PathBuf> {
+    let text = fs::read_to_string(path).ok()?;
     let first = text.lines().next()?.trim();
     (!first.is_empty()).then(|| PathBuf::from(first))
 }
@@ -134,9 +138,11 @@ pub(crate) enum MarkerState {
     Absent,
     /// The marker names this worktree.
     Own,
-    /// The marker names a worktree that is unregistered or gone.
+    /// The marker names a directory that is gone or is no longer a Git
+    /// checkout, so no live proof can be using the claim.
     Stale(PathBuf),
-    /// The marker names another registered worktree that still exists.
+    /// The marker names another live checkout: a registered worktree, or a
+    /// separate clone this checkout's `git worktree list` cannot see.
     Foreign(PathBuf),
 }
 
@@ -151,7 +157,7 @@ pub(crate) fn marker_state(
     let owner = canonical(raw);
     if owner == root {
         MarkerState::Own
-    } else if owner.exists() && worktrees.contains(&owner) {
+    } else if owner.exists() && (worktrees.contains(&owner) || owner.join(".git").exists()) {
         MarkerState::Foreign(owner)
     } else {
         MarkerState::Stale(owner)
@@ -166,24 +172,38 @@ pub(crate) enum Claim {
     Reclaimed(PathBuf),
 }
 
-/// Claim `dir` for `root` with an exclusive marker create, re-judging the
-/// marker another worktree may have written first.
+/// Claim `dir` for `root`, re-judging a marker another worktree may have
+/// written first.
+///
+/// The marker is written to a private temporary file and hard-linked into
+/// place, so it appears complete or not at all and only one claimant's link
+/// succeeds. A stale marker is first renamed to a private name (only one
+/// claimant's rename succeeds) and re-read there; if it turns out to be a live
+/// claim written after this claimant judged it, it is linked back and the
+/// claim is refused.
 pub(crate) fn claim_dir(dir: &Path, root: &Path, worktrees: &[PathBuf]) -> Result<Claim, String> {
-    use std::io::Write;
-
     fs::create_dir_all(dir)
         .map_err(|err| format!("create build directory {}: {err}", dir.display()))?;
     let path = dir.join(OWNER_MARKER);
+    let pending = dir.join(format!("{OWNER_MARKER}.{}.claim", std::process::id()));
+    fs::write(&pending, format!("{}\n", root.display()))
+        .map_err(|err| format!("claim build directory {}: {err}", dir.display()))?;
+    let outcome = claim_with(dir, &path, &pending, root, worktrees);
+    let _ = fs::remove_file(&pending);
+    outcome
+}
+
+fn claim_with(
+    dir: &Path,
+    path: &Path,
+    pending: &Path,
+    root: &Path,
+    worktrees: &[PathBuf],
+) -> Result<Claim, String> {
     let mut reclaimed = None;
     for _ in 0..3 {
-        match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-        {
-            Ok(mut file) => {
-                writeln!(file, "{}", root.display())
-                    .map_err(|err| format!("claim build directory {}: {err}", dir.display()))?;
+        match fs::hard_link(pending, path) {
+            Ok(()) => {
                 return Ok(match reclaimed {
                     Some(old) => Claim::Reclaimed(old),
                     None => Claim::Claimed,
@@ -193,17 +213,10 @@ pub(crate) fn claim_dir(dir: &Path, root: &Path, worktrees: &[PathBuf]) -> Resul
                 match marker_state(&read_marker(dir), root, worktrees) {
                     MarkerState::Own => return Ok(Claim::AlreadyOwn),
                     MarkerState::Foreign(owner) => return Err(foreign_message(dir, &owner, root)),
-                    MarkerState::Stale(owner) => {
-                        fs::remove_file(&path).map_err(|err| {
-                            format!("reclaim build directory {}: {err}", dir.display())
-                        })?;
-                        reclaimed = Some(owner);
-                    }
-                    // An empty or half-written marker: remove it and retry.
-                    MarkerState::Absent => {
-                        fs::remove_file(&path).map_err(|err| {
-                            format!("reclaim build directory {}: {err}", dir.display())
-                        })?;
+                    MarkerState::Stale(_) | MarkerState::Absent => {
+                        if let Some(old) = retire_marker(dir, path, root, worktrees)? {
+                            reclaimed = Some(old);
+                        }
                     }
                 }
             }
@@ -216,6 +229,49 @@ pub(crate) fn claim_dir(dir: &Path, root: &Path, worktrees: &[PathBuf]) -> Resul
         "build directory {} marker kept changing during the claim; retry",
         dir.display()
     ))
+}
+
+/// Move a marker judged stale out of the way, returning its old owner. If the
+/// moved marker is a live claim that replaced the stale one in the meantime,
+/// put it back and refuse.
+fn retire_marker(
+    dir: &Path,
+    path: &Path,
+    root: &Path,
+    worktrees: &[PathBuf],
+) -> Result<Option<PathBuf>, String> {
+    let retired = dir.join(format!("{OWNER_MARKER}.{}.stale", std::process::id()));
+    match fs::rename(path, &retired) {
+        Ok(()) => {}
+        // Another claimant moved it first; retry the link.
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => {
+            return Err(format!("reclaim build directory {}: {err}", dir.display()));
+        }
+    }
+    let state = marker_state(&read_marker_file(&retired), root, worktrees);
+    let restore = |retired: &Path| {
+        let _ = fs::hard_link(retired, path);
+        let _ = fs::remove_file(retired);
+    };
+    match state {
+        MarkerState::Own => {
+            restore(&retired);
+            Ok(None)
+        }
+        MarkerState::Foreign(owner) => {
+            restore(&retired);
+            Err(foreign_message(dir, &owner, root))
+        }
+        MarkerState::Stale(owner) => {
+            let _ = fs::remove_file(&retired);
+            Ok(Some(owner))
+        }
+        MarkerState::Absent => {
+            let _ = fs::remove_file(&retired);
+            Ok(None)
+        }
+    }
 }
 
 fn foreign_message(dir: &Path, owner: &Path, root: &Path) -> String {
@@ -247,7 +303,7 @@ fn claim_external_markers(facts: &BuildDirFacts) -> Result<(), String> {
         seen.push(dir.clone());
         if let Claim::Reclaimed(old) = claim_dir(&dir, &root, &worktrees)? {
             println!(
-                "check-parallel-build-dir: reclaimed {} from stale owner {} (no longer a registered worktree)",
+                "check-parallel-build-dir: reclaimed {} from stale owner {} (gone or no longer a Git checkout)",
                 dir.display(),
                 old.display()
             );
