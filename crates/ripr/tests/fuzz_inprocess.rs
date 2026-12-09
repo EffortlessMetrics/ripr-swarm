@@ -782,10 +782,27 @@ fn json_mutations_change_the_seed() {
         "only {changed} of 6 structural edit kinds changed the seed"
     );
     let nested = mutate_json(RECEIPT_SEED, &[(5, 0, 0, 199)]);
-    assert!(nested.len() <= MAX_INPUT_BYTES);
-    // Five stacked repetitions of the guidance arrays stay bounded.
-    let grown = mutate_json(GUIDANCE_SEED, &[(3, 1, 0, 299); 5]);
-    assert!(grown.len() <= MAX_INPUT_BYTES);
+    assert!(nested.len() < MAX_INPUT_BYTES);
+    // Five stacked repetitions of a guidance array stay under the byte cap
+    // by the item cap alone, so `truncate` (which would break the JSON)
+    // never has to act. The position is found, not assumed, so the edit
+    // really lands on an array.
+    let baseline = mutate_json(GUIDANCE_SEED, &[]);
+    let position = (0..json_node_count(&serde_json::from_str(GUIDANCE_SEED).unwrap_or_default()))
+        .map(|p| u32::try_from(p).unwrap_or(u32::MAX))
+        .find(|&p| mutate_json(GUIDANCE_SEED, &[(3, p, 0, 299)]).len() > baseline.len());
+    assert!(position.is_some(), "no array node in the guidance seed");
+    let position = position.unwrap_or_default();
+    let grown = mutate_json(GUIDANCE_SEED, &[(3, position, 0, 299); 5]);
+    assert!(
+        grown.len() > baseline.len() && grown.len() < MAX_INPUT_BYTES,
+        "repetition must grow the seed and stay under the truncation cap: {} bytes",
+        grown.len()
+    );
+    assert!(
+        serde_json::from_slice::<serde_json::Value>(&grown).is_ok(),
+        "the grown document must still be valid JSON"
+    );
 }
 
 /// Each unmutated seed must reach its language front-end through the same
