@@ -71,6 +71,20 @@ pub(super) fn agent_identity_path(path: &Path) -> String {
     rendered.strip_prefix("./").unwrap_or(&rendered).to_string()
 }
 
+// The root identity must never be empty: an explicit `--root ./` (or `.\` on
+// Windows) strips to nothing above, so spell the current directory `.` (#18301).
+pub(super) fn agent_root_identity_path(root: &Path) -> String {
+    agent_root_identity_for_host(&root.to_string_lossy(), cfg!(windows))
+}
+
+pub(super) fn agent_root_identity_for_host(text: &str, windows: bool) -> String {
+    let rendered = crate::agent::loop_commands::root_path_text_for_host(text, windows);
+    match rendered.strip_prefix("./").unwrap_or(&rendered) {
+        "" => ".".to_string(),
+        identity => identity.to_string(),
+    }
+}
+
 pub(super) fn build_agent_receipt_provenance(
     root: &Path,
     verify_display_path: &Path,
@@ -96,7 +110,7 @@ pub(super) fn build_agent_receipt_provenance(
 
     Ok(output::agent_receipt::AgentReceiptProvenance {
         ripr_version: env!("CARGO_PKG_VERSION").to_string(),
-        repo_root: agent_identity_path(root),
+        repo_root: agent_root_identity_path(root),
         config_fingerprint: agent_receipt_config_fingerprint(root)?,
         command_template_version: crate::agent::loop_commands::AGENT_LOOP_COMMAND_TEMPLATE_VERSION
             .to_string(),
