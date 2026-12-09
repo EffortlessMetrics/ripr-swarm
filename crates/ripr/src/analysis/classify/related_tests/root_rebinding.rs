@@ -14,7 +14,9 @@
 //!
 //! A type alias anywhere in the file (`type Sender<T> = Receiver<T>;`), or a
 //! rename to the type's name, likewise makes an annotation spell another
-//! type. Both readings fail closed: a refusal only withholds the receiver
+//! type. That check applies to annotations only: a factory call's declared
+//! return type is the workspace type whatever the test file aliases (#8917).
+//! Both readings fail closed: a refusal only withholds the receiver
 //! relation.
 
 use crate::analysis::rust_index::RustIndex;
@@ -23,6 +25,12 @@ use ra_ap_syntax::{
     ast::{self, HasName},
 };
 use std::path::Path;
+
+/// An annotation check travels through the shared `factory` probe as its
+/// type argument, the way a tuple-element request does: it asks whether the
+/// test file leaves the type name given as the probe's name argument alone
+/// ([`file_respells_type`]). A real type spelling never starts with `(`.
+pub(super) const ANNOTATION_REQUEST: &str = "(annotation";
 
 /// One flattened root import: its bound name, its last path segment and
 /// whether its first segment names a crate outside the workspace.

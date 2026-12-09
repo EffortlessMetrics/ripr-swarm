@@ -7222,15 +7222,13 @@ fn inherent_receiver_call_resolves_with(
     {
         return false;
     }
-    // #17874: a `type` alias or a rename in the test file makes the bare
-    // `impl_type` spell another type there, whatever the reader below reads.
-    if let Some(index) = index
-        && root_rebinding::file_respells_type(index, &test.file, impl_type)
-    {
-        return false;
-    }
     let factory = |ty: &str, name: &str| {
         index.is_some_and(|index| {
+            // #17874: an annotation's bare type name is the owner's only
+            // when the test file neither aliases nor renames that spelling.
+            if ty == root_rebinding::ANNOTATION_REQUEST {
+                return !root_rebinding::file_respells_type(index, &test.file, name);
+            }
             if let Some(element) = tuple_receiver::parse_tuple_element_request(ty) {
                 return !test_module_rebinds_free_function(index, test, name)
                     && free_fn_returns_tuple_element(index, name, impl_type, element);
@@ -7807,6 +7805,9 @@ fn deref_wrapper_call_resolves(
         return false;
     };
     let constructor = |ty: &str, name: &str| {
+        if ty == root_rebinding::ANNOTATION_REQUEST {
+            return !root_rebinding::file_respells_type(index, &test.file, name);
+        }
         ty.is_empty()
             && name == wrapper
             && !free_function_declared(index, &test.file, wrapper)
@@ -8279,7 +8280,8 @@ fn visible_receiver_binding_names_type(
                         &annotation.syntax().text().to_string(),
                     )
                     .as_deref()
-                        == Some(impl_type);
+                        == Some(impl_type)
+                        && factory(root_rebinding::ANNOTATION_REQUEST, impl_type);
                 }
                 return binding.initializer().is_some_and(|initializer| {
                     let text = mask_comments_and_strings(&initializer.syntax().text().to_string());
@@ -8329,7 +8331,7 @@ fn tuple_binding_names_type(
                 unqualified_annotation_type_name(&element.syntax().text().to_string()).as_deref()
                     == Some(impl_type)
             },
-        );
+        ) && factory(root_rebinding::ANNOTATION_REQUEST, impl_type);
     }
     let Some(head) = binding
         .initializer()
