@@ -19706,8 +19706,6 @@ tests = [
   "crates/ripr/src/analysis/language/python/membership_activation_tests.rs",
 ]
 fixtures = [
-  "fixtures/python_environment_membership_member_no_credit",
-  "fixtures/python_parameter_attribute_membership_no_credit",
   "fixtures/python-verdict-corpus/subjects/authored-py-nested-call-9814",
   "fixtures/python-verdict-corpus/subjects/authored-py-pytest-membership",
   "fixtures/python-verdict-corpus/cases/py-membership-removed-member-unpassed.json",
