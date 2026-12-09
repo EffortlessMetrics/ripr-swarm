@@ -2535,7 +2535,7 @@ impl StatWitness {
                 .duration_since(std::time::UNIX_EPOCH)
                 .ok()?,
             len: metadata.len(),
-            ctime: metadata.ctime(),
+            ctime: observed_ctime_secs(metadata.ctime()),
             ctime_nsec: metadata.ctime_nsec(),
             device: metadata.dev(),
             inode: metadata.ino(),
@@ -2556,6 +2556,49 @@ impl StatWitness {
             self.device,
             self.inode
         )
+    }
+}
+
+/// The change time the witness compares. Production reads it unchanged; unit
+/// tests may add a per-thread skew so an inode-change-time movement is
+/// injected deterministically instead of depending on the filesystem's ctime
+/// granularity (#18023).
+#[cfg(all(unix, not(test)))]
+fn observed_ctime_secs(ctime: i64) -> i64 {
+    ctime
+}
+
+#[cfg(all(unix, test))]
+fn observed_ctime_secs(ctime: i64) -> i64 {
+    ctime.wrapping_add(test_ctime_skew::current())
+}
+
+/// Test-only injection of a ctime movement into the stat witness, scoped to
+/// the calling thread and restored on drop.
+#[cfg(all(unix, test))]
+pub(crate) mod test_ctime_skew {
+    use std::cell::Cell;
+
+    std::thread_local! {
+        static SKEW_SECS: Cell<i64> = const { Cell::new(0) };
+    }
+
+    pub(super) fn current() -> i64 {
+        SKEW_SECS.with(Cell::get)
+    }
+
+    /// Restores the previous skew when dropped.
+    pub(crate) struct Guard(i64);
+
+    /// Shifts every ctime the witness observes on this thread by `secs`.
+    pub(crate) fn apply(secs: i64) -> Guard {
+        Guard(SKEW_SECS.with(|cell| cell.replace(secs)))
+    }
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            SKEW_SECS.with(|cell| cell.set(self.0));
+        }
     }
 }
 
