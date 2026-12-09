@@ -636,3 +636,24 @@ fn a_later_unread_function_local_definition_shadows_the_read_one() -> Result<(),
     }
     Ok(())
 }
+
+#[test]
+fn function_local_macro_in_a_nested_block_or_before_its_definition_grants_nothing()
+-> Result<(), Box<dyn Error>> {
+    // #17763: only a definition that is a direct statement of the fn body is
+    // read; one inside a nested block is refused.
+    let index = index_for(&local_macro_source(
+        &format!("        {{\n{LOCAL_CHECK}\n        check!(11, true);\n        }}"),
+        "        let _ = gate(1);",
+        "",
+    ))?;
+    assert!(test_named(&index, "first")?.assertions.is_empty());
+    // A call before the local definition has no macro in textual scope.
+    let index = index_for(&local_macro_source(
+        &format!("        check!(11, true);\n{LOCAL_CHECK}"),
+        "        let _ = gate(1);",
+        "",
+    ))?;
+    assert!(test_named(&index, "first")?.assertions.is_empty());
+    Ok(())
+}
