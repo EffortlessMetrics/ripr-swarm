@@ -113,7 +113,7 @@ fn exported_block_arrow_header_is_not_a_field_write() -> Result<(), String> {
 #[test]
 fn body_edit_under_an_exported_function_expression_stays_exposed() -> Result<(), String> {
     let old = "  return ch.repeat(Math.max(0, width - str.length)) + str;";
-    let new = "  return ch.repeat(Math.max(0, width - str.length)) + str + ch;";
+    let new = "  return str + ch.repeat(Math.max(0, width - str.length));";
     let finding = finding_at(
         "cjs-header-body",
         &format!("{OLD_HEADER}\n{BODY}"),
