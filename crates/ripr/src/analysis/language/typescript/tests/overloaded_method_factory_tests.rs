@@ -98,19 +98,35 @@ fn a_test_that_never_calls_the_method_relates_nothing() -> Result<(), String> {
     Ok(())
 }
 
+fn factory_entries(source: &str) -> Vec<Vec<String>> {
+    extract_owners(Path::new("src/box.ts"), source)
+        .into_iter()
+        .filter(|owner| owner.name == "andThen")
+        .map(|owner| {
+            owner
+                .module_entries
+                .into_iter()
+                .filter(|entry| entry.instance_factory)
+                .map(|entry| entry.name)
+                .collect()
+        })
+        .collect()
+}
+
 #[test]
-fn two_bodied_members_of_the_name_still_refuse_the_factory() -> Result<(), String> {
-    // A second implementation (legal in JavaScript, last one wins) is a real
-    // duplicate: the factory receiver stays refused, so nothing relates.
+fn only_the_live_one_of_two_bodied_members_gets_the_factory() {
+    // The overloaded implementation carries the `box` factory entry.
+    assert_eq!(factory_entries(BOX), [vec!["box".to_string()]]);
+    // Two implementations (legal in JavaScript, the last one wins): the
+    // earlier body is overwritten (rule 26) and gets no factory entry, while
+    // the live one keeps it. Signatures, unlike an overwritten body, are not
+    // owners at all.
     let duplicated = BOX.replace(
         "  andThen<U>(f: (t: T) => Box<U>): Box<U>;\n  andThen<U>(f: (t: T) => U): Box<U>;\n",
         "  andThen(f: any): any {\n    return f;\n  }\n",
     );
-    let finding = and_then_finding_at("overload-duplicate", &duplicated, TEST, RETURN_LINE + 1)?;
-    assert!(
-        finding.related_tests.is_empty(),
-        "{:?}",
-        finding.related_tests
+    assert_eq!(
+        factory_entries(&duplicated),
+        [Vec::new(), vec!["box".to_string()]]
     );
-    Ok(())
 }
