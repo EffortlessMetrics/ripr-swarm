@@ -465,6 +465,7 @@ fn validate_clean_analyzer_example(identity: &str) -> Result<(), String> {
     if !crate::build_commit_record::is_full_commit_id(commit) {
         return Err(invalid());
     }
+    let languages = languages.strip_suffix("+preview:go").unwrap_or(languages);
     let mut fields = languages.split(',');
     for name in ["rust", "typescript", "python", "perl"] {
         let bit = fields
@@ -494,6 +495,7 @@ fn rerun_example_analyzer_identity_accepts_language_feature_sets() -> Result<(),
                 (bits >> 3) & 1,
             );
             validate_clean_analyzer_example(&identity)?;
+            validate_clean_analyzer_example(&format!("{identity}+preview:go"))?;
         }
     }
     Ok(())
@@ -513,6 +515,8 @@ fn rerun_example_analyzer_identity_rejects_malformed_formats() {
         "+languages:rust=1,typescript=1,python=1,perl=0,perl=1",
         "+languages:rust=1,typescript=1,python=1,perl=0,",
         "+languages:rust=1,typescript=1,python=1,perl=0+extra",
+        "+languages:rust=1,typescript=1,python=1,perl=0+preview:Go",
+        "+languages:rust=1,typescript=1,python=1,perl=0+preview:go+preview:go",
     ] {
         assert!(validate_clean_analyzer_example(&format!("{source}{suffix}")).is_err());
     }

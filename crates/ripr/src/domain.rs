@@ -176,6 +176,8 @@ pub(crate) use ripr_contract::domain::input_boundary_fact;
 pub(crate) use ripr_contract::domain::intervention_study_codes;
 pub(crate) use ripr_contract::domain::is_pytest_verify_command;
 pub(crate) use ripr_contract::domain::is_unselected_input_reason;
+#[cfg(feature = "go-identity-preview")]
+pub use ripr_contract::domain::language::PreviewLanguageId;
 pub(crate) use ripr_contract::domain::normalize_transport_path;
 #[cfg(feature = "lang-perl")]
 pub(crate) use ripr_contract::domain::perl_fact_packet_guidance;
