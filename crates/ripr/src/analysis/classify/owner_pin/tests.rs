@@ -1000,6 +1000,9 @@ fn trait_method_needs_its_trait_imported_from_the_workspace() {
         // A glob of a module that does not hold the trait delivers nothing.
         "use demo::helpers::*;",
         "use other_crate::*;",
+        // #17762: an explicit foreign import of the trait's name shadows the
+        // owner crate's root glob.
+        "use demo::*;\nuse other_crate::Buf;",
     ] {
         let tests = BUF_TESTS.replace("use demo::{Buf, TryGetError};", imports);
         let index = index(&[(LIB, BUF_LIB), (TESTS, &tests)]);

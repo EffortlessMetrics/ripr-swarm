@@ -8143,6 +8143,11 @@ impl OwnerReturnPin {
         trait_name: &str,
         index: &RustIndex,
     ) -> bool {
+        // An explicit import of a foreign item with the trait's name shadows
+        // the glob's, so the call may bind to that other trait.
+        if file_imports_foreign_callee_name(test_source, trait_name, &index.package_names) {
+            return false;
+        }
         let masked = mask_comments_and_strings(test_source);
         let glob_of_owner_root =
             super::reveal::all_use_statements(&masked)
