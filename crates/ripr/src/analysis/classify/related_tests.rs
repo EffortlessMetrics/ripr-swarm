@@ -7257,8 +7257,7 @@ fn inherent_receiver_call_resolves_with(
             impl_type,
             (&unit_struct, variant),
             &factory,
-            &owner_unrebound,
-            literal_self,
+            (&owner_unrebound, literal_self),
         ) || (ast::MethodCallExpr::cast(node.clone())
             .and_then(|call| call.name_ref())
             .is_some_and(|name| name.text() == method)
@@ -7681,8 +7680,7 @@ fn inherent_call_node_resolves(
     impl_type: &str,
     (unit_struct, unit_variant): (BareValueProbe<'_>, BareValueProbe<'_>),
     factory: &dyn Fn(&str, &str) -> bool,
-    owner_unrebound: &dyn Fn() -> bool,
-    literal_self: bool,
+    (owner_unrebound, literal_self): (&dyn Fn() -> bool, bool),
 ) -> bool {
     if !ast::MethodCallExpr::can_cast(node.kind()) && !ast::CallExpr::can_cast(node.kind()) {
         return false;
@@ -7709,8 +7707,7 @@ fn inherent_call_node_resolves(
                     unit_struct,
                     unit_variant,
                     factory,
-                    owner_unrebound,
-                    literal_self,
+                    (owner_unrebound, literal_self),
                 )
             });
     }
@@ -7735,8 +7732,7 @@ fn inherent_call_node_resolves(
                     unit_struct,
                     unit_variant,
                     factory,
-                    owner_unrebound,
-                    literal_self,
+                    (owner_unrebound, literal_self),
                 )
             })
 }
@@ -7772,8 +7768,7 @@ fn deref_wrapper_call_resolves(
             wrapper,
             (&refuse, &refuse),
             &constructor,
-            &|| false,
-            false,
+            (&|| false, false),
         )
 }
 
@@ -7974,8 +7969,7 @@ fn scoped_receiver_names_type(
     unit_struct: &dyn Fn(&str) -> bool,
     unit_variant: &dyn Fn(&str) -> bool,
     factory: &dyn Fn(&str, &str) -> bool,
-    owner_unrebound: &dyn Fn() -> bool,
-    literal_self: bool,
+    (owner_unrebound, literal_self): (&dyn Fn() -> bool, bool),
 ) -> bool {
     // Parentheses and borrows preserve this bounded receiver identity.
     for _ in 0..32 {
