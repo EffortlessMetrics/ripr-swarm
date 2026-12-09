@@ -3400,12 +3400,28 @@ fn generated_workflow_env_comments_match_the_gate_contract() -> Result<(), Strin
     // rather than from a second list kept here.
     // `gate check` documents `--mode MODE` too, by reference to this
     // list, so read the evaluate section that spells the modes out.
-    let mode_line = gate_help
+    // The option description wraps at 80 columns (#17342), so read the
+    // `--mode MODE` line together with its indented continuation lines.
+    let mut evaluate_lines = gate_help
         .split_once("Evaluate options:")
         .map_or(gate_help, |(_, evaluate)| evaluate)
         .lines()
-        .find(|line| line.trim_start().starts_with("--mode MODE"))
+        .skip_while(|line| !line.trim_start().starts_with("--mode MODE"));
+    let first = evaluate_lines
+        .next()
         .ok_or_else(|| format!("gate help does not document --mode:\n{gate_help}"))?;
+    let mode_line = std::iter::once(first.trim())
+        .chain(
+            evaluate_lines
+                .take_while(|line| {
+                    let trimmed = line.trim_start();
+                    !trimmed.is_empty() && !trimmed.starts_with("--")
+                })
+                .map(str::trim),
+        )
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mode_line = mode_line.as_str();
     let modes: Vec<&str> = mode_line
         .split_once("MODE")
         .map(|(_, values)| values)
