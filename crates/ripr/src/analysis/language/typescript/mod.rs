@@ -2401,7 +2401,7 @@ fn conditional_gap_summary(
 ) -> Result<Option<AnalysisLimitation>, String> {
     let recovery = || {
         AnalysisRecovery::new(
-            AnalysisRecoveryKind::InspectFailure,
+            AnalysisRecoveryKind::VerifySeparately,
             CONDITIONAL_ASSERTION_CREDIT_RECOVERY,
         )
     };
