@@ -8932,12 +8932,7 @@ const LIST_ACTIONABLE_HIDDEN_MAX: usize = 50;
 /// "analysis complete, nothing to do" apart from "a finding exists but the
 /// profile withholds it".
 fn finding_is_withheld_unknown(finding: &crate::domain::Finding) -> bool {
-    matches!(
-        finding.class,
-        crate::domain::ExposureClass::StaticUnknown
-            | crate::domain::ExposureClass::InfectionUnknown
-            | crate::domain::ExposureClass::PropagationUnknown
-    ) && finding.is_candidate_actionable()
+    super::diagnostics::finding_is_withheld_unknown(finding)
 }
 
 /// The `diagnostic_profile = "full"` recovery route named wherever profile
@@ -9693,7 +9688,9 @@ fn unavailable_language_availability_input(
         AutoDetectionPolicy, ConfiguredIntent, LanguageAvailabilityInput,
     };
     let repo = config.map(|value| value.repo_config());
-    let auto_defaulted = repo.is_none_or(|value| value.source_path().is_none());
+    // Detection also runs for a ripr.toml without a `languages.enabled` list.
+    let auto_defaulted =
+        repo.is_none_or(|value| !crate::config::languages_enabled_is_explicit(value));
     let enabled = repo.map(|value| {
         value
             .languages()
