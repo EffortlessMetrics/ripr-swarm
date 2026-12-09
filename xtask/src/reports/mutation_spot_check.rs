@@ -1207,7 +1207,12 @@ fn sanitize_lone_surrogates_in_json_string(text: &str) -> Option<String> {
                 index += 1;
                 continue;
             }
-            if bytes[index + 1] == b'u' && index + 5 < bytes.len() {
+            if bytes[index + 1] == b'u'
+                && index + 5 < bytes.len()
+                && bytes[index + 2..index + 6]
+                    .iter()
+                    .all(u8::is_ascii_hexdigit)
+            {
                 let escape = &text[index..index + 6];
                 if let Ok(value) = u16::from_str_radix(&text[index + 2..index + 6], 16) {
                     if (0xD800..=0xDBFF).contains(&value) {
