@@ -720,7 +720,8 @@ fn verified_extended_registrations(
 /// function the ES default import of `ava`, `tape` or `node:test` provides,
 /// so `testX('title', ...)` registers a test. Each initializer is the runner's
 /// local or its `.skip`, or a conditional of those with at least one plain
-/// branch; the condition is not evaluated. The alias is a single `const`
+/// branch; the condition is not evaluated, so `cond ? test.skip : test` is
+/// credited whichever way `cond` goes, like the `skipIf` factories. The alias is a single `const`
 /// declarator that nothing else writes, and the alias is recorded as one more
 /// import of the same runner, so the usual runner-source and shadowing gates
 /// still decide the registration. Anything else (a call, `.extend`, a member
@@ -798,8 +799,12 @@ fn verified_registration_aliases(
             else {
                 continue;
             };
-            // Only the declaration itself may write the alias, and no other
-            // declaration in the file may bind its name.
+            // Only the declaration itself may write the alias (a textual scan
+            // of the rest of the file). A callback parameter, inner `const` or
+            // inner function that rebinds the name is not scanned for here:
+            // the recorded import goes through the same shadowing gate as any
+            // runner import, which refuses a registration the name no longer
+            // reaches (pinned by `a_shadowing_binding_of_the_alias_name_...`).
             let outside = format!(
                 "{}{}",
                 &code[..declarator.span.start as usize],

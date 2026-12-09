@@ -224,6 +224,94 @@ fn an_unverified_runner_alias_registers_nothing() -> Result<(), String> {
     Ok(())
 }
 
+#[test]
+fn only_skip_modifier_aliases_and_default_imports_of_the_runner_register() -> Result<(), String> {
+    let line = "const testClearQueueRejects = process.versions.node.startsWith('20.') ? test.skip : test;\n";
+    // Refused: other modifiers, a conditional with no plain branch, and a
+    // default import that is not a known runner.
+    let refused: [&str; 5] = [
+        "const testClearQueueRejects = test.only;\n",
+        "const testClearQueueRejects = test.serial;\n",
+        "const testClearQueueRejects = c ? test.only : test;\n",
+        "const testClearQueueRejects = c ? test.serial : test;\n",
+        "const testClearQueueRejects = c ? test.skip : test.skip;\n",
+    ];
+    for spelling in refused {
+        let source = ALIAS_CALLS_OWNER.replace(line, spelling);
+        let found = limit_rows(&source)?;
+        assert!(
+            row_named(&found, "clearQueue rejects pending promises").is_none(),
+            "{spelling:?} must not register a test: {found:?}"
+        );
+    }
+    // A default import named `test` from a module that is not a known runner.
+    let source = ALIAS_CALLS_OWNER.replace("from 'ava'", "from './mytest.js'");
+    let found = limit_rows(&source)?;
+    assert!(
+        row_named(&found, "clearQueue rejects pending promises").is_none(),
+        "a non-runner default import must not register: {found:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn an_exported_runner_alias_is_not_read() -> Result<(), String> {
+    // Pinned behaviour: `export const t = test` is an export declaration, not
+    // a top-level variable statement, so it records nothing. Other modules can
+    // import and use the alias, but the file's own registrations through it
+    // stay unrecognized (conservative: no credit).
+    let source = ALIAS_CALLS_OWNER.replace(
+        "const testClearQueueRejects = process.versions.node.startsWith('20.') ? test.skip : test;\n",
+        "export const testClearQueueRejects = test;\n",
+    );
+    let found = limit_rows(&source)?;
+    assert!(
+        row_named(&found, "clearQueue rejects pending promises").is_none(),
+        "{found:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_shadowing_binding_of_the_alias_name_registers_nothing() -> Result<(), String> {
+    // The alias name is rebound by a callback parameter, an inner `const`, or
+    // an inner function: the file no longer has one binding of that name, so
+    // the alias is not read and the inner call stays an ordinary call.
+    let alias = "const testClearQueueRejects = process.versions.node.startsWith('20.') ? test.skip : test;\n";
+    let registration = concat!(
+        "testClearQueueRejects('clearQueue rejects pending promises', async t => {\n",
+        "\tconst limit = pLimit({concurrency: 1, rejectOnClear: true});\n",
+        "\tlimit.clearQueue();\n",
+        "\tt.is(limit.pendingCount, 0);\n",
+        "});\n",
+    );
+    let shadows = [
+        format!(
+            "[1].forEach(testClearQueueRejects => {{ {} }});\n",
+            registration.trim()
+        ),
+        format!(
+            "{{ const testClearQueueRejects = wrap; {} }}\n",
+            registration.trim()
+        ),
+        format!(
+            "function inner(testClearQueueRejects) {{ {} }}\ninner(wrap);\n",
+            registration.trim()
+        ),
+    ];
+    for shadow in shadows {
+        let source = format!(
+            "import test from 'ava';\nimport pLimit from './index.js';\n\n{alias}\n{shadow}"
+        );
+        let found = limit_rows(&source)?;
+        assert!(
+            row_named(&found, "clearQueue rejects pending promises").is_none(),
+            "a shadowed alias must not register:\n{source}\n{found:?}"
+        );
+    }
+    Ok(())
+}
+
 // ---- (b) a named case through a namespace pick (clsx) -----------------------
 
 const CLSX_OLD: &str = "\tif (typeof mix === 'string' || typeof mix === 'number') {";
@@ -309,7 +397,6 @@ fn a_namespace_member_alias_the_file_can_replace_is_not_followed() -> Result<(),
             "const fn = mod.default;",
             "const fn = mod.default;\nObject.assign(mod, { default: () => '' });",
         ),
-        CLSX_TEST.replace("const fn = mod.default;", "const fn = other.default;"),
     ];
     for variant in variants {
         let found = clsx_rows(&variant)?;
@@ -320,6 +407,93 @@ fn a_namespace_member_alias_the_file_can_replace_is_not_followed() -> Result<(),
             );
         }
     }
+    Ok(())
+}
+
+#[test]
+fn a_member_of_a_different_namespace_is_not_credited_to_the_owner() -> Result<(), String> {
+    // `other` is a real module that exports a same-named member (`default`),
+    // so only the namespace identity separates it from `mod`.
+    let test_source = CLSX_TEST
+        .replace(
+            "import * as mod from '../src';\n",
+            "import * as mod from '../src';\nimport * as other from './other';\n",
+        )
+        .replace("const fn = mod.default;", "const fn = other.default;");
+    let guard = workspace(
+        &[
+            ("src/index.js", CLSX_SOURCE),
+            ("test/index.js", &test_source),
+            (
+                "test/other.js",
+                "export default function other() { return ''; }\n",
+            ),
+        ],
+        "src/index.js",
+        CLSX_OLD,
+        CLSX_NEW,
+    )?;
+    let found = rows(&check(&guard.0)?)?;
+    for name in ["numbers", "numbers (variadic)"] {
+        assert!(
+            row_named(&found, name).is_none(),
+            "{name} calls `other.default`, not the owner: {found:?}"
+        );
+    }
+    // Control: the same file with `mod` credits the cases.
+    let credited = clsx_rows(CLSX_TEST)?;
+    assert!(row_named(&credited, "numbers").is_some(), "{credited:?}");
+    Ok(())
+}
+
+#[test]
+fn a_production_file_calling_a_namespace_member_pick_reaches_the_owner() -> Result<(), String> {
+    // Production-side twin of the pick: `const f = ns.f` in a non-test file.
+    let caller = concat!(
+        "import * as ns from './x';\n",
+        "import * as other from './y';\n",
+        "const f = ns.f;\n",
+        "const g = other.f;\n",
+        "export function viaPick(a) {\n",
+        "  return f(a);\n",
+        "}\n",
+        "export function viaOther(a) {\n",
+        "  return g(a);\n",
+        "}\n",
+    );
+    let guard = workspace(
+        &[
+            ("src/x.js", "export function f(a) {\n  return a + 2;\n}\n"),
+            ("src/y.js", "export function f(a) {\n  return a;\n}\n"),
+            ("src/caller.js", caller),
+            (
+                "tests/caller.test.js",
+                concat!(
+                    "import { viaPick, viaOther } from '../src/caller.js';\n",
+                    "import test from 'ava';\n",
+                    "test('pick', t => { t.is(viaPick(1), 3); });\n",
+                    "test('other', t => { t.is(viaOther(1), 1); });\n",
+                ),
+            ),
+        ],
+        "src/x.js",
+        "  return a;",
+        "  return a + 2;",
+    );
+    // The fixture helper edits the owner line to `new_line`; the owner on disk
+    // already holds the edited text.
+    let guard = guard?;
+    let json = check(&guard.0)?;
+    let found = rows(&json)?;
+    let names: Vec<&str> = found.iter().filter_map(|r| r["name"].as_str()).collect();
+    assert!(
+        !names.contains(&"other"),
+        "y.f must not credit x.f: {names:?}"
+    );
+    assert!(
+        names.contains(&"pick"),
+        "control: the pick reaches x.f: {names:?}"
+    );
     Ok(())
 }
 
