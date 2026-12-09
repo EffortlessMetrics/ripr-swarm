@@ -456,6 +456,12 @@ fn rolling_previous_readiness_is_root_anchored_from_a_subdirectory() -> Result<(
         .map_err(|error| format!("read roll.json: {error}"))?;
     assert!(
         !before.contains("roll.json") && after.contains("roll.json"),
+        "the roll-forward names the previous report: {after}"
+    );
+    // A cwd-relative read would find no `sub/roll.json` and record the input
+    // as missing; the root-anchored read parses the root's report.
+    assert!(
+        !after.contains("missing_supplied_input") && !after.contains("invalid_input"),
         "the roll-forward read the root's previous report: {after}"
     );
     Ok(())
