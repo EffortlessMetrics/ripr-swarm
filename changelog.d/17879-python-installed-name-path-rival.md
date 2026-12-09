@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: a test that imports another project's package by its installed name (`from liba.core import limit`) no longer gets direct credit while another file in the workspace has a path ending with that name (for example `svc/b/lib/liba/core.py` behind a pytest `pythonpath` entry or a `conftest.py` path insert). The test may load that copy instead, so the finding stays `weakly_exposed` (#17879).
