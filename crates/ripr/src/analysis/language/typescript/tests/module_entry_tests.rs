@@ -92,7 +92,7 @@ fn entry_names(owner_source: &str, owner: &str) -> Vec<String> {
             candidate
                 .module_entries
                 .into_iter()
-                .filter(|entry| !entry.closure)
+                .filter(|entry| !entry.closure && !entry.beyond_call_bound())
                 .map(|entry| entry.name)
                 .collect()
         })
@@ -351,6 +351,43 @@ fn entries_stop_at_the_hop_bound_and_ignore_type_and_foreign_exports() {
     assert!(entry_names(&four_hops, "_merge").is_empty());
     let foreign = "function _merge(a: any): any {\n  return a;\n}\nexport type { Merge } from './types';\nexport { merge } from './other';\n";
     assert!(entry_names(foreign, "_merge").is_empty());
+}
+
+/// #17562: a plain call chain longer than `MODULE_ENTRY_MAX_HOPS` still names
+/// its export, marked past the bound so the reach reads unknown, up to
+/// `MODULE_CLOSURE_MAX_HOPS` edges.
+#[test]
+fn a_call_chain_past_the_hop_bound_is_a_marked_entry_up_to_the_outer_bound() {
+    fn chain(depth: usize) -> String {
+        let mut source = "function _merge(a: any): any {\n  return a;\n}\n".to_string();
+        let mut previous = "_merge".to_string();
+        for step in 1..=depth {
+            let name = format!("step{step}");
+            let export = if step == depth { "export " } else { "" };
+            source.push_str(&format!(
+                "{export}function {name}(a: any) {{\n  return {previous}(a);\n}}\n"
+            ));
+            previous = name;
+        }
+        source
+    }
+    let deep = |depth: usize| -> Vec<(String, u8, bool)> {
+        extract_owners(Path::new("src/merge.ts"), &chain(depth))
+            .into_iter()
+            .find(|candidate| candidate.name == "_merge")
+            .map(|candidate| {
+                candidate
+                    .module_entries
+                    .into_iter()
+                    .map(|entry| (entry.name.clone(), entry.hops, entry.beyond_call_bound()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    assert_eq!(deep(3), [("step3".to_string(), 3, false)]);
+    assert_eq!(deep(4), [("step4".to_string(), 4, true)]);
+    assert_eq!(deep(8), [("step8".to_string(), 8, true)]);
+    assert!(deep(9).is_empty(), "past the outer bound: {:?}", deep(9));
 }
 
 #[test]
