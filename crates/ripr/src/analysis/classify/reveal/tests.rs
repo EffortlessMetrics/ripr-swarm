@@ -8628,9 +8628,18 @@ fn whole_field_compares_helpers_in_both_operand_orders() {
         ("", "make_bag(20).items", false),
         ("", "unresolved(20)", false),
         ("let d = make_bag(20).items;", "d", false),
+        ("let\n d = make_bag(20).items;", "d", false),
         ("", "vec![20]", true),
         ("", "&[20][..]", true),
         ("let d = vec![20];", "d", true),
+        (
+            "let d = make_bag(20).items; { let d = vec![20]; let _ = d; }",
+            "d",
+            false,
+        ),
+        ("let n = 20;", "&[n][..]", true),
+        ("let n = 20; let d = [n];", "&d[..]", true),
+        ("", "&[make_bag(20).items[0]][..]", false),
         ("", "expected().items", true),
         ("", r#"expected_msg("add")"#, true),
     ] {
@@ -8644,7 +8653,7 @@ fn whole_field_compares_helpers_in_both_operand_orders() {
                     "t",
                     &body,
                     vec![OracleFact {
-                        line: 5,
+                        line: 5 + setup.matches('\n').count(),
                         ..oracle(&assertion, OracleKind::ExactValue, OracleStrength::Strong)
                     }],
                 )

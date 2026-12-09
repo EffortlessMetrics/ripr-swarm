@@ -1393,6 +1393,27 @@ fn twin_tokens(text: &str) -> Vec<(usize, usize)> {
     tokens
 }
 
+/// The start of each let pattern, independent of whitespace after the keyword.
+fn twin_let_patterns(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    text.match_indices("let").filter_map(move |(at, word)| {
+        let before = &text[..at];
+        let after = &text[at + word.len()..];
+        (!before.chars().next_back().is_some_and(twin_ident)
+            && !before.ends_with("r#")
+            && !after.starts_with(twin_ident))
+        .then(|| (at, after.trim_start()))
+    })
+}
+
+fn twin_declares(text: &str, name: &str) -> bool {
+    twin_let_patterns(text).any(|(_, rest)| {
+        let pattern = rest.split(['=', ';']).next().unwrap_or_default();
+        twin_tokens(pattern)
+            .into_iter()
+            .any(|(start, end)| &pattern[start..end] == name)
+    })
+}
+
 impl TwinIndependence<'_> {
     /// Whole-field equality can hide the owner in a helper result or a local
     /// initialized from it. Keep literal-only comparisons (including slices)
@@ -1424,18 +1445,19 @@ impl TwinIndependence<'_> {
         let window = masked.get(..end).unwrap_or_default();
         // (position, right-hand side; None = unresolved)
         let mut events: Vec<(usize, Option<String>)> = Vec::new();
-        for (at, keyword) in window.match_indices("let ") {
-            if window[..at].chars().next_back().is_some_and(twin_ident) {
-                continue;
-            }
-            let rest = window[at + keyword.len()..].trim_start();
+        for (at, rest) in twin_let_patterns(window) {
             let pattern = rest.split(['=', ';']).next().unwrap_or_default();
-            let simple = rest.strip_prefix("mut ").map_or(rest, str::trim_start);
+            let simple = rest
+                .strip_prefix("mut")
+                .filter(|after| after.starts_with(char::is_whitespace))
+                .map_or(rest, str::trim_start);
             if let Some(after) = simple.strip_prefix(binding)
                 && !after.starts_with(twin_ident)
             {
-                let stmt = after.split(';').next().unwrap_or_default();
-                events.push((at, stmt.split_once('=').map(|(_, rhs)| rhs.to_string())));
+                if super::transitive_reach::enclosing_block_end(window, at) == window.len() {
+                    let stmt = after.split(';').next().unwrap_or_default();
+                    events.push((at, stmt.split_once('=').map(|(_, rhs)| rhs.to_string())));
+                }
             } else if twin_tokens(pattern)
                 .iter()
                 .any(|&(from, to)| &pattern[from..to] == binding)
@@ -1559,15 +1581,7 @@ impl TwinIndependence<'_> {
     /// pointer), which hides the callee's body.
     fn is_local(&self, name: &str) -> bool {
         let masked = mask_comments_and_strings(&self.test.body);
-        ["let ", "let mut "].iter().any(|prefix| {
-            let needle = format!("{prefix}{name}");
-            masked.match_indices(&needle).any(|(at, _)| {
-                !masked[at + needle.len()..]
-                    .chars()
-                    .next()
-                    .is_some_and(twin_ident)
-            })
-        })
+        twin_declares(&masked, name)
     }
 
     fn bodies(&self, name: &str) -> std::rc::Rc<Vec<String>> {
@@ -1708,7 +1722,7 @@ impl TwinIndependence<'_> {
         }
         let first = rhs.chars().next();
         if rhs.is_empty()
-            || !first.is_some_and(|ch| ch.is_alphabetic() || ch == '_')
+            || !first.is_some_and(|ch| ch.is_alphabetic() || matches!(ch, '_' | '['))
             || rhs.contains('|')
             || !self.operators_owner_free(rhs)
             || twin_tokens(rhs).iter().any(|&(from, to)| {
@@ -1753,8 +1767,7 @@ impl TwinIndependence<'_> {
                     .chars()
                     .next()
                     .is_some_and(|c| c.is_lowercase() || c == '_')
-                && (masked.contains(&format!("let {word}"))
-                    || masked.contains(&format!("let mut {word}")));
+                && twin_declares(&masked, word);
             !declared || self.binding_independent(word, depth + 1)
         })
     }
