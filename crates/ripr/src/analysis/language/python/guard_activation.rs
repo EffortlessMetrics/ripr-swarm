@@ -88,23 +88,31 @@ pub(super) fn missing_branch_input(
     use rustpython_parser::Tok;
     let (old, changed) = change;
     let (guard_line, condition, input, reason) = if let Some(variant) = fallback {
-        // The variant reader already verified the edit and named a
-        // separating value. Match the complete expression to a bare
-        // parameter and a numeric default before calling it a fallback.
+        // A falsey argument separates the versions only if the numeric
+        // defaults differ in value. A spelling edit such as 1_0 to 10
+        // alone cannot make the argument a repair target.
         if !changed.trim_start().starts_with("return ")
             || !super::constant_arithmetic::runs_on_every_call(source, owner, line)
         {
             return None;
         }
-        let tokens = super::call_variant::spellings(&variant.new_call)?;
-        let [
-            (Tok::Name { name }, _),
-            (Tok::Or, _),
-            (Tok::Int { .. } | Tok::Float { .. }, _),
-        ] = tokens.as_slice()
-        else {
-            return None;
+        let numeric_fallback = |text: &str| {
+            let tokens = super::call_variant::spellings(text)?;
+            let [
+                (Tok::Name { name }, _),
+                (Tok::Or, _),
+                (Tok::Int { .. } | Tok::Float { .. }, value),
+            ] = tokens.as_slice()
+            else {
+                return None;
+            };
+            Some((name.clone(), super::boundary::literal_value(value)?))
         };
+        let (old_name, old_value) = numeric_fallback(&variant.old_call)?;
+        let (name, new_value) = numeric_fallback(&variant.new_call)?;
+        if old_name != name || literals_equal(&old_value, &new_value) != Some(false) {
+            return None;
+        }
         (
             line.checked_sub(1)?,
             format!("not {name}"),

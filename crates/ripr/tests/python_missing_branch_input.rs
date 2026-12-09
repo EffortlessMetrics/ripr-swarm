@@ -204,3 +204,25 @@ fn an_impossible_guard_is_not_a_missing_input() -> Result<(), Box<dyn Error>> {
     );
     Ok(())
 }
+
+#[test]
+fn an_equivalent_fallback_is_not_a_missing_input() -> Result<(), Box<dyn Error>> {
+    let equivalent = Edit {
+        source: "def choose(value):\n    return value or 10\n",
+        new: "or 10",
+        old: "or 1_0",
+        ..FALLBACK
+    };
+    let (finding, human) = check(&equivalent, "def test_choose():\n    assert choose(3) == 3")?;
+    assert!(
+        !human.contains("none takes the changed fallback"),
+        "{human}"
+    );
+    assert!(
+        !finding["recommended_next_step"]
+            .as_str()
+            .is_some_and(|step| step.contains("a falsey")),
+        "{finding}"
+    );
+    Ok(())
+}
