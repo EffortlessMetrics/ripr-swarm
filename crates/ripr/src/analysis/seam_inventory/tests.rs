@@ -3786,12 +3786,16 @@ fn complete_scope_lookups_share_one_preparation_per_scope() -> Result<(), String
     };
     // Unshared references: the canonical diff-scoped route requests no reuse,
     // so it neither reads nor seeds the result stores the lookups below use.
-    let lib_reference =
-        inventory_diff_scoped_classified_seams_at_with_config(&root, &config, &[lib.clone()], &[])?;
+    let lib_reference = inventory_diff_scoped_classified_seams_at_with_config(
+        &root,
+        &config,
+        std::slice::from_ref(&lib),
+        &[],
+    )?;
     let fees_reference = inventory_diff_scoped_classified_seams_at_with_config(
         &root,
         &config,
-        &[fees.clone()],
+        std::slice::from_ref(&fees),
         &[],
     )?;
     let fee_ids = fees_reference
@@ -3815,7 +3819,7 @@ fn complete_scope_lookups_share_one_preparation_per_scope() -> Result<(), String
             let one_fee = inventory_diff_scoped_seam_at_with_config(
                 &root,
                 &config,
-                &[fees.clone()],
+                std::slice::from_ref(&fees),
                 &first_fee_id,
             )?;
             let fee_choices = inventory_stub_choices(&root, &config, &fees, &fee_ids)?;
