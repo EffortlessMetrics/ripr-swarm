@@ -1,0 +1,25 @@
+{
+  "id": "17875-rust-same-method-other-receiver-assertion",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/same_method_other_receiver_assertion",
+  "vector": "assertion_on_another_types_same_named_method_is_not_the_owner",
+  "control": "must_stay_reachable_unrevealed",
+  "probe_family": "predicate",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "reachable_unrevealed"
+    }
+  ]
+}

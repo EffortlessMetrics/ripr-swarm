@@ -1601,7 +1601,7 @@ pub(in crate::analysis) fn receivers_are_entry_type(
 /// bracketed constructor (`Pool::default()`, `Pool { .. }`) with its type
 /// path. `None` for a field or chained receiver (`a.b.grow(..)`,
 /// `make().grow(..)` is a call head, read as `make()`), which is not read.
-fn receiver_expression(masked: &str, dot: usize) -> Option<String> {
+pub(super) fn receiver_expression(masked: &str, dot: usize) -> Option<String> {
     let before = masked[..dot].trim_end();
     let is_path = |ch: char| ch.is_ascii_alphanumeric() || ch == '_' || ch == ':';
     let last = before.chars().next_back()?;
