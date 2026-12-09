@@ -3454,7 +3454,13 @@ impl RustAdapter {
         // the run names them instead of reading "no changed behavior" with no
         // reason.
         let mut evidence_only_files: Vec<(String, workspace::SourceRole)> = Vec::new();
-        let mut any_non_evidence_file = false;
+        // A bounded partition left changed files out, and a generated file is
+        // skipped before this loop: either way a changed Rust file is not
+        // seen here, so "every changed file is evidence" cannot be claimed.
+        let mut any_non_evidence_file = partial_scope.is_some()
+            || changed_files.iter().any(|file| {
+                self.accepts_path(&file.path) && generated_sources.contains(&file.path)
+            });
         let mut panicked_files: BTreeSet<PathBuf> = BTreeSet::new();
         for changed in analyzable_changed_files
             .iter()
@@ -4471,17 +4477,18 @@ fn evidence_only_limitation(
             AnalysisStage::ProbeGeneration,
             AnalysisRecovery::new(
                 AnalysisRecoveryKind::InspectFailure,
-                "Only test, bench or example code changed, so ripr had no production \
-                 behavior to check; it reads these files as test evidence. To check \
-                 whether these tests notice a production change, rerun with a base \
-                 before that change (`ripr check --base <commit before the change>`).",
+                "Every changed Rust file in scope is test, bench or example code, or sits \
+                 outside a Cargo source layout, so ripr had no production behavior to \
+                 check; it reads these files as test evidence. To check whether these \
+                 tests notice a production change, rerun with a base before that change \
+                 (`ripr check --base <commit before the change>`).",
             )?,
         )
         .with_affected_items(files.len() as u64)?
         .with_detail(
             format!(
-                "{} changed Rust file(s) are test, bench or example code or sit outside a \
-                 Cargo source layout ({}), so they seed no probe: {listed}",
+                "{} changed Rust file(s) in scope are test, bench or example code or sit \
+                 outside a Cargo source layout ({}), so they seed no probe: {listed}",
                 files.len(),
                 kinds.join(", ")
             )

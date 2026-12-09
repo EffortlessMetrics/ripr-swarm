@@ -1853,9 +1853,13 @@ like `verification_only_change`. One aggregate limitation at
 list, with the recovery to rerun against a base before the production change.
 It is emitted only when no other changed Rust file is in scope: a production
 file that changed (even comment-only), an orphan module, an absent file or a
-non-UTF-8 name suppresses it, so an ordinary source-plus-test diff gains no
-disclosure. Human output says `Nothing to check: only test, bench or example
-code changed, so ripr examined no production behavior.` in place of
+non-UTF-8 name suppresses it, and so does a skipped generated Rust file or a
+bounded `limited_partial_scope` partition, so an ordinary source-plus-test diff
+gains no disclosure. Files left out by `--path`/`--exclude` are outside the
+requested scope (`requested_scope_excluded`), so the disclosure speaks only
+for the files in scope and says so. Human output says `Nothing to check: every
+changed Rust file in scope is test, bench or example code (or outside a Cargo
+source layout), so ripr examined no production behavior.` in place of
 `No findings: ripr checked no changed behavior.`
 
 `requested_scope_excluded` (#13894) is the scope note for files the operator

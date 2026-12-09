@@ -394,7 +394,7 @@ fn no_findings_line(output: &CheckOutput) -> &'static str {
         // #18038: every changed Rust file is test, bench or example code;
         // name that instead of a bare "checked no changed behavior".
         _ if evidence_only_change(output) => {
-            "Nothing to check: only test, bench or example code changed, so ripr examined no production behavior.\n"
+            "Nothing to check: every changed Rust file in scope is test, bench or example code (or outside a Cargo source layout), so ripr examined no production behavior.\n"
         }
         _ => "No findings: ripr checked no changed behavior.\n",
     }
