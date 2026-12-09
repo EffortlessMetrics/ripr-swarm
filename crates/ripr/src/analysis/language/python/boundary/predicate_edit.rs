@@ -100,8 +100,8 @@ pub(in crate::analysis::language::python) fn same_result_gap(
             && matches!(first.op, "<=" | ">=")
             && old_cmp.left == first.left
             && old_cmp.right == first.right
-            && [first.left, first.right].iter().any(|operand| {
-                owner.parameters.iter().any(|p| p.name == **operand)
+            && [first.left, first.right].into_iter().any(|operand| {
+                owner.parameters.iter().any(|p| p.name == operand)
                     && !owner.term_facts.is_stable_parameter(operand)
             }) =>
         {
