@@ -2937,6 +2937,8 @@ fn test_body_after_header(text: &str) -> Option<&str> {
     text.get(colon + 1..)
 }
 
+pub(super) mod predicate_edit;
+
 #[cfg(test)]
 mod numeric_coercion_tests;
 
