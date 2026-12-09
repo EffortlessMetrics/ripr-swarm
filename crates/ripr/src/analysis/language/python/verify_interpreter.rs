@@ -46,6 +46,7 @@
 //! the interpreter or any code from the checkout.
 
 mod import_scan;
+mod uv_workspace;
 use crate::analysis::python_env::{
     VenvPytest, project_venv_pytest, project_venv_python, project_venv_site_packages,
 };
@@ -134,6 +135,7 @@ fn nested_project_dir(root: &Path, test_file: &str) -> Option<String> {
 pub(super) fn apply_at(root: &Path, findings: &mut [Finding]) {
     let mut decisions: BTreeMap<Option<String>, PytestVerifyInterpreter> = BTreeMap::new();
     let root_decision = PytestVerifyInterpreter::at(root);
+    let mut uv_members: BTreeMap<String, bool> = BTreeMap::new();
     for finding in findings
         .iter_mut()
         .filter(|finding| finding.language == Some(LanguageId::Python))
@@ -143,6 +145,11 @@ pub(super) fn apply_at(root: &Path, findings: &mut [Finding]) {
             .iter()
             .find_map(|line| line.strip_prefix(TEST_FILE))
             .and_then(|file| nested_project_dir(root, file))
+            .filter(|dir| {
+                !*uv_members.entry(dir.clone()).or_insert_with(|| {
+                    uv_workspace::runs_in_the_root_venv(root, dir, root_decision.venv_python)
+                })
+            })
             .and_then(|dir| {
                 let foreign = relativize_to_project(&dir, &mut finding.evidence)?;
                 Some((dir, foreign))
