@@ -241,3 +241,80 @@ fn example_empty_output() -> Result {
     }
     Ok(())
 }
+
+#[test]
+fn subtest_registration() -> Result {
+    let Subject { answers, tests, .. } = load(
+        "go_subtest_registration",
+        "return \"first\"",
+        "return \"a b\"",
+    )?;
+    let rows = answers["registrations"].as_array().ok_or("registrations")?;
+    // A component is literal selector data. An ambiguous name keeps only
+    // its established parent, even if Go gives the child a name at runtime.
+    let cases = [
+        ("TestExact", r#""outer case""#, None, Ok("outer_case")),
+        ("TestExact", "`x.[a]+`", Some(0), Ok("x.[a]+")),
+        ("TestNames", r#""scope""#, None, Ok("scope")),
+        ("TestNames", r#""a b""#, Some(0), Err("duplicate")),
+        ("TestNames", r#""a_b""#, Some(0), Err("duplicate")),
+        ("TestNames", r#""a\tb""#, Some(0), Err("duplicate")),
+        ("TestNames", r#""a_b#01""#, Some(0), Err("numbered_suffix")),
+        ("TestNames", r#""""#, Some(0), Err("empty")),
+        ("TestNames", r#""slash/name""#, Some(0), Err("slash")),
+        (
+            "TestNames",
+            r#""\x01""#,
+            Some(0),
+            Err("unsupported_literal"),
+        ),
+        ("TestNames", "Name()", Some(0), Err("computed")),
+    ];
+    assert_eq!(rows.len(), cases.len());
+    for (row, (test, spelling, parent, selector)) in rows.iter().zip(cases) {
+        assert_eq!(row["test"], test);
+        assert_eq!(row.get("parent"), Some(&serde_json::json!(parent)));
+        assert_eq!(row.get("retrieval_parent"), row.get("parent"));
+        assert_eq!(
+            row.get("component"),
+            Some(&serde_json::json!(selector.ok()))
+        );
+        assert_eq!(row.get("limit"), Some(&serde_json::json!(selector.err())));
+        assert_eq!(at(&tests, &row["name"])?, spelling);
+
+        let [call_start, call_end] = bounds(&row["call"])?;
+        let [name_start, name_end] = bounds(&row["name"])?;
+        let [callback_start, callback_end] = bounds(&row["callback"])?;
+        assert!(call_start < name_start && name_end < callback_start && callback_end < call_end);
+        let receiver = at(&tests, &row["receiver"])?;
+        if parent.is_some() {
+            let enclosing = rows
+                .iter()
+                .find(|r| r["test"] == test && r["parent"].is_null())
+                .ok_or("parent registration")?;
+            let [parent_start, parent_end] = bounds(&enclosing["callback"])?;
+            assert!(parent_start < call_start && call_end < parent_end);
+            assert_eq!(receiver, "child");
+            assert_eq!(bounds(&row["receiver"])?[0], parent_start + "func(".len());
+        } else {
+            assert_eq!(receiver, "t");
+            let [receiver_start, _] = bounds(&row["receiver"])?;
+            assert!(tests[..receiver_start].ends_with(&format!("func {test}(")));
+        }
+        let callback = at(&tests, &row["callback"])?;
+        assert!(callback.starts_with("func(") && callback.ends_with('}'));
+        assert_eq!(
+            at(&tests, &row["call"])?,
+            format!("{receiver}.Run({spelling}, {callback})")
+        );
+    }
+    let excluded = answers["excluded"].as_array().ok_or("excluded calls")?;
+    assert_eq!(excluded.len(), 1);
+    let [start, _] = bounds(&excluded[0])?;
+    assert!(tests[..start].trim_end().ends_with("child := fake{}"));
+    assert_eq!(
+        at(&tests, &excluded[0])?,
+        r#"child.Run("shadow", func(*testing.T) {})"#
+    );
+    Ok(())
+}
