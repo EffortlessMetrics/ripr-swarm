@@ -1414,6 +1414,29 @@ fn twin_declares(text: &str, name: &str) -> bool {
     })
 }
 
+/// Whether the assignment runs before the read on every path reaching it.
+/// A closed block used as a statement executes in sequence. Other closed
+/// blocks can be conditional, deferred or skipped by the surrounding syntax.
+fn twin_write_reaches_read(window: &str, assignment: usize) -> bool {
+    let mut blocks = Vec::new();
+    for (at, byte) in window.bytes().enumerate() {
+        match byte {
+            b'{' => blocks.push(at),
+            b'}' => {
+                if let Some(open) = blocks.pop()
+                    && open < assignment
+                    && assignment < at
+                    && !window[..open].trim_end().ends_with([';', '{'])
+                {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    true
+}
+
 impl TwinIndependence<'_> {
     /// Whole-field equality can hide the owner in a helper result or a local
     /// initialized from it. Keep literal-only comparisons (including slices)
@@ -1428,7 +1451,7 @@ impl TwinIndependence<'_> {
         });
         let value = masked.trim();
         let value = value.strip_prefix('&').unwrap_or(value).trim();
-        !needs_resolution || self.rhs_independent(value, 0)
+        !needs_resolution || self.rhs_independent(value, 0, usize::MAX)
     }
 
     /// Whether `binding`, as declared and rewritten before the read, is built
@@ -1437,58 +1460,71 @@ impl TwinIndependence<'_> {
     /// binding, a helper whose body (one level deep) calls the owner and an
     /// ambiguous callee all fail closed.
     fn binding_independent(&self, binding: &str, depth: usize) -> bool {
+        self.binding_independent_at(binding, depth, usize::MAX)
+    }
+
+    fn binding_independent_at(&self, binding: &str, depth: usize, before_use: usize) -> bool {
         if depth > 3 || self.owner_fed.contains_key(binding) {
             return false;
         }
         let masked = mask_comments_and_strings(&self.test.body);
-        let end = read_window_end(&masked, self.test.start_line, self.read_line);
-        let window = masked.get(..end).unwrap_or_default();
-        // (position, right-hand side; None = unresolved)
-        let mut events: Vec<(usize, Option<String>)> = Vec::new();
+        let end = read_window_end(&masked, self.test.start_line, self.read_line).min(before_use);
+        let window = &masked[..end];
+        let mut declarations = Vec::new();
         for (at, rest) in twin_let_patterns(window) {
             let pattern = rest.split(['=', ';']).next().unwrap_or_default();
+            if !twin_tokens(pattern)
+                .iter()
+                .any(|&(from, to)| &pattern[from..to] == binding)
+            {
+                continue;
+            }
             let simple = rest
                 .strip_prefix("mut")
                 .filter(|after| after.starts_with(char::is_whitespace))
                 .map_or(rest, str::trim_start);
-            if let Some(after) = simple.strip_prefix(binding)
-                && !after.starts_with(twin_ident)
-            {
-                if super::transitive_reach::enclosing_block_end(window, at) == window.len() {
-                    let stmt = after.split(';').next().unwrap_or_default();
-                    events.push((at, stmt.split_once('=').map(|(_, rhs)| rhs.to_string())));
-                }
-            } else if twin_tokens(pattern)
-                .iter()
-                .any(|&(from, to)| &pattern[from..to] == binding)
-            {
-                events.push((at, None));
-            }
+            let rhs = simple
+                .strip_prefix(binding)
+                .filter(|after| !after.starts_with(twin_ident))
+                .and_then(|after| after.split(';').next()?.split_once('='))
+                .map(|(_, rhs)| rhs);
+            let scope_end = super::transitive_reach::enclosing_block_end(window, at);
+            declarations.push((at, scope_end, rhs));
         }
-        // A plain reassignment `binding = rhs;`.
+        // The assignment and the read must refer to the same declaration. A
+        // write to a shadow in a closed block cannot replace the outer value.
+        let declaration_at = |pos| {
+            declarations
+                .iter()
+                .rev()
+                .find(|&&(at, end, _)| at < pos && pos <= end)
+        };
+        let live = declaration_at(window.len());
+        let mut values = Vec::new();
+        if let Some(&(at, _, rhs)) = live {
+            values.push((at, rhs));
+        }
         for (from, to) in twin_tokens(window) {
-            if &window[from..to] != binding {
+            if &window[from..to] != binding || declaration_at(from) != live {
                 continue;
             }
             let before = window[..from].trim_end();
             let after = window[to..].trim_start();
-            let at_statement = before.is_empty() || before.ends_with([';', '{', '}']);
-            if at_statement
+            if (before.is_empty() || before.ends_with([';', '{', '}']))
                 && let Some(rhs) = after.strip_prefix('=')
                 && !rhs.starts_with(['=', '>'])
             {
-                events.push((
-                    from,
-                    Some(rhs.split(';').next().unwrap_or_default().to_string()),
-                ));
+                // A closed conditional can leave the preceding value intact.
+                // When the write is on the live path it replaces earlier values.
+                if twin_write_reaches_read(window, from) {
+                    values.clear();
+                }
+                values.push((from, rhs.split(';').next()));
             }
         }
-        let Some((live_at, rhs)) = events.into_iter().max_by_key(|(at, _)| *at) else {
+        let Some(&(live_at, _)) = values.first() else {
             // No declaration in the test (a parameter, a loop variable).
             return true;
-        };
-        let Some(rhs) = rhs else {
-            return false;
         };
         let after_decl = &window[live_at..];
         let owner_call = format!("{binding}.{}(", self.owner);
@@ -1530,7 +1566,9 @@ impl TwinIndependence<'_> {
         if !method_free {
             return false;
         }
-        self.rhs_independent(&rhs, depth)
+        values
+            .into_iter()
+            .all(|(at, rhs)| rhs.is_some_and(|rhs| self.rhs_independent(rhs, depth, at)))
     }
 
     /// Every `&mut binding` in `text` must be an argument of a call to a
@@ -1713,8 +1751,8 @@ impl TwinIndependence<'_> {
     /// Whether a right-hand side is a struct literal, `vec![..]` or a call
     /// whose callees never reach the owner, every call argument and receiver
     /// binding of which is itself independent.
-    fn rhs_independent(&self, rhs: &str, depth: usize) -> bool {
-        let rhs = rhs.trim();
+    fn rhs_independent(&self, rhs: &str, depth: usize, before_use: usize) -> bool {
+        let rhs = super::match_transfer::strip_outer_parens(rhs);
         // A plain numeric literal (`20`, `20u32`, `1.5`) is independent; a
         // range (`0..n`) or a method on a literal (`1.max(n)`) is not.
         if twin_numeric_literal(rhs) {
@@ -1768,7 +1806,7 @@ impl TwinIndependence<'_> {
                     .next()
                     .is_some_and(|c| c.is_lowercase() || c == '_')
                 && twin_declares(&masked, word);
-            !declared || self.binding_independent(word, depth + 1)
+            !declared || self.binding_independent_at(word, depth + 1, before_use)
         })
     }
 }

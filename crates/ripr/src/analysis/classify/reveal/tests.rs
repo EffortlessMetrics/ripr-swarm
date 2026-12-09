@@ -8761,6 +8761,22 @@ fn a_twin_built_without_the_owner_is_independent() {
 }
 
 #[test]
+fn twin_reassignments_and_aliases_use_the_binding_visible_at_the_read() {
+    let ok = |lines: &str| twin_independent(lines, "d", TWIN_LIB, &["c"]);
+    assert!(!ok(
+        "let d = make_bag(20); { let mut d = expected(); d = expected(); let _ = d; }"
+    ));
+    assert!(ok(
+        "let d = ((expected())); { let (d,) = (make_bag(20),); let _ = d; }"
+    ));
+    assert!(!ok("let mut d = expected(); { d = make_bag(20); }"));
+    assert!(ok("let mut d = make_bag(20); { d = expected(); }"));
+    assert!(!ok("let mut d = make_bag(20); if flag { d = expected(); }"));
+    assert!(!ok("let e = make_bag(20); let d = e; let e = expected();"));
+    assert!(ok("let e = expected(); let d = e; let e = make_bag(20);"));
+}
+
+#[test]
 fn a_twin_built_through_the_owner_out_of_sight_is_unresolved() {
     let bad = |lines: &str| !twin_independent(lines, "d", TWIN_LIB, &["c"]);
     assert!(bad("    let d = make_bag(20);"));
