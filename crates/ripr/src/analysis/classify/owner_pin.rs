@@ -13360,17 +13360,61 @@ fn equality_projection_text<'a>(text: &'a str, spelling: &str) -> &'a str {
     if !matches!(text[close + 1..].trim(), "" | ";") {
         return text;
     }
-    let Some([_, right]) = assertion_comparison_operands(text) else {
+    let Some(arguments) = split_top_level_arguments(&text[open + 1..close]) else {
         return text;
     };
-    // Both operands borrow from this exact assertion. Keep the original path
-    // so a qualified or rebound macro retains its existing binding checks.
-    let end = right.as_ptr() as usize - text.as_ptr() as usize + right.len();
-    if text[end..].trim_start().starts_with(',') {
-        &text[..end]
-    } else {
-        text
+    let [_, right, message @ ..] = arguments.as_slice() else {
+        return text;
+    };
+    // A diagnostic can itself terminate the process, including through a
+    // custom Display or Debug implementation. Ignore its macro spelling only
+    // when its evaluation and formatting use independently literal values.
+    if !literal_projection_message(message) {
+        return text;
     }
+    let end = right.as_ptr() as usize - text.as_ptr() as usize + right.len();
+    &text[..end]
+}
+
+fn literal_projection_message(message: &[&str]) -> bool {
+    fn template(text: &str) -> bool {
+        is_string_literal(text)
+            && !text
+                .replace("{{", "")
+                .replace("}}", "")
+                .replace("{}", "")
+                .replace("{:?}", "")
+                .contains(['{', '}'])
+    }
+    fn literal(text: &str) -> bool {
+        is_numeric_literal(text) || is_string_literal(text) || matches!(text, "true" | "false")
+    }
+    let Some((format, values)) = message.split_first() else {
+        return false;
+    };
+    template(format)
+        && values
+            .iter()
+            .filter(|value| !value.is_empty())
+            .all(|value| {
+                if literal(value) {
+                    return true;
+                }
+                if let Some(inner) = value
+                    .strip_prefix("format!")
+                    .and_then(|rest| group_inner(rest.trim(), '(', ')'))
+                    && let Some(args) = split_top_level_arguments(inner)
+                    && let Some((format, rest)) = args.split_first()
+                {
+                    return template(format)
+                        && rest.iter().all(|arg| arg.is_empty() || literal(arg));
+                }
+                value
+                    .strip_prefix("vec!")
+                    .and_then(|rest| group_inner(rest.trim(), '[', ']'))
+                    .and_then(split_top_level_arguments)
+                    .is_some_and(|args| args.iter().all(|arg| arg.is_empty() || literal(arg)))
+            })
 }
 
 /// `spelling` (`assert_eq` or `debug_assert_eq`) whose only nested macros are `expansion` (`format!`, which

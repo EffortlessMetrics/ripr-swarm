@@ -14234,6 +14234,9 @@ fn a_one_element_vec_indexed_at_zero_pins_the_owner() {
     for body in [
         // A failure-only owner call cannot supply either compared operand.
         "assert_eq!(vec![12][0], 12, \"{}\", format!(\"{}\", crate::weight(4)));",
+        // Formatting an opaque diagnostic can run arbitrary user code.
+        "assert_eq!(vec![crate::weight(4)][0], 12, \"{}\", format!(\"{}\", diagnostic()));",
+        "assert_eq!(vec![crate::weight(4)][0], 12, \"{}\", format!(\"{detail}\"));",
         // A failing comparison can leave the test through its message.
         "assert_eq!(vec![crate::weight(4)][0], 12, \"{}\", { return; 0 });",
         // Another element, index, repeat form or projection.
