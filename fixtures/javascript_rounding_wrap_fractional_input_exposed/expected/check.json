@@ -164,5 +164,5 @@
       "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
     }
   ],
-  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"src/clamp.js","digest":"sha256:a1a3ff6f164a9584551fdd640a036db7c0dcb1411e7c9a26e4705a42390774d7"}]}
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"src/clamp.js","digest":"sha256:71238a4b627d7088b24eb2958143932e4846513813d735ad6a7273815e7e41a2"}]}
 }
