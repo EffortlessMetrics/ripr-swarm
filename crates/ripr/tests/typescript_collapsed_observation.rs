@@ -221,6 +221,25 @@ fn a_projection_that_differs_between_the_literals_keeps_its_credit() -> Result<(
     Ok(())
 }
 
+/// #18256: whitespace on either side of a numeric comparison has no
+/// effect on what the test observes. The middle bound splits both values.
+#[test]
+fn comparison_spacing_preserves_the_observed_boolean() -> Result<(), String> {
+    for (operator, same, differs) in [(">", 5, 11), (">=", 10, 12), ("<", 15, 12), ("<=", 12, 10)] {
+        for (left, right) in [("", ""), (" ", ""), ("", " "), (" ", " ")] {
+            for (bound, exposed) in [(same, false), (differs, true)] {
+                let body = format!(r#"  expect(f("x"){left}{operator}{right}{bound}).toBe(true);"#);
+                assert_eq!(
+                    class_for("10", "12", &body)? == "exposed",
+                    exposed,
+                    "{body}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn whole_value_and_uncomputed_projections_keep_their_credit() -> Result<(), String> {
     for (old, new, body) in [
