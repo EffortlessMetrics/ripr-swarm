@@ -2147,12 +2147,15 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
     // `python_constant_arithmetic_qualified_import_no_exposed_credit` is the
     // same gap through `import src.lib`; its card aligns through the module
     // and is counted on its own below.
+    // #17970: `python_class_attr_value_same_file_base_weakly_exposed` keeps a
+    // class-attribute edit under a same-file base weakly exposed; its card
+    // names the attribute value and stays direct-aligned, one more direct card.
     if direct_through_module != 1 {
         return Err(format!(
             "corpus inventory drift: direct_through_module={direct_through_module}"
         ));
     }
-    if (direct, no_strong, orthogonal, family_selection) != (45, 37, 51, 5) {
+    if (direct, no_strong, orthogonal, family_selection) != (46, 37, 51, 5) {
         return Err(format!(
             "corpus inventory drift: direct={direct}, unknown={no_strong}, orthogonal={orthogonal}, family_selection={family_selection}"
         ));
