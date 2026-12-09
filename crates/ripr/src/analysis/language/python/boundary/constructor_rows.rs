@@ -22,17 +22,22 @@
 //! `self` attribute or rebinds an input, a call the reader cannot bind, or a
 //! test that may build the class another way (a factory, a subclass, the
 //! class passed as a value, a `self.` factory method) gives no rows, so the
-//! gate never judges a partial view.
+//! gate never judges a partial view. So does a test that reads a value built
+//! outside its body (a fixture parameter, a `self.<attr>` a setup hook
+//! builds, a module-level instance), or whose file names the class outside
+//! its test functions: that construction may sit on the boundary where the
+//! rows cannot see it.
 
 use super::{
     CallRow, PythonModuleConstant, PythonOwner, PythonRelatedCandidate, PythonTest,
     candidate_call_rows, owner_call_names,
 };
-use crate::analysis::language::python::admission::INERT_BUILTINS;
+use crate::analysis::language::python::admission::{INERT_BUILTINS, bound_names};
 use crate::analysis::language::python::related_tests::python_text_hides_code;
 use crate::analysis::language::python::source_facts::parse_module_result;
 use crate::analysis::language::python::{OwnerKind, PythonParameter};
 use rustpython_parser::ast::{self, Expr, Mod, Stmt};
+use std::collections::BTreeSet;
 
 /// Rows and unread inputs read from constructor calls, or None when the
 /// owner is not a constructor dunder this module models.
@@ -71,7 +76,11 @@ pub(super) fn constructor_call_rows(
         // gate then keeps its reading without constructor rows (#18123
         // review), rather than failing a test it cannot read to weak.
         let names = owner_call_names(&stand_in, candidate.test, false);
-        if candidate_gaps || may_build_otherwise(candidate.test, &names) {
+        if candidate_gaps
+            || may_build_otherwise(candidate.test, &names)
+            || reads_value_built_elsewhere(candidate.test, &names)
+            || file_names_class_outside_tests(candidate.test, class)
+        {
             return None;
         }
         rows.extend(candidate_rows);
@@ -503,6 +512,101 @@ fn may_build_otherwise(test: &PythonTest, names: &[String]) -> bool {
             && !INERT_BUILTINS.contains(&ident)
             && !PLAIN_CALLS.contains(&ident)
         {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether the test's file may build the class outside its test functions:
+/// module scope, a class body, `setUp`, a fixture or a helper names it
+/// (#18123 review). An instance built there can sit on the boundary and be
+/// asserted by a test that never calls the class, so the rows from the tests
+/// that do call it are not the input set. Unknown (not read) counts as named.
+fn file_names_class_outside_tests(test: &PythonTest, class: &str) -> bool {
+    test.constant_rebinding
+        .outside_test_names
+        .as_deref()
+        .is_none_or(|outside| outside.iter().any(|name| name == class))
+}
+
+/// Whether the test reads a value it did not build in its own body (#18123
+/// review): a parameter other than `self`/`cls` or a parametrize argname (a
+/// fixture), a `self.`/`cls.` attribute it does not call (built in
+/// `setUp`/`setup_method`), or an attribute of a name the body never binds
+/// and does not import (a module-level instance). A body that does not parse
+/// as one function counts as such a read.
+fn reads_value_built_elsewhere(test: &PythonTest, names: &[String]) -> bool {
+    let body = test.body_text.as_str();
+    let Ok(Mod::Module(module)) = parse_module_result(&test.file, body) else {
+        return true;
+    };
+    let (arguments, statements) = match module.body.as_slice() {
+        [Stmt::FunctionDef(function)] => (function.args.as_ref(), &function.body),
+        [Stmt::AsyncFunctionDef(function)] => (function.args.as_ref(), &function.body),
+        _ => return true,
+    };
+    if arguments.vararg.is_some() || arguments.kwarg.is_some() {
+        return true;
+    }
+    let mut bound = BTreeSet::new();
+    for argument in arguments
+        .posonlyargs
+        .iter()
+        .chain(&arguments.args)
+        .chain(&arguments.kwonlyargs)
+    {
+        let name = argument.def.arg.as_str();
+        if !matches!(name, "self" | "cls")
+            && !test
+                .parametrize_argnames
+                .iter()
+                .any(|argname| argname == name)
+        {
+            return true;
+        }
+        bound.insert(name.to_string());
+    }
+    bound_names(statements, &mut bound);
+    let bytes = body.as_bytes();
+    let is_ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    let mut index = 0;
+    while index < bytes.len() {
+        if !is_ident(bytes[index]) || (index > 0 && !bytes[index - 1].is_ascii()) {
+            index += 1;
+            continue;
+        }
+        if index > 0 && is_ident(bytes[index - 1]) {
+            index += 1;
+            continue;
+        }
+        let start = index;
+        while index < bytes.len() && (is_ident(bytes[index]) || !bytes[index].is_ascii()) {
+            index += 1;
+        }
+        if bytes[start].is_ascii_digit() || python_text_hides_code(body, start) {
+            continue;
+        }
+        // Only the root of an attribute chain: `x.attr`, never `.attr` itself.
+        if body[..start].trim_end().ends_with('.') || bytes.get(index) != Some(&b'.') {
+            continue;
+        }
+        let ident = &body[start..index];
+        if matches!(ident, "self" | "cls") {
+            let rest = &body[index + 1..];
+            let attribute_end = rest
+                .find(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+                .unwrap_or(rest.len());
+            if !rest[attribute_end..].trim_start().starts_with('(') {
+                return true;
+            }
+            continue;
+        }
+        let known = bound.contains(ident)
+            || names.iter().any(|name| name == ident)
+            || test.imports.iter().any(|import| import.alias == ident)
+            || INERT_BUILTINS.contains(&ident);
+        if !known {
             return true;
         }
     }
