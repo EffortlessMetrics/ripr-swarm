@@ -758,6 +758,31 @@ fn with_raises_of_another_error_keeps_only_a_leading_statement_that_is_not_alone
         ),
         vec![crate::domain::OracleStrength::Strong]
     );
+    // A body that ends on a statement that is not an assertion raises
+    // there: every assertion before it runs, first statement or not.
+    for body in [
+        "        n = f(3)\n        assert n == 21\n        1 / 0\n",
+        "        assert g(1) == 1\n        assert f(3) == 21\n        1 / 0\n",
+    ] {
+        let read = strengths(&format!(
+            "    with pytest.raises(ZeroDivisionError):\n{body}"
+        ));
+        assert!(
+            !read.is_empty()
+                && read
+                    .iter()
+                    .all(|strength| *strength == crate::domain::OracleStrength::Strong),
+            "{body}: {read:?}"
+        );
+    }
+    // A body that ends on an assertion raised earlier: an assertion in the
+    // middle may sit behind the raise, so only the leading statement is read.
+    assert!(
+        strengths(
+            "    with pytest.raises(ZeroDivisionError):\n        n = f(3)\n        1 / 0\n        assert n == 21\n"
+        )
+        .is_empty()
+    );
 }
 
 #[test]

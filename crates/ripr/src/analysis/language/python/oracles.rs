@@ -412,10 +412,18 @@ fn collect_with_body_assertions(
             make_opaque(&mut out[first..]);
         }
         WithBodyFate::LeavesEarly { opaque } => {
-            // The sole statement is the one that raises, and any statement
-            // after the first may sit behind the one that raises.
-            if let [leading, _, ..] = body {
-                collect_assertions(std::slice::from_ref(leading), source, loops, out);
+            // The sole statement is the one that raises. In a longer body
+            // that ends on a statement that is not an assertion, that last
+            // statement is read as the one that raises and everything before
+            // it runs. A body that ends on an assertion raises somewhere
+            // earlier, so only its leading statement is known to finish.
+            if let [leading, .., last] = body {
+                let live = if statements_fail_again(std::slice::from_ref(last)) {
+                    std::slice::from_ref(leading)
+                } else {
+                    &body[..body.len() - 1]
+                };
+                collect_assertions(live, source, loops, out);
                 if opaque {
                     make_opaque(&mut out[first..]);
                 }

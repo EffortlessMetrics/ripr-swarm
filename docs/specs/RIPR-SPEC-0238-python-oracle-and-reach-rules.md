@@ -1621,10 +1621,15 @@ mutant calibrates the rule; ripr reports only the static shape.
     `assertRaises(...)` or `assertRaisesRegex(...)` item whose expected type
     catches `AssertionError` hides the body's assertions too, because a
     failing assertion there is what the block expects. For any other expected
-    type the body is left at its raising statement: the sole statement of the
-    body is that statement, and a statement after the first may sit behind
-    it, so only the assertions of a leading statement of a longer body are
-    read, unresolved when the expected type cannot be read. When a `with`
+    type the body is left at its raising statement. The sole statement of the
+    body is that statement. A longer body that ends on a statement that is
+    not an assertion raises there, so the assertions of every statement
+    before the last are read. A longer body that ends on an assertion raised
+    somewhere earlier, and a statement after the first may sit behind that
+    raise, so only the assertions of its leading statement are read. Either
+    way they are unresolved when the expected type cannot be read. Recorded
+    cost: an earlier statement that raises the expected type in a body that
+    ends on a non-assertion leaves the assertions after it credited. When a `with`
     statement has several items the strongest withdrawal applies. Other
     context managers are not read and keep the body's assertions. A swallowed or dead assertion cannot notice a change, so
     it must not credit one (`py-trap-dead-branch`,
