@@ -260,7 +260,7 @@ fn to_string_truncate(unit: &str) -> String {
     if unit.len() >= MAX_UNIT_LEN {
         // TODO(MSRV 1.91): use ceil_char_boundary
 
-        if unit.is_char_boundary(3) {
+        if unit.is_char_boundary(2) {
             format!("{}...", &unit[..3])
         } else if unit.is_char_boundary(4) {
             format!("{}...", &unit[..4])
