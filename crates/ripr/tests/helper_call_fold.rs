@@ -238,7 +238,7 @@ fn a_nonzero_helper_value_stays_exposed() -> Result<(), String> {
 
 #[test]
 fn a_helper_ripr_cannot_prove_it_read_keeps_todays_reading() -> Result<(), String> {
-    let cases: [(&str, String); 9] = [
+    let cases: [(&str, String); 11] = [
         (
             "declared twice",
             zero_lib(
@@ -295,6 +295,22 @@ fn a_helper_ripr_cannot_prove_it_read_keeps_todays_reading() -> Result<(), Strin
             "a return width other than the owner's",
             zero_lib("fn id(v: u32) -> u64 { v as u64 }", "", "", "api(0)", 0)
                 .replace("id(w) * 11", "(id(w) as u32) * 11"),
+        ),
+        (
+            "shadowed by a nested fn in the owner",
+            zero_lib(
+                ID,
+                "",
+                "    fn id(v: u32) -> u32 { v + 1 }\n",
+                "api(0)",
+                0,
+            ),
+        ),
+        (
+            // `inv(150)` underflows `u32`: the real call panics, so the
+            // fold must not read it as a value that skips the guard.
+            "a helper whose arithmetic overflows at the input",
+            guard_lib(true, "api(150)", 0, "0"),
         ),
         (
             "a helper that calls another helper",

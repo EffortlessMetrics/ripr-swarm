@@ -226,7 +226,9 @@ fn is_bare_call(tokens: &[Token], position: usize) -> bool {
 
 /// Whether the function text's header before its parameter list is only
 /// visibility, `const` and `fn name`, with no generics, `async`, `unsafe`,
-/// `extern` or attributes beyond doc comments (which masking blanks).
+/// or `extern`. Attributes sit outside the indexed function text, so a sole
+/// cfg-gated definition still reads; its other cfg arm has no such function
+/// and would not compile, so the one definition is the one that runs.
 fn plain_header(body: &str, name: &str) -> bool {
     let masked = crate::analysis::extract::mask_comments_and_strings(body);
     let Some(open) = masked.find('(') else {
