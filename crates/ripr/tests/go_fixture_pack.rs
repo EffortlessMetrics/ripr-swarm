@@ -276,7 +276,7 @@ fn context_validation_subjects_reach_the_public_config_boundary() -> Result {
         .as_array()
         .ok_or("missing invalid contexts")?;
     let diagnostics = [
-        "expected a string",
+        "expected a quoted string",
         "unsupported goos/goarch target",
         "duplicate tag",
     ];
