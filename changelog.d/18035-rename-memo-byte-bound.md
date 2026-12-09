@@ -1,0 +1,2 @@
+<!-- section: Changed -->
+- The cache ripr uses to recall which names a file renames with `as` now caps the source text it copies at 8 MiB instead of only counting entries. On ripr-swarm's own `ripr check --base HEAD~5` it had held about 50 MB of copied files; peak memory drops by about 60 MB with byte-identical output and unchanged speed on ripgrep's pilot ([#18035](https://github.com/EffortlessMetrics/ripr-swarm/issues/18035)).
