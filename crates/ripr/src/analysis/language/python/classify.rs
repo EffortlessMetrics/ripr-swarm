@@ -1073,8 +1073,13 @@ fn classify_change_for_owner_inner<'a>(
     };
     // The bound result of a self-returning owner method, asserted exactly on
     // the changed field: the shape the unread-owner-result-field repair asks
-    // for, credited so that repair can close.
-    let owner_result_read = (module_value.is_empty() && !alignment.observes())
+    // for, credited so that repair can close. It also names a credit the
+    // bound-receiver branch already gave through a result local (#17650):
+    // this reader is the narrower owner of that shape.
+    let owner_result_read = (module_value.is_empty()
+        && (!alignment.observes()
+            || alignment.alignment_reason
+                == "strong_oracle_observes_owner_method_on_bound_receiver"))
         .then(|| {
             owner_source.and_then(|source| {
                 owner_result_field_read(owner, source, line, &family, &related, &related_candidates)
