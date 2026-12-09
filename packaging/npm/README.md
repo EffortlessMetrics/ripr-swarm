@@ -11,11 +11,18 @@ with glibc 2.34 or newer**. macOS, Windows, ARM64 and musl/Alpine are not includ
 Use npm 10 or newer. npm checks OS, architecture and libc family; it cannot
 check the minimum glibc version. Older glibc loaders reject this executable.
 Do not override platform checks with `--force`.
+pnpm does not apply these checks to a package you add directly: on macOS,
+Windows, ARM64 or musl it installs the package anyway, and `ripr` then fails
+to start because the executable is for Linux x86-64. On those platforms use
+the GitHub release archive or `cargo install ripr` instead.
 
-Install this exact candidate version when it is available from your registry:
+Prereleases are published under the `next` dist-tag. A plain
+`@effortlessmetrics/ripr` without a tag can select an older prerelease, so
+name the tag, or pin the exact version that `npm view @effortlessmetrics/ripr
+dist-tags.next` prints:
 
 ```console
-npm install --global @effortlessmetrics/ripr@0.11.0-alpha.2
+npm install --global @effortlessmetrics/ripr@next
 ripr --version
 ripr check
 ```
@@ -23,13 +30,13 @@ ripr check
 For a one-shot invocation, keep the package and command explicit:
 
 ```console
-npx --yes --package=@effortlessmetrics/ripr@0.11.0-alpha.2 ripr check
+npx --yes --package=@effortlessmetrics/ripr@next ripr check
 ```
 
 Project-local installation also works:
 
 ```console
-npm install --save-dev @effortlessmetrics/ripr@0.11.0-alpha.2
+npm install --save-dev @effortlessmetrics/ripr@next
 npm exec -- ripr check
 ```
 
