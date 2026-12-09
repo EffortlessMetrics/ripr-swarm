@@ -30,6 +30,7 @@ exports.run = async () => {
       res.actions = (acts || []).map((a) => ({ title: a.title, command: a.command && a.command.command, args: JSON.stringify(a.command && a.command.arguments || null).slice(0, 600) }));
     }
     res.commands = (await vscode.commands.getCommands(true)).filter((c) => c.startsWith('ripr')).length;
+    if (mine.length && vscode.window.activeTextEditor) { const p0 = mine[0].range.start; vscode.window.activeTextEditor.selection = new vscode.Selection(p0, p0); }
     res.cmds = {};
     for (const c of ['ripr.refreshDiagnostics', 'ripr.copyTopVerifyCommand', 'ripr.copyContext', 'ripr.copyTopRepairPacket',
       'ripr.copyTopReceiptCommand', 'ripr.copyAgentRepairCommand', 'ripr.copyFirstPrVerifyCommand', 'ripr.copyRepoGapMap', 'ripr.openRelatedTest', 'ripr.diagnoseSetup']) {
@@ -39,12 +40,14 @@ exports.run = async () => {
         const r = await Promise.race([vscode.commands.executeCommand(c).then(() => 'ok'), sleep(12000).then(() => 'still-open-after-12s')]);
         row.result = r;
         row.clipboard = (await vscode.env.clipboard.readText()).slice(0, 1200);
+        if (vscode.window.activeTextEditor && vscode.window.activeTextEditor.document.uri.toString() !== uri.toString()) { await vscode.window.showTextDocument(doc); const p0 = mine[0].range.start; vscode.window.activeTextEditor.selection = new vscode.Selection(p0, p0); row.switched_editor = true; }
         row.active = vscode.window.activeTextEditor ? vscode.window.activeTextEditor.document.uri.toString() : null;
       } catch (e) { row.error = String(e).slice(0, 300); }
       res.cmds[c] = row;
       await vscode.commands.executeCommand('workbench.action.closeQuickOpen').then(() => {}, () => {});
     }
     await vscode.window.showTextDocument(doc);
+    if (mine.length) { const p0 = mine[0].range.start; vscode.window.activeTextEditor.selection = new vscode.Selection(p0, p0); }
     // an edit with the editor's own line ending, then save: diagnostics must follow
     const ed = vscode.window.activeTextEditor;
     if (ed && mine.length) {

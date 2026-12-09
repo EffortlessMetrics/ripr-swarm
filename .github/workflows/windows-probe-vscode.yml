@@ -8,8 +8,8 @@ permissions:
   contents: read
   actions: read
 env:
-  EXE_RUN: "48104296616"
-  EXE_ARTIFACT: ripr-server-qualification-x86_64-pc-windows-msvc
+  EXE_RUN: "48214953694"
+  EXE_ARTIFACT: ripr-windows-exe
 jobs:
   vscode:
     runs-on: windows-latest

@@ -9,8 +9,8 @@ permissions:
   contents: read
   actions: read
 env:
-  EXE_RUN: "48104296616"
-  EXE_ARTIFACT: ripr-server-qualification-x86_64-pc-windows-msvc
+  EXE_RUN: "48214953694"
+  EXE_ARTIFACT: ripr-windows-exe
 jobs:
   probe:
     runs-on: windows-latest
@@ -45,10 +45,10 @@ jobs:
         continue-on-error: true
         shell: pwsh
         run: python scratch/winprobe/probe.py --bin "$env:RUNNER_TEMP\rbin\ripr.exe" --work "$env:RUNNER_TEMP\wp" --out "$env:RUNNER_TEMP\out" --autocrlf true --seed-only
-      - name: Probe round 2
+      - name: Probe round 3
         continue-on-error: true
         shell: pwsh
-        run: python scratch/winprobe/probe2.py --bin "$env:RUNNER_TEMP\rbin\ripr.exe" --work "$env:RUNNER_TEMP\wp" --out "$env:RUNNER_TEMP\out\r2" --only loop
+        run: python scratch/winprobe/probe3.py --bin "$env:RUNNER_TEMP\rbin\ripr.exe" --work "$env:RUNNER_TEMP\wp" --out "$env:RUNNER_TEMP\out\r3"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
