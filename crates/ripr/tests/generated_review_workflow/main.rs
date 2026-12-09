@@ -187,6 +187,37 @@ fn generated_workflow_replay_prints_only_runnable_next_steps() -> Result<(), Box
             && explained_out.contains("RIPR_UPLOAD_SARIF to false"),
         "{explained_out}"
     );
+    // #17655: no comment publish step ran in the replay, so its explanation
+    // is skipped; its text, run on its own, is a valid workflow command that
+    // names the permission and the switches and exits 0.
+    assert!(
+        runs.iter()
+            .all(|run| run.name != "Explain failed RIPR comment publish"),
+        "the comment explanation must not run when no publish step failed"
+    );
+    let explain_comments = steps
+        .iter()
+        .find(|step| step.name == "Explain failed RIPR comment publish")
+        .and_then(|step| step.run.as_deref())
+        .ok_or("generated workflow has no `Explain failed RIPR comment publish` run step")?;
+    let explained_comments = replay::bash(&root, explain_comments, &[])?;
+    let explained_comments_out = String::from_utf8_lossy(&explained_comments.stdout);
+    assert!(
+        explained_comments.status.success(),
+        "{explained_comments_out}"
+    );
+    assert_eq!(
+        explained_comments_out.lines().count(),
+        1,
+        "one warning line: {explained_comments_out}"
+    );
+    assert!(
+        explained_comments_out.starts_with("::warning title=RIPR comment publish failed::")
+            && explained_comments_out.contains("pull-requests: write")
+            && explained_comments_out.contains("RIPR_SUMMARY_COMMENT repository variable to false")
+            && explained_comments_out.contains("keep RIPR_COMMENT_MODE off"),
+        "{explained_comments_out}"
+    );
     // Precondition: the packet command printed its steps as log groups.
     assert!(
         runs.iter().filter(|run| run.name != "Run RIPR").count() > 20,
@@ -2008,6 +2039,60 @@ fn explain_failed_sarif_upload_condition_follows_the_upload_outcomes() -> Result
     Ok(())
 }
 
+/// #17655: the generated `Explain failed RIPR comment publish` condition,
+/// evaluated by the replay's own condition model, runs when either comment
+/// publish step failed and not when both succeeded, were skipped (comments
+/// off, or a fork or Dependabot pull request) or were cancelled.
+#[cfg(unix)]
+#[test]
+fn explain_failed_comment_publish_condition_follows_the_publish_outcomes()
+-> Result<(), Box<dyn Error>> {
+    use std::collections::BTreeMap;
+    let base = replay::unique_temp_dir("comment-explain")?;
+    let root = base.join("repo");
+    replay::write_pr_fixture(&root)?;
+    let init = replay::ripr(&root, &["init", "--root", ".", "--ci", "github"])?;
+    assert!(init.status.success());
+    let workflow = fs::read_to_string(root.join(".github/workflows/ripr.yml"))?;
+    let condition = replay::parse_steps(&workflow)
+        .into_iter()
+        .find(|step| step.name == "Explain failed RIPR comment publish")
+        .and_then(|step| step.condition)
+        .ok_or("no condition on the comment explain step")?;
+    let holds = |summary: Option<&str>, inline: Option<&str>| {
+        let mut env = BTreeMap::new();
+        if let Some(outcome) = summary {
+            env.insert(
+                "REPLAY_STEP_OUTCOME_summary_comment".to_string(),
+                outcome.to_string(),
+            );
+        }
+        if let Some(outcome) = inline {
+            env.insert(
+                "REPLAY_STEP_OUTCOME_inline_comments".to_string(),
+                outcome.to_string(),
+            );
+        }
+        replay::condition_holds(&condition, &root, &env)
+    };
+    let verdicts = (
+        holds(Some("failure"), Some("skipped"))?,
+        holds(Some("skipped"), Some("failure"))?,
+        holds(Some("failure"), Some("failure"))?,
+        holds(Some("success"), Some("success"))?,
+        holds(Some("skipped"), Some("skipped"))?,
+        holds(None, None)?,
+        holds(Some("cancelled"), Some("success"))?,
+    );
+    let _ = fs::remove_dir_all(&base);
+    assert_eq!(
+        verdicts,
+        (true, true, true, false, false, false, false),
+        "(summary failed, inline failed, both failed, both ok, both skipped, default, cancelled)"
+    );
+    Ok(())
+}
+
 #[cfg(unix)]
 mod replay {
     use std::collections::BTreeMap;
@@ -2363,12 +2448,19 @@ fn far_above_threshold_discounts() {
             return Ok("ripr-test-user".to_string());
         }
         // The replay skips every `uses:` step, the SARIF uploads included, so
-        // by default no upload failed (#11145). A test sets the outcome with
-        // `REPLAY_STEP_OUTCOME_<id>` to drive the failure path.
+        // by default no upload failed (#11145). Its default env turns both
+        // comment publish steps off, so by default no publish failed either
+        // (#17655). A test sets the outcome with `REPLAY_STEP_OUTCOME_<id>`
+        // to drive the failure path.
         if let Some(id) = text
             .strip_prefix("steps.")
             .and_then(|rest| rest.strip_suffix(".outcome"))
-            .filter(|id| matches!(*id, "sarif_findings" | "sarif_seams"))
+            .filter(|id| {
+                matches!(
+                    *id,
+                    "sarif_findings" | "sarif_seams" | "summary_comment" | "inline_comments"
+                )
+            })
         {
             return Ok(env
                 .get(&format!("REPLAY_STEP_OUTCOME_{id}"))
