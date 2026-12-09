@@ -139,7 +139,7 @@ map is:
 | `ripr reports gap-ledger` (`kind: "gap_decision_ledger"`) | `schema_version` | `0.1` |
 | `ripr pr-ledger record` (`kind: "pr_evidence_ledger"`) | `schema_version` | `0.1` |
 | `ripr feedback record/export` | `schema_version` | `0.1` |
-| badge JSON | `schema_version` | `0.8` |
+| badge JSON (`badge-json`, `badge-plus-json`, `repo-badge-json`, `repo-badge-plus-json`; published as `schemas/ripr/badge.schema.json`) | `schema_version` | `0.8` |
 | `ripr cache status --json` (published as `schemas/ripr/cache-status.schema.json`) | `schema_version` | `0.3` |
 | `ripr cache export` success stdout (published as `schemas/ripr/cache-export.schema.json`) | `schema_version` | `0.1` |
 | `ripr mcp` status tool and resource | `schema_version` | `ripr-mcp-workspace-status-v1` (see [MCP workspace status server](interop/mcp.md)) |
@@ -175,6 +175,7 @@ records that distinction.
 | Published schema | Current version | Version owner and rationale |
 | --- | --- | --- |
 | `schemas/ripr/agent-status.schema.json` | `0.1` | `crates/ripr/src/app/agent_status.rs`; agent status inventory (`ripr agent status --json`; the `--attempt` document is separate) |
+| `schemas/ripr/badge.schema.json` | `0.8` | `crates/ripr/src/output/badge/model.rs` (`BADGE_SCHEMA_VERSION`); native badge document (`ripr check --format badge-json`, `badge-plus-json`, `repo-badge-json`, `repo-badge-plus-json`), including the refusal, missing test-efficiency and `--gap-ledger` forms; the `*-shields` formats use `schemas/badges/shields-endpoint.schema.json` |
 | `schemas/ripr/cache-export.schema.json` | `0.1` | `crates/ripr/src/analysis/seam_cache/export.rs`; cache export success report (`ripr cache export`) |
 | `schemas/ripr/cache-status.schema.json` | `0.3` | `crates/ripr/src/cli/commands/cache.rs`; cache status report (`ripr cache status --json`) |
 | `schemas/ripr/capabilities.schema.json` | `0.1` | `crates/ripr-contract/src/domain/language_capability.rs`; language capability registry (`ripr capabilities --json`, #5531, #14067) |
@@ -4991,7 +4992,14 @@ ripr check --format repo-badge-plus-json
 ripr check --format repo-badge-json --gap-ledger target/ripr/reports/gap-decision-ledger.json
 ```
 
-Native schema `0.8`:
+Native schema `0.8`, published as
+[`schemas/ripr/badge.schema.json`](../schemas/ripr/badge.schema.json) (#17458).
+The schema closes every object, ties `label` to `kind`, `basis` to `scope`
+and `color` to `status`, and allows `public_projection` only on repo-scoped
+badges. Its `analysis_outcome` definitions are a copy of the check schema's,
+and a test holds the two equal. `crates/ripr/tests/badge_json_schema.rs`
+validates the real CLI bytes of all four formats against it.
+An example document:
 
 ```json
 {
@@ -5070,7 +5078,8 @@ Field contract:
 - `basis` — `"finding_exposure"` for legacy Finding/ExposureClass count
   artifacts, `"canonical_actionable_gap"` for public repo repair-item badge
   projection, `"seam_native"` for internal RepoSeam/SeamGripClass inventory
-  artifacts, or `"gap_decision_ledger"` when repo badge formats are explicitly
+  artifacts (built only in unit tests; no CLI format emits it, so the
+  published schema does not admit it), or `"gap_decision_ledger"` when repo badge formats are explicitly
   rendered from supplied GapRecord projection targets. Diff-scoped badge
   formats currently use `finding_exposure`; repo-scoped public badge formats
   use `canonical_actionable_gap` unless `--gap-ledger` is supplied. The
