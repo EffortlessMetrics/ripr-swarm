@@ -4073,7 +4073,8 @@ analyzed, `scope_disclosures` is also emitted for an explicit scope such as
 `--base HEAD~1`, with `scope_status` `"deleted_files_not_analyzed"` and
 `category` `"deleted_files_disclosure"`. Its `why` names the base, the deleted
 file count and the first path, and states this is not an all-clear for the
-deleted behavior or the tests it held.
+deleted behavior or the tests it held. The entry needs a Git range the
+loader read: a `--diff` file gets none, with or without `--base`.
 
 ### `unanalyzed_working_tree` (top-level additive boolean, RIPR-SPEC-0112)
 

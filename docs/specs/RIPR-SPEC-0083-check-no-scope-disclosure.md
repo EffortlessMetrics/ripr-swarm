@@ -230,15 +230,16 @@ base instead of claiming no scope was provided:
 ```
 
 When changed files were analyzed (real analyzed-empty), `scope_disclosures` is absent.
+The `why` string is advisory prose, not an identity or a stable machine key;
+consumers use the structured `base` and `scope_status` fields instead.
 
 Deletion-only Git range (#17931): when an explicit base's range only deletes
 files, nothing is analyzed, so one entry with `scope_status`
 `deleted_files_not_analyzed` and `category` `deleted_files_disclosure` names
 the deleted-file count and first path. It is emitted only when the loader read
 a Git range; a `--diff` file gets no entry. Consumers that filter on
-`no_scope_provided` are unaffected.
-The `why` string is advisory prose, not an identity or a stable machine key;
-consumers use the structured `base` and `scope_status` fields instead.
+`no_scope_provided` are unaffected. A deletion-only run with no scope
+provided keeps `no_scope_provided` and names the deleted files in its `why`.
 
 ### Explicit base with an empty range (#9033)
 
