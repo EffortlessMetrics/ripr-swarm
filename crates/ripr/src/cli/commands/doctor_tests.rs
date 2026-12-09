@@ -5724,5 +5724,19 @@ fn selected_go_source_is_a_detected_preview_and_other_files_stay_unanalyzed()
     assert_eq!(unanalyzed.len(), 1);
     assert_eq!(unanalyzed[0].language, "Java");
     assert_eq!(unanalyzed[0].file_count, 1);
+
+    std::fs::write(
+        root.path().join("ripr.toml"),
+        "[languages]\nenabled = [\"rust\", \"go\"]\n",
+    )?;
+    let mixed = crate::config::load_for_root(root.path());
+    use crate::output::doctor::{RustToolchainScope, rust_toolchain_scope};
+    assert!(
+        matches!(rust_toolchain_scope(&mixed, &[], false), RustToolchainScope::NotInScope(reason) if reason.contains("in scope: go"))
+    );
+    assert_eq!(
+        rust_toolchain_scope(&mixed, &[], true),
+        RustToolchainScope::Required
+    );
     Ok(())
 }

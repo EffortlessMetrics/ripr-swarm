@@ -1811,6 +1811,9 @@ pub(crate) fn rust_toolchain_scope(
             others.push(language.as_str());
         }
     }
+    if config.languages().go_selection() == crate::config::GoSelection::Enabled {
+        others.push("go");
+    }
     if others.is_empty() {
         return RustToolchainScope::Required;
     }
