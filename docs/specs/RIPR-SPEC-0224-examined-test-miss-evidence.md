@@ -636,8 +636,11 @@ changed line, not its strongest assertion overall (#5572):
    over names, numbers, strings and call-free, subscript-free, division-free
    operators, and nested `def` / `class` or triple-quoted string bodies count
    as non-raising; any other later line (a call, subscript, division, `raise`,
-   `assert`) keeps the exception assertion applicable. This is a textual
-   judgment, not a reachability proof (#17974).
+   `assert`) keeps the exception assertion applicable. An f-string or `**`
+   also keeps it. The rule reads function owners only, and abstains when the
+   changed line sits inside a `for` / `while` loop, whose earlier lines run
+   again after it. This is a textual judgment, not a reachability proof
+   (#17974).
 2. Rank an assertion on the changed sink first (for a field change whose
    changed attribute or dict key is known, a sibling-field assertion ranks
    last), then the strongest, then a family-preferred shape, then a whole
