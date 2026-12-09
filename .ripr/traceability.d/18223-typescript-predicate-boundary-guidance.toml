@@ -1,0 +1,9 @@
+[[extend]]
+id = "RIPR-SPEC-0027"
+code = [
+  "crates/ripr/src/analysis/language/typescript/boundary_selection.rs",
+  "crates/ripr/src/analysis/language/typescript/classifier.rs",
+]
+tests = [
+  "crates/ripr/tests/typescript_added_fallback.rs::predicate_boundary_guidance_follows_the_compared_input",
+]

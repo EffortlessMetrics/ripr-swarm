@@ -5,6 +5,9 @@ use oxc_parser::config::TokensParserConfig;
 use oxc_span::Span;
 use std::borrow::Cow;
 
+const OWNER_WRAPPERS: [(&str, &str); 3] =
+    [("", ""), ("class __ripr_owner__ { ", " }"), ("(", ");")];
+
 struct BoundaryToken {
     text: String,
     start: usize,
@@ -15,6 +18,8 @@ struct BoundarySite {
     first: usize,
     last: usize,
     text: String,
+    /// Byte column when only trivia and grouping precede this comparison on a bare line.
+    opening_column: Option<usize>,
 }
 
 struct BoundaryLine {
@@ -166,6 +171,7 @@ fn site_for(expression: &Expression<'_>, tokens: &[BoundaryToken]) -> Option<Bou
     Some(BoundarySite {
         first,
         last,
+        opening_column: None,
         text: if !admitted_operand(left)
             || !admitted_operand(right)
             || opaque_operator(left.span())
@@ -260,7 +266,16 @@ fn parse_line(file: &Path, line: &str, allocator: &Allocator) -> Option<Boundary
         while let Some(expression) = pending.pop() {
             let expression = ungroup(expression);
             if comparison(expression) {
-                sites.push(site_for(expression, &tokens)?);
+                let mut site = site_for(expression, &tokens)?;
+                if !site.text.is_empty()
+                    && returned.is_none()
+                    && matches!(statements[0], Statement::ExpressionStatement(_))
+                    && tokens[..site.first].iter().all(|token| token.text == "(")
+                {
+                    site.opening_column =
+                        Some(line.len() - content.len() + tokens[site.first].start - prefix.len());
+                }
+                sites.push(site);
                 continue;
             }
             match expression {
@@ -358,7 +373,10 @@ fn operand_swap(new: &BoundaryLine, old: &BoundaryLine, site: &BoundarySite) -> 
         && mirrored_operator(old_op) == Some(new_op)
 }
 
-fn selected_text(new: &BoundaryLine, old: Option<&BoundaryLine>) -> Option<String> {
+fn selected_site<'a>(
+    new: &'a BoundaryLine,
+    old: Option<&BoundaryLine>,
+) -> Option<&'a BoundarySite> {
     let touched: Vec<&BoundarySite> = if let Some(old) = old {
         let shared = new.tokens.len().min(old.tokens.len());
         let prefix = (0..shared)
@@ -424,12 +442,12 @@ fn selected_text(new: &BoundaryLine, old: Option<&BoundaryLine>) -> Option<Strin
         new.sites.iter().collect()
     };
     match touched.as_slice() {
-        [site] => Some(site.text.clone()),
+        [site] => Some(*site),
         [] if new.sites.len() == 1
             && new.returned_condition.is_some()
             && old.is_some_and(|old| old.returned_condition == new.returned_condition) =>
         {
-            Some(new.sites[0].text.clone())
+            Some(&new.sites[0])
         }
         _ => None,
     }
@@ -579,15 +597,16 @@ pub(crate) fn typescript_changed_boundary_is_equality_negation(
 }
 
 /// One changed comparison, never a literal, nested expression or unchanged
-/// neighbour. A failed parse or ambiguous edit retains the predicate refusal.
-pub(crate) fn typescript_changed_boundary_text<'a>(
+/// neighbour. The opening column identifies a bare comparison whose left
+/// operand needs checking against the enclosing source.
+pub(super) fn changed_boundary<'a>(
     file: &Path,
     family: &ProbeFamily,
     old_line: Option<&str>,
     new_line: &'a str,
-) -> Cow<'a, str> {
+) -> (Cow<'a, str>, Option<usize>) {
     if *family != ProbeFamily::Predicate {
-        return Cow::Borrowed(new_line);
+        return (Cow::Borrowed(new_line), None);
     }
     let parse = |line: &str| {
         let line = one_line_function_first_statement(line);
@@ -598,30 +617,98 @@ pub(crate) fn typescript_changed_boundary_text<'a>(
         .flatten()
     };
     let Some(parsed_new) = parse(new_line) else {
-        return Cow::Borrowed("");
+        return (Cow::Borrowed(""), None);
     };
     let parsed_old = match old_line {
         Some(old) => match parse(old) {
             Some(parsed) => Some(parsed),
-            None => return Cow::Borrowed(""),
+            None => return (Cow::Borrowed(""), None),
         },
         None => None,
     };
-    let Some(selected) = selected_text(&parsed_new, parsed_old.as_ref()) else {
-        return Cow::Borrowed("");
+    let Some(selected) = selected_site(&parsed_new, parsed_old.as_ref()) else {
+        return (Cow::Borrowed(""), None);
     };
-    let direct = parsed_new.direct;
     // Preserve whole-line source provenance for the existing module-bound
     // input reader only when the sole root comparison yields the same label.
-    let boundary = typescript_boundary_discriminator_with_shape(&selected);
-    if direct
+    let boundary = typescript_boundary_discriminator_with_shape(&selected.text);
+    let text = if parsed_new.direct
         && boundary.is_some()
         && typescript_boundary_discriminator_with_shape(new_line) == boundary
     {
         Cow::Borrowed(new_line)
     } else {
-        Cow::Owned(selected)
+        Cow::Owned(selected.text.clone())
+    };
+    (text, selected.opening_column)
+}
+
+#[cfg(test)]
+pub(crate) fn typescript_changed_boundary_text<'a>(
+    file: &Path,
+    family: &ProbeFamily,
+    old_line: Option<&str>,
+    new_line: &'a str,
+) -> Cow<'a, str> {
+    changed_boundary(file, family, old_line, new_line).0
+}
+
+/// A line starting with a comparison may actually finish an operand from the
+/// previous line (`return base +\n a > 60`). Confirm the parser's comparison
+/// still starts at the selected token in the complete owner.
+pub(super) fn comparison_starts_at_column(
+    owner: &TypeScriptOwner,
+    line: usize,
+    line_text: &str,
+    column: usize,
+) -> bool {
+    if line <= owner.source_start_line() {
+        return true;
     }
+    let Some(source) = owner.source_text.as_deref() else {
+        return false;
+    };
+    let offset = line - owner.source_start_line() - 1;
+    let Some((newline, _)) = source.match_indices('\n').nth(offset) else {
+        return false;
+    };
+    let line_start = newline + 1;
+    if source[line_start..].lines().next() != Some(line_text.trim_end_matches('\r')) {
+        return false;
+    }
+    let start = line_start + column;
+
+    struct ComparisonStart {
+        offset: usize,
+        found: bool,
+    }
+    impl<'a> oxc_ast_visit::Visit<'a> for ComparisonStart {
+        fn visit_expression(&mut self, expr: &Expression<'a>) {
+            self.found |= comparison(expr) && expr.span().start as usize == self.offset;
+            if !self.found {
+                oxc_ast_visit::walk::walk_expression(self, expr);
+            }
+        }
+    }
+    for (prefix, suffix) in OWNER_WRAPPERS {
+        let wrapped = format!("{prefix}{source}{suffix}");
+        let result = parse_on_worker(&owner.file, &wrapped, move |file, text, allocator| {
+            let parsed = Parser::new(allocator, text, source_type_for(file)).parse();
+            if parsed.panicked || !parsed.errors.is_empty() {
+                return None;
+            }
+            let mut visitor = ComparisonStart {
+                offset: prefix.len() + start,
+                found: false,
+            };
+            oxc_ast_visit::Visit::visit_program(&mut visitor, &parsed.program);
+            Some(visitor.found)
+        });
+        if let Ok(Some(confirmed)) = result {
+            return confirmed;
+        }
+    }
+    false
 }
 
 /// The source offset of the first statement of the outermost function body
@@ -675,8 +762,7 @@ pub(crate) fn typescript_changed_line_is_first_body_statement(
     if line < owner.start_line {
         return false;
     }
-    let wrappers: [(&str, &str); 3] = [("", ""), ("class __ripr_owner__ { ", " }"), ("(", ");")];
-    for (prefix, suffix) in wrappers {
+    for (prefix, suffix) in OWNER_WRAPPERS {
         let wrapped = format!("{prefix}{source}{suffix}");
         let start = parse_on_worker(&owner.file, &wrapped, move |file, text, allocator| {
             let parsed = Parser::new(allocator, text, source_type_for(file)).parse();
