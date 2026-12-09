@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: a test skipped by its setup code no longer credits a change as `exposed`. A `pytest.skip(...)`, `self.skipTest(...)` or `pytest.importorskip(...)` call in a fixture the test runs under (requested, `usefixtures` or autouse), in a `setup_module` / `setup_method` / `setUp` / `setUpClass` hook of the test's own module or class, or in a conftest `pytest_runtest_setup` hook is now read like a skip mark (#17964).

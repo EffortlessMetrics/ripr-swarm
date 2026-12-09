@@ -313,6 +313,76 @@ pub(super) fn only_bindings_mention(source: &str, statements: &[Stmt], name: &st
     mentions == binding_count(statements, name)
 }
 
+/// Whether a fixture or setup hook `body` skips on every run before the test
+/// body could start (#17964): a direct statement of the body, ahead of any
+/// `yield`, `return` or `raise`, that calls `pytest.skip`, `self.skipTest`
+/// or `pytest.importorskip` of a module the interpreter may lack (bare,
+/// bound or returned), or raises `unittest.SkipTest`.
+pub(super) fn body_skips_unconditionally(body: &[Stmt], imports: &[PythonImport]) -> bool {
+    let resolve = |expr: &Expr| -> Option<String> {
+        let name = expr_full_name(expr)?;
+        let (root, tail) = name.split_once('.').unwrap_or((name.as_str(), ""));
+        Some(
+            match imports.iter().rev().find(|import| import.alias == root) {
+                Some(import) if import.source_module.is_empty() => {
+                    join_tail(&import.imported, tail)
+                }
+                Some(import) => join_tail(
+                    &format!("{}.{}", import.source_module, import.imported),
+                    tail,
+                ),
+                None => name.clone(),
+            },
+        )
+    };
+    let skip_call = |value: &Expr| -> bool {
+        let Expr::Call(call) = value else {
+            return false;
+        };
+        match resolve(value).as_deref() {
+            Some("pytest.skip" | "self.skipTest" | "cls.skipTest") => true,
+            Some("pytest.importorskip") => !imports_always_present_module(call),
+            _ => false,
+        }
+    };
+    for stmt in body {
+        match stmt {
+            Stmt::Expr(expr) => {
+                if skip_call(expr.value.as_ref()) {
+                    return true;
+                }
+                if matches!(
+                    expr.value.as_ref(),
+                    Expr::Yield(_) | Expr::YieldFrom(_) | Expr::Await(_)
+                ) {
+                    return false;
+                }
+            }
+            Stmt::Assign(assign) => {
+                if skip_call(assign.value.as_ref()) {
+                    return true;
+                }
+                if matches!(assign.value.as_ref(), Expr::Yield(_) | Expr::Await(_)) {
+                    return false;
+                }
+            }
+            Stmt::Return(statement) => {
+                return statement.value.as_deref().is_some_and(skip_call);
+            }
+            Stmt::Raise(statement) => {
+                return statement.exc.as_deref().is_some_and(|raised| {
+                    matches!(
+                        resolve(raised).as_deref(),
+                        Some("unittest.SkipTest" | "unittest.case.SkipTest")
+                    )
+                });
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 /// How many statements of `statements` may bind `name` (a superset).
 pub(super) fn binding_count(statements: &[Stmt], name: &str) -> usize {
     let mut names = Vec::new();

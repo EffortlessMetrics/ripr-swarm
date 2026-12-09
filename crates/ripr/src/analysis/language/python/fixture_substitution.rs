@@ -24,6 +24,14 @@
 //! set environment variables or the like use none of these forms and keep
 //! their credit. A helper a fixture calls that itself substitutes is not
 //! followed (a limit of this read, not a claim of absence).
+//!
+//! The same reach answers a second question (#17964): a fixture, a class or
+//! module setup hook or `pytest_runtest_setup` whose body skips
+//! unconditionally before it yields or returns keeps the test body from
+//! running, so the test carries an activation control like a skip mark. Only
+//! a skip that is a direct statement of the hook's body counts; a skip under
+//! an `if`, in a helper the hook calls, or in a setup hook inherited from a
+//! base class is not read.
 
 use super::fixtures::conftest_chain;
 use super::module_constants::mentions_identifier;
@@ -73,6 +81,9 @@ pub(super) struct SubstitutionFixture {
     patches: bool,
     /// Fixtures it requests, by parameter or `usefixtures`.
     requests: Vec<String>,
+    /// Its body skips unconditionally before it yields or returns (#17964).
+    #[serde(default)]
+    skips: bool,
 }
 
 /// A `usefixtures` mark and where it applies.
@@ -100,6 +111,13 @@ pub(super) struct SubstitutionScope {
     /// Classes whose decorators or setup hooks substitute.
     patching_classes: Vec<String>,
     marks: Vec<UseFixturesMark>,
+    /// A module setup hook or `pytest_runtest_setup` skips unconditionally:
+    /// no test of this file, or below this conftest, runs its body (#17964).
+    #[serde(default)]
+    ambient_skip: bool,
+    /// Classes whose own setup hook skips unconditionally (#17964).
+    #[serde(default)]
+    skipping_classes: Vec<String>,
 }
 
 /// Read one file's fixtures, hooks and marks.
@@ -132,6 +150,7 @@ pub(super) fn collect_substitution_scope(
                     name: function.name.as_str(),
                     decorators: &function.decorator_list,
                     args: &function.args,
+                    body: &function.body,
                 },
                 None,
                 &mut scope,
@@ -143,6 +162,7 @@ pub(super) fn collect_substitution_scope(
                     name: function.name.as_str(),
                     decorators: &function.decorator_list,
                     args: &function.args,
+                    body: &function.body,
                 },
                 None,
                 &mut scope,
@@ -173,6 +193,7 @@ pub(super) fn collect_substitution_scope(
                                 name: function.name.as_str(),
                                 decorators: &function.decorator_list,
                                 args: &function.args,
+                                body: &function.body,
                             },
                             Some(&name),
                             &mut scope,
@@ -184,6 +205,7 @@ pub(super) fn collect_substitution_scope(
                                 name: function.name.as_str(),
                                 decorators: &function.decorator_list,
                                 args: &function.args,
+                                body: &function.body,
                             },
                             Some(&name),
                             &mut scope,
@@ -222,6 +244,8 @@ pub(super) fn collect_substitution_scope(
     // `read_function` records those on `patching_classes` and `fixtures`.
     scope.patching_classes.sort();
     scope.patching_classes.dedup();
+    scope.skipping_classes.sort();
+    scope.skipping_classes.dedup();
     scope
 }
 
@@ -236,6 +260,7 @@ struct FunctionShape<'a> {
     name: &'a str,
     decorators: &'a [Expr],
     args: &'a rustpython_parser::ast::Arguments,
+    body: &'a [Stmt],
 }
 
 fn read_function(
@@ -254,7 +279,9 @@ fn read_function(
         name,
         decorators,
         args,
+        body,
     } = function;
+    let skips = super::test_activation::body_skips_unconditionally(body, module_imports);
     // A def's range starts at `def`; its decorators come first.
     let start = decorators
         .iter()
@@ -290,6 +317,7 @@ fn read_function(
                 && !decorator_text.contains("autouse=False"),
             patches,
             requests,
+            skips,
         });
         return;
     }
@@ -307,12 +335,18 @@ fn read_function(
             if patches && CLASS_SETUP_HOOKS.contains(&name) {
                 scope.patching_classes.push(class.to_string());
             }
+            if skips && CLASS_SETUP_HOOKS.contains(&name) {
+                scope.skipping_classes.push(class.to_string());
+            }
         }
         None => {
             // A `pytest_*` hook can run around every test below a conftest;
             // a module setup hook around every test of the file.
             if patches && (name.starts_with("pytest_") || MODULE_SETUP_HOOKS.contains(&name)) {
                 scope.ambient = true;
+            }
+            if skips && (name == "pytest_runtest_setup" || MODULE_SETUP_HOOKS.contains(&name)) {
+                scope.ambient_skip = true;
             }
         }
     }
@@ -514,15 +548,36 @@ pub(super) fn apply_fixture_substitution(
         // A chain conftest that exists but was never read (capped, excluded
         // or unreadable) may hold a patching autouse fixture: fail closed.
         let unread = conftest_chain(&test.file).any(|conftest| is_unreadable_conftest(&conftest));
-        test.constant_rebinding.fixture_substitution =
-            unread || (!scopes.is_empty() && test_runs_under_substitution(test, scopes));
+        test.constant_rebinding.fixture_substitution = unread
+            || (!scopes.is_empty() && test_runs_under(test, scopes, SetupEffect::Substitutes));
+        // #17964: a fixture or setup hook the test runs under that skips
+        // before the body runs controls the test like a skip mark does.
+        if !scopes.is_empty() && test_runs_under(test, scopes, SetupEffect::Skips) {
+            test.activation_controls
+                .push(super::test_activation::collection_control(
+                    SETUP_SKIP,
+                    super::test_activation::DeclarationSite::Function,
+                ));
+        }
     }
 }
 
-fn test_runs_under_substitution(
+/// The activation control a skipping fixture or setup hook applies.
+const SETUP_SKIP: &str = "skip raised in a fixture or setup hook";
+
+/// What the read asks of the code a test runs under.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SetupEffect {
+    Substitutes,
+    Skips,
+}
+
+fn test_runs_under(
     test: &PythonTest,
     scopes: &BTreeMap<PathBuf, SubstitutionScope>,
+    effect: SetupEffect,
 ) -> bool {
+    let skips = effect == SetupEffect::Skips;
     let chain: Vec<&SubstitutionScope> = std::iter::once(test.file.clone())
         .chain(conftest_chain(&test.file))
         .filter_map(|file| scopes.get(&file))
@@ -530,7 +585,13 @@ fn test_runs_under_substitution(
     if chain.is_empty() {
         return false;
     }
-    if chain.iter().any(|scope| scope.ambient) {
+    if chain.iter().any(|scope| {
+        if skips {
+            scope.ambient_skip
+        } else {
+            scope.ambient
+        }
+    }) {
         return true;
     }
     let class = test
@@ -539,10 +600,13 @@ fn test_runs_under_substitution(
         .map(|(class, _)| class.to_string());
     let own = scopes.get(&test.file);
     if let (Some(class), Some(own)) = (&class, own)
-        && own
-            .patching_classes
-            .iter()
-            .any(|patching| patching == class)
+        && if skips {
+            &own.skipping_classes
+        } else {
+            &own.patching_classes
+        }
+        .iter()
+        .any(|listed| listed == class)
     {
         return true;
     }
@@ -598,7 +662,11 @@ fn test_runs_under_substitution(
                 if !answers || !reaches(fixture, in_own_file) {
                     continue;
                 }
-                if fixture.patches {
+                if if skips {
+                    fixture.skips
+                } else {
+                    fixture.patches
+                } {
                     return true;
                 }
                 wanted.extend(fixture.requests.iter().cloned());
