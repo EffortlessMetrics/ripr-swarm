@@ -328,8 +328,9 @@ A one-row matcher is the table row without the repetition (#18064), heck's
 "camel-case");`: `$name:fragment` variables with exactly one literal `,`, `;`,
 `:` or `=>` between each pair and at least one that is not a comma (a
 comma-only matcher is the plain arm above). It is read with the table row's
-rules, an `expr` before `:` is refused, and its last `expr` takes the rest of
-the invocation, which must be exactly that one row. Its transcriber is the
+rules, an `expr` directly followed by `:` is refused, and its last `expr` takes
+the rest of the invocation, which must be exactly that one row with no
+top-level `;` or `,` left in it. Its transcriber is the
 plain body, substituted once, and it keeps the arrow-row refusals: the
 expansion must be exactly one assertion-only `#[test] fn` that declares no
 scope word. A leading, trailing or doubled separator, a group, any other

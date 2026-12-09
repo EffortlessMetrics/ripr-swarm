@@ -1197,7 +1197,20 @@ fn match_rows(
                                 // rustc rejects a macro whose `expr` is
                                 // followed by anything but `=>`, `,` or `;`.
                                 Some(RowSeparator::Token(SyntaxKind::COLON)) => return None,
-                                None => elements.len() - position,
+                                // rustc ends the invocation's last `expr` at
+                                // a top-level `;` or `,` and then has nothing
+                                // to match them, so either refuses the row.
+                                None => {
+                                    if elements[position..].iter().any(|element| {
+                                        matches!(
+                                            element.kind(),
+                                            SyntaxKind::SEMICOLON | SyntaxKind::COMMA
+                                        )
+                                    }) {
+                                        return None;
+                                    }
+                                    elements.len() - position
+                                }
                                 Some(end) => (position..elements.len())
                                     .find(|&at| match end {
                                         RowSeparator::Token(kind) => elements[at].kind() == kind,

@@ -970,6 +970,10 @@ fn one_row_separator_matchers_ripr_cannot_split_exactly_refuse() {
             "$t:ident : $a:expr => $b:literal",
             "t!(x: 1 => 2 y: 3 => 4);",
         ),
+        // The last `expr` ends at a top-level `;` or `,` that rustc then
+        // cannot match.
+        ("$t:ident : $a:expr => $b:expr", "t!(x: 1 => 2; extra);"),
+        ("$t:ident : $a:expr => $b:expr", "t!(x: 1 => 2, 3);"),
         // A `::` is one token to rustc and never the `:` separator.
         ("$t:ident : $a:expr => $b:expr", "t!(x:: 1 => 2);"),
     ] {
@@ -1006,4 +1010,13 @@ fn a_comma_only_matcher_keeps_the_plain_arm_route() {
     let expanded = expand_local_test_macros(source);
     assert_eq!(expanded.len(), 1, "{expanded:?}");
     assert!(expanded[0].text.contains("let x = lit(1);"));
+}
+
+#[test]
+fn an_earlier_comma_arm_that_does_not_fit_falls_through_to_a_one_row_arm() {
+    let source = "macro_rules! t {\n    ($t:ident, $a:expr) => { #[test] fn $t() { assert!(f($a)); } };\n    ($t:ident : $a:expr => $b:expr) => { #[test] fn $t() { assert_eq!(f($a), $b); } };\n}\nt!(one, 1);\nt!(two: 2 => 3);\n";
+    let expanded = expand_local_test_macros(source);
+    assert_eq!(expanded.len(), 2, "{expanded:?}");
+    assert!(expanded[0].text.contains("assert!(f(1));"));
+    assert!(expanded[1].text.contains("assert_eq!(f(2), 3);"));
 }
