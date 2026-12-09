@@ -2397,6 +2397,21 @@ owner call, so it already reads `weakly_exposed`). A key-list change, a
 shorthand or spread member, a computed key and a literal of fewer than two
 fields are outside this multi-value rule.
 
+A key-level edit of a one-line returned literal follows the same reading
+(#18007): a key added, removed or renamed, or a spread member added, removed
+or changed. A field is untouched when the literal lists it on both lines
+with the same value (a shorthand `retries` counts as `retries: retries`)
+and, when a spread member changed, it sits after every spread member on both
+lines, so no spread can override it. A strong assertion whose outermost
+plain field read off the owner's result names an untouched field
+(`f().retries` while `timeout` was added, `mode` removed or renamed, or
+`...extra` added before `retries`) reads `weakly_exposed`. A read of an added
+or renamed key (`f().timeout`, `f().kind`), a read of a field a changed
+spread may override (`retries` before a new `...extra`), a read of a key the
+literal does not list (it may come from a spread) and a whole-result
+assertion keep the existing credit. A repeated key keeps the existing
+credit. Multi-line literals are outside this rule (#17981).
+
 For the two-member form `return { retries: 5, verbose };`, a change between
 decimal integer literals on the explicit field cannot change the unchanged
 shorthand binding. A direct assertion on `config().verbose` therefore reads
