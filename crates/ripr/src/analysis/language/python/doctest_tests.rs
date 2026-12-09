@@ -52,7 +52,7 @@ use rustpython_parser::ast::{self, Constant, Expr, Mod, Ranged, Stmt};
 use std::path::{Component, Path, PathBuf};
 
 mod glob;
-pub(super) use glob::glob_doctest_tests;
+pub(super) use glob::GlobDoctests;
 
 /// The unknown custom helper an undecided example's comparison is written as.
 pub(super) const OPAQUE_DOCTEST_HELPER: &str = "assert_doctest_output_matches(";
@@ -706,13 +706,15 @@ fn example_test(
 
 /// Extract the one test of `synthetic`, placed at the example's line.
 fn synthetic_test(file: &Path, example: &Example, synthetic: &str) -> Option<PythonTest> {
-    let path = synthetic_path(file, example.line);
-    let mut tests = extract_source_facts(&path, synthetic).tests;
+    // Extraction admits ordinary test modules. Its input exists only in
+    // memory; public test identity belongs to the file containing the prompt.
+    let mut tests = extract_source_facts(Path::new("tests/test_doctest.py"), synthetic).tests;
     if tests.len() != 1 {
         return None;
     }
     let mut test = tests.remove(0);
-    test.file = path;
+    test.file = file.to_path_buf();
+    test.doctest_example = true;
     test.line = example.line;
     for assertion in &mut test.assertions {
         assertion.line = example.line;
@@ -751,18 +753,6 @@ fn python_string_literal(text: &str) -> Option<String> {
     text.chars()
         .all(|ch| ch == ' ' || !(ch.is_control() || ch.is_whitespace() || ch == '\\'))
         .then(|| format!("\"{}\"", text.replace('"', "\\\"")))
-}
-
-/// A path no file has, under a `tests` directory so the test-file predicate
-/// admits it.
-fn synthetic_path(file: &Path, line: usize) -> PathBuf {
-    let stem = file
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .unwrap_or("module");
-    Path::new("tests")
-        .join("__doctest__")
-        .join(format!("test_{stem}_line_{line}.py"))
 }
 
 /// `idioms/texts.py` as `idioms.texts`, or `None` when a component is not an

@@ -1,7 +1,7 @@
 //! `--doctest-glob` text-file doctests (#17649). Negatives state the ways a
 //! text file could be read as reaching a function it does not run.
 
-use super::{glob_doctest_tests, glob_matches};
+use super::{GlobDoctests, glob_matches};
 use std::path::{Path, PathBuf};
 
 const CONFIG: &str = "[tool.pytest.ini_options]\naddopts = \"--doctest-glob=docs/*.rst\"\n";
@@ -30,7 +30,7 @@ fn read(
     files: &[(&str, &str)],
 ) -> Result<Vec<(PathBuf, usize)>, String> {
     let root = root(label, config, files)?;
-    let tests = glob_doctest_tests(Path::new("pkg/core.py"), MODULE, &root);
+    let tests = GlobDoctests::collect(&root).tests_for(Path::new("pkg/core.py"), MODULE);
     let _ = std::fs::remove_dir_all(&root);
     Ok(tests
         .into_iter()
@@ -41,15 +41,12 @@ fn read(
 #[test]
 fn a_globbed_text_example_reaches_the_function_opaquely() -> Result<(), String> {
     let root = root("reaches", CONFIG, &[("docs/usage.rst", USAGE)])?;
-    let tests = glob_doctest_tests(Path::new("pkg/core.py"), MODULE, &root);
+    let tests = GlobDoctests::collect(&root).tests_for(Path::new("pkg/core.py"), MODULE);
     let _ = std::fs::remove_dir_all(&root);
     assert_eq!(tests.len(), 1, "{tests:?}");
     let test = &tests[0];
     assert_eq!(test.line, 5);
-    assert_eq!(
-        test.file,
-        Path::new("tests/__doctest__/test_usage_line_5.py")
-    );
+    assert_eq!(test.file, Path::new("docs/usage.rst"));
     // Opaque: no assertion is credited as an exact value.
     assert!(
         test.assertions
@@ -143,4 +140,80 @@ fn globs_match_like_pytest_fnmatch_ex() {
     assert!(!glob_matches("docs/*.rst", "documentation/usage.rst"));
     assert!(!glob_matches("docs/*.rst", "docs/usage.md"));
     assert!(!glob_matches("test*.txt", "tests/usage.txt"));
+}
+
+#[test]
+fn executable_skip_or_fixture_access_refuses_only_its_file() -> Result<(), String> {
+    for control in [
+        ">>> import pytest\n>>> pytest . skip('skipped')",
+        ">>> import pytest as pt\n>>> pt.skip('skipped')",
+        ">>> from pytest import skip as leave\n>>> leave('skipped')",
+        ">>> fixture = getfixture('skip_here')",
+        ">>> value = f\"{getfixture('skip_here')}\"",
+        ">>> if True:\n...     getfixture('skip_here')",
+    ] {
+        let skipped = format!("{control}\n{USAGE}");
+        let ordinary = format!(
+            "The guide explains pytest.skip() and getfixture().\n{}",
+            USAGE.replace(
+                ">>> double(5)",
+                ">>> description = 'getfixture or pytest.skip'  # pytest.skip()\n>>> double(5)"
+            )
+        );
+        let rows = read(
+            "control",
+            CONFIG,
+            &[
+                ("docs/skipped.rst", &skipped),
+                ("docs/ordinary.rst", &ordinary),
+            ],
+        )?;
+        assert_eq!(
+            rows,
+            vec![(PathBuf::from("docs/ordinary.rst"), 7)],
+            "{control}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn one_text_snapshot_preserves_same_stem_prompts_and_multiple_modules() -> Result<(), String> {
+    let files = [
+        (
+            "docs/usage.rst",
+            ">>> from pkg.core import double\n>>> double(5)\n10\n>>> from pkg.names import nick\n>>> nick()\n'kit'\n",
+        ),
+        (
+            "other/usage.txt",
+            ">>> from pkg.core import double\n>>> double(5)\n10\n",
+        ),
+    ];
+    let root = root(
+        "snapshot",
+        &CONFIG.replace("docs/*.rst", "*.rst --doctest-glob=*.txt"),
+        &files,
+    )?;
+    let snapshot = GlobDoctests::collect(&root);
+    std::fs::remove_dir_all(&root).map_err(|err| format!("remove snapshot source: {err}"))?;
+    let rows = snapshot.tests_for(Path::new("pkg/core.py"), MODULE);
+    let rows: Vec<_> = rows
+        .iter()
+        .map(|test| (test.file.as_path(), test.line))
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            (Path::new("docs/usage.rst"), 2),
+            (Path::new("other/usage.txt"), 2)
+        ]
+    );
+    let rows = snapshot.tests_for(Path::new("pkg/names.py"), "def nick():\n    return 'kit'\n");
+    let [test] = rows.as_slice() else {
+        return Err(format!("expected one nick prompt: {rows:?}"));
+    };
+    assert_eq!(test.file, Path::new("docs/usage.rst"));
+    assert_eq!(test.line, 5);
+    assert!(super::super::super::related_tests::verify_command_for_test(test).is_none());
+    Ok(())
 }

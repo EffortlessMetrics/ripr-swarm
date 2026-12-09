@@ -1808,7 +1808,8 @@ mutant calibrates the rule; ripr reports only the static shape.
     function is not read for the owner. Strings are capped at 4 KiB and
     expressions at 48 levels so a reviewed diff cannot exhaust the analyzer. A credited
     example advertises no verification command, because pytest has no node
-    for the synthetic test (`py-idioms-doctest-separator` credited,
+    for the generated assertion. Every doctest pointer names its real file and
+    the 1-based line of the prompt (`py-idioms-doctest-separator` credited,
     `py-idioms-doctest-short-input` stays a gap, #9619).
     Text files are collected the same way through `--doctest-glob` (#17649).
     When `addopts` holds one or more `--doctest-glob` patterns (`=value` or
@@ -1825,7 +1826,11 @@ mutant calibrates the rule; ripr reports only the static shape.
     function the changed module defines, and no later `>>>` statement
     rebinds the name. A `# doctest:` directive or a backslash anywhere in
     the file refuses it. The examples of one file share a namespace, so
-    they are not evaluated: each is kept as the opaque comparison above, and
+    they are not evaluated. A prompt that refers to `pytest.skip` or obtains
+    a fixture through `getfixture` withholds that file's examples. Mentions in
+    plain prose, output, comments and strings do not withhold a file. The
+    bounded walk and collection-hook checks are shared by all changed modules
+    in the analysis. Each accepted example is kept as the opaque comparison above, and
     the finding abstains (`static_unknown`,
     `opaque_custom_assertion_helper`) instead of reading `no_static_path`.
 27. **An assertion helper called through a re-raising wrapper is the

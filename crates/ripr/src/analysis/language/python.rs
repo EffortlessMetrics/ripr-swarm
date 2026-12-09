@@ -849,6 +849,10 @@ struct PythonTest {
     /// Parameters Hypothesis `@given(...)` supplies (#6601); never fixtures.
     generated_inputs: Vec<String>,
     framework: PythonFramework,
+    /// A pytest doctest points at a real prompt, but its generated assertion
+    /// name is not a selectable pytest function node.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    doctest_example: bool,
     assertions: Vec<PythonAssertion>,
     /// Whether RIPR can say this test has no assertion, or only that it
     /// recognized none (#5571).
@@ -2115,6 +2119,7 @@ impl PythonAdapter {
                 owner.foreign_writes = foreign.clone();
             }
         }
+        let glob_doctests = std::cell::OnceCell::new();
         // Doctest examples (RIPR-SPEC-0238 rule 26) are tests that live in a
         // changed owner file; they need the file's old source to prove the
         // example held before the edit.
@@ -2136,11 +2141,9 @@ impl PythonAdapter {
                 &old_source,
                 &options.root,
             ));
-            all_tests.extend(doctest_tests::glob_doctest_tests(
-                &changed.path,
-                new_source,
-                &options.root,
-            ));
+            let glob_doctests =
+                glob_doctests.get_or_init(|| doctest_tests::GlobDoctests::collect(&options.root));
+            all_tests.extend(glob_doctests.tests_for(&changed.path, new_source));
         }
         for test in &mut all_tests {
             if python_changed_files

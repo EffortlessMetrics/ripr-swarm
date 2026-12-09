@@ -13,6 +13,8 @@ imports `double` with `>>> from pkg.core import double` and checks
 asserts nothing about `double`. The diff changes `double` to return
 `x * 3`; the real `docs/usage.rst` doctest fails on the edit.
 
+A second file, `docs/guides/usage.rst`, contains the same prompt at the same line.
+
 ## When
 
 Analyze the committed change in `diff.patch`.
@@ -21,7 +23,7 @@ Analyze the committed change in `diff.patch`.
 
 The text-file example reaches `double` as an opaque doctest comparison, so
 the finding abstains (`static_unknown`, `opaque_custom_assertion_helper`)
-instead of claiming no test path.
+and identifies line 5 in each real text file independently.
 
 ```expected-classes
 probe:pkg_core.py:python_preview:62183ef8 -> static_unknown

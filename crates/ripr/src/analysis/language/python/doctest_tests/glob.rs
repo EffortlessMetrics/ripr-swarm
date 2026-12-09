@@ -23,15 +23,19 @@ use super::{
     pytest_section, undecided_example_test,
 };
 use crate::analysis::language::python::PythonTest;
+use crate::analysis::language::python::module_constants::{
+    visit_exprs_in_statements, visit_statements,
+};
 use crate::analysis::language::python::source_facts::parse_module_result;
 use crate::analysis::path_glob::segment_glob_matches;
-use rustpython_parser::ast::{Mod, Stmt};
+use rustpython_parser::ast::{Expr, Mod, Stmt};
+use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 
 /// The most directory entries the walk visits.
 const MAX_WALK_ENTRIES: usize = 4096;
 
-/// The most text files read for one changed module.
+/// The most text files read for one analysis.
 const MAX_TEXT_FILES: usize = 32;
 
 /// The most bytes read from one text file.
@@ -40,57 +44,149 @@ const MAX_TEXT_BYTES: u64 = 256 * 1024;
 /// The most examples kept for one changed module.
 const MAX_EXAMPLES: usize = 64;
 
-/// The opaque doctest comparisons of the `--doctest-glob` text files that call
-/// a function of changed module `file`.
-pub(in crate::analysis::language::python) fn glob_doctest_tests(
-    file: &Path,
-    new_source: &str,
-    root: &Path,
-) -> Vec<PythonTest> {
-    let Some(section) = pytest_section(root) else {
-        return Vec::new();
-    };
-    let globs = section.doctest_globs();
-    if globs.is_empty() || globs.iter().any(|glob| !readable_glob(glob)) {
-        return Vec::new();
-    }
-    let Some(import_module) = dotted_module_path(file) else {
-        return Vec::new();
-    };
-    let Ok(Mod::Module(module)) = parse_module_result(file, new_source) else {
-        return Vec::new();
-    };
-    let defined = defined_names(&module.body, new_source);
-    let functions: Vec<String> = module
-        .body
-        .iter()
-        .filter_map(|statement| match statement {
-            Stmt::FunctionDef(function) => Some(function.name.to_string()),
-            _ => None,
-        })
-        .filter(|name| defined.contains(name))
-        .collect();
-    if functions.is_empty() {
-        return Vec::new();
-    }
-    let mut tests = Vec::new();
-    for text_file in text_files(root, &globs, &section) {
-        let Some(text) = read_text(&root.join(&text_file)) else {
-            continue;
+/// A run-local snapshot of text files admitted by pytest collection. Diff
+/// analysis can visit several changed modules; the bounded directory walk,
+/// conftest checks, and file reads apply once to that workspace snapshot.
+#[derive(Default)]
+pub(in crate::analysis::language::python) struct GlobDoctests {
+    files: Vec<(PathBuf, String)>,
+}
+
+impl GlobDoctests {
+    pub(in crate::analysis::language::python) fn collect(root: &Path) -> Self {
+        let Some(section) = pytest_section(root) else {
+            return Self::default();
         };
-        for (name, example) in file_examples(&text, &import_module, &functions) {
-            if tests.len() >= MAX_EXAMPLES {
-                return tests;
-            }
-            tests.extend(undecided_example_test(
-                &text_file,
-                &import_module,
-                &name,
-                &example,
-            ));
+        let globs = section.doctest_globs();
+        if globs.is_empty() || globs.iter().any(|glob| !readable_glob(glob)) {
+            return Self::default();
         }
+        let files = text_files(root, &globs, &section)
+            .into_iter()
+            .filter_map(|file| {
+                let text = read_text(&root.join(&file))?;
+                (!refuses_examples(&file, &text)).then_some((file, text))
+            })
+            .collect();
+        Self { files }
     }
-    tests
+
+    pub(in crate::analysis::language::python) fn tests_for(
+        &self,
+        file: &Path,
+        new_source: &str,
+    ) -> Vec<PythonTest> {
+        if self.files.is_empty() {
+            return Vec::new();
+        }
+        let Some(import_module) = dotted_module_path(file) else {
+            return Vec::new();
+        };
+        let Ok(Mod::Module(module)) = parse_module_result(file, new_source) else {
+            return Vec::new();
+        };
+        let defined = defined_names(&module.body, new_source);
+        let functions: Vec<String> = module
+            .body
+            .iter()
+            .filter_map(|statement| match statement {
+                Stmt::FunctionDef(function) => Some(function.name.to_string()),
+                _ => None,
+            })
+            .filter(|name| defined.contains(name))
+            .collect();
+        if functions.is_empty() {
+            return Vec::new();
+        }
+        let mut tests = Vec::new();
+        for (text_file, text) in &self.files {
+            for (name, example) in file_examples(text, &import_module, &functions) {
+                if tests.len() >= MAX_EXAMPLES {
+                    return tests;
+                }
+                tests.extend(undecided_example_test(
+                    text_file,
+                    &import_module,
+                    &name,
+                    &example,
+                ));
+            }
+        }
+        tests
+    }
+}
+
+/// An example that skips the doctest or obtains a dynamic fixture can change
+/// which calls run. Inspect only executable prompts, including continuations.
+/// Prose, output, comments and strings mentioning these APIs are not calls.
+fn refuses_examples(file: &Path, text: &str) -> bool {
+    if text.contains("doctest:") || text.contains('\\') {
+        return true;
+    }
+    if !text.contains("skip") && !text.contains("getfixture") {
+        return false;
+    }
+    let mut prompts = String::new();
+    let mut in_example = false;
+    for line in text.lines() {
+        let line = line.trim_start();
+        if let Some(code) = line.strip_prefix(">>> ") {
+            in_example = true;
+            prompts.push_str(code);
+        } else if let Some(code) = line.strip_prefix("... ").filter(|_| in_example) {
+            prompts.push_str(code);
+        } else {
+            in_example = false;
+            continue;
+        }
+        prompts.push('\n');
+    }
+    let Ok(Mod::Module(module)) = parse_module_result(file, &prompts) else {
+        return true;
+    };
+    let mut pytest_names = BTreeSet::from(["pytest".to_string()]);
+    let mut skip_names = BTreeSet::new();
+    visit_statements(&module.body, &mut |statement| match statement {
+        Stmt::Import(import) => {
+            for alias in &import.names {
+                if alias.name.as_str() == "pytest" {
+                    pytest_names.insert(alias.asname.as_ref().unwrap_or(&alias.name).to_string());
+                }
+            }
+        }
+        Stmt::ImportFrom(import)
+            if import
+                .module
+                .as_ref()
+                .is_some_and(|name| name.as_str() == "pytest") =>
+        {
+            for alias in &import.names {
+                match alias.name.as_str() {
+                    "skip" => {
+                        skip_names.insert(alias.asname.as_ref().unwrap_or(&alias.name).to_string());
+                    }
+                    "*" => {
+                        skip_names.insert("skip".to_string());
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    });
+    let mut refused = false;
+    visit_exprs_in_statements(&module.body, &mut |expr| {
+        refused |= match expr {
+            Expr::Name(name) => {
+                name.id.as_str() == "getfixture" || skip_names.contains(name.id.as_str())
+            }
+            Expr::Attribute(attr) if attr.attr.as_str() == "skip" => {
+                matches!(attr.value.as_ref(), Expr::Name(name) if pytest_names.contains(name.id.as_str()))
+            }
+            _ => false,
+        };
+    });
+    refused
 }
 
 /// A glob this reader matches like pytest's `fnmatch_ex`: `*` and `?` only.
@@ -213,9 +309,6 @@ fn read_text(path: &Path) -> Option<String> {
 /// from being read; a `# doctest:` directive or a backslash anywhere in the
 /// file stops the whole file, as in the docstring reader.
 fn file_examples(text: &str, import_module: &str, functions: &[String]) -> Vec<(String, Example)> {
-    if text.contains("doctest:") || text.contains('\\') {
-        return Vec::new();
-    }
     let lines: Vec<&str> = text.lines().collect();
     let mut bound: Vec<String> = Vec::new();
     let mut examples = Vec::new();
