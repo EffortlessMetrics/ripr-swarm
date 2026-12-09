@@ -87,7 +87,9 @@ The Python adapter is preview and not enabled, so these files were not analyzed
 To enable, append "python" to the existing `languages.enabled` array in the configuration listed above.
 ```
 
-Python and TypeScript support is a preview that a repository opts into. The
+Python and TypeScript are previews. With no `ripr.toml`, ripr enables them
+from project markers or source under `src/` or `tests/`; once a `ripr.toml`
+exists, its `[languages] enabled` list decides. The
 note prints the exact `ripr.toml` edit for your repository: the adapters to append when an explicit list exists, as here, or a
 `[languages]` block to add when it does not. Apply it and run `ripr check`
 again. Results from a preview language are advisory. See
