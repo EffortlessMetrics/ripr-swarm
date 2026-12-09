@@ -139,7 +139,7 @@ pub(crate) fn jest_excluded_name_only_tests(
 ) -> BTreeSet<String> {
     let candidates: Vec<&PathBuf> = workspace_files
         .iter()
-        .filter(|file| is_name_only_test_file(file))
+        .filter(|file| is_name_only_test_file(file) && !is_type_test_file(file))
         .filter(|file| {
             sources
                 .get(*file)
@@ -243,6 +243,15 @@ fn call_at(source: &str, name: &str) -> bool {
 
 /// A `jest*config*` source other than `jest.config.<ext>`: a config only a
 /// `--config` flag (perhaps outside any manifest) selects.
+/// A `tsd`/`vitest --typecheck` type test (`*.test-d.ts`). Its assertions
+/// are type-level calls `looks_like_test_source` does not read, and Jest's
+/// config never decides whether it is a test, so it is never reclassified.
+fn is_type_test_file(file: &Path) -> bool {
+    file.file_stem()
+        .and_then(|stem| stem.to_str())
+        .is_some_and(|stem| stem.ends_with(".test-d") || stem.ends_with(".spec-d"))
+}
+
 fn is_extra_jest_config(file: &Path) -> bool {
     let Some(name) = file.file_name().and_then(|name| name.to_str()) else {
         return false;
@@ -334,7 +343,7 @@ fn jest_script(script: &str) -> JestScript {
         .collect();
     if !tokens
         .iter()
-        .any(|token| *token == "jest" || token.ends_with("/jest"))
+        .any(|token| *token == "jest" || token.ends_with("/jest") || token.ends_with("/jest.js"))
     {
         return JestScript::None;
     }

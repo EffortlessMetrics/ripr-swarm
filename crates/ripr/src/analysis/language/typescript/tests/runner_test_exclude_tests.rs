@@ -96,6 +96,54 @@ fn a_test_match_of_only_negations_excludes_nothing() -> Result<(), String> {
 }
 
 #[test]
+fn a_type_test_file_is_never_reclassified() -> Result<(), String> {
+    // `tsd` assertions are type-level calls the test-shape reading misses.
+    let type_test =
+        "import {expectType} from 'tsd'\nimport run from '.'\nexpectType<string>(run())\n";
+    for name in ["index.test-d.ts", "index.spec-d.ts"] {
+        let path = format!("src/{name}");
+        let out = excluded(&[
+            (
+                "jest.config.js",
+                "module.exports = {testMatch: ['**/__tests__/**/*.ts']}",
+            ),
+            (path.as_str(), type_test),
+        ])?;
+        assert!(out.is_empty(), "{name}: {out:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_script_running_jest_by_its_bin_path_is_read() -> Result<(), String> {
+    let config = (
+        "jest.config.js",
+        "module.exports = {testMatch: ['**/__tests__/**/*.js']}",
+    );
+    // `--config` through the bin path picks another config: refused.
+    let out = excluded(&[
+        config,
+        (
+            "package.json",
+            r#"{"scripts":{"test":"node node_modules/jest/bin/jest.js --config jest.ci.js"}}"#,
+        ),
+        ("src/scripts/test.js", SCRIPT),
+    ])?;
+    assert!(out.is_empty(), "{out:?}");
+    // Without a refused flag the local config still decides.
+    let out = excluded(&[
+        config,
+        (
+            "package.json",
+            r#"{"scripts":{"test":"node node_modules/jest/bin/jest.js"}}"#,
+        ),
+        ("src/scripts/test.js", SCRIPT),
+    ])?;
+    assert_eq!(out, set(&["src/scripts/test.js"]));
+    Ok(())
+}
+
+#[test]
 fn a_file_with_a_test_shape_stays_a_test() -> Result<(), String> {
     let out = excluded(&[
         (
