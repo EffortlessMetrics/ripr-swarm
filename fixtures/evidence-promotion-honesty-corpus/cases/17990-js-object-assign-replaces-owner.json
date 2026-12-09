@@ -1,0 +1,24 @@
+{
+  "id": "js_object_assign_replaces_owner",
+  "language": "javascript",
+  "tier": "pure",
+  "source_fixture": "fixtures/javascript_object_assign_replaces_owner",
+  "vector": "object_assign_substitute_over_the_owner_cannot_credit_the_owner_call",
+  "probe_family": "return_value",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}
