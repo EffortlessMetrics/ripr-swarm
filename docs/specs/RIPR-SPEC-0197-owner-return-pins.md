@@ -4595,3 +4595,10 @@ body; a workspace-wide fallback, not per file). A file a `mod`, a `#[path]` or a
 `mod a { mod b; }` mounts has a module edge and keeps its root, so a mounted
 file that declares the owner's name still withholds credit. Tests:
 `crates/ripr/tests/orphan_src_file_owner_pin.rs`.
+
+Known limit: a macro that mounts files without spelling `mod name;` in the
+source ripr reads (an external `x::mods!(zz)`, or a directory-mounting proc
+macro such as `automod::dir!`) is not detected, so a file it mounts reads as
+an orphan. A nested inline `mod a { mod b; }` anywhere in the workspace
+counts as an unparsed lexical `mod name;` and turns the skip off for the
+whole workspace: a recall loss, never a false credit.
