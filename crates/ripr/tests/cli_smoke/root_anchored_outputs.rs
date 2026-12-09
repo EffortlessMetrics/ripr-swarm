@@ -409,7 +409,8 @@ fn output_naming_an_input_is_refused_after_anchoring_from_a_subdirectory() -> Re
 
     // A different file with the same typed name is not refused: from the
     // subdirectory `--out a.json` is `<root>/a.json`, not the input.
-    fixture.run_ok(
+    // (The empty gate decision is a config_error report, not the refusal.)
+    let distinct = fixture.run(
         &fixture.subdir,
         &[
             "policy",
@@ -420,6 +421,11 @@ fn output_naming_an_input_is_refused_after_anchoring_from_a_subdirectory() -> Re
             "a.json",
         ],
     )?;
+    let stderr = String::from_utf8_lossy(&distinct.stderr);
+    assert!(
+        !stderr.contains("names the same file as"),
+        "not refused: {stderr}"
+    );
     fixture.assert_file("a.json")?;
     Ok(())
 }
