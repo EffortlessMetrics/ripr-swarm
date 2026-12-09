@@ -14189,7 +14189,7 @@ fn tsconfig_alias_resolution_flag_on_credits_test_as_exposed() -> Result<(), Str
 /// Identical setup, alias_map=None (flag OFF) → reads `static_unknown` when the
 /// alias gap names the owner (#16971), with the disclosure limitation present.
 #[test]
-fn tsconfig_alias_resolution_flag_off_stays_no_static_path_with_disclosure() -> Result<(), String> {
+fn tsconfig_alias_resolution_flag_off_reads_static_unknown_with_disclosure() -> Result<(), String> {
     let owner = TypeScriptOwner {
         name: "applyDiscount".to_string(),
         file: PathBuf::from("src/owner.ts"),
@@ -14250,7 +14250,7 @@ fn tsconfig_alias_resolution_flag_off_stays_no_static_path_with_disclosure() -> 
     let all_owners = [owner];
     let all_tests = [test];
 
-    // Flag OFF (no alias map) → alias cannot resolve → no_static_path.
+    // Flag OFF (no alias map) → alias cannot resolve → static_unknown (#16971).
     let finding = classify_change(
         Path::new("src/owner.ts"),
         1,
