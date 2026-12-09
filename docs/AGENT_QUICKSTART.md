@@ -150,6 +150,10 @@ Cursor and Claude Code share one entry shape:
 }
 ```
 
+If ripr is a project npm dev dependency rather than on `PATH`, set
+`"command": "npx"` and `"args": ["--no-install", "ripr", "mcp", "--stdio"]`
+instead; `ripr init --mcp` always writes `"command": "ripr"`.
+
 The slim `tools/list` is the default, and the `env` line keeps older ripr builds slim too (results are unchanged). If your host validates results against `outputSchema`, set the value to `full`.
 
 `ripr init --mcp` and the Cursor file were exercised against the real

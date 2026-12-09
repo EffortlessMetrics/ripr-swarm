@@ -63,9 +63,9 @@ mutants, and it does not prove that a test would fail.
 
 ## The first useful run
 
-Try it in a Rust repository on a branch with committed changes. This installs
-the checksummed prebuilt 0.10.0 CLI (no Rust toolchain needed; Linux x86-64
-shown) and runs ripr on your change:
+Try it in a Rust, Python or TypeScript repository on a branch with committed
+changes. This installs the checksummed prebuilt 0.10.0 CLI (no Rust toolchain
+needed; Linux x86-64 shown) and runs ripr on your change:
 
 ```bash
 v=0.10.0; t=x86_64-unknown-linux-gnu; f=ripr-server-v$v-$t.tar.gz
@@ -81,6 +81,14 @@ On macOS set `t=aarch64-apple-darwin` (Apple silicon) or
 `t=x86_64-apple-darwin` (Intel). Other platforms, a permanent PATH, the macOS
 Gatekeeper note for browser downloads, and `cargo install ripr` (Rust 1.95 or
 newer) are in [Installation](docs/QUICKSTART.md#installation).
+
+Python and JavaScript developers can also install prerelease packages on Linux
+x86-64: `uv tool install ripr-rs` (or `pipx install ripr-rs`; the PyPI name is
+`ripr-rs`, because `ripr` is another project) and
+`npm install --save-dev @effortlessmetrics/ripr` (run it as `npx ripr check`).
+These published builds analyze Python with no setup, but TypeScript and
+JavaScript only after you add a `ripr.toml` with `[languages] enabled =
+["typescript"]`; see [Python and npm packages](docs/QUICKSTART.md#python-and-npm-packages-prerelease).
 
 What to read in the output: the changed behavior, the related tests, and the
 recommended next test. No configuration file is required. `ripr check` is
@@ -118,6 +126,7 @@ published-versus-development split and build times.
 | --- | --- | --- |
 | Review a change | Inspect possible assertion gaps and the evidence behind them. | [CLI quickstart](docs/QUICKSTART.md#cli-first-hour) |
 | Analyze a Python change (preview) | Auto-enable the preview from project markers, inspect the advisory boundary gap, and follow the printed pytest/unittest route. | [Python first hour](docs/QUICKSTART.md#python-first-hour-preview) |
+| Analyze a TypeScript or JavaScript change (preview) | Auto-enable the preview from `tsconfig.json`, `package.json` or Deno markers, inspect the advisory gap, and follow the printed Jest, Vitest or node:test command. | [TypeScript first hour](docs/QUICKSTART.md#typescript-first-hour-preview) |
 | Write a focused test | Prepare a supported repair, edit the test yourself or with an agent, and compare the static evidence afterward. | [Repair a gap](docs/QUICKSTART.md#agent-or-reviewer-first-hour) |
 | Work in Muse | Install the native plugin, approve its MCP server, and use guided setup and test repair with an MCP-capable development build. | [Muse plugin guide](plugins/muse/ripr/README.md) |
 | Work in VS Code | Inspect saved-workspace diagnostics, open a related test, and copy a test brief. | [Editor quickstart](docs/QUICKSTART.md#vs-code-first-hour) |
