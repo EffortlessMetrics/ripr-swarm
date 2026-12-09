@@ -682,7 +682,7 @@ fn python_flat_layout_journey_runs_the_gap_bound_loop_from_the_printed_start() -
         ],
     )?;
     expect_exit(before_ok, true, "agent repair --gap-id --phase before")?;
-    if before.contains("Some TypeScript test runners write ignored cache files") {
+    if before.contains("Vitest cache files under a Git-ignored node_modules") {
         return Err(format!(
             "Python repair received TypeScript cache guidance:\n{before}"
         ));
@@ -2217,13 +2217,18 @@ fn typescript_literal_threshold_packet_is_complete_and_controls_fail_closed() ->
     need(&repair, "test/pricing.test.ts", "edit target is the test")?;
     need(
         &repair,
-        "Some TypeScript test runners write ignored cache files",
+        "Vitest cache files under a Git-ignored node_modules",
         "cache warning",
     )?;
     need(
         &repair,
-        "run the focused test after continue",
+        "the focused test may run before continue",
         "safe test order",
+    )?;
+    need(
+        &repair,
+        "add node_modules/ to .gitignore",
+        "un-ignored node_modules advice",
     )?;
     need(
         &repair,
@@ -4735,8 +4740,8 @@ fn gap_bound_after_phase_accepts_ignored_vitest_caches_written_mid_attempt() -> 
     Ok(())
 }
 
-/// The documented ordering (run the focused test after `continue`) keeps the
-/// receipt current: Vitest cache files written after the verdict cannot change
+/// Running the focused test after `continue` keeps the receipt current:
+/// Vitest cache files written after the verdict cannot change
 /// the static evidence it describes (#11534). Any other ignored path under
 /// `node_modules` still stales the attempt.
 #[cfg(feature = "lang-typescript")]

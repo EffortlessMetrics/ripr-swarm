@@ -3617,8 +3617,10 @@ impl EditCagePolicy {
     }
 
     /// A TypeScript or JavaScript repair is followed by the project's test run,
-    /// which writes Vitest caches. Only the post-verdict currentness reading
-    /// excludes them (see [`is_typescript_test_runner_cache`]).
+    /// which writes Vitest caches. The post-verdict currentness reading
+    /// excludes them (see [`is_typescript_test_runner_cache`]), and the live
+    /// cage leaves Git-ignored ones out of its inventory
+    /// (see [`is_ignored_vitest_cache_path`], #17725).
     pub(crate) fn expects_typescript_test_runner_caches(&self) -> bool {
         matches!(
             Path::new(self.selected_target.path())
