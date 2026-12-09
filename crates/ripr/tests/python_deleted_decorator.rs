@@ -148,3 +148,33 @@ fn a_deleted_method_decorator_is_one_record_and_a_deleted_function_lends_none() 
     );
     Ok(())
 }
+
+/// One decorator removed from a stack names only that decorator, without a
+/// trailing comment; the record stays a non-actionable abstention. A class
+/// decorator removed from a class is out of scope and adds no record.
+#[test]
+fn a_stacked_decorator_names_itself_and_a_class_decorator_adds_no_record() -> Result<(), String> {
+    let app_new = "def admins_only(f):\n    return f\n\n\ndef logged(f):\n    return f\n\n\n@logged\ndef delete_flag(flag_id):\n    return {\"success\": True}\n\n\nclass Flags:\n    pass\n";
+    let test = "from app import Flags, delete_flag\n\ndef test_delete():\n    assert delete_flag(1) == {\"success\": True}\n\ndef test_flags():\n    assert Flags() is not None\n";
+    let diff = "diff --git a/app.py b/app.py\n--- a/app.py\n+++ b/app.py\n@@ -7,11 +7,9 @@ def logged(f):\n \n \n-@admins_only  # auth\n @logged\n def delete_flag(flag_id):\n     return {\"success\": True}\n \n \n-@dataclass\n class Flags:\n     pass\n";
+    let json = check(app_new, test, diff, "json")?;
+    let report: Value = serde_json::from_str(&json).map_err(|error| error.to_string())?;
+    let findings = findings(&report)?;
+    assert_eq!(findings.len(), 1, "only the function decorator: {report}");
+    let finding = &findings[0];
+    assert_eq!(
+        finding["probe"]["owner"], "python:app.py::delete_flag",
+        "{finding}"
+    );
+    assert_eq!(finding["classification"], "static_unknown", "{finding}");
+    assert_eq!(finding["source_currentness"], "base_deleted", "{finding}");
+    assert!(
+        has_evidence(
+            finding,
+            "static_limit decorator_indirection: removed `admins_only`"
+        ),
+        "{finding}"
+    );
+    assert_eq!(finding["suggested_next_action"], "", "{finding}");
+    Ok(())
+}

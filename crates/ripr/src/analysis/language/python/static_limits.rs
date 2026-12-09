@@ -1082,9 +1082,9 @@ pub(super) fn removed_decorator_limit(
     let name = line_text
         .trim()
         .strip_prefix('@')?
-        .split('(')
-        .next()?
-        .trim();
+        .trim_start()
+        .split(|ch: char| ch == '(' || ch == '#' || ch.is_whitespace())
+        .next()?;
     Some(PythonStaticLimit {
         kind: StaticLimitKind::DecoratorIndirection,
         evidence: format!("static_limit decorator_indirection: removed `{name}`"),
