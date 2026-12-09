@@ -18,10 +18,11 @@ env:
   VERSION: "0.11.0"
   CARGO_TERM_COLOR: never
   # Set to "true" once REHEARSAL_RUN has its manifest artifact.
-  BIND_MANIFEST: "false"
+  BIND_MANIFEST: "true"
 
 jobs:
   package:
+    if: false
     name: publish-dry-run (packaged crates)
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -185,6 +186,7 @@ jobs:
             ${{ runner.temp }}/ps-walk-*
 
   crate-route:
+    if: false
     # The two packaged .crate files from publish-dry-run, installed the way
     # crates.io would build them (ripr-contract resolved from its package).
     name: packaged crate install (${{ matrix.os }})
@@ -245,7 +247,6 @@ jobs:
     # QUICKSTART prebuilt snippets, verbatim except the version and the base
     # URL, which point at the rehearsal's archives served on loopback.
     name: archive snippet (${{ matrix.os }})
-    if: false
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
