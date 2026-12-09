@@ -2745,44 +2745,14 @@ fn not_exact_top_level_message(requested: &Path, top: &Path) -> String {
     )
 }
 
-/// The Git top-level a repair attempt would need when `root` is a proper
-/// subdirectory of its work tree, `None` for the exact top-level, for a root
-/// that is its own Cargo project outside the enclosing workspace, or when Git
-/// cannot say (those cases keep the attempt's own refusals). The before-phase
-/// entry uses it to refuse a subdirectory `--root` before writing anything;
-/// surfaces that print a repair start should share it too (#15488). It asks Git exactly as
-/// [`canonical_repository_root`] does (same command, environment and deadline),
-/// so check never withholds a start the cage would accept, for example under
-/// an exported `GIT_DIR`.
-pub(crate) fn enclosing_git_top_level_above(root: &Path) -> Option<PathBuf> {
-    let top = exact_git_top_level_above(root)?;
-    let requested = fs::canonicalize(root).ok()?;
-    // A root that is its own Cargo project nested inside another Cargo
-    // project is a standalone repository for repair-start purposes, not a
-    // subdirectory of the enclosing work tree (#15488). Requiring the
-    // enclosing top-level to be a Cargo project too keeps a bare Git repo's
-    // `crate/` subdirectory (no root Cargo.toml) refused, and the monorepo
-    // Python `backend/` (no Cargo.toml) refused, while a fixture `input/`
-    // keeps its start without the harness faking a Git top-level.
-    //
-    // A workspace member is the exception: the enclosing workspace claims it,
-    // so it is still a subdirectory of the work tree the attempt refuses, and
-    // printing its start would offer a command that refuses at the before
-    // phase. Only a project the enclosing workspace does not claim is its own
-    // root.
-    if requested.join("Cargo.toml").is_file()
-        && top.join("Cargo.toml").is_file()
-        && !enclosing_workspace_claims(&top, &requested)
-    {
-        return None;
-    }
-    Some(top)
-}
-
 /// The Git top-level above `root` when `root` is not exactly it, asked as
-/// [`canonical_repository_root`] asks (the attempt's own refusal, with no
-/// standalone-Cargo-project exception). `None` at the top-level, or when Git
-/// cannot say.
+/// [`canonical_repository_root`] asks (same command, environment and
+/// deadline), so a surface that prints a repair start never offers one the
+/// attempt refuses, and never withholds one it would accept. `None` at the
+/// top-level, or when Git cannot say (the attempt's own refusals then apply).
+/// The before-phase entry and every start-printing surface share it (#15488).
+/// A Cargo project nested in another work tree is no exception, workspace
+/// member or not: the attempt refuses it too (#16428, #16498).
 pub(crate) fn exact_git_top_level_above(root: &Path) -> Option<PathBuf> {
     let requested = fs::canonicalize(root).ok()?;
     let top = git_text(&requested, &["rev-parse", "--show-toplevel"]).ok()?;
@@ -2790,92 +2760,10 @@ pub(crate) fn exact_git_top_level_above(root: &Path) -> Option<PathBuf> {
     (requested != top).then_some(top)
 }
 
-/// Whether the Cargo workspace rooted at `top` claims `root` as one of its
-/// packages. A nested Cargo project the enclosing workspace does not claim is
-/// a standalone project; one it claims is a member, and a member root is still
-/// a subdirectory of the work tree the attempt refuses (#15488).
-///
-/// Fails closed (`true`) whenever the answer is not positively established: an
-/// unreadable or unparsable manifest, a root outside `top`, or a member
-/// pattern this matcher cannot decide keeps the root a subdirectory root, so
-/// no start is printed that the attempt would refuse.
-fn enclosing_workspace_claims(top: &Path, root: &Path) -> bool {
-    let Ok(manifest) = fs::read_to_string(top.join("Cargo.toml")) else {
-        return true;
-    };
-    let Ok(parsed) = toml::from_str::<toml::Value>(&manifest) else {
-        return true;
-    };
-    let Some(workspace) = parsed.get("workspace") else {
-        // No `[workspace]` table: the enclosing manifest is a single package,
-        // so a nested Cargo project is not part of it.
-        return false;
-    };
-    // A package that names this workspace explicitly joins it even when no
-    // member pattern matches.
-    if let Ok(package) = fs::read_to_string(root.join("Cargo.toml"))
-        && let Ok(package) = toml::from_str::<toml::Value>(&package)
-        && package
-            .get("package")
-            .and_then(|package| package.get("workspace"))
-            .is_some()
-    {
-        return true;
-    }
-    let Ok(relative) = root.strip_prefix(top) else {
-        return true;
-    };
-    let relative = relative
-        .components()
-        .map(|component| component.as_os_str().to_string_lossy().into_owned())
-        .collect::<Vec<_>>()
-        .join("/");
-    let patterns = |key: &str| -> Vec<String> {
-        workspace
-            .get(key)
-            .and_then(|value| value.as_array())
-            .map(|values| {
-                values
-                    .iter()
-                    .filter_map(|value| value.as_str().map(str::to_string))
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
-    if patterns("exclude")
-        .iter()
-        .any(|pattern| member_pattern_covers(pattern, &relative))
-    {
-        return false;
-    }
-    patterns("members")
-        .iter()
-        .any(|pattern| member_pattern_covers(pattern, &relative))
-}
-
-/// Whether a Cargo `[workspace] members`/`exclude` pattern covers the
-/// workspace-relative `relative` path. Cargo patterns are globs; this matcher
-/// decides the literal and single-trailing-glob shapes the repository uses and
-/// treats any other glob as covering, so an undecidable pattern keeps the root
-/// a subdirectory root rather than printing a start the attempt would refuse.
-fn member_pattern_covers(pattern: &str, relative: &str) -> bool {
-    let pattern = pattern.trim_end_matches('/');
-    if let Some(prefix) = pattern
-        .strip_suffix("/**")
-        .or_else(|| pattern.strip_suffix("/*"))
-    {
-        return relative == prefix || relative.starts_with(&format!("{prefix}/"));
-    }
-    if pattern.contains(['*', '?', '[']) {
-        return true;
-    }
-    relative == pattern
-}
-
 /// The cage's refusal text for a non-top-level attempt root, produced before
 /// any attempt state is written.
 pub(crate) fn subdirectory_attempt_root_refusal(root: &Path) -> Option<String> {
-    let top = enclosing_git_top_level_above(root)?;
+    let top = exact_git_top_level_above(root)?;
     let requested = fs::canonicalize(root).ok()?;
     Some(not_exact_top_level_message(&requested, &top))
 }
@@ -2912,6 +2800,8 @@ fn writable_path_components_are_safe_in(
     relative: &str,
     explicit_store_scopes: &[&CagePathRule],
 ) -> Result<bool, String> {
+    #[cfg(not(unix))]
+    let _ = explicit_store_scopes;
     let mut current = root.to_path_buf();
     for component in relative.split('/') {
         current.push(component);

@@ -6,7 +6,7 @@
 
 use crate::app::receipt::{
     RECEIPT_SCHEMA_VERSION, ReceiptCheckOptions, ReceiptCrossRefResult, ReceiptWriteOptions,
-    check_receipt, receipt_out_path, validate_current_head, write_receipt,
+    check_receipt_report, receipt_out_path, validate_current_head, write_receipt,
 };
 use crate::cli::help;
 use crate::cli::parse::{expect_value, reconcile_root};
@@ -100,7 +100,7 @@ fn run_receipt_check(args: &[String]) -> Result<(), String> {
     // The missing-selector refusal is a required-flag error, not an unusable
     // input, and stays with the required-flag owner.
     let names_a_receipt = opts.path.is_some() || opts.gap.is_some();
-    let (msg, cross_ref) = check_receipt(&opts).map_err(|message| {
+    let report = check_receipt_report(&opts).map_err(|message| {
         if names_a_receipt {
             crate::cli::usage_refusal::input_unusable(None, &message)
         } else {
@@ -110,19 +110,17 @@ fn run_receipt_check(args: &[String]) -> Result<(), String> {
     if opts.json {
         // Machine-readable mode: one JSON document carrying the typed
         // cross-reference verdict. The human sentence stays the default.
-        let rendered = render_receipt_check_json(&msg, &cross_ref)?;
+        let rendered = render_receipt_check_json(&report.message, &report.cross_ref)?;
         print!("{rendered}");
     } else {
-        println!("{msg}");
+        println!("{}", report.message);
     }
 
     // Non-zero exit when the cross-reference reveals a real problem
-    // (orphan_receipt or receipt_gap_mismatch).
-    if cross_ref.is_error() {
-        return Err(format!(
-            "receipt cross-reference failed: {}; regenerate the receipt with `ripr receipt write` against the current gap ledger, or pass the matching `--gap`",
-            cross_ref.as_str()
-        ));
+    // (orphan_receipt or receipt_gap_mismatch). The advice is state-specific
+    // and names the ids compared (#16511).
+    if let Some(refusal) = report.failure_advice() {
+        return Err(refusal);
     }
     Ok(())
 }

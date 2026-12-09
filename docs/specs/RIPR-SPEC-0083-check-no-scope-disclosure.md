@@ -133,7 +133,10 @@ is empty (no changed files)", and the base-branch `Safe next action` prints
 line and the JSON `canonical_next_action.stop.scope_route` name the same rerun
 from the same decision (#14423), including a clone whose default base is
 `origin/<branch>` at HEAD; an untracked or ignored source file omits the route,
-and the machine formats still do not rescope. A Git range that
+and the machine formats still do not rescope. When that run was a committed
+read that left uncommitted source unanalyzed (`--committed` on a dirty working
+tree), all three surfaces print `ripr check --base HEAD~1 --committed`, because
+`--base HEAD~1` alone reads the dirty working tree instead (#17001). A Git range that
 changed files but no checkable behavior (for example only tests changed after the
 feature commit) adds a hint to choose a base before the change. Neither changes
 a verdict.
@@ -293,12 +296,14 @@ change the line keeps its deletion-only wording; beside another changed file
 it says the result covers only the other changed files.
 
 Git prints `Binary files a/<path> and b/<path> differ` instead of hunks for a
-file it treats as binary, which for a source file usually means a `-diff` or
-`binary` attribute in `.gitattributes`, or a NUL byte in the file. A section
-like that for a path in a language ripr routes carries a
-`language_scope_unsupported` limitation at the `diff_parse` stage that names
-the files, the likely cause and the recovery (remove the attribute for source
-files, or pass a `git diff --text` patch with `--diff`), so the outcome is
+file it treats as binary, which for a source file means a `-diff` or `binary`
+attribute, or a NUL byte in the file. A patch ripr loads from Git reads
+through the attribute (RIPR-SPEC-0001, #14230), so there the section remains
+only for a file whose changed lines hold a NUL byte; a `--diff` file can
+carry either cause. A section like that for a path in a language ripr routes
+carries a `language_scope_unsupported` limitation at the `diff_parse` stage
+that names the files, the causes and the recovery (save the file as UTF-8
+text, or make the `--diff` patch with `git diff --text`), so the outcome is
 never complete over the unread change. The diff parser records each binary
 section's path from its own header or rename/copy metadata, with the same
 quoting and side-prefix rules as any other section, and drops paths outside
@@ -309,6 +314,18 @@ and deleted files keep their existing handling. A `--no-prefix` binary section
 differ`) is read by its whole path only when the header and the sentinel
 repeat the same token, so a prefixed, mnemonic or renamed section is never
 respelled (#15665). Paths in both lines are written terminal-safe.
+
+A source file stored in Git LFS reaches the diff as its pointer: changed
+`version https://git-lfs.github.com/spec/v1` or `oid sha256:<64 hex>` lines,
+never code. A changed file in a language ripr routes whose changed lines are
+all pointer lines (`version`, `oid`, `size`, `ext-<n>-<name>`), with at least
+one `version` or `oid` line, is set aside before any adapter reads it, seeds
+no probe, and carries a `language_scope_unsupported` limitation at the
+`diff_parse` stage naming the files, the cause and the recovery, so the
+outcome is never complete over the unread change (#17383). A source file that
+quotes a pointer line (a raw-string fixture, a docstring) also changes other
+lines, so it stays analyzed. LFS files in no routed language keep their
+existing handling.
 
 A well-formed diff whose only sections are binary or file-mode changes (no
 `@@` hunk) keeps the `malformed_diff` limitation token in JSON for schema

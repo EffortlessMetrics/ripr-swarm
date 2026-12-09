@@ -1,0 +1,377 @@
+{
+  "analysis_outcome": null,
+  "analysis_outcome_error": null,
+  "analysis_outcome_status": "not_applicable",
+  "next": {
+    "after_snapshot_command": null,
+    "analysis_outcome_command": null,
+    "before_snapshot_command": null,
+    "receipt_after_verify": null,
+    "repair_after_command": "ripr agent repair --root . --attempt repair-attempt-35dede1a90edb210c9f9637f --phase after",
+    "verify_after_edit": null
+  },
+  "packets": [
+    {
+      "allowed_edit_surface": [
+        "tests/t.rs"
+      ],
+      "assertion_shape": {
+        "basis": "seam_required_discriminator",
+        "example": "assert_eq!(is_adult(/* boundary input where age >= 18 */), /* expected */)",
+        "kind": "exact_return_value",
+        "observer_kind": null,
+        "reason": null,
+        "recovery": null,
+        "state": "concrete"
+      },
+      "candidate_values": [
+        {
+          "reason": "observed values do not include the equality-boundary case for this predicate",
+          "value": "18 (equality boundary)"
+        },
+        {
+          "reason": "observed function_argument value from existing tests",
+          "value": "40"
+        }
+      ],
+      "changed_expression": "age >= 18",
+      "confidence": "high",
+      "current_grip": "weakly_gripped",
+      "evidence": {
+        "activate": "yes",
+        "discriminate": "weak",
+        "observe": "yes",
+        "propagate": "yes",
+        "reach": "yes"
+      },
+      "evidence_record": {
+        "actionability": {
+          "class": "actionable_assertion_upgrade",
+          "has_concrete_guidance": true,
+          "reason": "related tests reach the seam but still miss a concrete discriminator",
+          "signals": {
+            "assertion_shape": true,
+            "candidate_value": true,
+            "missing_discriminator": true,
+            "recommended_test_target": true,
+            "related_test": true,
+            "verification_command": true
+          }
+        },
+        "calibration": {
+          "agreement": "no_runtime_data",
+          "availability": "not_imported",
+          "confidence": "unknown"
+        },
+        "canonical_gap_group_size": 1,
+        "canonical_gap_id": "gap:bc5ef8576e87ba87",
+        "canonical_gap_reason": "same owner, seam kind, flow sink, missing discriminator, and assertion shape",
+        "canonical_item": {
+          "actionability": "upgrade_assertion",
+          "canonical_gap_id": "gap:bc5ef8576e87ba87",
+          "canonical_item_kind": "gap",
+          "command_specs": {
+            "receipt": {
+              "args": [
+                "agent",
+                "receipt",
+                "--root",
+                ".",
+                "--verify-json",
+                "target/ripr/workflow/agent-verify.json",
+                "--seam-id",
+                "ff4b3df9455ac6ce",
+                "--json",
+                "--out",
+                "target/ripr/reports/agent-receipt.json"
+              ],
+              "authority_boundary": "receipt_route_only",
+              "cancellation": "allowed",
+              "command_id": "ripr:agent:receipt",
+              "cost_class": "unknown",
+              "env_passthrough": [],
+              "env_set": [],
+              "environment": "clean",
+              "execution_mode": "direct",
+              "expected_exit_codes": [
+                0
+              ],
+              "expected_result_parser": "declared_json",
+              "expected_writes": [
+                "target/ripr/reports/agent-receipt.json"
+              ],
+              "human_display": "ripr agent receipt --root . --verify-json target/ripr/workflow/agent-verify.json --seam-id ff4b3df9455ac6ce --json --out target/ripr/reports/agent-receipt.json",
+              "network": "forbidden",
+              "platforms": [
+                "linux",
+                "macos",
+                "windows"
+              ],
+              "program": "ripr",
+              "role": "receipt",
+              "schema_version": "1",
+              "stdin": "null",
+              "timeout_ms": 120000,
+              "working_directory": "."
+            },
+            "verify": null
+          },
+          "confidence": {
+            "basis": "static_only",
+            "notes": [
+              "no imported runtime calibration data"
+            ]
+          },
+          "evidence_class": "predicate_boundary",
+          "gap_state": "actionable",
+          "group_reason": "same owner, seam kind, flow sink, missing discriminator, and assertion shape",
+          "primary_anchor": {
+            "file": "src/lib.rs",
+            "kind": "weakly_gripped",
+            "line": 2,
+            "reason": "canonical_group_primary_raw_finding",
+            "source_id": "ff4b3df9455ac6ce"
+          },
+          "raw_group_size": 1,
+          "raw_spans": [
+            {
+              "end_line": 2,
+              "file": "src/lib.rs",
+              "kind": "weakly_gripped",
+              "source_id": "ff4b3df9455ac6ce",
+              "start_line": 2
+            }
+          ],
+          "receipt_command": "ripr agent receipt --root . --verify-json target/ripr/workflow/agent-verify.json --seam-id ff4b3df9455ac6ce --json --out target/ripr/reports/agent-receipt.json",
+          "recommended_repair": "Add or strengthen `assert_eq!(is_adult(/* boundary input where age >= 18 */), /* expected */)` for `18 (equality boundary)` in `tests/t.rs` as `is_adult_boundary_discriminator`.",
+          "related_test": {
+            "file": "tests/t.rs",
+            "line": 4,
+            "name": "adult_far_above",
+            "reason": "direct_owner_call"
+          },
+          "repair_command": "ripr agent repair --root . --seam-id ff4b3df9455ac6ce --phase before",
+          "repair_route": {
+            "repair_kind": "add_boundary_assertion",
+            "suggested_assertion": "assert_eq!(is_adult(/* boundary input where age >= 18 */), /* expected */)",
+            "target_test_type": "boundary_discriminator"
+          },
+          "static_limitations": [],
+          "verify_command": null,
+          "why": "related tests reach the seam but still miss a concrete discriminator"
+        },
+        "evidence_path": {
+          "activate": {
+            "confidence": "medium",
+            "state": "yes",
+            "summary": "Observed 1 concrete activation value(s) for seam `age >= 18`"
+          },
+          "discriminate": {
+            "confidence": "medium",
+            "state": "weak",
+            "summary": "Strongest oracle for seam kind `predicate_boundary` is `weak` (kind-match true)"
+          },
+          "observe": {
+            "confidence": "medium",
+            "state": "yes",
+            "summary": "Observation evidence is `yes`"
+          },
+          "propagate": {
+            "confidence": "low",
+            "state": "yes",
+            "summary": "Static propagation to `return_value` sink is yes"
+          },
+          "reach": {
+            "confidence": "medium",
+            "state": "yes",
+            "summary": "Related tests appear to reach `src/lib.rs::is_adult`: adult_far_above"
+          }
+        },
+        "grip_class": "weakly_gripped",
+        "headline_eligible": true,
+        "location": {
+          "file": "src/lib.rs",
+          "line": 2
+        },
+        "missing_discriminators": [
+          {
+            "flow_sink": null,
+            "reason": "observed values do not include the equality-boundary case for this predicate",
+            "value": "18 (equality boundary)"
+          }
+        ],
+        "observed_values": [
+          {
+            "context": "function_argument",
+            "line": 5,
+            "text": "assert!(is_adult(40));",
+            "value": "40"
+          }
+        ],
+        "owner": "src/lib.rs::is_adult",
+        "presentation_text": null,
+        "raw_findings": [
+          {
+            "evidence_record_ref": "ff4b3df9455ac6ce",
+            "expression": "age >= 18",
+            "file": "src/lib.rs",
+            "kind": "weakly_gripped",
+            "language": "rust",
+            "language_status": "stable",
+            "line": 2,
+            "probe_kind": "predicate_boundary",
+            "source_id": "ff4b3df9455ac6ce"
+          }
+        ],
+        "recommendation": {
+          "action": "write_targeted_test",
+          "assertion_shape": {
+            "example": "assert_eq!(is_adult(/* boundary input where age >= 18 */), /* expected */)",
+            "kind": "exact_return_value"
+          },
+          "candidate_values": [
+            {
+              "reason": "observed values do not include the equality-boundary case for this predicate",
+              "value": "18 (equality boundary)"
+            },
+            {
+              "reason": "observed function_argument value from existing tests",
+              "value": "40"
+            }
+          ],
+          "nearest_test_to_imitate": {
+            "evidence_summary": "relational check",
+            "file": "tests/t.rs",
+            "line": 4,
+            "name": "adult_far_above",
+            "oracle_kind": "relational_check",
+            "oracle_semantics": {
+              "missing": "the exact changed value or boundary discriminator",
+              "observes": "a partial relationship or broad predicate about the result",
+              "upgrade_suggestion": "add an exact returned-value assertion at the missing boundary value"
+            },
+            "oracle_strength": "weak",
+            "relation_confidence": "high",
+            "relation_reason": "direct_owner_call"
+          },
+          "reason": "related tests reach the seam but still miss a concrete discriminator",
+          "recommended_test": {
+            "file": "tests/t.rs",
+            "name": "is_adult_boundary_discriminator",
+            "reason": "place the new targeted test next to the producer-owned related test"
+          },
+          "verify_command": null
+        },
+        "related_tests": [
+          {
+            "evidence_summary": "relational check",
+            "file": "tests/t.rs",
+            "line": 4,
+            "name": "adult_far_above",
+            "oracle_kind": "relational_check",
+            "oracle_semantics": {
+              "missing": "the exact changed value or boundary discriminator",
+              "observes": "a partial relationship or broad predicate about the result",
+              "upgrade_suggestion": "add an exact returned-value assertion at the missing boundary value"
+            },
+            "oracle_strength": "weak",
+            "relation_confidence": "high",
+            "relation_reason": "direct_owner_call"
+          }
+        ],
+        "related_tests_total": 1,
+        "schema_version": "0.1",
+        "seam_id": "ff4b3df9455ac6ce",
+        "seam_kind": "predicate_boundary",
+        "static_limitations": []
+      },
+      "file": "src/lib.rs",
+      "forbidden_files": [
+        "src/lib.rs"
+      ],
+      "headline_eligible": true,
+      "line": 2,
+      "missing_discriminators": [
+        {
+          "reason": "observed values do not include the equality-boundary case for this predicate",
+          "value": "18 (equality boundary)"
+        }
+      ],
+      "missing_oracle_shape": "exact returned value assertion at the equality boundary",
+      "must_not_change": [
+        "Do not edit production code; only the files in allowed_edit_surface may change.",
+        "editing any file outside allowed_edit_surface fails the repair attempt terminally (allowed: tests/t.rs)"
+      ],
+      "nearest_strong_test_to_imitate": null,
+      "observed_values": [
+        "40"
+      ],
+      "owner": "src/lib.rs::is_adult",
+      "patterns_to_avoid": [
+        {
+          "pattern": "relational_check in adult_far_above",
+          "reason": "this related test reaches nearby behavior but lacks an exact discriminator"
+        },
+        {
+          "pattern": "adding another test with only already-observed values",
+          "reason": "candidate values should include the missing discriminator"
+        }
+      ],
+      "patterns_to_imitate": [],
+      "proof_obligation": {
+        "changed_predicate": "age >= 18",
+        "function": "src/lib.rs::is_adult",
+        "kind": "boundary",
+        "limits": [
+          "advisory: derived from the written predicate only; it does not change the class or whether a repair is offered",
+          "witness inputs are relations over the operands, not verified values",
+          "the old predicate is not compared; pick the exact expected result from the specification"
+        ],
+        "property_skeleton": "#[kani::proof] fn check_is_adult_boundary() { /* bind age and 18 with kani::any(), kani::assume(age == 18), call is_adult, assert the exact result the spec requires */ }",
+        "witness_inputs": [
+          "age just below 18",
+          "age == 18",
+          "age just above 18"
+        ]
+      },
+      "recommended_test": {
+        "file": "tests/t.rs",
+        "name": "is_adult_boundary_discriminator",
+        "reason": "place the new targeted test next to the producer-owned related test"
+      },
+      "related_existing_tests": [
+        {
+          "evidence_summary": "relational check",
+          "file": "tests/t.rs",
+          "line": 4,
+          "name": "adult_far_above",
+          "oracle_kind": "relational_check",
+          "oracle_strength": "weak",
+          "oracle_strength_recipe": "upgrade from a comparison to an exact value assertion",
+          "relation_confidence": "high",
+          "relation_reason": "direct_owner_call"
+        }
+      ],
+      "runtime_confirmation": "optional cargo-mutants confirmation; ripr reports static evidence only",
+      "seam_id": "ff4b3df9455ac6ce",
+      "seam_kind": "predicate_boundary",
+      "static_evidence_boundary": "static advisory evidence only; not runtime proof, coverage adequacy, mutation confirmation, gate approval, or merge approval.",
+      "suggested_assertions": [
+        "assert_eq!(is_adult(/* boundary input where age >= 18 */), /* expected */)"
+      ],
+      "suggested_test_command": "cargo test is_adult_boundary_discriminator",
+      "suggested_test_command_status": "runnable_after_the_suggested_test_exists",
+      "task": "write_targeted_test"
+    }
+  ],
+  "packets_total": 1,
+  "repair_attempt": {
+    "attempt_id": "repair-attempt-35dede1a90edb210c9f9637f",
+    "manifest_path": "./target/ripr/repair-attempts/repair-attempt-35dede1a90edb210c9f9637f/attempt.json",
+    "next_command": "ripr agent repair --root . --attempt repair-attempt-35dede1a90edb210c9f9637f --phase after",
+    "packet_path": "./target/ripr/workflow/agent-packet.json"
+  },
+  "run_status": "complete",
+  "schema_version": "0.5",
+  "scope": "repo"
+}

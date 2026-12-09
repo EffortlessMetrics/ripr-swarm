@@ -328,7 +328,9 @@ impl OwnerPinAssertions {
 /// module declaration on `line` resolves to an indexed file. `#[macro_use]`
 /// on such a module, or on an inline one, only widens the textual scope of
 /// `macro_rules!` items whose definitions every scanned file already
-/// reports, so it adds no unseen binding. Any other `#[macro_use]` (an
+/// reports, so it adds no unseen binding. `#[macro_use]` on a
+/// manifest-verified `extern crate std` or `core` imports only the standard
+/// macros, so it adds none either (#17106). Any other `#[macro_use]` (an
 /// `extern crate`, an unresolved module) stays ambiguous for every name.
 ///
 /// Every binding site the scan finds, in source order, including
@@ -1623,6 +1625,25 @@ fn macro_binding_sites_in_tree(
                                 module_resolved(line, &format!("mod {};", name.text()))
                             })
                 });
+                // `#[macro_use] extern crate std;` (the `no_std` crate's
+                // `std` feature gate) or `core`: the crate's exported macros
+                // are the standard ones the prelude already supplies, so it
+                // cannot rebind a trusted name. Like the standard alias
+                // (#14390), this holds only while the manifest proves the
+                // root is the standard crate; `alloc` has no such proof.
+                let standard_extern_crate = attr
+                    .syntax()
+                    .parent()
+                    .and_then(ast::ExternCrate::cast)
+                    .and_then(|krate| krate.name_ref())
+                    .is_some_and(|name| {
+                        let name = name.text();
+                        let name = name.trim_start_matches("r#");
+                        matches!(name, "std" | "core") && drop_in_verified(name)
+                    });
+                if standard_extern_crate {
+                    continue;
+                }
                 if !resolved {
                     let item = attr
                         .syntax()
@@ -9242,13 +9263,15 @@ fn closure_invocation(
     function: &ast::Fn,
     first_return: Option<TextSize>,
 ) -> Option<ast::CallExpr> {
-    if !plain_closure(closure) {
+    let params = closure_parameters(closure)?;
+    if params > 1 {
         return None;
     }
     let expression = unparenthesized(closure);
     if let Some(call) = expression.parent().and_then(ast::CallExpr::cast) {
         return (call.expr().is_some_and(|expr| expr.syntax() == &expression)
-            && no_arguments(&call))
+            && call_argument_count(&call) == Some(params)
+            && arguments_complete_normally(&call))
         .then_some(call);
     }
     let binding = expression.parent().and_then(ast::LetStmt::cast)?;
@@ -9308,7 +9331,8 @@ fn closure_invocation(
                     .find(|node| ast::StmtList::can_cast(node.kind()))
                     .as_ref()
                     == Some(&scope)
-                && no_arguments(call)
+                && call_argument_count(call) == Some(params)
+                && arguments_complete_normally(call)
                 && call.expr().is_some_and(|expr| {
                     matches!(expr, ast::Expr::PathExpr(_))
                         && expr.syntax().text().to_string() == name
@@ -9316,13 +9340,45 @@ fn closure_invocation(
         })
 }
 
-fn no_arguments(call: &ast::CallExpr) -> bool {
-    call.arg_list()
-        .is_some_and(|args| args.args().next().is_none())
+fn call_argument_count(call: &ast::CallExpr) -> Option<usize> {
+    call.arg_list().map(|args| args.args().count())
+}
+
+/// Arguments are evaluated before the closure runs, so an argument that may
+/// leave the test first (`check(return)`, `check(value?)`, `check(panic!())`)
+/// means the closure body is not established to run. Tokens are matched by
+/// kind or whole identifier, never by substring, and any such token anywhere
+/// in the arguments refuses: a diverging argument earns no credit.
+fn arguments_complete_normally(call: &ast::CallExpr) -> bool {
+    call.arg_list().is_some_and(|args| {
+        !args
+            .syntax()
+            .descendants_with_tokens()
+            .filter_map(|element| element.into_token())
+            .any(|token| {
+                matches!(
+                    token.kind(),
+                    SyntaxKind::RETURN_KW
+                        | SyntaxKind::BREAK_KW
+                        | SyntaxKind::CONTINUE_KW
+                        | SyntaxKind::LOOP_KW
+                        | SyntaxKind::BECOME_KW
+                        | SyntaxKind::YIELD_KW
+                        | SyntaxKind::QUESTION
+                ) || (token.kind() == SyntaxKind::IDENT
+                    && matches!(
+                        token.text().trim_start_matches("r#"),
+                        "panic" | "todo" | "unimplemented" | "unreachable" | "exit" | "abort"
+                    ))
+            })
+    })
 }
 
 #[cfg(test)]
 mod binding_free_index_tests;
+
+#[cfg(test)]
+mod closure_invocation_tests;
 
 #[cfg(test)]
 mod skipping_table_tests;

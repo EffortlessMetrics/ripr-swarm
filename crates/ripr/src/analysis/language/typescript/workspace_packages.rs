@@ -266,6 +266,17 @@ impl WorkspacePackages {
             .map(|(package, _)| package.dir.as_path())
     }
 
+    /// Whether `specifier` is, or lies below, any workspace package name,
+    /// including a name several packages share (which resolves to none).
+    pub(crate) fn names_package(&self, specifier: &str) -> bool {
+        self.by_name.keys().any(|name| {
+            specifier == name
+                || specifier
+                    .strip_prefix(name.as_str())
+                    .is_some_and(|rest| rest.starts_with('/'))
+        })
+    }
+
     /// The package whose name is the longest `/`-bounded prefix of
     /// `specifier`, with the remaining subpath in exports form (`.`, `./x`).
     fn package_for(&self, specifier: &str) -> Option<(&WorkspacePackage, String)> {

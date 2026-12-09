@@ -38,6 +38,25 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+/// The shared first-commit route (#16959) bound to the doctor's checked
+/// command root: the same physical-root rule as the recommendation lines, so
+/// a root that cannot be spelled exactly gets no runnable command, only the
+/// commit-first half.
+fn doctor_unborn_first_commit_route(root: &Path) -> String {
+    let bound = match root.canonicalize() {
+        Ok(resolved) => doctor_command_root_display(root, &resolved),
+        Err(_) => absolute_doctor_root_display(root),
+    };
+    match bound {
+        Ok(bound) => crate::domain::unborn_first_commit_route(
+            &crate::domain::unborn_first_commit_check_command(
+                &crate::agent::loop_commands::shell_arg(&bound),
+            ),
+        ),
+        Err(_) => "commit once first".to_string(),
+    }
+}
+
 /// The closing line of a failing `ripr doctor` run.
 ///
 /// It used to end `run `ripr doctor --help` for usage`. Help is not the
@@ -99,6 +118,11 @@ fn record_output_location_refusal(report: &mut DoctorReport, refusal: &str) {
 /// work tree, so no `git init` and no whole-repository route is named.
 const BARE_REPOSITORY_EVIDENCE_MARK: &str = "is a bare Git repository with no work tree";
 
+/// Marks the skipped `cargo_toml` evidence of a root that holds only source
+/// ripr does not analyze, so the first-command selection reads the same fact
+/// the check line printed (#17269).
+const ONLY_UNANALYZED_SOURCE_MARK: &str = "it holds only source ripr does not analyze";
+
 fn bare_repository_evidence(root: &Path) -> String {
     format!(
         "{} {BARE_REPOSITORY_EVIDENCE_MARK}; ripr reads checked-out \
@@ -109,14 +133,25 @@ fn bare_repository_evidence(root: &Path) -> String {
 }
 
 /// Evidence for a root outside a Git work tree. It names the whole-repository
-/// pilot route only when the output location lets pilot run (#14114).
-fn outside_work_tree_evidence(root: &Path, output_location_refused: bool) -> String {
+/// pilot route only when the output location lets pilot run (#14114), and
+/// not for a root that holds only source ripr does not analyze, where pilot
+/// has nothing to read either (#17269).
+fn outside_work_tree_evidence(
+    root: &Path,
+    output_location_refused: bool,
+    only_unanalyzed_source: bool,
+) -> String {
     let state = format!(
         "not inside a Git work tree at {}; the diff-scoped commands read committed history \
          and cannot run here.",
         human_path(root)
     );
-    if output_location_refused {
+    if only_unanalyzed_source {
+        format!(
+            "{state} Whole-repository exploration with `ripr pilot` has nothing to read here \
+             either: the root holds only source ripr does not analyze"
+        )
+    } else if output_location_refused {
         format!(
             "{state} Whole-repository exploration with `ripr pilot` is refused here too until \
              the output location below is fixed"
@@ -173,6 +208,10 @@ pub(crate) enum DoctorFirstCommand {
     /// `ripr check` would hit the same prerequisite, so name the repairs
     /// above rather than a check command (#8168).
     FailedPrerequisites,
+    /// The root holds only source in languages ripr does not analyze (a Go
+    /// or Java repository, #17269). `ripr check` runs there but can only
+    /// report every change as not analyzed, so no command is recommended.
+    NoAnalyzableSource,
     SavedDiff,
     Worktree,
     DefaultCheck,
@@ -244,6 +283,20 @@ impl DoctorFirstCommand {
             // included, refuses this output location, so it outranks the
             // git-state routes that would recommend one of them.
             Self::FailedPrerequisites
+        } else if !failed_prerequisites
+            && report.checks.iter().any(|check| {
+                check.name == "cargo_toml"
+                    && check.status == DoctorCheckStatus::Skipped
+                    && check
+                        .evidence
+                        .as_deref()
+                        .is_some_and(|evidence| evidence.contains(ONLY_UNANALYZED_SOURCE_MARK))
+            })
+        {
+            // #17269: no command analyzes this root, so the git-state routes
+            // below would only recommend a command with nothing to read. The
+            // git checks still print their own state.
+            Self::NoAnalyzableSource
         } else if !git_tool_can_run(report) {
             // `--diff PATH` still loads the same crate and required
             // runtimes. A named cargo_toml / runtime failure outranks the
@@ -310,7 +363,8 @@ impl DoctorFirstCommand {
             | Self::UnbornHead
             | Self::DamagedRefs
             | Self::InvalidConfig
-            | Self::FailedPrerequisites => None,
+            | Self::FailedPrerequisites
+            | Self::NoAnalyzableSource => None,
         }
     }
 
@@ -361,6 +415,10 @@ impl DoctorFirstCommand {
             ],
             Self::FailedPrerequisites => vec![
                 "- Recommended first command: fix the `!` checks above, then rerun `ripr doctor`"
+                    .to_string(),
+            ],
+            Self::NoAnalyzableSource => vec![
+                "- Recommended first command: none for this root; ripr analyzes Rust, plus TypeScript/JavaScript and Python as previews, so run it in a project in one of those languages (or pass `--root` to one)"
                     .to_string(),
             ],
             Self::DamagedRefs => vec![
@@ -419,26 +477,36 @@ impl DoctorFirstCommand {
                     Ok(resolved) => doctor_command_root_display(root, &resolved),
                     Err(_) => absolute_doctor_root_display(root),
                 };
+                let bound_arg = bound.clone().ok();
                 let bash = bound.and_then(|bound| {
                     let bash = crate::domain::whole_repo_pilot_command(&shell_arg(&bound));
                     require_single_line_command(&bash).map(|()| bash)
                 });
                 match bash {
                     Ok(bash) => {
+                        // #16959: the first-commit route is the one shared
+                        // with `ripr check` and `ripr pilot`.
+                        let check = crate::domain::unborn_first_commit_check_command(
+                            &shell_arg(bound_arg.as_deref().unwrap_or(".")),
+                        );
+                        let route = crate::domain::unborn_first_commit_route(&check);
                         let mut lines = vec![format!(
                             "- Recommended first command: this repository has no commits yet, \
-                             so `ripr check` has no base to diff; commit once first (then \
-                             `ripr check` analyzes your branch and uncommitted edits), \
-                             or explore the repository without Git history: `{bash}`"
+                             so `ripr check` has no base to diff; {route}; or, without Git \
+                             history, explore the repository: `{bash}`"
                         )];
                         if let crate::output::markdown::PowershellForm::Translated(powershell) =
                             crate::output::markdown::powershell_form(&bash)
                         {
+                            let ps_check = match crate::output::markdown::powershell_form(&check) {
+                                crate::output::markdown::PowershellForm::Translated(ps) => ps,
+                                _ => check.clone(),
+                            };
+                            let ps_route = crate::domain::unborn_first_commit_route(&ps_check);
                             lines.push(format!(
                                 "- Recommended first command (PowerShell): this repository has \
-                                 no commits yet, so `ripr check` has no base to diff; commit \
-                                 once first (then `ripr check` analyzes \
-                                 uncommitted edits), or explore the repository without Git history: `{powershell}`"
+                                 no commits yet, so `ripr check` has no base to diff; {ps_route}; or, without \
+                                 Git history, explore the repository: `{powershell}`"
                             ));
                         }
                         lines
@@ -1553,7 +1621,8 @@ pub(crate) fn doctor_recovery_for_first_command(
         | DoctorFirstCommand::NoDefaultBase
         | DoctorFirstCommand::SavedDiff
         | DoctorFirstCommand::Worktree
-        | DoctorFirstCommand::DefaultCheck => return None,
+        | DoctorFirstCommand::DefaultCheck
+        | DoctorFirstCommand::NoAnalyzableSource => return None,
     };
     Some(NextActionDoctorRecovery {
         check_name,
@@ -1615,6 +1684,11 @@ pub(crate) fn canonical_next_action_for_doctor(
     };
     select_canonical_next_action(&input).map(Some)
 }
+
+/// The safe-next-action line for a root with no source ripr analyzes
+/// (#17269): there is no first command to run, so the run-first line would
+/// contradict the recommendation below it.
+pub(crate) const SAFE_NEXT_ACTION_NO_ANALYZABLE_SOURCE_LINE: &str = "- Safe next action: none at this root; it holds no source ripr analyzes (see the recommendation below)";
 
 /// The `- Safe next action:` line when the first command is runnable.
 pub(crate) const SAFE_NEXT_ACTION_RUN_FIRST_LINE: &str = "- Safe next action: run the recommended first command below; it produces the evidence the packet is composed from";
@@ -1684,8 +1758,10 @@ pub(crate) enum RustToolchainScope {
 /// already includes Python auto-enablement from `config::load_for_root`. The
 /// rule stays fail-closed for Rust:
 ///
-/// - an unloadable config keeps the checks required (the config check
-///   already fails the report, and nothing proves Rust is out of scope);
+/// - an unloadable config falls back to detection (#16957): Rust stays
+///   required when Rust is detected, a manifest is found, or nothing is
+///   detected; a root detected only as another language puts Rust out of
+///   scope, so the config failure is the first problem reported;
 /// - Rust absent from the effective enabled set puts it out of scope;
 /// - detected Rust markers keep the checks required, so a Rust root without
 ///   `Cargo.toml` still fails;
@@ -1708,7 +1784,19 @@ pub(crate) fn rust_toolchain_scope(
     cargo_manifest_found: bool,
 ) -> RustToolchainScope {
     let Ok(config) = config else {
-        return RustToolchainScope::Required;
+        // #16957: the config could not be read, so enablement is unknown, but
+        // detection still speaks. Markers for another language with no Rust
+        // marker and no Cargo.toml mean the root is that language's project;
+        // demanding `cargo init` there would bury the config error. With
+        // nothing detected, or Rust detected, nothing proves Rust out of scope.
+        if cargo_manifest_found || detected.is_empty() || detected.contains(&LanguageId::Rust) {
+            return RustToolchainScope::Required;
+        }
+        let names: Vec<&str> = detected.iter().map(|language| language.as_str()).collect();
+        return RustToolchainScope::NotInScope(format!(
+            "ripr.toml could not be read, and Rust is not detected at this root (no Cargo.toml or .rs files); detected: {}",
+            names.join(", ")
+        ));
     };
     let enabled = config.languages().enabled();
     if !enabled.contains(&LanguageId::Rust) {
@@ -1729,6 +1817,50 @@ pub(crate) fn rust_toolchain_scope(
     RustToolchainScope::NotInScope(format!(
         "Rust not detected at this root (no Cargo.toml or .rs files); in scope: {}",
         others.join(", ")
+    ))
+}
+
+/// A root with no `Cargo.toml`, no detected language and only source in
+/// languages ripr does not analyze (a Go or Java repository) is not a Rust
+/// project. Demanding `cargo init` there, and saying no check can run, is
+/// false: `ripr check` runs and reports that source as not analyzed (#17269).
+/// The walk runs only on that narrow path, so other roots pay nothing. A
+/// `ripr.toml` whose `[languages] enabled` names Rust is the user's stated
+/// intent, so the Cargo requirement stays.
+fn only_unanalyzed_source_scope(
+    root: &Path,
+    config: &Result<RiprConfig, String>,
+    detected: &[LanguageId],
+    cargo_manifest_found: bool,
+    scope: RustToolchainScope,
+) -> RustToolchainScope {
+    if scope != RustToolchainScope::Required || cargo_manifest_found || !detected.is_empty() {
+        return scope;
+    }
+    if config.as_ref().is_ok_and(|config| {
+        config.languages_enabled_explicit
+            && config.languages().enabled().contains(&LanguageId::Rust)
+    }) {
+        return scope;
+    }
+    // Language detection reads shallow markers; a Rust or preview-language
+    // file deeper in the tree is still analyzed, so it keeps the scope.
+    if crate::analysis::workspace_has_rust_source(root)
+        || !crate::analysis::workspace_preview_language_files(root).is_empty()
+    {
+        return scope;
+    }
+    let unanalyzed = crate::analysis::workspace_unanalyzed_source_languages(root);
+    if unanalyzed.is_empty() {
+        return scope;
+    }
+    let found = unanalyzed
+        .iter()
+        .map(|(language, count)| format!("{language} ({count} file(s))"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    RustToolchainScope::NotInScope(format!(
+        "Rust not detected at this root (no Cargo.toml or .rs files); {ONLY_UNANALYZED_SOURCE_MARK}: {found}"
     ))
 }
 
@@ -2037,10 +2169,63 @@ fn path_under_root(root: &Path, path: &Path) -> PathBuf {
         .unwrap_or(path)
 }
 
-fn cargo_toml_evidence(root: &Path, found: CargoTomlFound) -> String {
+/// The located manifest's path, whichever way doctor found it.
+fn cargo_toml_manifest(found: &CargoTomlFound) -> &Path {
+    match found {
+        CargoTomlFound::AtSelectedRoot(manifest)
+        | CargoTomlFound::Ancestor { manifest, .. }
+        | CargoTomlFound::Nested { manifest, .. } => manifest,
+    }
+}
+
+/// Fail evidence for a located Cargo.toml that cannot be read or is not valid
+/// TOML (#17036), or `None` when it parses. Reads through the same bounded
+/// metadata reader as the workspace probe.
+fn cargo_toml_parse_failure(root: &Path, found: &CargoTomlFound) -> Option<String> {
+    let manifest = cargo_toml_manifest(found);
+    // The same "found at ... via ... root" wording the passing check uses.
+    let found_at = cargo_toml_evidence(root, found);
+    let contents = match crate::bounded_input::read_metadata_toml(manifest) {
+        Ok(contents) => contents,
+        Err(error) => {
+            return Some(format!(
+                "{found_at} but it could not be read: {error}; make it a readable UTF-8 file (check permissions, encoding and size), then run `ripr doctor` again"
+            ));
+        }
+    };
+    let error = toml::from_str::<toml::Value>(&contents).err()?;
+    let cause = error.message().trim().replace('\n', " ");
+    let line = error.span().map(|span| {
+        contents
+            .bytes()
+            .take(span.start)
+            .filter(|byte| *byte == b'\n')
+            .count()
+            + 1
+    });
+    // Bound to the located manifest: from the selected root, a bare
+    // `cargo metadata` does not look down into a nested manifest. The path is
+    // made absolute like every other printed command root, so it still names
+    // this manifest when pasted from another directory.
+    let metadata = format!(
+        "cargo metadata --no-deps --manifest-path {}",
+        crate::agent::loop_commands::shell_arg(&crate::agent::loop_commands::bound_root(
+            &manifest.to_string_lossy()
+        ))
+    );
+    let (location, target) = match line {
+        Some(line) => (format!(" (line {line})"), "at that line"),
+        None => (String::new(), "in that file"),
+    };
+    Some(format!(
+        "{found_at} but it is not valid TOML{location}: {cause}; correct the TOML {target} (run `{metadata}` for Cargo's own error), then run `ripr doctor` again"
+    ))
+}
+
+fn cargo_toml_evidence(root: &Path, found: &CargoTomlFound) -> String {
     match found {
         CargoTomlFound::AtSelectedRoot(manifest) => {
-            format!("Cargo.toml found at {}", human_path(&manifest))
+            format!("Cargo.toml found at {}", human_path(manifest))
         }
         CargoTomlFound::Ancestor {
             manifest,
@@ -2050,11 +2235,11 @@ fn cargo_toml_evidence(root: &Path, found: CargoTomlFound) -> String {
             manifest,
             workspace,
         } => {
-            let kind = if workspace { "workspace" } else { "package" };
+            let kind = if *workspace { "workspace" } else { "package" };
             let project = manifest.parent().unwrap_or(root);
             format!(
                 "Cargo.toml found at {} via {kind} root {}",
-                human_path(&path_under_root(root, &manifest)),
+                human_path(&path_under_root(root, manifest)),
                 human_path(&path_under_root(root, project))
             )
         }
@@ -2082,6 +2267,8 @@ fn evaluate_doctor_core_with_probe_for_profile(
         Err(failure) => Err(failure.human_display(root, cfg!(windows))),
     };
     let rust_scope = rust_toolchain_scope(&config_human, detected, located.is_some());
+    let rust_scope =
+        only_unanalyzed_source_scope(root, &config_human, detected, located.is_some(), rust_scope);
     let root_started = std::time::Instant::now();
     let root_path = DoctorRootPath::classify(root);
     let (root_status, root_evidence) = root_path.root_directory_evidence(root);
@@ -2099,11 +2286,17 @@ fn evaluate_doctor_core_with_probe_for_profile(
         // fail only `root_directory` and skip here like the tool checks.
         report.add_skipped_check("cargo_toml", format!("Cargo.toml check skipped: {reason}"));
     } else if let Some(found) = located {
-        report.add_check(
-            "cargo_toml",
-            DoctorStatus::Pass,
-            Some(cargo_toml_evidence(root, found)),
-        );
+        // #17036: finding the file is not enough. `check`, `pilot` and
+        // `repair` all stop on a manifest that does not parse, so doctor must
+        // not report it as a passing setup.
+        match cargo_toml_parse_failure(root, &found) {
+            Some(evidence) => report.add_check("cargo_toml", DoctorStatus::Fail, Some(evidence)),
+            None => report.add_check(
+                "cargo_toml",
+                DoctorStatus::Pass,
+                Some(cargo_toml_evidence(root, &found)),
+            ),
+        }
     } else {
         report.add_check(
             "cargo_toml",
@@ -2133,10 +2326,11 @@ fn evaluate_doctor_core_with_probe_for_profile(
                 match crate::analysis::probe_head_ref_state(root, Some(DOCTOR_TOOL_TIMEOUT)) {
                     crate::analysis::HeadRefState::Unborn => report.add_advisory_check(
                         "git_head",
-                        "this repository has no commits yet (unborn HEAD); `ripr check` has \
-                         no base to diff — commit once first, then analyze uncommitted edits \
-                         with `ripr check`"
-                            .to_string(),
+                        format!(
+                            "this repository has no commits yet (unborn HEAD); `ripr check` has \
+                             no base to diff — {}",
+                            doctor_unborn_first_commit_route(root)
+                        ),
                     ),
                     crate::analysis::HeadRefState::Unreadable(message) => {
                         report.add_check("git_head", DoctorStatus::Fail, Some(message));
@@ -2189,7 +2383,15 @@ fn evaluate_doctor_core_with_probe_for_profile(
             Some(WorkTreeProbe::Outside) => report.add_check(
                 "git_repository",
                 DoctorStatus::Fail,
-                Some(outside_work_tree_evidence(root, output_refusal.is_some())),
+                Some(outside_work_tree_evidence(
+                    root,
+                    output_refusal.is_some(),
+                    matches!(
+                        &rust_scope,
+                        RustToolchainScope::NotInScope(reason)
+                            if reason.contains(ONLY_UNANALYZED_SOURCE_MARK)
+                    ),
+                )),
             ),
             Some(WorkTreeProbe::Bare) => report.add_check(
                 "git_repository",

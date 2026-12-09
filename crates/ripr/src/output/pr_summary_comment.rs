@@ -12,6 +12,7 @@
 //! block merging.
 
 use crate::output::ci_summary::gate_verdict::GateVerdict;
+use crate::output::review_comments::digest::ReviewDigest;
 use serde_json::{Value, json};
 
 /// First line of the comment. Only a comment posted by the workflow's own
@@ -62,30 +63,12 @@ pub(crate) fn summary_request(
     run_url: &str,
     gate: &GateState,
 ) -> Option<SummaryRequest> {
-    let rows = guidance
-        .get("comments")
-        .and_then(Value::as_array)
-        .map_or(&[][..], Vec::as_slice);
-    // The producer states summary-only items as a count and as a top-level
-    // array; trust the larger so a missing count is never a false clean.
-    let counted = guidance["summary"]["summary_only"].as_u64().unwrap_or(0);
-    let listed = guidance
-        .get("summary_only")
-        .and_then(Value::as_array)
-        .map_or(0, |items| items.len() as u64);
-    let summary_only = counted.max(listed);
+    let digest = ReviewDigest::read(guidance);
     let existing = existing_summary_id(pages);
-    let incomplete = !analysis_complete(guidance);
-    // A failing gate is news on its own, even with no finding rows.
-    if rows.is_empty()
-        && summary_only == 0
-        && !incomplete
-        && existing.is_none()
-        && gate.verdict.is_none()
-    {
+    if digest.is_clean() && existing.is_none() && gate.verdict.is_none() {
         return None;
     }
-    let body = render_body(rows, summary_only, incomplete, head_sha, run_url, gate);
+    let body = render_body(&digest, head_sha, run_url, gate);
     Some(match existing {
         Some(id) => SummaryRequest {
             method: "PATCH",
@@ -102,9 +85,34 @@ pub(crate) fn summary_request(
     })
 }
 
-/// Missing or false `analysis_complete` is not a clean result.
-fn analysis_complete(guidance: &Value) -> bool {
-    guidance["analysis_outcome"]["analysis_complete"].as_bool() == Some(true)
+/// A mismatch between the asserted pull-request head and the head the guidance
+/// producer resolved. Revision names and abbreviated recorded values are not
+/// evidence of a mismatch: the caller may pass an abbreviated SHA, but the
+/// producer's resolved value must be full before a prefix comparison means
+/// anything. This mirrors `pr-ledger record`'s subject-identity rule.
+pub(crate) fn head_identity_mismatch(guidance: &Value, head_sha: &str) -> Option<String> {
+    let recorded = guidance
+        .pointer("/run_receipt/head_sha")
+        .and_then(Value::as_str)
+        .filter(|value| is_full_sha(value))
+        .or_else(|| guidance.get("head").and_then(Value::as_str))?;
+    if !is_comparable_revision(head_sha) || !is_full_sha(recorded) {
+        return None;
+    }
+    if recorded[..head_sha.len()].eq_ignore_ascii_case(head_sha) {
+        return None;
+    }
+    Some(format!(
+        "pr identity mismatch: pr-comments summary received --head-sha `{head_sha}`, but the guidance producer subject resolved head `{recorded}`; regenerate review-comments for the pull request head or pass its actual --head-sha, then rerun"
+    ))
+}
+
+fn is_full_sha(value: &str) -> bool {
+    value.len() == 40 && value.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+fn is_comparable_revision(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 40 && value.chars().all(|c| c.is_ascii_hexdigit())
 }
 
 /// Id of the first marked comment the workflow bot posted.
@@ -129,9 +137,7 @@ fn existing_summary_id(pages: &Value) -> Option<u64> {
 }
 
 fn render_body(
-    rows: &[Value],
-    summary_only: u64,
-    incomplete: bool,
+    digest: &ReviewDigest<'_>,
     head_sha: &str,
     run_url: &str,
     gate: &GateState,
@@ -141,26 +147,22 @@ fn render_body(
         body.push_str(&verdict.comment_line(code));
         body.push_str("\n\n");
     }
-    if rows.is_empty() && summary_only == 0 {
-        if incomplete {
-            body.push_str(
-                "The analysis did not complete for this revision, so this is not a clean result. See the full report.\n",
-            );
-        } else {
-            body.push_str(
-                "RIPR found no weak-evidence spots in this revision (static, advisory; not a statement that the tests are sufficient).\n",
-            );
-        }
-    } else {
-        let total = rows.len() as u64 + summary_only;
+    let rows = &digest.changed;
+    let total = rows.len();
+    for note in digest.notes() {
+        body.push_str(&format!("{note}\n\n"));
+    }
+    if let Some(row) = digest.limited.first() {
+        body.push_str(&format!("Changed-line findings requiring manual review: {}. First: {} — {}. Inspect the changed behavior and its tests in the diff check report.\n\n", digest.limited.len(), code(&format!("{}:{}", text(&row["file"]), row["line"])), code(&crate::output::review_comments::digest::limitation_label(row))));
+    }
+    if digest.is_clean() {
+        body.push_str("RIPR found no weak-evidence spots in this revision (static, advisory; not a statement that the tests are sufficient).\n");
+    }
+    if !rows.is_empty() {
         body.push_str(&format!(
-            "{total} changed-behavior spot(s) where the tests may not notice a wrong result. Findings on changed lines also appear as check annotations in the Files tab.\n\n"
+            "{total} changed-behavior spot(s) where the tests may not notice a wrong result.\n\n"
         ));
-        if rows.is_empty() {
-            body.push_str("The items are in the full report.\n");
-        } else {
-            body.push_str("| Where | Behavior | Missing check |\n| --- | --- | --- |\n");
-        }
+        body.push_str("| Where | Behavior | Missing check |\n| --- | --- | --- |\n");
         for row in rows.iter().take(MAX_ROWS) {
             let place = format!(
                 "{}:{}",
@@ -178,7 +180,7 @@ fn render_body(
                 code(discriminator)
             ));
         }
-        let hidden = total.saturating_sub(MAX_ROWS.min(rows.len()) as u64);
+        let hidden = total.saturating_sub(MAX_ROWS);
         if hidden > 0 {
             body.push_str(&format!("\n…and {hidden} more in the full report.\n"));
         }

@@ -247,16 +247,7 @@ pub(super) fn outcome(args: &[String]) -> Result<(), String> {
         output::outcome::display_path(&options.before),
         output::outcome::display_path(&options.after),
     )?;
-    // Disclose on stderr (machine JSON output on stdout is unchanged) what
-    // can actually be said about the two snapshots' provenance, so a user who
-    // did not read the help knows what the movement report assumes. See
-    // #1942; the line used to assert unconditionally that the artifacts carry
-    // no head SHA, which is false for any snapshot written through the
-    // artifact-identity path.
-    eprintln!(
-        "{}",
-        output::outcome::head_provenance_disclosure(&before_json, &after_json)
-    );
+    eprintln!("{}", report.head_provenance_disclosure());
     let rendered = match options.format {
         OutcomeFormat::Markdown => output::outcome::render_targeted_test_outcome_md(&report),
         OutcomeFormat::Json => output::outcome::render_targeted_test_outcome_json(&report)?,
@@ -2644,18 +2635,34 @@ fn sanitize_ref_for_path(value: &str) -> String {
     }
 }
 
-/// Whether a `-`-prefixed positional token is a `file:line` selector rather
-/// than a mistyped flag.
-///
-/// Only consulted for tokens beginning with `-`, so a `probe:...` finding id
-/// cannot reach here and is not checked — the caller's short-circuit already
-/// accepts every non-`-` token. `app/selector.rs::selector_matches_file_line`
-/// splits on the last `:` and imposes no constraint on the path, so the file
-/// part may legitimately begin with `-`; only the line part must be numeric.
-fn is_dash_prefixed_file_line_selector(value: &str) -> bool {
-    value.rsplit_once(':').is_some_and(|(file, line)| {
-        !file.is_empty() && !line.is_empty() && line.bytes().all(|byte| byte.is_ascii_digit())
-    })
+/// A flag-shaped token can still name a file such as `-generated.rs:42`.
+fn is_finding_selector_argument(value: &str) -> bool {
+    !value.starts_with('-')
+        || value.rsplit_once(':').is_some_and(|(file, line)| {
+            !file.is_empty() && !line.is_empty() && line.bytes().all(|byte| byte.is_ascii_digit())
+        })
+}
+
+fn take_flagged_finding_selector(
+    command: &str,
+    args: &[String],
+    i: &mut usize,
+    selector: &mut Option<String>,
+) -> Result<(), String> {
+    let flag = &args[*i];
+    if selector.is_some() {
+        return Err(crate::cli::usage_refusal::conflicting_flags(
+            flag,
+            &format!("ripr {command} takes one finding selector; pass it only once"),
+        ));
+    }
+    *i += 1;
+    let value = expect_value(args, *i, flag)?;
+    if value.trim().is_empty() || !is_finding_selector_argument(value) {
+        return Err(crate::cli::parse::missing_value(flag));
+    }
+    *selector = Some(value.to_string());
+    Ok(())
 }
 
 pub(super) fn explain(args: &[String]) -> Result<(), String> {
@@ -2748,17 +2755,8 @@ pub(super) fn explain(args: &[String]) -> Result<(), String> {
                 help::print_explain_help();
                 return Ok(());
             }
-            // The selector is positional, so a mistyped flag used to be
-            // accepted as one: analysis ran against `--fromm` as if it were a
-            // finding id instead of reporting the typo. A `-` prefix alone
-            // cannot decide that, though — `app/selector.rs` splits `file:line`
-            // on the last `:` and accepts any path, so a file named
-            // `-generated.rs` gives the valid selector `-generated.rs:42`.
-            // Reject a `-`-prefixed token only when it is not selector-shaped.
-            value
-                if selector.is_none()
-                    && (!value.starts_with('-') || is_dash_prefixed_file_line_selector(value)) =>
-            {
+            "--at" => take_flagged_finding_selector("explain", args, &mut i, &mut selector)?,
+            value if selector.is_none() && is_finding_selector_argument(value) => {
                 selector = Some(value.to_string());
             }
             other => return Err(unknown_argument("explain", other)),

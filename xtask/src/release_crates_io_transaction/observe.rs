@@ -64,7 +64,7 @@ impl RegistryRead for HttpsGet {
     }
 }
 
-fn transfer_program() -> Result<PathBuf, String> {
+pub(super) fn transfer_program() -> Result<PathBuf, String> {
     let search = std::env::var_os("PATH").ok_or(TRANSFER_ERROR)?;
     let filename = format!("curl{}", std::env::consts::EXE_SUFFIX);
     std::env::split_paths(&search)
@@ -285,7 +285,10 @@ fn index_says(api: &mut dyn RegistryRead, package: &PackageNode) -> Result<Liste
     })
 }
 
-fn observe_package(api: &mut dyn RegistryRead, package: &PackageNode) -> RegistryObservation {
+pub(super) fn observe_package(
+    api: &mut dyn RegistryRead,
+    package: &PackageNode,
+) -> RegistryObservation {
     let unavailable = |reason: String| RegistryObservation::Unavailable { reason };
     let listed = match (api_says(api, package), index_says(api, package)) {
         (Err(reason), _) | (_, Err(reason)) => return unavailable(reason),

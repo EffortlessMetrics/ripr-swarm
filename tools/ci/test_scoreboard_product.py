@@ -6,10 +6,12 @@ import importlib.util
 import io
 import json
 import os
+import stat
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from unittest import mock
 
@@ -37,6 +39,14 @@ class ScoreboardProduct(unittest.TestCase):
         features = ('[features]\ndefault = ["lang-python", "lang-rust", "lang-typescript"]\n'
                     'lang-python = []\nlang-rust = []\nlang-typescript = []\n')
         source = 'fn main() { println!("current native scoreboard product"); }\n'
+        # Let Cargo resolve the repository's named xtask feature edges. The small
+        # fixture has no external dependencies, so omit dependency feature edges.
+        ci = Path(__file__).resolve().parent
+        manifest = ci.parents[1] / "xtask/Cargo.toml"
+        feature_graph = tomllib.loads(manifest.read_text())["features"]
+        xtask_features = "\n".join(
+            f"{name} = {json.dumps([edge for edge in edges if edge in feature_graph])}"
+            for name, edges in feature_graph.items())
         files = {
             ".gitignore": "target/\n",
             "rust-toolchain.toml": f'[toolchain]\nchannel = "{version}"\n',
@@ -49,8 +59,7 @@ class ScoreboardProduct(unittest.TestCase):
             "crates/ripr/tests/normal_binary.rs":
                 '#[test] fn normal_binary() { assert!(!env!("CARGO_BIN_EXE_ripr").is_empty()); }\n',
             "xtask/Cargo.toml": ('[package]\nname = "xtask"\nversion = "0.1.0"\nedition = "2024"\n'
-                                 '[features]\ndefault = ["automation", "policy", "product"]\n'
-                                 'automation = []\npolicy = []\nproduct = []\n'),
+                                 f'[features]\n{xtask_features}\n'),
             "xtask/src/main.rs": ('fn main() {}\n#[cfg(test)] mod reports { mod dx_scoreboard { mod tests {\n'
                 '#[test] fn a_non_draft_checkout_config_still_produces_a_draft_warm_check_sample() {}\n'
                 'mod consumer_checkout { #[test]\n'
@@ -104,7 +113,9 @@ class ScoreboardProduct(unittest.TestCase):
                                 "--workspace", *extra, "--message-format=json-render-diagnostics")
             path = cls.root / f"target/nextest/ci/build-metrics/{phase}.artifacts.jsonl"
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(result.stdout)
+            subprocess.run([sys.executable, "-IB", str(ci / "dependency-seed.py"), "capture",
+                            "--capture-output", str(path)], input=result.stdout, text=True,
+                           cwd=cls.root, check=True, stdout=subprocess.DEVNULL, timeout=60)
             cls.captures.append(path)
             command = LEASE.PRODUCER[len(cls.captures) - 1]
             path.with_name(phase + ".txt").write_text("native_exit=0\ncommand=" + command + " \n")
@@ -124,6 +135,7 @@ class ScoreboardProduct(unittest.TestCase):
         cls.saved = {path: path.read_bytes() for path in [
             cls.source, cls.harness, cls.private, cls.canonical, cls.lease_path,
             cls.directory / "manifest.json", cls.directory / "state.json", *cls.captures]}
+        cls.saved_modes = {path: stat.S_IMODE(path.stat().st_mode) for path in cls.saved}
         cls.context = cls.root / "target/nextest/ci/run-context.txt"
         cls.selection = cls.context.with_name("list-1.txt")
         cls.context_text = (
@@ -143,13 +155,13 @@ class ScoreboardProduct(unittest.TestCase):
     def setUp(self):
         for path, data in self.saved.items():
             if path.exists():
-                path.chmod(0o700)
+                path.chmod(self.saved_modes[path] | stat.S_IWUSR)
             path.write_bytes(data)
+            path.chmod(self.saved_modes[path])
         for consumer in LEASE.CASES:
             path = self.root / f"target/nextest/ci/build-metrics/scoreboard-product-{consumer}.json"
             path.unlink(missing_ok=True)
             path.with_name(path.name + ".new").unlink(missing_ok=True)
-        self.private.chmod(0o500)
         self.context.write_text(self.context_text)
         self.selection.write_text("".join(LEASE.BINARY + " " + case + "\n"
                                           for case in LEASE.CASES.values()))
@@ -284,7 +296,10 @@ class ScoreboardProduct(unittest.TestCase):
 
     def test_wrong_harness_features_profile_and_package_are_refused(self):
         original = [json.loads(line) for line in self.saved[self.captures[1]].decode().splitlines()]
-        for key, value in (("features", ["automation"]), ("package_id", "foreign"),
+        native = next(row for row in original if row.get("executable") == str(self.harness))
+        for key, value in (("features", native["features"] + ["perl-identity"]),
+                           ("features", [f for f in native["features"] if f != "resident-session"]),
+                           ("features", ["automation"]), ("package_id", "foreign"),
                            ("profile", {**CUSTODY.PROFILE, "test": True, "debuginfo": False}),
                            ("profile", {**CUSTODY.PROFILE, "test": True, "opt_level": "3"})):
             rows = copy.deepcopy(original)
@@ -294,6 +309,53 @@ class ScoreboardProduct(unittest.TestCase):
             with self.assertRaises(ValueError):
                 LEASE.freeze(self.root)
             self.assertFalse(self.lease_path.exists())
+
+    def test_harness_path_must_match_native_target_unit_and_filenames(self):
+        root = self.root
+        debug = root / "target/debug"
+        name = self.harness.name
+        unit = name.removeprefix("xtask-")
+        other = "1" * 16 if unit != "1" * 16 else "2" * 16
+        original = self.saved[self.captures[1]]
+
+        def refuse(path, filenames):
+            rows = [json.loads(line) for line in original.splitlines()]
+            row = next(row for row in rows if row.get("executable") == str(self.harness))
+            row.update(executable=str(path), filenames=list(map(str, filenames)))
+            self.captures[1].write_text("".join(json.dumps(r) + "\n" for r in rows))
+            with self.assertRaisesRegex(ValueError, "foreign scoreboard harness path"):
+                LEASE.harness_artifact(root)
+
+        refuse(self.harness, [self.harness.with_name("adjacent")])
+        for path in (debug / "build/foreign" / unit / "out" / name,
+                     debug / "build/xtask" / other / "out" / name,
+                     debug / "out" / name,
+                     root / "target/foreign/debug/deps" / name,
+                     debug / "deps/xtask-adjacent"):
+            with self.subTest(path=path):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                os.link(self.harness, path)
+                try:
+                    refuse(path, [path])
+                finally:
+                    path.unlink()
+
+        # An otherwise valid unit below a symlinked directory is foreign.
+        with tempfile.TemporaryDirectory() as outside:
+            external = Path(outside)
+            alien = external / ("xtask-" + other)
+            alien.write_bytes(self.saved[self.harness])
+            alien.chmod(0o700)
+            unit_dir = debug / "build/xtask" / other
+            unit_dir.mkdir(parents=True, exist_ok=True)
+            alias = unit_dir / "out"
+            if alias.is_dir():
+                alias.rmdir()  # Empty directory from the mismatched-unit control.
+            alias.symlink_to(external, target_is_directory=True)
+            try:
+                refuse(alias / alien.name, [alias / alien.name])
+            finally:
+                alias.unlink()
 
     def test_native_context_and_selection_cannot_be_missing_or_substituted(self):
         for changed in (self.context_text[:-1], self.context_text.replace("run_id=100", "run_id=101"),

@@ -4253,23 +4253,26 @@ mod tests {
     /// Select the authenticated debug fixture or retain the native Cargo route.
     fn built_ripr_binary() -> Result<String, String> {
         let exe = std::env::current_exe().map_err(|err| format!("resolve test binary: {err}"))?;
-        let profile_dir = exe
-            .parent()
-            .and_then(Path::parent)
-            .ok_or_else(|| "test binary has no profile directory".to_string())?;
-        pilot_binary_for_profile(
-            profile_dir,
+        if !cfg!(debug_assertions) {
+            return build_pilot_ripr();
+        }
+        let debug_target = crate::repo_root()?.join("target/debug");
+        pilot_binary_for_harness(
+            &exe,
+            &debug_target,
             || prepared_debug_pilot_binary(&exe),
-            || build_pilot_ripr(profile_dir),
+            build_pilot_ripr,
         )
     }
 
-    fn pilot_binary_for_profile(
-        profile_dir: &Path,
+    fn pilot_binary_for_harness(
+        exe: &Path,
+        debug_target: &Path,
         prepared: impl FnOnce() -> Result<Option<String>, String>,
         cargo: impl FnOnce() -> Result<String, String>,
     ) -> Result<String, String> {
-        if profile_dir.file_name().is_some_and(|name| name == "debug")
+        // The verifier independently binds the exact executable, bytes, and run.
+        if exe.starts_with(debug_target)
             && let Some(binary) = prepared()?
         {
             return Ok(binary);
@@ -4354,11 +4357,12 @@ mod tests {
         Ok(Some(config))
     }
 
-    fn build_pilot_ripr(profile_dir: &Path) -> Result<String, String> {
+    fn build_pilot_ripr() -> Result<String, String> {
         let root = crate::repo_root()?;
         let manifest = root.join("crates/ripr/Cargo.toml");
         let mut args = [
             "build",
+            "--locked",
             "-q",
             "--manifest-path",
             crate::path_to_utf8(&manifest, "ripr manifest")?,
@@ -4368,10 +4372,7 @@ mod tests {
         ]
         .map(str::to_owned)
         .to_vec();
-        if profile_dir
-            .file_name()
-            .is_some_and(|name| name == "release")
-        {
+        if !cfg!(debug_assertions) {
             args.push("--release".to_owned());
         }
 
@@ -4400,37 +4401,11 @@ mod tests {
                 format!("build ripr for the pilot gate test (instrument failure): {err}")
             })?;
         let expected = manifest.canonicalize().map_err(|err| err.to_string())?;
-        let mut executables = Vec::new();
-        for line in output.lines() {
-            let row: Value = serde_json::from_str(line).map_err(|err| err.to_string())?;
-            if row["reason"] == "compiler-artifact"
-                && row["target"]["kind"] == json!(["bin"])
-                && row["target"]["name"] == "ripr"
-                && row["profile"]["test"] == false
-            {
-                let source = row["manifest_path"]
-                    .as_str()
-                    .ok_or("missing Cargo manifest path")?;
-                if Path::new(source)
-                    .canonicalize()
-                    .map_err(|err| err.to_string())?
-                    == expected
-                {
-                    let path = row["executable"]
-                        .as_str()
-                        .ok_or("missing Cargo executable path")?;
-                    executables.push(path.to_owned());
-                }
-            }
+        let path = crate::reports::dx_scoreboard::cargo_build_executable(&output, &expected)?;
+        if !path.is_file() {
+            return Err(format!("built ripr binary not found at {}", path.display()));
         }
-        match executables.as_slice() {
-            [path] if Path::new(path).is_absolute() && Path::new(path).is_file() => {
-                Ok(path.clone())
-            }
-            _ => Err(format!(
-                "expected one built workspace ripr executable, got {executables:?}"
-            )),
-        }
+        Ok(path.to_string_lossy().into_owned())
     }
 
     #[test]
@@ -4480,36 +4455,36 @@ mod tests {
             cargo_calls.set(cargo_calls.get() + 1);
             Ok("cargo-selected".to_string())
         };
-        assert_eq!(
-            pilot_binary_for_profile(Path::new("target/debug"), prepared, cargo)?,
-            "native-debug"
-        );
-        assert_eq!((prepared_calls.get(), cargo_calls.get()), (1, 0));
-        for profile in ["target/release", "target/custom"] {
+        let debug = Path::new("target/debug");
+        for exe in [
+            "target/debug/deps/xtask-0123456789abcdef",
+            "target/debug/build/xtask/0123456789abcdef/out/xtask-0123456789abcdef",
+        ] {
             assert_eq!(
-                pilot_binary_for_profile(Path::new(profile), prepared, cargo)?,
+                pilot_binary_for_harness(Path::new(exe), debug, prepared, cargo)?,
+                "native-debug"
+            );
+        }
+        assert_eq!((prepared_calls.get(), cargo_calls.get()), (2, 0));
+        for exe in ["target/release/deps/xtask", "target/custom/deps/xtask"] {
+            assert_eq!(
+                pilot_binary_for_harness(Path::new(exe), debug, prepared, cargo)?,
                 "cargo-selected"
             );
         }
-        assert_eq!((prepared_calls.get(), cargo_calls.get()), (1, 2));
+        assert_eq!((prepared_calls.get(), cargo_calls.get()), (2, 2));
+        let exe = debug.join("deps/xtask-0123456789abcdef");
         assert_eq!(
-            pilot_binary_for_profile(Path::new("target/debug"), || Ok(None), cargo)?,
+            pilot_binary_for_harness(&exe, debug, || Ok(None), cargo)?,
             "cargo-selected"
         );
-        let refused = pilot_binary_for_profile(
-            Path::new("target/debug"),
-            || Err("invalid current product".into()),
-            cargo,
-        )
-        .expect_err("invalid configured custody must not fall back to Cargo");
+        let refused =
+            pilot_binary_for_harness(&exe, debug, || Err("invalid current product".into()), cargo)
+                .expect_err("invalid configured custody must not fall back to Cargo");
         assert_eq!(refused, "invalid current product");
         assert_eq!(cargo_calls.get(), 3);
         assert_eq!(
-            pilot_binary_for_profile(
-                Path::new("target/debug"),
-                || Ok(None),
-                || Err("Cargo exit 101".into()),
-            ),
+            pilot_binary_for_harness(&exe, debug, || Ok(None), || Err("Cargo exit 101".into()),),
             Err("Cargo exit 101".into())
         );
         Ok(())

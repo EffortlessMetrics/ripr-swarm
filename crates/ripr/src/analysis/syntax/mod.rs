@@ -6,6 +6,7 @@ pub(crate) mod external_docs;
 mod fn_cfg_gates;
 pub(crate) mod fn_signature;
 pub(crate) mod lexical;
+mod library_modules;
 mod local_assertion_macros;
 mod local_test_macros;
 pub(crate) mod loop_accumulator;
@@ -63,6 +64,7 @@ pub(crate) mod ra;
 pub use adapter::{
     LexicalRustSyntaxAdapter, RaRustSyntaxAdapter, RustSyntaxAdapter, SyntaxNodeFact, TextRange,
 };
+pub(crate) use library_modules::{LibraryModulePath, library_module_paths};
 pub(crate) use local_assertion_macros::{
     LocalMacroCall, MacroArm, local_macro_calls, local_macro_calls_many,
 };
@@ -84,7 +86,7 @@ pub(crate) use name_scope::{
 #[cfg(test)]
 pub(crate) use nesting::nesting_parse_calls;
 pub(crate) use nesting::{
-    block_comment_only_lines, non_code_token_end, parse_clean_source_file,
+    WordHasher, block_comment_only_lines, non_code_token_end, parse_clean_source_file,
     parse_clean_source_file_memoized, rust_nesting_refusal, string_literal_continuation_lines,
 };
 pub(crate) use parent_module_cfg_gate::owner_gated_by_parent_mod_declarations;

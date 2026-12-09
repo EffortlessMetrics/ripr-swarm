@@ -1,12 +1,24 @@
-use super::{assert_growth_with_clock, assert_growth_within, assert_measured_growth};
+use super::Retry::{Capped, Paired};
+use super::{assert_growth_with_clock, assert_growth_within};
 use std::cell::{Cell, RefCell};
 use std::time::Duration;
+
+fn assert_measured_growth(
+    label: &str,
+    small: usize,
+    large: usize,
+    factor: u32,
+    measure: impl FnMut(usize, usize) -> Duration,
+) {
+    super::assert_measured_growth(Capped, label, small, large, factor, measure);
+}
 
 #[test]
 fn dispatcher_runs_both_sizes_with_the_same_calibrated_repetitions() {
     let elapsed = Cell::new(Duration::ZERO);
     let sizes = RefCell::new(Vec::new());
     assert_growth_with_clock(
+        Capped,
         "dispatch",
         1,
         2,
@@ -148,32 +160,46 @@ fn measurement_just_outside_allowance_fails() {
 
 #[test]
 fn inflated_retry_small_samples_cannot_hide_observed_quadratic_growth() -> Result<(), String> {
+    for retry in [Capped, Paired] {
+        check_inflated_retry(retry)?;
+    }
+    Ok(())
+}
+
+fn check_inflated_retry(retry: super::Retry) -> Result<(), String> {
     let mut initial_pairs = 0;
     let mut retry_small = 0;
     let mut retry_large = 0;
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        assert_measured_growth("inflated retry", 1_000, 2_000, 3, |size, repetitions| {
-            assert!(repetitions <= 32);
-            if repetitions == 32 {
-                if size == 1_000 {
-                    retry_small += 1;
-                    Duration::from_nanos(101_406_267)
+        super::assert_measured_growth(
+            retry,
+            "inflated retry",
+            1_000,
+            2_000,
+            3,
+            |size, repetitions| {
+                assert!(repetitions <= 32);
+                if repetitions == 32 {
+                    if size == 1_000 {
+                        retry_small += 1;
+                        Duration::from_nanos(101_406_267)
+                    } else {
+                        retry_large += 1;
+                        Duration::from_nanos(297_208_640)
+                    }
                 } else {
-                    retry_large += 1;
-                    Duration::from_nanos(297_208_640)
+                    if repetitions == 16 && size == 1_000 {
+                        initial_pairs += 1;
+                    }
+                    let nanos = if size == 1_000 {
+                        32_640_922
+                    } else {
+                        135_825_710
+                    };
+                    Duration::from_nanos(nanos * repetitions as u64 / 16)
                 }
-            } else {
-                if repetitions == 16 && size == 1_000 {
-                    initial_pairs += 1;
-                }
-                let nanos = if size == 1_000 {
-                    32_640_922
-                } else {
-                    135_825_710
-                };
-                Duration::from_nanos(nanos * repetitions as u64 / 16)
-            }
-        });
+            },
+        );
     }));
     assert_eq!(initial_pairs, 15);
     assert!(retry_small >= 3);
@@ -222,6 +248,64 @@ fn retry_small_sample_below_floor_cannot_pass() {
         };
         Duration::from_millis(millis)
     });
+}
+
+#[test]
+fn python_extraction_accepts_the_paired_darwin_retry() {
+    // #15483, run 46235940730/job 141270412047 logged batch minima.
+    // Replay those durations as identical pairs; the log does not retain
+    // individual samples. Both sizes must run three times in each batch.
+    let mut samples = Vec::new();
+    super::assert_measured_growth(
+        Paired,
+        "python extraction",
+        2_500,
+        5_000,
+        3,
+        |size, repetitions| {
+            samples.push((size, repetitions));
+            assert!(matches!(size, 2_500 | 5_000));
+            let (small, large) = [
+                (1_151_810_583, 3_458_181_959),
+                (2_515_582_333, 7_292_448_584),
+            ][repetitions - 1];
+            Duration::from_nanos(if size == 2_500 { small } else { large })
+        },
+    );
+    for repetitions in [1, 2] {
+        for size in [2_500, 5_000] {
+            assert_eq!(
+                samples
+                    .iter()
+                    .filter(|&&s| s == (size, repetitions))
+                    .count(),
+                3
+            );
+        }
+    }
+}
+
+#[test]
+#[should_panic(expected = "mismatched retry: growth exceeded")]
+fn paired_retry_keeps_the_large_partner_of_the_fastest_small_sample() {
+    let mut retry_calls = 0;
+    super::assert_measured_growth(Paired, "mismatched retry", 1, 2, 3, |size, repetitions| {
+        if repetitions == 1 {
+            return Duration::from_millis(if size == 1 { 100 } else { 400 });
+        }
+        assert_eq!(repetitions, 2);
+        // Interleaved pairs (200, 800), (500, 550), (500, 550).
+        // Independent minima would manufacture a passing (200, 550).
+        let millis = [200, 800, 550, 500, 500, 550][retry_calls];
+        retry_calls += 1;
+        Duration::from_millis(millis)
+    });
+}
+
+#[test]
+#[should_panic(expected = "paired quadratic: growth exceeded")]
+fn paired_retry_rejects_real_quadratic_work() {
+    Paired.assert_growth_within("paired quadratic", 1_000, 2_000, 3, |n| spin(n * n / 4));
 }
 
 fn spin(units: usize) {

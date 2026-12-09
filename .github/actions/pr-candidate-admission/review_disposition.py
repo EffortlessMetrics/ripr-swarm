@@ -691,10 +691,17 @@ def strip_negated_change(line: str) -> str:
         # resets the clause, so "The Devin thread was a false positive, no code
         # change needed." is resolved work, not a refutation.
         before_clause = before.rsplit(",", 1)[-1]
+        # The pinned no-change declarations describe a clean result or reviewer
+        # availability. Exempt only their complete tails so later defects count.
+        reviewed_tail = after.strip().casefold() in {
+            ". nothing is wrong.",
+            ". gemini isn't available.",
+        }
         if (
             NEGATED_CHANGE_TAIL.match(after)
             and not REFUTES_NEGATION.search(before_clause)
             and not REFUTATION_AFTER.search(after)
+            and (reviewed_tail or not REMAINDER_DEFECT.search(after))
         ):
             return " "
         return match.group(0)
@@ -1648,6 +1655,13 @@ def self_test() -> None:
         ("REVIEW_READY\nNo changes are needed. The report is false.", False),
         ("REVIEW_READY\nNo changes are needed. This statement is untrue.", False),
         ("REVIEW_READY\nNo changes are needed. All green.", True),
+        # #16222: a no-change statement cannot resolve a following live defect.
+        ("SOURCE_REVIEW_READY\nNo code change needed. The suite is incomplete.", False),
+        ("SOURCE_REVIEW_READY\nNo code change needed. The lane is stuck.", False),
+        ("SOURCE_REVIEW_READY\nNo code change needed. The owner is unreadable.", False),
+        ("SOURCE_REVIEW_READY\nNo code change needed. The build is down.", False),
+        ("REVIEW_READY\nNo changes are needed. Nothing is wrong. The build is down.", False),
+        ("REVIEW_READY\nThe repair is complete. No further changes needed.", True),
         # #14355: ordinary prose with a cue word is not a refutation.
         ("REVIEW_READY\nNo changes are needed. Nothing is wrong.", True),
         ("REVIEW_READY\nNo changes are needed. No incorrect claims.", True),

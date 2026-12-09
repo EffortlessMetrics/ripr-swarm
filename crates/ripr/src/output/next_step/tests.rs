@@ -156,6 +156,7 @@ fn complete_ts_finding() -> Finding {
             "typescript_package_confidence: high".to_string(),
             "typescript_verify_command: jest tests/discount.test.ts".to_string(),
             "typescript_oracle_observed: applyDiscount(100, 100)".to_string(),
+            "typescript_repair_witness: applyDiscount = applyDiscount(100, 100)".to_string(),
             "typescript_oracle_expected: 50".to_string(),
             "typescript_oracle_confidence: high".to_string(),
             "typescript_oracle_evidence_ref: tests/discount.test.ts:3".to_string(),
@@ -202,6 +203,7 @@ fn complete_ts_finding() -> Finding {
         observed_sink: None,
         oracle_alignment: None,
         alignment_reason: None,
+        superseded_alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
         base_line: None,
     }
@@ -237,6 +239,7 @@ fn check_output_for(finding: Finding) -> CheckOutput {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -482,4 +485,29 @@ fn next_step_parity_blocked_packet_all_surfaces_disclose() {
         github_out.contains("no actionable repair packet is emitted"),
         "GitHub surface must preserve blocked-case disclosure for incomplete packet.\nGitHub output: {github_out}"
     );
+}
+
+/// #16708: the same complete evidence without the producer's declaration
+/// witness, or with a witness for another call, is not a complete packet.
+#[test]
+fn reconcile_next_step_withholds_tail_without_repair_witness() {
+    for witness in [
+        None,
+        Some("typescript_repair_witness: applyDiscount = applyDiscount(90, 100)"),
+    ] {
+        let mut finding = complete_ts_finding();
+        finding
+            .evidence
+            .retain(|line| !line.starts_with("typescript_repair_witness: "));
+        finding.evidence.extend(witness.map(str::to_string));
+        let step = reconcile_next_step(&finding);
+        assert!(
+            !step.contains("the repair packet is complete (advisory"),
+            "{witness:?}: {step}"
+        );
+        assert!(
+            step.contains("no actionable repair packet is emitted"),
+            "{witness:?}: {step}"
+        );
+    }
 }

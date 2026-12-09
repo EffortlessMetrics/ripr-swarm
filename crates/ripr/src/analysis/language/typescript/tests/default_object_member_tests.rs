@@ -731,3 +731,143 @@ fn overload_signatures_do_not_count_as_a_second_declaration() -> Result<(), Stri
     );
     Ok(())
 }
+
+fn class_with_barrel(
+    label: &str,
+    owner_source: &str,
+    barrel_source: &str,
+    test_source: &str,
+) -> Result<ExposureClass, String> {
+    let root = ts_unique_tempdir(label)?;
+    ts_write_file(&root.join("src/index.ts"), barrel_source)?;
+    ts_write_file(
+        &root.join("src/other.ts"),
+        "export function other(): number {\n  return 1;\n}\n",
+    )?;
+    ts_write_file(&root.join("src/utils.ts"), owner_source)?;
+    ts_write_file(&root.join("tests/utils.test.ts"), test_source)?;
+    let result = TypeScriptAdapter.analyze_diff(
+        &ts_analysis_options(root.clone()),
+        &OraclePolicy::default(),
+        &[changed_with_lines("src/utils.ts", &[CHANGED_LINE])],
+    )?;
+    let _ = std::fs::remove_dir_all(&root);
+    result
+        .findings
+        .into_iter()
+        .find(|finding| {
+            finding
+                .probe
+                .owner
+                .as_ref()
+                .is_some_and(|owner| owner.0.ends_with("::merge"))
+        })
+        .map(|finding| finding.class)
+        .ok_or_else(|| format!("{label}: expected a finding for `merge`"))
+}
+
+#[test]
+fn a_second_binding_through_a_barrel_withholds_beside_a_credited_control() -> Result<(), String> {
+    // #14083 A4: a second binding that names a barrel re-exporting the
+    // owner's module reaches the unsafe sibling exactly as one that names the
+    // module does. Each route is checked with an unsafe sibling (withheld) and
+    // a safe one (credited), so the withholding is the sibling's, not the
+    // barrel's.
+    let unsafe_owner = OWNER.replace(
+        "export default { merge };",
+        "export function extend(): void {\n  exports.default.merge = () => ({ a: 1, b: 5, c: 4 });\n}\n\nexport default { merge, extend };",
+    );
+    let safe_owner = OWNER.replace(
+        "export default { merge };",
+        "export function extend(): void {\n  return;\n}\n\nexport default { merge, extend };",
+    );
+    let star = "export * from './utils';\nexport * from './other';\n";
+    let header = "import { it, expect } from 'vitest';\nimport utils from '../src/utils';\n";
+    for (label, barrel, binding, call) in [
+        (
+            "star-named",
+            star,
+            "import { extend } from '../src/index';",
+            "extend();",
+        ),
+        (
+            "star-directory",
+            star,
+            "import { extend } from '../src';",
+            "extend();",
+        ),
+        (
+            "named-reexport",
+            "export { extend } from './utils';\n",
+            "import { extend } from '../src/index';",
+            "extend();",
+        ),
+        (
+            "import-then-export",
+            "import { extend } from './utils';\nexport { extend };\n",
+            "import { extend } from '../src/index';",
+            "extend();",
+        ),
+        (
+            "namespace",
+            star,
+            "import * as lib from '../src/index';",
+            "lib.extend();",
+        ),
+        (
+            "namespace-reexport",
+            "export * as u from './utils';\n",
+            "import { u } from '../src/index';",
+            "u.extend();",
+        ),
+        (
+            "require",
+            star,
+            "const lib = require('../src/index');",
+            "lib.extend();",
+        ),
+        (
+            "dynamic-load",
+            star,
+            "",
+            "require('../src/index').extend();",
+        ),
+    ] {
+        let test = format!("{header}{binding}\n\nit('merges', () => {{\n  {call}\n{CALL}\n}});\n");
+        assert_ne!(
+            class_with_barrel(&format!("{label}-unsafe"), &unsafe_owner, barrel, &test)?,
+            ExposureClass::Exposed,
+            "{label}"
+        );
+        assert_eq!(
+            class_with_barrel(&format!("{label}-safe"), &safe_owner, barrel, &test)?,
+            ExposureClass::Exposed,
+            "{label} control"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_barrel_name_from_another_module_is_not_a_second_binding() -> Result<(), String> {
+    // A named import binds one name: `other` comes from `src/other`, so the
+    // barrel's `export * from './utils'` does not make it a binding of the
+    // owner's module.
+    let unsafe_owner = OWNER.replace(
+        "export default { merge };",
+        "export function extend(): void {\n  exports.default.merge = () => ({ a: 1, b: 5, c: 4 });\n}\n\nexport default { merge, extend };",
+    );
+    let test = format!(
+        "import {{ it, expect }} from 'vitest';\nimport utils from '../src/utils';\nimport {{ other }} from '../src/index';\n\nit('merges', () => {{\n  other();\n{CALL}\n}});\n"
+    );
+    assert_eq!(
+        class_with_barrel(
+            "other-name",
+            &unsafe_owner,
+            "export * from './utils';\nexport * from './other';\n",
+            &test,
+        )?,
+        ExposureClass::Exposed
+    );
+    Ok(())
+}

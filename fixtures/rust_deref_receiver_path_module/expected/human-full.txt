@@ -35,7 +35,7 @@ Evidence
   - infection yes: Reachable tests can plausibly activate this changed behavior
   - propagation yes: Complete propagation witness reaches returned value: self.cap * 2 + 1
   - observation no: Related tests were found, but no assertion appears to observe the changed value, error, field, or effect
-  - discriminator no: No assertion found on related tests
+  - discriminator no: Related tests contain assertions, but none is established as observing the changed behavior
   - local flow reaches returned value: self.cap * 2 + 1 (line 12)
   - related test src/lib.rs:32 guard_limit uses strong whole object equality oracle: assert_eq!(Guard(Inner { cap: 3 }).limit(), 7); misses: no established call path to the changed code; linked by name only
   - source assertion argument value 7 at line 33

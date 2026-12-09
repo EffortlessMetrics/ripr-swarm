@@ -25,12 +25,7 @@ fn owner_type_imports_reuse_source_without_reusing_the_name_query() {
     let query = |index: &RustIndex| {
         let context = edge_context(&adjacency, &prefixes, index);
         names.map(|name| {
-            owner_crate_imports_type_name(
-                &context,
-                "Cargo.toml",
-                Path::new("src/lib.rs"),
-                name,
-            )
+            owner_crate_imports_type_name(&context, "Cargo.toml", Path::new("src/lib.rs"), name)
         })
     };
 
@@ -64,7 +59,11 @@ fn owner_type_imports_reuse_source_without_reusing_the_name_query() {
 
     drop(scope);
     assert_eq!(query(&index), changed_answers);
-    assert_eq!(computations(), 2 + names.len(), "outside a scope recomputes");
+    assert_eq!(
+        computations(),
+        2 + names.len(),
+        "outside a scope recomputes"
+    );
     let _next_scope = crate::analysis::syntax::run_memo::enter();
     reset_computations();
     assert_eq!(query(&index), changed_answers);
@@ -124,7 +123,11 @@ fn test_root_binding_reuses_source_with_fresh_name_and_body_checks() {
     ));
     with_source(&mut index, "tests/check.rs", "include!(\"unknown.rs\");\n");
     assert_eq!(query(&index), [false; 4]);
-    assert_eq!(computations(), 2, "root and splice refusals precede stripping");
+    assert_eq!(
+        computations(),
+        2,
+        "root and splice refusals precede stripping"
+    );
 
     drop(scope);
     with_source(&mut index, "tests/check.rs", SOURCE);
@@ -167,7 +170,11 @@ fn imported_library_prefix_reuses_source_with_fresh_entry_and_body_checks() {
     for _ in 0..3 {
         assert_eq!(query(&index), eager);
     }
-    assert_eq!(computations(), 1, "the actual prefix owner shares its strip");
+    assert_eq!(
+        computations(),
+        1,
+        "the actual prefix owner shares its strip"
+    );
     let mut rebound = observed.clone();
     rebound.body = "let fixture = (); assert_eq!(score(), 1);".into();
     assert!(!imported_own_crate_prefix_is_bound_to_the_library(
@@ -178,9 +185,17 @@ fn imported_library_prefix_reuses_source_with_fresh_entry_and_body_checks() {
     let changed = SOURCE.replace("// mod fixture {}", "mod fixture {}");
     with_source(&mut index, "tests/check.rs", &changed);
     assert_eq!(query(&index), [false, false]);
-    assert_eq!(computations(), 2, "the same path with new bytes is rescanned");
+    assert_eq!(
+        computations(),
+        2,
+        "the same path with new bytes is rescanned"
+    );
     index.root_library_name = Some("another_library".to_string());
-    assert_eq!(query(&index), eager, "a different library keeps its own route");
+    assert_eq!(
+        query(&index),
+        eager,
+        "a different library keeps its own route"
+    );
     assert_eq!(computations(), 2, "an unused library prefix needs no strip");
 
     drop(scope);
@@ -189,5 +204,9 @@ fn imported_library_prefix_reuses_source_with_fresh_entry_and_body_checks() {
     reset_computations();
     assert_eq!(query(&index), eager);
     assert_eq!(query(&index), eager);
-    assert_eq!(computations(), 2, "outside the scope each owner call strips");
+    assert_eq!(
+        computations(),
+        2,
+        "outside the scope each owner call strips"
+    );
 }

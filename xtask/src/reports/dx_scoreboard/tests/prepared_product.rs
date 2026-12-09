@@ -27,14 +27,18 @@ fn prepared() -> Result<Option<String>, String> {
         return Ok(None);
     }
     let consumer = match std::env::var("NEXTEST_TEST_NAME").as_deref() {
-        Ok(concat!(
-            "reports::dx_scoreboard::tests::consumer_checkout::",
-            "measured_consumers_use_the_private_pin_and_preserve_the_cached_source"
-        )) => "private-pin",
-        Ok(concat!(
-            "reports::dx_scoreboard::tests::",
-            "a_non_draft_checkout_config_still_produces_a_draft_warm_check_sample"
-        )) => "draft-mode",
+        Ok(
+            concat!(
+                "reports::dx_scoreboard::tests::consumer_checkout::",
+                "measured_consumers_use_the_private_pin_and_preserve_the_cached_source"
+            ),
+        ) => "private-pin",
+        Ok(
+            concat!(
+                "reports::dx_scoreboard::tests::",
+                "a_non_draft_checkout_config_still_produces_a_draft_warm_check_sample"
+            ),
+        ) => "draft-mode",
         _ => return Ok(None),
     };
     let root = crate::repo_root()?;
@@ -82,9 +86,10 @@ fn missing_product_uses_cargo_and_refused_product_never_does() -> Result<(), Str
         "native-selected"
     );
     assert_eq!(calls.get(), 1);
-    let failure = select_with(Err("stale current source".into()), cargo)
-        .expect_err("a refused current lease must not silently use Cargo");
-    assert_eq!(failure, "stale current source");
+    assert_eq!(
+        select_with(Err("stale current source".into()), cargo),
+        Err("stale current source".into())
+    );
     assert_eq!(calls.get(), 1);
     assert_eq!(
         select_with(Ok(None), || Err("Cargo exit 101".into())),
@@ -111,7 +116,7 @@ fn native_scoreboard_product_controls_preserve_source_and_scope() -> Result<(), 
         Duration::from_mins(2),
         "native scoreboard product controls",
     )?;
-    assert!(output.contains("Ran 15 tests in"), "{output}");
+    assert!(output.contains("Ran 16 tests in"), "{output}");
     assert!(output.contains("\nOK\n"), "{output}");
     Ok(())
 }

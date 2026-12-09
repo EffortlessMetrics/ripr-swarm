@@ -123,13 +123,17 @@ def harness_artifact(root):
     package = CUSTODY.tomllib.loads((root / "xtask/Cargo.toml").read_text())["package"]
     require(row.get("package_id") == "path+" + (root / "xtask").as_uri() + "#" + package["version"],
             "foreign scoreboard package")
-    require(row.get("features") == ["automation", "default", "policy", "product"]
+    require(row.get("features") == ["automation", "default", "policy", "product", "resident-session"]
             and json.dumps(row.get("profile"), sort_keys=True) ==
             json.dumps({**CUSTODY.PROFILE, "test": True}, sort_keys=True),
             "unsupported scoreboard harness features or profile")
     path = Path(row.get("executable") or "")
-    require(path.is_absolute() and path.parent == root / "target/debug/deps"
-            and path.name.startswith("xtask-") and row.get("filenames") == [str(path)],
+    unit = path.name.removeprefix("xtask-")
+    debug = root / "target/debug"
+    require(re.fullmatch(r"[0-9a-f]{16}", unit) and path.name == "xtask-" + unit
+            and path.parent in (debug / "deps", debug / "build/xtask" / unit / "out")
+            and path.is_absolute() and path.resolve() == path
+            and row["executable"] == str(path) and row.get("filenames") == [str(path)],
             "foreign scoreboard harness path")
     require(path.is_file() and not path.is_symlink() and os.access(path, os.X_OK)
             and 0 < path.stat().st_size <= 1024 * 1024 * 1024,

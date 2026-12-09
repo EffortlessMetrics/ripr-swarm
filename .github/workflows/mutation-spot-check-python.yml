@@ -59,7 +59,7 @@ jobs:
         with:
           # The rust-toolchain.toml pin with its components, installed in one
           # step: adding them to a minimal toolchain later conflicts on cargo-fmt.
-          toolchain: 1.95.0
+          toolchain: 1.100.0
           components: rustfmt, clippy
 
       - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
@@ -148,7 +148,7 @@ jobs:
         with:
           # The rust-toolchain.toml pin with its components, installed in one
           # step: adding them to a minimal toolchain later conflicts on cargo-fmt.
-          toolchain: 1.95.0
+          toolchain: 1.100.0
           components: rustfmt, clippy
 
       - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0

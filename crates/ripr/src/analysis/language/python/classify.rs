@@ -21,7 +21,7 @@ use super::discriminators::{
 use super::dunder_truthiness;
 use super::exception_variant::exception_variant_credits;
 use super::guard_activation;
-use super::imported_call_operator::{IMPORTED_CALL_LIMIT_EVIDENCE, imported_call_credits};
+use super::imported_call_operator::imported_call_credits;
 use super::message_pin;
 use super::module_value::{ModuleConstantEvidence, ModuleEdit, module_constant_evidence};
 use super::no_behavior::{
@@ -37,20 +37,21 @@ use super::probe_shape::{
 };
 use super::related_tests::{
     PythonRelatedCandidate, PythonRelationKind, RelatedCandidateMemo,
-    cross_module_callers_exceed_cap, helper_owner_call_candidates, python_repair_placement,
-    related_test_candidates, related_tests_for_candidates, sort_related_candidates,
-    verify_command_for_test,
+    cross_module_callers_exceed_cap, helper_owner_call_candidates,
+    prefer_candidates_passing_changed_parameters, python_repair_placement, related_test_candidates,
+    related_tests_for_candidates, sort_related_candidates, verify_command_for_test,
 };
 use super::row_miss::{RowMissChange, annotate_row_misses};
 use super::self_container_reader;
 use super::sink_alignment::{
     AlignmentPrep, CreditedAssertion, SinkAlignment, classify_sink_alignment_prepared,
-    enclosing_literal_pair,
+    enclosing_literal_pair, sink_alignment_and_rows,
 };
 use super::static_limits::{
-    LAMBDA_LIMIT_EVIDENCE, PythonStaticLimit, contains_lambda_keyword, cross_module_reach_limit,
-    heuristic_only_relation_limit, implicit_dunder_dispatch_limit, integer_literal_swap,
-    module_object_rebind_limit, static_limit_for_focused_change, unpinned_equality_dunder_limit,
+    IMPORTED_NAME_LIMIT_EVIDENCE, LAMBDA_LIMIT_EVIDENCE, PythonStaticLimit,
+    contains_lambda_keyword, cross_module_reach_limit, heuristic_only_relation_limit,
+    implicit_dunder_dispatch_limit, integer_literal_swap, module_object_rebind_limit,
+    static_limit_for_focused_change, unpinned_equality_dunder_limit,
     unresolved_pytest_fixture_names,
 };
 use super::table_rows::python_unvaried_table_operand;
@@ -178,6 +179,11 @@ pub(super) struct PythonNoBehaviorContext<'a> {
     /// one unshadowed source and named by no other production source
     /// (`exception_variant::imported_raise_class_sole_site`, #15356).
     pub(super) imported_raise_class_sole_site: bool,
+    /// The changed line raises a class its module imports plainly, and the
+    /// workspace scan found that class bound once in one unshadowed source by
+    /// a class statement over builtin exceptions, never an alias of a builtin
+    /// (`exception_variant::imported_raise_class_distinct`, #15356 residual).
+    pub(super) imported_raise_class_distinct: bool,
     /// This owner's loop header changed in a multi-line diff. Without an
     /// isolated old-body witness, sibling edits cannot borrow oracle credit.
     pub(super) compound_loop_edit: bool,
@@ -384,6 +390,21 @@ fn classify_change_full<'a>(
         return None;
     }
     let owner = owner_for_changed_line(file, line, owners)?;
+    // Equivalent-literal guard (#17255): `x = 0` before `return x * 2`
+    // changed to `return x * 3` returns `0` both ways on every call, so the
+    // edit has no behavior delta and no test could notice it.
+    if let Some(old) = old_line_text
+        && !no_behavior.new_line_in_multiline_string
+        && super::constant_arithmetic::changed_expression_is_equivalent(
+            old,
+            line_text,
+            line,
+            owner,
+            owner_source,
+        )
+    {
+        return None;
+    }
     classify_change_for_owner_with_value_origins(
         ChangeSite {
             file,
@@ -826,6 +847,14 @@ fn classify_change_for_owner_inner<'a>(
     if !module_value.is_empty() || !module_constant.weak_reads.is_empty() || bool_credit.is_some() {
         sort_related_candidates(&mut related_candidates);
     }
+    // #15292: inside a relation-and-strength tie, a test that passes the
+    // changed parameter by keyword leads the rows and the repair placement.
+    prefer_candidates_passing_changed_parameters(
+        &mut related_candidates,
+        owner,
+        line_text,
+        old_line_text,
+    );
     // Match the same first runnable relation the repair-placement producer
     // selects. Strong credit elsewhere already closes the finding.
     let module_read = module_value
@@ -941,7 +970,7 @@ fn classify_change_for_owner_inner<'a>(
             &built_prep
         }
     };
-    let alignment = classify_sink_alignment_prepared(
+    let (alignment, row_alignments) = sink_alignment_and_rows(
         owner,
         line_text,
         old_line_text,
@@ -958,6 +987,7 @@ fn classify_change_for_owner_inner<'a>(
             observed_sink: Some(credit.assertion.gate_text.clone()),
             oracle_alignment: "direct".to_string(),
             alignment_reason: "strong_oracle_observes_changed_exception_variant".to_string(),
+            superseded_alignment_reason: None,
             credited: Some(CreditedAssertion {
                 test_name: credit.test.name.clone(),
                 test_file: credit.test.file.clone(),
@@ -973,6 +1003,7 @@ fn classify_change_for_owner_inner<'a>(
             observed_sink: Some(credit.assertion.text.clone()),
             oracle_alignment: "direct".to_string(),
             alignment_reason: "strong_oracle_observes_module_value".to_string(),
+            superseded_alignment_reason: None,
             credited: Some(CreditedAssertion {
                 test_name: credit.test.name.clone(),
                 test_file: credit.test.file.clone(),
@@ -990,6 +1021,7 @@ fn classify_change_for_owner_inner<'a>(
                 observed_sink: Some(credit.assertion.text.clone()),
                 oracle_alignment: "direct".to_string(),
                 alignment_reason: crate::domain::LIVE_PYTHON_TRUTHINESS_ALIGNMENT.to_string(),
+                superseded_alignment_reason: None,
                 credited: Some(CreditedAssertion {
                     test_name: credit.test.name.clone(),
                     test_file: credit.test.file.clone(),
@@ -1019,6 +1051,7 @@ fn classify_change_for_owner_inner<'a>(
             observed_sink: Some(credit.assertion.text.clone()),
             oracle_alignment: "direct".to_string(),
             alignment_reason: "strong_oracle_observes_removed_type_guard".to_string(),
+            superseded_alignment_reason: None,
             credited: Some(CreditedAssertion {
                 test_name: credit.test.name.clone(),
                 test_file: credit.test.file.clone(),
@@ -1044,6 +1077,7 @@ fn classify_change_for_owner_inner<'a>(
             observed_sink: Some(read.assertion_text.clone()),
             oracle_alignment: "direct".to_string(),
             alignment_reason: "strong_oracle_observes_owner_result_field".to_string(),
+            superseded_alignment_reason: None,
             credited: Some(CreditedAssertion {
                 test_name: read.test_name,
                 test_file: read.test_file,
@@ -1074,6 +1108,7 @@ fn classify_change_for_owner_inner<'a>(
             observed_sink: Some(credit.assertion.text.clone()),
             oracle_alignment: "direct".to_string(),
             alignment_reason: "strong_oracle_observes_property_read".to_string(),
+            superseded_alignment_reason: None,
             credited: Some(CreditedAssertion {
                 test_name: credit.test.name.clone(),
                 test_file: credit.test.file.clone(),
@@ -1162,7 +1197,7 @@ fn classify_change_for_owner_inner<'a>(
     .filter(|limit| {
         module_value.is_empty()
             || (limit.evidence != LAMBDA_LIMIT_EVIDENCE
-                && !(imported_call && limit.evidence == IMPORTED_CALL_LIMIT_EVIDENCE)
+                && !(imported_call && limit.evidence == IMPORTED_NAME_LIMIT_EVIDENCE)
                 && !owner.decorators.iter().any(|decorator| {
                     limit.evidence == format!("static_limit decorator_indirection: `{decorator}`")
                 }))
@@ -1309,6 +1344,32 @@ fn classify_change_for_owner_inner<'a>(
                 owner_source,
                 &related_candidates,
                 &focus,
+            )
+            // A changed numeric literal inside arithmetic over stable
+            // parameters (#16973) differs only for inputs the two
+            // expressions evaluate differently.
+            .or_else(|| {
+                super::constant_arithmetic::python_constant_arithmetic_evidence(
+                    old,
+                    line_text,
+                    line,
+                    owner,
+                    owner_source,
+                    &related_candidates,
+                    &focus,
+                )
+            })
+        })
+        // The rows read only direct owner calls: a helper, the owner passed
+        // as a value, or another call may reach it with an input no row
+        // shows, so either gate holds only when every path is a direct call
+        // (#16973 review). Checked last: it scans the run's tests.
+        .filter(|_| {
+            super::constant_arithmetic::owner_paths_enumerated(
+                owner,
+                owner_source,
+                &related_candidates,
+                (owners, all_tests),
             )
         });
 
@@ -1616,6 +1677,7 @@ fn classify_change_for_owner_inner<'a>(
                         owner_source,
                         &related_candidates,
                         &focus,
+                        no_behavior.imported_raise_class_distinct,
                     )
                 })?
             })
@@ -1782,7 +1844,7 @@ fn classify_change_for_owner_inner<'a>(
     // keeps the abstention.
     let imported_literal_gap = static_limit
         .as_ref()
-        .is_some_and(|limit| limit.evidence == IMPORTED_CALL_LIMIT_EVIDENCE)
+        .is_some_and(|limit| limit.evidence == IMPORTED_NAME_LIMIT_EVIDENCE)
         && old_line_text.is_some_and(|old| integer_literal_swap(old, line_text))
         && !contains_lambda_keyword(line_text)
         && log_evidence.is_none()
@@ -2314,12 +2376,45 @@ fn classify_change_for_owner_inner<'a>(
     // family-relevant assertion, or whose row now shows a different assertion
     // than the strength-only pick, gets a reason the gap ledger never
     // delegates. `oracle_alignment` keeps what the selected assertions show.
+    let family_selection_superseded = if matches!(class, ExposureClass::WeaklyExposed)
+        && (other_family_kind.is_some() || selection_moved)
+    {
+        let strength_only_related = related_tests_for_candidates(&related_candidates, None);
+        let strength_only = classify_sink_alignment_prepared(
+            owner,
+            line_text,
+            old_line_text,
+            &strength_only_related,
+            alignment_prep,
+            guard_entered,
+            literal_pair.as_ref(),
+        );
+        let reason = strength_only.alignment_reason;
+        if reason == "no_strong_oracle"
+            || matches!(
+                reason.as_str(),
+                "no_family_relevant_assertion" | "other_behavior_assertion_passed_over"
+            )
+        {
+            None
+        } else {
+            Some(reason)
+        }
+    } else {
+        None
+    };
     let surfaced_alignment = if !matches!(class, ExposureClass::WeaklyExposed) {
         surfaced_alignment
     } else if other_family_kind.is_some() {
-        surfaced_alignment.with_reason("no_family_relevant_assertion")
+        surfaced_alignment.with_family_selection_reason(
+            "no_family_relevant_assertion",
+            family_selection_superseded.clone(),
+        )
     } else if selection_moved {
-        surfaced_alignment.with_reason("other_behavior_assertion_passed_over")
+        surfaced_alignment.with_family_selection_reason(
+            "other_behavior_assertion_passed_over",
+            family_selection_superseded,
+        )
     } else {
         surfaced_alignment
     };
@@ -2790,6 +2885,8 @@ fn classify_change_for_owner_inner<'a>(
         &class,
         &crate::domain::ConfidenceBasisInputs {
             has_related_test: has_oracle_eligible_relation,
+            has_heuristic_related_test: !has_oracle_eligible_relation
+                && !related_candidates.is_empty(),
             strong_oracle_present,
             boundary_input_matched,
         },
@@ -2799,6 +2896,17 @@ fn classify_change_for_owner_inner<'a>(
         format!("owner: {}", owner.qualified_name),
         format!("owner_kind: {}", owner.kind_label()),
     ];
+    if related.len() > 1 && matches!(class, ExposureClass::Exposed) {
+        if let Some(boundary) = &boundary {
+            evidence.extend(boundary.headline_observers(
+                &related,
+                &row_alignments,
+                &related_candidates,
+            ));
+        } else {
+            surfaced_alignment.append_headline_observers(&related, &row_alignments, &mut evidence);
+        }
+    }
     if !owner.decorators.is_empty() {
         evidence.push(format!("owner_decorators: {}", owner.decorators.join(", ")));
     }
@@ -3171,6 +3279,7 @@ fn classify_change_for_owner_inner<'a>(
         observed_sink: surfaced_alignment.observed_sink,
         oracle_alignment: Some(surfaced_alignment.oracle_alignment),
         alignment_reason: Some(surfaced_alignment.alignment_reason),
+        superseded_alignment_reason: surfaced_alignment.superseded_alignment_reason,
         // Resolved above, before the probe moved into the finding (#3281).
         source_currentness,
         base_line: None,
