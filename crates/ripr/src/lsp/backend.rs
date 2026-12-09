@@ -4450,15 +4450,40 @@ impl Backend {
     /// keeps the interactive refresh. An absent commitment (the file is
     /// outside the committed snapshot, or the snapshot holds no captured
     /// bytes for it) preserves the clean-open skip.
+    ///
+    /// A non-Rust file has no captured digest; its persisted bytes count as
+    /// changed when their timestamps do not clearly predate the committed
+    /// analysis's start (#18070), the same bound non-Rust adoption uses, so
+    /// a file created or rewritten on disk since then gets a refresh instead
+    /// of a lasting "paused" marker.
     fn opened_file_differs_from_committed_snapshot(&self, uri: &Uri) -> bool {
         let committed = self.latest_analysis.lock().ok().and_then(|latest| {
             let snapshot = latest.as_ref()?;
             let relative = super::uri::file_uri_relative_to_root(&snapshot.root, uri)?;
-            let analyzed_digest = snapshot.rust_consumed_sources.digest(&relative);
-            Some((relative, analyzed_digest))
+            if !relative
+                .extension()
+                .is_some_and(|extension| extension == "rs")
+            {
+                let analysis_started = snapshot
+                    .refresh
+                    .duration
+                    .and_then(|duration| snapshot.refresh.generated_at.checked_sub(duration))?;
+                return Some(CommittedOpenCheck::PersistedNonRust {
+                    path: snapshot.root.join(&relative),
+                    analysis_started,
+                });
+            }
+            Some(CommittedOpenCheck::RustConsumed(
+                snapshot.rust_consumed_sources.digest(&relative)?,
+            ))
         });
-        let Some((_relative, Some(analyzed_digest))) = committed else {
-            return false;
+        let analyzed_digest = match committed {
+            Some(CommittedOpenCheck::RustConsumed(digest)) => digest,
+            Some(CommittedOpenCheck::PersistedNonRust {
+                path,
+                analysis_started,
+            }) => return !super::state::persisted_file_predates(&path, analysis_started),
+            None => return false,
         };
         let saved_digest_matches = self
             .quarantine
@@ -10843,6 +10868,16 @@ fn disk_path_may_be_remote(path: &Path) -> bool {
         let _ = path;
         false
     }
+}
+
+/// What a clean `didOpen` compares against the committed snapshot to decide
+/// whether it still needs a refresh (#18070).
+enum CommittedOpenCheck {
+    RustConsumed(String),
+    PersistedNonRust {
+        path: PathBuf,
+        analysis_started: std::time::SystemTime,
+    },
 }
 
 /// The analyzed basis a clean `didOpen` may adopt from the committed snapshot
