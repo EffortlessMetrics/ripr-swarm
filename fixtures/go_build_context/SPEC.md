@@ -17,7 +17,7 @@ With no context the constrained files are separate unresolved alternatives. The 
 
 The answer key names all 13 Go sources. With no context, five are unconstrained and eight are individually unresolved. The Linux/amd64 `fast` context selects 10 and omits three. Adding `cgo` selects 11 and omits two. Windows/arm64 without tags selects seven and omits six. The standalone modern and legacy directives must agree. The bare `linux.go`, tag-only `d_unix.go`, and directive after the package clause carry no build restriction. `native_amd64.s` supplies the assembly implementation and is outside the Go source count.
 
-The malformed architecture, unsupported OS, and duplicate tag are validation subjects for #6398. The current CLI rejects the entire Go configuration table before interpreting any of them.
+The CLI accepts all three valid context declarations and reports the changed Go file as unsupported. A non-string architecture, an unsupported target pair, and a duplicate tag each produce a configuration error before analysis.
 
 ## Must Not
 

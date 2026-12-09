@@ -59,6 +59,9 @@ fn file_limitation(path: &Path, fact: &FileRoleFact) -> Result<AnalysisLimitatio
             LanguageAdapterUnavailable,
             "The Go parser was unavailable.".to_owned(),
         ),
+        Some(RoleLimit::Build(selection)) => {
+            (LanguageScopeUnsupported, selection.description().to_owned())
+        }
         Some(limit) => (
             LanguageScopeUnsupported,
             format!("Go source could not be selected ({limit:?})."),
@@ -82,7 +85,10 @@ enum Snapshot {
     Limited(AnalysisLimitation),
 }
 
-fn snapshot(options: &AnalysisOptions) -> Result<Snapshot, String> {
+fn snapshot(
+    options: &AnalysisOptions,
+    context: Option<&crate::config::GoBuildContext>,
+) -> Result<Snapshot, String> {
     cancellation::checkpoint()?;
     if options.git_candidate.is_some() {
         return Ok(Snapshot::Limited(limitation(
@@ -90,7 +96,7 @@ fn snapshot(options: &AnalysisOptions) -> Result<Snapshot, String> {
             "Go worktree syntax cannot establish the requested immutable Git subject.",
         )?));
     }
-    let observed = workspace::roles(&options.root);
+    let observed = workspace::roles(&options.root, context);
     cancellation::checkpoint()?;
     Ok(match observed {
         Ok(roles) => Snapshot::Roles(roles),
@@ -101,7 +107,7 @@ fn snapshot(options: &AnalysisOptions) -> Result<Snapshot, String> {
     })
 }
 
-impl LanguageAdapter for GoAdapter {
+impl LanguageAdapter for GoAdapter<'_> {
     fn accepts_path(&self, path: &Path) -> bool {
         path.file_name()
             .is_some_and(|name| name.as_encoded_bytes().ends_with(b".go"))
@@ -126,7 +132,7 @@ impl LanguageAdapter for GoAdapter {
         if paths.is_empty() {
             return Ok(result);
         }
-        let roles = match snapshot(options)? {
+        let roles = match snapshot(options, self.0)? {
             Snapshot::Roles(roles) => roles,
             Snapshot::Limited(row) => {
                 result.skipped_files = paths.len();
@@ -170,7 +176,7 @@ impl LanguageAdapter for GoAdapter {
         _: &OraclePolicy,
     ) -> Result<LanguageRepoResult, String> {
         let mut result = LanguageRepoResult::default();
-        match snapshot(options)? {
+        match snapshot(options, self.0)? {
             Snapshot::Limited(row) => result.limitations.push(row),
             Snapshot::Roles(roles) => {
                 let discovered = roles.len();

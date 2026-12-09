@@ -1,29 +1,40 @@
 //! Derive file roles from one bounded observation of the selected root. The
 //! analyzer consumes syntax and package names only. It never invokes Go.
 use super::{
-    parser,
+    build_context, parser,
     role::{self, FileRoleFact, RoleLimit, SourceInput},
 };
 use crate::analysis::{
     cancellation,
     go_package::{self, Input, Ownership, selection::SelectionError},
 };
+use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
 };
 
-const GENERATION: &str = "ripr.go.syntax-role.v1";
+const GENERATION: &str = "ripr.go.syntax-role.build-context.v1";
 const MAX_ENTRIES: usize = 50_000;
 const MAX_SNAPSHOT_BYTES: usize = 16 * 1024 * 1024;
 
-pub(super) fn roles(root: &Path) -> Result<BTreeMap<PathBuf, FileRoleFact>, SelectionError> {
+pub(super) fn roles(
+    root: &Path,
+    context: Option<&crate::config::GoBuildContext>,
+) -> Result<BTreeMap<PathBuf, FileRoleFact>, SelectionError> {
     let files = read_files(root)?;
+    let mut population = Sha256::new();
     let mut observations = BTreeMap::new();
     let mut inputs = BTreeMap::new();
     for (path, bytes) in &files {
         check_cancelled()?;
         let input = if path.ends_with(".go") {
+            // The package resolver consumes only included files. Bind the
+            // bytes of omitted variants too: editing one may admit it later.
+            population.update((path.len() as u64).to_be_bytes());
+            population.update(path.as_bytes());
+            population.update((bytes.len() as u64).to_be_bytes());
+            population.update(bytes);
             let source = if bytes.len() > parser::MAX_BYTES {
                 SourceInput::Truncated
             } else {
@@ -31,6 +42,13 @@ pub(super) fn roles(root: &Path) -> Result<BTreeMap<PathBuf, FileRoleFact>, Sele
             };
             let observation = role::observe(Path::new(path), source, || {
                 cancellation::checkpoint_typed().is_err()
+            });
+            // Apply file participation before resolving package names. Otherwise
+            // a Windows-only declaration can invalidate a Linux package.
+            let observation = observation.and_then(|header| {
+                build_context::select(path, &header, context)
+                    .map(|()| header)
+                    .map_err(|reason| FileRoleFact::unknown(RoleLimit::Build(reason)))
             });
             let input = match &observation {
                 Ok(header) => Input::Source(bytes, Some(header.package_span.clone())),
@@ -43,7 +61,22 @@ pub(super) fn roles(root: &Path) -> Result<BTreeMap<PathBuf, FileRoleFact>, Sele
         };
         inputs.insert(path.as_str(), input);
     }
-    let packages = go_package::resolve(&inputs, GENERATION, MAX_ENTRIES, MAX_SNAPSHOT_BYTES)
+    let generation = match context {
+        Some(context) => format!(
+            "{GENERATION}/{}/{}/{}",
+            context.goos,
+            context.goarch,
+            context
+                .tags
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
+        None => GENERATION.to_owned(),
+    };
+    let generation = format!("{generation}/{:x}", population.finalize());
+    let packages = go_package::resolve(&inputs, &generation, MAX_ENTRIES, MAX_SNAPSHOT_BYTES)
         .map_err(SelectionError::Snapshot)?;
     let mut roles = BTreeMap::new();
     for (path, observation) in observations {
