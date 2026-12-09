@@ -285,6 +285,35 @@ fn comment_paren_in_a_wrapped_list_does_not_close_it_early() -> Result<(), Strin
 }
 
 #[test]
+fn deref_and_comment_led_arguments_keep_their_positions() -> Result<(), String> {
+    // A deref (`*a`) or a comment-led argument is code, not a comment, so
+    // no argument is dropped and none shifts position (a shift would bind
+    // the wrong parameter). One-line and wrapped spellings read the same.
+    for call in [
+        "    let a = &1;\n    unit(*a, /* c */ 2)",
+        "    let a = &1;\n    unit(\n        *a,\n        /* c */ 2,\n    )",
+        "    unit(\n        \"x // y\".len() as u64,\n        2, // tail\n    )",
+    ] {
+        let (names, chain) = hops_above_unit(&[("src/lib.rs", &free_chain(call))])?;
+        assert_eq!(names, ["go", "top"], "{call}: {chain:?}");
+        let go = chain.hops.first().ok_or("go hop")?;
+        assert_eq!(go.arguments.len(), 2, "{call}: {chain:?}");
+        assert_eq!(
+            go.arguments.get(1).map(String::as_str),
+            Some("2"),
+            "{call}: {chain:?}"
+        );
+    }
+    let (_, chain) = hops_above_unit(&[(
+        "src/lib.rs",
+        &free_chain("    let a = &1;\n    unit(*a, /* c */ 2)"),
+    )])?;
+    let go = chain.hops.first().ok_or("go hop")?;
+    assert_eq!(go.arguments, ["*a", "2"], "{chain:?}");
+    Ok(())
+}
+
+#[test]
 fn wrapped_chain_links_two_hops_above_the_callee() -> Result<(), String> {
     let source = "pub fn unit(a: u64, b: u64) -> u64 { a + b }\npub fn mid(x: u64) -> u64 {\n    unit(\n        x,\n        2,\n    )\n}\npub fn go(y: u64) -> u64 {\n    mid(\n        y,\n    )\n}\npub fn top(n: u64) -> u64 {\n    go(\n        n,\n    )\n}\n";
     let (names, chain) = hops_above_unit(&[("src/lib.rs", source)])?;

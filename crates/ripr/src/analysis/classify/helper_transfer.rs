@@ -1111,22 +1111,19 @@ const MAX_CALL_ARGUMENT_LINES: usize = 64;
 fn split_masked_call_arguments(text: &str, open_paren: usize) -> Option<Vec<String>> {
     let masked = crate::analysis::language::mask_rust_comments_and_strings(text);
     let spans = argument_spans(&masked, open_paren)?;
+    let uncommented = crate::analysis::language::mask_rust_comments(text);
     Some(
         spans
             .into_iter()
-            .map(|(start, end)| text[start..end].trim())
-            .filter(|argument| !argument.is_empty() && !is_comment_only(argument))
-            .map(str::to_string)
+            .filter_map(|(start, end)| {
+                // Read the argument back with only its comments blanked:
+                // a literal stays verbatim, a deref (`*a`) is code, and a
+                // span holding only a comment is dropped as empty.
+                let argument = uncommented.get(start..end)?.trim();
+                (!argument.is_empty()).then(|| argument.to_string())
+            })
             .collect(),
     )
-}
-
-/// Whether every non-blank line of `text` starts a line or block comment.
-fn is_comment_only(text: &str) -> bool {
-    text.lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .all(|line| line.starts_with("//") || line.starts_with("/*") || line.starts_with('*'))
 }
 
 /// Byte ranges of the argument texts of the call whose list opens at

@@ -120,9 +120,7 @@ fn unclosed_wrapped_list_does_not_link() -> Result<(), String> {
     // The list never closes (the next item is not part of it), so it is not
     // a call site and the test only shares the owner's file.
     let hops = "fn hop(qty: u32) -> bool {\n    over(\n        qty,\n        2,\n}\n";
-    assert_ne!(
-        relation(hops, TEST_HOP)?.as_deref(),
-        Some("helper_owner_call")
-    );
+    let unclosed = relation(hops, TEST_HOP)?;
+    assert_eq!(unclosed.as_deref(), Some("same_test_file"), "{unclosed:?}");
     Ok(())
 }
