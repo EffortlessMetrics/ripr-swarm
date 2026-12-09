@@ -1870,7 +1870,16 @@ fn classify_change_for_owner_inner<'a>(
     let static_limit = if imported_literal_gap {
         None
     } else {
-        static_limit
+        static_limit.or_else(|| {
+            (matches!(family, ProbeFamily::Predicate)
+                && !alignment.observes()
+                && none_pins.as_ref().is_some_and(|pins| pins.unresolved))
+                .then(|| PythonStaticLimit {
+                    kind: StaticLimitKind::UnsupportedSyntax,
+                    evidence: "static_limit unsupported_syntax: a direct None assertion observes the return, but the predicate path for its literal input could not be evaluated".to_string(),
+                    missing: format!("An existing assertion checks whether `{}` returns None. Static analysis could not determine whether that call returns None on both versions of the predicate.", owner.name),
+                })
+        })
     };
     // An existing exact-list assertion cannot justify prescribing the same
     // assertion again when this bounded path cannot prove unequal values.

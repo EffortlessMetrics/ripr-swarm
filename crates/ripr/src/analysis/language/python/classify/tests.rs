@@ -8053,6 +8053,21 @@ fn direct_none_identity_uses_the_actual_return_or_raise() -> Result<(), String> 
         assert_eq!(finding.class, expected, "{pin}: {finding:?}");
         assert_eq!(finding.related_tests[0].oracle_strength, strength, "{pin}");
     }
+    // CTFd's full validator uses an imported lookup after the first guard.
+    // The direct return pin already exists even when that path is unreadable.
+    let opaque = "from countries import lookup\n\ndef validate(code):\n    if code.strip() == 'x':\n        return\n    if lookup(code) is None:\n        raise ValueError('invalid')\n";
+    let finding = none_identity_case(
+        opaque,
+        4,
+        "    if code.strip() == '':",
+        "assert validate('') is None",
+    )?;
+    assert_eq!(finding.class, ExposureClass::StaticUnknown, "{finding:?}");
+    assert_eq!(
+        finding.static_limit_kind,
+        Some(StaticLimitKind::UnsupportedSyntax)
+    );
+    assert!(finding.repair_placement.is_none());
     Ok(())
 }
 

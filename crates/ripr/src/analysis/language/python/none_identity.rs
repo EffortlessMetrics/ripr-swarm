@@ -15,7 +15,11 @@ use rustpython_parser::ast::{self, Constant, Expr, Mod, Ranged, Stmt};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-pub(super) type Witnesses = BTreeSet<(PathBuf, usize, String)>;
+#[derive(Default)]
+pub(super) struct Witnesses {
+    observed: BTreeSet<(PathBuf, usize, String)>,
+    pub(super) unresolved: bool,
+}
 
 fn pin(text: &str) -> Option<Expr> {
     if !text.contains("None") || !text.contains("is") {
@@ -33,9 +37,10 @@ pub(super) fn admits(
     text: &str,
 ) -> bool {
     pin(text).is_none()
-        || pins
-            .zip(line)
-            .is_some_and(|(pins, line)| pins.contains(&(file.to_path_buf(), line, text.to_owned())))
+        || pins.zip(line).is_some_and(|(pins, line)| {
+            pins.observed
+                .contains(&(file.to_path_buf(), line, text.to_owned()))
+        })
 }
 
 pub(super) fn witnesses(
@@ -72,7 +77,7 @@ pub(super) fn witnesses(
     if line == owner.start_line {
         return None;
     }
-    let mut pins = Witnesses::new();
+    let mut pins = Witnesses::default();
     for candidate in candidates.iter().filter(|c| c.relation.uses_oracle()) {
         let test = candidate.test;
         let callees = keep_unshadowed(test, owner_module_callees(test, owner));
@@ -105,11 +110,12 @@ pub(super) fn witnesses(
             }
             let old_outcome = outcome(owner, &old_source, row, &before.body, 0);
             let new_outcome = outcome(owner, &new_source, row, &after.body, 0);
-            if old_outcome
-                .zip(new_outcome)
-                .is_some_and(|(old, new)| old.accepted() != new.accepted())
-            {
-                pins.insert((
+            let Some((old, new)) = old_outcome.zip(new_outcome) else {
+                pins.unresolved = true;
+                continue;
+            };
+            if old.accepted() != new.accepted() {
+                pins.observed.insert((
                     test.file.clone(),
                     assertion.line,
                     assertion.gate_text.clone(),

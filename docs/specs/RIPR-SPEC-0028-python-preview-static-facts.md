@@ -416,7 +416,9 @@ mock expectations, and custom `assert_*` helpers.
   establishes discrimination when the call returns None on one side and
   raises or returns another literal on the other. The reader follows string
   equality and literal string membership guards, including a bare return
-  and falling off the end of the function. The exact assertion alone cannot
+  and falling off the end of the function. When the direct call's predicate
+  path is unreadable, a named static limit records the existing return pin.
+  The exact assertion alone cannot
   establish exposure to a side effect or to two equal None outcomes.
   Bool-owner exception (#13620): `self.assertTrue(f(lit, ..))`,
   `self.assertFalse(f(lit, ..))` and `self.assertIs(f(lit, ..), True|False)`
