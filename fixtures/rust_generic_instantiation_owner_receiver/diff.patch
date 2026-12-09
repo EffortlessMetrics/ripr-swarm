@@ -1,0 +1,13 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index 311c8ac..8b9a9d4 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,7 +1,7 @@
+ pub struct W<T>(pub T);
+ impl W<u8> {
+     pub fn size(&self, n: i32) -> i32 {
+-        if n > 100 {
++        if n >= 100 {
+             2
+         } else {
+             1
