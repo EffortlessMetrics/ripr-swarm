@@ -79,6 +79,26 @@ pub(crate) fn reconcile_root(
     Ok(PathBuf::from(value))
 }
 
+/// Reconcile a repeated single-value input flag the same way as `--root`
+/// (#9008, #17579): an identical repeat is absorbed for scripted invocations, a
+/// different value is a usage error naming both. Used for flags that choose
+/// what is analyzed or which file is read or written (`check --base`,
+/// `--diff`, `--gap-ledger`), where a silent last-win drops one of them.
+/// Tuning flags such as `--mode` keep the conventional last-wins override.
+pub(crate) fn reconcile_value(
+    previous: Option<&str>,
+    flag: &str,
+    value: &str,
+    command: &str,
+) -> Result<(), String> {
+    match previous {
+        Some(previous) if previous != value => Err(format!(
+            "{command} takes {flag} once (got '{previous}' and '{value}'); pass one of them"
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// Place an implicit default output under the selected root (#15378).
 ///
 /// Report readers (`reports ci-summary --root`, the gate report's hints and
