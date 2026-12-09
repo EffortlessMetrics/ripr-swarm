@@ -111,8 +111,9 @@ The shared protocol notes, including ripr's commands and error behavior, are in
   tool the registry uses) compiled, validated, and packaged this directory on
   2026-09-29. It reported `wasm_api_version` 0.6.0 and
   `provides: ["language-servers"]`.
-- With `wasm32-wasip2` removed from the 1.95.0 toolchain, a build in this
-  directory installed the target through `rust-toolchain.toml`.
+- With `wasm32-wasip2` removed from the toolchain then pinned (1.95.0; the pin
+  is now 1.100.0), a build in this directory installed the target through
+  `rust-toolchain.toml`.
 - CI builds the component and runs the unit tests (`Zed extension` workflow).
   The tests cover the launch command, the missing-binary message, argument and
   environment overrides, and the `ripr` configuration section.
