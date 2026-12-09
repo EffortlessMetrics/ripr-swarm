@@ -1,0 +1,10 @@
+diff --git a/src/version.py b/src/version.py
+--- a/src/version.py
++++ b/src/version.py
+@@ -7,5 +7,5 @@ def parse(version):
+     if len(version) > MAX_LENGTH:
+         raise ValueError(f"{version} exceeds maximum length")
+     if re.match(r"\d+\.\d+$", version) is None:
+-        raise ValueError(f"{version} is not valid version string")
++        raise ValueError(f"{version} is not a valid version string")
+     return version
