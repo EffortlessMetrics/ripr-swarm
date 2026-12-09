@@ -24,7 +24,7 @@ const END_LINE: &str = "<!-- ripr:agents:end -->";
 /// The instruction block. `docs/AGENT_QUICKSTART.md` carries the identical
 /// text; a unit test keeps the two equal.
 pub(super) const AGENT_BLOCK: &str = r#"## ripr: static test-gap finder (Rust). Run it after you change behavior.
-ripr reads your diff and says which changed lines no test would notice. It never runs
+ripr reads your diff and says which changed lines no test appears to check. It never runs
 tests or mutants; "exposed" is static evidence only. It does not edit files.
 
 Before you start: save the source change in the worktree; do not commit it just for this loop.
@@ -47,13 +47,13 @@ Loop (max 3 rounds per gap):
            need `git add -N PATH`); check its exit status before reading it, and change no inputs before DONE.
 5. DONE    Use that same report; require exit 0 and its last line `verify=complete|...` or
            `verify=complete_with_limits|...` (only analyzer limits remain; report its `limits=`).
-           `verify=refused`, a missing `verify=` line, or a cut-off report mean STOP; `done=` or an empty gap list alone is never enough.
-           If gaps remain, return to FIND; if inputs change, repeat VERIFY before DONE.
+           `verify=refused` with gap rows: return to FIND; if inputs change, repeat VERIFY before DONE.
+           `verify=refused` with `gaps=0`, a missing `verify=` line, or a cut-off report means STOP; `done=` or an empty gap list alone is never enough.
            Report tests and static result; this does not establish runtime bug detection.
 
 STOP and report instead of looping when:
 - the outcome names empty scope, no changed behavior, partial analysis, unsupported input or failed analysis;
-- verify is refused and the top finding says "Analyzer limit" / "Tests cannot close this static-analysis limitation";
+- verify is refused with `gaps=0`: only `limits=` remain (analyzer limits; human output says "Analyzer limit"); report them as unproven;
 - the same gap remains after 3 exact-assert tests (it may be an equivalent change, e.g. `>` vs
   `>=` where both branches return the same value); or `ripr check` exits 2 or 3.
 
@@ -187,7 +187,7 @@ impl AgentLanguages {
         }
         format!(
             r#"## ripr: static test-gap finder ({label}, preview). Run it after you change behavior.
-ripr reads your diff and says which changed lines no test would notice. It never runs
+ripr reads your diff and says which changed lines no test appears to check. It never runs
 tests; "exposed" is static evidence only. It does not edit files. {label} support is a
 preview, so results are advisory.
 
@@ -214,14 +214,14 @@ Loop (max 3 rounds per gap):
            run's exit status before reading it; do not change inputs before DONE.
 5. DONE    Use that same report; require exit 0 and its last line `verify=complete|...` or
            `verify=complete_with_limits|...` (only analyzer limits remain; report its `limits=`).
-           `verify=refused`, a missing `verify=` line, or a cut-off report mean STOP.
+           `verify=refused` with gap rows: return to FIND; if inputs change, repeat VERIFY before DONE.
+           `verify=refused` with `gaps=0`, a missing `verify=` line, or a cut-off report means STOP.
            `done=` or an empty gap list alone is never enough.
-           If gaps remain, return to FIND; if inputs change, repeat VERIFY before DONE.
            Report tests and static result; this does not establish runtime bug detection.
 
 STOP and report instead of looping when:
 - the outcome names empty scope, no changed behavior, partial analysis, unsupported input or failed analysis;
-- verify is refused and the top finding says "Analyzer limit" / "Tests cannot close this static-analysis limitation";
+- verify is refused with `gaps=0`: only `limits=` remain (analyzer limits; human output says "Analyzer limit"); report them as unproven;
 - the same gap remains after 3 exact-assert tests (it may be an equivalent change, e.g. `>` vs
   `>=` where both branches return the same value); or `ripr check` exits 2 or 3.
 
