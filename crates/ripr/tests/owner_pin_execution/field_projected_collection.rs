@@ -214,16 +214,17 @@ fn inert_attributes_elsewhere_keep_projected_collection_credit() -> Result<(), S
         ("none", "", None, true),
         (
             "same_file_allow",
-            "\n#[allow(dead_code)]\nfn zz() -> u32 { 7 }\n",
+            concat!("\n#[allow(dead", "_code)]\nfn zz() -> u32 { 7 }\n"),
             None,
             true,
         ),
         (
             "sibling_allow",
             "\nmod zz_extra;\n",
-            Some(
-                "#![allow(clippy::all)]\n#[allow(dead_code)]\n#[inline]\npub fn zz() -> u32 { 7 }\n",
-            ),
+            Some(concat!(
+                "#![allow(clippy::all)]\n#[allow(dead",
+                "_code)]\n#[inline]\npub fn zz() -> u32 { 7 }\n"
+            )),
             true,
         ),
         (

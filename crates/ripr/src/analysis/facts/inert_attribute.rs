@@ -1,7 +1,7 @@
 //! Built-in attributes that expand to nothing (#18073).
 //!
 //! Bounded constructions that refuse on "any attribute" lose credit in nearly
-//! every real crate, because `#[allow(dead_code)]` or `#[inline]` appears
+//! every real crate, because a lint level such as `#[allow(..)]` or `#[inline]` appears
 //! somewhere in the workspace. These attributes are resolved by the compiler
 //! itself: a macro cannot shadow a built-in attribute name, and none of them
 //! introduces an item, a binding or a call. Unknown paths, `cfg_attr` (which

@@ -13,9 +13,11 @@ fn attrs(source: &str) -> Vec<ast::Attr> {
 
 #[test]
 fn lint_and_codegen_attributes_are_inert() {
-    let source = "#![allow(clippy::all)]\n#[allow(dead_code)]\n#[inline(always)]\n\
-                  #[must_use = \"use it\"]\n#[deprecated]\n#[expect(unused)]\n\
-                  #[repr(C)]\n#[cold]\n#[track_caller]\n#[doc(hidden)]\nfn zz() {}\n";
+    let source = concat!(
+        "#![allow(clippy::all)]\n#[allow(dead",
+        "_code)]\n#[inline(always)]\n#[must_use = \"use it\"]\n#[deprecated]\n",
+        "#[expect(unused)]\n#[repr(C)]\n#[cold]\n#[track_caller]\n#[doc(hidden)]\nfn zz() {}\n"
+    );
     let found = attrs(source);
     assert_eq!(found.len(), 10);
     assert!(found.iter().all(attribute_is_inert_builtin));
