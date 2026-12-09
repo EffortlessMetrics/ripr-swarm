@@ -1362,7 +1362,11 @@ fn deleted_guard_block_reads_a_conjunction_past_an_unreadable_conjunct() -> Resu
     )?;
     assert_eq!(classes.len(), 1, "{classes:?}");
     for (expression, class) in &classes {
-        assert_eq!(*class, ExposureClass::WeaklyExposed, "{expression} {classes:?}");
+        assert_eq!(
+            *class,
+            ExposureClass::WeaklyExposed,
+            "{expression} {classes:?}"
+        );
     }
     Ok(())
 }

@@ -1511,8 +1511,9 @@ test whose input could not be read was credited `exposed` on a real Django
 app although its suite passed on the edit). The oracle verdict stands, with a
 `boundary_activation_unresolved` evidence line naming the limitation, when a
 recognized call did give the reader something to judge (a list display with
-readable elements, which the loop-selector and identity rules weigh, or
-comparison operands that all resolve, such as a parameter's literal default),
+readable elements, which the loop-selector and identity rules weigh, when no
+compared parameter of that call is left unread, or comparison operands that
+all resolve, such as a parameter's literal default),
 and when no strong related test makes a recognized owner call at all (an
 implicit dunder such as `__bool__`, a construct-call `Owner()(...)`); an
 operand the owner rebinds keeps the same limitation. One rebinding is read

@@ -61,14 +61,17 @@ fn finding(app_new: &str, test: &str, diff: &str) -> Result<Value, String> {
             String::from_utf8_lossy(&output.stderr)
         ));
     }
-    let report: Value = serde_json::from_slice(&output.stdout)
-        .map_err(|error| format!("parse report: {error}"))?;
+    let report: Value =
+        serde_json::from_slice(&output.stdout).map_err(|error| format!("parse report: {error}"))?;
     let findings = report["findings"]
         .as_array()
         .ok_or_else(|| format!("missing findings: {report}"))?;
     match findings.as_slice() {
         [only] => Ok(only.clone()),
-        other => Err(format!("expected one finding, got {}: {report}", other.len())),
+        other => Err(format!(
+            "expected one finding, got {}: {report}",
+            other.len()
+        )),
     }
 }
 
@@ -86,8 +89,7 @@ fn text_lines(finding: &Value, field: &str) -> Vec<String> {
 
 /// The healthchecks repro shape from #18095: `>` became `>=` and the only
 /// test passes `td(seconds=0.12).total_seconds()`.
-const SLOW_APP_NEW: &str =
-    "def is_slow(elapsed, limit=0.1):\n    if elapsed >= limit:\n        return True\n    return False\n";
+const SLOW_APP_NEW: &str = "def is_slow(elapsed, limit=0.1):\n    if elapsed >= limit:\n        return True\n    return False\n";
 const SLOW_DIFF: &str = "diff --git a/app.py b/app.py\n--- a/app.py\n+++ b/app.py\n@@ -1,4 +1,4 @@\n def is_slow(elapsed, limit=0.1):\n-    if elapsed > limit:\n+    if elapsed >= limit:\n         return True\n     return False\n";
 
 #[test]
@@ -113,7 +115,8 @@ fn constructor_call_input_fails_closed_naming_the_unread_call() -> Result<(), St
 
 #[test]
 fn literal_input_at_the_boundary_keeps_exposed() -> Result<(), String> {
-    let test = "from app import is_slow\n\n\ndef test_at_limit():\n    assert is_slow(0.1) is True\n";
+    let test =
+        "from app import is_slow\n\n\ndef test_at_limit():\n    assert is_slow(0.1) is True\n";
     let finding = finding(SLOW_APP_NEW, test, SLOW_DIFF)?;
     assert_eq!(finding["classification"], "exposed", "{finding}");
     Ok(())
@@ -126,5 +129,23 @@ fn literal_default_operands_keep_the_oracle_verdict() -> Result<(), String> {
     let test = "from app import bulk\n\n\ndef test_default():\n    assert bulk() == 1\n";
     let finding = finding(app, test, diff)?;
     assert_eq!(finding["classification"], "exposed", "{finding}");
+    Ok(())
+}
+
+#[test]
+fn a_readable_list_beside_an_unread_compared_argument_fails_closed() -> Result<(), String> {
+    let app =
+        "def f(xs, e, limit=0.1):\n    if e >= limit:\n        return True\n    return False\n";
+    let diff = "diff --git a/app.py b/app.py\n--- a/app.py\n+++ b/app.py\n@@ -1,4 +1,4 @@\n def f(xs, e, limit=0.1):\n-    if e > limit:\n+    if e >= limit:\n         return True\n     return False\n";
+    let unread = "from datetime import timedelta as td\nfrom app import f\n\n\ndef test_slow():\n    assert f([1, 2], td(seconds=0.12).total_seconds()) is True\n";
+    let finding_unread = finding(app, unread, diff)?;
+    assert_eq!(
+        finding_unread["classification"], "weakly_exposed",
+        "{finding_unread}"
+    );
+    // Control: the same list beside a literal on the boundary keeps credit.
+    let read = "from app import f\n\n\ndef test_at_limit():\n    assert f([1, 2], 0.1) is True\n";
+    let finding_read = finding(app, read, diff)?;
+    assert_eq!(finding_read["classification"], "exposed", "{finding_read}");
     Ok(())
 }

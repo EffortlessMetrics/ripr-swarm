@@ -460,17 +460,31 @@ pub(super) fn python_boundary_evidence(
         // closed instead of keeping exposure credit (#18095). Two shapes
         // keep the oracle verdict with the named limitation: a call the
         // reader did read (a list display with readable elements, which the
-        // loop-selector and identity rules judge), and a call whose
+        // loop-selector and identity rules judge, when no compared parameter
+        // is left unread), and a call whose
         // comparison operands all resolve, for example through the
         // parameter's literal default. No recognized call at all (an implicit
         // dunder, a construct-call) keeps it too.
         let read_some_input = rows.iter().any(|row| {
-            !row.elements.is_empty()
-                || operands.iter().any(|(left, right)| {
+            operands.as_ref().is_none_or(|(left, right)| {
+                [left, right].into_iter().all(|operand| {
+                    // A list display counts only when every operand that is
+                    // an owner parameter still resolves for that call: a
+                    // readable list beside an unread compared argument
+                    // places nothing at the boundary.
+                    resolve_gate_operand(operand, row, &constants).is_some()
+                        || (!row.elements.is_empty()
+                            && !owner
+                                .parameters
+                                .iter()
+                                .any(|parameter| parameter.name == operand_name(operand)))
+                })
+            }) && (!row.elements.is_empty()
+                || operands.as_ref().is_some_and(|(left, right)| {
                     [left, right]
                         .into_iter()
                         .all(|operand| resolve_gate_operand(operand, row, &constants).is_some())
-                })
+                }))
         });
         if !unread_inputs && !rows.is_empty() && !read_some_input {
             let call = &rows[0];
