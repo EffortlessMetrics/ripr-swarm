@@ -1216,6 +1216,11 @@ fn twin_dispatched_names(word: &str) -> &'static [&'static str] {
         "try_into" => &["try_from"],
         "parse" => &["from_str"],
         "to_string" => &["fmt"],
+        "to_owned" | "cloned" | "to_vec" => &["clone"],
+        "copied" => &["clone"],
+        "unwrap_or_default" => &["default"],
+        "sort" => &["cmp"],
+        "dedup" => &["eq"],
         _ => &[],
     }
 }
@@ -1624,6 +1629,12 @@ impl TwinIndependence<'_> {
     /// binding of which is itself independent.
     fn rhs_independent(&self, rhs: &str, depth: usize) -> bool {
         let rhs = rhs.trim();
+        // A plain numeric literal (`20`, `20u32`, `1.5`) is independent.
+        if rhs.starts_with(|ch: char| ch.is_ascii_digit())
+            && rhs.chars().all(|ch| twin_ident(ch) || ch == '.')
+        {
+            return true;
+        }
         let first = rhs.chars().next();
         if rhs.is_empty()
             || !first.is_some_and(|ch| ch.is_alphabetic() || ch == '_')

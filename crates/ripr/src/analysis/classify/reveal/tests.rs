@@ -8902,6 +8902,24 @@ fn operators_dispatched_traits_and_crate_macros_reach_the_owner() {
     assert!(bad("    let d = via_op(20);"));
     assert!(bad("    let mut d = Bag::new();\n    fill_m!(d, 20);"));
     assert!(bad("    let d = bag![20];"));
+    // A std method backed by a crate Clone or Default impl that runs the owner.
+    let backed: &[(&str, &str)] = &[
+        (
+            "clone",
+            "fn clone(&self) -> Bag { let mut b = Bag::new(); b.add(20); b }",
+        ),
+        (
+            "default",
+            "fn default() -> Bag { let mut b = Bag::new(); b.add(20); b }",
+        ),
+    ];
+    let bad_backed = |lines: &str| !twin_independent(lines, "d", backed, &["c"]);
+    assert!(bad_backed(
+        "    let e = Bag { items: vec![20] };\n    let d = e.to_owned();"
+    ));
+    assert!(bad_backed(
+        "    let o: Option<Bag> = None;\n    let d = o.unwrap_or_default();"
+    ));
     // Without such impls the same shapes stay independent.
     let ok = |lines: &str| twin_independent(lines, "d", &[], &["c"]);
     assert!(ok("    let mut d = Bag::new();\n    d.items.push(20 + 0);"));
@@ -8913,4 +8931,7 @@ fn operators_dispatched_traits_and_crate_macros_reach_the_owner() {
         "    let d = Some(Bag { items: vec![20] }).expect(\"ok\");"
     ));
     assert!(ok("    let d = Bag { items: format!(\"x\").into() };"));
+    // A binding to a numeric literal feeding the twin.
+    assert!(ok("    let x = 20;\n    let d = Bag { items: vec![x] };"));
+    assert!(ok("    let x = 20u32;\n    let d = Some(vec![x]);"));
 }
