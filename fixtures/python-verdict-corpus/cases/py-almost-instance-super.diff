@@ -1,0 +1,12 @@
+diff --git a/shop/receiver_fees.py b/shop/receiver_fees.py
+--- a/shop/receiver_fees.py
++++ b/shop/receiver_fees.py
+@@ -3,7 +3,7 @@
+ 
+ 
+ def super_fee(x):
+-    return x * 3
++    return x * 3 + 1
+ 
+ 
+ def unbound_fee(x):
