@@ -257,6 +257,55 @@ fn cases() -> Vec<Case> {
             old_differs: false,
         },
         Case {
+            name: "a later helper call may raise: the exception observer is kept (#17974)",
+            focus: PythonAssertionFocus::for_change(ProbeFamily::Predicate, "    n = a + b", None)
+                .with_raise_reachability(Some("    n = a + b\n    check(n)\n    return n")),
+            body: "    with pytest.raises(TypeError, match=\"bad\"):\n        f(\"x\")\n    assert f(1)\n",
+            inventory: vec![(EXC, STRONG), (SMOKE, SMOKE_STRENGTH)],
+            expected: Some("with pytest.raises(TypeError, match=\"bad\"):"),
+            old_differs: false,
+        },
+        Case {
+            name: "a later subscript may raise: the exception observer is kept (#17974)",
+            focus: PythonAssertionFocus::for_change(ProbeFamily::Predicate, "    v = 1", None)
+                .with_raise_reachability(Some("    v = 1\n    w = d[key]\n    return w")),
+            body: "    with pytest.raises(TypeError, match=\"bad\"):\n        f(\"x\")\n    assert f(1)\n",
+            inventory: vec![(EXC, STRONG), (SMOKE, SMOKE_STRENGTH)],
+            expected: Some("with pytest.raises(TypeError, match=\"bad\"):"),
+            old_differs: false,
+        },
+        Case {
+            name: "a later division may raise: the exception observer is kept (#17974)",
+            focus: PythonAssertionFocus::for_change(ProbeFamily::Predicate, "    v = 1", None)
+                .with_raise_reachability(Some("    v = 1\n    return v / b")),
+            body: "    with pytest.raises(TypeError, match=\"bad\"):\n        f(\"x\")\n    assert f(1)\n",
+            inventory: vec![(EXC, STRONG), (SMOKE, SMOKE_STRENGTH)],
+            expected: Some("with pytest.raises(TypeError, match=\"bad\"):"),
+            old_differs: false,
+        },
+        Case {
+            name: "a raise inside a never-called nested def is withheld (#17974)",
+            focus: PythonAssertionFocus::for_change(ProbeFamily::Predicate, "    v = a + 1", None)
+                .with_raise_reachability(Some(
+                    "    v = a + 1\n    def inner():\n        raise ValueError(\"x\")\n    return v",
+                )),
+            body: "    with pytest.raises(TypeError, match=\"bad\"):\n        f(\"x\")\n    assert f(1)\n",
+            inventory: vec![(EXC, STRONG), (SMOKE, SMOKE_STRENGTH)],
+            expected: Some("assert f(1)"),
+            old_differs: false,
+        },
+        Case {
+            name: "a raise line inside a triple-quoted string is text, so it is withheld (#17974)",
+            focus: PythonAssertionFocus::for_change(ProbeFamily::Predicate, "    v = a + 1", None)
+                .with_raise_reachability(Some(
+                    "    v = a + 1\n    \"\"\"\n    raise ValueError\n    \"\"\"\n    return v",
+                )),
+            body: "    with pytest.raises(TypeError, match=\"bad\"):\n        f(\"x\")\n    assert f(1)\n",
+            inventory: vec![(EXC, STRONG), (SMOKE, SMOKE_STRENGTH)],
+            expected: Some("assert f(1)"),
+            old_differs: false,
+        },
+        Case {
             name: "raise line: the same normal-value observer does not apply",
             focus: PythonAssertionFocus::for_change(
                 ProbeFamily::ErrorPath,

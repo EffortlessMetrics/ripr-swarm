@@ -629,9 +629,15 @@ changed line, not its strongest assertion overall (#5572):
    where the handler's result is observed by any assertion. Predicates and
    effects admit every shape, except that a predicate-family change (a guard
    header, or the fallback for an unrecognised line such as a plain assignment
-   or a continuation line) with no `raise` or `assert` at or after the changed
-   line in its owner takes no exception assertion: a raise that ends the call
-   before the changed line runs cannot observe it (#17974).
+   or a continuation line) whose owner lines from the changed line down are all
+   non-raising shapes takes no exception assertion: a raise that ends the call
+   before the changed line runs cannot observe it. Only blank or comment lines,
+   `pass`, `return`, plain-name assignments and `if` / `elif` / `else` headers
+   over names, numbers, strings and call-free, subscript-free, division-free
+   operators, and nested `def` / `class` or triple-quoted string bodies count
+   as non-raising; any other later line (a call, subscript, division, `raise`,
+   `assert`) keeps the exception assertion applicable. This is a textual
+   judgment, not a reachability proof (#17974).
 2. Rank an assertion on the changed sink first (for a field change whose
    changed attribute or dict key is known, a sibling-field assertion ranks
    last), then the strongest, then a family-preferred shape, then a whole

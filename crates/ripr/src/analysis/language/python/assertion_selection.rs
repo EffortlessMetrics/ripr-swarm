@@ -118,14 +118,15 @@ impl PythonAssertionFocus {
         }
     }
 
-    /// Withhold exception observers from a `Predicate`-family change when no
-    /// `raise` / `assert` statement sits at or after the changed line within
-    /// `owner_lines` (the owner's source lines from the changed line down). A
-    /// guard header whose body raises, or any later raise, keeps them
-    /// applicable. Without owner source the check abstains (#17974).
+    /// Withhold exception observers from a `Predicate`-family change when
+    /// every line from the changed line to the owner's end is a shape that
+    /// cannot raise into the test (see `owner_text_cannot_raise`). A `raise` /
+    /// `assert`, a call, a subscript, a division or any other unrecognised
+    /// line keeps them applicable. Without owner source the check abstains
+    /// (#17974).
     pub(super) fn with_raise_reachability(mut self, owner_lines_from_change: Option<&str>) -> Self {
         self.no_raise_at_or_after = matches!(self.family, ProbeFamily::Predicate)
-            && owner_lines_from_change.is_some_and(|text| !text.lines().any(is_raising_statement));
+            && owner_lines_from_change.is_some_and(owner_text_cannot_raise);
         self
     }
 
@@ -225,10 +226,172 @@ fn is_error_handler_line(line_text: &str) -> bool {
         || trimmed.starts_with("finally:")
 }
 
-/// A statement that can end the call with an exception the test could pin.
-fn is_raising_statement(line: &str) -> bool {
-    let trimmed = line.trim_start();
-    trimmed == "raise" || trimmed.starts_with("raise ") || trimmed.starts_with("assert ")
+/// Whether every line of `text` (the owner's source from the changed line to
+/// its end) is a shape that cannot end the call with an exception the test
+/// could pin. A whitelist: only blank/comment lines, `pass`, a bare `return`,
+/// `return`/assignment/`if`/`elif`/`else` over names, numbers, strings and
+/// call-free, subscript-free, division-free operators, and nested `def` /
+/// `class` bodies (never run by this call) and triple-quoted string bodies
+/// qualify. Any other line is treated as possibly raising, so a raise reached
+/// through a helper call or a builtin keeps its exception credit (#17974).
+fn owner_text_cannot_raise(text: &str) -> bool {
+    let mut in_string: Option<&str> = None;
+    let mut skip_deeper_than: Option<usize> = None;
+    for line in text.lines() {
+        if let Some(quote) = in_string {
+            if line.matches(quote).count() % 2 == 1 {
+                in_string = None;
+            }
+            continue;
+        }
+        let trimmed = line.trim_start();
+        let indent = line.len() - trimmed.len();
+        if let Some(limit) = skip_deeper_than {
+            if trimmed.is_empty() || indent > limit {
+                continue;
+            }
+            skip_deeper_than = None;
+        }
+        if trimmed.starts_with("def ")
+            || trimmed.starts_with("async def ")
+            || trimmed.starts_with("class ")
+        {
+            skip_deeper_than = Some(indent);
+            continue;
+        }
+        let triple = [r#"""""#, "'''"]
+            .into_iter()
+            .find(|quote| trimmed.contains(quote));
+        if let Some(quote) = triple {
+            // A bare docstring-like statement is safe and its body lines are
+            // text; a triple quote inside any other statement is unknown.
+            if !trimmed.starts_with(quote) {
+                return false;
+            }
+            if trimmed.matches(quote).count() % 2 == 1 {
+                in_string = Some(quote);
+            }
+            continue;
+        }
+        if !is_non_raising_line(trimmed) {
+            return false;
+        }
+    }
+    true
+}
+
+fn is_non_raising_line(trimmed: &str) -> bool {
+    let code = strip_simple_strings(trimmed);
+    let code = code.split('#').next().unwrap_or("").trim();
+    if code.is_empty() || code == "pass" || code == "return" || code == "else:" {
+        return true;
+    }
+    if let Some(rest) = code.strip_prefix("return ") {
+        return is_safe_expression(rest);
+    }
+    for header in ["if ", "elif "] {
+        if let Some(rest) = code.strip_prefix(header) {
+            return rest.strip_suffix(':').is_some_and(is_safe_expression);
+        }
+    }
+    if let Some((target, value)) = split_assignment(code) {
+        return is_plain_name(target) && is_safe_expression(value);
+    }
+    is_safe_expression(code)
+}
+
+/// Replace each escape-free single-line string literal with `0`.
+fn strip_simple_strings(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut open: Option<char> = None;
+    for ch in line.chars() {
+        match open {
+            Some(quote) if ch == quote => open = None,
+            Some(_) => {}
+            None if ch == '"' || ch == '\'' => {
+                open = Some(ch);
+                out.push('0');
+            }
+            None => out.push(ch),
+        }
+    }
+    if open.is_some() {
+        line.to_string()
+    } else {
+        out
+    }
+}
+
+/// Split `target = value` / `target += value` at the assignment operator. A
+/// division-flavoured augmented target (`/=`) is not a plain name, so it
+/// fails the caller's name check.
+fn split_assignment(code: &str) -> Option<(&str, &str)> {
+    let bytes = code.as_bytes();
+    let at = (0..bytes.len()).find(|&i| {
+        bytes[i] == b'='
+            && bytes.get(i + 1) != Some(&b'=')
+            && !matches!(
+                i.checked_sub(1).map(|j| bytes[j]),
+                Some(b'=' | b'!' | b'<' | b'>')
+            )
+    })?;
+    let target = code[..at].trim_end_matches(['+', '-', '*']).trim();
+    Some((target, code[at + 1..].trim()))
+}
+
+fn is_plain_name(text: &str) -> bool {
+    !text.is_empty()
+        && text.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && !text.starts_with(|c: char| c.is_ascii_digit())
+}
+
+/// Names, numbers, grouping parentheses and the operators `+ - * < > = ! ,`
+/// (with `and` / `or` / `not` / `in` / `is`): no call, subscript, attribute
+/// read, division/modulo, or raising/awaiting keyword.
+fn is_safe_expression(text: &str) -> bool {
+    const KEYWORD_BEFORE_PAREN: [&str; 6] = ["not", "and", "or", "in", "is", "return"];
+    const BLOCKED_WORDS: [&str; 13] = [
+        "raise", "assert", "del", "import", "from", "with", "for", "while", "try", "yield",
+        "await", "lambda", "except",
+    ];
+    let chars: Vec<char> = text.chars().collect();
+    let mut previous_word = String::new();
+    let mut word = String::new();
+    for (i, &ch) in chars.iter().enumerate() {
+        if ch.is_ascii_alphanumeric() || ch == '_' {
+            word.push(ch);
+            continue;
+        }
+        if !word.is_empty() {
+            if BLOCKED_WORDS.contains(&word.as_str()) {
+                return false;
+            }
+            previous_word = std::mem::take(&mut word);
+        }
+        match ch {
+            ' ' | '\t' | '+' | '-' | '*' | '<' | '>' | '=' | '!' | ',' | ')' => {}
+            '(' => {
+                let before = chars[..i].iter().rev().find(|c| **c != ' ');
+                let call =
+                    before.is_some_and(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == ')');
+                if call && !KEYWORD_BEFORE_PAREN.contains(&previous_word.as_str()) {
+                    return false;
+                }
+            }
+            '.' => {
+                let digit_before = i > 0 && chars[i - 1].is_ascii_digit();
+                let digit_after = chars.get(i + 1).is_some_and(|c| c.is_ascii_digit());
+                if !(digit_before && digit_after) {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+        if ch != ' ' && ch != '(' {
+            previous_word.clear();
+        }
+    }
+    !BLOCKED_WORDS.contains(&word.as_str())
 }
 
 fn changed_field(line_text: &str, old_line_text: Option<&str>) -> Option<PythonChangedField> {

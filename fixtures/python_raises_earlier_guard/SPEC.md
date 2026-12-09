@@ -14,11 +14,12 @@ The diff changes `scaled = result * 2` to `scaled = result * 3`.
 
 ## Then
 
-One `weakly_exposed` finding. No `raise` or `assert` sits at or after the changed line, so the
-exception observer is not applicable and the smoke assertion is the strongest relevant oracle.
+One `weakly_exposed` finding. Every line from the changed line to the owner's end is a simple non-raising
+shape (assignment of names, `return` of a name), so the exception observer is not applicable and the smoke assertion is the strongest relevant oracle.
 Both tests pass before and after the edit.
 
 ## Must Not
 
-- Credit an exception observer for a line no raise can follow.
+- Credit an exception observer when only simple non-raising lines follow the change (a later call,
+  subscript, division, `raise` or `assert` would keep it; the check is textual).
 - Claim runtime mutation adequacy.
