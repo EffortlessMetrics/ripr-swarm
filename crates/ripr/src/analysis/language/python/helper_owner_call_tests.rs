@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Tests for the weak `helper_owner_call` relation (#4568): a test that calls
 //! a same-module caller of a changed top-level helper, when no test calls the
 //! helper itself, is related with reach-only evidence and never earns an

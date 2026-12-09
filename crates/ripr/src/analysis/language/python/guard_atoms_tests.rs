@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Pins for the closed allow-list of non-comparison guard forms
 //! (RIPR-SPEC-0260, "Understood guard forms"). Each form has a case that must
 //! stop crediting `exposed` and a control that must keep crediting it when an

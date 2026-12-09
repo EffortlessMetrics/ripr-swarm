@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Behavior suite for the Python preview adapter.
 //!
 //! Moved verbatim from the former inline `mod tests` in `python.rs`.

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! A fixture, hook or setup the test runs under that replaces the owner keeps
 //! the `mocked_module` limit, like an inline `monkeypatch.setattr`. Fixtures
 //! that do not substitute anything, or that the test cannot reach, keep their

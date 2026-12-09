@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Tests for crediting a bare boolean assertion on a `bool` owner (#9542).
 
 mod parametrized_names;

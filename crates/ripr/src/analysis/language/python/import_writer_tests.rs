@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! `from unittest.mock import patch` names a writer without calling it, so it
 //! does not unsettle the `pytest` import root that parametrize argnames read
 //! (#11102, pallets/click's `test_termui.py`). A call or an alias still does.

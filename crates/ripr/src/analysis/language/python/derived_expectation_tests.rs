@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Tests for demoting expectations computed from the code under test.
 
 use super::owners_tests::{extract_owners, extract_tests};

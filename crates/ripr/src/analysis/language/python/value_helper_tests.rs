@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Tests for same-file value helpers that return the owner call (#15350): the
 //! test is related reach-only (`helper_owner_call`), so the change no longer
 //! reads `no_static_path`, and it never earns an oracle or `exposed`.

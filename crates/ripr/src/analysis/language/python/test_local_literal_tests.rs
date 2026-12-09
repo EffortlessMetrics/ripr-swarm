@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! #10707: a boundary input held in a test-local name places the input like
 //! the literal would, and every way that name can differ at the call keeps the
 //! finding `weakly_exposed`.

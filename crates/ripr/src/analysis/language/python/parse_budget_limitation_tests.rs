@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 use super::DomainLanguageId;
 use super::parse_budget_limitation;
 use crate::analysis::language::python::source_facts::{PythonSourceFacts, PythonSourceLimitation};

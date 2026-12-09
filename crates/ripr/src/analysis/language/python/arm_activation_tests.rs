@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Pins for the unreached `match` arm and `.get` default rules (#9429).
 //!
 //! Each rule has a test that must stop crediting `exposed` and a control that

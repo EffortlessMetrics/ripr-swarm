@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Tests for the positional-only marker gate (#16011): a `def` header edit
 //! that only moves `/` is discriminated only by a call that passes a moved
 //! parameter by keyword.

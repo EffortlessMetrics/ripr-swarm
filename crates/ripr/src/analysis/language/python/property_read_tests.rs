@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Plain builtin `@property` reads (#15490, RIPR-SPEC-0238 Decision 10).
 //!
 //! A pytest test that compares a direct read of the property with a literal

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 use super::super::related_tests::{find_related_tests, verify_command_for_test};
 use super::super::source_facts::extract_source_facts;
 use super::extract_owners;

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Named module-constant resolution for Python predicate boundaries (#4227):
 //! which names resolve, which stay unresolved because something can rebind
 //! them, and what the boundary classification does with each.

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Tests for reading numpy.testing and assertpy equality helpers as the
 //! equality they run (#10936, RIPR-SPEC-0238 rule 28).
 

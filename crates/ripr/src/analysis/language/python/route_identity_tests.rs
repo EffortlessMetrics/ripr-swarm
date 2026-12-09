@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Request-client identity for `ApiClientRouteCall`: the application the
 //! client targets, the whole request path and receiver aliases (#10110).
 

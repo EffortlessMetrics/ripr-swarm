@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 use super::{client_app_name, client_receivers};
 
 fn receivers(body: &str) -> Vec<String> {
