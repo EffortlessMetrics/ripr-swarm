@@ -396,7 +396,6 @@ fn changed_owner_line_context<'a>(
     workspace_root: &Path,
     reexport_index: &related_tests::ReExportIndex,
     relation_index: &relation_index::RelationIndex,
-    alias_map: Option<&TsAliasMap>,
     fan_in_limited: &FanInLimitedOwners,
     module_graph: &offpath_mocks::ModuleGraphInputs<'_>,
 ) -> OwnerLineContext<'a> {
@@ -406,7 +405,7 @@ fn changed_owner_line_context<'a>(
         Some(workspace_root),
         reexport_index,
         relation_index,
-        alias_map,
+        module_graph.alias_map,
     );
     context.cross_module_fan_in_limited =
         fan_in_limited.contains(&(owner.file.clone(), owner.name.clone(), owner.start_line));
@@ -1670,7 +1669,6 @@ impl TypeScriptAdapter {
                                 &options.root,
                                 &reexport_index,
                                 &relation_index,
-                                alias_map_ref,
                                 &cross_module_fan_in_limited,
                                 &module_graph,
                             );
@@ -1842,7 +1840,6 @@ impl TypeScriptAdapter {
                             &options.root,
                             &reexport_index,
                             &relation_index,
-                            alias_map_ref,
                             &cross_module_fan_in_limited,
                             &module_graph,
                         );

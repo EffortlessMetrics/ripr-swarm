@@ -11,3 +11,14 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — typescript_onpath_vimock_keeps_limit (2)
+
+Reason:
+RIPR-SPEC-0243: add the human-full surface the honesty corpus reads (#17574)
+
+Command:
+`cargo xtask goldens bless typescript_onpath_vimock_keeps_limit --reason "..."`
+
+Updated:
+- `expected/human-full.txt`
