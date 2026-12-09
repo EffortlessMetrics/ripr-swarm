@@ -107,19 +107,17 @@ pub(crate) fn owners_from_program(
     // Namespace members are qualified by their runtime export. Run the
     // existing module graph on the namespace block to resolve its imported
     // helper calls with the usual shadow, replacement and closure checks.
-    for statement in &program.body {
-        let Some(namespace) = namespace_functions::exported_namespace(statement, &program.body)
-        else {
-            continue;
-        };
-        let (_, calls, _) =
-            module_entries_and_outbound(&namespace.block.body, source, &entry_imports);
-        for mut call in calls {
-            for entry in &mut call.entries {
-                entry.name = format!("{}.{}", namespace.name, entry.name);
-                entry.namespace_member = true;
+    for namespace in namespace_functions::exported_namespaces(&program.body).into_values() {
+        if !entry_imports.is_empty() {
+            let (_, calls, _) =
+                module_entries_and_outbound(&namespace.block.body, source, &entry_imports);
+            for mut call in calls {
+                for entry in &mut call.entries {
+                    entry.name = format!("{}.{}", namespace.name, entry.name);
+                    entry.namespace_member = true;
+                }
+                outbound.push(call);
             }
-            outbound.push(call);
         }
         for function in namespace.functions {
             if let Some(id) = &function.id {
@@ -3377,6 +3375,7 @@ fn collect_gap_shapes(
             ),
         });
     };
+    let namespaces = namespace_functions::exported_namespaces(statements);
     for stmt in statements {
         match stmt {
             Statement::TSEnumDeclaration(decl) => {
@@ -3393,9 +3392,7 @@ fn collect_gap_shapes(
                     push("enum declaration", decl.span);
                 }
                 Some(Declaration::TSModuleDeclaration(decl)) => {
-                    if let Some(namespace) =
-                        namespace_functions::exported_namespace(stmt, statements)
-                    {
+                    if let Some(namespace) = namespaces.get(&decl.span.start) {
                         // Keep disclosure on the namespace header and closing
                         // brace as well as any member without its own owner.
                         push(

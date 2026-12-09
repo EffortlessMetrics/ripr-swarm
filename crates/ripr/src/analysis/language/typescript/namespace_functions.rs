@@ -5,6 +5,7 @@ use oxc_ast::ast::{
     Function, TSModuleBlock, TSModuleDeclarationBody, TSModuleDeclarationKind,
     TSModuleDeclarationName,
 };
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) struct ExportedNamespace<'a> {
     pub name: &'a str,
@@ -12,37 +13,106 @@ pub(super) struct ExportedNamespace<'a> {
     pub functions: Vec<&'a Function<'a>>,
 }
 
-/// A single nonambient declaration containing functions, overload
-/// signatures, and erased types. A nested namespace, runtime initializer, or
-/// second value declaration can change the member identity.
-pub(super) fn exported_namespace<'a>(
-    statement: &'a Statement<'a>,
-    siblings: &'a [Statement<'a>],
-) -> Option<ExportedNamespace<'a>> {
-    let Statement::ExportNamedDeclaration(export) = statement else {
-        return None;
-    };
-    let Declaration::TSModuleDeclaration(ns) = export.declaration.as_ref()? else {
-        return None;
-    };
-    let TSModuleDeclarationName::Identifier(id) = &ns.id else {
-        return None;
-    };
-    let name = id.name.as_str();
-    let TSModuleDeclarationBody::TSModuleBlock(block) = ns.body.as_ref()? else {
-        return None;
-    };
-    if ns.declare
-        || ns.kind != TSModuleDeclarationKind::Namespace
-        || siblings
-            .iter()
-            .any(|sibling| !std::ptr::eq(sibling, statement) && defines_value(sibling, name))
-        || !stable_member_calls(siblings, [name]).contains_key(name)
-    {
-        return None;
+/// Resolve all namespace identities together. Generated TypeScript may have
+/// many namespaces in one file. Each value declaration and runtime reference
+/// must be visited once, independent of the number of namespace roots.
+pub(super) fn exported_namespaces<'a>(
+    statements: &'a [Statement<'a>],
+) -> BTreeMap<u32, ExportedNamespace<'a>> {
+    let candidates: Vec<_> = statements
+        .iter()
+        .filter_map(|stmt| {
+            let Statement::ExportNamedDeclaration(export) = stmt else {
+                return None;
+            };
+            let Declaration::TSModuleDeclaration(ns) = export.declaration.as_ref()? else {
+                return None;
+            };
+            let TSModuleDeclarationName::Identifier(id) = &ns.id else {
+                return None;
+            };
+            let TSModuleDeclarationBody::TSModuleBlock(block) = ns.body.as_ref()? else {
+                return None;
+            };
+            (!ns.declare && ns.kind == TSModuleDeclarationKind::Namespace).then_some((
+                ns.span.start,
+                id.name.as_str(),
+                block.as_ref(),
+            ))
+        })
+        .collect();
+    if candidates.is_empty() {
+        return BTreeMap::new();
     }
+    let mut counts: BTreeMap<_, usize> = candidates.iter().map(|(_, name, _)| (*name, 0)).collect();
+    for stmt in statements {
+        count_values(stmt, &mut counts);
+    }
+    let stable = stable_member_calls(statements, counts.keys().copied());
+    candidates
+        .into_iter()
+        .filter_map(|(start, name, block)| {
+            if counts[name] != 1 || !stable.contains_key(name) {
+                return None;
+            }
+            let functions = exported_functions(block)?;
+            Some((
+                start,
+                ExportedNamespace {
+                    name,
+                    block,
+                    functions,
+                },
+            ))
+        })
+        .collect()
+}
+
+/// A second value declaration can change the member identity; erased types
+/// may safely share the namespace name (as in neverthrow's Result).
+fn count_values(stmt: &Statement<'_>, counts: &mut BTreeMap<&str, usize>) {
+    let mut count = |name: &str| {
+        if let Some(n) = counts.get_mut(name) {
+            *n += 1;
+        }
+    };
+    let decl = match stmt {
+        Statement::ExportNamedDeclaration(export) => export.declaration.as_ref(),
+        Statement::ExportDefaultDeclaration(export) => {
+            let id = match &export.declaration {
+                ExportDefaultDeclarationKind::FunctionDeclaration(func) => func.id.as_ref(),
+                ExportDefaultDeclarationKind::ClassDeclaration(class) => class.id.as_ref(),
+                _ => None,
+            };
+            if let Some(id) = id {
+                count(id.name.as_str())
+            }
+            return;
+        }
+        other => other.as_declaration(),
+    };
+    match decl {
+        None
+        | Some(Declaration::TSInterfaceDeclaration(_) | Declaration::TSTypeAliasDeclaration(_)) => {
+        }
+        Some(Declaration::VariableDeclaration(vars)) => {
+            for var in &vars.declarations {
+                for id in var.id.get_binding_identifiers() {
+                    count(id.name.as_str());
+                }
+            }
+        }
+        Some(decl) => {
+            if let Some(id) = decl.id() {
+                count(id.name.as_str())
+            }
+        }
+    }
+}
+
+fn exported_functions<'a>(block: &'a TSModuleBlock<'a>) -> Option<Vec<&'a Function<'a>>> {
     let mut functions = Vec::new();
-    let mut concrete = std::collections::BTreeSet::new();
+    let mut concrete = BTreeSet::new();
     for member in &block.body {
         let (declaration, exported) = match member {
             Statement::ExportNamedDeclaration(export) => (export.declaration.as_ref()?, true),
@@ -50,7 +120,9 @@ pub(super) fn exported_namespace<'a>(
         };
         match declaration {
             Declaration::FunctionDeclaration(function) if !function.declare => {
-                let Some(_) = &function.body else { continue }; // overload signature
+                if function.body.is_none() {
+                    continue;
+                } // overload signature
                 let id = function.id.as_ref()?;
                 if !concrete.insert(id.name.as_str()) || reads_receiver(function) {
                     return None;
@@ -63,28 +135,7 @@ pub(super) fn exported_namespace<'a>(
             _ => return None,
         }
     }
-    (!functions.is_empty()).then_some(ExportedNamespace {
-        name,
-        block,
-        functions,
-    })
-}
-
-fn defines_value(statement: &Statement<'_>, name: &str) -> bool {
-    let declaration = match statement {
-        Statement::ExportNamedDeclaration(export) => export.declaration.as_ref(),
-        other => other.as_declaration(),
-    };
-    declaration.is_some_and(|decl| match decl {
-        Declaration::TSInterfaceDeclaration(_) | Declaration::TSTypeAliasDeclaration(_) => false,
-        Declaration::VariableDeclaration(vars) => vars.declarations.iter().any(|var| {
-            var.id
-                .get_binding_identifiers()
-                .iter()
-                .any(|id| id.name.as_str() == name)
-        }),
-        _ => decl.id().is_some_and(|id| id.name.as_str() == name),
-    })
+    (!functions.is_empty()).then_some(functions)
 }
 
 /// A function called as N.f() can expose or replace the namespace via `this`.
@@ -110,8 +161,7 @@ fn reads_receiver(function: &Function<'_>) -> bool {
 pub(super) fn stable_member_calls<'n>(
     statements: &[Statement<'_>],
     roots: impl IntoIterator<Item = &'n str>,
-) -> std::collections::BTreeMap<&'n str, std::collections::BTreeSet<String>> {
-    use std::collections::{BTreeMap, BTreeSet};
+) -> BTreeMap<&'n str, BTreeSet<String>> {
     #[derive(Default)]
     struct Uses {
         references: usize,
