@@ -3382,13 +3382,15 @@ fn analyze_related_assertions(
                 && probe.family == ProbeFamily::ReturnValue
                 && let Some(swapped) = unit_variant_swap_paths(probe)
             {
-                has_token_match = super::enum_variant_values(&assertion.text)
-                    .iter()
-                    .any(|path| {
-                        swapped.iter().any(|variant| {
-                            path == variant || path.ends_with(&format!("::{variant}"))
-                        })
-                    });
+                // Only the compared operands count: a message or its format
+                // arguments (`"{:?}", Level::Debug`) pin nothing.
+                let operands = crate::analysis::extract::assertion_oracle_text(&assertion.text)
+                    .map(|text| mask_comments_and_strings(&text))
+                    .unwrap_or_default();
+                let suffixes = swapped.clone().map(|variant| format!("::{variant}"));
+                has_token_match = super::enum_variant_values(&operands).iter().any(|path| {
+                    swapped.contains(path) || suffixes.iter().any(|suffix| path.ends_with(suffix))
+                });
             }
             // RIPR-SPEC-0035 / #5830: an equality whose expected side is
             // computed through the changed owner moves with it, so it
@@ -6578,20 +6580,13 @@ pub(in crate::analysis) fn oracle_crediting_relations(
 
 /// #15274: `[Enum::New, Enum::Old]` when the probe's changed expression and
 /// its old text are each one whole `Enum::Variant` path (two plain
-/// identifier segments) of the same `Enum` with different variants.
+/// identifier segments, no `Self`, `self`, `super` or `crate` qualifier) of
+/// the same `Enum` with different variants.
 fn unit_variant_swap_paths(probe: &Probe) -> Option<[String; 2]> {
-    let path = |text: &str| -> Option<(String, String)> {
-        let (owner, variant) = text.trim().split_once("::")?;
-        let plain = |segment: &str| {
-            segment.starts_with(|ch: char| ch.is_ascii_alphabetic())
-                && segment
-                    .chars()
-                    .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
-        };
-        (plain(owner) && plain(variant)).then(|| (owner.to_string(), variant.to_string()))
-    };
-    let (new_enum, new_variant) = path(probe.after.as_deref().unwrap_or(&probe.expression))?;
-    let (old_enum, old_variant) = path(probe.before.as_deref()?)?;
+    use super::text::plain_enum_variant_path;
+    let (new_enum, new_variant) =
+        plain_enum_variant_path(probe.after.as_deref().unwrap_or(&probe.expression))?;
+    let (old_enum, old_variant) = plain_enum_variant_path(probe.before.as_deref()?)?;
     (new_enum == old_enum && new_variant != old_variant).then(|| {
         [
             format!("{new_enum}::{new_variant}"),

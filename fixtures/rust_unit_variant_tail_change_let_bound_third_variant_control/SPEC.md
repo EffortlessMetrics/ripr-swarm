@@ -7,7 +7,8 @@ Spec: RIPR-SPEC-0197
 `max_level`'s whole body changes from `Level::Trace` to `Level::Debug`, two
 unit variants of the enum `Level` declared in the same file with derived
 `PartialEq` and `Debug`. The only test binds the result and pins a third
-variant with reversed operands, `assert_eq!(Level::Off, level)`.
+variant with reversed operands and a message whose format argument names
+the new variant, `assert_eq!(Level::Off, level, "{:?} expected", Level::Debug)`.
 
 ## When
 
@@ -16,7 +17,8 @@ variant with reversed operands, `assert_eq!(Level::Off, level)`.
 ## Then
 
 The assertion shares only the enum name `Level` with the changed value and
-names neither the old nor the new variant, so it does not confirm
+names neither the old nor the new variant in its compared operands (the
+message pins nothing), so it does not confirm
 observation: the finding stays `weakly_exposed` (#15274).
 
 ```expected-classes

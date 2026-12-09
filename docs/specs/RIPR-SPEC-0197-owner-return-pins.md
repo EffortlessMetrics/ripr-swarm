@@ -899,9 +899,13 @@ an integer literal the owner does not fold to is: a pin on a third variant
 withholds credit (`infection_unknown`) instead of reading `exposed`.
 In every other assertion shape (a let-bound result, reversed operands, a
 qualified call or path), a return-value probe whose old and new text are two
-variants `Enum::Old` and `Enum::New` is confirmed only by an assertion that
-names one of them; sharing the enum name alone (`Level::Off`) leaves
-observation unverified, so the finding stays `weakly_exposed`.
+variants `Enum::Old` and `Enum::New` is confirmed only by an assertion whose
+compared operands name one of them (a message or its format arguments pin
+nothing); sharing the enum name alone (`Level::Off`) leaves observation
+unverified, so the finding stays `weakly_exposed`. That textual rule also
+leaves a correct pin unconfirmed when the operand reaches the variant
+through a binding (`let want = Level::Debug`), a glob import (`Debug`), a
+type alias or a `{:?}` string: a known under-credit, not a false promotion.
 Unit tail statement block (#15459). An owner with no `->` return type whose
 tail is a block (plain, `unsafe`, `async`, `const` or labelled) with no tail
 expression, because its last item is a `;`-terminated statement, yields `()`

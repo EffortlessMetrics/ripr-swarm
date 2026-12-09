@@ -572,16 +572,7 @@ fn unit_variant_path(expr: &ast::Expr) -> Option<Const> {
         return None;
     }
     let text = path.syntax().text().to_string();
-    let (owner, variant) = text.split_once("::")?;
-    let plain = |segment: &str| {
-        segment.starts_with(|ch: char| ch.is_ascii_alphabetic())
-            && segment
-                .chars()
-                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
-    };
-    if !plain(owner) || !plain(variant) || ["Self", "self", "super", "crate"].contains(&owner) {
-        return None;
-    }
+    let (owner, variant) = super::text::plain_enum_variant_path(&text)?;
     Some(Const::UnitVariant {
         owner: owner.to_string(),
         variant: variant.to_string(),

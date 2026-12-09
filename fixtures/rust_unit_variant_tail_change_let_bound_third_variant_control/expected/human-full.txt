@@ -37,7 +37,9 @@ Evidence
   - observation yes: A related test observes a value or effect near the changed behavior
   - discriminator weak: Discriminator unconfirmed: no assertion text references the changed expression
   - local flow reaches returned value: Level::Debug (line 9)
-  - related test tests/api.rs:4 max_level_is_off uses strong exact value oracle: assert_eq!(Level::Off, level); unconfirmed: ripr could not confirm that this assertion observes the changed behavior
+  - related test tests/api.rs:4 max_level_is_off uses strong exact value oracle: assert_eq!(Level::Off, level, "{:?} expected", Level::Debug); unconfirmed: ripr could not confirm that this assertion observes the changed behavior
+  - source assertion argument value "{:?} expected" at line 6
+  - source enum variant value Level::Debug at line 6
   - source enum variant value Level::Off at line 6
 
 Weakness
