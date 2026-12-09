@@ -62,6 +62,7 @@ mod assertion_library_tests;
 mod assertion_selection;
 #[cfg(test)]
 mod assertion_selection_tests;
+mod assigned_field_return;
 mod boundary_input;
 #[cfg(test)]
 mod boundary_input_tests;
