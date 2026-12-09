@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::facts"))]
 use super::*;
 
 const KRATE: &str = "pretty_assertions";

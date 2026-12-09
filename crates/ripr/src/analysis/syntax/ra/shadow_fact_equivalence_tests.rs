@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::syntax"))]
 //! #3727 Slice A: the parser-produced body facts must decide the shared
 //! shadow authority EXACTLY like the lexical scanners decide the same
 //! masked body, so switching consumers between the two authorities

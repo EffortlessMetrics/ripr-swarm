@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::probes"))]
 use super::moved_item_lines;
 use crate::analysis::diff::{ChangedFile, ChangedLine};
 

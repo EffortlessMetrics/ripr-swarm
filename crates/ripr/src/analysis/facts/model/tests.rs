@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::facts"))]
 use super::*;
 use std::io::ErrorKind;
 use std::mem::size_of;

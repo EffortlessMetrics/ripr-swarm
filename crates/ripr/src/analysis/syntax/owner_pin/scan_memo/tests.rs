@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::syntax"))]
 use super::super::{
     AssertionContextRefusal, builtin_name_holds_uncached, default_enabled_gate,
     item_context_refusal, owner_pin_assertions, parse_clean_source_file,

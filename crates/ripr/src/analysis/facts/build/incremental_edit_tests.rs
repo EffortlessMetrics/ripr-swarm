@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::facts"))]
 //! Small-edit replay below the semantic-cache boundary (#3796).
 //!
 //! Exercise the real file-fact builder against physical source edits and an

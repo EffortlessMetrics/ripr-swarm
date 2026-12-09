@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::syntax"))]
 use super::*;
 
 const SOURCE: &str = "const SKIPPED: &[&str] = &[\"gopher\"];\n";

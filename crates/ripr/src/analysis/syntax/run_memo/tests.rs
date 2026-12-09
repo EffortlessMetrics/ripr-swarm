@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::syntax"))]
 use super::{Product, enter, memoize};
 use std::cell::Cell;
 

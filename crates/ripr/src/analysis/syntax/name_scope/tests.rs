@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::syntax"))]
 use super::*;
 
 fn scopes(source: &str, fn_line: usize, fn_name: &str) -> NameScopes {

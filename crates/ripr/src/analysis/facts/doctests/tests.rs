@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::facts"))]
 use super::super::build_index;
 use super::{DocExample, doc_examples};
 use std::error::Error;

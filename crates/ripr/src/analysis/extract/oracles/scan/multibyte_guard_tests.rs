@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::extract"))]
 use super::{extract_assertions, references_whole_word};
 use crate::domain::OracleKind;
 

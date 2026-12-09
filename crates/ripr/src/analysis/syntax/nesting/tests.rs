@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::syntax"))]
 /// #8389: the memo returns exactly the parse a fresh call would, for
 /// repeated and interleaved sources, so classification results cannot
 /// depend on call order.

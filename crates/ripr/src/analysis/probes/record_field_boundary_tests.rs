@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::probes"))]
 //! Record-field declarations and initializers require distinct source identities.
 //! Regression for EffortlessMetrics/ripr#1453 and ub-review#1306.
 
