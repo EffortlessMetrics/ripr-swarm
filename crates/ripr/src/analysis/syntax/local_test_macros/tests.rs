@@ -929,9 +929,9 @@ fn a_one_row_matcher_with_colon_and_arrow_separators_expands() {
     let expanded = expand_local_test_macros(&source);
     assert_eq!(expanded.len(), 2, "{expanded:?}");
     assert!(
-        expanded[0]
-            .text
-            .contains("fn test1() {\n            assert_eq!(\"CamelCase\".to_kebab_case(), \"camel-case\")"),
+        expanded[0].text.contains(
+            "fn test1() {\n            assert_eq!(\"CamelCase\".to_kebab_case(), \"camel-case\")"
+        ),
         "{}",
         expanded[0].text
     );
@@ -949,7 +949,9 @@ fn a_one_row_matcher_with_colon_and_arrow_separators_expands() {
 #[test]
 fn one_row_separator_matchers_ripr_cannot_split_exactly_refuse() {
     let generator = |matcher: &str| {
-        format!("macro_rules! t {{\n    ({matcher}) => {{ #[test] fn $t() {{ assert_eq!(f($a), $b); }} }};\n}}\n")
+        format!(
+            "macro_rules! t {{\n    ({matcher}) => {{ #[test] fn $t() {{ assert_eq!(f($a), $b); }} }};\n}}\n"
+        )
     };
     for (matcher, invocation) in [
         // rustc rejects an `expr` followed by `:`.
@@ -964,7 +966,10 @@ fn one_row_separator_matchers_ripr_cannot_split_exactly_refuse() {
         // The invocation does not fit: wrong separator, leftover, a second row.
         ("$t:ident : $a:expr => $b:expr", "t!(x, 1 => 2);"),
         ("$t:ident : $a:expr => $b:literal", "t!(x: 1 => 2 3);"),
-        ("$t:ident : $a:expr => $b:literal", "t!(x: 1 => 2 y: 3 => 4);"),
+        (
+            "$t:ident : $a:expr => $b:literal",
+            "t!(x: 1 => 2 y: 3 => 4);",
+        ),
         // A `::` is one token to rustc and never the `:` separator.
         ("$t:ident : $a:expr => $b:expr", "t!(x:: 1 => 2);"),
     ] {
