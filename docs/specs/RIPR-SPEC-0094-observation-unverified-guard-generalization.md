@@ -214,7 +214,9 @@ direct-sink authority: a bare-identifier collection mutation such as
 Confirmation for that family requires the assertion's **primary observed
 subject** to be that same receiver, and to end there:
 
-- `assert_eq!(items, expected)` observes `items` and retains useful evidence.
+- `assert_eq!(items, expected)` observes the collection passed to the owner.
+  If the test rebinds or reassigns `items` between the call and the assertion,
+  the assertion reads the replacement and the push stays unverified (#18410).
 - `assert_eq!(items.len(), 1)` and `assert_eq!(items[0], 5)` observe a read of
   `items`.
 - `assert_eq!(items[..], expected)` observes a whole-slice read of `items`.
