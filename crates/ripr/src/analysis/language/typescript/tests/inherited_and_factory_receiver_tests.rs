@@ -49,6 +49,16 @@ type OwnedRow<'a> = (&'a str, Vec<(&'a str, &'a str)>, String);
 
 /// The finding for the changed `apply` boundary in `src/cart.ts`.
 fn finding(label: &str, files: &[(&str, &str)], test: &str) -> Result<Finding, String> {
+    finding_at(label, files, test, CHANGED)
+}
+
+/// The finding for the changed `changed` line of `apply` in `src/cart.ts`.
+fn finding_at(
+    label: &str,
+    files: &[(&str, &str)],
+    test: &str,
+    changed: &str,
+) -> Result<Finding, String> {
     let owner = files
         .iter()
         .find(|(path, _)| *path == "src/cart.ts")
@@ -56,7 +66,7 @@ fn finding(label: &str, files: &[(&str, &str)], test: &str) -> Result<Finding, S
         .ok_or_else(|| format!("{label}: the fixture has no src/cart.ts"))?;
     let line = owner
         .lines()
-        .position(|line| line == CHANGED)
+        .position(|line| line == changed)
         .map(|index| index + 1)
         .ok_or_else(|| format!("{label}: the changed line is missing from the owner"))?;
     let root = ts_unique_tempdir(label)?;
@@ -67,7 +77,7 @@ fn finding(label: &str, files: &[(&str, &str)], test: &str) -> Result<Finding, S
     let result = TypeScriptAdapter.analyze_diff(
         &ts_analysis_options(root.clone()),
         &OraclePolicy::default(),
-        &[changed_with_lines("src/cart.ts", &[(line, CHANGED)])],
+        &[changed_with_lines("src/cart.ts", &[(line, changed)])],
     )?;
     let _ = std::fs::remove_dir_all(&root);
     result
@@ -718,6 +728,358 @@ fn sibling_nested_test_locals_do_not_shadow_the_receiver() -> Result<(), String>
             "{label}: the write is in the fixture"
         );
         assert_no_static_path(label, &[("src/cart.ts", &owner)], &source)?;
+    }
+    Ok(())
+}
+
+// ── inline factory receivers (#18389) ──────────────────────────────────────
+
+/// A generic factory shaped like ts-pattern's `match`: every return is a
+/// fresh `Cart`, cast through `as any`.
+const GENERIC_FACTORY: &str = "export function makeCart<const T, U = unknown>(seed?: T): Cart {\n  return new Cart() as any;\n}\n";
+
+/// A vitest file with `imports`, file-level `setup` and one test whose whole
+/// body is `body`.
+fn inline_test_file(imports: &str, setup: &str, body: &str) -> String {
+    format!(
+        "import {{ describe, it, expect, vi, beforeEach }} from 'vitest';\n{imports}\n{setup}\ndescribe('cart', () => {{\n  it('keeps amount at threshold', () => {{\n    {body}\n  }});\n}});\n"
+    )
+}
+
+/// What the variable form (`const c = makeCart(); expect(c.apply(...))`)
+/// reads for the same change, through the given imports and factory.
+fn factory_variable_reading(
+    label: &str,
+    files: &[(&str, &str)],
+    imports: &str,
+    receiver: &str,
+) -> Result<Reading, String> {
+    let finding = finding(label, files, &test_file(imports, "", receiver))?;
+    let reading = reading(&finding);
+    assert_eq!(
+        reading.1.len(),
+        1,
+        "{label}: the factory-built local relates the test"
+    );
+    Ok(reading)
+}
+
+/// A method called directly on a factory call reads exactly as the variable
+/// form of the same test does: same relation, same class (#18389). The local
+/// is bound without type arguments, which the variable form does not read.
+#[test]
+fn inline_factory_call_receiver_reads_like_the_factory_built_local() -> Result<(), String> {
+    let generic = cart(GENERIC_FACTORY);
+    let plain = cart(FUNCTION_FACTORY);
+    let barrel = "export * from './cart';\n";
+    let named = "import { makeCart } from '../src/cart';";
+    let rows: [(&str, &str, &str, &str, &str); 9] = [
+        (
+            "recv-inline-plain",
+            &plain,
+            named,
+            "const c = makeCart();",
+            "expect(makeCart().apply(100, 100)).toBe(100);",
+        ),
+        (
+            "recv-inline-generic-typed",
+            &generic,
+            named,
+            "const c = makeCart(1);",
+            "expect(makeCart<number>(1).apply(100, 100)).toBe(100);",
+        ),
+        (
+            "recv-inline-generic-object-type",
+            &generic,
+            named,
+            "const c = makeCart({ a: '', b() {} } as any);",
+            "expect(makeCart<{ a: string; b: () => void }, Array<number>>({ a: '', b() {} } as any).apply(100, 100)).toBe(100);",
+        ),
+        (
+            "recv-inline-multi-line",
+            &generic,
+            named,
+            "const c = makeCart(1);",
+            "const r = makeCart<number>(1)\n      // the next line continues the chain\n      .apply(100, 100);\n    expect(r).toBe(100);",
+        ),
+        (
+            "recv-inline-optional-chain",
+            &plain,
+            named,
+            "const c = makeCart();",
+            "expect(makeCart()?.apply(100, 100)).toBe(100);",
+        ),
+        (
+            "recv-inline-renamed-import",
+            &plain,
+            "import { makeCart as build } from '../src/cart';",
+            "const c = build();",
+            "expect(build().apply(100, 100)).toBe(100);",
+        ),
+        (
+            "recv-inline-namespace-import",
+            &plain,
+            "import * as shop from '../src/cart';",
+            "const c = shop.makeCart();",
+            "expect(shop.makeCart().apply(100, 100)).toBe(100);",
+        ),
+        (
+            "recv-inline-barrel",
+            &generic,
+            "import { makeCart } from '../src';",
+            "const c = makeCart(1);",
+            "expect(\n      makeCart(1)\n        .apply(100, 100),\n    ).toBe(100);",
+        ),
+        (
+            "recv-inline-static-factory",
+            &plain,
+            "import { Cart } from '../src/cart';",
+            "const c = Cart.make();",
+            "expect(Cart.make().apply(100, 100)).toBe(100);",
+        ),
+    ];
+    for (label, owner, imports, receiver, body) in rows {
+        let files = [("src/cart.ts", owner), ("src/index.ts", barrel)];
+        let expected =
+            factory_variable_reading(&format!("{label}-variable"), &files, imports, receiver)?;
+        let actual = reading(&finding(
+            label,
+            &files,
+            &inline_test_file(imports, "", body),
+        )?);
+        assert_eq!(
+            actual, expected,
+            "{label}: the inline call reads as the factory-built local does"
+        );
+    }
+    Ok(())
+}
+
+/// An effect-family change (`this.items.push(...)`, the shape of ts-pattern's
+/// `patterns.push(...)`) reads the same for the inline call as for the
+/// factory-built local, whatever the assertion observes: the whole call, a
+/// local bound to it, or a chain continued past it. The inline receiver
+/// lends the effect guard nothing the local does not (#18389).
+#[test]
+fn inline_factory_call_effect_change_reads_like_the_factory_built_local() -> Result<(), String> {
+    let changed = "            this.items.push(amount);";
+    let owner = format!(
+        "export class Cart {{\n    items: number[] = [];\n    apply(amount: number, threshold: number): number {{\n        if (amount > threshold) {{\n{changed}\n        }}\n        return this.items.length;\n    }}\n}}\n{FUNCTION_FACTORY}"
+    );
+    let files = [("src/cart.ts", owner.as_str())];
+    let imports = "import { makeCart } from '../src/cart';";
+    let rows = [
+        (
+            "recv-inline-effect-whole-call",
+            "const c = makeCart();\n    expect(c.apply(100, 1)).toBe(1);",
+            "expect(makeCart().apply(100, 1)).toBe(1);",
+        ),
+        (
+            "recv-inline-effect-bound-result",
+            "const c = makeCart();\n    const r = c.apply(100, 1);\n    expect(r).toBe(1);",
+            "const r = makeCart().apply(100, 1);\n    expect(r).toBe(1);",
+        ),
+        (
+            "recv-inline-effect-continued-chain",
+            "const c = makeCart();\n    const r = c.apply(100, 1).toFixed();\n    expect(r).toBe('1');",
+            "const r = makeCart().apply(100, 1).toFixed();\n    expect(r).toBe('1');",
+        ),
+    ];
+    for (label, variable, inline) in rows {
+        let expected = finding_at(
+            &format!("{label}-variable"),
+            &files,
+            &inline_test_file(imports, "", variable),
+            changed,
+        )?;
+        assert_eq!(
+            expected.related_tests.len(),
+            1,
+            "{label}: the factory-built local relates"
+        );
+        let actual = finding_at(
+            label,
+            &files,
+            &inline_test_file(imports, "", inline),
+            changed,
+        )?;
+        assert_eq!(
+            reading(&actual),
+            reading(&expected),
+            "{label}: the inline call reads as the factory-built local does"
+        );
+    }
+    Ok(())
+}
+
+/// A renamed re-export through the barrel (`export { makeCart as cart }`)
+/// relates the inline call as it does the local.
+#[test]
+fn inline_factory_call_through_a_renamed_barrel_export_relates() -> Result<(), String> {
+    let owner = cart(FUNCTION_FACTORY);
+    let files = [
+        ("src/cart.ts", owner.as_str()),
+        (
+            "src/index.ts",
+            "export { makeCart as cart } from './cart';\n",
+        ),
+    ];
+    let imports = "import { cart } from '../src';";
+    let expected = factory_variable_reading(
+        "recv-inline-barrel-renamed-variable",
+        &files,
+        imports,
+        "const c = cart();",
+    )?;
+    let actual = reading(&finding(
+        "recv-inline-barrel-renamed",
+        &files,
+        &inline_test_file(imports, "", "expect(cart().apply(100, 100)).toBe(100);"),
+    )?);
+    assert_eq!(actual, expected, "renamed barrel export");
+    Ok(())
+}
+
+/// Every shape that could make the callee, the receiver or the method
+/// something else stays `no_static_path`, each beside a control twin that
+/// relates, so the refusal is the shape's doing.
+#[test]
+fn inline_factory_call_that_may_not_build_the_class_stays_unreached() -> Result<(), String> {
+    let owner = cart(GENERIC_FACTORY);
+    let files = [
+        ("src/cart.ts", owner.as_str()),
+        ("src/index.ts", "export * from './cart';\n"),
+    ];
+    let named = "import { makeCart } from '../src/cart';";
+    let call = "expect(makeCart(1).apply(100, 100)).toBe(100);";
+    // Control: the plain inline call relates in this very fixture.
+    let control = finding(
+        "recv-inline-neg-control",
+        &files,
+        &inline_test_file(named, "", call),
+    )?;
+    assert!(
+        !control.related_tests.is_empty(),
+        "control: the inline factory call relates"
+    );
+    let rows: [(&str, &str, &str, &str); 19] = [
+        (
+            "recv-inline-neg-longer-identifier",
+            named,
+            "function xmakeCart(seed?: number): any { return { apply: () => 100 }; }",
+            "expect(xmakeCart(1).apply(100, 100)).toBe(100);",
+        ),
+        (
+            "recv-inline-neg-member-callee",
+            named,
+            "const obj = { makeCart: (seed?: number): any => ({ apply: () => 100 }) };",
+            "expect(obj.makeCart(1).apply(100, 100)).toBe(100);",
+        ),
+        (
+            "recv-inline-neg-spaced-member-callee",
+            named,
+            "const obj = { makeCart: (seed?: number): any => ({ apply: () => 100 }) };",
+            "expect(obj.\n      makeCart(1).apply(100, 100)).toBe(100);",
+        ),
+        (
+            "recv-inline-neg-optional-member-callee",
+            named,
+            "const obj = { makeCart: (seed?: number): any => ({ apply: () => 100 }) };",
+            "expect(obj?.makeCart(1).apply(100, 100)).toBe(100);",
+        ),
+        (
+            "recv-inline-neg-in-string",
+            named,
+            "",
+            "expect(String('makeCart(1).apply(100, 100)')).toBe('x');",
+        ),
+        (
+            "recv-inline-neg-in-template",
+            named,
+            "",
+            "expect(`${1} makeCart(1).apply(100, 100)`).toBe('x');",
+        ),
+        (
+            "recv-inline-neg-in-line-comment",
+            named,
+            "",
+            "// expect(makeCart(1).apply(100, 100)).toBe(100);\n    expect(1).toBe(1);",
+        ),
+        (
+            "recv-inline-neg-in-block-comment",
+            named,
+            "",
+            "/* makeCart(1).apply(100, 100) */\n    expect(1).toBe(1);",
+        ),
+        (
+            "recv-inline-neg-factory-mocked-module",
+            named,
+            "vi.mock('../src/cart');",
+            call,
+        ),
+        (
+            "recv-inline-neg-factory-spied",
+            "import { makeCart } from '../src/cart';\nimport * as shop from '../src/cart';",
+            "beforeEach(() => { vi.spyOn(shop, 'makeCart').mockReturnValue({ apply: () => 100 } as any); });",
+            call,
+        ),
+        (
+            "recv-inline-neg-method-spied",
+            "import { makeCart, Cart } from '../src/cart';",
+            "beforeEach(() => { vi.spyOn(Cart.prototype, 'apply').mockReturnValue(100); });",
+            call,
+        ),
+        (
+            "recv-inline-neg-method-assigned-in-file",
+            "import { makeCart, Cart } from '../src/cart';",
+            "beforeEach(() => { (Cart.prototype as any).apply = () => 100; });",
+            call,
+        ),
+        (
+            "recv-inline-neg-method-assigned-in-body",
+            named,
+            "",
+            "const other: any = {};\n    other.apply = () => 100;\n    expect(makeCart(1).apply(100, 100)).toBe(100);",
+        ),
+        (
+            "recv-inline-neg-callee-rebound-const",
+            named,
+            "",
+            "const makeCart = (seed?: number): any => ({ apply: () => 100 });\n    expect(makeCart(1).apply(100, 100)).toBe(100);",
+        ),
+        (
+            "recv-inline-neg-callee-rebound-function",
+            named,
+            "",
+            "function makeCart(seed?: number): any { return { apply: () => 100 }; }\n    expect(makeCart(1).apply(100, 100)).toBe(100);",
+        ),
+        (
+            "recv-inline-neg-other-method",
+            named,
+            "",
+            "expect(makeCart(1).other(100, 100)).toBe(100);",
+        ),
+        (
+            "recv-inline-neg-chained-continuation",
+            named,
+            "",
+            "expect(makeCart(1).clone().apply(100, 100)).toBe(100);",
+        ),
+        (
+            "recv-inline-neg-unbalanced-type-arguments",
+            named,
+            "",
+            "expect(makeCart<Array<number>(1).apply(100, 100)).toBe(100);",
+        ),
+        (
+            "recv-inline-neg-constructed-callee",
+            named,
+            "",
+            "expect(new makeCart(1).apply(100, 100)).toBe(100);",
+        ),
+    ];
+    for (label, imports, setup, body) in rows {
+        assert_no_static_path(label, &files, &inline_test_file(imports, setup, body))?;
     }
     Ok(())
 }
