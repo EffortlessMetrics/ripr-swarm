@@ -1641,15 +1641,10 @@ fn seam_inventory_enabled(config: &LspAnalysisConfig) -> bool {
 /// setting / initialization option) outranks `ripr.toml`, so a repository
 /// edit could not lift it (#6853 review).
 fn seam_inventory_not_enabled_outcome(config: &LspAnalysisConfig) -> ComponentOutcome {
-    let session_controlled = |key: &str| {
-        matches!(
-            config
-                .session_value_sources()
-                .get(key)
-                .and_then(|source| source.as_str()),
-            Some("pulled") | Some("initialization")
-        )
-    };
+    let sources = config.session_value_sources();
+    let source_of = |key: &str| sources.get(key).and_then(|source| source.as_str());
+    let session_controlled =
+        |key: &str| matches!(source_of(key), Some("pulled") | Some("initialization"));
     if config.diagnostic_profile != LspDiagnosticProfile::Full {
         let (message, recovery) = if session_controlled("diagnostic_profile") {
             (
@@ -1667,7 +1662,16 @@ fn seam_inventory_not_enabled_outcome(config: &LspAnalysisConfig) -> ComponentOu
                     "repo-wide spot diagnostics require the full diagnostic profile (current: {})",
                     config.diagnostic_profile.as_str()
                 ),
-                "set [lsp] diagnostic_profile = \"full\" in ripr.toml, then run ripr.refresh",
+                // #17338: the built-in default is not tied to either layer,
+                // so name the editor setting a VS Code user reaches for as
+                // well as ripr.toml; an explicit ripr.toml value names only
+                // ripr.toml.
+                if source_of("diagnostic_profile") == Some("repo") {
+                    "set [lsp] diagnostic_profile = \"full\" in ripr.toml, then run ripr.refresh"
+                } else {
+                    "set the diagnostic profile to full (VS Code setting ripr.diagnosticProfile, \
+                     or [lsp] diagnostic_profile = \"full\" in ripr.toml), then run ripr.refresh"
+                },
             )
         };
         ComponentOutcome::unavailable_recoverable(

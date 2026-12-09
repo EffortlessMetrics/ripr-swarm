@@ -2262,6 +2262,34 @@ fn seam_not_enabled_outcome_names_the_enable_route() -> Result<(), String> {
             "default-profile recovery must name the enable route: {recovery}"
         ));
     }
+    // #17338: the built-in default also names the VS Code setting, which is
+    // where an editor user changes it.
+    if !recovery.contains("VS Code setting ripr.diagnosticProfile") {
+        return Err(format!(
+            "default-profile recovery must name the VS Code setting: {recovery}"
+        ));
+    }
+    // An explicit ripr.toml value is the controlling layer: name only it.
+    let repo_profile = LspAnalysisConfig {
+        repo_config: crate::config::tests_only_parse(
+            "[lsp]\ndiagnostic_profile = \"actionable\"\n",
+        )?,
+        ..LspAnalysisConfig::default()
+    };
+    let repo_recovery = seam_inventory_not_enabled_outcome(&repo_profile).status_payload(
+        Some("snapshot:1"),
+        &crate::lsp::client_features::ClientFeatureProfile::unsupported(),
+    )["recovery"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    if repo_recovery
+        != "set [lsp] diagnostic_profile = \"full\" in ripr.toml, then run ripr.refresh"
+    {
+        return Err(format!(
+            "a ripr.toml profile must route to ripr.toml only: {repo_recovery}"
+        ));
+    }
     if payload["message"].as_str()
         != Some(
             "repo-wide spot diagnostics require the full diagnostic profile (current: actionable)",
