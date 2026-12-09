@@ -400,7 +400,11 @@ pub(crate) fn object_each_assertions(
                 }
                 locals.push((local.name.to_string(), key.name.to_string()));
             }
-            if locals.is_empty() {
+            if locals.is_empty()
+                || super::table_rows::callback_writes_row(callback, |p| {
+                    locals.iter().any(|(name, _)| name == p)
+                })
+            {
                 return None;
             }
             destructured_case_assertions(callback_span, body_span, &locals, &rows, source, bindings)
@@ -642,7 +646,6 @@ pub(crate) fn single_expect_statement(body: &str) -> bool {
     if let Some(inner) = text.strip_prefix('{').and_then(|t| t.strip_suffix('}')) {
         text = inner.trim();
     }
-    let text = text.strip_suffix(';').unwrap_or(text).trim();
     let bytes = text.as_bytes();
     let mut depth = 0usize;
     let mut idx = 0;
@@ -678,6 +681,20 @@ pub(crate) fn single_expect_statement(body: &str) -> bool {
                 },
                 _ => idx += 1,
             },
+            // One closing `;` is allowed when only whitespace and complete
+            // comments follow it (`expect(..).toBe(y); // note`).
+            b';' => {
+                idx += 1;
+                while idx < bytes.len() {
+                    if bytes[idx].is_ascii_whitespace() {
+                        idx += 1;
+                    } else if let Some(next) = skip_comment(bytes, idx) {
+                        idx = next;
+                    } else {
+                        return false;
+                    }
+                }
+            }
             b'.' => {
                 previous_dot = true;
                 idx += 1;
@@ -721,7 +738,7 @@ fn skip_comment(bytes: &[u8], idx: usize) -> Option<usize> {
         }
         Some(b'*') => {
             let rest = bytes.get(idx + 2..)?;
-            let end = rest.windows(2).position(|w| w == [b'*', b'/'])?;
+            let end = rest.windows(2).position(|w| w == b"*/")?;
             Some(idx + 2 + end + 2)
         }
         _ => None,
@@ -755,7 +772,9 @@ pub(crate) fn container_read_is_direct(
     // Callee: the identifier run before `(`.
     let head = body[..open].trim_end();
     let name_start = head
-        .rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '$'))
+        // A non-ASCII char continues the identifier (`größe`), so the char
+        // found here is ASCII and one byte wide (#14089).
+        .rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '$' || !c.is_ascii()))
         .map_or(0, |at| at + 1);
     let name = &head[name_start..];
     if name.is_empty() {
@@ -776,48 +795,4 @@ pub(crate) fn container_read_is_direct(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn single_expect_statement_accepts_only_one_expect_chain() {
-        for body in [
-            "{ expect(f(x)).toBe(y); }",
-            "expect(f(x)).toEqual(y)",
-            "{ await expect(f(x)).resolves.toBe(y) }",
-            "{ return expect(f(x)).not.toBe(y); }",
-            "{ // a plain note\n expect(f(x)).toBe(y); }",
-            "{ /* a plain note */ expect(f(x)).toBe(y); }",
-            "{ expect(f(a)).toBe(y) // note\n }",
-        ] {
-            assert!(single_expect_statement(body), "{body}");
-        }
-        for body in [
-            "{ Object.assign(a, b); expect(f(a)).toBe(y); }",
-            "{ fix(a)\n expect(f(a)).toBe(y) }",
-            "{ expect(f(a)).toBe(y); expect(g(a)).toBe(y); }",
-            "{ const z = 1; expect(f(a)).toBe(z); }",
-            "{ if (a) expect(f(a)).toBe(y); }",
-            "{ \"s\"; expect(f(a)).toBe(y); }",
-            "{ }",
-            "{ foo(expect(f(a)).toBe(y)); }",
-        ] {
-            assert!(!single_expect_statement(body), "{body}");
-        }
-    }
-
-    #[test]
-    fn container_read_needs_a_word_bounded_direct_expect_or_matcher() {
-        let direct = |body: &str, key: &str| {
-            let at = body.find(key).unwrap_or(0);
-            let open = body[..at].rfind('(');
-            container_read_is_direct(body, at, at + key.len(), open)
-        };
-        assert!(direct("expect(f(t.input)).toEqual(1)", "t.input"));
-        assert!(direct("expect(f(1)).toEqual(t.out)", "t.out"));
-        assert!(!direct("myexpect(f(t.input)).toEqual(1)", "t.input"));
-        assert!(!direct("x.expect(f(t.input)).toEqual(1)", "t.input"));
-        assert!(!direct("expect(f(g(t.input))).toEqual(1)", "t.input"));
-        assert!(!direct("expect(f((t.input).pop())).toEqual(1)", "t.input"));
-    }
-}
+mod tests;

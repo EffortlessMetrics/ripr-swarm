@@ -27,6 +27,12 @@
       "classification": "no_static_path",
       "severity": "warning",
       "confidence": 0.40,
+      "confidence_basis": [
+        {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (Python)"},
+        {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
+        {"code": "no_related_test", "summary": "no related test reaches the changed owner"}
+      ],
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; no related test reaches the changed owner. Preview score, not on the same scale as Rust confidence.",
       "probe": {
         "id": "probe:src_handler.py:python_preview:c48883f0",
         "family": "return_value",
@@ -43,12 +49,19 @@
         "observe": {"state":"no","confidence":"low","summary":"Strongest extracted Python oracle kind: `unknown` (rank 0)"},
         "discriminate": {"state":"no","confidence":"low","summary":"Python preview adapter found no strong discriminator; typed repair guidance is unavailable for this shape."}
        },
+      "evidence_stages": [
+        {"stage":"reach","state":"no","confidence":"low","basis":[{"code":"no_related_test","summary":"no related test reaches the changed owner"}]},
+        {"stage":"infect","state":"yes","confidence":"low"},
+        {"stage":"propagate","state":"yes","confidence":"low"},
+        {"stage":"observe","state":"no","confidence":"low"},
+        {"stage":"discriminate","state":"no","confidence":"low"}
+      ],
       "evidence_path": ["reach no: 0 related Python test(s) found for owner `validate`", "infection yes: Changed Python return expression can alter the owner return value: `return payload.strip() == \"ok\"`", "propagation yes: Changed Python return value is already at the owner output boundary.", "observation no: Strongest extracted Python oracle kind: `unknown` (rank 0)", "discriminator no: Python preview adapter found no strong discriminator; typed repair guidance is unavailable for this shape.", "local flow reaches returned value: return payload.strip() == \"ok\" (line 2)"],
       "flow_sinks": [
         {"kind":"return_value","text":"return payload.strip() == \"ok\"","line":2}
       ],
       "evidence": ["owner: validate", "owner_kind: function"],
-      "missing": ["No Python test references `validate(`; add a pytest or unittest test that calls the changed owner."],
+      "missing": ["ripr found no Python test that references `validate(`; a test may still run it through a caller, class or fixture ripr does not trace. Check the existing tests before adding a pytest or unittest test that calls the changed owner."],
       "assertion_texts": {
       },
       "activation": {
@@ -67,8 +80,8 @@
       "stop_reasons": [],
       "oracle_kind": "unknown",
       "oracle_strength": "none",
-      "recommended_next_step": "Python preview: no statically linked test calls `validate(`; add a test that calls the changed owner with an exact return-value assertion, run the project's native Python test command, then rerun `ripr check` to refresh the finding.",
-      "suggested_next_action": "Python preview: no statically linked test calls `validate(`; add a test that calls the changed owner with an exact return-value assertion, run the project's native Python test command, then rerun `ripr check` to refresh the finding.",
+      "recommended_next_step": "Python preview: no statically linked test calls `validate(`; check the existing tests for a call ripr does not trace, and if none runs it, add a test that calls the changed owner with an exact return-value assertion, run the project's native Python test command, then rerun `ripr check` to refresh the finding.",
+      "suggested_next_action": "Python preview: no statically linked test calls `validate(`; check the existing tests for a call ripr does not trace, and if none runs it, add a test that calls the changed owner with an exact return-value assertion, run the project's native Python test command, then rerun `ripr check` to refresh the finding.",
       "language": "python",
       "language_status": "preview",
       "owner_kind": "function",

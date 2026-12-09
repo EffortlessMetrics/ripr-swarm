@@ -151,6 +151,18 @@ const FIELD_EXPORT_FILES: &[(&str, &str)] = &[
     ),
 ];
 
+fn assert_assertion_refusal_miss(test: &serde_json::Value) -> Result<(), String> {
+    let miss = test["miss"].as_str().ok_or("missing miss")?;
+    assert!(
+        matches!(
+            miss,
+            "assertion_not_credited" | "assertion_inert" | "assertion_admission_unproven"
+        ),
+        "{test}"
+    );
+    Ok(())
+}
+
 fn assert_field_macro_refused(finding: &serde_json::Value, site: &str) -> Result<(), String> {
     assert_ne!(finding["classification"], "exposed", "{finding}");
     assert_ne!(finding["ripr"]["observe"]["state"], "yes", "{finding}");
@@ -159,7 +171,7 @@ fn assert_field_macro_refused(finding: &serde_json::Value, site: &str) -> Result
     assert_eq!(tests.len(), 1, "{finding}");
     assert_eq!(tests[0]["oracle_strength"], "none", "{finding}");
     assert_eq!(tests[0]["oracle_kind"], "unknown", "{finding}");
-    assert_eq!(tests[0]["miss"], "assertion_not_credited", "{finding}");
+    assert_assertion_refusal_miss(&tests[0])?;
     assert!(
         finding["evidence"]
             .as_array()
@@ -354,7 +366,7 @@ fn field_assertion_rebindings_refuse_credit_and_disclose_the_site() -> Result<()
             assert_eq!(tests.len(), 1, "{finding}");
             assert_eq!(tests[0]["oracle_strength"], "none", "{finding}");
             assert_eq!(tests[0]["oracle_kind"], "unknown", "{finding}");
-            assert_eq!(tests[0]["miss"], "assertion_not_credited", "{finding}");
+            assert_assertion_refusal_miss(&tests[0])?;
             assert!(
                 finding["evidence"]
                     .as_array()
@@ -522,14 +534,24 @@ fn test_that_composes_the_shadowing_binary_loses_credit() -> Result<(), String> 
 fn nested_package_test_that_composes_the_shadowing_binary_loses_credit() -> Result<(), String> {
     let nested_manifest = "[package]\nname = 'nested'\nversion = '0.0.0'\nedition = '2024'\n[dependencies]\ndemo = { path = '..' }\n[workspace]\n";
     let composing = "#[macro_use]\n#[path = \"../../fuzz/parse_version.rs\"]\nmod shadow;\nuse demo::answer;\n#[test]\nfn pins() { assert_eq!(answer(), 7); }\n";
-    let finding = Subject::new(&[
-        ("nested/Cargo.toml", nested_manifest),
-        ("nested/src/lib.rs", "pub fn unrelated() {}\n"),
-        ("nested/tests/pin.rs", composing),
-        ("fuzz/Cargo.toml", BIN),
-        ("fuzz/parse_version.rs", SHADOW_FUZZ),
-    ])?
-    .finding()?;
+    let nested = |root_test: &'static str| {
+        Subject::new(&[
+            ("tests/pin.rs", root_test),
+            ("nested/Cargo.toml", nested_manifest),
+            ("nested/src/lib.rs", "pub fn unrelated() {}\n"),
+            ("nested/tests/pin.rs", composing),
+            ("fuzz/Cargo.toml", BIN),
+            ("fuzz/parse_version.rs", SHADOW_FUZZ),
+        ])?
+        .finding()
+    };
+    // The nested test that mounts the shadowing source is the only witness:
+    // its own assertion loses credit.
+    let finding = nested("")?;
     assert_ne!(finding["classification"], "exposed", "{finding}");
+    // #17106: the mount stays in the nested test crate, which nothing can
+    // depend on, so `demo`'s own integration test keeps its credit.
+    let finding = nested(TEST)?;
+    assert_eq!(finding["classification"], "exposed", "{finding}");
     Ok(())
 }

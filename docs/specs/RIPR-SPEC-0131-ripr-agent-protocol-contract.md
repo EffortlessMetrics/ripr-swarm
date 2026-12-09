@@ -30,8 +30,8 @@ Support-tier impact:
 ## Problem
 
 RIPR already advertises a fail-closed `experimental.riprAgent` capability and
-reserves request and error names. A generic headless client still cannot rely
-on a typed wire contract: protocol and DTO schema versions are not distinct,
+reserves request and error names. Third-party headless clients must not treat
+this surface as standard LSP or MCP integration: protocol and DTO schema versions are not distinct,
 reserved requests do not have schema entries, and success/error recovery fields
 are not bounded by a repository-owned contract.
 
@@ -300,8 +300,9 @@ cargo fmt --all -- --check
 git diff --check
 ```
 
-Run under the pinned 1.95.0 toolchain (rustfmt 1.9.0) using the worktree's own
-build artifacts; a stale cross-worktree binary is not proof of this slice.
+Run under the toolchain selected by `rust-toolchain.toml`, using its matching
+rustfmt and the worktree's own build artifacts; a stale cross-worktree binary
+is not proof of this slice.
 
 ## Test Mapping
 

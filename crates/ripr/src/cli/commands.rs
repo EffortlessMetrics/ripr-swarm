@@ -2,7 +2,8 @@ use crate::analysis;
 use crate::app::{self, CheckInput, Mode, OutputFormat};
 use crate::cli::help;
 use crate::cli::parse::{
-    base_with_diff_conflict_error, disclose_attached_terminal_stdin_read, expect_value, parse_mode,
+    base_with_diff_conflict_error, disclose_attached_terminal_stdin_read, expect_path_value,
+    expect_value, parse_mode, reconcile_root,
 };
 use crate::cli::suggest::{unknown_argument, unknown_value};
 #[cfg(test)]
@@ -13,6 +14,17 @@ use std::path::{Path, PathBuf};
 
 use crate::cli::commands_options::*;
 use crate::cli::commands_timestamps::generated_at_unix_ms;
+
+/// Missing-required-input refusals (#14076). Each names where the value comes
+/// from, so the reader is not left at "requires X". The exact text is pinned
+/// by `tests/cli_error_message_snapshots.rs`.
+const ZERO_STATUS_REQUIRES_DELTA: &str = "zero status requires --delta <path>; pass the baseline debt delta JSON that `ripr baseline diff` writes, for example `--delta target/ripr/reports/baseline-debt-delta.json`";
+const CALIBRATE_REQUIRES_MUTANTS_JSON: &str = "calibrate cargo-mutants requires --mutants-json <path>; run `cargo mutants` first, then pass its `mutants.out` directory or `mutants.out/outcomes.json`";
+const CALIBRATE_REQUIRES_REPO_EXPOSURE_JSON: &str = "calibrate cargo-mutants requires --repo-exposure-json <path>; capture one with `ripr check --format repo-exposure-json > repo-exposure.json`, then pass `--repo-exposure-json repo-exposure.json`";
+const PR_LEDGER_REQUIRES_PR_NUMBER: &str = "pr-ledger record requires --pr-number <value>; pass the pull request number or a local identifier, for example `--pr-number 123`";
+const PR_LEDGER_REQUIRES_BASE: &str = "pr-ledger record requires --base <revision>; pass the pull request's base commit, for example `--base origin/main`";
+const PR_LEDGER_REQUIRES_HEAD: &str = "pr-ledger record requires --head <revision>; pass the pull request's head commit, for example `--head HEAD`";
+const PR_REVIEW_FRONT_PANEL_REQUIRES_INPUT: &str = "pr-review front-panel requires at least one explicit artifact input; pass one, for example `--pr-guidance target/ripr/review/comments.json` (run `ripr help pr-review` for the list)";
 
 #[path = "commands/agent.rs"]
 mod agent;
@@ -47,7 +59,8 @@ mod swarm_command;
 mod task_first;
 
 pub(super) use agent::{
-    SeamIdSurface, SeamIdTranslateError, agent, before_phase_stdout, resolve_agent_repair_root,
+    SeamIdSurface, SeamIdTranslateError, agent, before_phase_stdout,
+    before_phase_stdout_owns_start_result, resolve_agent_repair_root,
     run_before_repair_with_identity, translate_agent_repair_seam_id, translate_seam_id_for,
 };
 pub(super) use context::context;
@@ -144,15 +157,44 @@ pub(super) use check::{bind_member_selector_file, resolve_implicit_command_root}
 
 #[path = "commands/review_comments.rs"]
 mod review_comments;
+mod review_guidance_index_handoff;
 pub(super) use review_comments::review_comments;
+
+#[path = "commands/annotations.rs"]
+mod annotations_command;
+#[path = "commands/assistant_loop.rs"]
+mod assistant_loop;
+#[path = "commands/first_action.rs"]
+mod first_action;
+#[path = "commands/first_pr.rs"]
+pub(crate) mod first_pr;
+#[path = "commands/impacted_evidence.rs"]
+pub(crate) mod impacted_evidence_command;
+#[path = "commands/pr_evidence.rs"]
+pub(crate) mod pr_evidence_command;
+#[path = "commands/pr_summary.rs"]
+pub(crate) mod pr_summary_command;
+#[path = "commands/reports.rs"]
+mod reports;
+#[path = "commands/ripr_plus.rs"]
+pub(crate) mod ripr_plus_command;
+pub(super) use assistant_loop::assistant_loop;
+pub(super) use first_action::first_action;
+pub(super) use first_pr::{first_pr, start_here};
+#[cfg(test)]
+pub(super) use reports::reports;
+pub(super) use reports::reports_command;
 
 #[path = "commands/capabilities.rs"]
 mod capabilities;
 pub(super) use capabilities::capabilities;
 
+#[path = "commands/completions.rs"]
+mod completions;
+pub(super) use completions::completions;
+
 #[path = "commands/doctor.rs"]
 mod doctor;
-pub(crate) use doctor::detect_languages;
 pub(super) use doctor::doctor;
 
 #[path = "commands/gate.rs"]
@@ -171,6 +213,8 @@ use init::parse_init_options;
 // init command; its tests here pin rendered placeholders against it.
 #[path = "commands/init_agents.rs"]
 mod init_agents;
+#[path = "commands/init_codex_mcp.rs"]
+mod init_codex_mcp;
 #[path = "commands/init_workflow.rs"]
 mod init_workflow;
 #[cfg(test)]
@@ -189,24 +233,23 @@ pub(super) fn outcome(args: &[String]) -> Result<(), String> {
     }
 
     let options = parse_outcome_options(args)?;
-    let before_json = read_calibration_text(&options.before, SnapshotCaptureKind::Outcome)?;
-    let after_json = read_calibration_text(&options.after, SnapshotCaptureKind::Outcome)?;
+    let before_json = read_calibration_text(
+        &options.before,
+        "outcome --before",
+        SnapshotCaptureKind::Outcome,
+    )?;
+    let after_json = read_calibration_text(
+        &options.after,
+        "outcome --after",
+        SnapshotCaptureKind::Outcome,
+    )?;
     let report = output::outcome::targeted_test_outcome_report_from_json(
         &before_json,
         &after_json,
         output::outcome::display_path(&options.before),
         output::outcome::display_path(&options.after),
     )?;
-    // Disclose on stderr (machine JSON output on stdout is unchanged) what
-    // can actually be said about the two snapshots' provenance, so a user who
-    // did not read the help knows what the movement report assumes. See
-    // #1942; the line used to assert unconditionally that the artifacts carry
-    // no head SHA, which is false for any snapshot written through the
-    // artifact-identity path.
-    eprintln!(
-        "{}",
-        output::outcome::head_provenance_disclosure(&before_json, &after_json)
-    );
+    eprintln!("{}", report.head_provenance_disclosure());
     let rendered = match options.format {
         OutcomeFormat::Markdown => output::outcome::render_targeted_test_outcome_md(&report),
         OutcomeFormat::Json => output::outcome::render_targeted_test_outcome_json(&report)?,
@@ -228,21 +271,35 @@ pub(super) fn evidence_health(args: &[String]) -> Result<(), String> {
     }
 
     let options = parse_evidence_health_options(args)?;
-    if !options.root.is_dir() {
-        return Err(format!(
-            "evidence-health root {} is not a directory",
-            options.root.display()
-        ));
-    }
-    // Analysis below writes the seam cache under `target/ripr/cache`.
-    crate::atomic_file::ensure_default_output_contained(&options.root)?;
+    // #15249: the shared root refusal (with its imperative next step); it also
+    // checks the output containment the analysis below needs, because it
+    // writes the seam cache under `target/ripr/cache`.
+    crate::cli::commands_context::ensure_command_root(&options.root, "evidence-health")?;
 
     let config = load_for_root(&options.root)?;
-    let (classified, _) =
-        analysis::inventory_classified_seams_at_with_config(&options.root, &config)?;
+    // #13055: the whole-workspace walk can run for minutes on a very large
+    // source file. Disclose it with the same stderr stage lines and heartbeats
+    // `ripr check` and `ripr explain` project, so a long run does not read as
+    // a hang. `--quiet` / `RIPR_QUIET` silence it; stdout and the report files
+    // are unchanged. The command writes files, so its output is not a machine
+    // stream and only the quiet switches key the silencing.
+    let progress = (!crate::cli::progress::progress_silenced(options.quiet, false)).then(|| {
+        crate::cli::progress::CliProgressSink::for_stderr(
+            std::io::IsTerminal::is_terminal(&std::io::stderr()),
+            crate::cli::progress::ProgressPolicy::STANDARD,
+        )
+    });
+    let progress_sink = progress
+        .as_ref()
+        .map(|sink| sink as &dyn app::AnalysisProgressSink);
+    let (classified, _) = app::repo_inventory_with_progress(
+        progress_sink,
+        || analysis::inventory_classified_seams_at_with_config(&options.root, &config),
+        Ok,
+    )?;
     let calibration = match &options.mutation_calibration {
         Some(path) => {
-            let contents = crate::bounded_input::read_to_string(path).map_err(|err| {
+            let contents = crate::bounded_input::read_artifact_text(path).map_err(|err| {
                 format!(
                     "read evidence-health calibration context {} failed: {err}",
                     output::outcome::display_path(path)
@@ -266,6 +323,13 @@ pub(super) fn evidence_health(args: &[String]) -> Result<(), String> {
     write_text_file(&options.out_md, &rendered_md)?;
     println!("Wrote {}", output::path::human_path(&options.out));
     println!("Wrote {}", output::path::human_path(&options.out_md));
+    println!(
+        "{}",
+        output::evidence_health::render_evidence_health_headline(&report)
+    );
+    if let Some(progress) = &progress {
+        progress.commit_success();
+    }
     Ok(())
 }
 
@@ -337,16 +401,18 @@ pub(super) fn pr_ledger(args: &[String]) -> Result<(), String> {
 }
 
 pub(super) fn pr_comments(args: &[String]) -> Result<(), String> {
+    // The bare group prints its help, like every other group. It used to
+    // imply `plan` (#2013, when `plan` was the only subcommand) and so wrote
+    // the default plan files for a command that named no action (#15985).
+    let Some((subcommand, rest)) = args.split_first() else {
+        help::print_group_help("pr-comments", args);
+        return Ok(());
+    };
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {
         help::print_group_help("pr-comments", args);
         return Ok(());
     }
-    // `plan` is implied when the command runs bare: `ripr pr-comments`
-    // behaves like `ripr pr-comments plan` (#2013).
-    let (subcommand, rest) = match args.split_first() {
-        Some((subcommand, rest)) => (subcommand.as_str(), rest),
-        None => ("plan", &[][..]),
-    };
+    let subcommand = subcommand.as_str();
     match subcommand {
         "plan" => pr_comments_plan(rest),
         "existing" => pr_comments_github::pr_comments_existing(rest),
@@ -398,316 +464,6 @@ pub(super) fn coverage_grip(args: &[String]) -> Result<(), String> {
     coverage_grip_frontier(rest)
 }
 
-pub(super) fn assistant_loop(args: &[String]) -> Result<(), String> {
-    if args.iter().any(|arg| arg == "--help" || arg == "-h") {
-        help::print_assistant_loop_help();
-        return Ok(());
-    }
-    let Some((subcommand, rest)) = args.split_first() else {
-        help::print_assistant_loop_help();
-        return Ok(());
-    };
-    match subcommand.as_str() {
-        "proof" => assistant_loop_proof(rest),
-        "health" => assistant_loop_health(rest),
-        _ => Err(unknown_value(
-            "assistant-loop subcommand",
-            subcommand,
-            &["proof", "health"],
-        )),
-    }
-}
-
-pub(super) fn first_pr(args: &[String]) -> Result<(), String> {
-    output::first_pr::first_pr(args)
-}
-
-pub(super) fn first_action(args: &[String]) -> Result<(), String> {
-    if args.iter().any(|arg| arg == "--help" || arg == "-h") {
-        help::print_first_action_help();
-        return Ok(());
-    }
-
-    let options = parse_first_action_options(args)?;
-    let pr_guidance_path = options
-        .pr_guidance
-        .as_ref()
-        .map(|path| output::first_useful_action::display_path(path));
-    let assistant_proof_path = options
-        .assistant_proof
-        .as_ref()
-        .map(|path| output::first_useful_action::display_path(path));
-    let gap_ledger_path = options
-        .gap_ledger
-        .as_ref()
-        .map(|path| output::first_useful_action::display_path(path));
-    let ledger_path = options
-        .ledger
-        .as_ref()
-        .map(|path| output::first_useful_action::display_path(path));
-    let baseline_delta_path = options
-        .baseline_delta
-        .as_ref()
-        .map(|path| output::first_useful_action::display_path(path));
-    let receipt_path = options
-        .receipt
-        .as_ref()
-        .map(|path| output::first_useful_action::display_path(path));
-    let gate_decision_path = options
-        .gate_decision
-        .as_ref()
-        .map(|path| output::first_useful_action::display_path(path));
-    let coverage_frontier_path = options
-        .coverage_frontier
-        .as_ref()
-        .map(|path| output::first_useful_action::display_path(path));
-    let editor_context_path = options
-        .editor_context
-        .as_ref()
-        .map(|path| output::first_useful_action::display_path(path));
-    let input = output::first_useful_action::FirstUsefulActionInput {
-        root: options.root,
-        generated_at: first_action_generated_at()?,
-        pr_guidance_path,
-        assistant_proof_path,
-        gap_ledger_path,
-        ledger_path,
-        baseline_delta_path,
-        receipt_path,
-        gate_decision_path,
-        coverage_frontier_path,
-        editor_context_path,
-        pr_guidance_json: options
-            .pr_guidance
-            .as_ref()
-            .map(|path| read_optional_text_for_report("PR guidance", path)),
-        assistant_proof_json: options
-            .assistant_proof
-            .as_ref()
-            .map(|path| read_optional_text_for_report("assistant proof", path)),
-        gap_ledger_json: options
-            .gap_ledger
-            .as_ref()
-            .map(|path| read_optional_text_for_report("gap decision ledger", path)),
-        ledger_json: options
-            .ledger
-            .as_ref()
-            .map(|path| read_optional_text_for_report("PR evidence ledger", path)),
-        baseline_delta_json: options
-            .baseline_delta
-            .as_ref()
-            .map(|path| read_optional_text_for_report("baseline debt delta", path)),
-        receipt_json: options
-            .receipt
-            .as_ref()
-            .map(|path| read_optional_text_for_report("receipt", path)),
-        gate_decision_json: options
-            .gate_decision
-            .as_ref()
-            .map(|path| read_optional_text_for_report("gate decision", path)),
-        coverage_frontier_json: options
-            .coverage_frontier
-            .as_ref()
-            .map(|path| read_optional_text_for_report("coverage/grip frontier", path)),
-        editor_context_json: options
-            .editor_context
-            .as_ref()
-            .map(|path| read_optional_text_for_report("editor context", path)),
-    };
-    let report = output::first_useful_action::build_first_useful_action_report(input);
-    let rendered_json = output::first_useful_action::render_first_useful_action_json(&report)?;
-    let rendered_md = output::first_useful_action::render_first_useful_action_markdown(&report);
-    write_text_file(&options.out, &rendered_json)?;
-    write_text_file(&options.out_md, &rendered_md)?;
-    println!("Wrote {}", output::path::human_path(&options.out));
-    println!("Wrote {}", output::path::human_path(&options.out_md));
-    // Missing-input warnings ride stderr like every other advisory surface
-    // (#9856): a run that routed from nothing must not look like a healthy
-    // run in the terminal or in `2>&1` CI logs.
-    emit_report_warnings(output::first_useful_action::first_useful_action_warnings(
-        &report,
-    ));
-    Ok(())
-}
-
-pub(super) fn reports(args: &[String]) -> Result<(), String> {
-    if args.iter().any(|arg| arg == "--help" || arg == "-h") {
-        help::print_group_help("reports", args);
-        return Ok(());
-    }
-    let Some((subcommand, rest)) = args.split_first() else {
-        help::print_reports_help();
-        return Ok(());
-    };
-    match subcommand.as_str() {
-        "index" => report_packet_index(rest),
-        "ci-packet" => ci_packet::ci_packet(rest),
-        "ci-summary" => ci_summary::ci_summary(rest),
-        "gap-ledger" => gap_decision_ledger(rest),
-        "kani" => kani_report::run(rest),
-        "ts-limitations" => typescript_limitations(rest),
-        "ts-false-actionable" => typescript_false_actionable(rest),
-        _ => Err(unknown_value(
-            "reports subcommand",
-            subcommand,
-            &[
-                "index",
-                "ci-packet",
-                "ci-summary",
-                "gap-ledger",
-                "kani",
-                "ts-limitations",
-                "ts-false-actionable",
-            ],
-        )),
-    }
-}
-
-fn report_packet_index(args: &[String]) -> Result<(), String> {
-    let options = parse_report_packet_index_options(args)?;
-    let input = output::report_packet_index::ReportPacketIndexInput {
-        root: options.root,
-        generated_at: report_packet_index_generated_at()?,
-        reports_dir: options.reports_dir,
-        review_dir: options.review_dir,
-        receipts_dir: options.receipts_dir,
-        workflow_dir: options.workflow_dir,
-        agent_dir: options.agent_dir,
-        pilot_dir: options.pilot_dir,
-        ci_dir: options.ci_dir,
-    };
-    let report = output::report_packet_index::build_report_packet_index_report(input);
-    let rendered_json = output::report_packet_index::render_report_packet_index_json(&report)?;
-    let rendered_md = output::report_packet_index::render_report_packet_index_markdown(&report);
-    write_text_file(&options.out, &rendered_json)?;
-    write_text_file(&options.out_md, &rendered_md)?;
-    println!("Wrote {}", output::path::human_path(&options.out));
-    println!("Wrote {}", output::path::human_path(&options.out_md));
-    Ok(())
-}
-
-fn gap_decision_ledger(args: &[String]) -> Result<(), String> {
-    let options = parse_gap_decision_ledger_options(args)?;
-    // A root that is not a directory cannot be analyzed, whether or not the
-    // source reads: refuse (exit 2 per docs/EXIT_CODES.md) before writing a
-    // ledger and exiting 0 as if the run succeeded.
-    if !Path::new(&options.root).is_dir() {
-        return Err(format!(
-            "reports gap-ledger --root {} is not a directory; pass the repository root with --root",
-            options.root
-        ));
-    }
-    // Persist the producer's selected directory, not a label that a consumer
-    // would resolve in its own invocation directory (#7382).
-    let selected_root = std::fs::canonicalize(&options.root)
-        .map_err(|error| format!("resolve gap-ledger root {} failed: {error}", options.root))?;
-    let records_path = ledger_source_path(options.source.path())?;
-    // An unreadable source means the command could not complete for the same
-    // reason: refuse before writing a `blocked` ledger.
-    let records_json = read_optional_text_for_report(options.source.label(), options.source.path())
-        .map_err(|error| {
-            format!(
-                "{error}; generate it first (for example `ripr pilot --root {}`) or pass the correct path",
-                crate::agent::loop_commands::shell_arg(&options.root)
-            )
-        })?;
-    let input = output::gap_decision_ledger::GapDecisionLedgerInput {
-        // `root` is consumed as a native path. Display escaping would turn
-        // a literal `%` into a different directory named `%25` (#7382).
-        root: selected_root
-            .to_str()
-            .ok_or_else(|| {
-                format!(
-                    "reports gap-ledger root {} resolves to a non-UTF-8 path; select a UTF-8 repository root",
-                    options.root
-                )
-            })?
-            .to_string(),
-        generated_at: gap_decision_ledger_generated_at()?,
-        source_kind: options.source.kind(),
-        records_path,
-        records_json: Ok(records_json),
-    };
-    let mut report = output::gap_decision_ledger::build_gap_decision_ledger_report(input);
-    output::gap_decision_ledger::stamp_gap_decision_ledger_source_subject(
-        &mut report,
-        &selected_root,
-    )?;
-    let rendered_json = output::gap_decision_ledger::render_gap_decision_ledger_json(&report)?;
-    let rendered_md = output::gap_decision_ledger::render_gap_decision_ledger_markdown(&report);
-    write_text_file(&options.out, &rendered_json)?;
-    write_text_file(&options.out_md, &rendered_md)?;
-    println!("Wrote {}", output::path::human_path(&options.out));
-    println!("Wrote {}", output::path::human_path(&options.out_md));
-    Ok(())
-}
-
-fn ledger_source_path(path: &Path) -> Result<String, String> {
-    let absolute = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        std::env::current_dir()
-            .map_err(|error| format!("resolve gap-ledger source path failed: {error}"))?
-            .join(path)
-    };
-    Ok(output::baseline_delta::display_path(&absolute))
-}
-
-fn typescript_limitations(args: &[String]) -> Result<(), String> {
-    let options = parse_typescript_limitations_options(args)?;
-    // An unreadable check output means the command could not complete:
-    // surface the read failure (exit 2 per docs/EXIT_CODES.md) instead of
-    // writing a `blocked` report and exiting 0 as if the run succeeded.
-    let check_output_json = read_optional_text_for_report("check output", &options.check_output)?;
-    let input = output::typescript_limitations::TypeScriptLimitationLeaderboardInput {
-        root: options.root,
-        generated_at: typescript_limitations_generated_at()?,
-        check_output_path: output::baseline_delta::display_path(&options.check_output),
-        check_output_json: Ok(check_output_json),
-    };
-    let report =
-        output::typescript_limitations::build_typescript_limitation_leaderboard_report(input);
-    let rendered_json =
-        output::typescript_limitations::render_typescript_limitation_leaderboard_json(&report)?;
-    let rendered_md =
-        output::typescript_limitations::render_typescript_limitation_leaderboard_markdown(&report);
-    write_text_file(&options.out, &rendered_json)?;
-    write_text_file(&options.out_md, &rendered_md)?;
-    println!("Wrote {}", output::path::human_path(&options.out));
-    println!("Wrote {}", output::path::human_path(&options.out_md));
-    Ok(())
-}
-
-fn typescript_false_actionable(args: &[String]) -> Result<(), String> {
-    let options = parse_typescript_false_actionable_options(args)?;
-    // An unreadable corpus means the command could not complete: surface the
-    // read failure (exit 2 per docs/EXIT_CODES.md) instead of writing a
-    // `blocked` report and exiting 0 as if the run succeeded.
-    let corpus_json =
-        read_optional_text_for_report("TypeScript false-actionable audit corpus", &options.corpus)?;
-    let input = output::typescript_false_actionable::TypeScriptFalseActionableAuditInput {
-        root: options.root,
-        generated_at: typescript_false_actionable_generated_at()?,
-        corpus_path: output::baseline_delta::display_path(&options.corpus),
-        corpus_json: Ok(corpus_json),
-    };
-    let report =
-        output::typescript_false_actionable::build_typescript_false_actionable_audit_report(input);
-    let rendered_json =
-        output::typescript_false_actionable::render_typescript_false_actionable_audit_json(
-            &report,
-        )?;
-    let rendered_md =
-        output::typescript_false_actionable::render_typescript_false_actionable_audit_markdown(
-            &report,
-        );
-    write_text_file(&options.out, &rendered_json)?;
-    write_text_file(&options.out_md, &rendered_md)?;
-    println!("Wrote {}", output::path::human_path(&options.out));
-    println!("Wrote {}", output::path::human_path(&options.out_md));
-    Ok(())
-}
-
 fn ripr_zero_status(args: &[String]) -> Result<(), String> {
     let options = parse_ripr_zero_status_options(args)?;
     let baseline_path = options
@@ -730,9 +486,12 @@ fn ripr_zero_status(args: &[String]) -> Result<(), String> {
         .recommendation_calibration
         .as_ref()
         .map(|path| output::ripr_zero_status::display_path(path));
+    let mut reads = SuppliedInputReads::default();
     let input = output::ripr_zero_status::RiprZeroStatusInput {
         root: ".".to_string(),
-        generated_at: baseline_created_at()?,
+        // Zero status judges review deadlines and baseline age against this
+        // stamp, so it stays on the wall clock under `RIPR_GENERATED_AT`.
+        generated_at: crate::cli::commands_timestamps::wall_clock_unix_ms()?,
         baseline_path,
         delta_path: output::ripr_zero_status::display_path(&options.delta),
         gap_ledger_path,
@@ -742,8 +501,8 @@ fn ripr_zero_status(args: &[String]) -> Result<(), String> {
         baseline_json: options
             .baseline
             .as_ref()
-            .map(|path| read_optional_text_for_report("baseline", path)),
-        delta_json: read_optional_text_for_report("baseline debt delta", &options.delta),
+            .map(|path| reads.read_json("--baseline", "baseline", path)),
+        delta_json: reads.read_json("--delta", "baseline debt delta", &options.delta),
         gap_ledger_json: options
             .gap_ledger
             .as_ref()
@@ -772,7 +531,7 @@ fn ripr_zero_status(args: &[String]) -> Result<(), String> {
     // (#9856): a run that routed from nothing must not look like a healthy
     // run in the terminal or in `2>&1` CI logs.
     emit_report_warnings(output::ripr_zero_status::ripr_zero_status_warnings(&report));
-    Ok(())
+    reads.finish("zero status")
 }
 
 fn pr_evidence_ledger_record(args: &[String]) -> Result<(), String> {
@@ -882,6 +641,10 @@ fn pr_evidence_ledger_record(args: &[String]) -> Result<(), String> {
 
 fn pr_comments_plan(args: &[String]) -> Result<(), String> {
     let options = parse_pr_comments_plan_options(args)?;
+    crate::cli::commands_context::ensure_command_root(
+        Path::new(&options.root),
+        "pr-comments plan",
+    )?;
     let pr_guidance_path = options
         .pr_guidance
         .as_ref()
@@ -928,6 +691,12 @@ fn pr_comments_plan(args: &[String]) -> Result<(), String> {
 
 fn pr_review_front_panel(args: &[String]) -> Result<(), String> {
     let options = parse_pr_review_front_panel_options(args)?;
+    // #15249: the shared root refusal, before any artifact is read or a report
+    // is written. `--root` is the report's label; its outputs follow `--out`.
+    crate::cli::commands_context::ensure_command_root_dir(
+        Path::new(&options.root),
+        "pr-review front-panel",
+    )?;
     let pr_guidance_path = options
         .pr_guidance
         .as_ref()
@@ -995,51 +764,51 @@ fn pr_review_front_panel(args: &[String]) -> Result<(), String> {
         pr_guidance_json: options
             .pr_guidance
             .as_ref()
-            .map(|path| read_optional_text_for_report("PR guidance", path)),
+            .map(|path| read_report_input_plain("PR guidance", path)),
         first_action_json: options
             .first_action
             .as_ref()
-            .map(|path| read_optional_text_for_report("first useful action", path)),
+            .map(|path| read_report_input_plain("first useful action", path)),
         assistant_proof_json: options
             .assistant_proof
             .as_ref()
-            .map(|path| read_optional_text_for_report("assistant proof", path)),
+            .map(|path| read_report_input_plain_typed("assistant proof", path)),
         assistant_health_json: options
             .assistant_health
             .as_ref()
-            .map(|path| read_optional_text_for_report("assistant loop health", path)),
+            .map(|path| read_report_input_plain("assistant loop health", path)),
         ledger_json: options
             .ledger
             .as_ref()
-            .map(|path| read_optional_text_for_report("PR evidence ledger", path)),
+            .map(|path| read_report_input_plain("PR evidence ledger", path)),
         baseline_delta_json: options
             .baseline_delta
             .as_ref()
-            .map(|path| read_optional_text_for_report("baseline debt delta", path)),
+            .map(|path| read_report_input_plain("baseline debt delta", path)),
         zero_status_json: options
             .zero_status
             .as_ref()
-            .map(|path| read_optional_text_for_report("RIPR Zero status", path)),
+            .map(|path| read_report_input_plain("RIPR Zero status", path)),
         gate_decision_json: options
             .gate_decision
             .as_ref()
-            .map(|path| read_optional_text_for_report("gate decision", path)),
+            .map(|path| read_report_input_plain("gate decision", path)),
         recommendation_calibration_json: options
             .recommendation_calibration
             .as_ref()
-            .map(|path| read_optional_text_for_report("recommendation calibration", path)),
+            .map(|path| read_report_input_plain("recommendation calibration", path)),
         mutation_calibration_json: options
             .mutation_calibration
             .as_ref()
-            .map(|path| read_optional_text_for_report("mutation calibration", path)),
+            .map(|path| read_report_input_plain("mutation calibration", path)),
         coverage_frontier_json: options
             .coverage_frontier
             .as_ref()
-            .map(|path| read_optional_text_for_report("coverage/grip frontier", path)),
+            .map(|path| read_report_input_plain("coverage/grip frontier", path)),
         receipt_json: options
             .receipt
             .as_ref()
-            .map(|path| read_optional_text_for_report("receipt", path)),
+            .map(|path| read_report_input_plain("receipt", path)),
     };
     let report = output::pr_review_front_panel::build_pr_review_front_panel_report(input);
     let rendered_json = output::pr_review_front_panel::render_pr_review_front_panel_json(&report)?;
@@ -1048,6 +817,9 @@ fn pr_review_front_panel(args: &[String]) -> Result<(), String> {
     write_text_file(&options.out_md, &rendered_md)?;
     println!("Wrote {}", output::path::human_path(&options.out));
     println!("Wrote {}", output::path::human_path(&options.out_md));
+    emit_report_warnings(
+        &output::pr_review_front_panel::pr_review_front_panel_input_warnings(&report),
+    );
     Ok(())
 }
 
@@ -1102,130 +874,35 @@ fn coverage_grip_frontier(args: &[String]) -> Result<(), String> {
     write_text_file(&options.out_md, &rendered_md)?;
     println!("Wrote {}", output::path::human_path(&options.out));
     println!("Wrote {}", output::path::human_path(&options.out_md));
-    Ok(())
-}
-
-fn assistant_loop_proof(args: &[String]) -> Result<(), String> {
-    let options = parse_assistant_loop_proof_options(args)?;
-    let pr_guidance_path = options
-        .pr_guidance
-        .as_ref()
-        .map(|path| output::test_oracle_assistant_proof::display_path(path));
-    let agent_packet_path = options
-        .agent_packet
-        .as_ref()
-        .map(|path| output::test_oracle_assistant_proof::display_path(path));
-    let before_path = options
-        .before
-        .as_ref()
-        .map(|path| output::test_oracle_assistant_proof::display_path(path));
-    let after_path = options
-        .after
-        .as_ref()
-        .map(|path| output::test_oracle_assistant_proof::display_path(path));
-    let receipt_path = options
-        .receipt
-        .as_ref()
-        .map(|path| output::test_oracle_assistant_proof::display_path(path));
-    let ledger_path = options
-        .ledger
-        .as_ref()
-        .map(|path| output::test_oracle_assistant_proof::display_path(path));
-    let coverage_frontier_path = options
-        .coverage_frontier
-        .as_ref()
-        .map(|path| output::test_oracle_assistant_proof::display_path(path));
-    let gate_decision_path = options
-        .gate_decision
-        .as_ref()
-        .map(|path| output::test_oracle_assistant_proof::display_path(path));
-    let input = output::test_oracle_assistant_proof::TestOracleAssistantProofInput {
-        root: options.root,
-        pr_guidance_path,
-        agent_packet_path,
-        before_path,
-        after_path,
-        receipt_path,
-        ledger_path,
-        coverage_frontier_path,
-        gate_decision_path,
-        pr_guidance_json: options
-            .pr_guidance
-            .as_ref()
-            .map(|path| read_optional_text_for_report("PR guidance", path)),
-        agent_packet_json: options
-            .agent_packet
-            .as_ref()
-            .map(|path| read_optional_text_for_report("agent packet", path)),
-        before_json: options
-            .before
-            .as_ref()
-            .map(|path| read_optional_text_for_report("before evidence", path)),
-        after_json: options
-            .after
-            .as_ref()
-            .map(|path| read_optional_text_for_report("after evidence", path)),
-        receipt_json: options
-            .receipt
-            .as_ref()
-            .map(|path| read_optional_text_for_report("receipt", path)),
-        ledger_json: options
-            .ledger
-            .as_ref()
-            .map(|path| read_optional_text_for_report("PR evidence ledger", path)),
-        coverage_frontier_json: options
-            .coverage_frontier
-            .as_ref()
-            .map(|path| read_optional_text_for_report("coverage/grip frontier", path)),
-        gate_decision_json: options
-            .gate_decision
-            .as_ref()
-            .map(|path| read_optional_text_for_report("gate decision", path)),
-    };
-    let report =
-        output::test_oracle_assistant_proof::build_test_oracle_assistant_proof_report(input);
-    let rendered_json =
-        output::test_oracle_assistant_proof::render_test_oracle_assistant_proof_json(&report)?;
-    let rendered_md =
-        output::test_oracle_assistant_proof::render_test_oracle_assistant_proof_markdown(&report);
-    write_text_file(&options.out, &rendered_json)?;
-    write_text_file(&options.out_md, &rendered_md)?;
-    println!("Wrote {}", output::path::human_path(&options.out));
-    println!("Wrote {}", output::path::human_path(&options.out_md));
-    Ok(())
-}
-
-fn assistant_loop_health(args: &[String]) -> Result<(), String> {
-    let options = parse_assistant_loop_health_options(args)?;
-    let proofs = options
-        .proofs
+    // A supplied input the report could not use means the frontier could not
+    // complete (exit 2, docs/EXIT_CODES.md); the report is already written.
+    let failures = output::coverage_grip_frontier::coverage_grip_frontier_input_failures(&report);
+    if !failures.is_empty() {
+        let supplied = [
+            ("--coverage", &options.coverage),
+            ("--ledger", &options.ledger),
+            ("--baseline-delta", &options.baseline_delta),
+            ("--zero-status", &options.zero_status),
+        ]
         .iter()
-        .map(|path| {
-            let source_artifact = output::assistant_loop_health::display_path(path);
-            let proof_json = read_optional_text_for_report("assistant proof", path);
-            output::assistant_loop_health::AssistantLoopHealthProofInput {
-                source_artifact,
-                proof_json,
-            }
+        .filter_map(|(flag, path)| {
+            path.as_ref().map(|path| {
+                format!(
+                    "{flag} {}",
+                    output::coverage_grip_frontier::display_path(path)
+                )
+            })
         })
-        .collect::<Vec<_>>();
-    let report = output::assistant_loop_health::build_assistant_loop_health_report(
-        output::assistant_loop_health::AssistantLoopHealthInput {
-            root: options.root,
-            generated_at: assistant_loop_health_generated_at()?,
-            proofs,
-        },
-    );
-    let rendered_json = output::assistant_loop_health::render_assistant_loop_health_json(&report)?;
-    let rendered_md = output::assistant_loop_health::render_assistant_loop_health_markdown(&report);
-    write_text_file(&options.out, &rendered_json)?;
-    write_text_file(&options.out_md, &rendered_md)?;
-    println!("Wrote {}", output::path::human_path(&options.out));
-    println!("Wrote {}", output::path::human_path(&options.out_md));
-    println!(
-        "Proofs: {}",
-        output::assistant_loop_health::assistant_loop_health_proof_count(&report)
-    );
+        .collect::<Vec<_>>()
+        .join(", ");
+        return Err(format!(
+            "coverage-grip frontier could not use {} supplied input{}: {}; the report was written as `{status}`. Pass a readable --coverage, --ledger, --baseline-delta or --zero-status file produced by its owning command, or drop the flag to leave that input out (supplied: {supplied})",
+            failures.len(),
+            if failures.len() == 1 { "" } else { "s" },
+            failures.join("; "),
+            status = output::coverage_grip_frontier::coverage_grip_frontier_status(&report),
+        ));
+    }
     Ok(())
 }
 
@@ -1250,13 +927,31 @@ pub(super) fn calibrate(args: &[String]) -> Result<(), String> {
     let options = parse_calibrate_cargo_mutants_options(rest)?;
     let repo_exposure_json = read_calibration_text(
         &options.repo_exposure_json,
+        "calibrate cargo-mutants --repo-exposure-json",
         SnapshotCaptureKind::RepoExposure,
     )?;
     let mutants_json = read_calibration_mutants_json(&options.mutants_json)?;
     let report = output::mutation_calibration::mutation_calibration_report_from_json(
         &repo_exposure_json,
         &mutants_json,
-    )?;
+    )
+    .map_err(|err| {
+        name_calibration_input_error(
+            err,
+            &[
+                (
+                    "repo exposure input is not valid JSON",
+                    "--repo-exposure-json",
+                    &options.repo_exposure_json,
+                ),
+                (
+                    "cargo-mutants input is not valid JSON",
+                    "--mutants-json",
+                    &options.mutants_json,
+                ),
+            ],
+        )
+    })?;
     // The report owns the input-head projection and its qualification on every surface.
     eprintln!("{}", report.head_provenance_disclosure());
     let rendered = match options.format {
@@ -1313,11 +1008,22 @@ fn parse_calibrate_cargo_mutants_options(args: &[String]) -> Result<CalibrateOpt
         i += 1;
     }
 
-    let mutants_json = mutants_json
-        .ok_or_else(|| "calibrate cargo-mutants requires --mutants-json <path>".to_string())?;
-    let repo_exposure_json = repo_exposure_json.ok_or_else(|| {
-        "calibrate cargo-mutants requires --repo-exposure-json <path>".to_string()
-    })?;
+    let mutants_json = mutants_json.ok_or_else(|| CALIBRATE_REQUIRES_MUTANTS_JSON.to_string())?;
+    let repo_exposure_json =
+        repo_exposure_json.ok_or_else(|| CALIBRATE_REQUIRES_REPO_EXPOSURE_JSON.to_string())?;
+    if let Some(out) = out.as_deref() {
+        refuse_output_naming_input(
+            "calibrate cargo-mutants",
+            &[("--out", out)],
+            &[
+                ("--mutants-json", Some(&mutants_json)),
+                // A cargo-mutants directory is read through these members.
+                ("--mutants-json", Some(&mutants_json.join("outcomes.json"))),
+                ("--mutants-json", Some(&mutants_json.join("mutants.json"))),
+                ("--repo-exposure-json", Some(&repo_exposure_json)),
+            ],
+        )?;
+    }
     Ok(CalibrateOptions {
         mutants_json,
         repo_exposure_json,
@@ -1350,21 +1056,37 @@ fn read_calibration_mutants_json(path: &Path) -> Result<String, String> {
         }
 
         if outcomes_exists {
-            return read_calibration_text(&outcomes_path, SnapshotCaptureKind::CargoMutants);
+            return read_calibration_text(
+                &outcomes_path,
+                "calibrate cargo-mutants --mutants-json",
+                SnapshotCaptureKind::CargoMutants,
+            );
         }
         if mutants_exists {
-            return read_calibration_text(&mutants_path, SnapshotCaptureKind::CargoMutants);
+            return read_calibration_text(
+                &mutants_path,
+                "calibrate cargo-mutants --mutants-json",
+                SnapshotCaptureKind::CargoMutants,
+            );
         }
         return Err(format!(
-            "{} is a directory but contains neither outcomes.json nor mutants.json",
+            "calibrate cargo-mutants --mutants-json {} is a directory but contains neither outcomes.json nor mutants.json; pass the cargo-mutants output directory (usually `mutants.out`) or its `outcomes.json`",
             output::outcome::display_path(path)
         ));
     }
-    read_calibration_text(path, SnapshotCaptureKind::CargoMutants)
+    read_calibration_text(
+        path,
+        "calibrate cargo-mutants --mutants-json",
+        SnapshotCaptureKind::CargoMutants,
+    )
 }
 
 fn read_json_value(path: &Path) -> Result<serde_json::Value, String> {
-    let text = read_calibration_text(path, SnapshotCaptureKind::CargoMutants)?;
+    let text = read_calibration_text(
+        path,
+        "calibrate cargo-mutants --mutants-json",
+        SnapshotCaptureKind::CargoMutants,
+    )?;
     serde_json::from_str(&text).map_err(|err| {
         format!(
             "failed to parse JSON from {}: {err}",
@@ -1402,8 +1124,38 @@ fn snapshot_capture_hint(kind: SnapshotCaptureKind, path: &Path) -> String {
     }
 }
 
-fn read_calibration_text(path: &Path, kind: SnapshotCaptureKind) -> Result<String, String> {
-    crate::bounded_input::read_to_string(path).map_err(|err| {
+/// Name the flag and file on a parse error raised by the pure report builder,
+/// which only sees JSON text. `inputs` maps the builder's stable message prefix
+/// to the flag and path that supplied that text.
+fn name_calibration_input_error(err: String, inputs: &[(&str, &str, &Path)]) -> String {
+    for (prefix, flag, path) in inputs {
+        if let Some(rest) = err.strip_prefix(prefix) {
+            return format!(
+                "calibrate cargo-mutants {flag} {} is not valid JSON{rest}",
+                output::outcome::display_path(path)
+            );
+        }
+    }
+    err
+}
+
+/// `flag` names the command and flag (`outcome --before`) so a directory
+/// passed where a JSON file belongs is named in user words (#14313).
+fn read_calibration_text(
+    path: &Path,
+    flag: &str,
+    kind: SnapshotCaptureKind,
+) -> Result<String, String> {
+    // Checked before reading: a directory read fails with a host-specific
+    // errno (`Is a directory` on Unix, access denied on Windows).
+    if path.is_dir() {
+        return Err(format!(
+            "{flag} {} is a directory, not a JSON file; pass the file itself. {}",
+            output::outcome::display_path(path),
+            snapshot_capture_hint(kind, Path::new("snapshot.json"))
+        ));
+    }
+    crate::bounded_input::read_artifact_text(path).map_err(|err| {
         let displayed = output::outcome::display_path(path);
         if err.kind() == std::io::ErrorKind::NotFound {
             format!(
@@ -1415,6 +1167,9 @@ fn read_calibration_text(path: &Path, kind: SnapshotCaptureKind) -> Result<Strin
         }
     })
 }
+
+const OUTCOME_BEFORE_REFUSAL: &str = "outcome requires --before <path>; pass the snapshot saved before your edit (capture one with `ripr check --format repo-exposure-json > before.json` before editing, not after)";
+const OUTCOME_AFTER_REFUSAL: &str = "outcome requires --after <path>; after your edit run `ripr check --format repo-exposure-json > after.json`, then pass `--after after.json`";
 
 fn parse_outcome_options(args: &[String]) -> Result<OutcomeOptions, String> {
     let mut before: Option<PathBuf> = None;
@@ -1446,8 +1201,19 @@ fn parse_outcome_options(args: &[String]) -> Result<OutcomeOptions, String> {
         i += 1;
     }
 
-    let before = before.ok_or_else(|| "outcome requires --before <path>".to_string())?;
-    let after = after.ok_or_else(|| "outcome requires --after <path>".to_string())?;
+    let before = before.ok_or_else(|| {
+        crate::cli::usage_refusal::missing_required("--before", OUTCOME_BEFORE_REFUSAL)
+    })?;
+    let after = after.ok_or_else(|| {
+        crate::cli::usage_refusal::missing_required("--after", OUTCOME_AFTER_REFUSAL)
+    })?;
+    if let Some(out) = out.as_deref() {
+        refuse_output_naming_input(
+            "outcome",
+            &[("--out", out)],
+            &[("--before", Some(&before)), ("--after", Some(&after))],
+        )?;
+    }
     Ok(OutcomeOptions {
         before,
         after,
@@ -1458,28 +1224,38 @@ fn parse_outcome_options(args: &[String]) -> Result<OutcomeOptions, String> {
 
 fn parse_evidence_health_options(args: &[String]) -> Result<EvidenceHealthOptions, String> {
     let mut root = PathBuf::from(".");
+    let mut root_explicit = false;
     let mut out = PathBuf::from("target/ripr/reports/evidence-health.json");
     let mut out_md = PathBuf::from("target/ripr/reports/evidence-health.md");
     let mut mutation_calibration: Option<PathBuf> = None;
+    let mut quiet = false;
 
     let mut i = 0usize;
     while i < args.len() {
         match args[i].as_str() {
+            "--quiet" => quiet = true,
             "--root" => {
                 i += 1;
-                root = PathBuf::from(expect_value(args, i, "--root")?);
+                let reconciled = reconcile_root(
+                    &root,
+                    root_explicit,
+                    expect_path_value(args, i, "--root")?,
+                    "evidence-health",
+                )?;
+                root = reconciled;
+                root_explicit = true;
             }
             "--out" => {
                 i += 1;
-                out = PathBuf::from(expect_value(args, i, "--out")?);
+                out = PathBuf::from(expect_path_value(args, i, "--out")?);
             }
             "--out-md" => {
                 i += 1;
-                out_md = PathBuf::from(expect_value(args, i, "--out-md")?);
+                out_md = PathBuf::from(expect_path_value(args, i, "--out-md")?);
             }
             "--mutation-calibration" => {
                 i += 1;
-                mutation_calibration = Some(PathBuf::from(expect_value(
+                mutation_calibration = Some(PathBuf::from(expect_path_value(
                     args,
                     i,
                     "--mutation-calibration",
@@ -1490,11 +1266,17 @@ fn parse_evidence_health_options(args: &[String]) -> Result<EvidenceHealthOption
         i += 1;
     }
 
+    refuse_output_naming_input(
+        "evidence-health",
+        &[("--out", &out), ("--out-md", &out_md)],
+        &[("--mutation-calibration", mutation_calibration.as_deref())],
+    )?;
     Ok(EvidenceHealthOptions {
         root,
         out,
         out_md,
         mutation_calibration,
+        quiet,
     })
 }
 
@@ -1553,9 +1335,25 @@ fn parse_ripr_zero_status_options(args: &[String]) -> Result<RiprZeroStatusOptio
         i += 1;
     }
 
+    let delta = delta.ok_or_else(|| ZERO_STATUS_REQUIRES_DELTA.to_string())?;
+    refuse_output_naming_input(
+        "zero status",
+        &[("--out", &out), ("--out-md", &out_md)],
+        &[
+            ("--baseline", baseline.as_deref()),
+            ("--delta", Some(&delta)),
+            ("--gap-ledger", gap_ledger.as_deref()),
+            ("--gate", gate.as_deref()),
+            ("--pr-guidance", pr_guidance.as_deref()),
+            (
+                "--recommendation-calibration",
+                recommendation_calibration.as_deref(),
+            ),
+        ],
+    )?;
     Ok(RiprZeroStatusOptions {
         baseline,
-        delta: delta.ok_or_else(|| "zero status requires --delta <path>".to_string())?,
+        delta,
         gap_ledger,
         gate,
         pr_guidance,
@@ -1722,6 +1520,24 @@ fn parse_pr_evidence_ledger_options(args: &[String]) -> Result<PrEvidenceLedgerO
         );
     }
 
+    refuse_output_naming_input(
+        "pr-ledger record",
+        &[("--out", &out), ("--out-md", &out_md)],
+        &[
+            ("--gate", gate.as_deref()),
+            ("--baseline-delta", baseline_delta.as_deref()),
+            ("--zero-status", zero_status.as_deref()),
+            ("--pr-guidance", pr_guidance.as_deref()),
+            ("--gap-ledger", gap_ledger.as_deref()),
+            (
+                "--recommendation-calibration",
+                recommendation_calibration.as_deref(),
+            ),
+            ("--agent-receipt", agent_receipt.as_deref()),
+            ("--coverage", coverage.as_deref()),
+            ("--history", history.as_deref()),
+        ],
+    )?;
     if let Some(jsonl) = out_jsonl.as_ref() {
         let mut forbidden = vec![&out, &out_md];
         for input in [
@@ -1739,10 +1555,10 @@ fn parse_pr_evidence_ledger_options(args: &[String]) -> Result<PrEvidenceLedgerO
         {
             forbidden.push(input);
         }
-        if forbidden
-            .iter()
-            .any(|path| output::path::same_output_leaf(jsonl, path))
-        {
+        if forbidden.iter().any(|path| {
+            output::path::same_output_leaf(jsonl, path)
+                || output::path::output_replaces_input(jsonl, path)
+        }) {
             return Err(
                 "pr-ledger record --out-jsonl must not be the same path as --out, --out-md, or an evidence input"
                     .to_string(),
@@ -1751,10 +1567,9 @@ fn parse_pr_evidence_ledger_options(args: &[String]) -> Result<PrEvidenceLedgerO
     }
 
     Ok(PrEvidenceLedgerOptions {
-        pr_number: pr_number
-            .ok_or_else(|| "pr-ledger record requires --pr-number <value>".to_string())?,
-        base: base.ok_or_else(|| "pr-ledger record requires --base <revision>".to_string())?,
-        head: head.ok_or_else(|| "pr-ledger record requires --head <revision>".to_string())?,
+        pr_number: pr_number.ok_or_else(|| PR_LEDGER_REQUIRES_PR_NUMBER.to_string())?,
+        base: base.ok_or_else(|| PR_LEDGER_REQUIRES_BASE.to_string())?,
+        head: head.ok_or_else(|| PR_LEDGER_REQUIRES_HEAD.to_string())?,
         labels,
         gate,
         baseline_delta,
@@ -1773,10 +1588,13 @@ fn parse_pr_evidence_ledger_options(args: &[String]) -> Result<PrEvidenceLedgerO
 
 fn parse_pr_comments_plan_options(args: &[String]) -> Result<PrCommentsPlanOptions, String> {
     let mut root = ".".to_string();
+    let mut root_explicit = false;
     let mut pr_guidance = None;
     let mut existing_comments = None;
     let mut mode = output::pr_inline_comment_publish_plan::CommentMode::Off;
     let mut pull_request = None;
+    let mut token_seen: Option<bool> = None;
+    let mut write_seen: Option<bool> = None;
     let mut event_name = None;
     let mut head_repo = None;
     let mut base_repo = None;
@@ -1794,7 +1612,15 @@ fn parse_pr_comments_plan_options(args: &[String]) -> Result<PrCommentsPlanOptio
         match args[i].as_str() {
             "--root" => {
                 i += 1;
-                root = non_empty_string_arg(args, i, "--root", "pr-comments plan")?;
+                let value = non_empty_string_arg(args, i, "--root", "pr-comments plan")?;
+                let reconciled = reconcile_root(
+                    std::path::Path::new(&root),
+                    root_explicit,
+                    &value,
+                    "pr-comments plan",
+                )?;
+                root = reconciled.display().to_string();
+                root_explicit = true;
             }
             "--pr-guidance" => {
                 i += 1;
@@ -1823,9 +1649,10 @@ fn parse_pr_comments_plan_options(args: &[String]) -> Result<PrCommentsPlanOptio
             "--pull-request" => {
                 i += 1;
                 let value = non_empty_string_arg(args, i, "--pull-request", "pr-comments plan")?;
-                pull_request = Some(value.parse::<u64>().map_err(|err| {
-                    format!("pr-comments plan --pull-request must be a positive integer: {err}")
-                })?);
+                pull_request = Some(crate::cli::commands_numeric::parse_positive_u64(
+                    &value,
+                    "--pull-request",
+                )?);
             }
             "--event-name" => {
                 i += 1;
@@ -1854,17 +1681,36 @@ fn parse_pr_comments_plan_options(args: &[String]) -> Result<PrCommentsPlanOptio
                     "pr-comments plan",
                 )?);
             }
-            "--token-available" => token_available = true,
-            "--no-token" => token_available = false,
-            "--write-permission" => write_permission = true,
-            "--no-write-permission" => write_permission = false,
+            "--token-available" | "--no-token" => {
+                let available = args[i] == "--token-available";
+                if token_seen.is_some_and(|prior| prior != available) {
+                    return Err(crate::cli::usage_refusal::conflicting_flags(
+                        &args[i],
+                        "pr-comments plan takes either --token-available or --no-token, not both; pass only one",
+                    ));
+                }
+                token_seen = Some(available);
+                token_available = available;
+            }
+            "--write-permission" | "--no-write-permission" => {
+                let granted = args[i] == "--write-permission";
+                if write_seen.is_some_and(|prior| prior != granted) {
+                    return Err(crate::cli::usage_refusal::conflicting_flags(
+                        &args[i],
+                        "pr-comments plan takes either --write-permission or --no-write-permission, not both; pass only one",
+                    ));
+                }
+                write_seen = Some(granted);
+                write_permission = granted;
+            }
             "--max-inline-comments" => {
                 i += 1;
                 let value =
                     non_empty_string_arg(args, i, "--max-inline-comments", "pr-comments plan")?;
-                max_inline_comments = value.parse::<usize>().map_err(|err| {
-                    format!("pr-comments plan --max-inline-comments must be a number: {err}")
-                })?;
+                max_inline_comments = crate::cli::commands_numeric::parse_non_negative_usize(
+                    &value,
+                    "--max-inline-comments",
+                )?;
             }
             "--out" => {
                 i += 1;
@@ -1880,9 +1726,17 @@ fn parse_pr_comments_plan_options(args: &[String]) -> Result<PrCommentsPlanOptio
     }
 
     if max_inline_comments == 0 {
-        return Err("pr-comments plan --max-inline-comments must be greater than zero".to_string());
+        return Err("pr-comments plan --max-inline-comments must be greater than zero; pass a whole number of 1 or more".to_string());
     }
 
+    refuse_output_naming_input(
+        "pr-comments plan",
+        &[("--out", &out), ("--out-md", &out_md)],
+        &[
+            ("--pr-guidance", pr_guidance.as_deref()),
+            ("--existing-comments", existing_comments.as_deref()),
+        ],
+    )?;
     Ok(PrCommentsPlanOptions {
         root,
         pr_guidance,
@@ -1904,6 +1758,7 @@ fn parse_pr_review_front_panel_options(
     args: &[String],
 ) -> Result<PrReviewFrontPanelOptions, String> {
     let mut root = ".".to_string();
+    let mut root_explicit = false;
     let mut pr_guidance = None;
     let mut first_action = None;
     let mut assistant_proof = None;
@@ -1925,7 +1780,15 @@ fn parse_pr_review_front_panel_options(
         match args[i].as_str() {
             "--root" => {
                 i += 1;
-                root = non_empty_string_arg(args, i, "--root", "pr-review front-panel")?;
+                let value = non_empty_string_arg(args, i, "--root", "pr-review front-panel")?;
+                let reconciled = reconcile_root(
+                    std::path::Path::new(&root),
+                    root_explicit,
+                    &value,
+                    "pr-review front-panel",
+                )?;
+                root = reconciled.display().to_string();
+                root_explicit = true;
             }
             "--pr-guidance" => {
                 i += 1;
@@ -2061,11 +1924,30 @@ fn parse_pr_review_front_panel_options(
         && coverage_frontier.is_none()
         && receipt.is_none()
     {
-        return Err(
-            "pr-review front-panel requires at least one explicit artifact input".to_string(),
-        );
+        return Err(PR_REVIEW_FRONT_PANEL_REQUIRES_INPUT.to_string());
     }
 
+    refuse_output_naming_input(
+        "pr-review front-panel",
+        &[("--out", &out), ("--out-md", &out_md)],
+        &[
+            ("--pr-guidance", pr_guidance.as_deref()),
+            ("--first-action", first_action.as_deref()),
+            ("--assistant-proof", assistant_proof.as_deref()),
+            ("--assistant-health", assistant_health.as_deref()),
+            ("--ledger", ledger.as_deref()),
+            ("--baseline-delta", baseline_delta.as_deref()),
+            ("--zero-status", zero_status.as_deref()),
+            ("--gate-decision", gate_decision.as_deref()),
+            (
+                "--recommendation-calibration",
+                recommendation_calibration.as_deref(),
+            ),
+            ("--mutation-calibration", mutation_calibration.as_deref()),
+            ("--coverage-frontier", coverage_frontier.as_deref()),
+            ("--receipt", receipt.as_deref()),
+        ],
+    )?;
     Ok(PrReviewFrontPanelOptions {
         root,
         pr_guidance,
@@ -2080,274 +1962,6 @@ fn parse_pr_review_front_panel_options(
         mutation_calibration,
         coverage_frontier,
         receipt,
-        out,
-        out_md,
-    })
-}
-
-fn parse_report_packet_index_options(args: &[String]) -> Result<ReportPacketIndexOptions, String> {
-    let mut root = ".".to_string();
-    let mut reports_dir = PathBuf::from("target/ripr/reports");
-    let mut review_dir = PathBuf::from("target/ripr/review");
-    let mut receipts_dir = PathBuf::from("target/ripr/receipts");
-    let mut workflow_dir = PathBuf::from("target/ripr/workflow");
-    let mut agent_dir = PathBuf::from("target/ripr/agent");
-    let mut pilot_dir = PathBuf::from("target/ripr/pilot");
-    let mut ci_dir = PathBuf::from("target/ci");
-    let mut out = PathBuf::from(output::report_packet_index::DEFAULT_REPORT_PACKET_INDEX_OUT);
-    let mut out_md = PathBuf::from(output::report_packet_index::DEFAULT_REPORT_PACKET_INDEX_MD_OUT);
-
-    let mut i = 0usize;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--root" => {
-                i += 1;
-                root = non_empty_string_arg(args, i, "--root", "reports index")?;
-            }
-            "--reports-dir" => {
-                i += 1;
-                reports_dir = non_empty_path_arg(args, i, "--reports-dir", "reports index")?;
-            }
-            "--review-dir" => {
-                i += 1;
-                review_dir = non_empty_path_arg(args, i, "--review-dir", "reports index")?;
-            }
-            "--receipts-dir" => {
-                i += 1;
-                receipts_dir = non_empty_path_arg(args, i, "--receipts-dir", "reports index")?;
-            }
-            "--workflow-dir" => {
-                i += 1;
-                workflow_dir = non_empty_path_arg(args, i, "--workflow-dir", "reports index")?;
-            }
-            "--agent-dir" => {
-                i += 1;
-                agent_dir = non_empty_path_arg(args, i, "--agent-dir", "reports index")?;
-            }
-            "--pilot-dir" => {
-                i += 1;
-                pilot_dir = non_empty_path_arg(args, i, "--pilot-dir", "reports index")?;
-            }
-            "--ci-dir" => {
-                i += 1;
-                ci_dir = non_empty_path_arg(args, i, "--ci-dir", "reports index")?;
-            }
-            "--out" => {
-                i += 1;
-                out = non_empty_path_arg(args, i, "--out", "reports index")?;
-            }
-            "--out-md" => {
-                i += 1;
-                out_md = non_empty_path_arg(args, i, "--out-md", "reports index")?;
-            }
-            other => return Err(unknown_argument("reports index", other)),
-        }
-        i += 1;
-    }
-
-    Ok(ReportPacketIndexOptions {
-        root,
-        reports_dir,
-        review_dir,
-        receipts_dir,
-        workflow_dir,
-        agent_dir,
-        pilot_dir,
-        ci_dir,
-        out,
-        out_md,
-    })
-}
-
-fn parse_gap_decision_ledger_options(args: &[String]) -> Result<GapDecisionLedgerOptions, String> {
-    let mut root = ".".to_string();
-    let mut records = None;
-    let mut repo_exposure = None;
-    let mut check_output = None;
-    let mut out = PathBuf::from(output::gap_decision_ledger::DEFAULT_GAP_DECISION_LEDGER_OUT);
-    let mut out_md = PathBuf::from(output::gap_decision_ledger::DEFAULT_GAP_DECISION_LEDGER_MD_OUT);
-
-    let mut i = 0usize;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--root" => {
-                i += 1;
-                root = non_empty_string_arg(args, i, "--root", "reports gap-ledger")?;
-            }
-            "--records" => {
-                i += 1;
-                records = Some(non_empty_path_arg(
-                    args,
-                    i,
-                    "--records",
-                    "reports gap-ledger",
-                )?);
-            }
-            "--repo-exposure" => {
-                i += 1;
-                repo_exposure = Some(non_empty_path_arg(
-                    args,
-                    i,
-                    "--repo-exposure",
-                    "reports gap-ledger",
-                )?);
-            }
-            "--check-output" => {
-                i += 1;
-                check_output = Some(non_empty_path_arg(
-                    args,
-                    i,
-                    "--check-output",
-                    "reports gap-ledger",
-                )?);
-            }
-            "--out" => {
-                i += 1;
-                out = non_empty_path_arg(args, i, "--out", "reports gap-ledger")?;
-            }
-            "--out-md" => {
-                i += 1;
-                out_md = non_empty_path_arg(args, i, "--out-md", "reports gap-ledger")?;
-            }
-            other => return Err(unknown_argument("reports gap-ledger", other)),
-        }
-        i += 1;
-    }
-
-    let supplied_sources =
-        records.is_some() as u8 + repo_exposure.is_some() as u8 + check_output.is_some() as u8;
-    if supplied_sources == 0 {
-        return Err(
-            "reports gap-ledger requires --records PATH, --repo-exposure PATH, or --check-output PATH"
-                .to_string(),
-        );
-    }
-    if supplied_sources > 1 {
-        return Err(
-            "reports gap-ledger accepts only one of --records, --repo-exposure, or --check-output"
-                .to_string(),
-        );
-    }
-    let source = if let Some(records) = records {
-        GapDecisionLedgerSource::Records(records)
-    } else if let Some(repo_exposure) = repo_exposure {
-        GapDecisionLedgerSource::RepoExposure(repo_exposure)
-    } else if let Some(check_output) = check_output {
-        GapDecisionLedgerSource::CheckOutput(check_output)
-    } else {
-        return Err(
-            "reports gap-ledger requires --records PATH, --repo-exposure PATH, or --check-output PATH"
-                .to_string(),
-        );
-    };
-
-    Ok(GapDecisionLedgerOptions {
-        root,
-        source,
-        out,
-        out_md,
-    })
-}
-
-fn parse_typescript_limitations_options(
-    args: &[String],
-) -> Result<TypeScriptLimitationsOptions, String> {
-    let mut root = ".".to_string();
-    let mut check_output = None;
-    let mut out = PathBuf::from(output::typescript_limitations::DEFAULT_TYPESCRIPT_LIMITATIONS_OUT);
-    let mut out_md =
-        PathBuf::from(output::typescript_limitations::DEFAULT_TYPESCRIPT_LIMITATIONS_MD_OUT);
-
-    let mut i = 0usize;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--root" => {
-                i += 1;
-                root = non_empty_string_arg(args, i, "--root", "reports ts-limitations")?;
-            }
-            "--check-output" => {
-                i += 1;
-                check_output = Some(non_empty_path_arg(
-                    args,
-                    i,
-                    "--check-output",
-                    "reports ts-limitations",
-                )?);
-            }
-            "--out" => {
-                i += 1;
-                out = non_empty_path_arg(args, i, "--out", "reports ts-limitations")?;
-            }
-            "--out-md" => {
-                i += 1;
-                out_md = non_empty_path_arg(args, i, "--out-md", "reports ts-limitations")?;
-            }
-            other => return Err(unknown_argument("reports ts-limitations", other)),
-        }
-        i += 1;
-    }
-
-    let Some(check_output) = check_output else {
-        return Err("reports ts-limitations requires --check-output PATH".to_string());
-    };
-
-    Ok(TypeScriptLimitationsOptions {
-        root,
-        check_output,
-        out,
-        out_md,
-    })
-}
-
-fn parse_typescript_false_actionable_options(
-    args: &[String],
-) -> Result<TypeScriptFalseActionableOptions, String> {
-    let mut root = ".".to_string();
-    let mut corpus = None;
-    let mut out =
-        PathBuf::from(output::typescript_false_actionable::DEFAULT_TYPESCRIPT_FALSE_ACTIONABLE_OUT);
-    let mut out_md = PathBuf::from(
-        output::typescript_false_actionable::DEFAULT_TYPESCRIPT_FALSE_ACTIONABLE_MD_OUT,
-    );
-
-    let mut i = 0usize;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--root" => {
-                i += 1;
-                root = non_empty_string_arg(args, i, "--root", "reports ts-false-actionable")?;
-            }
-            "--corpus" => {
-                i += 1;
-                corpus = Some(non_empty_path_arg(
-                    args,
-                    i,
-                    "--corpus",
-                    "reports ts-false-actionable",
-                )?);
-            }
-            "--out" => {
-                i += 1;
-                out = non_empty_path_arg(args, i, "--out", "reports ts-false-actionable")?;
-            }
-            "--out-md" => {
-                i += 1;
-                out_md = non_empty_path_arg(args, i, "--out-md", "reports ts-false-actionable")?;
-            }
-            other => {
-                return Err(unknown_argument("reports ts-false-actionable", other));
-            }
-        }
-        i += 1;
-    }
-
-    let Some(corpus) = corpus else {
-        return Err("reports ts-false-actionable requires --corpus PATH".to_string());
-    };
-
-    Ok(TypeScriptFalseActionableOptions {
-        root,
-        corpus,
         out,
         out_md,
     })
@@ -2417,12 +2031,22 @@ fn parse_coverage_grip_frontier_options(
     }
 
     if ledger.is_none() && baseline_delta.is_none() && zero_status.is_none() {
-        return Err(
-            "coverage-grip frontier requires at least one of --ledger, --baseline-delta, or --zero-status"
-                .to_string(),
-        );
+        return Err(crate::cli::usage_refusal::missing_required(
+            "--ledger",
+            "coverage-grip frontier requires at least one of --ledger, --baseline-delta, or --zero-status",
+        ));
     }
 
+    refuse_output_naming_input(
+        "coverage-grip frontier",
+        &[("--out", &out), ("--out-md", &out_md)],
+        &[
+            ("--coverage", coverage.as_deref()),
+            ("--ledger", ledger.as_deref()),
+            ("--baseline-delta", baseline_delta.as_deref()),
+            ("--zero-status", zero_status.as_deref()),
+        ],
+    )?;
     Ok(CoverageGripFrontierOptions {
         coverage,
         ledger,
@@ -2433,327 +2057,7 @@ fn parse_coverage_grip_frontier_options(
     })
 }
 
-fn parse_assistant_loop_proof_options(
-    args: &[String],
-) -> Result<AssistantLoopProofOptions, String> {
-    let mut root = ".".to_string();
-    let mut pr_guidance = None;
-    let mut agent_packet = None;
-    let mut before = None;
-    let mut after = None;
-    let mut receipt = None;
-    let mut ledger = None;
-    let mut coverage_frontier = None;
-    let mut gate_decision = None;
-    let mut out =
-        PathBuf::from(output::test_oracle_assistant_proof::DEFAULT_TEST_ORACLE_ASSISTANT_PROOF_OUT);
-    let mut out_md = PathBuf::from(
-        output::test_oracle_assistant_proof::DEFAULT_TEST_ORACLE_ASSISTANT_PROOF_MD_OUT,
-    );
-
-    let mut i = 0usize;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--root" => {
-                i += 1;
-                root = non_empty_string_arg(args, i, "--root", "assistant-loop proof")?;
-            }
-            "--pr-guidance" => {
-                i += 1;
-                pr_guidance = Some(non_empty_path_arg(
-                    args,
-                    i,
-                    "--pr-guidance",
-                    "assistant-loop proof",
-                )?);
-            }
-            "--agent-packet" => {
-                i += 1;
-                agent_packet = Some(non_empty_path_arg(
-                    args,
-                    i,
-                    "--agent-packet",
-                    "assistant-loop proof",
-                )?);
-            }
-            "--before" => {
-                i += 1;
-                before = Some(non_empty_path_arg(
-                    args,
-                    i,
-                    "--before",
-                    "assistant-loop proof",
-                )?);
-            }
-            "--after" => {
-                i += 1;
-                after = Some(non_empty_path_arg(
-                    args,
-                    i,
-                    "--after",
-                    "assistant-loop proof",
-                )?);
-            }
-            "--receipt" => {
-                i += 1;
-                receipt = Some(non_empty_path_arg(
-                    args,
-                    i,
-                    "--receipt",
-                    "assistant-loop proof",
-                )?);
-            }
-            "--ledger" => {
-                i += 1;
-                ledger = Some(non_empty_path_arg(
-                    args,
-                    i,
-                    "--ledger",
-                    "assistant-loop proof",
-                )?);
-            }
-            "--coverage-frontier" => {
-                i += 1;
-                coverage_frontier = Some(non_empty_path_arg(
-                    args,
-                    i,
-                    "--coverage-frontier",
-                    "assistant-loop proof",
-                )?);
-            }
-            "--gate-decision" => {
-                i += 1;
-                gate_decision = Some(non_empty_path_arg(
-                    args,
-                    i,
-                    "--gate-decision",
-                    "assistant-loop proof",
-                )?);
-            }
-            "--out" => {
-                i += 1;
-                out = non_empty_path_arg(args, i, "--out", "assistant-loop proof")?;
-            }
-            "--out-md" => {
-                i += 1;
-                out_md = non_empty_path_arg(args, i, "--out-md", "assistant-loop proof")?;
-            }
-            other => return Err(unknown_argument("assistant-loop proof", other)),
-        }
-        i += 1;
-    }
-
-    if pr_guidance.is_none()
-        && agent_packet.is_none()
-        && before.is_none()
-        && after.is_none()
-        && receipt.is_none()
-        && ledger.is_none()
-    {
-        return Err(
-            "assistant-loop proof requires at least one explicit artifact input".to_string(),
-        );
-    }
-
-    Ok(AssistantLoopProofOptions {
-        root,
-        pr_guidance,
-        agent_packet,
-        before,
-        after,
-        receipt,
-        ledger,
-        coverage_frontier,
-        gate_decision,
-        out,
-        out_md,
-    })
-}
-
-fn parse_assistant_loop_health_options(
-    args: &[String],
-) -> Result<AssistantLoopHealthOptions, String> {
-    let mut root = ".".to_string();
-    let mut proofs = Vec::new();
-    let mut out = PathBuf::from(output::assistant_loop_health::DEFAULT_ASSISTANT_LOOP_HEALTH_OUT);
-    let mut out_md =
-        PathBuf::from(output::assistant_loop_health::DEFAULT_ASSISTANT_LOOP_HEALTH_MD_OUT);
-
-    let mut i = 0usize;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--root" => {
-                i += 1;
-                root = non_empty_string_arg(args, i, "--root", "assistant-loop health")?;
-            }
-            "--proof" => {
-                i += 1;
-                proofs.push(non_empty_path_arg(
-                    args,
-                    i,
-                    "--proof",
-                    "assistant-loop health",
-                )?);
-            }
-            "--out" => {
-                i += 1;
-                out = non_empty_path_arg(args, i, "--out", "assistant-loop health")?;
-            }
-            "--out-md" => {
-                i += 1;
-                out_md = non_empty_path_arg(args, i, "--out-md", "assistant-loop health")?;
-            }
-            other => return Err(unknown_argument("assistant-loop health", other)),
-        }
-        i += 1;
-    }
-
-    if proofs.is_empty() {
-        return Err("assistant-loop health requires at least one --proof path".to_string());
-    }
-
-    Ok(AssistantLoopHealthOptions {
-        root,
-        proofs,
-        out,
-        out_md,
-    })
-}
-
-fn parse_first_action_options(args: &[String]) -> Result<FirstActionOptions, String> {
-    let mut root = ".".to_string();
-    let mut pr_guidance = None;
-    let mut assistant_proof = None;
-    let mut gap_ledger = None;
-    let mut ledger = None;
-    let mut baseline_delta = None;
-    let mut receipt = None;
-    let mut gate_decision = None;
-    let mut coverage_frontier = None;
-    let mut editor_context = None;
-    let mut out = PathBuf::from(output::first_useful_action::DEFAULT_FIRST_USEFUL_ACTION_OUT);
-    let mut out_md = PathBuf::from(output::first_useful_action::DEFAULT_FIRST_USEFUL_ACTION_MD_OUT);
-
-    let mut i = 0usize;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--root" => {
-                i += 1;
-                root = non_empty_string_arg(args, i, "--root", "first-action")?;
-            }
-            "--pr-guidance" => {
-                i += 1;
-                pr_guidance = Some(non_empty_path_arg(
-                    args,
-                    i,
-                    "--pr-guidance",
-                    "first-action",
-                )?);
-            }
-            "--assistant-proof" => {
-                i += 1;
-                assistant_proof = Some(non_empty_path_arg(
-                    args,
-                    i,
-                    "--assistant-proof",
-                    "first-action",
-                )?);
-            }
-            "--gap-ledger" => {
-                i += 1;
-                gap_ledger = Some(non_empty_path_arg(args, i, "--gap-ledger", "first-action")?);
-            }
-            "--ledger" => {
-                i += 1;
-                ledger = Some(non_empty_path_arg(args, i, "--ledger", "first-action")?);
-            }
-            "--baseline-delta" => {
-                i += 1;
-                baseline_delta = Some(non_empty_path_arg(
-                    args,
-                    i,
-                    "--baseline-delta",
-                    "first-action",
-                )?);
-            }
-            "--receipt" => {
-                i += 1;
-                receipt = Some(non_empty_path_arg(args, i, "--receipt", "first-action")?);
-            }
-            "--gate-decision" => {
-                i += 1;
-                gate_decision = Some(non_empty_path_arg(
-                    args,
-                    i,
-                    "--gate-decision",
-                    "first-action",
-                )?);
-            }
-            "--coverage-frontier" => {
-                i += 1;
-                coverage_frontier = Some(non_empty_path_arg(
-                    args,
-                    i,
-                    "--coverage-frontier",
-                    "first-action",
-                )?);
-            }
-            "--editor-context" => {
-                i += 1;
-                editor_context = Some(non_empty_path_arg(
-                    args,
-                    i,
-                    "--editor-context",
-                    "first-action",
-                )?);
-            }
-            "--out" => {
-                i += 1;
-                out = non_empty_path_arg(args, i, "--out", "first-action")?;
-            }
-            "--out-md" => {
-                i += 1;
-                out_md = non_empty_path_arg(args, i, "--out-md", "first-action")?;
-            }
-            other => return Err(unknown_argument("first-action", other)),
-        }
-        i += 1;
-    }
-
-    if pr_guidance.is_none()
-        && assistant_proof.is_none()
-        && gap_ledger.is_none()
-        && ledger.is_none()
-        && baseline_delta.is_none()
-        && receipt.is_none()
-        && gate_decision.is_none()
-        && coverage_frontier.is_none()
-        && editor_context.is_none()
-    {
-        return Err("first-action requires at least one explicit artifact input".to_string());
-    }
-
-    Ok(FirstActionOptions {
-        root,
-        pr_guidance,
-        assistant_proof,
-        gap_ledger,
-        ledger,
-        baseline_delta,
-        receipt,
-        gate_decision,
-        coverage_frontier,
-        editor_context,
-        out,
-        out_md,
-    })
-}
-
 fn baseline_created_at() -> Result<String, String> {
-    generated_at_unix_ms()
-}
-
-fn first_action_generated_at() -> Result<String, String> {
     generated_at_unix_ms()
 }
 
@@ -2765,36 +2069,137 @@ fn comment_publish_plan_generated_at() -> Result<String, String> {
     generated_at_unix_ms()
 }
 
-fn report_packet_index_generated_at() -> Result<String, String> {
-    generated_at_unix_ms()
-}
-
-fn gap_decision_ledger_generated_at() -> Result<String, String> {
-    generated_at_unix_ms()
-}
-
-fn typescript_limitations_generated_at() -> Result<String, String> {
-    generated_at_unix_ms()
-}
-
-fn typescript_false_actionable_generated_at() -> Result<String, String> {
-    generated_at_unix_ms()
-}
-
 fn policy_readiness_generated_at() -> Result<String, String> {
     generated_at_unix_ms()
 }
 
-fn assistant_loop_health_generated_at() -> Result<String, String> {
-    generated_at_unix_ms()
+pub(super) fn read_optional_text_for_report(label: &str, path: &Path) -> Result<String, String> {
+    read_report_input_plain(label, path)
 }
 
-fn read_optional_text_for_report(label: &str, path: &Path) -> Result<String, String> {
-    crate::bounded_input::read_to_string(path).map_err(|err| {
+/// Raw-errno variant for the policy history, operations and promotion reports,
+/// which still classify a missing input by the host's errno text
+/// (`policy_history.rs`, `policy_operations.rs`, `policy_promotion.rs`).
+pub(super) fn read_optional_text_with_errno_for_report(
+    label: &str,
+    path: &Path,
+) -> Result<String, String> {
+    crate::bounded_input::read_artifact_text(path).map_err(|err| {
         format!(
             "read {label} {} failed: {err}",
             output::baseline_delta::display_path(path)
         )
+    })
+}
+
+/// Collects the explicitly supplied report inputs that could not be read, so a
+/// command can write its report and then refuse with exit 2 instead of
+/// printing only `Wrote ...` for a typo'd path. A flag whose file may
+/// legitimately be absent (an append-target history) reads without recording.
+#[derive(Default)]
+pub(super) struct SuppliedInputReads {
+    failures: Vec<String>,
+}
+
+impl SuppliedInputReads {
+    pub(super) fn read(&mut self, flag: &str, label: &str, path: &Path) -> Result<String, String> {
+        let read = read_optional_text_for_report(label, path);
+        if let Err(err) = &read {
+            self.failures.push(format!("{flag}: {err}"));
+        }
+        read
+    }
+
+    /// [`Self::read`] on the raw-errno reader, for a report that still
+    /// classifies a missing input by the host's errno text.
+    pub(super) fn read_with_errno(
+        &mut self,
+        flag: &str,
+        label: &str,
+        path: &Path,
+    ) -> Result<String, String> {
+        let read = read_optional_text_with_errno_for_report(label, path);
+        if let Err(err) = &read {
+            self.failures.push(format!("{flag}: {err}"));
+        }
+        read
+    }
+
+    /// [`Self::read`] for a flag that must hold JSON: readable-but-malformed
+    /// text is recorded too. The text is still returned so the report builds
+    /// and discloses the input the way it always did.
+    pub(super) fn read_json(
+        &mut self,
+        flag: &str,
+        label: &str,
+        path: &Path,
+    ) -> Result<String, String> {
+        // A JSON flag names a ripr artifact a shell redirect may have
+        // written, so read it in the PowerShell 5.1 encodings too (#15936).
+        let read = crate::bounded_input::read_artifact_text(path).map_err(|err| {
+            format!(
+                "read {label} {} failed: {}",
+                output::baseline_delta::display_path(path),
+                crate::bounded_input::read_failure_detail(&err)
+            )
+        });
+        if let Err(err) = &read {
+            self.failures.push(format!("{flag}: {err}"));
+        }
+        let read = read?;
+        if let Err(err) = serde_json::from_str::<serde_json::Value>(&read) {
+            self.failures.push(format!(
+                "{flag}: {label} {} is not valid JSON: {err}",
+                output::baseline_delta::display_path(path)
+            ));
+        }
+        Ok(read)
+    }
+
+    pub(super) fn finish(self, command: &str) -> Result<(), String> {
+        if self.failures.is_empty() {
+            return Ok(());
+        }
+        Err(format!(
+            "{command} could not read {} supplied input{}: {}; the report was still written with that input marked unavailable. Pass an existing file holding valid JSON (or the file type the flag names) to each flag named, or drop the flag to leave that input out",
+            self.failures.len(),
+            if self.failures.len() == 1 { "" } else { "s" },
+            self.failures.join("; ")
+        ))
+    }
+}
+
+/// A missing file reads `not found` (#9851 vocabulary) instead of the host's
+/// errno text; other failures drop the `(os error N)` suffix.
+fn read_report_input_plain(label: &str, path: &Path) -> Result<String, String> {
+    crate::bounded_input::read_artifact_text(path).map_err(|err| {
+        format!(
+            "read {label} {} failed: {}",
+            output::baseline_delta::display_path(path),
+            crate::bounded_input::read_failure_detail(&err)
+        )
+    })
+}
+
+/// [`read_report_input_plain`] with the not-found case kept separate, so the
+/// front panel can say "missing" only when the path is really absent (#14553).
+fn read_report_input_plain_typed(
+    label: &str,
+    path: &Path,
+) -> Result<String, output::pr_review_front_panel::PanelInputError> {
+    crate::bounded_input::read_artifact_text(path).map_err(|err| {
+        let detail = crate::bounded_input::read_failure_detail(&err);
+        let detail = match detail.find(" (os error ") {
+            Some(index) => detail[..index].to_string(),
+            None => detail,
+        };
+        output::pr_review_front_panel::PanelInputError {
+            not_found: err.kind() == std::io::ErrorKind::NotFound,
+            message: format!(
+                "read {label} {} failed: {detail}",
+                output::baseline_delta::display_path(path)
+            ),
+        }
     })
 }
 
@@ -2829,19 +2234,45 @@ fn read_optional_manifest_for_report(
     root: &Path,
     manifest: &Path,
 ) -> Option<Result<String, String>> {
-    let read_path = if manifest.is_absolute() {
-        manifest.to_path_buf()
-    } else {
-        root.join(manifest)
-    };
+    if !manifest.is_absolute() {
+        // The default manifest is checkout content: share the contained,
+        // regular-file read the other suppressions loaders use (#15546).
+        return crate::output::suppressions::read_root_manifest(root, manifest).transpose();
+    }
+    let read_path = manifest.to_path_buf();
     match crate::bounded_input::read_to_string(&read_path) {
         Ok(text) => Some(Ok(text)),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
         Err(err) => Some(Err(format!(
-            "read suppression manifest {} failed: {err}",
+            "read suppression manifest {} failed: {err}; check that the file is readable, or pass --manifest naming a readable manifest",
             output::suppression_health::display_path(&read_path)
         ))),
     }
+}
+
+/// Refuse, before anything is written, an output flag that names one of the
+/// command's own input files (#14312): the write would silently replace the
+/// evidence the user wants to rerun from. Shared by every artifact report
+/// command so the rule and wording live in one place.
+fn refuse_output_naming_input(
+    command: &str,
+    outputs: &[(&str, &Path)],
+    inputs: &[(&str, Option<&Path>)],
+) -> Result<(), String> {
+    for (out_flag, out_path) in outputs {
+        for (in_flag, in_path) in inputs {
+            let Some(in_path) = in_path else {
+                continue;
+            };
+            if output::path::output_replaces_input(out_path, in_path) {
+                return Err(format!(
+                    "{command} {out_flag} {} names the same file as {in_flag}; writing there would replace that input. Pass a different {out_flag} path",
+                    output::path::human_path(out_path)
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn non_empty_path_arg(
@@ -2862,18 +2293,21 @@ fn non_empty_string_arg(
 ) -> Result<String, String> {
     let value = expect_value(args, index, flag)?;
     if value.trim().is_empty() {
-        Err(format!("{command} {flag} requires a non-empty value"))
+        let message = format!("{command} {flag} requires a non-empty value");
+        crate::cli::usage_refusal::note_missing_value(flag, &message);
+        Err(message)
     } else {
         Ok(value.to_string())
     }
 }
 
+pub(super) const OUTCOME_FORMAT_NAMES: &[&str] = &["md", "markdown", "text", "json"];
+
 fn parse_outcome_format(value: &str) -> Result<OutcomeFormat, String> {
-    const ACCEPTED: &[&str] = &["md", "markdown", "text", "json"];
     match value {
         "md" | "markdown" | "text" => Ok(OutcomeFormat::Markdown),
         "json" => Ok(OutcomeFormat::Json),
-        _ => Err(unknown_value("outcome format", value, ACCEPTED)),
+        _ => Err(unknown_value("outcome format", value, OUTCOME_FORMAT_NAMES)),
     }
 }
 
@@ -2928,6 +2362,22 @@ pub(super) fn diff(args: &[String]) -> Result<(), String> {
             &typed_root,
             options.base.as_deref(),
             crate::core_error::CoreError::from(error),
+        ));
+    }
+    // #15249: a missing or non-directory `--root` is the shared root refusal
+    // before config loading or default-base resolution, so it is not reported
+    // as an unresolvable base (which would misdirect the caller to `--base`).
+    if let Err(error) = crate::cli::commands_context::ensure_command_root(&options.root, "diff") {
+        if !json {
+            return Err(error);
+        }
+        return Err(crate::cli::commands_context::refuse_json_envelope(
+            DIFF_REFUSAL_SCHEMA_VERSION,
+            "diff",
+            Some(options.mode.as_str()),
+            &options.root,
+            options.base.as_deref(),
+            crate::core_error::CoreError::repository_root_unusable(error),
         ));
     }
     // #7331: every post-argv-parse failure of a JSON diff run writes the
@@ -3038,7 +2488,13 @@ fn parse_diff_options(args: &[String]) -> Result<DiffOptions, String> {
         match args[i].as_str() {
             "--root" => {
                 i += 1;
-                options.root = PathBuf::from(expect_value(args, i, "--root")?);
+                let reconciled = reconcile_root(
+                    &options.root,
+                    options.root_explicit,
+                    expect_value(args, i, "--root")?,
+                    "diff",
+                )?;
+                options.root = reconciled;
                 options.root_explicit = true;
             }
             "--base" => {
@@ -3073,10 +2529,16 @@ fn parse_diff_options(args: &[String]) -> Result<DiffOptions, String> {
         .as_deref()
         .is_some_and(|base| base.trim().is_empty())
     {
-        return Err("diff --base requires a non-empty revision".to_string());
+        return Err(crate::cli::usage_refusal::empty_value(
+            "--base",
+            "diff --base requires a non-empty revision",
+        ));
     }
     if options.head.trim().is_empty() {
-        return Err("diff --head requires a non-empty revision".to_string());
+        return Err(crate::cli::usage_refusal::empty_value(
+            "--head",
+            "diff --head requires a non-empty revision",
+        ));
     }
 
     Ok(options)
@@ -3175,18 +2637,34 @@ fn sanitize_ref_for_path(value: &str) -> String {
     }
 }
 
-/// Whether a `-`-prefixed positional token is a `file:line` selector rather
-/// than a mistyped flag.
-///
-/// Only consulted for tokens beginning with `-`, so a `probe:...` finding id
-/// cannot reach here and is not checked — the caller's short-circuit already
-/// accepts every non-`-` token. `app/selector.rs::selector_matches_file_line`
-/// splits on the last `:` and imposes no constraint on the path, so the file
-/// part may legitimately begin with `-`; only the line part must be numeric.
-fn is_dash_prefixed_file_line_selector(value: &str) -> bool {
-    value.rsplit_once(':').is_some_and(|(file, line)| {
-        !file.is_empty() && !line.is_empty() && line.bytes().all(|byte| byte.is_ascii_digit())
-    })
+/// A flag-shaped token can still name a file such as `-generated.rs:42`.
+fn is_finding_selector_argument(value: &str) -> bool {
+    !value.starts_with('-')
+        || value.rsplit_once(':').is_some_and(|(file, line)| {
+            !file.is_empty() && !line.is_empty() && line.bytes().all(|byte| byte.is_ascii_digit())
+        })
+}
+
+fn take_flagged_finding_selector(
+    command: &str,
+    args: &[String],
+    i: &mut usize,
+    selector: &mut Option<String>,
+) -> Result<(), String> {
+    let flag = &args[*i];
+    if selector.is_some() {
+        return Err(crate::cli::usage_refusal::conflicting_flags(
+            flag,
+            &format!("ripr {command} takes one finding selector; pass it only once"),
+        ));
+    }
+    *i += 1;
+    let value = expect_value(args, *i, flag)?;
+    if value.trim().is_empty() || !is_finding_selector_argument(value) {
+        return Err(crate::cli::parse::missing_value(flag));
+    }
+    *selector = Some(value.to_string());
+    Ok(())
 }
 
 pub(super) fn explain(args: &[String]) -> Result<(), String> {
@@ -3210,6 +2688,11 @@ pub(super) fn explain(args: &[String]) -> Result<(), String> {
     // #12104: `--format human` (default) or `agent`.
     let mut format = app::ExplainFormat::Human;
     let mut root_explicitly_provided = false;
+    // #9340: same `--path`/`--exclude` narrowing `ripr check` binds, so a
+    // pasted drill-in from a scoped oversized-diff run re-analyzes the same
+    // files instead of tripping `diff_scope_oversized`.
+    let mut scope_include: Vec<String> = Vec::new();
+    let mut scope_exclude: Vec<String> = Vec::new();
     let mut i = 0usize;
     while i < args.len() {
         match args[i].as_str() {
@@ -3220,7 +2703,10 @@ pub(super) fn explain(args: &[String]) -> Result<(), String> {
             }
             "--root" => {
                 i += 1;
-                input.root = PathBuf::from(expect_value(args, i, "--root")?);
+                let value = expect_value(args, i, "--root")?;
+                let reconciled =
+                    reconcile_root(&input.root, root_explicitly_provided, value, "explain")?;
+                input.root = reconciled;
                 root_explicitly_provided = true;
             }
             "--base" => {
@@ -3259,27 +2745,27 @@ pub(super) fn explain(args: &[String]) -> Result<(), String> {
                     "--suppression-policy",
                 )?));
             }
+            "--path" => {
+                i += 1;
+                scope_include.push(expect_value(args, i, "--path")?.to_string());
+            }
+            "--exclude" => {
+                i += 1;
+                scope_exclude.push(expect_value(args, i, "--exclude")?.to_string());
+            }
             "--help" | "-h" => {
                 help::print_explain_help();
                 return Ok(());
             }
-            // The selector is positional, so a mistyped flag used to be
-            // accepted as one: analysis ran against `--fromm` as if it were a
-            // finding id instead of reporting the typo. A `-` prefix alone
-            // cannot decide that, though — `app/selector.rs` splits `file:line`
-            // on the last `:` and accepts any path, so a file named
-            // `-generated.rs` gives the valid selector `-generated.rs:42`.
-            // Reject a `-`-prefixed token only when it is not selector-shaped.
-            value
-                if selector.is_none()
-                    && (!value.starts_with('-') || is_dash_prefixed_file_line_selector(value)) =>
-            {
+            "--at" => take_flagged_finding_selector("explain", args, &mut i, &mut selector)?,
+            value if selector.is_none() && is_finding_selector_argument(value) => {
                 selector = Some(value.to_string());
             }
             other => return Err(unknown_argument("explain", other)),
         }
         i += 1;
     }
+    bind_diff_scope_flags(&mut input, scope_include, scope_exclude)?;
     // #4319: the synopsis reads `[--base REV|--diff PATH]` — alternatives —
     // but the loader gives `--diff` precedence and never validates `--base`
     // beside it, so both flags on one command line silently analyzed the
@@ -3342,16 +2828,19 @@ pub(super) fn explain(args: &[String]) -> Result<(), String> {
     // looked like a hang. The same stderr-only stage lines `ripr check`
     // projects disclose the work without touching machine stdout. The
     // `--from` artifact path runs no pipeline and wires no sink.
-    // `explain` has no machine output format (its stdout is the human or
-    // markdown explanation), so only `--quiet` / `RIPR_QUIET` silence it; the
-    // machine-format default that `check` and `pilot` adopt has nothing to key on.
+    // `--quiet` / `RIPR_QUIET` always silence it. `--format agent` is the
+    // compact report a coding agent reads, so it takes the same machine-format
+    // default as `ripr check --format agent`: silent on a non-terminal stderr
+    // unless `RIPR_PROGRESS` asks for the stream. The agent loop follows the
+    // `next=ripr explain ...` line check prints, which carries no `--quiet`.
     if from_artifact.is_some()
         && input.suppression_policy.is_some()
         && format == app::ExplainFormat::Agent
     {
         return Err("`ripr explain --format agent` cannot apply `--suppression-policy` to a `--from` replay, so a suppressed finding could print as open; drop `--from` or `--suppression-policy`".to_string());
     }
-    let progress = (!crate::cli::progress::progress_silenced(quiet, false)).then(|| {
+    let machine_format = format == app::ExplainFormat::Agent;
+    let progress = (!crate::cli::progress::progress_silenced(quiet, machine_format)).then(|| {
         crate::cli::progress::CliProgressSink::for_stderr(
             std::io::IsTerminal::is_terminal(&std::io::stderr()),
             crate::cli::progress::ProgressPolicy::STANDARD,
@@ -3404,12 +2893,21 @@ fn parse_explain_format(value: &str) -> Result<app::ExplainFormat, String> {
     match value {
         "human" | "text" => Ok(app::ExplainFormat::Human),
         "agent" => Ok(app::ExplainFormat::Agent),
-        "json" => Err(
-            "`ripr explain --format json` is not offered; use `ripr context --at <finding-id>` for the JSON packet, or `--format agent` for compact lines"
-                .to_string(),
-        ),
-        other => Err(format!(
-            "unknown explain format `{other}`; expected `human` or `agent`"
+        "json" => {
+            let message = "`ripr explain --format json` is not offered; use `ripr context --at <finding-id>` for the JSON packet, or `--format agent` for compact lines"
+                .to_string();
+            // #11584: a JSON-requesting caller gets the typed refusal too.
+            crate::cli::usage_refusal::note_unknown_value(
+                "json",
+                &message,
+                Some("ripr explain --help"),
+            );
+            Err(message)
+        }
+        other => Err(unknown_value(
+            "explain format",
+            other,
+            &["human", "text", "agent"],
         )),
     }
 }
@@ -3483,6 +2981,21 @@ pub(super) fn dirty_tree_default_is_worktree(
         .is_working_tree()
 }
 
+/// Bind `--path`/`--exclude` onto a drill-in command's [`CheckInput`] (#9340).
+/// Empty vectors leave the unrestricted default. Pattern errors use the same
+/// [`crate::analysis::DiffScopeFilter::new`] messages `ripr check` prints.
+pub(super) fn bind_diff_scope_flags(
+    input: &mut CheckInput,
+    include: Vec<String>,
+    exclude: Vec<String>,
+) -> Result<(), String> {
+    if include.is_empty() && exclude.is_empty() {
+        return Ok(());
+    }
+    input.scope = crate::analysis::DiffScopeFilter::new(include, exclude)?;
+    Ok(())
+}
+
 /// Explicit live sources are mutually exclusive and cannot override a supplied
 /// diff or an artifact. These are argv errors, before root or input reads.
 pub(super) fn drill_in_scope_conflict(
@@ -3493,28 +3006,39 @@ pub(super) fn drill_in_scope_conflict(
     from_artifact: bool,
 ) -> Result<(), String> {
     if committed && worktree {
-        return Err(format!(
-            "{command} --committed and --worktree select different diff sources; pass one"
+        return Err(crate::cli::usage_refusal::conflicting_flags(
+            "--worktree",
+            &format!(
+                "{command} --committed and --worktree select different diff sources; pass one"
+            ),
         ));
     }
     if committed && diff_file {
-        return Err(format!(
-            "{command} --committed cannot be combined with --diff"
+        return Err(crate::cli::usage_refusal::conflicting_flags(
+            "--committed",
+            &format!("{command} --committed cannot be combined with --diff"),
         ));
     }
     if committed && from_artifact {
-        return Err(format!(
-            "{command} --committed cannot be combined with --from: the artifact already records the diff it was written from"
+        return Err(crate::cli::usage_refusal::conflicting_flags(
+            "--committed",
+            &format!(
+                "{command} --committed cannot be combined with --from: the artifact already records the diff it was written from"
+            ),
         ));
     }
     if worktree && diff_file {
-        return Err(format!(
-            "{command} --worktree cannot be combined with --diff"
+        return Err(crate::cli::usage_refusal::conflicting_flags(
+            "--worktree",
+            &format!("{command} --worktree cannot be combined with --diff"),
         ));
     }
     if worktree && from_artifact {
-        return Err(format!(
-            "{command} --worktree cannot be combined with --from: the artifact already records the diff it was written from"
+        return Err(crate::cli::usage_refusal::conflicting_flags(
+            "--worktree",
+            &format!(
+                "{command} --worktree cannot be combined with --from: the artifact already records the diff it was written from"
+            ),
         ));
     }
     Ok(())
@@ -3524,5611 +3048,30 @@ pub(super) fn drill_in_scope_conflict(
 /// Composes existing RIPR artifacts into a PR evidence summary. Does NOT run
 /// analysis or invoke Cargo. The canonical downstream replacement for
 /// `cargo xtask ripr-pr-summary`.
-pub(super) fn pr_summary(args: &[String]) -> Result<(), String> {
-    crate::app::pr_summary::run_pr_summary(args)
-}
+pub(super) use pr_summary_command::pr_summary;
 
 /// `ripr annotations` — binary-first GitHub Actions annotations (item 8b).
 /// Reads comments.json and emits `::warning` annotation lines. The canonical
 /// downstream replacement for `cargo xtask ripr-annotations`.
-pub(super) fn annotations(args: &[String]) -> Result<(), String> {
-    crate::app::annotations::run_annotations(args)
-}
+pub(super) use annotations_command::annotations;
 
 /// `ripr pr-evidence` — binary-first PR evidence packet (Campaign 31 item 8c).
 /// Writes the PR diff, runs an in-process RIPR check, and composes the result
 /// into a PR evidence packet. The canonical downstream replacement for
 /// `cargo xtask ripr-pr`. Unlike the xtask, it calls `check_workspace`
 /// directly instead of shelling out to `cargo run -p ripr -- check`.
-pub(super) fn pr_evidence(args: &[String]) -> Result<(), String> {
-    crate::app::pr_evidence::run_pr_evidence(args)
-}
+pub(super) use pr_evidence_command::pr_evidence;
 
 /// `ripr impacted-evidence` — binary-first mutation-routing evidence (item 8e).
 /// Reads PR evidence + labels and emits routing decision JSON + Markdown.
-pub(super) fn impacted_evidence(args: &[String]) -> Result<(), String> {
-    crate::app::impacted_evidence::run_impacted_evidence(args)
-}
+pub(super) use impacted_evidence_command::impacted_evidence;
 
 /// `ripr plus` — binary-first RIPR+ repo receipt (composition-only).
 /// Composes the repo-wide RIPR+ quality-gate receipt from a pre-computed
 /// `repo-exposure-summary-json` or `--gap-ledger` artifact. The canonical
 /// downstream replacement for `cargo xtask ripr-plus`. Unlike the xtask, it
 /// is artifact-composition-only and does not run an in-process full-repo scan.
-pub(super) fn ripr_plus(args: &[String]) -> Result<(), String> {
-    crate::app::ripr_plus::run_ripr_plus(args)
-}
+pub(super) use ripr_plus_command::ripr_plus;
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    pub(super) fn args(values: &[&str]) -> Vec<String> {
-        values.iter().map(|value| value.to_string()).collect()
-    }
-
-    /// The adapter must route path rendering through the output-layer policy.
-    ///
-    /// This asserts the wiring only; `portable_relative_path`'s own behavior,
-    /// including the platform-specific separator branch, is covered in
-    /// `output::diff_report`.
-    #[test]
-    fn diff_changed_files_render_paths_through_the_output_policy() {
-        let diff = "--- a/crates/ripr/src/lib.rs\n+++ b/crates/ripr/src/lib.rs\n@@ -1,1 +1,1 @@\n-old\n+new\n";
-        let files = diff_changed_files_from_text(diff);
-        assert_eq!(files.len(), 1, "expected one changed file: {files:?}");
-        assert_eq!(
-            files[0].path,
-            output::diff_report::portable_relative_path(std::path::Path::new(
-                "crates/ripr/src/lib.rs"
-            ))
-        );
-        assert_eq!(files[0].path, "crates/ripr/src/lib.rs");
-    }
-
-    pub(super) fn unique_command_test_dir(label: &str) -> PathBuf {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|duration| duration.as_nanos())
-            .unwrap_or(0);
-        std::env::temp_dir().join(format!(
-            "ripr-command-{label}-{}-{stamp}",
-            std::process::id()
-        ))
-    }
-
-    pub(super) fn unique_repo_relative_test_dir(label: &str) -> PathBuf {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|duration| duration.as_nanos())
-            .unwrap_or(0);
-        PathBuf::from("target/ripr").join(format!(
-            "ripr-command-{label}-{}-{stamp}",
-            std::process::id()
-        ))
-    }
-
-    pub(super) fn repo_root() -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .and_then(Path::parent)
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| PathBuf::from("."))
-    }
-
-    pub(super) fn copy_sample_workspace_to_temp(label: &str) -> Result<PathBuf, String> {
-        let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/sample");
-        let dest = unique_command_test_dir(label);
-        std::fs::create_dir_all(dest.join("src"))
-            .map_err(|err| format!("failed to create temp sample src: {err}"))?;
-        std::fs::create_dir_all(dest.join("tests"))
-            .map_err(|err| format!("failed to create temp sample tests: {err}"))?;
-        for relative in ["example.diff", "src/lib.rs", "tests/pricing.rs"] {
-            std::fs::copy(source.join(relative), dest.join(relative))
-                .map_err(|err| format!("failed to copy sample file {relative}: {err}"))?;
-        }
-        Ok(dest)
-    }
-
-    struct GeneratedWorkflowSmokeFixture<'a> {
-        commands: &'a [&'a str],
-        artifact_paths: &'a [&'a str],
-        yaml_advisory_steps: &'a [&'a str],
-        forbidden_fragments: &'a [&'a str],
-    }
-
-    fn generated_workflow_smoke_fixture() -> GeneratedWorkflowSmokeFixture<'static> {
-        GeneratedWorkflowSmokeFixture {
-            commands: &[
-                "ripr pilot",
-                "ripr agent start",
-                "ripr agent packet",
-                "ripr check",
-                "reports gap-ledger",
-                "ripr review-comments",
-                "gate evaluate",
-                "ripr baseline diff",
-                "zero status",
-                "pr-ledger record",
-                "policy waiver-aging",
-                "policy suppression-health",
-                "policy readiness",
-                "policy operations",
-                "policy history",
-                "policy promote",
-                "assistant-loop proof",
-                "assistant-loop health",
-                "first-action",
-                "pr-review front-panel",
-                "first-pr",
-                "reports index",
-                "pr-comments plan",
-                "ripr agent status",
-                "ripr agent review-summary",
-            ],
-            artifact_paths: &[
-                "target/ripr/pilot",
-                "target/ripr/agent",
-                "target/ripr/workflow",
-                "target/ripr/reports",
-                "target/ripr/review",
-                "target/ripr/workflow/before.repo-exposure.json",
-                "target/ripr/workflow/agent-packet.json",
-                "target/ripr/workflow/agent-brief.json",
-                "target/ripr/reports/agent-receipt.json",
-                "target/ripr/workflow/agent-status.json",
-                "target/ripr/workflow/agent-status.md",
-                "target/ripr/workflow/agent-review-summary.json",
-                "target/ripr/workflow/agent-review-summary.md",
-                "target/ripr/reports/gap-decision-ledger.json",
-                "target/ripr/reports/gap-decision-ledger.md",
-                "target/ripr/reports/ripr-findings.sarif",
-                "target/ripr/reports/ripr-seams.sarif",
-                "target/ripr/reports/repo-ripr-badge.json",
-                "target/ripr/reports/repo-ripr-badge-shields.json",
-                "target/ripr/reports/gate-decision.json",
-                "target/ripr/reports/gate-decision.md",
-                "target/ripr/reports/baseline-debt-delta.json",
-                "target/ripr/reports/baseline-debt-delta.md",
-                "target/ripr/reports/ripr-zero-status.json",
-                "target/ripr/reports/ripr-zero-status.md",
-                "target/ripr/reports/pr-evidence-ledger.json",
-                "target/ripr/reports/pr-evidence-ledger.md",
-                "target/ripr/reports/waiver-aging.json",
-                "target/ripr/reports/waiver-aging.md",
-                "target/ripr/reports/suppression-health.json",
-                "target/ripr/reports/suppression-health.md",
-                "target/ripr/reports/policy-readiness.json",
-                "target/ripr/reports/policy-readiness.md",
-                "target/ripr/reports/policy-operations.json",
-                "target/ripr/reports/policy-operations.md",
-                "target/ripr/reports/policy-history.json",
-                "target/ripr/reports/policy-history.md",
-                "target/ripr/reports/policy-promotion-visible-only.md",
-                "target/ripr/reports/policy-promotion-acknowledgeable.md",
-                "target/ripr/reports/policy-promotion-baseline-check.md",
-                "target/ripr/reports/policy-promotion-calibrated-gate.md",
-                "target/ripr/reports/preview-promotion-{language}-boundary-gap.json",
-                "target/ripr/reports/preview-promotion-{language}-boundary-gap.md",
-                "target/ripr/reports/preview-promotion-typescript-boundary-gap.md",
-                "target/ripr/reports/preview-promotion-python-boundary-gap.md",
-                "target/ripr/reports/test-oracle-assistant-proof.json",
-                "target/ripr/reports/test-oracle-assistant-proof.md",
-                "target/ripr/reports/assistant-loop-health.json",
-                "target/ripr/reports/assistant-loop-health.md",
-                "target/ripr/reports/first-useful-action.json",
-                "target/ripr/reports/first-useful-action.md",
-                "target/ripr/reports/pr-review-front-panel.json",
-                "target/ripr/reports/pr-review-front-panel.md",
-                "target/ripr/reports/start-here.md",
-                "target/ripr/reports/index.json",
-                "target/ripr/reports/index.md",
-                "target/ripr/review/comments.json",
-                "target/ripr/review/existing-comments.json",
-                "target/ripr/review/comment-publish-plan.json",
-                "target/ripr/review/comment-publish-plan.md",
-                "target/ci/labels.json",
-            ],
-            // The steps left in YAML; the packet's own steps keep their
-            // continue-on-error semantics in `ci_packet::stage_table`.
-            yaml_advisory_steps: &[
-                "Capture existing RIPR inline comments",
-                "Publish RIPR summary comment",
-                "Publish RIPR inline comments",
-                "Add RIPR advisory summary",
-                "Upload RIPR report artifacts",
-                // Upload infra is not analysis authority (#2009 review): a
-                // CodeQL flake must not fail a gate the analysis passed.
-                "Upload RIPR diff findings",
-                "Upload RIPR repo seams",
-                // #11145: continue-on-error hides a failed upload, so this
-                // step says why and what to change.
-                "Explain failed SARIF upload",
-            ],
-            forbidden_fragments: &[
-                "fail-on-new-warning",
-                "RIPR_PR_COMMENTS",
-                "RIPR_GATE_MODE: \"acknowledgeable\"",
-                "RIPR_GATE_MODE: \"baseline-check\"",
-                "RIPR_GATE_MODE: \"calibrated-gate\"",
-                // #3906: CI has no test edit between snapshots, so it
-                // never runs the post-edit half of the loop.
-                "ripr agent receipt",
-                "ripr outcome",
-                "> target/ripr/workflow/agent-verify.json",
-                "> target/ripr/workflow/after.repo-exposure.json",
-                "target/ripr/reports/targeted-test-outcome.json",
-            ],
-        }
-    }
-
-    fn workflow_step<'a>(workflow: &'a str, name: &str) -> &'a str {
-        let marker = format!("      - name: {name}");
-        let Some(start) = workflow.find(&marker) else {
-            return "";
-        };
-        let rest = &workflow[start..];
-        let end = rest.find("\n\n      - ").unwrap_or(rest.len());
-        &rest[..end]
-    }
-
-    fn assert_contains_all(haystack: &str, label: &str, needles: &[&str]) {
-        for needle in needles {
-            assert!(
-                haystack.contains(needle),
-                "generated workflow missing {label} `{needle}`"
-            );
-        }
-    }
-
-    fn assert_step_before(workflow: &str, earlier: &str, later: &str) {
-        let earlier_marker = format!("      - name: {earlier}");
-        let later_marker = format!("      - name: {later}");
-        assert!(
-            workflow.contains(&earlier_marker),
-            "generated workflow missing step `{earlier}`"
-        );
-        assert!(
-            workflow.contains(&later_marker),
-            "generated workflow missing step `{later}`"
-        );
-        let earlier_index = workflow.find(&earlier_marker).unwrap_or(usize::MAX);
-        let later_index = workflow.find(&later_marker).unwrap_or(usize::MAX);
-        assert!(
-            earlier_index < later_index,
-            "`{earlier}` must run before `{later}`"
-        );
-    }
-
-    #[test]
-    fn command_help_branches_return_ok() {
-        assert_eq!(init(&args(&["--help"])), Ok(()));
-        assert_eq!(config(&args(&["--help"])), Ok(()));
-        assert_eq!(pilot(&args(&["--help"])), Ok(()));
-        assert_eq!(review_comments(&args(&["--help"])), Ok(()));
-        assert_eq!(gate(&args(&["--help"])), Ok(()));
-        assert_eq!(calibrate(&args(&["--help"])), Ok(()));
-        assert_eq!(agent(&args(&["--help"])), Ok(()));
-        assert_eq!(agent(&args(&["start", "--help"])), Ok(()));
-        assert_eq!(agent(&args(&["brief", "--help"])), Ok(()));
-        assert_eq!(agent(&args(&["status", "--help"])), Ok(()));
-        assert_eq!(check(&args(&["--help"])), Ok(()));
-        assert_eq!(explain(&args(&["--help"])), Ok(()));
-        assert_eq!(context(&args(&["--help"])), Ok(()));
-        assert_eq!(reports(&args(&["--help"])), Ok(()));
-        assert_eq!(doctor(&args(&["--help"])), Ok(()));
-        assert_eq!(lsp(&args(&["--help"])), Ok(()));
-    }
-
-    #[test]
-    fn reports_gap_ledger_requires_records_input() {
-        assert_eq!(
-            reports(&args(&["gap-ledger"])),
-            Err(
-                "reports gap-ledger requires --records PATH, --repo-exposure PATH, or --check-output PATH"
-                    .to_string()
-            )
-        );
-        assert_eq!(
-            reports(&args(&["gap-ledger", "--records"])),
-            Err("missing value for --records; pass a value right after it".to_string())
-        );
-        assert_eq!(
-            reports(&args(&["gap-ledger", "--repo-exposure"])),
-            Err("missing value for --repo-exposure; pass a value right after it".to_string())
-        );
-        assert_eq!(
-            reports(&args(&["gap-ledger", "--check-output"])),
-            Err("missing value for --check-output; pass a value right after it".to_string())
-        );
-        assert_eq!(
-            reports(&args(&[
-                "gap-ledger",
-                "--records",
-                "records.json",
-                "--check-output",
-                "check.json"
-            ])),
-            Err(
-                "reports gap-ledger accepts only one of --records, --repo-exposure, or --check-output"
-                    .to_string()
-            )
-        );
-        assert_eq!(
-            reports(&args(&["unknown"])),
-            Err(
-                "unknown reports subcommand \"unknown\". Accepted: index, ci-packet, ci-summary, gap-ledger, kani, ts-limitations, ts-false-actionable."
-                    .to_string()
-            )
-        );
-    }
-
-    #[test]
-    fn reports_gap_ledger_hinted_recovery_route_parses_and_root_only_does_not() -> Result<(), String>
-    {
-        // #9851 review follow-up: the producer command named in the
-        // missing-gap-ledger diagnostics must parse — the old root-only
-        // example was rejected by this parser, so following the hint
-        // reached another usage error and wrote nothing.
-        let options = parse_gap_decision_ledger_options(&args(&[
-            "--root",
-            ".",
-            "--repo-exposure",
-            "target/ripr/reports/repo-exposure.json",
-            "--out",
-            "gap-ledger.json",
-        ]))
-        .map_err(|err| format!("hinted recovery route must parse: {err}"))?;
-        assert_eq!(options.out, std::path::PathBuf::from("gap-ledger.json"));
-        // Negative control: the retired root-only example still returns
-        // the required-source diagnostic.
-        assert_eq!(
-            parse_gap_decision_ledger_options(&args(&["--root", "."])),
-            Err(
-                "reports gap-ledger requires --records PATH, --repo-exposure PATH, or --check-output PATH"
-                    .to_string()
-            )
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn reports_ts_limitations_requires_check_output_input() {
-        assert_eq!(
-            reports(&args(&["ts-limitations"])),
-            Err("reports ts-limitations requires --check-output PATH".to_string())
-        );
-        assert_eq!(
-            reports(&args(&["ts-limitations", "--check-output"])),
-            Err("missing value for --check-output; pass a value right after it".to_string())
-        );
-    }
-
-    #[test]
-    fn reports_ts_limitations_writes_json_and_markdown_reports() -> Result<(), String> {
-        let dir = unique_command_test_dir("ts-limitations");
-        std::fs::create_dir_all(&dir)
-            .map_err(|err| format!("create TypeScript limitations dir: {err}"))?;
-        let check_output =
-            repo_root().join("fixtures/typescript_static_limit_taxonomy/expected/check.json");
-        let out = dir.join("typescript-limitations.json");
-        let out_md = dir.join("typescript-limitations.md");
-
-        reports(&args(&[
-            "ts-limitations",
-            "--check-output",
-            &check_output.display().to_string(),
-            "--out",
-            &out.display().to_string(),
-            "--out-md",
-            &out_md.display().to_string(),
-        ]))?;
-
-        let json_text = std::fs::read_to_string(&out)
-            .map_err(|err| format!("read TypeScript limitations JSON: {err}"))?;
-        let value: serde_json::Value = serde_json::from_str(&json_text)
-            .map_err(|err| format!("parse TypeScript limitations JSON: {err}"))?;
-        assert_eq!(value["kind"], "typescript_limitation_leaderboard");
-        assert_eq!(value["status"], "advisory");
-        assert_eq!(value["summary"]["typescript_family_findings_total"], 4);
-        assert_eq!(
-            value["summary"]["top_limitation_kind"],
-            "typescript_package_root_unresolved"
-        );
-        assert!(json_text.contains("typescript_import_graph_unresolved"));
-        assert!(json_text.contains("static_limit_kind"));
-
-        let markdown = std::fs::read_to_string(&out_md)
-            .map_err(|err| format!("read TypeScript limitations Markdown: {err}"))?;
-        assert!(markdown.contains("# RIPR TypeScript Limitation Leaderboard"));
-        assert!(markdown.contains("typescript_package_root_unresolved"));
-        assert!(markdown.contains("badge artifacts keep their existing authority"));
-
-        std::fs::remove_dir_all(&dir)
-            .map_err(|err| format!("remove TypeScript limitations dir: {err}"))?;
-        Ok(())
-    }
-
-    #[test]
-    fn reports_ts_limitations_fails_closed_on_unreadable_check_output() -> Result<(), String> {
-        // Per docs/EXIT_CODES.md an unreadable input means the command could
-        // not complete: the CLI must return the read error (exit 2 at the
-        // process boundary) instead of writing a `blocked` report and
-        // exiting 0.
-        let missing =
-            unique_command_test_dir("ts-limitations-missing").join("definitely-missing-check.json");
-        let result = reports(&args(&[
-            "ts-limitations",
-            "--check-output",
-            &missing.display().to_string(),
-        ]));
-        let err = result.err().ok_or_else(|| {
-            "unreadable check output must fail closed, not exit cleanly".to_string()
-        })?;
-        assert!(
-            err.contains("read check output") && err.contains("failed"),
-            "error must name the unreadable input, got: {err}"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn reports_ts_false_actionable_requires_corpus_input() {
-        assert_eq!(
-            reports(&args(&["ts-false-actionable"])),
-            Err("reports ts-false-actionable requires --corpus PATH".to_string())
-        );
-        assert_eq!(
-            reports(&args(&["ts-false-actionable", "--corpus"])),
-            Err("missing value for --corpus; pass a value right after it".to_string())
-        );
-    }
-
-    #[test]
-    fn reports_ts_false_actionable_writes_json_and_markdown_reports() -> Result<(), String> {
-        let dir = unique_command_test_dir("ts-false-actionable");
-        std::fs::create_dir_all(&dir)
-            .map_err(|err| format!("create TypeScript false-actionable dir: {err}"))?;
-        let corpus =
-            repo_root().join("fixtures/typescript-preview-false-actionable-audit/corpus.json");
-        let out = dir.join("typescript-false-actionable-audit.json");
-        let out_md = dir.join("typescript-false-actionable-audit.md");
-
-        reports(&args(&[
-            "ts-false-actionable",
-            "--corpus",
-            &corpus.display().to_string(),
-            "--out",
-            &out.display().to_string(),
-            "--out-md",
-            &out_md.display().to_string(),
-        ]))?;
-
-        let json_text = std::fs::read_to_string(&out)
-            .map_err(|err| format!("read TypeScript false-actionable JSON: {err}"))?;
-        let value: serde_json::Value = serde_json::from_str(&json_text)
-            .map_err(|err| format!("parse TypeScript false-actionable JSON: {err}"))?;
-        assert_eq!(value["kind"], "typescript_false_actionable_audit");
-        assert_eq!(value["status"], "advisory");
-        assert_eq!(value["summary"]["cases_total"], 15);
-        assert_eq!(value["summary"]["false_actionable_total"], 0);
-        assert_eq!(value["summary"]["false_actionable_rate"], 0.0);
-        assert_eq!(value["summary"]["preview_boundary_violation_total"], 0);
-        assert!(
-            json_text.contains("This report does not edit source, generate tests, call providers")
-        );
-
-        let markdown = std::fs::read_to_string(&out_md)
-            .map_err(|err| format!("read TypeScript false-actionable Markdown: {err}"))?;
-        assert!(markdown.contains("# RIPR TypeScript False-Actionable Audit"));
-        assert!(markdown.contains("False actionable: `0` / `15` (`0.000`)"));
-        assert!(
-            markdown.contains("Gate-decision and badge artifacts keep their existing authority")
-        );
-
-        std::fs::remove_dir_all(&dir)
-            .map_err(|err| format!("remove TypeScript false-actionable dir: {err}"))?;
-        Ok(())
-    }
-
-    #[test]
-    fn reports_ts_false_actionable_fails_closed_on_unreadable_corpus() -> Result<(), String> {
-        // Per docs/EXIT_CODES.md an unreadable input means the command could
-        // not complete: the CLI must return the read error (exit 2 at the
-        // process boundary) instead of writing a `blocked` report and
-        // exiting 0.
-        let missing = unique_command_test_dir("ts-false-actionable-missing")
-            .join("definitely-missing-corpus.json");
-        let result = reports(&args(&[
-            "ts-false-actionable",
-            "--corpus",
-            &missing.display().to_string(),
-        ]));
-        let err = result
-            .err()
-            .ok_or_else(|| "unreadable corpus must fail closed, not exit cleanly".to_string())?;
-        assert!(
-            err.contains("read TypeScript false-actionable audit corpus") && err.contains("failed"),
-            "error must name the unreadable input, got: {err}"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn reports_gap_ledger_writes_json_and_markdown_reports() -> Result<(), String> {
-        let dir = unique_command_test_dir("gap-ledger");
-        std::fs::create_dir_all(&dir).map_err(|err| format!("create gap ledger dir: {err}"))?;
-        let records = repo_root().join("fixtures/gap-decision-ledger/corpus.json");
-        let out = dir.join("gap-decision-ledger.json");
-        let out_md = dir.join("gap-decision-ledger.md");
-
-        reports(&args(&[
-            "gap-ledger",
-            "--records",
-            &records.display().to_string(),
-            "--out",
-            &out.display().to_string(),
-            "--out-md",
-            &out_md.display().to_string(),
-        ]))?;
-
-        let json_text =
-            std::fs::read_to_string(&out).map_err(|err| format!("read gap ledger JSON: {err}"))?;
-        assert!(json_text.contains("\"kind\": \"gap_decision_ledger\""));
-        assert!(json_text.contains("\"records_total\": 18"));
-        let markdown = std::fs::read_to_string(&out_md)
-            .map_err(|err| format!("read gap ledger Markdown: {err}"))?;
-        assert!(markdown.contains("# RIPR Gap Decision Ledger"));
-        assert!(markdown.contains("gate candidates=`1`"));
-
-        std::fs::remove_dir_all(&dir).map_err(|err| format!("remove gap ledger dir: {err}"))?;
-        Ok(())
-    }
-
-    fn read_json_file(path: &Path) -> Result<serde_json::Value, String> {
-        serde_json::from_str(
-            &std::fs::read_to_string(path)
-                .map_err(|err| format!("read {}: {err}", path.display()))?,
-        )
-        .map_err(|err| format!("parse {}: {err}", path.display()))
-    }
-
-    fn gap_ledger_from(
-        root: &str,
-        flag: &str,
-        input: &Path,
-        out: &Path,
-    ) -> Result<serde_json::Value, String> {
-        let out_md = out.with_extension("md");
-        reports(&args(&[
-            "gap-ledger",
-            "--root",
-            root,
-            flag,
-            &input.display().to_string(),
-            "--out",
-            &out.display().to_string(),
-            "--out-md",
-            &out_md.display().to_string(),
-        ]))?;
-        read_json_file(out)
-    }
-
-    fn pricing_gap_record(anchor_file: &str) -> serde_json::Value {
-        serde_json::json!({
-            "gap_id": "gap:pr:pricing",
-            "canonical_gap_id": "gap:rust:pricing",
-            "kind": "MissingBoundaryAssertion",
-            "language": "rust",
-            "language_status": "stable",
-            "gap_state": "actionable",
-            "repair_route": {
-                "route_kind": "AddBoundaryAssertion",
-                "related_test": "tests/pricing.rs::discount_threshold"
-            },
-            "anchor": {"file": anchor_file, "line": 1}
-        })
-    }
-
-    /// #4544: the ledger writer never hashes the workspace. A records input
-    /// without an analysis stamp yields no usable stamp (the LSP then reports
-    /// `unverifiable_subject`), and re-rendering that unstamped ledger through
-    /// `--records` does not mint a fresh stamp for the current bytes.
-    #[test]
-    fn reports_gap_ledger_without_an_input_stamp_is_unavailable_and_stays_so() -> Result<(), String>
-    {
-        use crate::output::gap_source_subject::{SourceSubjectCheck, check_source_subject};
-        let dir = unique_command_test_dir("gap-ledger-source-subject-missing");
-        std::fs::create_dir_all(dir.join("src")).map_err(|err| format!("create src: {err}"))?;
-        std::fs::write(dir.join("src/pricing.rs"), "abc\n")
-            .map_err(|err| format!("write anchor: {err}"))?;
-        let records = dir.join("records.json");
-        std::fs::write(
-            &records,
-            serde_json::json!({"records": [pricing_gap_record("src/pricing.rs")]}).to_string(),
-        )
-        .map_err(|err| format!("write records: {err}"))?;
-        let root = dir.display().to_string();
-
-        let ledger = gap_ledger_from(&root, "--records", &records, &dir.join("ledger.json"))?;
-        assert_eq!(ledger.get("source_subject"), None);
-        assert_eq!(
-            ledger["source_subject_unavailable"],
-            serde_json::json!("input_source_subject_missing")
-        );
-        let required = std::collections::BTreeSet::from([
-            "src/pricing.rs".to_string(),
-            "tests/pricing.rs".to_string(),
-        ]);
-        assert!(matches!(
-            check_source_subject(&dir, ledger.get("source_subject"), &required),
-            SourceSubjectCheck::Unverifiable(_)
-        ));
-
-        let rerendered = gap_ledger_from(
-            &root,
-            "--records",
-            &dir.join("ledger.json"),
-            &dir.join("rerendered.json"),
-        )?;
-        assert_eq!(rerendered.get("source_subject"), None);
-        assert_eq!(
-            rerendered["source_subject_unavailable"],
-            serde_json::json!("input_source_subject_missing")
-        );
-
-        std::fs::remove_dir_all(&dir).map_err(|err| format!("remove dir: {err}"))?;
-        Ok(())
-    }
-
-    /// #4544: a stamped input's digests are copied, never recomputed: the
-    /// ledger carries the input's digest even though the file changed before
-    /// the ledger was written, so the LSP reports the ledger stale. The root is
-    /// relative and the record names the anchor by absolute path, which must
-    /// still resolve to the same repo-relative stamp entry.
-    #[test]
-    fn reports_gap_ledger_copies_the_input_stamp_for_absolute_paths_under_a_relative_root()
-    -> Result<(), String> {
-        use crate::output::gap_source_subject::{SourceSubjectCheck, check_source_subject};
-        let dir = unique_repo_relative_test_dir("gap-ledger-source-subject-copy");
-        assert!(dir.is_relative(), "{}", dir.display());
-        std::fs::create_dir_all(dir.join("src")).map_err(|err| format!("create src: {err}"))?;
-        std::fs::write(dir.join("src/pricing.rs"), "abc\n")
-            .map_err(|err| format!("write anchor: {err}"))?;
-        let absolute_anchor = std::env::current_dir()
-            .map_err(|err| format!("cwd: {err}"))?
-            .join(&dir)
-            .join("src/pricing.rs");
-        let root = dir.display().to_string();
-        let analysis_stamp = serde_json::json!({
-            "digest_algorithm": "sha256",
-            "files": [
-                {
-                    "path": "src/pricing.rs",
-                    "digest": "sha256:edeaaff3f1774ad2888673770c6d64097e391bc362d7d6fb34982ddf0efd18cb"
-                },
-                {"path": "tests/pricing.rs", "digest": null}
-            ]
-        });
-        let records = dir.join("records.json");
-        std::fs::write(
-            &records,
-            serde_json::json!({
-                "root": root,
-                "source_subject": analysis_stamp,
-                "records": [pricing_gap_record(&absolute_anchor.display().to_string())]
-            })
-            .to_string(),
-        )
-        .map_err(|err| format!("write records: {err}"))?;
-        // The workspace moves on after the analysis stamped it.
-        std::fs::write(dir.join("src/pricing.rs"), "abd\n")
-            .map_err(|err| format!("edit anchor: {err}"))?;
-
-        let ledger = gap_ledger_from(&root, "--records", &records, &dir.join("ledger.json"))?;
-        assert_eq!(ledger["source_subject"], analysis_stamp);
-        assert_eq!(ledger.get("source_subject_unavailable"), None);
-        let required = std::collections::BTreeSet::from([
-            "src/pricing.rs".to_string(),
-            "tests/pricing.rs".to_string(),
-        ]);
-        assert_eq!(
-            check_source_subject(&dir, ledger.get("source_subject"), &required),
-            SourceSubjectCheck::Stale("src/pricing.rs".to_string())
-        );
-
-        // Re-rendering the written ledger keeps the analysis stamp.
-        let rerendered = gap_ledger_from(
-            &root,
-            "--records",
-            &dir.join("ledger.json"),
-            &dir.join("rerendered.json"),
-        )?;
-        assert_eq!(rerendered["source_subject"], analysis_stamp);
-
-        // A stamp that omits a named file yields no usable stamp.
-        std::fs::write(
-            &records,
-            serde_json::json!({
-                "root": root,
-                "source_subject": {"digest_algorithm": "sha256", "files": [
-                    analysis_stamp["files"][0].clone()
-                ]},
-                "records": [pricing_gap_record("src/pricing.rs")]
-            })
-            .to_string(),
-        )
-        .map_err(|err| format!("rewrite records: {err}"))?;
-        let incomplete =
-            gap_ledger_from(&root, "--records", &records, &dir.join("incomplete.json"))?;
-        assert_eq!(incomplete.get("source_subject"), None);
-        assert_eq!(
-            incomplete["source_subject_unavailable"],
-            serde_json::json!("input_source_subject_incomplete")
-        );
-
-        std::fs::remove_dir_all(&dir).map_err(|err| format!("remove dir: {err}"))?;
-        Ok(())
-    }
-
-    /// #4544 regression: analysis, then an edit, then the ledger write. The
-    /// repo-exposure artifact stamps the bytes the analysis run read; the
-    /// ledger derived after the edit copies that stamp, so the LSP-side check
-    /// reports the edited file stale instead of vouching for the new bytes.
-    #[test]
-    fn reports_gap_ledger_after_an_edit_keeps_the_analysis_time_stamp() -> Result<(), String> {
-        use crate::output::gap_source_subject::{SourceSubjectCheck, check_source_subject};
-        let dir = unique_command_test_dir("gap-ledger-source-subject-analysis");
-        let fixture = repo_root().join("fixtures/boundary_gap/input");
-        for file in ["Cargo.toml", "src/lib.rs", "tests/pricing.rs"] {
-            let target = dir.join(file);
-            if let Some(parent) = target.parent() {
-                std::fs::create_dir_all(parent)
-                    .map_err(|err| format!("create {}: {err}", parent.display()))?;
-            }
-            std::fs::copy(fixture.join(file), &target)
-                .map_err(|err| format!("copy {file}: {err}"))?;
-        }
-        let config = crate::config::RiprConfig::default();
-        let (classified, limit_info) =
-            crate::analysis::inventory_classified_seams_at_with_config(&dir, &config)?;
-        let context = crate::agent::artifact::RepoExposureArtifactContext::for_repo_exposure(
-            dir.clone(),
-            "draft".to_string(),
-            None,
-            &config,
-        )?;
-        let repo_exposure_json =
-            crate::output::repo_exposure::render_repo_exposure_json_with_context(
-                &classified,
-                limit_info.as_ref(),
-                None,
-                None,
-                None,
-                &context,
-            )?;
-        let repo_exposure = dir.join("repo-exposure.json");
-        std::fs::write(&repo_exposure, &repo_exposure_json)
-            .map_err(|err| format!("write repo exposure: {err}"))?;
-        let analysis_stamp = read_json_file(&repo_exposure)?["source_subject"].clone();
-        let stamped_paths = analysis_stamp["files"]
-            .as_array()
-            .map(|files| {
-                files
-                    .iter()
-                    .filter_map(|file| file["path"].as_str().map(ToOwned::to_owned))
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        assert_eq!(stamped_paths, ["src/lib.rs", "tests/pricing.rs"]);
-
-        std::fs::write(
-            dir.join("src/lib.rs"),
-            format!(
-                "{}\n// edited after analysis\n",
-                std::fs::read_to_string(dir.join("src/lib.rs"))
-                    .map_err(|err| format!("read lib: {err}"))?
-            ),
-        )
-        .map_err(|err| format!("edit lib: {err}"))?;
-
-        let ledger = gap_ledger_from(
-            &dir.display().to_string(),
-            "--repo-exposure",
-            &repo_exposure,
-            &dir.join("ledger.json"),
-        )?;
-        assert_eq!(ledger.get("source_subject_unavailable"), None);
-        assert_eq!(ledger["source_subject"], analysis_stamp);
-        let required = stamped_paths.into_iter().collect();
-        assert_eq!(
-            check_source_subject(&dir, ledger.get("source_subject"), &required),
-            SourceSubjectCheck::Stale("src/lib.rs".to_string())
-        );
-
-        std::fs::remove_dir_all(&dir).map_err(|err| format!("remove dir: {err}"))?;
-        Ok(())
-    }
-
-    #[test]
-    fn reports_gap_ledger_fails_closed_for_blank_and_mixed_verification_routes()
-    -> Result<(), String> {
-        for (case, commands) in [
-            ("blank", serde_json::json!([" \t "])),
-            ("mixed", serde_json::json!(["cargo test", "  "])),
-        ] {
-            let dir = unique_command_test_dir(&format!("gap-ledger-{case}-verify"));
-            std::fs::create_dir_all(&dir)
-                .map_err(|error| format!("create {case} gap-ledger dir: {error}"))?;
-            let corpus_text = std::fs::read_to_string(
-                repo_root().join("fixtures/gap-decision-ledger/corpus.json"),
-            )
-            .map_err(|error| format!("read gap-ledger corpus: {error}"))?;
-            let corpus: serde_json::Value = serde_json::from_str(&corpus_text)
-                .map_err(|error| format!("parse gap-ledger corpus: {error}"))?;
-            let mut record = corpus
-                .get("cases")
-                .and_then(serde_json::Value::as_array)
-                .and_then(|cases| cases.first())
-                .and_then(|case| case.get("expected_gap_record"))
-                .cloned()
-                .ok_or_else(|| "gap-ledger corpus first expected record missing".to_string())?;
-            record["verification_commands"] = commands;
-            let records = dir.join("records.json");
-            std::fs::write(
-                &records,
-                serde_json::json!({"records": [record]}).to_string(),
-            )
-            .map_err(|error| format!("write {case} gap-ledger records: {error}"))?;
-            let out = dir.join("gap-decision-ledger.json");
-            let out_md = dir.join("gap-decision-ledger.md");
-
-            reports(&args(&[
-                "gap-ledger",
-                "--records",
-                &records.display().to_string(),
-                "--out",
-                &out.display().to_string(),
-                "--out-md",
-                &out_md.display().to_string(),
-            ]))?;
-
-            let json_text = std::fs::read_to_string(&out)
-                .map_err(|error| format!("read {case} gap-ledger JSON: {error}"))?;
-            let value: serde_json::Value = serde_json::from_str(&json_text)
-                .map_err(|error| format!("parse {case} gap-ledger JSON: {error}"))?;
-            assert_eq!(value["summary"]["projection_pr_comment_eligible"], 0);
-            assert_eq!(value["summary"]["projection_gate_candidate"], 0);
-            assert_eq!(value["summary"]["projection_agent_packet_eligible"], 0);
-            let markdown = std::fs::read_to_string(&out_md)
-                .map_err(|error| format!("read {case} gap-ledger Markdown: {error}"))?;
-            assert!(markdown.contains("Verify: `unavailable_incomplete_command_list`"));
-            assert!(!markdown.contains("  - `cargo test`"));
-
-            std::fs::remove_dir_all(&dir)
-                .map_err(|error| format!("remove {case} gap-ledger dir: {error}"))?;
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn reports_gap_ledger_derives_output_contract_gap_from_check_output() -> Result<(), String> {
-        let dir = unique_command_test_dir("gap-ledger-check-output");
-        std::fs::create_dir_all(&dir)
-            .map_err(|err| format!("create gap ledger check output dir: {err}"))?;
-        let check_output = dir.join("check.json");
-        let out = dir.join("gap-decision-ledger.json");
-        let out_md = dir.join("gap-decision-ledger.md");
-        std::fs::write(&check_output, check_output_with_presentation_text_gap())
-            .map_err(|err| format!("write check output: {err}"))?;
-
-        reports(&args(&[
-            "gap-ledger",
-            "--check-output",
-            &check_output.display().to_string(),
-            "--out",
-            &out.display().to_string(),
-            "--out-md",
-            &out_md.display().to_string(),
-        ]))?;
-
-        let json_text = std::fs::read_to_string(&out)
-            .map_err(|err| format!("read check-output gap ledger JSON: {err}"))?;
-        assert!(json_text.contains("\"source_kind\": \"check_output\""));
-        assert!(json_text.contains("\"kind\": \"MissingOutputContract\""));
-        assert!(json_text.contains("\"route_kind\": \"AddOutputGolden\""));
-        assert!(json_text.contains("cargo xtask goldens check"));
-        assert!(json_text.contains("\"projection_pr_comment_eligible\": 1"));
-        assert!(json_text.contains("\"projection_gate_candidate\": 0"));
-        let markdown = std::fs::read_to_string(&out_md)
-            .map_err(|err| format!("read check-output gap ledger Markdown: {err}"))?;
-        assert!(markdown.contains("MissingOutputContract"));
-        assert!(markdown.contains("AddOutputGolden"));
-
-        std::fs::remove_dir_all(&dir)
-            .map_err(|err| format!("remove gap ledger check output dir: {err}"))?;
-        Ok(())
-    }
-
-    #[test]
-    fn reports_gap_ledger_derives_python_static_limit_as_report_only() -> Result<(), String> {
-        let dir = unique_command_test_dir("gap-ledger-python-static-limit");
-        std::fs::create_dir_all(&dir)
-            .map_err(|err| format!("create python static-limit gap ledger dir: {err}"))?;
-        let check_output =
-            repo_root().join("fixtures/python_dynamic_dispatch_limit/expected/check.json");
-        let out = dir.join("gap-decision-ledger.json");
-        let out_md = dir.join("gap-decision-ledger.md");
-
-        reports(&args(&[
-            "gap-ledger",
-            "--check-output",
-            &check_output.display().to_string(),
-            "--out",
-            &out.display().to_string(),
-            "--out-md",
-            &out_md.display().to_string(),
-        ]))?;
-
-        let json_text = std::fs::read_to_string(&out)
-            .map_err(|err| format!("read python static-limit gap ledger JSON: {err}"))?;
-        let value: serde_json::Value = serde_json::from_str(&json_text)
-            .map_err(|err| format!("parse python static-limit gap ledger JSON: {err}"))?;
-        assert_eq!(value["status"], "advisory");
-        assert_eq!(value["summary"]["records_total"], 1);
-        assert_eq!(value["summary"]["static_limitation_total"], 1);
-        assert_eq!(value["summary"]["projection_agent_packet_eligible"], 0);
-        assert_eq!(value["records"][0]["kind"], "StaticLimitation");
-        assert_eq!(value["records"][0]["repairability"], "analyzer_limitation");
-        assert_eq!(value["records"][0]["static_limit_kind"], "dynamic_dispatch");
-        assert_eq!(
-            value["records"][0]["projection_eligibility"]["agent_packet"]["eligible"],
-            false
-        );
-        assert!(value["records"][0].get("repair_route").is_none());
-
-        std::fs::remove_dir_all(&dir)
-            .map_err(|err| format!("remove python static-limit gap ledger dir: {err}"))?;
-        Ok(())
-    }
-
-    #[test]
-    fn reports_gap_ledger_derives_repo_scoped_records_from_repo_exposure() -> Result<(), String> {
-        let dir = unique_command_test_dir("gap-ledger-repo-exposure");
-        std::fs::create_dir_all(&dir)
-            .map_err(|err| format!("create gap ledger repo exposure dir: {err}"))?;
-        let repo_exposure = dir.join("repo-exposure.json");
-        let out = dir.join("gap-decision-ledger.json");
-        let out_md = dir.join("gap-decision-ledger.md");
-        std::fs::write(
-            &repo_exposure,
-            repo_exposure_with_actionable_evidence_record(),
-        )
-        .map_err(|err| format!("write repo exposure: {err}"))?;
-
-        reports(&args(&[
-            "gap-ledger",
-            "--repo-exposure",
-            &repo_exposure.display().to_string(),
-            "--out",
-            &out.display().to_string(),
-            "--out-md",
-            &out_md.display().to_string(),
-        ]))?;
-
-        let json_text = std::fs::read_to_string(&out)
-            .map_err(|err| format!("read derived gap ledger JSON: {err}"))?;
-        assert!(json_text.contains("\"source_kind\": \"repo_exposure\""));
-        assert!(json_text.contains("\"records_total\": 1"));
-        assert!(json_text.contains("\"kind\": \"MissingBoundaryAssertion\""));
-        assert!(json_text.contains("\"scope\": \"repo_scoped\""));
-        assert!(json_text.contains("\"route_kind\": \"AddBoundaryAssertion\""));
-        assert!(json_text.contains("\"ripr_zero_count\":"));
-        let markdown = std::fs::read_to_string(&out_md)
-            .map_err(|err| format!("read derived gap ledger Markdown: {err}"))?;
-        assert!(markdown.contains("AddBoundaryAssertion"));
-        assert!(markdown.contains("repo_scoped"));
-
-        std::fs::remove_dir_all(&dir)
-            .map_err(|err| format!("remove gap ledger repo exposure dir: {err}"))?;
-        Ok(())
-    }
-
-    #[test]
-    fn gap_ledger_source_path_is_bound_to_invocation_cwd() -> Result<(), String> {
-        let rendered =
-            ledger_source_path(Path::new("repo/target/ripr/reports/repo-exposure.json"))?;
-        let expected_suffix = Path::new("repo/target/ripr/reports/repo-exposure.json")
-            .to_string_lossy()
-            .replace('\\', "/");
-        assert!(rendered.ends_with(&expected_suffix), "{rendered}");
-        assert!(Path::new(&rendered).is_absolute(), "{rendered}");
-        Ok(())
-    }
-
-    fn repo_exposure_with_actionable_evidence_record() -> &'static str {
-        r#"{
-  "schema_version": "0.3",
-  "scope": "repo",
-  "seams": [
-    {
-      "seam_id": "seam-pricing-threshold",
-      "file": "src/pricing.rs",
-      "line": 88,
-      "evidence_record": {
-        "schema_version": "0.1",
-        "seam_id": "seam-pricing-threshold",
-        "canonical_gap_id": "gap:rust:pricing:threshold",
-        "raw_findings": [
-          {
-            "file": "src/pricing.rs",
-            "line": 88,
-            "kind": "weakly_gripped",
-            "expression": "amount >= discount_threshold",
-            "probe_kind": "predicate_boundary",
-            "source_id": "seam-pricing-threshold",
-            "evidence_record_ref": "seam-pricing-threshold"
-          }
-        ],
-        "canonical_item": {
-          "canonical_gap_id": "gap:rust:pricing:threshold",
-          "raw_group_size": 1,
-          "canonical_item_kind": "gap",
-          "evidence_class": "predicate_boundary",
-          "gap_state": "actionable",
-          "actionability": "upgrade_assertion",
-          "group_reason": "same owner and missing discriminator",
-          "why": "related tests reach the seam but miss the boundary discriminator",
-          "recommended_repair": "Add an exact boundary assertion.",
-          "related_test": {
-            "name": "below_threshold_has_no_discount",
-            "file": "tests/pricing_tests.rs",
-            "line": 12,
-            "reason": "direct owner call"
-          },
-          "verify_command": "ripr agent verify --root . --before target/ripr/pilot/repo-exposure.json --after target/ripr/pilot/after.repo-exposure.json --json",
-          "confidence": {
-            "basis": "static_only",
-            "notes": ["no imported runtime calibration data"]
-          }
-        },
-        "owner": "pricing::discounted_total",
-        "location": {
-          "file": "src/pricing.rs",
-          "line": 88
-        },
-        "seam_kind": "predicate_boundary",
-        "grip_class": "weakly_gripped",
-        "headline_eligible": true,
-        "recommendation": {
-          "action": "write_targeted_test",
-          "reason": "add the missing boundary assertion",
-          "recommended_test": {
-            "name": "discounts_at_threshold",
-            "file": "tests/pricing_tests.rs",
-            "reason": "nearest pricing test module"
-          },
-          "assertion_shape": {
-            "kind": "exact_return_value",
-            "example": "assert_eq!(discounted_total(100, 100), 90)"
-          },
-          "verify_command": "ripr agent verify --root . --before target/ripr/pilot/repo-exposure.json --after target/ripr/pilot/after.repo-exposure.json --json"
-        },
-        "actionability": {
-          "class": "actionable_assertion_upgrade",
-          "reason": "related tests reach the seam but still miss a concrete discriminator",
-          "has_concrete_guidance": true
-        }
-      }
-    }
-  ]
-}"#
-    }
-
-    fn check_output_with_presentation_text_gap() -> &'static str {
-        r#"{
-  "schema_version": "0.1",
-  "tool": "ripr",
-  "findings": [
-    {"id": "help-label-decl", "source_currentness": "candidate_current"},
-    {"id": "help-label-literal", "source_currentness": "candidate_current"}
-  ],
-  "finding_alignment": {
-    "scope": "supported_classes",
-    "items": [
-      {
-        "canonical_gap_id": "presentation_text::HELP_DEVICE_LABEL",
-        "canonical_item_kind": "gap",
-        "evidence_class": "presentation_text",
-        "gap_state": "actionable",
-        "actionability": "add_output_observer",
-        "raw_group_size": 2,
-        "group_reason": "declaration_and_literal_same_text_constant",
-        "why": "Changed text flows to CLI help output and no supported output observer is found.",
-        "recommended_repair": "Add or update a help-output snapshot assertion for HELP_DEVICE_LABEL.",
-        "related_test": null,
-        "verify_command": "cargo xtask evidence-quality-scorecard",
-        "static_limitations": [],
-        "confidence": {
-          "basis": "fixture_backed",
-          "notes": ["Visible unobserved presentation text is actionable only for supported sink patterns."]
-        },
-        "raw_findings": [
-          {
-            "file": "crates/ripr/src/cli/help.rs",
-            "line": 42,
-            "kind": "exposed",
-            "expression": "pub const HELP_DEVICE_LABEL: &str =",
-            "probe_kind": "field_construction",
-            "source_id": "help-label-decl",
-            "evidence_record_ref": "help-label-decl"
-          },
-          {
-            "file": "crates/ripr/src/cli/help.rs",
-            "line": 43,
-            "kind": "static_unknown",
-            "expression": "\"Device label\";",
-            "probe_kind": "static_unknown",
-            "source_id": "help-label-literal",
-            "evidence_record_ref": "help-label-literal"
-          }
-        ],
-        "presentation_text": {
-          "constant_name": "HELP_DEVICE_LABEL",
-          "text_literal": "Device label",
-          "visibility": "user_visible",
-          "observer": "none",
-          "actionability": "add_output_observer",
-          "source_kind": "const_decl",
-          "canonical_group_reason": "declaration_and_literal_same_text_constant",
-          "recommended_observer": "cli_help_output",
-          "repair_kind": "output_observer",
-          "target_test_type": "help_output_snapshot",
-          "suggested_assertion": "Assert CLI help output includes the HELP_DEVICE_LABEL text."
-        }
-      }
-    ]
-  }
-}"#
-    }
-
-    #[test]
-    fn outcome_parses_required_paths_format_and_out() {
-        assert_eq!(
-            parse_outcome_options(&args(&[
-                "--before",
-                "before.json",
-                "--after",
-                "after.json",
-                "--format",
-                "json",
-                "--out",
-                "target/ripr/outcome/targeted-test-outcome.json",
-            ])),
-            Ok(OutcomeOptions {
-                before: PathBuf::from("before.json"),
-                after: PathBuf::from("after.json"),
-                format: OutcomeFormat::Json,
-                out: Some(PathBuf::from(
-                    "target/ripr/outcome/targeted-test-outcome.json"
-                )),
-            })
-        );
-    }
-
-    #[test]
-    fn evidence_health_parses_default_and_full_option_surface() {
-        assert_eq!(
-            parse_evidence_health_options(&args(&[])),
-            Ok(EvidenceHealthOptions {
-                root: PathBuf::from("."),
-                out: PathBuf::from("target/ripr/reports/evidence-health.json"),
-                out_md: PathBuf::from("target/ripr/reports/evidence-health.md"),
-                mutation_calibration: None,
-            })
-        );
-        assert_eq!(
-            parse_evidence_health_options(&args(&[
-                "--root",
-                "repo",
-                "--out",
-                "health.json",
-                "--out-md",
-                "health.md",
-                "--mutation-calibration",
-                "target/ripr/reports/mutation-calibration.json",
-            ])),
-            Ok(EvidenceHealthOptions {
-                root: PathBuf::from("repo"),
-                out: PathBuf::from("health.json"),
-                out_md: PathBuf::from("health.md"),
-                mutation_calibration: Some(PathBuf::from(
-                    "target/ripr/reports/mutation-calibration.json"
-                )),
-            })
-        );
-    }
-
-    #[test]
-    fn evidence_health_rejects_unknown_arguments() {
-        assert_eq!(
-            parse_evidence_health_options(&args(&["--bad"])),
-            Err(
-                "unknown evidence-health argument \"--bad\". Run `ripr evidence-health --help`."
-                    .to_string()
-            )
-        );
-    }
-
-    #[test]
-    fn pr_review_bare_shows_help_and_front_panel_requires_input() {
-        assert_eq!(pr_review(&args(&[])), Ok(()));
-        assert_eq!(
-            pr_review(&args(&["front-panel"])),
-            Err("pr-review front-panel requires at least one explicit artifact input".to_string())
-        );
-        assert_eq!(
-            pr_review(&args(&["bogus"])),
-            Err("unknown pr-review subcommand \"bogus\". Accepted: front-panel.".to_string())
-        );
-    }
-
-    #[test]
-    fn ripr_zero_status_parses_option_surface() {
-        assert_eq!(
-            parse_ripr_zero_status_options(&args(&[
-                "--baseline",
-                ".ripr/gate-baseline.json",
-                "--delta",
-                "target/ripr/reports/baseline-debt-delta.json",
-                "--gap-ledger",
-                "target/ripr/reports/gap-decision-ledger.json",
-                "--gate",
-                "target/ripr/reports/gate-decision.json",
-                "--pr-guidance",
-                "target/ripr/review/comments.json",
-                "--recommendation-calibration",
-                "target/ripr/reports/recommendation-calibration.json",
-                "--out",
-                "target/ripr/reports/ripr-zero-status.json",
-                "--out-md",
-                "target/ripr/reports/ripr-zero-status.md",
-            ])),
-            Ok(RiprZeroStatusOptions {
-                baseline: Some(PathBuf::from(".ripr/gate-baseline.json")),
-                delta: PathBuf::from("target/ripr/reports/baseline-debt-delta.json"),
-                gap_ledger: Some(PathBuf::from(
-                    "target/ripr/reports/gap-decision-ledger.json"
-                )),
-                gate: Some(PathBuf::from("target/ripr/reports/gate-decision.json")),
-                pr_guidance: Some(PathBuf::from("target/ripr/review/comments.json")),
-                recommendation_calibration: Some(PathBuf::from(
-                    "target/ripr/reports/recommendation-calibration.json",
-                )),
-                out: PathBuf::from("target/ripr/reports/ripr-zero-status.json"),
-                out_md: PathBuf::from("target/ripr/reports/ripr-zero-status.md"),
-            })
-        );
-    }
-
-    #[test]
-    fn ripr_zero_status_requires_inputs_and_rejects_unknown_args() {
-        assert_eq!(zero(&args(&[])), Ok(()));
-        assert_eq!(
-            zero(&args(&["status"])),
-            Err("zero status requires --delta <path>".to_string())
-        );
-        assert_eq!(
-            zero(&args(&["unknown"])),
-            Err("unknown zero subcommand \"unknown\". Accepted: status.".to_string())
-        );
-        assert_eq!(
-            parse_ripr_zero_status_options(&args(&[])),
-            Err("zero status requires --delta <path>".to_string())
-        );
-        assert_eq!(
-            parse_ripr_zero_status_options(&args(&["--delta", ""])),
-            Err("zero status --delta requires a non-empty value".to_string())
-        );
-        assert_eq!(
-            parse_ripr_zero_status_options(&args(&["--bad"])),
-            Err(
-                "unknown zero status argument \"--bad\". Run `ripr zero status --help`."
-                    .to_string()
-            )
-        );
-    }
-
-    #[test]
-    fn policy_readiness_parses_option_surface() {
-        assert_eq!(
-            parse_policy_readiness_options(&args(&[
-                "--root",
-                ".",
-                "--gate-decision",
-                "target/ripr/reports/gate-decision.json",
-                "--baseline-delta",
-                "target/ripr/reports/baseline-debt-delta.json",
-                "--recommendation-calibration",
-                "target/ripr/reports/recommendation-calibration.json",
-                "--mutation-calibration",
-                "target/ripr/reports/mutation-calibration.json",
-                "--waiver-aging",
-                "target/ripr/reports/waiver-aging.json",
-                "--suppression-health",
-                "target/ripr/reports/suppression-health.json",
-                "--repo-config",
-                "target/ripr/reports/repo-config.json",
-                "--previous-readiness",
-                "target/ripr/reports/previous-policy-readiness.json",
-                "--out",
-                "target/ripr/reports/policy-readiness.json",
-                "--out-md",
-                "target/ripr/reports/policy-readiness.md",
-            ])),
-            Ok(PolicyReadinessOptions {
-                root: ".".to_string(),
-                gate_decision: Some(PathBuf::from("target/ripr/reports/gate-decision.json")),
-                baseline_delta: Some(PathBuf::from(
-                    "target/ripr/reports/baseline-debt-delta.json"
-                )),
-                recommendation_calibration: Some(PathBuf::from(
-                    "target/ripr/reports/recommendation-calibration.json"
-                )),
-                mutation_calibration: Some(PathBuf::from(
-                    "target/ripr/reports/mutation-calibration.json"
-                )),
-                waiver_aging: Some(PathBuf::from("target/ripr/reports/waiver-aging.json")),
-                suppression_health: Some(PathBuf::from(
-                    "target/ripr/reports/suppression-health.json"
-                )),
-                repo_config: Some(PathBuf::from("target/ripr/reports/repo-config.json")),
-                previous_readiness: Some(PathBuf::from(
-                    "target/ripr/reports/previous-policy-readiness.json"
-                )),
-                out: PathBuf::from("target/ripr/reports/policy-readiness.json"),
-                out_md: PathBuf::from("target/ripr/reports/policy-readiness.md"),
-            })
-        );
-    }
-
-    #[test]
-    fn policy_operations_parses_option_surface() {
-        assert_eq!(
-            parse_policy_operations_options(&args(&[
-                "--root",
-                ".",
-                "--policy-readiness",
-                "target/ripr/reports/policy-readiness.json",
-                "--waiver-aging",
-                "target/ripr/reports/waiver-aging.json",
-                "--suppression-health",
-                "target/ripr/reports/suppression-health.json",
-                "--baseline-delta",
-                "target/ripr/reports/baseline-debt-delta.json",
-                "--gate-decision",
-                "target/ripr/reports/gate-decision.json",
-                "--recommendation-calibration",
-                "target/ripr/reports/recommendation-calibration.json",
-                "--mutation-calibration",
-                "target/ripr/reports/mutation-calibration.json",
-                "--preview-boundary",
-                "target/ripr/reports/preview-boundary.json",
-                "--out",
-                "target/ripr/reports/policy-operations.json",
-                "--out-md",
-                "target/ripr/reports/policy-operations.md",
-            ])),
-            Ok(PolicyOperationsOptions {
-                root: ".".to_string(),
-                policy_readiness: Some(PathBuf::from("target/ripr/reports/policy-readiness.json")),
-                waiver_aging: Some(PathBuf::from("target/ripr/reports/waiver-aging.json")),
-                suppression_health: Some(PathBuf::from(
-                    "target/ripr/reports/suppression-health.json"
-                )),
-                baseline_delta: Some(PathBuf::from(
-                    "target/ripr/reports/baseline-debt-delta.json"
-                )),
-                gate_decision: Some(PathBuf::from("target/ripr/reports/gate-decision.json")),
-                recommendation_calibration: Some(PathBuf::from(
-                    "target/ripr/reports/recommendation-calibration.json"
-                )),
-                mutation_calibration: Some(PathBuf::from(
-                    "target/ripr/reports/mutation-calibration.json"
-                )),
-                preview_boundary: Some(PathBuf::from("target/ripr/reports/preview-boundary.json")),
-                out: PathBuf::from("target/ripr/reports/policy-operations.json"),
-                out_md: PathBuf::from("target/ripr/reports/policy-operations.md"),
-            })
-        );
-    }
-
-    #[test]
-    fn policy_readiness_rejects_unknown_args() {
-        assert_eq!(policy(&args(&[])), Ok(()));
-        assert_eq!(
-            policy(&args(&["unknown"])),
-            Err(
-                "unknown policy subcommand \"unknown\". Accepted: readiness, operations, history, promote, preview-promote, waiver-aging, suppression-health."
-                    .to_string()
-            )
-        );
-        assert_eq!(
-            parse_policy_readiness_options(&args(&["--gate-decision", ""])),
-            Err("policy readiness --gate-decision requires a non-empty value".to_string())
-        );
-        assert_eq!(
-            parse_policy_readiness_options(&args(&["--bad"])),
-            Err(
-                "unknown policy readiness argument \"--bad\". Run `ripr policy readiness --help`."
-                    .to_string()
-            )
-        );
-        assert_eq!(
-            parse_policy_operations_options(&args(&[])),
-            Err("policy operations requires --policy-readiness <path>; add `--policy-readiness <path>` to the command".to_string())
-        );
-        assert_eq!(
-            parse_policy_operations_options(&args(&["--policy-readiness", ""])),
-            Err("policy operations --policy-readiness requires a non-empty value".to_string())
-        );
-        assert_eq!(
-            parse_policy_operations_options(&args(&["--bad"])),
-            Err("unknown policy operations argument \"--bad\". Run `ripr policy operations --help`.".to_string())
-        );
-        assert_eq!(
-            parse_policy_promotion_options(&args(&[])),
-            Err(
-                "policy promote requires --to <mode>; add `--to <mode>` to the command".to_string()
-            )
-        );
-        assert_eq!(
-            parse_policy_promotion_options(&args(&["--to", "strict"])),
-            Err(
-                "unknown policy promotion target \"strict\". Accepted: visible-only, acknowledgeable, baseline-check, calibrated-gate."
-                    .to_string()
-            )
-        );
-        assert_eq!(
-            parse_policy_promotion_options(&args(&["--to", "visble-only"])),
-            Err(
-                "unknown policy promotion target \"visble-only\". Did you mean `visible-only`? Accepted: visible-only, acknowledgeable, baseline-check, calibrated-gate."
-                    .to_string()
-            )
-        );
-        assert_eq!(
-            parse_policy_promotion_options(&args(&["--to", "visible-only"])),
-            Err("policy promote requires --operations <path>; add `--operations <path>` to the command".to_string())
-        );
-        assert_eq!(
-            parse_policy_promotion_options(&args(&["--to", "visible-only", "--operations", ""])),
-            Err("policy promote --operations requires a non-empty value".to_string())
-        );
-        assert_eq!(
-            parse_policy_promotion_options(&args(&["--bad"])),
-            Err(
-                "unknown policy promote argument \"--bad\". Run `ripr policy promote --help`."
-                    .to_string()
-            )
-        );
-        assert_eq!(
-            parse_policy_preview_promotion_options(&args(&[])),
-            Err("policy preview-promote requires --language <language>; add `--language <language>` to the command".to_string())
-        );
-        assert_eq!(
-            parse_policy_preview_promotion_options(&args(&["--language", "ruby"])),
-            Err(
-                "unknown preview promotion language \"ruby\". Accepted: typescript, python."
-                    .to_string()
-            )
-        );
-        assert_eq!(
-            parse_policy_preview_promotion_options(&args(&["--language", "pythn"])),
-            Err(
-                "unknown preview promotion language \"pythn\". Did you mean `python`? Accepted: typescript, python."
-                    .to_string()
-            )
-        );
-        assert_eq!(
-            parse_policy_preview_promotion_options(&args(&["--language", "typescript"])),
-            Err("policy preview-promote requires --class <class>; add `--class <class>` to the command".to_string())
-        );
-        assert_eq!(
-            parse_policy_preview_promotion_options(&args(&[
-                "--language",
-                "typescript",
-                "--class",
-                "",
-            ])),
-            Err("policy preview-promote --class requires a non-empty value".to_string())
-        );
-        assert_eq!(
-            parse_policy_preview_promotion_options(&args(&["--bad"])),
-            Err("unknown policy preview-promote argument \"--bad\". Run `ripr policy preview-promote --help`.".to_string())
-        );
-    }
-
-    #[test]
-    fn policy_history_parses_option_surface() {
-        assert_eq!(
-            parse_policy_history_options(&args(&[
-                "--root",
-                ".",
-                "--current",
-                "target/ripr/reports/policy-operations.json",
-                "--history",
-                ".ripr/policy-history.jsonl",
-                "--commit",
-                "HEAD",
-                "--pr-number",
-                "123",
-                "--out",
-                "target/ripr/reports/policy-history.json",
-                "--out-md",
-                "target/ripr/reports/policy-history.md",
-            ])),
-            Ok(PolicyHistoryOptions {
-                root: ".".to_string(),
-                current: PathBuf::from("target/ripr/reports/policy-operations.json"),
-                history: Some(PathBuf::from(".ripr/policy-history.jsonl")),
-                commit: Some("HEAD".to_string()),
-                pr_number: Some("123".to_string()),
-                out: PathBuf::from("target/ripr/reports/policy-history.json"),
-                out_md: PathBuf::from("target/ripr/reports/policy-history.md"),
-                out_jsonl: None,
-            })
-        );
-        assert_eq!(
-            parse_policy_history_options(&args(&[])),
-            Err(
-                "policy history requires --current <path>; add `--current <path>` to the command"
-                    .to_string()
-            )
-        );
-        assert_eq!(
-            parse_policy_history_options(&args(&["--current", ""])),
-            Err("policy history --current requires a non-empty value".to_string())
-        );
-        assert_eq!(
-            parse_policy_history_options(&args(&["--current", "ops.json", "--bad"])),
-            Err(
-                "unknown policy history argument \"--bad\". Run `ripr policy history --help`."
-                    .to_string()
-            )
-        );
-        assert_eq!(
-            parse_policy_history_options(&args(&[
-                "--current",
-                "ops.json",
-                "--out-jsonl",
-                ".ripr/policy-history.jsonl",
-            ])),
-            Ok(PolicyHistoryOptions {
-                root: ".".to_string(),
-                current: PathBuf::from("ops.json"),
-                history: None,
-                commit: None,
-                pr_number: None,
-                out: PathBuf::from(output::policy_history::DEFAULT_POLICY_HISTORY_OUT),
-                out_md: PathBuf::from(output::policy_history::DEFAULT_POLICY_HISTORY_MD_OUT),
-                out_jsonl: Some(PathBuf::from(".ripr/policy-history.jsonl")),
-            })
-        );
-        assert_eq!(
-            parse_policy_history_options(&args(&[
-                "--current",
-                "ops.json",
-                "--out",
-                "policy-history.json",
-                "--out-jsonl",
-                "policy-history.json",
-            ])),
-            Err(
-                "policy history --out-jsonl must not be the same path as --out, --out-md, or --current"
-                    .to_string()
-            )
-        );
-        assert_eq!(
-            parse_policy_history_options(&args(&[
-                "--current",
-                "ops.json",
-                "--out",
-                "./policy-history.json",
-                "--out-jsonl",
-                "policy-history.json",
-            ])),
-            Err(
-                "policy history --out-jsonl must not be the same path as --out, --out-md, or --current"
-                    .to_string()
-            )
-        );
-        assert_eq!(
-            parse_policy_history_options(&args(&[
-                "--current",
-                "ops.json",
-                "--out-jsonl",
-                "ops.json",
-            ])),
-            Err(
-                "policy history --out-jsonl must not be the same path as --out, --out-md, or --current"
-                    .to_string()
-            )
-        );
-        assert_eq!(
-            parse_policy_history_options(&args(&[
-                "--current",
-                "ops.json",
-                "--history",
-                ".ripr/policy-history.jsonl",
-                "--out-jsonl",
-                ".ripr/policy-history.jsonl",
-            ]))
-            .map(|options| options.out_jsonl),
-            Ok(Some(PathBuf::from(".ripr/policy-history.jsonl")))
-        );
-    }
-
-    #[test]
-    fn policy_promotion_parses_option_surface() {
-        assert_eq!(
-            parse_policy_promotion_options(&args(&[
-                "--root",
-                ".",
-                "--to",
-                "baseline-check",
-                "--operations",
-                "target/ripr/reports/policy-operations.json",
-                "--history",
-                "target/ripr/reports/policy-history.json",
-                "--out",
-                "target/ripr/reports/policy-promotion-baseline-check.json",
-                "--out-md",
-                "target/ripr/reports/policy-promotion-baseline-check.md",
-            ])),
-            Ok(PolicyPromotionOptions {
-                root: ".".to_string(),
-                target_mode: "baseline-check".to_string(),
-                operations: PathBuf::from("target/ripr/reports/policy-operations.json"),
-                history: Some(PathBuf::from("target/ripr/reports/policy-history.json")),
-                out: PathBuf::from("target/ripr/reports/policy-promotion-baseline-check.json"),
-                out_md: PathBuf::from("target/ripr/reports/policy-promotion-baseline-check.md"),
-            })
-        );
-        assert_eq!(
-            parse_policy_promotion_options(&args(&[
-                "--to",
-                "visible-only",
-                "--operations",
-                "target/ripr/reports/policy-operations.json",
-            ])),
-            Ok(PolicyPromotionOptions {
-                root: ".".to_string(),
-                target_mode: "visible-only".to_string(),
-                operations: PathBuf::from("target/ripr/reports/policy-operations.json"),
-                history: None,
-                out: PathBuf::from("target/ripr/reports/policy-promotion-visible-only.json"),
-                out_md: PathBuf::from("target/ripr/reports/policy-promotion-visible-only.md"),
-            })
-        );
-    }
-
-    #[test]
-    fn policy_preview_promotion_parses_option_surface() {
-        assert_eq!(
-            parse_policy_preview_promotion_options(&args(&[
-                "--root",
-                ".",
-                "--language",
-                "typescript",
-                "--class",
-                "boundary_gap",
-                "--evidence",
-                "target/ripr/reports/preview-promotion-evidence.json",
-                "--out",
-                "target/ripr/reports/preview-promotion-typescript-boundary-gap.json",
-                "--out-md",
-                "target/ripr/reports/preview-promotion-typescript-boundary-gap.md",
-            ])),
-            Ok(PolicyPreviewPromotionOptions {
-                root: ".".to_string(),
-                language: "typescript".to_string(),
-                candidate_class: "boundary_gap".to_string(),
-                evidence: Some(PathBuf::from(
-                    "target/ripr/reports/preview-promotion-evidence.json"
-                )),
-                out: PathBuf::from(
-                    "target/ripr/reports/preview-promotion-typescript-boundary-gap.json"
-                ),
-                out_md: PathBuf::from(
-                    "target/ripr/reports/preview-promotion-typescript-boundary-gap.md"
-                ),
-            })
-        );
-        assert_eq!(
-            parse_policy_preview_promotion_options(&args(&[
-                "--language",
-                "python",
-                "--class",
-                "boundary_gap",
-            ])),
-            Ok(PolicyPreviewPromotionOptions {
-                root: ".".to_string(),
-                language: "python".to_string(),
-                candidate_class: "boundary_gap".to_string(),
-                evidence: None,
-                out: PathBuf::from(
-                    "target/ripr/reports/preview-promotion-python-boundary-gap.json"
-                ),
-                out_md: PathBuf::from(
-                    "target/ripr/reports/preview-promotion-python-boundary-gap.md"
-                ),
-            })
-        );
-    }
-
-    #[test]
-    fn policy_waiver_aging_parses_option_surface() {
-        assert_eq!(
-            parse_policy_waiver_aging_options(&args(&[
-                "--root",
-                ".",
-                "--ledger",
-                "target/ripr/reports/pr-evidence-ledger.json",
-                "--history",
-                ".ripr/pr-evidence-ledger.jsonl",
-                "--out",
-                "target/ripr/reports/waiver-aging.json",
-                "--out-md",
-                "target/ripr/reports/waiver-aging.md",
-            ])),
-            Ok(PolicyWaiverAgingOptions {
-                root: ".".to_string(),
-                ledger: Some(PathBuf::from("target/ripr/reports/pr-evidence-ledger.json")),
-                history: Some(PathBuf::from(".ripr/pr-evidence-ledger.jsonl")),
-                out: PathBuf::from("target/ripr/reports/waiver-aging.json"),
-                out_md: PathBuf::from("target/ripr/reports/waiver-aging.md"),
-            })
-        );
-    }
-
-    #[test]
-    fn policy_waiver_aging_rejects_unknown_args() {
-        assert_eq!(
-            parse_policy_waiver_aging_options(&args(&["--ledger", ""])),
-            Err("policy waiver-aging --ledger requires a non-empty value".to_string())
-        );
-        assert_eq!(
-            parse_policy_waiver_aging_options(&args(&["--bad"])),
-            Err("unknown policy waiver-aging argument \"--bad\". Run `ripr policy waiver-aging --help`.".to_string())
-        );
-    }
-
-    #[test]
-    fn policy_suppression_health_parses_option_surface() {
-        assert_eq!(
-            parse_policy_suppression_health_options(&args(&[
-                "--root",
-                ".",
-                "--manifest",
-                ".ripr/suppressions.toml",
-                "--out",
-                "target/ripr/reports/suppression-health.json",
-                "--out-md",
-                "target/ripr/reports/suppression-health.md",
-            ])),
-            Ok(PolicySuppressionHealthOptions {
-                root: PathBuf::from("."),
-                manifest: PathBuf::from(".ripr/suppressions.toml"),
-                out: PathBuf::from("target/ripr/reports/suppression-health.json"),
-                out_md: PathBuf::from("target/ripr/reports/suppression-health.md"),
-            })
-        );
-    }
-
-    #[test]
-    fn policy_suppression_health_rejects_unknown_args() {
-        assert_eq!(
-            parse_policy_suppression_health_options(&args(&["--manifest", ""])),
-            Err("policy suppression-health --manifest requires a non-empty value".to_string())
-        );
-        assert_eq!(
-            parse_policy_suppression_health_options(&args(&["--bad"])),
-            Err("unknown policy suppression-health argument \"--bad\". Run `ripr policy suppression-health --help`.".to_string())
-        );
-    }
-
-    #[test]
-    fn policy_readiness_command_writes_reports() -> Result<(), String> {
-        let dir = unique_command_test_dir("policy-readiness");
-        std::fs::create_dir_all(&dir).map_err(|err| format!("create policy dir: {err}"))?;
-        let gate = dir.join("gate-decision.json");
-        let baseline = dir.join("baseline-debt-delta.json");
-        let out = dir.join("policy-readiness.json");
-        let out_md = dir.join("policy-readiness.md");
-        std::fs::write(
-            &gate,
-            r#"{
-              "schema_version": "0.1",
-              "status": "advisory",
-              "mode": "visible-only",
-              "summary": {"blocking": 0, "acknowledged": 0, "advisory": 1, "suppressed": 0, "not_applicable": 0},
-              "decisions": [{
-                "decision": "advisory",
-                "language": "typescript",
-                "language_status": "preview",
-                "static_limit_kind": "dynamic_dispatch"
-              }]
-            }"#,
-        )
-        .map_err(|err| format!("write gate: {err}"))?;
-        std::fs::write(
-            &baseline,
-            r#"{
-              "schema_version": "0.1",
-              "kind": "baseline_debt_delta",
-              "delta": {"still_present": 1, "resolved": 0, "new_policy_eligible": 0, "acknowledged": 0, "suppressed": 0, "stale_baseline_entry": 0, "invalid_baseline_entry": 0, "missing_current_input": 0}
-            }"#,
-        )
-        .map_err(|err| format!("write baseline: {err}"))?;
-
-        policy(&args(&[
-            "readiness",
-            "--gate-decision",
-            &gate.display().to_string(),
-            "--baseline-delta",
-            &baseline.display().to_string(),
-            "--out",
-            &out.display().to_string(),
-            "--out-md",
-            &out_md.display().to_string(),
-        ]))?;
-
-        let json_text =
-            std::fs::read_to_string(&out).map_err(|err| format!("read policy json: {err}"))?;
-        let md_text =
-            std::fs::read_to_string(&out_md).map_err(|err| format!("read policy md: {err}"))?;
-        assert!(json_text.contains("\"status\": \"ready_for_baseline_check\""));
-        assert!(json_text.contains("\"recommended_mode\": \"baseline-check\""));
-        assert!(json_text.contains("\"preview_findings_gate_eligible\": 0"));
-        assert!(json_text.contains("\"preview_findings_ripr_zero_blocking\": 0"));
-        assert!(md_text.contains("# RIPR Policy Readiness"));
-        assert!(md_text.contains("Recommended mode: baseline-check"));
-        std::fs::remove_dir_all(&dir).map_err(|err| format!("remove policy dir: {err}"))?;
-        Ok(())
-    }
-
-    #[test]
-    fn policy_operations_command_writes_reports() -> Result<(), String> {
-        let dir = unique_command_test_dir("policy-operations");
-        std::fs::create_dir_all(&dir).map_err(|err| format!("create operations dir: {err}"))?;
-        let readiness = dir.join("policy-readiness.json");
-        let waiver = dir.join("waiver-aging.json");
-        let suppression = dir.join("suppression-health.json");
-        let baseline = dir.join("baseline-debt-delta.json");
-        let gate = dir.join("gate-decision.json");
-        let out = dir.join("policy-operations.json");
-        let out_md = dir.join("policy-operations.md");
-        std::fs::write(
-            &readiness,
-            r#"{
-              "schema_version": "0.1",
-              "kind": "policy_readiness",
-              "status": "ready_for_acknowledgeable",
-              "next_policy_action": "Review baseline blockers before baseline-check.",
-              "preview_evidence_boundary": {
-                "state": "healthy",
-                "preview_languages": ["typescript"],
-                "preview_findings_visible": 1,
-                "preview_findings_gate_eligible": 0,
-                "preview_findings_ripr_zero_blocking": 0,
-                "preview_findings_calibrated_confidence": 0,
-                "missing_language_status": 0,
-                "static_limits_seen": 1
-              }
-            }"#,
-        )
-        .map_err(|err| format!("write readiness: {err}"))?;
-        std::fs::write(
-            &waiver,
-            r#"{"schema_version":"0.1","kind":"waiver_aging","status":"advisory","summary":{"waiver_count":1}}"#,
-        )
-        .map_err(|err| format!("write waiver: {err}"))?;
-        std::fs::write(
-            &suppression,
-            r#"{"schema_version":"0.1","kind":"suppression_health","status":"healthy","summary":{"warnings":0,"config_errors":0}}"#,
-        )
-        .map_err(|err| format!("write suppression: {err}"))?;
-        std::fs::write(
-            &baseline,
-            r#"{
-              "schema_version": "0.1",
-              "kind": "baseline_debt_delta",
-              "delta": {"still_present": 1, "resolved": 0, "new_policy_eligible": 0, "acknowledged": 0, "suppressed": 0, "stale_baseline_entry": 1, "invalid_baseline_entry": 0, "missing_current_input": 0}
-            }"#,
-        )
-        .map_err(|err| format!("write baseline: {err}"))?;
-        std::fs::write(
-            &gate,
-            r#"{"schema_version":"0.1","kind":"gate_decision","status":"advisory","mode":"visible-only"}"#,
-        )
-        .map_err(|err| format!("write gate: {err}"))?;
-
-        policy(&args(&[
-            "operations",
-            "--policy-readiness",
-            &readiness.display().to_string(),
-            "--waiver-aging",
-            &waiver.display().to_string(),
-            "--suppression-health",
-            &suppression.display().to_string(),
-            "--baseline-delta",
-            &baseline.display().to_string(),
-            "--gate-decision",
-            &gate.display().to_string(),
-            "--out",
-            &out.display().to_string(),
-            "--out-md",
-            &out_md.display().to_string(),
-        ]))?;
-
-        let json_text =
-            std::fs::read_to_string(&out).map_err(|err| format!("read operations json: {err}"))?;
-        let md_text =
-            std::fs::read_to_string(&out_md).map_err(|err| format!("read operations md: {err}"))?;
-        assert!(json_text.contains("\"kind\": \"policy_operations\""));
-        assert!(json_text.contains("\"current_policy_ceiling\": \"ready_for_acknowledgeable\""));
-        assert!(json_text.contains("\"mode\": \"acknowledgeable\""));
-        assert!(json_text.contains("\"mode\": \"baseline-check\""));
-        assert!(json_text.contains("\"baseline_stale_entries\""));
-        assert!(md_text.contains("# RIPR Policy Operations"));
-        assert!(md_text.contains("Current ceiling: ready_for_acknowledgeable"));
-        std::fs::remove_dir_all(&dir).map_err(|err| format!("remove operations dir: {err}"))?;
-        Ok(())
-    }
-
-    #[test]
-    fn policy_history_command_writes_reports() -> Result<(), String> {
-        let dir = unique_command_test_dir("policy-history");
-        std::fs::create_dir_all(&dir).map_err(|err| format!("create history dir: {err}"))?;
-        let current = dir.join("policy-operations.json");
-        let history = dir.join("policy-history.jsonl");
-        let out = dir.join("policy-history.json");
-        let out_md = dir.join("policy-history.md");
-        std::fs::write(
-            &current,
-            r#"{
-              "schema_version": "0.1",
-              "kind": "policy_operations",
-              "generated_at": "unix_ms:10",
-              "current_policy_ceiling": "ready_for_acknowledgeable",
-              "safe_to_promote_to": [
-                {"mode": "visible-only", "allowed_now": true, "reason": "ok", "source_artifacts": []},
-                {"mode": "acknowledgeable", "allowed_now": true, "reason": "ok", "source_artifacts": []}
-              ],
-              "not_safe_to_promote_to": [],
-              "promotion_blockers": [],
-              "input_artifacts": [
-                {"kind":"baseline_delta","path":"baseline.json","status":"read"},
-                {"kind":"waiver_aging","path":"waiver.json","status":"read"},
-                {"kind":"suppression_health","path":"suppression.json","status":"read"},
-                {"kind":"recommendation_calibration","path":"recommendation.json","status":"omitted"}
-              ],
-              "current": {
-                "new_policy_eligible_count": 1,
-                "waiver_count": 2,
-                "stale_suppression_count": 0,
-                "baseline_still_present": 4,
-                "baseline_resolved": 1
-              }
-            }"#,
-        )
-        .map_err(|err| format!("write current: {err}"))?;
-        let history_text = r#"{"generated_at":"unix_ms:1","current_policy_ceiling":"ready_for_visible_only","recommended_mode":"visible-only","baseline_health":"healthy","waiver_health":"healthy","suppression_health":"healthy","calibration_health":"not_ready","preview_boundary_state":"healthy","new_policy_eligible_count":1,"waiver_count":2,"stale_suppression_count":0,"baseline_still_present":5,"baseline_resolved":0}
-"#;
-        std::fs::write(&history, history_text).map_err(|err| format!("write history: {err}"))?;
-
-        policy(&args(&[
-            "history",
-            "--current",
-            &current.display().to_string(),
-            "--history",
-            &history.display().to_string(),
-            "--commit",
-            "HEAD",
-            "--pr-number",
-            "123",
-            "--out",
-            &out.display().to_string(),
-            "--out-md",
-            &out_md.display().to_string(),
-        ]))?;
-
-        let json_text =
-            std::fs::read_to_string(&out).map_err(|err| format!("read history json: {err}"))?;
-        let md_text =
-            std::fs::read_to_string(&out_md).map_err(|err| format!("read history md: {err}"))?;
-        assert!(json_text.contains("\"kind\": \"policy_history\""));
-        assert!(json_text.contains("\"readiness_improved\": true"));
-        assert!(json_text.contains("\"example_append_record\""));
-        assert!(md_text.contains("# RIPR Policy History"));
-        assert!(md_text.contains("Readiness: improved"));
-        assert_eq!(
-            std::fs::read_to_string(&history).map_err(|err| format!("read history: {err}"))?,
-            history_text
-        );
-        assert!(
-            !dir.join("produced.jsonl").exists(),
-            "default policy history must not write JSONL without --out-jsonl"
-        );
-        std::fs::remove_dir_all(&dir).map_err(|err| format!("remove history dir: {err}"))?;
-        Ok(())
-    }
-
-    #[test]
-    fn policy_history_out_jsonl_is_opt_in_and_feeds_non_null_trend() -> Result<(), String> {
-        let dir = unique_command_test_dir("policy-history-jsonl");
-        std::fs::create_dir_all(&dir).map_err(|err| format!("create history dir: {err}"))?;
-        let current = dir.join("policy-operations.json");
-        let jsonl = dir.join("policy-history.jsonl");
-        let first_out = dir.join("first.json");
-        let first_md = dir.join("first.md");
-        let second_out = dir.join("second.json");
-        let second_md = dir.join("second.md");
-        std::fs::write(
-            &current,
-            r#"{
-              "schema_version": "0.1",
-              "kind": "policy_operations",
-              "generated_at": "unix_ms:10",
-              "current_policy_ceiling": "ready_for_acknowledgeable",
-              "safe_to_promote_to": [
-                {"mode": "visible-only", "allowed_now": true, "reason": "ok", "source_artifacts": []},
-                {"mode": "acknowledgeable", "allowed_now": true, "reason": "ok", "source_artifacts": []}
-              ],
-              "not_safe_to_promote_to": [],
-              "promotion_blockers": [],
-              "input_artifacts": [
-                {"kind":"baseline_delta","path":"baseline.json","status":"read"},
-                {"kind":"waiver_aging","path":"waiver.json","status":"read"},
-                {"kind":"suppression_health","path":"suppression.json","status":"read"},
-                {"kind":"recommendation_calibration","path":"recommendation.json","status":"omitted"}
-              ],
-              "current": {
-                "new_policy_eligible_count": 1,
-                "waiver_count": 2,
-                "stale_suppression_count": 0,
-                "baseline_still_present": 4,
-                "baseline_resolved": 1
-              }
-            }"#,
-        )
-        .map_err(|err| format!("write current: {err}"))?;
-
-        policy(&args(&[
-            "history",
-            "--current",
-            &current.display().to_string(),
-            "--commit",
-            "HEAD",
-            "--pr-number",
-            "1",
-            "--out",
-            &first_out.display().to_string(),
-            "--out-md",
-            &first_md.display().to_string(),
-            "--out-jsonl",
-            &jsonl.display().to_string(),
-        ]))?;
-
-        let first_json =
-            std::fs::read_to_string(&first_out).map_err(|err| format!("read first json: {err}"))?;
-        assert!(
-            first_json.contains("\"history_not_supplied\"")
-                || first_json.contains("\"direction\": \"unknown\""),
-            "first snapshot without history stays unknown: {first_json}"
-        );
-        let produced =
-            std::fs::read_to_string(&jsonl).map_err(|err| format!("read produced jsonl: {err}"))?;
-        let first_line = produced
-            .lines()
-            .next()
-            .ok_or_else(|| "produced jsonl must have one line".to_string())?;
-        assert!(
-            !first_line.contains("\"kind\""),
-            "policy history jsonl is a snapshot, not the full report: {first_line}"
-        );
-
-        policy(&args(&[
-            "history",
-            "--current",
-            &current.display().to_string(),
-            "--history",
-            &jsonl.display().to_string(),
-            "--commit",
-            "HEAD",
-            "--pr-number",
-            "2",
-            "--out",
-            &second_out.display().to_string(),
-            "--out-md",
-            &second_md.display().to_string(),
-            "--out-jsonl",
-            &jsonl.display().to_string(),
-        ]))?;
-
-        let second_json = std::fs::read_to_string(&second_out)
-            .map_err(|err| format!("read second json: {err}"))?;
-        assert!(
-            second_json.contains("\"entries\": 2"),
-            "history from --out-jsonl must populate entries: {second_json}"
-        );
-        assert!(
-            second_json.contains("\"direction\": \"unchanged\""),
-            "supplied history must populate trend, not unknown: {second_json}"
-        );
-        let appended =
-            std::fs::read_to_string(&jsonl).map_err(|err| format!("read appended jsonl: {err}"))?;
-        let lines: Vec<&str> = appended.lines().filter(|line| !line.is_empty()).collect();
-        assert_eq!(lines.len(), 2, "second --out-jsonl must append: {appended}");
-        assert_eq!(
-            lines[0], first_line,
-            "append must preserve the prior record"
-        );
-        std::fs::remove_dir_all(&dir).map_err(|err| format!("remove history dir: {err}"))?;
-        Ok(())
-    }
-
-    #[test]
-    fn policy_history_out_jsonl_refuses_unavailable_current() -> Result<(), String> {
-        let dir = unique_command_test_dir("policy-history-jsonl-refuse");
-        std::fs::create_dir_all(&dir).map_err(|err| format!("create history dir: {err}"))?;
-        let current = dir.join("missing-policy-operations.json");
-        let jsonl = dir.join("policy-history.jsonl");
-        let out = dir.join("policy-history.json");
-        let out_md = dir.join("policy-history.md");
-        let error = match policy(&args(&[
-            "history",
-            "--current",
-            &current.display().to_string(),
-            "--out",
-            &out.display().to_string(),
-            "--out-md",
-            &out_md.display().to_string(),
-            "--out-jsonl",
-            &jsonl.display().to_string(),
-        ])) {
-            Err(error) => error,
-            Ok(()) => return Err("unavailable current must refuse --out-jsonl".to_string()),
-        };
-        assert!(
-            error.contains("refuses to append"),
-            "expected refuse error, got {error}"
-        );
-        assert!(
-            !jsonl.exists(),
-            "unavailable current must not produce a durable JSONL line"
-        );
-        std::fs::remove_dir_all(&dir).map_err(|err| format!("remove history dir: {err}"))?;
-        Ok(())
-    }
-
-    #[test]
-    fn policy_promotion_command_writes_reports() -> Result<(), String> {
-        let dir = unique_command_test_dir("policy-promotion");
-        std::fs::create_dir_all(&dir).map_err(|err| format!("create promotion dir: {err}"))?;
-        let operations = dir.join("policy-operations.json");
-        let history = dir.join("policy-history.json");
-        let out = dir.join("policy-promotion-baseline-check.json");
-        let out_md = dir.join("policy-promotion-baseline-check.md");
-        std::fs::write(
-            &operations,
-            r#"{
-              "schema_version": "0.1",
-              "kind": "policy_operations",
-              "current_policy_ceiling": "ready_for_acknowledgeable",
-              "safe_to_promote_to": [
-                {"mode": "visible-only", "allowed_now": true, "reason": "visible ok", "source_artifacts": []},
-                {"mode": "acknowledgeable", "allowed_now": true, "reason": "ack ok", "source_artifacts": []}
-              ],
-              "not_safe_to_promote_to": [
-                {"mode": "baseline-check", "allowed_now": false, "reason": "baseline-check is blocked", "blockers": ["Review stale baseline entries."]}
-              ],
-              "promotion_blockers": [
-                {
-                  "kind": "baseline_stale_entries",
-                  "severity": "warning",
-                  "message": "Baseline contains stale entries.",
-                  "target_modes": ["baseline-check"],
-                  "source_artifact": "baseline-debt-delta.json",
-                  "repair_action": "Run shrink-only baseline review."
-                }
-              ],
-              "baseline_actions": ["Run shrink-only baseline review."],
-              "waiver_actions": [],
-              "suppression_actions": [],
-              "calibration_actions": [],
-              "preview_boundary_actions": ["Keep preview evidence advisory."],
-              "warnings": [],
-              "unknowns": [],
-              "input_artifacts": []
-            }"#,
-        )
-        .map_err(|err| format!("write operations: {err}"))?;
-        std::fs::write(
-            &history,
-            r#"{"schema_version":"0.1","kind":"policy_history","history_summary":{"entries":1}}"#,
-        )
-        .map_err(|err| format!("write history: {err}"))?;
-
-        policy(&args(&[
-            "promote",
-            "--to",
-            "baseline-check",
-            "--operations",
-            &operations.display().to_string(),
-            "--history",
-            &history.display().to_string(),
-            "--out",
-            &out.display().to_string(),
-            "--out-md",
-            &out_md.display().to_string(),
-        ]))?;
-
-        let json_text =
-            std::fs::read_to_string(&out).map_err(|err| format!("read promotion json: {err}"))?;
-        let md_text =
-            std::fs::read_to_string(&out_md).map_err(|err| format!("read promotion md: {err}"))?;
-        assert!(json_text.contains("\"kind\": \"policy_promotion_packet\""));
-        assert!(json_text.contains("\"target_mode\": \"baseline-check\""));
-        assert!(json_text.contains("\"allowed_now\": false"));
-        assert!(json_text.contains("Run shrink-only baseline review."));
-        assert!(md_text.contains("# RIPR Policy Promotion Packet"));
-        assert!(md_text.contains("Allowed now: no"));
-        assert_eq!(
-            std::fs::read_to_string(&history).map_err(|err| format!("read history: {err}"))?,
-            r#"{"schema_version":"0.1","kind":"policy_history","history_summary":{"entries":1}}"#
-        );
-        std::fs::remove_dir_all(&dir).map_err(|err| format!("remove promotion dir: {err}"))?;
-        Ok(())
-    }
-
-    #[test]
-    fn policy_preview_promotion_command_writes_reports() -> Result<(), String> {
-        let dir = unique_command_test_dir("policy-preview-promotion");
-        std::fs::create_dir_all(&dir)
-            .map_err(|err| format!("create preview promotion dir: {err}"))?;
-        let evidence = dir.join("preview-promotion-evidence.json");
-        let out = dir.join("preview-promotion-typescript-boundary-gap.json");
-        let out_md = dir.join("preview-promotion-typescript-boundary-gap.md");
-        let evidence_text = r#"{
-          "language": "typescript",
-          "language_status": "preview",
-          "candidate_class": "boundary_gap",
-          "supplied_evidence": ["fixture_corpus_coverage"],
-          "static_limit_exclusions": true
-        }"#;
-        std::fs::write(&evidence, evidence_text)
-            .map_err(|err| format!("write preview evidence: {err}"))?;
-
-        policy(&args(&[
-            "preview-promote",
-            "--language",
-            "typescript",
-            "--class",
-            "boundary_gap",
-            "--evidence",
-            &evidence.display().to_string(),
-            "--out",
-            &out.display().to_string(),
-            "--out-md",
-            &out_md.display().to_string(),
-        ]))?;
-
-        let json_text = std::fs::read_to_string(&out)
-            .map_err(|err| format!("read preview promotion json: {err}"))?;
-        let md_text = std::fs::read_to_string(&out_md)
-            .map_err(|err| format!("read preview promotion md: {err}"))?;
-        assert!(json_text.contains("\"kind\": \"preview_evidence_promotion_packet\""));
-        assert!(json_text.contains("\"language_status\": \"preview\""));
-        assert!(json_text.contains("\"allowed_now\": false"));
-        assert!(json_text.contains("\"fixture_corpus_coverage\""));
-        assert!(json_text.contains("\"recommendation_calibration\""));
-        assert!(json_text.contains("\"may_fail_check\": false"));
-        assert!(md_text.contains("# RIPR Preview Evidence Promotion Packet"));
-        assert!(md_text.contains("Allowed now: no"));
-        assert!(md_text.contains("may fail check: no"));
-        assert_eq!(
-            std::fs::read_to_string(&evidence)
-                .map_err(|err| format!("read preview evidence: {err}"))?,
-            evidence_text
-        );
-        std::fs::remove_dir_all(&dir)
-            .map_err(|err| format!("remove preview promotion dir: {err}"))?;
-        Ok(())
-    }
-
-    #[test]
-    fn policy_waiver_aging_command_writes_reports() -> Result<(), String> {
-        let dir = unique_command_test_dir("waiver-aging");
-        std::fs::create_dir_all(&dir).map_err(|err| format!("create waiver dir: {err}"))?;
-        let ledger = dir.join("pr-evidence-ledger.json");
-        let history = dir.join("pr-evidence-ledger.jsonl");
-        let out = dir.join("waiver-aging.json");
-        let out_md = dir.join("waiver-aging.md");
-        let ledger_text = r#"{
-          "schema_version": "0.1",
-          "kind": "pr_evidence_ledger",
-          "pr": {"number": "10"},
-          "top_repair_route": {"seam_id": "seam-a", "path": "src/lib.rs"},
-          "waivers": [{
-            "label": "ripr-waive",
-            "canonical_gap_id": "gap-a",
-            "seam_id": "seam-a",
-            "age_prs": 1,
-            "age_days": 7,
-            "reason": "accepted for this PR",
-            "still_visible": true
-          }]
-        }"#;
-        std::fs::write(&ledger, ledger_text).map_err(|err| format!("write ledger: {err}"))?;
-        let history_text = serde_json::to_string(
-            &serde_json::from_str::<serde_json::Value>(ledger_text)
-                .map_err(|err| format!("parse ledger fixture: {err}"))?,
-        )
-        .map_err(|err| format!("compact history fixture: {err}"))?;
-        std::fs::write(&history, format!("{history_text}\n"))
-            .map_err(|err| format!("write history: {err}"))?;
-
-        policy(&args(&[
-            "waiver-aging",
-            "--ledger",
-            &ledger.display().to_string(),
-            "--history",
-            &history.display().to_string(),
-            "--out",
-            &out.display().to_string(),
-            "--out-md",
-            &out_md.display().to_string(),
-        ]))?;
-
-        let json_text =
-            std::fs::read_to_string(&out).map_err(|err| format!("read waiver json: {err}"))?;
-        let md_text =
-            std::fs::read_to_string(&out_md).map_err(|err| format!("read waiver md: {err}"))?;
-        assert!(json_text.contains("\"kind\": \"waiver_aging\""));
-        assert!(json_text.contains("\"status\": \"advisory\""));
-        assert!(json_text.contains("\"candidate_for_focused_test\": true"));
-        assert!(json_text.contains("\"warnings\": []"));
-        assert!(md_text.contains("# RIPR Waiver Aging"));
-        assert!(md_text.contains("Repeated waiver is not a failure."));
-        std::fs::remove_dir_all(&dir).map_err(|err| format!("remove waiver dir: {err}"))?;
-        Ok(())
-    }
-
-    #[test]
-    fn policy_suppression_health_command_writes_reports() -> Result<(), String> {
-        let dir = unique_command_test_dir("suppression-health");
-        let ripr_dir = dir.join(".ripr");
-        std::fs::create_dir_all(&ripr_dir)
-            .map_err(|err| format!("create suppression dir: {err}"))?;
-        let manifest = ripr_dir.join("suppressions.toml");
-        let out = dir.join("suppression-health.json");
-        let out_md = dir.join("suppression-health.md");
-        std::fs::write(
-            &manifest,
-            r#"schema_version = 1
-
-[[suppressions]]
-kind = "exposure_gap"
-finding_id = "probe:src/pricing.rs:88:predicate"
-owner = "billing"
-reason = "accepted durable policy exception"
-scope = "seam:pricing::threshold"
-created_at = "2026-01-01"
-last_seen = "2026-05-01"
-review_by = "2026-12-01"
-expected_visibility = "suppressed_visible"
-static_class = "weakly_exposed"
-language = "rust"
-"#,
-        )
-        .map_err(|err| format!("write suppression manifest: {err}"))?;
-
-        policy(&args(&[
-            "suppression-health",
-            "--root",
-            &dir.display().to_string(),
-            "--manifest",
-            ".ripr/suppressions.toml",
-            "--out",
-            &out.display().to_string(),
-            "--out-md",
-            &out_md.display().to_string(),
-        ]))?;
-
-        let json_text = std::fs::read_to_string(&out)
-            .map_err(|err| format!("read suppression health json: {err}"))?;
-        let md_text = std::fs::read_to_string(&out_md)
-            .map_err(|err| format!("read suppression health md: {err}"))?;
-        assert!(json_text.contains("\"kind\": \"suppression_health\""));
-        assert!(json_text.contains("\"status\": \"healthy\""));
-        assert!(json_text.contains("\"still_visible\": true"));
-        assert!(md_text.contains("# RIPR Suppression Health"));
-        assert!(md_text.contains("Suppressed findings remain visible"));
-        std::fs::remove_dir_all(&dir).map_err(|err| format!("remove suppression dir: {err}"))?;
-        Ok(())
-    }
-
-    #[test]
-    fn policy_suppression_health_command_treats_missing_manifest_as_no_suppressions()
-    -> Result<(), String> {
-        let dir = unique_command_test_dir("suppression-health-missing");
-        std::fs::create_dir_all(&dir).map_err(|err| format!("create suppression dir: {err}"))?;
-        let out = dir.join("suppression-health.json");
-        let out_md = dir.join("suppression-health.md");
-
-        policy(&args(&[
-            "suppression-health",
-            "--root",
-            &dir.display().to_string(),
-            "--out",
-            &out.display().to_string(),
-            "--out-md",
-            &out_md.display().to_string(),
-        ]))?;
-
-        let json_text = std::fs::read_to_string(&out)
-            .map_err(|err| format!("read suppression health json: {err}"))?;
-        assert!(json_text.contains("\"status\": \"no_suppressions\""));
-        assert!(json_text.contains("\"suppressions\": 0"));
-        std::fs::remove_dir_all(&dir).map_err(|err| format!("remove suppression dir: {err}"))?;
-        Ok(())
-    }
-
-    #[test]
-    fn policy_suppression_health_rejects_missing_root_without_writing() -> Result<(), String> {
-        let dir = unique_command_test_dir("suppression-health-no-root");
-        let out = dir.join("suppression-health.json");
-        let out_md = dir.join("suppression-health.md");
-        let missing = dir.join("does-not-exist");
-
-        let err = policy(&args(&[
-            "suppression-health",
-            "--root",
-            &missing.display().to_string(),
-            "--out",
-            &out.display().to_string(),
-            "--out-md",
-            &out_md.display().to_string(),
-        ]))
-        .err()
-        .ok_or_else(|| "missing --root must fail".to_string())?;
-
-        assert!(err.contains("cannot be read"), "{err}");
-        assert!(err.contains("does-not-exist"), "{err}");
-        assert!(
-            !out.exists() && !out_md.exists(),
-            "no report may be written"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn policy_suppression_health_rejects_file_root_without_writing() -> Result<(), String> {
-        let dir = unique_command_test_dir("suppression-health-file-root");
-        std::fs::create_dir_all(&dir).map_err(|err| format!("create suppression dir: {err}"))?;
-        let root_file = dir.join("root-file");
-        std::fs::write(&root_file, "not a directory")
-            .map_err(|err| format!("write root file: {err}"))?;
-        let out = dir.join("suppression-health.json");
-        let out_md = dir.join("suppression-health.md");
-
-        let result = policy(&args(&[
-            "suppression-health",
-            "--root",
-            &root_file.display().to_string(),
-            "--out",
-            &out.display().to_string(),
-            "--out-md",
-            &out_md.display().to_string(),
-        ]));
-        let reports_written = out.exists() || out_md.exists();
-        std::fs::remove_dir_all(&dir).map_err(|err| format!("remove suppression dir: {err}"))?;
-
-        let err = result
-            .err()
-            .ok_or_else(|| "file --root must fail".to_string())?;
-        assert!(err.contains("is not a directory"), "{err}");
-        assert!(err.contains("root-file"), "{err}");
-        assert!(!reports_written, "no report may be written");
-        Ok(())
-    }
-
-    #[test]
-    fn pr_evidence_ledger_parses_option_surface() {
-        assert_eq!(
-            parse_pr_evidence_ledger_options(&args(&[
-                "--pr-number",
-                "123",
-                "--base",
-                "base",
-                "--head",
-                "head",
-                "--label",
-                "ripr-waive",
-                "--gate",
-                "target/ripr/reports/gate-decision.json",
-                "--baseline-delta",
-                "target/ripr/reports/baseline-debt-delta.json",
-                "--zero-status",
-                "target/ripr/reports/ripr-zero-status.json",
-                "--pr-guidance",
-                "target/ripr/review/comments.json",
-                "--gap-ledger",
-                "target/ripr/reports/gap-decision-ledger.json",
-                "--recommendation-calibration",
-                "target/ripr/reports/recommendation-calibration.json",
-                "--agent-receipt",
-                "target/ripr/reports/agent-receipt.json",
-                "--coverage",
-                "target/ripr/reports/coverage-summary.json",
-                "--history",
-                ".ripr/pr-evidence-ledger.jsonl",
-                "--out",
-                "target/ripr/reports/pr-evidence-ledger.json",
-                "--out-md",
-                "target/ripr/reports/pr-evidence-ledger.md",
-            ])),
-            Ok(PrEvidenceLedgerOptions {
-                pr_number: "123".to_string(),
-                base: "base".to_string(),
-                head: "head".to_string(),
-                labels: vec!["ripr-waive".to_string()],
-                gate: Some(PathBuf::from("target/ripr/reports/gate-decision.json")),
-                baseline_delta: Some(PathBuf::from(
-                    "target/ripr/reports/baseline-debt-delta.json"
-                )),
-                zero_status: Some(PathBuf::from("target/ripr/reports/ripr-zero-status.json")),
-                pr_guidance: Some(PathBuf::from("target/ripr/review/comments.json")),
-                gap_ledger: Some(PathBuf::from(
-                    "target/ripr/reports/gap-decision-ledger.json"
-                )),
-                recommendation_calibration: Some(PathBuf::from(
-                    "target/ripr/reports/recommendation-calibration.json"
-                )),
-                agent_receipt: Some(PathBuf::from("target/ripr/reports/agent-receipt.json")),
-                coverage: Some(PathBuf::from("target/ripr/reports/coverage-summary.json")),
-                history: Some(PathBuf::from(".ripr/pr-evidence-ledger.jsonl")),
-                out: PathBuf::from("target/ripr/reports/pr-evidence-ledger.json"),
-                out_md: PathBuf::from("target/ripr/reports/pr-evidence-ledger.md"),
-                out_jsonl: None,
-            })
-        );
-    }
-
-    #[test]
-    fn pr_evidence_ledger_requires_identity_and_evidence() {
-        assert_eq!(pr_ledger(&args(&[])), Ok(()));
-        assert_eq!(
-            pr_ledger(&args(&["record"])),
-            Err(
-                "pr-ledger record requires at least one of --gate, --baseline-delta, --zero-status, --pr-guidance, or --gap-ledger"
-                    .to_string()
-            )
-        );
-        assert_eq!(
-            pr_ledger(&args(&["unknown"])),
-            Err("unknown pr-ledger subcommand \"unknown\". Accepted: record.".to_string())
-        );
-        assert_eq!(
-            parse_pr_evidence_ledger_options(&args(&[
-                "--pr-number",
-                "123",
-                "--base",
-                "base",
-                "--head",
-                "head"
-            ])),
-            Err(
-                "pr-ledger record requires at least one of --gate, --baseline-delta, --zero-status, --pr-guidance, or --gap-ledger"
-                    .to_string()
-            )
-        );
-        assert_eq!(
-            parse_pr_evidence_ledger_options(&args(&[
-                "--pr-number",
-                "123",
-                "--base",
-                "base",
-                "--head",
-                "head",
-                "--gap-ledger",
-                "gap-ledger.json",
-            ]))
-            .map(|options| options.gap_ledger),
-            Ok(Some(PathBuf::from("gap-ledger.json")))
-        );
-        assert_eq!(
-            parse_pr_evidence_ledger_options(&args(&[
-                "--base",
-                "base",
-                "--head",
-                "head",
-                "--gate",
-                "gate.json"
-            ])),
-            Err("pr-ledger record requires --pr-number <value>".to_string())
-        );
-        assert_eq!(
-            parse_pr_evidence_ledger_options(&args(&[
-                "--pr-number",
-                "",
-                "--base",
-                "base",
-                "--head",
-                "head",
-                "--gate",
-                "gate.json"
-            ])),
-            Err("pr-ledger record --pr-number requires a non-empty value".to_string())
-        );
-        assert_eq!(
-            parse_pr_evidence_ledger_options(&args(&["--bad"])),
-            Err(
-                "unknown pr-ledger record argument \"--bad\". Run `ripr pr-ledger record --help`."
-                    .to_string()
-            )
-        );
-        assert_eq!(
-            parse_pr_evidence_ledger_options(&args(&[
-                "--pr-number",
-                "123",
-                "--base",
-                "base",
-                "--head",
-                "head",
-                "--gap-ledger",
-                "gap-ledger.json",
-                "--out-jsonl",
-                ".ripr/pr-evidence-ledger.jsonl",
-            ]))
-            .map(|options| options.out_jsonl),
-            Ok(Some(PathBuf::from(".ripr/pr-evidence-ledger.jsonl")))
-        );
-        assert_eq!(
-            parse_pr_evidence_ledger_options(&args(&[
-                "--pr-number",
-                "123",
-                "--base",
-                "base",
-                "--head",
-                "head",
-                "--gap-ledger",
-                "gap-ledger.json",
-                "--out",
-                "ledger.json",
-                "--out-jsonl",
-                "ledger.json",
-            ])),
-            Err(
-                "pr-ledger record --out-jsonl must not be the same path as --out, --out-md, or an evidence input"
-                    .to_string()
-            )
-        );
-        assert_eq!(
-            parse_pr_evidence_ledger_options(&args(&[
-                "--pr-number",
-                "123",
-                "--base",
-                "base",
-                "--head",
-                "head",
-                "--gap-ledger",
-                "gap-ledger.json",
-                "--out",
-                "./ledger.json",
-                "--out-jsonl",
-                "ledger.json",
-            ])),
-            Err(
-                "pr-ledger record --out-jsonl must not be the same path as --out, --out-md, or an evidence input"
-                    .to_string()
-            )
-        );
-        assert_eq!(
-            parse_pr_evidence_ledger_options(&args(&[
-                "--pr-number",
-                "123",
-                "--base",
-                "base",
-                "--head",
-                "head",
-                "--gap-ledger",
-                "gap-ledger.json",
-                "--out-jsonl",
-                "gap-ledger.json",
-            ])),
-            Err(
-                "pr-ledger record --out-jsonl must not be the same path as --out, --out-md, or an evidence input"
-                    .to_string()
-            )
-        );
-        assert_eq!(
-            parse_pr_evidence_ledger_options(&args(&[
-                "--pr-number",
-                "123",
-                "--base",
-                "base",
-                "--head",
-                "head",
-                "--gap-ledger",
-                "gap-ledger.json",
-                "--history",
-                ".ripr/pr-evidence-ledger.jsonl",
-                "--out-jsonl",
-                ".ripr/pr-evidence-ledger.jsonl",
-            ]))
-            .map(|options| options.out_jsonl),
-            Ok(Some(PathBuf::from(".ripr/pr-evidence-ledger.jsonl")))
-        );
-    }
-
-    #[test]
-    fn pr_comments_plan_parses_option_surface() {
-        assert_eq!(
-            parse_pr_comments_plan_options(&args(&[
-                "--root",
-                ".",
-                "--pr-guidance",
-                "target/ripr/review/comments.json",
-                "--existing-comments",
-                "target/ripr/review/existing-comments.json",
-                "--mode",
-                "inline",
-                "--pull-request",
-                "123",
-                "--event-name",
-                "pull_request",
-                "--head-repo",
-                "EffortlessMetrics/ripr",
-                "--base-repo",
-                "EffortlessMetrics/ripr",
-                "--token-available",
-                "--no-write-permission",
-                "--max-inline-comments",
-                "2",
-                "--out",
-                "target/ripr/review/comment-publish-plan.json",
-                "--out-md",
-                "target/ripr/review/comment-publish-plan.md",
-            ])),
-            Ok(PrCommentsPlanOptions {
-                root: ".".to_string(),
-                pr_guidance: Some(PathBuf::from("target/ripr/review/comments.json")),
-                existing_comments: Some(PathBuf::from("target/ripr/review/existing-comments.json")),
-                mode: output::pr_inline_comment_publish_plan::CommentMode::Inline,
-                pull_request: Some(123),
-                event_name: Some("pull_request".to_string()),
-                head_repo: Some("EffortlessMetrics/ripr".to_string()),
-                base_repo: Some("EffortlessMetrics/ripr".to_string()),
-                token_available: true,
-                write_permission: false,
-                max_inline_comments: 2,
-                out: PathBuf::from("target/ripr/review/comment-publish-plan.json"),
-                out_md: PathBuf::from("target/ripr/review/comment-publish-plan.md"),
-            })
-        );
-    }
-
-    #[test]
-    fn pr_comments_plan_rejects_bad_subcommands_and_options() {
-        // Bare `ripr pr-comments` is the `plan` alias (#2013). The dispatch
-        // writes the default plan files, so they are cleaned on both sides.
-        for residue in [
-            "target/ripr/review/comment-publish-plan.json",
-            "target/ripr/review/comment-publish-plan.md",
-        ] {
-            let _ = std::fs::remove_file(residue);
-        }
-        let bare_result = pr_comments(&args(&[]));
-        let json_path = "target/ripr/review/comment-publish-plan.json";
-        let md_path = "target/ripr/review/comment-publish-plan.md";
-        let json_text = std::fs::read_to_string(json_path);
-        assert!(json_text.is_ok(), "bare dispatch must write {json_path}");
-        let json_text = json_text.unwrap_or_default();
-        let plan = serde_json::from_str::<serde_json::Value>(&json_text);
-        assert!(
-            plan.is_ok(),
-            "plan output must be valid JSON: {}",
-            plan.err().map(|err| err.to_string()).unwrap_or_default()
-        );
-        let plan = plan.unwrap_or_default();
-        assert!(
-            plan.get("schema_version").is_some() || plan.get("mode").is_some(),
-            "plan output lost its contract shape: {json_text}"
-        );
-        assert!(
-            std::path::Path::new(md_path).is_file(),
-            "bare dispatch must write the markdown plan"
-        );
-        for residue in [json_path, md_path] {
-            let _ = std::fs::remove_file(residue);
-        }
-        assert!(
-            bare_result.is_ok(),
-            "bare pr-comments must dispatch to plan with defaults"
-        );
-        assert_eq!(
-            pr_comments(&args(&["publish"])),
-            Err("unknown pr-comments subcommand \"publish\". Accepted: plan, existing, requests, summary.".to_string())
-        );
-        assert_eq!(
-            parse_pr_comments_plan_options(&args(&["--mode", "post"])),
-            Err("unknown pr-comments plan mode \"post\". Accepted: off, plan, inline.".to_string())
-        );
-        assert_eq!(
-            parse_pr_comments_plan_options(&args(&["--mode", "inlin"])),
-            Err(
-                "unknown pr-comments plan mode \"inlin\". Did you mean `inline`? Accepted: off, plan, inline."
-                    .to_string()
-            )
-        );
-        // #11146: an empty mode is named as empty (not as an unknown value
-        // `""`) and says how to publish nothing.
-        assert_eq!(
-            parse_pr_comments_plan_options(&args(&["--mode", ""])),
-            Err("pr-comments plan mode is empty; expected `off`, `plan`, or `inline` (leave `--mode` out, or pass `off`, to publish no comments)".to_string())
-        );
-        assert_eq!(
-            parse_pr_comments_plan_options(&args(&["--pr-guidance", ""])),
-            Err("pr-comments plan --pr-guidance requires a non-empty value".to_string())
-        );
-        assert_eq!(
-            parse_pr_comments_plan_options(&args(&["--max-inline-comments", "0"])),
-            Err("pr-comments plan --max-inline-comments must be greater than zero".to_string())
-        );
-        assert_eq!(
-            parse_pr_comments_plan_options(&args(&["--bad"])),
-            Err(
-                "unknown pr-comments plan argument \"--bad\". Run `ripr pr-comments plan --help`."
-                    .to_string()
-            )
-        );
-    }
-
-    #[test]
-    fn pr_comments_plan_writes_json_and_markdown_reports() -> Result<(), String> {
-        let dir = unique_command_test_dir("pr-comments-plan");
-        std::fs::create_dir_all(&dir).map_err(|err| format!("create temp dir: {err}"))?;
-        let comments = dir.join("comments.json");
-        let out = dir.join("comment-publish-plan.json");
-        let out_md = dir.join("comment-publish-plan.md");
-        std::fs::write(
-            &comments,
-            r#"{"comments":[{"id":"ripr-review-a","dedupe_key":"ripr:a","gap_state":"actionable","placement":{"path":"src/lib.rs","line":7,"side":"RIGHT","mode":"exact_seam_line"},"reason":"add focused assertion"}],"summary_only":[],"suppressed":[]}"#,
-        )
-        .map_err(|err| format!("write comments: {err}"))?;
-
-        pr_comments(&args(&[
-            "plan",
-            "--pr-guidance",
-            &comments.display().to_string(),
-            "--mode",
-            "plan",
-            "--out",
-            &out.display().to_string(),
-            "--out-md",
-            &out_md.display().to_string(),
-        ]))?;
-
-        let json = std::fs::read_to_string(&out)
-            .map_err(|err| format!("read publish plan JSON: {err}"))?;
-        let markdown = std::fs::read_to_string(&out_md)
-            .map_err(|err| format!("read publish plan Markdown: {err}"))?;
-        assert!(json.contains(r#""kind": "pr_inline_comment_publish_plan""#));
-        assert!(json.contains(r#""planned_create": 1"#));
-        assert!(markdown.contains("# RIPR Inline Comment Publish Plan"));
-        assert!(markdown.contains("publishable comments: 1"));
-        let _ = std::fs::remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[test]
-    fn first_action_parses_option_surface() {
-        assert_eq!(
-            parse_first_action_options(&args(&[
-                "--root",
-                ".",
-                "--pr-guidance",
-                "target/ripr/review/comments.json",
-                "--assistant-proof",
-                "target/ripr/reports/test-oracle-assistant-proof.json",
-                "--gap-ledger",
-                "target/ripr/reports/gap-decision-ledger.json",
-                "--ledger",
-                "target/ripr/reports/pr-evidence-ledger.json",
-                "--baseline-delta",
-                "target/ripr/reports/baseline-debt-delta.json",
-                "--receipt",
-                "target/ripr/reports/agent-receipt.json",
-                "--gate-decision",
-                "target/ripr/reports/gate-decision.json",
-                "--coverage-frontier",
-                "target/ripr/reports/coverage-grip-frontier.json",
-                "--editor-context",
-                "target/ripr/workflow/evidence-context.json",
-                "--out",
-                "target/ripr/reports/first-useful-action.json",
-                "--out-md",
-                "target/ripr/reports/first-useful-action.md",
-            ])),
-            Ok(FirstActionOptions {
-                root: ".".to_string(),
-                pr_guidance: Some(PathBuf::from("target/ripr/review/comments.json")),
-                assistant_proof: Some(PathBuf::from(
-                    "target/ripr/reports/test-oracle-assistant-proof.json",
-                )),
-                gap_ledger: Some(PathBuf::from(
-                    "target/ripr/reports/gap-decision-ledger.json"
-                )),
-                ledger: Some(PathBuf::from("target/ripr/reports/pr-evidence-ledger.json")),
-                baseline_delta: Some(PathBuf::from(
-                    "target/ripr/reports/baseline-debt-delta.json",
-                )),
-                receipt: Some(PathBuf::from("target/ripr/reports/agent-receipt.json")),
-                gate_decision: Some(PathBuf::from("target/ripr/reports/gate-decision.json")),
-                coverage_frontier: Some(PathBuf::from(
-                    "target/ripr/reports/coverage-grip-frontier.json",
-                )),
-                editor_context: Some(PathBuf::from("target/ripr/workflow/evidence-context.json")),
-                out: PathBuf::from("target/ripr/reports/first-useful-action.json"),
-                out_md: PathBuf::from("target/ripr/reports/first-useful-action.md"),
-            })
-        );
-    }
-
-    #[test]
-    fn first_action_requires_input_and_rejects_unknown_args() {
-        assert_eq!(
-            parse_first_action_options(&args(&[])),
-            Err("first-action requires at least one explicit artifact input".to_string())
-        );
-        assert_eq!(
-            parse_first_action_options(&args(&["--pr-guidance", ""])),
-            Err("first-action --pr-guidance requires a non-empty value".to_string())
-        );
-        assert_eq!(
-            parse_first_action_options(&args(&["--bad"])),
-            Err(
-                "unknown first-action argument \"--bad\". Run `ripr first-action --help`."
-                    .to_string()
-            )
-        );
-    }
-
-    #[test]
-    fn first_action_cli_writes_gap_record_report() -> Result<(), String> {
-        let dir = unique_command_test_dir("first-action-gap-record");
-        std::fs::create_dir_all(&dir)
-            .map_err(|err| format!("create first-action gap-record dir: {err}"))?;
-        let gap_ledger = dir.join("gap-decision-ledger.json");
-        let out = dir.join("first-useful-action.json");
-        let out_md = dir.join("first-useful-action.md");
-        std::fs::write(
-            &gap_ledger,
-            r#"{
-  "kind": "gap_decision_ledger",
-  "records": [
-    {
-      "gap_id": "gap:pr:pricing:threshold-boundary",
-      "source_currentness": "candidate_current",
-      "canonical_gap_id": "gap:rust:pricing:discount:threshold-boundary",
-      "kind": "MissingBoundaryAssertion",
-      "language": "rust",
-      "language_status": "stable",
-      "scope": "pr_local",
-      "evidence_class": "predicate_boundary",
-      "gap_state": "actionable",
-      "policy_state": "new",
-      "repairability": "repairable",
-      "anchor": {
-        "file": "src/pricing.rs",
-        "line": 42,
-        "dedupe_fingerprint": "gap:rust:pricing:discount:threshold-boundary"
-      },
-      "repair_route": {
-        "route_kind": "AddBoundaryAssertion",
-        "target_file": "tests/pricing.rs",
-        "assertion_shape": "assert_eq!(discount(100, 100), 90)"
-      },
-      "verification_commands": [
-        "cargo xtask fixtures boundary_gap"
-      ]
-    }
-  ]
-}"#,
-        )
-        .map_err(|err| format!("write gap decision ledger: {err}"))?;
-
-        first_action(&args(&[
-            "--gap-ledger",
-            &gap_ledger.display().to_string(),
-            "--out",
-            &out.display().to_string(),
-            "--out-md",
-            &out_md.display().to_string(),
-        ]))?;
-
-        let json = std::fs::read_to_string(&out)
-            .map_err(|err| format!("read first-action JSON: {err}"))?;
-        assert!(json.contains(r#""source": "gap_ledger""#));
-        assert!(json.contains(r#""repair_route": "AddBoundaryAssertion""#));
-        let markdown = std::fs::read_to_string(&out_md)
-            .map_err(|err| format!("read first-action Markdown: {err}"))?;
-        assert!(markdown.contains("Repair MissingBoundaryAssertion via AddBoundaryAssertion"));
-
-        std::fs::remove_dir_all(&dir)
-            .map_err(|err| format!("remove first-action gap-record dir: {err}"))?;
-        Ok(())
-    }
-
-    #[test]
-    fn render_report_warnings_is_empty_without_warnings() {
-        assert_eq!(render_report_warnings(&[]), "");
-    }
-
-    #[test]
-    fn render_report_warnings_names_the_missing_input() {
-        // The exact stderr surface a missing-input router run must produce
-        // (#9856): non-empty, count line, one line per warning, each naming
-        // the input the run could not read.
-        let rendered = render_report_warnings(&[
-            "required baseline debt delta input missing.json is invalid: not found".to_string(),
-        ]);
-        assert_eq!(
-            rendered,
-            "Warnings: 1\nWarning: required baseline debt delta input missing.json is invalid: not found\n"
-        );
-        assert!(rendered.contains("missing.json"), "{rendered}");
-    }
-
-    #[test]
-    fn first_action_missing_input_completes_with_warnings() -> Result<(), String> {
-        // A missing required input must keep the documented exit-0 contract
-        // (docs/EXIT_CODES.md: the command completed its typed answer) while
-        // the warning that was previously report-only becomes visible: the
-        // report carries it and the CLI echoes the same text to stderr
-        // (#9856).
-        let dir = unique_command_test_dir("first-action-missing-input");
-        std::fs::create_dir_all(&dir)
-            .map_err(|err| format!("create first-action missing-input dir: {err}"))?;
-        let missing = dir.join("missing-pr-guidance.json");
-        let out = dir.join("first-useful-action.json");
-        let out_md = dir.join("first-useful-action.md");
-        first_action(&args(&[
-            "--pr-guidance",
-            &missing.display().to_string(),
-            "--out",
-            &out.display().to_string(),
-            "--out-md",
-            &out_md.display().to_string(),
-        ]))
-        .map_err(|err| format!("missing-input first-action must complete (exit 0): {err}"))?;
-        let json = std::fs::read_to_string(&out)
-            .map_err(|err| format!("read first-action JSON: {err}"))?;
-        let value: serde_json::Value = serde_json::from_str(&json)
-            .map_err(|err| format!("first-action JSON must parse: {err}"))?;
-        let warnings = value
-            .get("warnings")
-            .and_then(serde_json::Value::as_array)
-            .ok_or("first-action JSON must carry a warnings array")?;
-        assert!(!warnings.is_empty(), "warnings must not be empty: {json}");
-        let missing_display = output::first_useful_action::display_path(&missing);
-        assert!(
-            warnings.iter().any(|warning| warning
-                .as_str()
-                .is_some_and(|text| text.contains(&missing_display))),
-            "warnings must name the missing input {missing_display}: {json}"
-        );
-        // The stderr surface renders the same warnings: non-empty and naming
-        // the missing input.
-        let texts: Vec<String> = warnings
-            .iter()
-            .filter_map(serde_json::Value::as_str)
-            .map(str::to_string)
-            .collect();
-        let rendered = render_report_warnings(&texts);
-        assert!(!rendered.is_empty(), "stderr warnings must be non-empty");
-        assert!(rendered.contains(&missing_display), "{rendered}");
-        std::fs::remove_dir_all(&dir)
-            .map_err(|err| format!("remove first-action missing-input dir: {err}"))?;
-        Ok(())
-    }
-
-    #[test]
-    fn zero_status_missing_delta_completes_with_warnings() -> Result<(), String> {
-        // Same #9856 contract as first-action: exit 0, report keeps its
-        // warnings, and stderr renders the same non-empty warning text.
-        let dir = unique_command_test_dir("zero-status-missing-delta");
-        std::fs::create_dir_all(&dir)
-            .map_err(|err| format!("create zero status missing-delta dir: {err}"))?;
-        let missing = dir.join("missing-delta.json");
-        let out = dir.join("ripr-zero-status.json");
-        let out_md = dir.join("ripr-zero-status.md");
-        zero(&args(&[
-            "status",
-            "--delta",
-            &missing.display().to_string(),
-            "--out",
-            &out.display().to_string(),
-            "--out-md",
-            &out_md.display().to_string(),
-        ]))
-        .map_err(|err| format!("missing-input zero status must complete (exit 0): {err}"))?;
-        let json =
-            std::fs::read_to_string(&out).map_err(|err| format!("read zero status JSON: {err}"))?;
-        let value: serde_json::Value = serde_json::from_str(&json)
-            .map_err(|err| format!("zero status JSON must parse: {err}"))?;
-        let warnings = value
-            .get("warnings")
-            .and_then(serde_json::Value::as_array)
-            .ok_or("zero status JSON must carry a warnings array")?;
-        assert!(!warnings.is_empty(), "warnings must not be empty: {json}");
-        let missing_display = output::ripr_zero_status::display_path(&missing);
-        assert!(
-            warnings.iter().any(|warning| warning
-                .as_str()
-                .is_some_and(|text| text.contains(&missing_display))),
-            "warnings must name the missing input {missing_display}: {json}"
-        );
-        let texts: Vec<String> = warnings
-            .iter()
-            .filter_map(serde_json::Value::as_str)
-            .map(str::to_string)
-            .collect();
-        let rendered = render_report_warnings(&texts);
-        assert!(!rendered.is_empty(), "stderr warnings must be non-empty");
-        assert!(rendered.contains(&missing_display), "{rendered}");
-        std::fs::remove_dir_all(&dir)
-            .map_err(|err| format!("remove zero status missing-delta dir: {err}"))?;
-        Ok(())
-    }
-
-    #[test]
-    fn ripr_zero_status_writes_json_and_markdown_reports() -> Result<(), String> {
-        let dir = unique_command_test_dir("ripr-zero-status");
-        std::fs::create_dir_all(&dir).map_err(|err| format!("create zero status dir: {err}"))?;
-        let out = dir.join("ripr-zero-status.json");
-        let out_md = dir.join("ripr-zero-status.md");
-        let baseline = repo_root()
-            .join("fixtures/boundary_gap/expected/baseline-debt-delta/mixed/baseline.json");
-        let delta = repo_root().join(
-            "fixtures/boundary_gap/expected/baseline-debt-delta/mixed/baseline-debt-delta.json",
-        );
-
-        zero(&args(&[
-            "status",
-            "--baseline",
-            &baseline.display().to_string(),
-            "--delta",
-            &delta.display().to_string(),
-            "--out",
-            &out.display().to_string(),
-            "--out-md",
-            &out_md.display().to_string(),
-        ]))?;
-
-        let json_text =
-            std::fs::read_to_string(&out).map_err(|err| format!("read zero json: {err}"))?;
-        assert!(json_text.contains("\"kind\": \"ripr_zero_status\""));
-        assert!(json_text.contains("\"status\": \"advisory\""));
-        assert!(json_text.contains("\"baseline_debt_delta\""));
-
-        let markdown =
-            std::fs::read_to_string(&out_md).map_err(|err| format!("read zero md: {err}"))?;
-        assert!(markdown.starts_with("# RIPR Zero Status"));
-        assert!(markdown.contains("Visible unresolved gaps"));
-
-        std::fs::remove_dir_all(&dir).map_err(|err| format!("remove zero status dir: {err}"))?;
-        Ok(())
-    }
-
-    #[test]
-    fn pr_evidence_ledger_writes_json_and_markdown_reports() -> Result<(), String> {
-        let dir = unique_command_test_dir("pr-evidence-ledger");
-        std::fs::create_dir_all(&dir).map_err(|err| format!("create ledger dir: {err}"))?;
-        let out = dir.join("pr-evidence-ledger.json");
-        let out_md = dir.join("pr-evidence-ledger.md");
-        let gap_ledger = dir.join("gap-decision-ledger.json");
-        let fixture = repo_root().join("fixtures/boundary_gap/expected/pr-evidence-ledger/mixed");
-        std::fs::write(
-            &gap_ledger,
-            r#"{"gap_records":[{"gap_id":"gap:pr:cli","canonical_gap_id":"gap:rust:cli","kind":"MissingBoundaryAssertion","language":"rust","language_status":"stable","scope":"pr_local","gap_state":"actionable","policy_state":"new","repairability":"repairable","anchor":{"file":"src/cli.rs","line":7},"repair_route":{"route_kind":"AddBoundaryAssertion","assertion_shape":"assert!(cli())"},"verification_commands":["cargo xtask fixtures boundary_gap"]}]}"#,
-        )
-        .map_err(|err| format!("write gap ledger: {err}"))?;
-
-        pr_ledger(&args(&[
-            "record",
-            "--pr-number",
-            "123",
-            "--base",
-            "base",
-            "--head",
-            "head",
-            "--gate",
-            &fixture.join("gate-decision.json").display().to_string(),
-            "--baseline-delta",
-            &fixture
-                .join("baseline-debt-delta.json")
-                .display()
-                .to_string(),
-            "--zero-status",
-            &fixture.join("ripr-zero-status.json").display().to_string(),
-            "--pr-guidance",
-            &fixture.join("comments.json").display().to_string(),
-            "--gap-ledger",
-            &gap_ledger.display().to_string(),
-            "--agent-receipt",
-            &fixture.join("agent-receipt.json").display().to_string(),
-            "--history",
-            &fixture.join("history.jsonl").display().to_string(),
-            "--out",
-            &out.display().to_string(),
-            "--out-md",
-            &out_md.display().to_string(),
-        ]))?;
-
-        let json_text =
-            std::fs::read_to_string(&out).map_err(|err| format!("read ledger json: {err}"))?;
-        assert!(json_text.contains("\"kind\": \"pr_evidence_ledger\""));
-        assert!(json_text.contains("\"baseline_resolved\": 3"));
-        assert!(json_text.contains("\"source\": \"gap_decision_ledger\""));
-        assert!(json_text.contains("\"gap_id\": \"gap:pr:cli\""));
-        let md_text =
-            std::fs::read_to_string(&out_md).map_err(|err| format!("read ledger md: {err}"))?;
-        assert!(md_text.contains("# RIPR PR Evidence Ledger"));
-        assert!(md_text.contains("Gate: acknowledgeable / acknowledged"));
-        assert!(md_text.contains("Gap decision ledger:"));
-        assert!(
-            !dir.join("produced.jsonl").exists(),
-            "default pr-ledger record must not write JSONL without --out-jsonl"
-        );
-
-        std::fs::remove_dir_all(&dir).map_err(|err| format!("remove ledger dir: {err}"))?;
-        Ok(())
-    }
-
-    #[test]
-    fn pr_evidence_ledger_out_jsonl_is_opt_in_and_feeds_non_null_history() -> Result<(), String> {
-        let dir = unique_command_test_dir("pr-evidence-ledger-jsonl");
-        std::fs::create_dir_all(&dir).map_err(|err| format!("create ledger dir: {err}"))?;
-        let out = dir.join("pr-evidence-ledger.json");
-        let out_md = dir.join("pr-evidence-ledger.md");
-        let jsonl = dir.join("pr-evidence-ledger.jsonl");
-        let second_out = dir.join("second.json");
-        let second_md = dir.join("second.md");
-        let gap_ledger = dir.join("gap-decision-ledger.json");
-        let fixture = repo_root().join("fixtures/boundary_gap/expected/pr-evidence-ledger/mixed");
-        std::fs::write(
-            &gap_ledger,
-            r#"{"gap_records":[{"gap_id":"gap:pr:cli","canonical_gap_id":"gap:rust:cli","kind":"MissingBoundaryAssertion","language":"rust","language_status":"stable","scope":"pr_local","gap_state":"actionable","policy_state":"new","repairability":"repairable","anchor":{"file":"src/cli.rs","line":7},"repair_route":{"route_kind":"AddBoundaryAssertion","assertion_shape":"assert!(cli())"},"verification_commands":["cargo xtask fixtures boundary_gap"]}]}"#,
-        )
-        .map_err(|err| format!("write gap ledger: {err}"))?;
-
-        pr_ledger(&args(&[
-            "record",
-            "--pr-number",
-            "1",
-            "--base",
-            "base",
-            "--head",
-            "head",
-            "--gate",
-            &fixture.join("gate-decision.json").display().to_string(),
-            "--baseline-delta",
-            &fixture
-                .join("baseline-debt-delta.json")
-                .display()
-                .to_string(),
-            "--zero-status",
-            &fixture.join("ripr-zero-status.json").display().to_string(),
-            "--pr-guidance",
-            &fixture.join("comments.json").display().to_string(),
-            "--gap-ledger",
-            &gap_ledger.display().to_string(),
-            "--out",
-            &out.display().to_string(),
-            "--out-md",
-            &out_md.display().to_string(),
-            "--out-jsonl",
-            &jsonl.display().to_string(),
-        ]))?;
-
-        let first_json =
-            std::fs::read_to_string(&out).map_err(|err| format!("read first json: {err}"))?;
-        assert!(
-            first_json.contains("\"history\": null"),
-            "first record without --history stays null: {first_json}"
-        );
-        let produced =
-            std::fs::read_to_string(&jsonl).map_err(|err| format!("read produced jsonl: {err}"))?;
-        let first_line = produced
-            .lines()
-            .next()
-            .ok_or_else(|| "produced jsonl must have one line".to_string())?;
-        assert!(
-            first_line.contains("\"kind\":\"pr_evidence_ledger\""),
-            "pr-ledger jsonl is the compact record object: {first_line}"
-        );
-
-        pr_ledger(&args(&[
-            "record",
-            "--pr-number",
-            "2",
-            "--base",
-            "base",
-            "--head",
-            "head",
-            "--gate",
-            &fixture.join("gate-decision.json").display().to_string(),
-            "--baseline-delta",
-            &fixture
-                .join("baseline-debt-delta.json")
-                .display()
-                .to_string(),
-            "--zero-status",
-            &fixture.join("ripr-zero-status.json").display().to_string(),
-            "--pr-guidance",
-            &fixture.join("comments.json").display().to_string(),
-            "--gap-ledger",
-            &gap_ledger.display().to_string(),
-            "--history",
-            &jsonl.display().to_string(),
-            "--out",
-            &second_out.display().to_string(),
-            "--out-md",
-            &second_md.display().to_string(),
-            "--out-jsonl",
-            &jsonl.display().to_string(),
-        ]))?;
-
-        let second_json = std::fs::read_to_string(&second_out)
-            .map_err(|err| format!("read second json: {err}"))?;
-        assert!(
-            !second_json.contains("\"history\": null"),
-            "history from --out-jsonl must be non-null: {second_json}"
-        );
-        assert!(
-            second_json.contains("\"records\": 1"),
-            "history must count the appended record: {second_json}"
-        );
-        assert!(
-            second_json.contains("\"trend\": \"improving\"")
-                || second_json.contains("\"trend\": \"regressing\"")
-                || second_json.contains("\"trend\": \"stable\""),
-            "trend must be populated from produced history: {second_json}"
-        );
-        let appended =
-            std::fs::read_to_string(&jsonl).map_err(|err| format!("read appended jsonl: {err}"))?;
-        let lines: Vec<&str> = appended.lines().filter(|line| !line.is_empty()).collect();
-        assert_eq!(lines.len(), 2, "second --out-jsonl must append: {appended}");
-        assert_eq!(
-            lines[0], first_line,
-            "append must preserve the prior record"
-        );
-        std::fs::remove_dir_all(&dir).map_err(|err| format!("remove ledger dir: {err}"))?;
-        Ok(())
-    }
-
-    #[test]
-    fn coverage_grip_frontier_parses_option_surface() {
-        assert_eq!(
-            parse_coverage_grip_frontier_options(&args(&[
-                "--coverage",
-                "target/ripr/reports/coverage-summary.json",
-                "--ledger",
-                "target/ripr/reports/pr-evidence-ledger.json",
-                "--baseline-delta",
-                "target/ripr/reports/baseline-debt-delta.json",
-                "--zero-status",
-                "target/ripr/reports/ripr-zero-status.json",
-                "--out",
-                "target/ripr/reports/coverage-grip-frontier.json",
-                "--out-md",
-                "target/ripr/reports/coverage-grip-frontier.md",
-            ])),
-            Ok(CoverageGripFrontierOptions {
-                coverage: Some(PathBuf::from("target/ripr/reports/coverage-summary.json")),
-                ledger: Some(PathBuf::from("target/ripr/reports/pr-evidence-ledger.json")),
-                baseline_delta: Some(PathBuf::from(
-                    "target/ripr/reports/baseline-debt-delta.json"
-                )),
-                zero_status: Some(PathBuf::from("target/ripr/reports/ripr-zero-status.json")),
-                out: PathBuf::from("target/ripr/reports/coverage-grip-frontier.json"),
-                out_md: PathBuf::from("target/ripr/reports/coverage-grip-frontier.md"),
-            })
-        );
-    }
-
-    #[test]
-    fn coverage_grip_frontier_requires_movement_input() {
-        assert_eq!(coverage_grip(&args(&[])), Ok(()));
-        assert_eq!(
-            coverage_grip(&args(&["frontier"])),
-            Err(
-                "coverage-grip frontier requires at least one of --ledger, --baseline-delta, or --zero-status"
-                    .to_string()
-            )
-        );
-        assert_eq!(
-            coverage_grip(&args(&["unknown"])),
-            Err("unknown coverage-grip subcommand \"unknown\". Accepted: frontier.".to_string())
-        );
-        assert_eq!(
-            parse_coverage_grip_frontier_options(&args(&["--coverage", "coverage.json"])),
-            Err(
-                "coverage-grip frontier requires at least one of --ledger, --baseline-delta, or --zero-status"
-                    .to_string()
-            )
-        );
-        assert_eq!(
-            parse_coverage_grip_frontier_options(&args(&["--bad"])),
-            Err("unknown coverage-grip frontier argument \"--bad\". Run `ripr coverage-grip frontier --help`.".to_string())
-        );
-    }
-
-    #[test]
-    fn coverage_grip_frontier_writes_json_and_markdown_reports() -> Result<(), String> {
-        let dir = unique_command_test_dir("coverage-grip-frontier");
-        std::fs::create_dir_all(&dir).map_err(|err| format!("create frontier dir: {err}"))?;
-        let coverage = dir.join("coverage-summary.json");
-        let ledger = repo_root().join(
-            "fixtures/boundary_gap/expected/pr-evidence-ledger/mixed/pr-evidence-ledger.json",
-        );
-        let out = dir.join("coverage-grip-frontier.json");
-        let out_md = dir.join("coverage-grip-frontier.md");
-        std::fs::write(
-            &coverage,
-            r#"{"coverage_delta_percent":0.0,"ripr_visible_unresolved_delta":-3}"#,
-        )
-        .map_err(|err| format!("write coverage: {err}"))?;
-
-        coverage_grip(&args(&[
-            "frontier",
-            "--coverage",
-            &coverage.display().to_string(),
-            "--ledger",
-            &ledger.display().to_string(),
-            "--out",
-            &out.display().to_string(),
-            "--out-md",
-            &out_md.display().to_string(),
-        ]))?;
-
-        let rendered =
-            std::fs::read_to_string(&out).map_err(|err| format!("read frontier JSON: {err}"))?;
-        let markdown = std::fs::read_to_string(&out_md)
-            .map_err(|err| format!("read frontier Markdown: {err}"))?;
-        assert!(rendered.contains(r#""kind": "coverage_grip_frontier""#));
-        assert!(rendered.contains("behavioral grip improved without line-coverage movement"));
-        assert!(markdown.contains("# RIPR Coverage / Grip Frontier"));
-        std::fs::remove_dir_all(&dir).map_err(|err| format!("remove frontier dir: {err}"))?;
-        Ok(())
-    }
-    #[test]
-    fn outcome_defaults_to_markdown_stdout_shape() {
-        assert_eq!(
-            parse_outcome_options(&args(
-                &["--before", "before.json", "--after", "after.json",]
-            )),
-            Ok(OutcomeOptions {
-                before: PathBuf::from("before.json"),
-                after: PathBuf::from("after.json"),
-                format: OutcomeFormat::Markdown,
-                out: None,
-            })
-        );
-    }
-
-    #[test]
-    fn outcome_requires_before_and_after() {
-        assert_eq!(
-            parse_outcome_options(&args(&["--after", "after.json"])),
-            Err("outcome requires --before <path>".to_string())
-        );
-        assert_eq!(
-            parse_outcome_options(&args(&["--before", "before.json"])),
-            Err("outcome requires --after <path>".to_string())
-        );
-    }
-
-    #[test]
-    fn outcome_help_returns_ok() {
-        assert_eq!(outcome(&args(&["--help"])), Ok(()));
-    }
-
-    /// Run the retained `ripr check` production path over the
-    /// `ts_repair_packet_complete` fixture and return the rendered check JSON.
-    #[cfg(feature = "lang-typescript")]
-    fn ts_repair_packet_complete_check_json() -> Result<serde_json::Value, String> {
-        let fixture = repo_root().join("fixtures/ts_repair_packet_complete");
-        let mut input = crate::app::CheckInput {
-            root: fixture.join("input"),
-            diff_file: Some(fixture.join("diff.patch")),
-            mode: crate::app::Mode::Draft,
-            ..crate::app::CheckInput::default()
-        };
-        let config = crate::config::load_for_root(&input.root)?;
-        crate::config::apply_to_check_input(
-            &mut input,
-            &config,
-            crate::config::CheckInputExplicit::default(),
-        );
-        let output = crate::app::check_workspace_with_config(input, &config)?;
-        let rendered = crate::output::json::render_with_config(&output, &config, None);
-        serde_json::from_str(&rendered).map_err(|err| format!("check JSON did not parse: {err}"))
-    }
-
-    /// The single TypeScript repair packet the fixture's check JSON carries.
-    #[cfg(feature = "lang-typescript")]
-    fn ts_repair_packet(check: &serde_json::Value) -> Result<&serde_json::Value, String> {
-        let packets: Vec<&serde_json::Value> = check["findings"]
-            .as_array()
-            .ok_or("check JSON must carry a findings array")?
-            .iter()
-            .filter_map(|finding| finding.get("typescript_repair_packet"))
-            .collect();
-        match packets.as_slice() {
-            [packet] => Ok(packet),
-            other => Err(format!(
-                "expected exactly one TypeScript repair packet, got {}",
-                other.len()
-            )),
-        }
-    }
-
-    #[cfg(feature = "lang-typescript")]
-    fn ts_packet_receipt_command(packet: &serde_json::Value) -> Result<String, String> {
-        packet["receipt_command"]
-            .as_str()
-            .map(ToString::to_string)
-            .ok_or_else(|| format!("TypeScript repair packet has no receipt_command: {packet}"))
-    }
-
-    /// Split a copied command into argv under the same contract the recovery
-    /// parser enforces for the quoting `shell_arg` emits on the running host
-    /// (#7729: POSIX single quotes off Windows, the Windows console form on
-    /// it; #8152 review: this helper reuses the shared parser instead of
-    /// forking a third one). Anything the parser fails closed on errors
-    /// instead of being guessed at.
-    fn posix_words(command: &str) -> Result<Vec<String>, String> {
-        crate::agent::command_specs::shell_words_for(command, cfg!(windows))
-            .ok_or_else(|| format!("command is not parseable host shell text: `{command}`"))
-    }
-
-    /// #3906 / RIPR-SPEC-0079 `canonical_receipt_command` field rule: the
-    /// receipt command the TypeScript preview packet emits is copied verbatim
-    /// into a shell, so it must be the canonical `ripr receipt write` form and
-    /// every argument it carries must be accepted by that command's parser.
-    #[test]
-    #[cfg(feature = "lang-typescript")]
-    fn typescript_preview_receipt_command_parses_as_receipt_write() -> Result<(), String> {
-        let check = ts_repair_packet_complete_check_json()?;
-        let packet = ts_repair_packet(&check)?;
-        let command = ts_packet_receipt_command(packet)?;
-        let words = posix_words(&command)?;
-        let rest = words
-            .strip_prefix(&[
-                "ripr".to_string(),
-                "receipt".to_string(),
-                "write".to_string(),
-            ])
-            .ok_or_else(|| format!("not a `ripr receipt write` command: {command}"))?;
-        let options = receipt_command::parse_receipt_write_options(rest)
-            .map_err(|err| format!("`{command}` is rejected by ripr receipt write: {err}"))?;
-        assert_eq!(
-            options.canonical_gap_id,
-            "gap:typescript:typescript_preview:2396aec1"
-        );
-        assert_eq!(
-            Some(options.canonical_gap_id.as_str()),
-            packet["canonical_gap_id"].as_str(),
-            "receipt must bind to the packet's canonical gap id"
-        );
-        assert_eq!(
-            options.verify_command,
-            "npx --no-install jest tests/discount.test.ts"
-        );
-        assert_eq!(
-            Some(options.verify_command.as_str()),
-            packet["verify_command"].as_str(),
-            "receipt must carry the packet's real verify command"
-        );
-        assert_eq!(options.verify_status, "not_run");
-        assert_eq!(
-            options.out,
-            Some(PathBuf::from(
-                "target/ripr/receipts/gap-typescript-typescript_preview-2396aec1.json"
-            ))
-        );
-        Ok(())
-    }
-
-    /// RIPR-SPEC-0079 "`ripr outcome` is not a receipt command": the emitted
-    /// TypeScript receipt command is not a movement invocation, `ripr outcome`
-    /// rejects its arguments, and the retired movement form it replaced is not
-    /// a receipt write either. The gap ledger also synthesizes the same string
-    /// for the same gap when the packet supplies none, so both surfaces agree.
-    #[test]
-    #[cfg(feature = "lang-typescript")]
-    fn typescript_preview_receipt_command_is_not_ripr_outcome() -> Result<(), String> {
-        let check = ts_repair_packet_complete_check_json()?;
-        let command = ts_packet_receipt_command(ts_repair_packet(&check)?)?;
-        if command.contains("ripr outcome") {
-            return Err(format!(
-                "receipt_command must not be a ripr outcome invocation: {command}"
-            ));
-        }
-        let words = posix_words(&command)?;
-        if words.get(..3)
-            != Some(
-                &[
-                    "ripr".to_string(),
-                    "receipt".to_string(),
-                    "write".to_string(),
-                ][..],
-            )
-        {
-            return Err(format!(
-                "receipt_command must be a ripr receipt write invocation: {command}"
-            ));
-        }
-        let receipt_args = words.get(3..).ok_or("receipt command has no arguments")?;
-        if parse_outcome_options(receipt_args).is_ok() {
-            return Err(format!(
-                "ripr outcome must reject the receipt-write arguments of `{command}`"
-            ));
-        }
-        let retired_movement_form = args(&[
-            "--before",
-            "<baseline>",
-            "--after",
-            "<repair>",
-            "--out",
-            "target/ripr/receipts/gap_typescript_typescript_preview_2396aec1.targeted-test-outcome.json",
-        ]);
-        if receipt_command::parse_receipt_write_options(&retired_movement_form).is_ok() {
-            return Err("ripr receipt write must reject the retired movement form".to_string());
-        }
-
-        let mut without_packet_receipt = check.clone();
-        if let Some(packet) = without_packet_receipt["findings"]
-            .as_array_mut()
-            .and_then(|findings| findings.first_mut())
-            .and_then(|finding| finding.get_mut("typescript_repair_packet"))
-            .and_then(serde_json::Value::as_object_mut)
-        {
-            packet.remove("receipt_command");
-        }
-        let ledger = crate::output::gap_decision_ledger::build_gap_decision_ledger_report(
-            crate::output::gap_decision_ledger::GapDecisionLedgerInput {
-                root: ".".to_string(),
-                generated_at: "test".to_string(),
-                source_kind:
-                    crate::output::gap_decision_ledger::GapDecisionLedgerSourceKind::CheckOutput,
-                records_path: "target/ripr/reports/check.json".to_string(),
-                records_json: Ok(without_packet_receipt.to_string()),
-            },
-        );
-        let ledger: serde_json::Value = serde_json::from_str(
-            &crate::output::gap_decision_ledger::render_gap_decision_ledger_json(&ledger)?,
-        )
-        .map_err(|err| format!("gap ledger JSON did not parse: {err}"))?;
-        let synthesized = match ledger["records"].as_array().map(Vec::as_slice) {
-            Some([record]) => record["receipt_command"].as_str().map(ToString::to_string),
-            other => {
-                return Err(format!(
-                    "expected one gap-ledger record, got {:?}",
-                    other.map(<[serde_json::Value]>::len)
-                ));
-            }
-        };
-        assert_eq!(
-            synthesized.as_deref(),
-            Some(command.as_str()),
-            "gap ledger and TypeScript packet must emit the same receipt command"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn evidence_health_help_returns_ok() {
-        assert_eq!(evidence_health(&args(&["--help"])), Ok(()));
-    }
-
-    #[test]
-    fn outcome_command_writes_json_file() -> Result<(), String> {
-        let dir = unique_command_test_dir("outcome");
-        std::fs::create_dir_all(&dir).map_err(|err| format!("create temp dir: {err}"))?;
-        let before = dir.join("before.json");
-        let after = dir.join("after.json");
-        let out = dir.join("nested/targeted-test-outcome.json");
-        std::fs::write(&before, outcome_before_json())
-            .map_err(|err| format!("write before snapshot: {err}"))?;
-        std::fs::write(&after, outcome_after_json())
-            .map_err(|err| format!("write after snapshot: {err}"))?;
-
-        outcome(&args(&[
-            "--before",
-            &before.display().to_string(),
-            "--after",
-            &after.display().to_string(),
-            "--format",
-            "json",
-            "--out",
-            &out.display().to_string(),
-        ]))?;
-
-        let rendered =
-            std::fs::read_to_string(&out).map_err(|err| format!("read outcome output: {err}"))?;
-        assert!(rendered.contains(r#""schema_version": "0.1""#));
-        assert!(rendered.contains(r#""moved": 1"#));
-        let _ = std::fs::remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[test]
-    fn outcome_command_reports_read_failures() -> Result<(), String> {
-        let dir = unique_command_test_dir("outcome-read");
-        std::fs::create_dir_all(&dir).map_err(|err| format!("create temp dir: {err}"))?;
-        let before = dir.join("before.json");
-        std::fs::write(&before, outcome_before_json())
-            .map_err(|err| format!("write before snapshot: {err}"))?;
-
-        let missing_before_path = dir.join("missing-before.json");
-        let missing_before_display = output::outcome::display_path(&missing_before_path);
-        let missing_before = err_message(
-            outcome(&args(&[
-                "--before",
-                &missing_before_path.display().to_string(),
-                "--after",
-                &dir.join("missing-after.json").display().to_string(),
-            ])),
-            "missing --before must fail",
-        )?;
-        assert_missing_snapshot_named_capture(
-            &missing_before,
-            &missing_before_display,
-            // The redirect operand keeps the native spelling (#8240); only the
-            // prose path uses `display_path`.
-            &format!(
-                "ripr check --format repo-exposure-json > {}",
-                crate::agent::loop_commands::shell_arg(&missing_before_path.to_string_lossy())
-            ),
-            &["cargo mutants"],
-        );
-        assert!(
-            missing_before.contains("ripr check --json"),
-            "outcome snapshots also accept check JSON:\n{missing_before}"
-        );
-
-        let missing_after_path = dir.join("missing-after.json");
-        let missing_after_display = output::outcome::display_path(&missing_after_path);
-        let missing_after = err_message(
-            outcome(&args(&[
-                "--before",
-                &before.display().to_string(),
-                "--after",
-                &missing_after_path.display().to_string(),
-            ])),
-            "missing --after must fail",
-        )?;
-        assert_missing_snapshot_named_capture(
-            &missing_after,
-            &missing_after_display,
-            // The redirect operand keeps the native spelling (#8240); only the
-            // prose path uses `display_path`.
-            &format!(
-                "ripr check --format repo-exposure-json > {}",
-                crate::agent::loop_commands::shell_arg(&missing_after_path.to_string_lossy())
-            ),
-            &["cargo mutants"],
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[test]
-    fn outcome_non_not_found_read_error_keeps_raw_io_and_omits_capture_hint() -> Result<(), String>
-    {
-        let dir = unique_command_test_dir("outcome-invalid-utf8");
-        std::fs::create_dir_all(&dir).map_err(|err| format!("create temp dir: {err}"))?;
-        let before = dir.join("before.json");
-        let after = dir.join("after.json");
-        std::fs::write(&before, [0xff, 0xfe])
-            .map_err(|err| format!("write invalid before: {err}"))?;
-        std::fs::write(&after, outcome_after_json())
-            .map_err(|err| format!("write after snapshot: {err}"))?;
-
-        let message = err_message(
-            outcome(&args(&[
-                "--before",
-                &before.display().to_string(),
-                "--after",
-                &after.display().to_string(),
-            ])),
-            "invalid UTF-8 must fail",
-        )?;
-        let displayed = output::outcome::display_path(&before);
-        assert!(
-            message.starts_with(&format!("read {displayed} failed:")),
-            "{message}"
-        );
-        assert!(
-            !message.contains("not found"),
-            "non-NotFound must keep the raw I/O reason:\n{message}"
-        );
-        assert!(
-            !message.contains("ripr check --format repo-exposure-json"),
-            "capture hint is NotFound-only:\n{message}"
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[test]
-    fn calibrate_parses_required_inputs_format_and_out() {
-        assert_eq!(
-            parse_calibrate_cargo_mutants_options(&args(&[
-                "--mutants-json",
-                "target/mutants/outcomes.json",
-                "--repo-exposure-json",
-                "target/ripr/after.repo-exposure.json",
-                "--format",
-                "json",
-                "--out",
-                "target/ripr/calibration/mutation-calibration.json",
-            ])),
-            Ok(CalibrateOptions {
-                mutants_json: PathBuf::from("target/mutants/outcomes.json"),
-                repo_exposure_json: PathBuf::from("target/ripr/after.repo-exposure.json"),
-                format: CalibrateFormat::Json,
-                out: Some(PathBuf::from(
-                    "target/ripr/calibration/mutation-calibration.json"
-                )),
-            })
-        );
-    }
-
-    #[test]
-    fn calibrate_bare_shows_help_and_requires_inputs() {
-        assert_eq!(calibrate(&args(&[])), Ok(()));
-        assert_eq!(
-            calibrate(&args(&["runtime"])),
-            Err("unknown calibrate subcommand \"runtime\". Accepted: cargo-mutants.".to_string())
-        );
-        assert_eq!(
-            parse_calibrate_cargo_mutants_options(&args(&["--repo-exposure-json", "repo.json"])),
-            Err("calibrate cargo-mutants requires --mutants-json <path>".to_string())
-        );
-        assert_eq!(
-            parse_calibrate_cargo_mutants_options(&args(&["--mutants-json", "mutants.json"])),
-            Err("calibrate cargo-mutants requires --repo-exposure-json <path>".to_string())
-        );
-    }
-
-    #[test]
-    fn calibrate_help_returns_ok() {
-        assert_eq!(calibrate(&args(&["--help"])), Ok(()));
-        assert_eq!(calibrate(&args(&["cargo-mutants", "--help"])), Ok(()));
-    }
-
-    #[test]
-    fn calibrate_command_writes_json_file() -> Result<(), String> {
-        let dir = unique_command_test_dir("calibrate");
-        std::fs::create_dir_all(&dir).map_err(|err| format!("create temp dir: {err}"))?;
-        let repo = dir.join("repo-exposure.json");
-        let mutants = dir.join("mutants.json");
-        let out = dir.join("nested/mutation-calibration.json");
-        std::fs::write(&repo, calibration_repo_json())
-            .map_err(|err| format!("write repo exposure: {err}"))?;
-        std::fs::write(&mutants, calibration_mutants_json())
-            .map_err(|err| format!("write mutants: {err}"))?;
-
-        calibrate(&args(&[
-            "cargo-mutants",
-            "--mutants-json",
-            &mutants.display().to_string(),
-            "--repo-exposure-json",
-            &repo.display().to_string(),
-            "--format",
-            "json",
-            "--out",
-            &out.display().to_string(),
-        ]))?;
-
-        let rendered = std::fs::read_to_string(&out)
-            .map_err(|err| format!("read calibration output: {err}"))?;
-        assert!(rendered.contains(r#""schema_version": "0.3""#));
-        assert!(rendered.contains(r#""static_gap_and_runtime_signal": 1"#));
-        let _ = std::fs::remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[test]
-    fn calibrate_zero_recognized_mutant_records_fails_closed() -> Result<(), String> {
-        let dir = unique_command_test_dir("calibrate-zero-records");
-        std::fs::create_dir_all(&dir).map_err(|err| format!("create temp dir: {err}"))?;
-        let repo = dir.join("repo-exposure.json");
-        std::fs::write(&repo, calibration_repo_json())
-            .map_err(|err| format!("write repo exposure: {err}"))?;
-
-        for (label, body) in [
-            ("empty-array", "[]"),
-            ("empty-object", "{}"),
-            ("non-mutant-array", r#"["hello"]"#),
-        ] {
-            let mutants = dir.join(format!("{label}.json"));
-            std::fs::write(&mutants, body).map_err(|err| format!("write {label}: {err}"))?;
-            let message = err_message(
-                calibrate(&args(&[
-                    "cargo-mutants",
-                    "--mutants-json",
-                    &mutants.display().to_string(),
-                    "--repo-exposure-json",
-                    &repo.display().to_string(),
-                ])),
-                &format!("{label} must fail closed"),
-            )?;
-            assert!(
-                message.contains("0 mutant records recognized"),
-                "{label}: expected zero-record error, got {message}"
-            );
-            assert!(
-                !message.contains("All imported runtime mutants matched a static seam"),
-                "{label}: command error must not render the vacuous all-matched report:\n{message}"
-            );
-        }
-
-        let _ = std::fs::remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[test]
-    fn calibrate_missing_inputs_name_the_caller_capture_command() -> Result<(), String> {
-        let dir = unique_command_test_dir("calibrate-missing");
-        std::fs::create_dir_all(&dir).map_err(|err| format!("create temp dir: {err}"))?;
-        let repo = dir.join("repo-exposure.json");
-        std::fs::write(&repo, calibration_repo_json())
-            .map_err(|err| format!("write repo exposure: {err}"))?;
-
-        let missing_mutants = dir.join("missing-mutants.json");
-        let missing_mutants_display = output::outcome::display_path(&missing_mutants);
-        let mutants_message = err_message(
-            calibrate(&args(&[
-                "cargo-mutants",
-                "--mutants-json",
-                &missing_mutants.display().to_string(),
-                "--repo-exposure-json",
-                &repo.display().to_string(),
-            ])),
-            "missing --mutants-json must fail",
-        )?;
-        assert_missing_snapshot_named_capture(
-            &mutants_message,
-            &missing_mutants_display,
-            "cargo mutants",
-            &[
-                "ripr check --format repo-exposure-json",
-                "ripr check --json",
-            ],
-        );
-
-        let missing_repo = dir.join("missing-repo-exposure.json");
-        let missing_repo_display = output::outcome::display_path(&missing_repo);
-        let repo_message = err_message(
-            calibrate(&args(&[
-                "cargo-mutants",
-                "--mutants-json",
-                &missing_mutants.display().to_string(),
-                "--repo-exposure-json",
-                &missing_repo.display().to_string(),
-            ])),
-            "missing --repo-exposure-json must fail",
-        )?;
-        assert_missing_snapshot_named_capture(
-            &repo_message,
-            &missing_repo_display,
-            // The redirect operand keeps the native spelling (#8240); only the
-            // prose path uses `display_path`.
-            &format!(
-                "ripr check --format repo-exposure-json > {}",
-                crate::agent::loop_commands::shell_arg(&missing_repo.to_string_lossy())
-            ),
-            &["cargo mutants", "ripr check --json"],
-        );
-
-        let empty_dir = dir.join("empty-mutants-out");
-        std::fs::create_dir_all(&empty_dir).map_err(|err| format!("create empty dir: {err}"))?;
-        let directory_message = err_message(
-            calibrate(&args(&[
-                "cargo-mutants",
-                "--mutants-json",
-                &empty_dir.display().to_string(),
-                "--repo-exposure-json",
-                &repo.display().to_string(),
-            ])),
-            "empty cargo-mutants directory must fail",
-        )?;
-        assert!(
-            directory_message
-                .contains("is a directory but contains neither outcomes.json nor mutants.json"),
-            "{directory_message}"
-        );
-        assert!(
-            !directory_message.contains("Run `cargo mutants` first"),
-            "directory contents error is not NotFound:\n{directory_message}"
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[test]
-    fn read_calibration_text_names_capture_command_per_kind() -> Result<(), String> {
-        let missing = PathBuf::from("definitely-missing-snapshot.json");
-        let outcome = err_message(
-            read_calibration_text(&missing, SnapshotCaptureKind::Outcome),
-            "missing outcome snapshot must fail",
-        )?;
-        assert_missing_snapshot_named_capture(
-            &outcome,
-            "definitely-missing-snapshot.json",
-            "ripr check --format repo-exposure-json > definitely-missing-snapshot.json",
-            &["cargo mutants"],
-        );
-        assert!(
-            outcome.contains("ripr check --json"),
-            "outcome kind must mention check JSON:\n{outcome}"
-        );
-
-        let repo = err_message(
-            read_calibration_text(&missing, SnapshotCaptureKind::RepoExposure),
-            "missing repo-exposure snapshot must fail",
-        )?;
-        assert_missing_snapshot_named_capture(
-            &repo,
-            "definitely-missing-snapshot.json",
-            "ripr check --format repo-exposure-json > definitely-missing-snapshot.json",
-            &["cargo mutants", "ripr check --json"],
-        );
-
-        let mutants = err_message(
-            read_calibration_text(&missing, SnapshotCaptureKind::CargoMutants),
-            "missing cargo-mutants snapshot must fail",
-        )?;
-        assert_missing_snapshot_named_capture(
-            &mutants,
-            "definitely-missing-snapshot.json",
-            "cargo mutants",
-            &[
-                "ripr check --format repo-exposure-json",
-                "ripr check --json",
-            ],
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn read_calibration_text_quotes_spaced_not_found_redirect_and_keeps_plain_path_bare()
-    -> Result<(), String> {
-        use crate::agent::loop_commands::shell_arg;
-
-        let plain = PathBuf::from("definitely-missing-snapshot.json");
-        let plain_display = output::outcome::display_path(&plain);
-        assert_eq!(
-            shell_arg(&plain_display),
-            plain_display,
-            "control path must stay a bare shell token"
-        );
-        let plain_message = err_message(
-            read_calibration_text(&plain, SnapshotCaptureKind::Outcome),
-            "plain missing outcome snapshot must fail",
-        )?;
-        assert_missing_snapshot_named_capture(
-            &plain_message,
-            &plain_display,
-            &format!(
-                "ripr check --format repo-exposure-json > {}",
-                plain.to_string_lossy()
-            ),
-            &["cargo mutants"],
-        );
-        assert!(
-            !plain_message.contains(&format!("> '{plain_display}'")),
-            "unambiguous redirect must stay unquoted:\n{plain_message}"
-        );
-
-        let spaced = PathBuf::from("missing snapshot.json");
-        let spaced_display = output::outcome::display_path(&spaced);
-        // Executable redirect operands keep the native spelling; only prose uses
-        // `display_path`, which normalizes separators (#8240).
-        let quoted = shell_arg(&spaced.to_string_lossy());
-        assert_ne!(
-            quoted, spaced_display,
-            "a space must force quoting of the redirect token"
-        );
-        assert!(
-            spaced_display.contains(' '),
-            "fixture path must contain a space: {spaced_display}"
-        );
-
-        let outcome = err_message(
-            read_calibration_text(&spaced, SnapshotCaptureKind::Outcome),
-            "spaced missing outcome snapshot must fail",
-        )?;
-        assert!(
-            outcome.starts_with(&format!("read {spaced_display} failed: not found.")),
-            "NotFound prefix stays unquoted:\n{outcome}"
-        );
-        assert_missing_snapshot_named_capture(
-            &outcome,
-            &spaced_display,
-            &format!("ripr check --format repo-exposure-json > {quoted}"),
-            &["cargo mutants"],
-        );
-        assert!(
-            !outcome.contains(&format!("> {spaced_display}`")),
-            "spaced redirect must not stay bare:\n{outcome}"
-        );
-
-        let repo = err_message(
-            read_calibration_text(&spaced, SnapshotCaptureKind::RepoExposure),
-            "spaced missing repo-exposure snapshot must fail",
-        )?;
-        assert!(
-            repo.starts_with(&format!("read {spaced_display} failed: not found.")),
-            "RepoExposure prefix stays unquoted:\n{repo}"
-        );
-        assert_missing_snapshot_named_capture(
-            &repo,
-            &spaced_display,
-            &format!("ripr check --format repo-exposure-json > {quoted}"),
-            &["cargo mutants", "ripr check --json"],
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn outcome_not_found_quotes_spaced_capture_redirect() -> Result<(), String> {
-        use crate::agent::loop_commands::shell_arg;
-
-        let dir = unique_command_test_dir("outcome-spaced");
-        std::fs::create_dir_all(&dir).map_err(|err| format!("create temp dir: {err}"))?;
-        let missing_before = dir.join("missing before.json");
-        let displayed = output::outcome::display_path(&missing_before);
-        let quoted = shell_arg(&missing_before.to_string_lossy());
-        assert!(
-            displayed.contains(' '),
-            "CLI fixture path must contain a space: {displayed}"
-        );
-        assert_ne!(quoted, displayed);
-
-        let message = err_message(
-            outcome(&args(&[
-                "--before",
-                &missing_before.display().to_string(),
-                "--after",
-                &dir.join("after.json").display().to_string(),
-            ])),
-            "spaced missing --before must fail",
-        )?;
-        assert!(
-            message.starts_with(&format!("read {displayed} failed: not found.")),
-            "CLI NotFound prefix stays unquoted:\n{message}"
-        );
-        assert_missing_snapshot_named_capture(
-            &message,
-            &displayed,
-            &format!("ripr check --format repo-exposure-json > {quoted}"),
-            &["cargo mutants"],
-        );
-        assert!(
-            !message.contains(&format!("> {displayed}`")),
-            "CLI spaced redirect must not stay bare:\n{message}"
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-        Ok(())
-    }
-
-    fn err_message<T: std::fmt::Debug>(
-        result: Result<T, String>,
-        context: &str,
-    ) -> Result<String, String> {
-        match result {
-            Err(message) => Ok(message),
-            Ok(value) => Err(format!("{context}; got Ok({value:?})")),
-        }
-    }
-
-    fn assert_missing_snapshot_named_capture(
-        message: &str,
-        displayed_path: &str,
-        expected_command: &str,
-        forbidden: &[&str],
-    ) {
-        assert!(
-            message.starts_with(&format!("read {displayed_path} failed: not found.")),
-            "{message}"
-        );
-        assert!(
-            !message.contains("os error"),
-            "NotFound must name the capture command instead of a raw OS error:\n{message}"
-        );
-        assert!(
-            message.contains(expected_command),
-            "expected {expected_command:?} in:\n{message}"
-        );
-        for fragment in forbidden {
-            assert!(
-                !message.contains(fragment),
-                "caller-specific hint must not include {fragment:?}:\n{message}"
-            );
-        }
-    }
-
-    #[test]
-    fn calibrate_reads_cargo_mutants_directory() -> Result<(), String> {
-        let dir = unique_command_test_dir("calibrate-dir");
-        let mutants_dir = dir.join("cargo-mutants");
-        std::fs::create_dir_all(&mutants_dir)
-            .map_err(|err| format!("create mutants dir: {err}"))?;
-        std::fs::write(
-            mutants_dir.join("mutants.json"),
-            r#"{"mutants":[{"id":"m1","seam_id":"seam-a","operator":"replace"}]}"#,
-        )
-        .map_err(|err| format!("write mutants.json: {err}"))?;
-        std::fs::write(
-            mutants_dir.join("outcomes.json"),
-            r#"{"outcomes":[{"id":"m1","outcome":"missed"}]}"#,
-        )
-        .map_err(|err| format!("write outcomes.json: {err}"))?;
-
-        let combined = read_calibration_mutants_json(&mutants_dir)?;
-        assert!(combined.contains("mutants"));
-        assert!(combined.contains("outcomes"));
-        let _ = std::fs::remove_dir_all(&dir);
-        Ok(())
-    }
-
-    /// A headed cargo-mutants directory keeps its head identity through the
-    /// CLI combine: agreeing members surface the shared head, and
-    /// disagreeing members are disclosed as a conflict instead of a
-    /// missing head.
-    #[test]
-    fn calibrate_directory_preserves_member_head_identity() -> Result<(), String> {
-        let dir = unique_command_test_dir("calibrate-dir-heads");
-        let mutants_dir = dir.join("cargo-mutants");
-        std::fs::create_dir_all(&mutants_dir)
-            .map_err(|err| format!("create mutants dir: {err}"))?;
-        let head = "1111111111111111111111111111111111111140";
-        std::fs::write(
-            mutants_dir.join("outcomes.json"),
-            format!(
-                r#"{{"artifact":{{"repository":{{"head":"{head}"}}}},"outcomes":[{{"id":"m1","outcome":"missed"}}]}}"#
-            ),
-        )
-        .map_err(|err| format!("write outcomes.json: {err}"))?;
-        std::fs::write(
-            mutants_dir.join("mutants.json"),
-            r#"{"mutants":[{"id":"m1","operator":"replace"}]}"#,
-        )
-        .map_err(|err| format!("write mutants.json: {err}"))?;
-
-        let combined = read_calibration_mutants_json(&mutants_dir)?;
-        let disclosure = output::mutation_calibration::calibrate_head_provenance_disclosure(
-            &snapshot_with_head(head),
-            &combined,
-        );
-        assert!(
-            disclosure.contains(head) && disclosure.contains("same commit"),
-            "agreeing directory members must surface the shared head: {disclosure}"
-        );
-
-        // Disagreeing members: rewrite mutants.json with a different head.
-        let other = "2222222222222222222222222222222222222241";
-        std::fs::write(
-            mutants_dir.join("mutants.json"),
-            format!(
-                r#"{{"artifact":{{"repository":{{"head":"{other}"}}}},"mutants":[{{"id":"m1","operator":"replace"}}]}}"#
-            ),
-        )
-        .map_err(|err| format!("rewrite mutants.json: {err}"))?;
-        let combined = read_calibration_mutants_json(&mutants_dir)?;
-        let disclosure = output::mutation_calibration::calibrate_head_provenance_disclosure(
-            &snapshot_with_head(head),
-            &combined,
-        );
-        assert!(
-            disclosure.contains("conflicting repository heads")
-                && disclosure.contains(head)
-                && disclosure.contains(other),
-            "disagreeing directory members must be disclosed as a conflict: {disclosure}"
-        );
-        assert!(
-            !disclosure.contains("does not carry a head SHA"),
-            "a disagreement must not be reported as an absent head: {disclosure}"
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-        Ok(())
-    }
-
-    fn snapshot_with_head(head: &str) -> String {
-        serde_json::json!({
-            "schema_version": "0.3",
-            "artifact": { "repository": { "root": "/w", "head": head } },
-        })
-        .to_string()
-    }
-
-    #[test]
-    fn init_requires_root_value() {
-        assert_eq!(
-            init(&args(&["--root"])),
-            Err("missing value for --root; pass a value right after it".to_string())
-        );
-        assert_eq!(
-            init(&args(&["--ci"])),
-            Err("missing value for --ci; pass a value right after it".to_string())
-        );
-    }
-
-    #[test]
-    fn init_rejects_unknown_arguments() {
-        assert_eq!(
-            init(&args(&["--wat"])),
-            Err("unknown init argument \"--wat\". Run `ripr init --help`.".to_string())
-        );
-        assert_eq!(
-            init(&args(&["--ci", "jenkins"])),
-            Err("unknown init --ci provider \"jenkins\". Accepted: github, gitlab.".to_string())
-        );
-        assert_eq!(
-            parse_init_options(&args(&["--ci", "gitlab"])).map(|options| options.ci),
-            Ok(Some(InitCi::Gitlab))
-        );
-    }
-
-    #[test]
-    fn init_parses_mcp_flag() {
-        assert_eq!(
-            parse_init_options(&args(&["--mcp"])).map(|options| options.mcp),
-            Ok(true)
-        );
-        assert_eq!(
-            parse_init_options(&args(&[])).map(|options| options.mcp),
-            Ok(false)
-        );
-    }
-
-    #[test]
-    fn init_parses_root_dry_run_and_force() {
-        assert_eq!(
-            parse_init_options(&args(&[
-                "--root",
-                "repo",
-                "--dry-run",
-                "--force",
-                "--ci",
-                "github",
-            ])),
-            Ok(InitOptions {
-                root: PathBuf::from("repo"),
-                dry_run: true,
-                force: true,
-                ci: Some(InitCi::Github),
-                mcp: false,
-                agents: Vec::new(),
-            })
-        );
-    }
-
-    /// The contiguous `#` comment lines immediately above `<name>:` in the
-    /// generated workflow's `env:` block. Extracting the block is what makes
-    /// the negative assertions below mean anything: a phrase deleted from this
-    /// comment could still match somewhere else in a 2000-line workflow.
-    fn generated_workflow_env_comment(workflow: &str, name: &str) -> Result<String, String> {
-        let mut comment: Vec<&str> = Vec::new();
-        for line in workflow.lines() {
-            let trimmed = line.trim_start();
-            if trimmed.starts_with(&format!("{name}:")) {
-                // An empty block means the comment moved away from the entry
-                // (a blank line between them also lands here). Fail with that
-                // as the reason rather than running `contains` on "".
-                if comment.is_empty() {
-                    return Err(format!("`{name}:` has no comment directly above it"));
-                }
-                return Ok(comment.join("\n"));
-            }
-            if let Some(text) = trimmed.strip_prefix("# ") {
-                comment.push(text);
-            } else if trimmed.starts_with('#') {
-                comment.push("");
-            } else {
-                comment.clear();
-            }
-        }
-        Err(format!("generated workflow has no `{name}:` env entry"))
-    }
-
-    /// One `- \`NAME\` ...` entry of docs/CI.md's generated-workflow
-    /// settings list, joined onto one line.
-    fn ci_doc_setting(name: &str) -> Result<String, String> {
-        let doc = include_str!("../../../../docs/CI.md");
-        let section = doc
-            .split("#### Generated workflow settings and steps\n")
-            .nth(1)
-            .ok_or("docs/CI.md has no generated workflow settings section")?;
-        let start = format!("- `{name}` ");
-        let entry = section
-            .split("\n- ")
-            .map(|entry| format!("- {}", entry.trim_start_matches("- ")))
-            .find(|entry| entry.starts_with(&start))
-            .ok_or_else(|| format!("docs/CI.md settings do not document `{name}`"))?;
-        let entry = entry.split("\n\n").next().unwrap_or_default();
-        Ok(entry.split_whitespace().collect::<Vec<_>>().join(" "))
-    }
-
-    /// The generated workflow documents the gate to whoever adopts it, and
-    /// nothing else reads those comments, so they drift silently. Bind them to
-    /// the two contracts they describe rather than to their own wording.
-    #[test]
-    fn generated_workflow_env_comments_match_the_gate_contract() -> Result<(), String> {
-        let workflow = generated_github_actions_workflow();
-        let gate_help = crate::cli::help::help_text_for("gate")
-            .ok_or_else(|| "`ripr gate` has no help text".to_string())?;
-
-        // `--baseline` takes a filesystem path, and the workflow feeds this
-        // variable straight to that flag, so the comment cannot call it a ref.
-        assert!(
-            gate_help.contains("--baseline PATH"),
-            "gate help no longer declares --baseline as a PATH:\n{gate_help}"
-        );
-        let (packet, _) = ci_packet::recorded_full_packet()?;
-        assert!(
-            include_str!("commands/ci_packet.rs")
-                .contains("settings.gate_baseline = var(\"RIPR_GATE_BASELINE\");")
-                && packet
-                    .lines()
-                    .any(|line| line.starts_with("ripr gate evaluate ")
-                        && line.ends_with(" --baseline .ripr/gate-baseline.json")),
-            "generated workflow no longer passes RIPR_GATE_BASELINE to --baseline"
-        );
-        // #5409: the long setting docs live in docs/CI.md; the workflow keeps
-        // a one-line mode list and points there.
-        let baseline = ci_doc_setting("RIPR_GATE_BASELINE")?;
-        // The path comes from `ripr baseline create`'s own default rather than
-        // from a copy of the docs, so renaming the ledger fails here.
-        assert!(
-            baseline.contains(crate::output::baseline::DEFAULT_BASELINE_OUT),
-            "RIPR_GATE_BASELINE comment does not name `{}`:\n{baseline}",
-            crate::output::baseline::DEFAULT_BASELINE_OUT
-        );
-        for ref_wording in ["git ref", "tag, branch", "SHA"] {
-            assert!(
-                !baseline.contains(ref_wording),
-                "RIPR_GATE_BASELINE comment describes a git ref, but the flag \
-                 takes a path:\n{baseline}"
-            );
-        }
-
-        // Every mode the CLI accepts is listed, derived from the help line
-        // rather than from a second list kept here.
-        let mode_line = gate_help
-            .lines()
-            .find(|line| line.trim_start().starts_with("--mode MODE"))
-            .ok_or_else(|| format!("gate help does not document --mode:\n{gate_help}"))?;
-        let modes: Vec<&str> = mode_line
-            .split_once("MODE")
-            .map(|(_, values)| values)
-            .unwrap_or(mode_line)
-            .split('.')
-            .next()
-            .unwrap_or_default()
-            .split(&[',', ' '][..])
-            .map(|token| token.trim())
-            .filter(|token| {
-                !token.is_empty()
-                    && *token != "or"
-                    && token
-                        .chars()
-                        .all(|character| character.is_ascii_lowercase() || character == '-')
-            })
-            .collect();
-        // Guards the parse above, not the mode set: modes are only ever added,
-        // so a short inventory means this stopped reading the help line.
-        assert!(
-            modes.len() >= 4,
-            "parsed no usable mode inventory from: {mode_line}"
-        );
-        let mode_comment = generated_workflow_env_comment(&workflow, "RIPR_GATE_MODE")?;
-        let mode_doc = ci_doc_setting("RIPR_GATE_MODE")?;
-        for mode in &modes {
-            assert!(
-                mode_doc.contains(&format!("`{mode}`")),
-                "docs/CI.md does not document gate mode `{mode}`:\n{mode_doc}"
-            );
-            assert!(
-                mode_comment.contains(mode),
-                "generated workflow does not document gate mode `{mode}`:\n{mode_comment}"
-            );
-            // And each one is a mode the evaluator actually accepts, so a
-            // documented mode that no longer parses fails here too.
-            assert!(
-                crate::output::gate::GateMode::parse(mode).is_ok(),
-                "help and the workflow document `{mode}`, which `GateMode::parse` rejects"
-            );
-        }
-
-        // calibrated-gate blocks a strict subset of what acknowledgeable
-        // blocks: `output::gate` requires a new baseline identity, supporting
-        // calibration evidence, and warning severity, where acknowledgeable
-        // blocks every policy-eligible candidate.
-        assert!(
-            !mode_doc.contains("any actionable finding"),
-            "calibrated-gate is described as the broadest mode:\n{mode_doc}"
-        );
-        assert!(
-            mode_doc.contains("new,") && mode_doc.contains("policy-eligible"),
-            "calibrated-gate entry does not state what it narrows to:\n{mode_doc}"
-        );
-        assert!(
-            workflow.contains(
-                "# CI guide: https://github.com/EffortlessMetrics/ripr/blob/main/docs/CI.md\n"
-            ),
-            "the workflow no longer gives the adopter a public CI guide URL"
-        );
-
-        Ok(())
-    }
-
-    /// #5955: the CI-integration section of docs/EXIT_CODES.md kept
-    /// describing a retired `check_status`/`review-comments` step graph
-    /// after the template moved to one `ripr reports ci-packet` step, so the
-    /// canonical exit-code reference and the generated file described two
-    /// different workflows. Pin the section to the generated bytes: the step
-    /// it shows must be the template's analysis step, and every `ripr`
-    /// command its fenced blocks show must exist in the generated workflow.
-    #[test]
-    fn exit_codes_ci_section_only_describes_generated_workflow_steps() -> Result<(), String> {
-        let workflow = generated_github_actions_workflow();
-        let doc = include_str!("../../../../docs/EXIT_CODES.md");
-        let section = doc
-            .split_once("## CI integration\n")
-            .map(|(_, rest)| rest)
-            .ok_or("docs/EXIT_CODES.md has no `## CI integration` section")?;
-        let section = section
-            .split_once("\n## ")
-            .map(|(section, _)| section)
-            .unwrap_or(section);
-
-        // The analysis step the section shows must be the template's own
-        // step, byte-for-byte, so a template change the section did not
-        // follow fails here.
-        let step_start = workflow
-            .find("- name: Run RIPR")
-            .ok_or("generated workflow has no `Run RIPR` step")?;
-        let step = workflow[step_start..]
-            .lines()
-            .take(2)
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(
-            section.contains(&step),
-            "docs/EXIT_CODES.md CI integration does not show the generated \
-             analysis step:\n{step}\n\nsection:\n{section}"
-        );
-
-        // Every `ripr` command the section's fenced blocks show must exist
-        // in the generated workflow, so a retired step graph cannot be
-        // attributed to it again. Prose names commands with inline backticks
-        // and stays unchecked; a fenced block claims generated-file content.
-        let mut fenced = false;
-        for line in section.lines() {
-            if line.starts_with("```") {
-                fenced = !fenced;
-                continue;
-            }
-            if !fenced {
-                continue;
-            }
-            let trimmed = line.trim();
-            let command = trimmed.strip_prefix("run: ").unwrap_or(trimmed);
-            if !command.starts_with("ripr ") {
-                continue;
-            }
-            assert!(
-                workflow.contains(command),
-                "docs/EXIT_CODES.md CI integration shows command `{command}`, \
-                 which the generated workflow does not contain"
-            );
-        }
-
-        // The prose claims bind to their owned sources too (#6876 review), so
-        // a template or packet change cannot leave the section green while it
-        // drifts: the gate authority to the template's own job-level line,
-        // the failure-surviving uploads and summary to the template's
-        // `always()` steps, and the failure roles to the packet's own
-        // messages and command-metadata stop states.
-        let job_continue = workflow
-            .lines()
-            .find(|line| line.contains("vars.RIPR_GATE_MODE == ''"))
-            .map(str::trim)
-            .ok_or("generated workflow has no job-level RIPR_GATE_MODE continue-on-error")?;
-        assert!(
-            section.contains(job_continue),
-            "docs/EXIT_CODES.md CI integration does not quote the generated \
-             job-level continue-on-error expression:\n{job_continue}\n\nsection:\n{section}"
-        );
-        for step in ["Add RIPR advisory summary", "Upload RIPR report artifacts"] {
-            assert!(
-                workflow.contains(&format!("- name: {step}\n        if: always()")),
-                "the generated workflow no longer runs `{step}` under \
-                 `if: always()`, but the section still claims the steps after \
-                 a failure upload artifacts and the step summary"
-            );
-        }
-        assert!(
-            section.contains("always()"),
-            "the section no longer names the always() steps the binding above checks"
-        );
-        assert!(
-            section.contains("nonzero")
-                && include_str!("command_metadata.rs")
-                    .contains("exits nonzero after the packet is written")
-                && include_str!("commands/ci_packet.rs")
-                    .contains("failed and is advisory; continuing"),
-            "the section's failure-role prose no longer matches the ci-packet \
-             stop states or advisory-continuation message; revisit the section"
-        );
-
-        Ok(())
-    }
-
-    /// The reverse of the setting checks above (#6723): every setting,
-    /// permission, job setting and step that docs/CI.md describes for the
-    /// generated workflow is still in it, so removing one from the template
-    /// while the doc still explains it fails here. A bullet this test cannot
-    /// bind fails too, so a new doc entry has to be added here.
-    #[test]
-    fn ci_doc_describes_only_what_the_generated_workflow_has() -> Result<(), String> {
-        let workflow = generated_github_actions_workflow();
-        let workflow_lines: Vec<&str> = workflow.lines().map(str::trim_start).collect();
-        let doc = include_str!("../../../../docs/CI.md");
-        let section = doc
-            .split_once("#### Generated workflow settings and steps\n")
-            .and_then(|(_, rest)| rest.split_once("\nFor a first rollout"))
-            .map(|(section, _)| section)
-            .ok_or("docs/CI.md has no generated workflow settings section ending at \"For a first rollout\"")?;
-        let mut entries = 0usize;
-        for entry in section.lines().filter_map(|line| line.strip_prefix("- ")) {
-            let step = entry
-                .strip_prefix("**")
-                .and_then(|rest| rest.split_once("**"))
-                .map(|(step, _)| step);
-            let setting = entry
-                .strip_prefix('`')
-                .and_then(|rest| rest.split_once('`'))
-                .map(|(setting, _)| setting);
-            let present = match (step, setting) {
-                // The two unnamed steps are documented by what they use.
-                (Some("Checkout"), _) => workflow_lines
-                    .iter()
-                    .any(|line| line.starts_with("- uses: actions/checkout@")),
-                (Some("actions/cache"), _) => workflow_lines
-                    .iter()
-                    .any(|line| line.starts_with("- uses: actions/cache@")),
-                (Some(name), _) => {
-                    let expected = format!("- name: {name}");
-                    workflow_lines.iter().any(|line| *line == expected)
-                }
-                (None, Some("labeled")) => workflow_lines.iter().any(|line| {
-                    line.starts_with("types: [")
-                        && line.contains(" labeled,")
-                        && line.contains(" unlabeled]")
-                }),
-                (None, Some(setting)) if setting.starts_with("RIPR_") => {
-                    let expected = format!("{setting}:");
-                    workflow_lines
-                        .iter()
-                        .any(|line| line.starts_with(&expected))
-                }
-                (None, Some(permission)) => workflow_lines
-                    .iter()
-                    .any(|line| line.split(" #").next().map(str::trim_end) == Some(permission)),
-                (None, None) if entry.starts_with("Every run step is bash") => {
-                    workflow.contains("\ndefaults:\n  run:\n    shell: bash\n")
-                }
-                (None, None) if entry.starts_with("One run per pull request") => {
-                    workflow.contains("\nconcurrency:\n")
-                        && workflow_lines.contains(&"cancel-in-progress: true")
-                }
-                (None, None) if entry.starts_with("The job is `continue-on-error`") => {
-                    workflow_lines.iter().any(|line| {
-                        line.starts_with("continue-on-error: ${{ vars.RIPR_GATE_MODE == '' ")
-                    })
-                }
-                (None, None) => {
-                    return Err(format!(
-                        "docs/CI.md entry is not bound to the generated workflow; add it to this test: {entry}"
-                    ));
-                }
-            };
-            assert!(
-                present,
-                "docs/CI.md describes `{entry}`, which the generated workflow no longer has"
-            );
-            entries += 1;
-        }
-        // Today's inventory: 4 settings, 6 permission and job entries and 8
-        // steps. Fewer means the section stopped being read or lost an entry.
-        assert!(entries >= 18, "read only {entries} entries:\n{section}");
-        Ok(())
-    }
-
-    #[test]
-    fn init_generated_github_workflow_is_advisory() -> Result<(), String> {
-        let workflow = generated_github_actions_workflow();
-        let (packet, _) = ci_packet::recorded_full_packet()?;
-        assert!(workflow.contains("github/codeql-action/upload-sarif@v4"));
-        assert!(workflow.contains("actions/upload-artifact@v7"));
-        assert!(workflow.contains("RIPR_UPLOAD_SARIF"));
-        assert!(workflow.contains("RIPR_GATE_MODE: ${{ vars.RIPR_GATE_MODE || '' }}"));
-        assert!(workflow.contains("RIPR_GATE_BASELINE: ${{ vars.RIPR_GATE_BASELINE || '' }}"));
-        assert!(
-            workflow.contains("RIPR_PILOT_TIMEOUT_MS: ${{ vars.RIPR_PILOT_TIMEOUT_MS || '' }}")
-        );
-        assert!(workflow.contains("RIPR_COMMENT_MODE: ${{ vars.RIPR_COMMENT_MODE || 'off' }}"));
-        assert!(workflow.contains("pull-requests: write"));
-        assert!(workflow.contains("run: ripr reports ci-packet --root ."));
-        // The gate's advisory switch lives in the packet now: a gate input
-        // failure blocks only under a blocking RIPR_GATE_MODE (#2009).
-        assert!(
-            include_str!("commands/ci_packet.rs")
-                .contains("self.gate_mode.is_empty() || self.gate_mode == \"visible-only\"")
-        );
-        for command in [
-            "--format sarif",
-            "--format repo-sarif",
-            "--format repo-badge-json",
-            "ripr pilot",
-            "ripr agent start",
-            "ripr agent packet",
-            "ripr agent status",
-            "ripr agent review-summary",
-            "ripr check --root . --base origin/main --format json > target/ripr/pr/check.json",
-            "--check-output target/ripr/pr/check.json",
-        ] {
-            assert!(
-                packet.contains(command),
-                "packet runs no `{command}`:\n{packet}"
-            );
-        }
-        assert!(workflow.contains("name: Capture existing RIPR inline comments"));
-        assert!(workflow.contains("name: Publish RIPR inline comments"));
-        assert!(workflow.contains("name: Add RIPR advisory summary"));
-        // The annotation program moved into the packet; parity with the
-        // retired jq is pinned by the replay suite.
-        assert!(!workflow.contains("def escape_data:"));
-        assert!(!workflow.contains("::warning file="));
-        assert!(!workflow.contains("fail-on-new-warning"));
-        assert!(!workflow.contains("pull_request_target"));
-        assert!(!workflow.contains("RIPR_GATE_MODE: \"acknowledgeable\""));
-        assert!(!workflow.contains("RIPR_GATE_MODE: \"baseline-check\""));
-        assert!(!workflow.contains("RIPR_GATE_MODE: \"calibrated-gate\""));
-        Ok(())
-    }
-
-    #[test]
-    fn init_generated_gitlab_ci_is_advisory_merge_request_flow() {
-        let yaml = generated_gitlab_ci_yaml();
-        assert!(yaml.contains("allow_failure: true"));
-        assert!(yaml.contains(r#"$CI_PIPELINE_SOURCE == "merge_request_event""#));
-        assert!(yaml.contains("ripr check --root . --base"));
-        assert!(!yaml.contains("ripr check --root . --head"));
-        assert!(yaml.contains("ripr review-comments --root ."));
-        assert!(yaml.contains("paths:\n      - target/ripr/"));
-        assert!(!yaml.contains("RIPR_GATE_MODE"));
-        assert!(!yaml.contains("ripr reports ci-packet"));
-    }
-
-    #[test]
-    fn init_generated_github_workflow_never_auto_refreshes_baseline() -> Result<(), String> {
-        let workflow = generated_github_actions_workflow();
-        let (packet, _) = ci_packet::recorded_full_packet()?;
-        assert!(packet.contains("ripr baseline diff --baseline .ripr/gate-baseline.json"));
-        for surface in [workflow.as_str(), packet.as_str()] {
-            assert!(!surface.contains("ripr baseline update"));
-            assert!(!surface.contains("--remove-resolved"));
-            assert!(!surface.contains("--adopt-new"));
-            assert!(!surface.contains("--out .ripr/gate-baseline.json"));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn generated_workflow_label_events_neither_cancel_pushes_nor_run_in_advisory_mode()
-    -> Result<(), String> {
-        let workflow = generated_github_actions_workflow();
-        // A label gets its own concurrency group, so it cannot cancel a push run (#11753).
-        assert!(workflow.contains(
-            "-${{ (github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.action || 'run' }}\n  cancel-in-progress: true"
-        ));
-        // The job skips label events unless a waiver-reading gate mode is set.
-        let condition = workflow
-            .lines()
-            .find(|line| {
-                line.trim_start()
-                    .starts_with("if: ${{ (github.event.action != 'labeled'")
-            })
-            .ok_or("missing label-event job condition")?;
-        assert!(
-            condition.contains("github.event.action != 'unlabeled'"),
-            "{condition}"
-        );
-        assert!(
-            condition
-                .contains("vars.RIPR_GATE_MODE != '' && vars.RIPR_GATE_MODE != 'visible-only'"),
-            "{condition}"
-        );
-        // Push, open and reopen runs stay unconditional: the `on:` types are unchanged.
-        assert!(workflow.contains("types: [opened, synchronize, reopened, labeled, unlabeled]"));
-        Ok(())
-    }
-
-    #[test]
-    fn init_generated_github_workflow_uploads_reports_and_makes_sarif_optional()
-    -> Result<(), String> {
-        let workflow = generated_github_actions_workflow();
-        assert!(workflow.contains("name: RIPR advisory reports"));
-        let upload = workflow_step(&workflow, "Upload RIPR report artifacts");
-        assert!(
-            upload.contains("          path: |\n            target/ripr\n            target/ci\n"),
-            "{upload}"
-        );
-        assert!(workflow.contains("name: ripr-reports"));
-        // An adopter repository has no xtask; the workflow must not call it.
-        assert!(!workflow.contains("cargo xtask"));
-        // The RIPR-source-tree-only cockpit step is gone from the adopter
-        // workflow (F60-8).
-        assert!(!workflow.contains("hashFiles('xtask/src/reports/operator.rs')"));
-        // #5409: ripr does the comment JSON work; the YAML only calls GitHub.
-        assert!(workflow.contains("| ripr pr-comments existing --root . --raw -"));
-        assert!(workflow.contains("ripr pr-comments requests --root ."));
-        assert!(workflow.contains("gh api --method \"$method\""));
-        assert!(!workflow.contains("jq "));
-        assert!(workflow.contains(
-            "env.RIPR_UPLOAD_SARIF == 'true' && hashFiles('target/ripr/reports/ripr-seams.sarif')"
-        ));
-        assert!(
-            workflow
-                .contains("env.RIPR_UPLOAD_SARIF == 'true' && github.event_name == 'pull_request'")
-        );
-
-        // With SARIF off, the packet renders none for the upload steps to
-        // find.
-        let root = unique_command_test_dir("ci-packet-sarif-off");
-        std::fs::create_dir_all(&root).map_err(|err| err.to_string())?;
-        let (commands, _) = ci_packet::recorded_commands(&root, Default::default());
-        let _ = std::fs::remove_dir_all(&root);
-        assert!(
-            !commands.iter().any(|line| line.contains("sarif")),
-            "{commands:?}"
-        );
-        assert!(
-            commands
-                .iter()
-                .any(|line| line.contains("--format repo-badge-json")),
-            "{commands:?}"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn init_generated_github_workflow_names_cockpit_repair_commands() {
-        let packet = include_str!("commands/ci_packet.rs");
-        assert!(packet.contains(
-            "Safe next action: run `ripr first-action --root . --pr-guidance target/ripr/review/comments.json --out target/ripr/reports/first-useful-action.json --out-md target/ripr/reports/first-useful-action.md`"
-        ));
-        assert!(packet.contains(
-            "Safe next action: run `ripr pr-review front-panel --root . --pr-guidance target/ripr/review/comments.json --out target/ripr/reports/pr-review-front-panel.json --out-md target/ripr/reports/pr-review-front-panel.md`"
-        ));
-        assert!(
-            packet
-                .contains("println!(\"Regenerate command: `ripr {}`.\", regenerate.join(\" \"));")
-        );
-    }
-
-    #[test]
-    fn init_generated_github_workflow_groups_preview_languages_only_when_configured() {
-        // The preview-promotion packets read the typed language config
-        // (#2072), not the human "Enabled languages:" line, and disclose a
-        // config failure instead of claiming "none configured" (#2182
-        // review). The summary's own grouping reads the same enabled set
-        // (`output::ci_summary` tests pin it).
-        let packet = include_str!("commands/ci_packet.rs");
-        let packets = packet
-            .split("fn preview_promotion_packets")
-            .nth(1)
-            .unwrap_or_default();
-        assert!(packets.contains("crate::config::load_for_root(&self.root)"));
-        assert!(packets.contains("Reading the language configuration failed"));
-        assert!(packets.contains(
-            "No TypeScript or Python preview languages are configured; preview promotion packets were not generated."
-        ));
-    }
-
-    #[test]
-    fn init_generated_github_workflow_renders_the_summary_with_one_command() {
-        let workflow = generated_github_actions_workflow();
-        let summary = workflow_step(&workflow, "Add RIPR advisory summary");
-        assert!(summary.contains("        if: always()\n        continue-on-error: true\n"));
-        // #5409: the command reads the base ref and settings from the
-        // workflow env, so the step passes no flags.
-        assert!(
-            summary
-                .contains("          ripr reports ci-summary --root . >> \"$GITHUB_STEP_SUMMARY\""),
-            "{summary}"
-        );
-        assert!(!summary.contains("RIPR_BASE_REF"));
-        // #5236 review: when the install failed, the step still writes a
-        // summary that says so and where to look, instead of nothing.
-        assert!(summary.contains("          RIPR_INSTALL_OUTCOME: ${{ steps.install.outcome }}\n"));
-        let (guard, render) = summary
-            .split_once("          ripr reports ci-summary")
-            .unwrap_or_default();
-        assert!(guard.contains("if [ \"${RIPR_INSTALL_OUTCOME:-}\" != success ]; then"));
-        assert!(guard.contains("Next: open the Install ripr step log."));
-        // The guard only prints fixed text; the summary itself is rendered
-        // by the command, not by shell.
-        for retired in ["markdown_inline", "repo_relative", "jq ", "echo "] {
-            assert!(
-                !render.contains(retired),
-                "the summary step still carries `{retired}`"
-            );
-        }
-        assert!(!workflow.contains("markdown_inline()"));
-        // Every flag the step passes is one the command parses.
-        let options = super::ci_summary::parse_ci_summary_options(&[
-            "--root".to_string(),
-            ".".to_string(),
-            "--base-ref".to_string(),
-            "trunk".to_string(),
-            "--upload-sarif".to_string(),
-            String::new(),
-            "--gate-baseline".to_string(),
-            String::new(),
-            "--comment-mode".to_string(),
-            String::new(),
-        ]);
-        assert_eq!(
-            options.map(|options| options.base_ref),
-            Ok("trunk".to_string())
-        );
-        // With no flags, the settings come from the workflow env: the PR base
-        // first, then the repository default branch, and an explicit flag
-        // still wins.
-        let workflow_env = ci_packet::CiSettings {
-            base_ref: String::new(),
-            default_branch: "trunk".to_string(),
-            upload_sarif: "true".to_string(),
-            gate_baseline: ".ripr/gate-baseline.json".to_string(),
-            comment_mode: "inline".to_string(),
-            ..Default::default()
-        };
-        let from_env = super::ci_summary::parse_ci_summary_options_with(
-            &["--root".to_string(), ".".to_string()],
-            &workflow_env,
-        );
-        assert_eq!(
-            from_env.map(|options| (
-                options.base_ref,
-                options.upload_sarif,
-                options.gate_baseline,
-                options.comment_mode
-            )),
-            Ok((
-                "trunk".to_string(),
-                "true".to_string(),
-                ".ripr/gate-baseline.json".to_string(),
-                "inline".to_string()
-            ))
-        );
-        let pr_env = ci_packet::CiSettings {
-            base_ref: "release".to_string(),
-            ..workflow_env
-        };
-        let overridden = super::ci_summary::parse_ci_summary_options_with(
-            &["--comment-mode".to_string(), "off".to_string()],
-            &pr_env,
-        );
-        assert_eq!(
-            overridden.map(|options| (options.base_ref, options.comment_mode)),
-            Ok(("release".to_string(), "off".to_string()))
-        );
-        // #7368: with no base_ref/default_branch anywhere, the base stays
-        // empty so the summary renders its fail-closed "no base derivable"
-        // wording instead of inventing `origin/main`.
-        let bare = super::ci_summary::parse_ci_summary_options(&[]);
-        assert_eq!(bare.map(|options| options.base_ref), Ok(String::new()));
-    }
-
-    #[test]
-    fn init_generated_github_workflow_matches_smoke_fixture() -> Result<(), String> {
-        use super::init_workflow::workflow_install_version;
-
-        let workflow = generated_github_actions_workflow();
-        let fixture = generated_workflow_smoke_fixture();
-        // The analysis steps run inside `ripr reports ci-packet` (#4696). Its
-        // own tests pin every command line a pull request run records and
-        // each step's continue-on-error and always() semantics; this test
-        // pins what is left in YAML and that the two meet.
-        let (packet, failed) = ci_packet::recorded_full_packet()?;
-        assert!(failed.is_empty(), "{failed:?}");
-        let packet_source = include_str!("commands/ci_packet.rs");
-        let surface = format!("{workflow}\n{packet}\n{packet_source}");
-
-        // The DX bar from #5409: a workflow an adopter can read in one sitting.
-        let line_count = workflow.lines().count();
-        assert!(
-            line_count <= 216,
-            "generated workflow is {line_count} lines; #5409 set 150, the summary comment step took it to 165, #4452 added step env bindings, #11145 added the failed-SARIF-upload explanation, #11753 added the label-event job condition, #11205 added the optional pilot-timeout binding, and #6245 added the Windows x64 zip route and fail-closed archive checks to the install step"
-        );
-
-        assert!(workflow.contains("RIPR_UPLOAD_SARIF: \"true\""));
-        // The install downloads the prebuilt release binary instead of
-        // compiling ripr, so the job sets up no Rust toolchain or cargo
-        // cache of its own.
-        assert!(!workflow.contains("Swatinem/rust-cache"));
-        assert!(!workflow.contains("dtolnay/rust-toolchain"));
-        assert!(workflow.contains("RIPR_GATE_MODE: ${{ vars.RIPR_GATE_MODE || '' }}"));
-        assert!(workflow.contains("actions/upload-artifact@v7"));
-        assert!(workflow.contains("github/codeql-action/upload-sarif@v4"));
-        assert_contains_all(&packet, "command", fixture.commands);
-        assert!(packet_source.contains("\"preview-promote\","));
-        assert_contains_all(&surface, "artifact path", fixture.artifact_paths);
-
-        // Workflow hardening: the job token is not persisted into the
-        // checkout that PR-controlled code runs in.
-        assert!(
-            workflow.contains("          fetch-depth: 0\n          persist-credentials: false #")
-        );
-        // Checked-in files under target/ripr and target/ci are removed before
-        // any RIPR step, so gate inputs read "when present" come only from
-        // this run. The analysis cache is restored outside the checkout, so
-        // the cleanup cannot discard it and the restore cannot land a file
-        // the cleanup was meant to remove.
-        let cleanup = workflow_step(&workflow, "Remove checked-in RIPR artifacts");
-        assert!(cleanup.contains("run: rm -rf target/ripr target/ci"));
-        let install = workflow_step(&workflow, "Install ripr");
-        assert!(
-            install.contains(r#"echo "RIPR_CACHE_DIR=$RUNNER_TEMP/ripr-cache" >> "$GITHUB_ENV""#)
-        );
-        let cache = workflow
-            .split("\n\n")
-            .find(|block| {
-                block.contains(
-                    "      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0",
-                )
-            })
-            .unwrap_or_default();
-        assert!(cache.contains("          path: ${{ runner.temp }}/ripr-cache\n"));
-        // The job token has write scopes, so the action is pinned to a SHA.
-        assert!(!workflow.contains("actions/cache@v"));
-        // #5208: the cache key pins the installed version — the generator
-        // itself when released, the latest release when unreleased.
-        assert!(cache.contains(&format!(
-            "          key: ripr-cache-{}-${{{{ runner.os }}}}-",
-            workflow_install_version(env!("CARGO_PKG_VERSION"))
-        )));
-        let cache_at = workflow
-            .find("      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9")
-            .unwrap_or(usize::MAX);
-        let install_at = workflow.find("      - name: Install ripr").unwrap_or(0);
-        let run_at = workflow.find("      - name: Run RIPR\n").unwrap_or(0);
-        assert!(
-            install_at < cache_at && cache_at < run_at,
-            "the cache restores after the install sets RIPR_CACHE_DIR and before the first analysis"
-        );
-        assert_step_before(
-            &workflow,
-            "Remove checked-in RIPR artifacts",
-            "Install ripr",
-        );
-        assert_step_before(&workflow, "Remove checked-in RIPR artifacts", "Run RIPR");
-        // #5409: the bot-author filter and the CR/LF folding of printed
-        // messages live in `output::pr_inline_comment_github`, whose tests pin
-        // them; the steps hand ripr the API pages and replay its requests.
-        let capture = workflow_step(&workflow, "Capture existing RIPR inline comments");
-        assert!(capture.contains("| ripr pr-comments existing --root . --raw -"));
-        let publish = workflow_step(&workflow, "Publish RIPR inline comments");
-        assert!(publish.contains("done < target/ripr/review/publish/requests.tsv"));
-        // The conversation comment is on by default, but never for a fork or
-        // Dependabot head, whose token cannot write, and it stays advisory.
-        let summary = workflow_step(&workflow, "Publish RIPR summary comment");
-        assert!(summary.contains("env.RIPR_SUMMARY_COMMENT != 'false'"));
-        assert!(
-            summary.contains("github.event.pull_request.head.repo.full_name == github.repository")
-        );
-        assert!(summary.contains("github.actor != 'dependabot[bot]'"));
-        assert!(summary.contains("continue-on-error: true"));
-        assert!(summary.contains("| ripr pr-comments summary --root . --raw -"));
-        assert!(summary.contains("PR_NUMBER: ${{ github.event.pull_request.number }}"));
-        assert!(summary.contains("PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}"));
-        assert!(summary.contains("REPO: ${{ github.repository }}"));
-        assert!(summary.contains("--pull-request \"$PR_NUMBER\" --head-sha \"$PR_HEAD_SHA\""));
-        assert!(summary.contains("done < target/ripr/review/summary/summary.tsv"));
-        assert_step_before(&workflow, "Run RIPR", "Publish RIPR summary comment");
-
-        let run = workflow_step(&workflow, "Run RIPR");
-        assert_eq!(
-            run, "      - name: Run RIPR\n        run: ripr reports ci-packet --root .",
-            "the packet step has no condition or continue-on-error: a required \
-             step's failure must fail the job"
-        );
-        assert_step_before(
-            &workflow,
-            "Capture existing RIPR inline comments",
-            "Run RIPR",
-        );
-        assert_step_before(&workflow, "Run RIPR", "Publish RIPR inline comments");
-        assert_step_before(&workflow, "Run RIPR", "Add RIPR advisory summary");
-
-        let existing_comments = workflow_step(&workflow, "Capture existing RIPR inline comments");
-        assert!(existing_comments.contains("env.RIPR_COMMENT_MODE != 'off'"));
-        assert!(existing_comments.contains("GH_TOKEN: ${{ github.token }}"));
-        assert!(existing_comments.contains("gh api --paginate --slurp"));
-        assert!(existing_comments.contains("PR_NUMBER: ${{ github.event.pull_request.number }}"));
-        assert!(
-            existing_comments.contains("PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}")
-        );
-        assert!(existing_comments.contains("REPO: ${{ github.repository }}"));
-        assert!(existing_comments.contains("pulls/$PR_NUMBER/comments"));
-        // The command's default output is the file the packet's plan reads.
-        assert!(include_str!("commands/pr_comments_github.rs").contains(
-            "const DEFAULT_EXISTING_OUT: &str = \"target/ripr/review/existing-comments.json\";"
-        ));
-        // The capture runs before the guidance exists, so it cannot wait on it.
-        assert!(!existing_comments.contains("hashFiles"));
-
-        let publish_comments = workflow_step(&workflow, "Publish RIPR inline comments");
-        assert!(publish_comments.contains("env.RIPR_COMMENT_MODE == 'inline'"));
-        assert!(
-            publish_comments.contains("hashFiles('target/ripr/review/comment-publish-plan.json')")
-        );
-        assert!(publish_comments.contains("PR_NUMBER: ${{ github.event.pull_request.number }}"));
-        assert!(
-            publish_comments.contains("PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}")
-        );
-        assert!(publish_comments.contains("REPO: ${{ github.repository }}"));
-        assert!(publish_comments.contains("--head-sha \"$PR_HEAD_SHA\""));
-        assert!(publish_comments.contains(
-            "gh api --method \"$method\" \"repos/$REPO/$endpoint\" --input \"$request\""
-        ));
-
-        // The packet writes the plan the publish step reads, and the comment
-        // capture writes the file the plan reads.
-        assert!(packet.contains(
-            "--existing-comments target/ripr/review/existing-comments.json --token-available --write-permission"
-        ));
-        assert!(packet.contains("--out target/ripr/review/comment-publish-plan.json"));
-        // Dependabot runs get a read-only token whatever the permissions say.
-        assert!(packet_source.contains(
-            "settings.actor == \"dependabot[bot]\" || settings.pr_author == \"dependabot[bot]\""
-        ));
-        assert!(packet_source.contains("\"--no-write-permission\""));
-        // first-pr checks the review cards were built for its base; the
-        // cards use the PR's base, so first-pr must too (F60-8).
-        assert!(packet.contains("ripr review-comments --root . --base origin/main --head HEAD"));
-        assert!(packet.contains("ripr first-pr --root . --base origin/main --head HEAD"));
-        assert!(packet_source.contains("\"/top_actionable_seams/0/seam_id\""));
-
-        let artifact_upload = workflow_step(&workflow, "Upload RIPR report artifacts");
-        assert!(artifact_upload.contains("if-no-files-found: ignore"));
-        for path in ["            target/ripr\n", "            target/ci\n"] {
-            assert!(
-                artifact_upload.contains(path),
-                "artifact upload must include {path}"
-            );
-        }
-
-        for step in fixture.yaml_advisory_steps {
-            let block = workflow_step(&workflow, step);
-            assert!(
-                block.contains("continue-on-error: true"),
-                "`{step}` must remain advisory/non-blocking"
-            );
-        }
-        for step in ["Upload RIPR diff findings", "Upload RIPR repo seams"] {
-            assert!(
-                workflow_step(&workflow, step).contains("env.RIPR_UPLOAD_SARIF == 'true'"),
-                "`{step}` must stay gated by RIPR_UPLOAD_SARIF"
-            );
-        }
-        // #11145: `continue-on-error` turns a rejected upload (private
-        // repository without Code Security, code scanning off, read-only fork
-        // token) into a green step. The explanation fires on the upload
-        // steps' own outcome, so it names both ids, names the fix, and does
-        // not fire when no upload ran.
-        let upload_ids = [
-            ("Upload RIPR diff findings", "id: sarif_findings"),
-            ("Upload RIPR repo seams", "id: sarif_seams"),
-        ];
-        for (step, id) in upload_ids {
-            assert!(
-                workflow_step(&workflow, step).contains(id),
-                "`{step}` needs `{id}`"
-            );
-        }
-        let explain = workflow_step(&workflow, "Explain failed SARIF upload");
-        assert!(
-            explain.contains("steps.sarif_findings.outcome == 'failure'")
-                && explain.contains("steps.sarif_seams.outcome == 'failure'"),
-            "{explain}"
-        );
-        assert!(explain.contains("always()"), "{explain}");
-        assert!(explain.contains("continue-on-error: true"), "{explain}");
-        assert!(
-            explain.contains("set RIPR_UPLOAD_SARIF to false")
-                && explain.contains("GitHub Code Security"),
-            "{explain}"
-        );
-        // Failure only: the whole `if:` is exactly this condition, so no
-        // success/skipped/`!=` branch can be added without failing here. The
-        // behavior (failure runs it; success, skipped, cancelled do not) is
-        // pinned by `explain_failed_sarif_upload_condition_follows_the_upload_outcomes`.
-        assert!(
-            explain.contains(
-                "if: always() && (steps.sarif_findings.outcome == 'failure' || steps.sarif_seams.outcome == 'failure')\n"
-            ),
-            "{explain}"
-        );
-        assert!(
-            explain.contains("Usual causes include")
-                && explain.contains("log of the failed upload step"),
-            "the warning must hedge the cause and point at the failed step's log: {explain}"
-        );
-        // The SARIF renders stay gated by RIPR_UPLOAD_SARIF inside the packet.
-        assert!(packet.contains("--format sarif"));
-        assert!(packet.contains("--format repo-sarif"));
-        assert!(packet_source.contains("let sarif = self.settings.upload_sarif == \"true\";"));
-
-        let artifact_check = packet_source
-            .split("fn check_advisory_artifacts")
-            .nth(1)
-            .unwrap_or_default();
-        assert!(artifact_check.contains("::warning::"));
-        assert!(artifact_check.contains("{GATE_DECISION} (RIPR_GATE_MODE is set)"));
-        assert!(packet_source.contains("No RIPR PR review front-panel inputs were available."));
-        assert!(packet_source.contains("No RIPR report-packet index inputs were available."));
-
-        // #3906 (F60-1): before and after would both be this HEAD, so verify
-        // has no movement to compare and exits 2 on every run. CI writes the
-        // before side only; the repair's after phase writes the rest where
-        // the test edit happens.
-        for forbidden in fixture.forbidden_fragments {
-            assert!(
-                !workflow.contains(forbidden) && !packet.contains(forbidden),
-                "generated workflow must not enable `{forbidden}` by default"
-            );
-        }
-        assert!(!packet.contains("ripr agent verify"));
-        Ok(())
-    }
-
-    #[test]
-    fn init_ci_github_writes_workflow_and_preserves_existing_config() -> Result<(), String> {
-        let dir = unique_command_test_dir("init-ci");
-        std::fs::create_dir_all(&dir).map_err(|err| format!("create temp dir: {err}"))?;
-        let config = dir.join(CONFIG_FILE_NAME);
-        std::fs::write(&config, "# existing policy\n")
-            .map_err(|err| format!("write existing config: {err}"))?;
-
-        init(&args(&[
-            "--root",
-            &dir.display().to_string(),
-            "--ci",
-            "github",
-        ]))?;
-
-        let config_text =
-            std::fs::read_to_string(&config).map_err(|err| format!("read config: {err}"))?;
-        let workflow_path = dir.join(".github/workflows/ripr.yml");
-        let workflow = std::fs::read_to_string(&workflow_path)
-            .map_err(|err| format!("read workflow: {err}"))?;
-        assert_eq!(config_text, "# existing policy\n");
-        assert!(workflow.contains("RIPR advisory reports"));
-        assert!(workflow.contains("continue-on-error: true"));
-        assert!(workflow.contains("actions/upload-artifact@v7"));
-        let _ = std::fs::remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[test]
-    fn init_ci_github_refuses_existing_workflow_without_force() -> Result<(), String> {
-        let dir = unique_command_test_dir("init-ci-existing");
-        let workflow_dir = dir.join(".github/workflows");
-        std::fs::create_dir_all(&workflow_dir)
-            .map_err(|err| format!("create workflow dir: {err}"))?;
-        let workflow = workflow_dir.join("ripr.yml");
-        std::fs::write(&workflow, "name: Existing\n")
-            .map_err(|err| format!("write existing workflow: {err}"))?;
-
-        let result = init(&args(&[
-            "--root",
-            &dir.display().to_string(),
-            "--ci",
-            "github",
-        ]));
-        assert!(matches!(result, Err(message) if message.contains("already exists")));
-        assert!(!dir.join(CONFIG_FILE_NAME).exists());
-        let _ = std::fs::remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn init_force_replaces_symlink_without_clobbering_target() -> Result<(), String> {
-        // #2101: a pre-placed ripr.toml symlink plus --force must not
-        // clobber the symlink target; the link itself is replaced by a
-        // regular config file.
-        let dir = unique_command_test_dir("init-force-symlink");
-        std::fs::create_dir_all(&dir).map_err(|err| format!("create temp dir: {err}"))?;
-        let target = dir.join("target.txt");
-        std::fs::write(&target, "do not clobber\n")
-            .map_err(|err| format!("write target: {err}"))?;
-        let config = dir.join(CONFIG_FILE_NAME);
-        std::os::unix::fs::symlink(&target, &config)
-            .map_err(|err| format!("plant symlink: {err}"))?;
-
-        init(&args(&["--root", &dir.display().to_string(), "--force"]))?;
-
-        let target_text =
-            std::fs::read_to_string(&target).map_err(|err| format!("read target: {err}"))?;
-        assert_eq!(target_text, "do not clobber\n");
-        let metadata =
-            std::fs::symlink_metadata(&config).map_err(|err| format!("stat config: {err}"))?;
-        assert!(metadata.file_type().is_file());
-        let config_text =
-            std::fs::read_to_string(&config).map_err(|err| format!("read config: {err}"))?;
-        assert!(config_text.contains("[analysis]"));
-        let _ = std::fs::remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[test]
-    fn explain_requires_selector() {
-        assert_eq!(
-            explain(&args(&[])),
-            Err("missing finding selector; pass a finding id (e.g. `probe:src_lib.rs:error_path:abc123`) or `file:line`. Run `ripr check --json` to list finding ids".to_string())
-        );
-    }
-
-    /// The regression this guards is not a missing suggestion but a missing
-    /// *error*: the positional-selector arm accepted any token, so a mistyped
-    /// flag became the finding selector and `explain` ran a full analysis
-    /// against `--fromm` as if it were a finding id. A flag-shaped token must
-    /// be rejected as a flag, with the suggestion the parser now routes to.
-    #[test]
-    fn explain_suggests_the_nearest_flag_instead_of_taking_a_typo_as_the_selector() {
-        assert_eq!(
-            explain(&args(&["--fromm", "artifact.json"])),
-            Err(
-                "unknown explain argument \"--fromm\". Did you mean `--from`? \
-                 Run `ripr explain --help`."
-                    .to_string()
-            )
-        );
-    }
-
-    /// A `file:line` selector may legitimately begin with `-`, because
-    /// `app/selector.rs` splits on the last `:` and accepts any path. Guarding
-    /// the positional arm on the `-` prefix alone would reject
-    /// `-generated.rs:42`, a previously usable selector, with no `--`
-    /// end-of-options escape to recover it. The token must reach selector
-    /// handling, while a genuine typo still gets the suggestion.
-    ///
-    /// The selector is explained against an empty `--diff` so the test never
-    /// analyzes the host checkout's diff against its default branch, which on
-    /// a PR with a large Rust diff took over thirty minutes.
-    #[test]
-    fn explain_keeps_dash_prefixed_file_line_selectors() -> Result<(), String> {
-        let dir =
-            std::env::temp_dir().join(format!("ripr-explain-dash-selector-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).map_err(|error| format!("create {dir:?}: {error}"))?;
-        let diff = dir.join("empty.diff");
-        std::fs::write(&diff, "").map_err(|error| format!("write {diff:?}: {error}"))?;
-        let diff_arg = diff.to_string_lossy().into_owned();
-        let unknown_argument_error =
-            "unknown explain argument \"-generated.rs:42\". Run `ripr explain --help`.";
-        let result = explain(&args(&["--diff", &diff_arg, "-generated.rs:42"]));
-        let _ = std::fs::remove_dir_all(&dir);
-        assert_ne!(
-            result,
-            Err(unknown_argument_error.to_string()),
-            "a dash-prefixed file:line selector must not be treated as a flag"
-        );
-        assert!(
-            !matches!(&result, Err(message) if message.contains("unknown explain argument")),
-            "unexpected unknown-argument rejection: {result:?}"
-        );
-
-        assert_eq!(
-            explain(&args(&["--fromm", "artifact.json"])),
-            Err(
-                "unknown explain argument \"--fromm\". Did you mean `--from`? \
-                 Run `ripr explain --help`."
-                    .to_string()
-            )
-        );
-        Ok(())
-    }
-
-    /// Also pins that the `!value.starts_with('-')` guard on the positional
-    /// arm did not cost `explain` its selector: `probe:...` is still accepted
-    /// there, so the rejected token is the trailing `"extra"`. Were the guard
-    /// wrong, this error would name `probe:...` instead.
-    #[test]
-    fn explain_rejects_unexpected_argument_after_selector() {
-        assert_eq!(
-            explain(&args(&["probe:src_lib_rs:10:return_value", "extra"])),
-            Err("unknown explain argument \"extra\". Run `ripr explain --help`.".to_string())
-        );
-    }
-
-    #[test]
-    fn explain_requires_values_for_value_flags() {
-        assert_eq!(
-            explain(&args(&["--root"])),
-            Err("missing value for --root; pass a value right after it".to_string())
-        );
-        assert_eq!(
-            explain(&args(&["--base"])),
-            Err("missing value for --base; pass a value right after it".to_string())
-        );
-        assert_eq!(
-            explain(&args(&["--diff"])),
-            Err("missing value for --diff; pass a value right after it".to_string())
-        );
-        assert_eq!(
-            explain(&args(&["--perl-facts"])),
-            Err("missing value for --perl-facts; pass a value right after it".to_string())
-        );
-        assert_eq!(
-            explain(&args(&["--suppression-policy"])),
-            Err("missing value for --suppression-policy; pass a value right after it".to_string())
-        );
-    }
-
-    /// #4319: the synopsis reads `[--base REV|--diff PATH]` — alternatives —
-    /// but the loader gives `--diff` precedence and never validates `--base`
-    /// beside it, so both flags on one command line silently analyzed the
-    /// diff while appearing to assert the base. The conflict must fail at
-    /// parse time (before any pipeline run), in either flag order, and before
-    /// the selector requirement. Message pinned verbatim.
-    #[test]
-    fn explain_rejects_base_and_diff_together_at_parse_time() {
-        let expected = Err(
-            "explain --base cannot be combined with --diff: --base and --diff are alternative diff sources; pass one"
-                .to_string(),
-        );
-        assert_eq!(
-            explain(&args(&[
-                "--diff",
-                "sample.diff",
-                "--base",
-                "refs/heads/nope",
-                "probe:src_lib.rs:error_path:abcd",
-            ])),
-            expected
-        );
-        assert_eq!(
-            explain(&args(&[
-                "--base",
-                "refs/heads/nope",
-                "--diff",
-                "sample.diff"
-            ])),
-            expected,
-            "the conflict must not depend on flag order or selector presence"
-        );
-    }
-
-    /// `--from` scope flags are assertions verified against the recording
-    /// (RIPR-SPEC-0140, `app/check_artifact.rs::verify_scope_assertions`),
-    /// not alternative diff sources, so the fresh-run conflict must not fire
-    /// on the reuse path. The parse proceeds past the gate and fails later,
-    /// on the missing artifact — never with the conflict message.
-    #[test]
-    fn explain_keeps_base_and_diff_as_from_artifact_assertions() {
-        let result = explain(&args(&[
-            "--from",
-            "does-not-exist.json",
-            "--diff",
-            "sample.diff",
-            "--base",
-            "refs/heads/nope",
-            "probe:src_lib.rs:error_path:abcd",
-        ]));
-        assert!(
-            !matches!(&result, Err(message) if message.contains("cannot be combined with --diff")),
-            "`--from` + `--base` + `--diff` is the reuse-verification path, not a diff-source conflict: {result:?}"
-        );
-    }
-
-    pub(super) fn outcome_before_json() -> &'static str {
-        r#"{
-  "schema_version": "0.2",
-  "scope": "repo",
-  "seams": [
-    {
-      "seam_id": "seam-a",
-      "kind": "predicate_boundary",
-      "file": "src/pricing.rs",
-      "line": 42,
-      "grip_class": "weakly_gripped",
-      "related_tests": [
-        {"oracle_kind": "exact_value", "oracle_strength": "weak"}
-      ],
-      "observed_values": ["50"],
-      "missing_discriminators": [
-        {"value": "threshold equality", "reason": "not observed"}
-      ]
-    }
-  ]
-}"#
-    }
-
-    pub(super) fn outcome_after_json() -> &'static str {
-        r#"{
-  "schema_version": "0.2",
-  "scope": "repo",
-  "seams": [
-    {
-      "seam_id": "seam-a",
-      "kind": "predicate_boundary",
-      "file": "src/pricing.rs",
-      "line": 42,
-      "grip_class": "strongly_gripped",
-      "related_tests": [
-        {"oracle_kind": "exact_value", "oracle_strength": "strong"}
-      ],
-      "observed_values": ["50", "100"],
-      "missing_discriminators": []
-    }
-  ]
-}"#
-    }
-
-    fn calibration_repo_json() -> &'static str {
-        r#"{
-  "schema_version": "0.2",
-  "scope": "repo",
-  "seams": [
-    {
-      "seam_id": "seam-a",
-      "kind": "predicate_boundary",
-      "file": "src/pricing.rs",
-      "line": 42,
-      "grip_class": "weakly_gripped",
-      "related_tests": [],
-      "observed_values": [],
-      "missing_discriminators": []
-    }
-  ]
-}"#
-    }
-
-    fn calibration_mutants_json() -> &'static str {
-        r#"[{"id":"m1","seam_id":"seam-a","outcome":"missed","operator":"replace"}]"#
-    }
-}
+mod tests;

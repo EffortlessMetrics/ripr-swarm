@@ -66,6 +66,23 @@ pub(crate) fn is_working_tree_read(output: &crate::app::CheckOutput) -> bool {
         .is_some_and(|revisions| revisions.working_tree)
 }
 
+/// `true` when a committed-history run compared `HEAD` with a base that
+/// already contains it: the merge base the diff started from is `HEAD`
+/// itself while the base tip is another commit. The range is then empty by
+/// construction (a branch that is behind its base, or already merged into
+/// it), which is a different cause from "no file in a language ripr
+/// analyzes". A working-tree read is excluded: its diff ends at the tree, not
+/// at `HEAD`. Unresolved commits never establish it: an unknown base tip is
+/// not evidence that the base is ahead (a base that is `HEAD` itself, whose
+/// tip probe failed, also has `HEAD` as its merge base).
+pub(crate) fn head_is_contained_in_base(revisions: &AnalyzedRevisions) -> bool {
+    !revisions.working_tree
+        && revisions.base_commit.is_some()
+        && revisions.merge_base_commit.is_some()
+        && revisions.merge_base_commit == revisions.head_commit
+        && revisions.base_commit != revisions.head_commit
+}
+
 /// Names at most three paths, then `and N more`, after `display` escapes
 /// each one for its surface.
 pub(crate) fn name_paths(paths: &[String], display: impl Fn(&str) -> String) -> String {
@@ -143,49 +160,4 @@ pub(crate) fn committed_history_ignored_message(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn revisions(working_tree: bool) -> AnalyzedRevisions {
-        AnalyzedRevisions {
-            base_ref: "origin/main".to_string(),
-            base_commit: Some("1a2b3c4d5e6f".to_string()),
-            merge_base_commit: None,
-            loaded_diff_origin: None,
-            head_commit: Some("5d6e7f8a9b0c".to_string()),
-            working_tree,
-        }
-    }
-
-    #[test]
-    fn labels_name_ref_short_commits_and_the_head_source() {
-        assert_eq!(base_label(&revisions(false)), "origin/main 1a2b3c4");
-        assert_eq!(head_label(&revisions(false)), "HEAD 5d6e7f8");
-        assert_eq!(
-            head_label(&revisions(true)),
-            "working tree (uncommitted changes on HEAD 5d6e7f8)"
-        );
-        assert_eq!(head_source(&revisions(false)), "commit");
-        assert_eq!(head_source(&revisions(true)), "working_tree");
-    }
-
-    #[test]
-    fn labels_disclose_a_distinct_merge_base_and_unresolved_commits() {
-        let mut moved = revisions(false);
-        moved.merge_base_commit = Some("9f8e7d6c5b4a".to_string());
-        assert_eq!(
-            base_label(&moved),
-            "origin/main 1a2b3c4 (diff from merge base 9f8e7d6)"
-        );
-        let unresolved = AnalyzedRevisions {
-            base_ref: "main".to_string(),
-            working_tree: true,
-            ..AnalyzedRevisions::default()
-        };
-        assert_eq!(base_label(&unresolved), "main (commit unresolved)");
-        assert_eq!(
-            head_label(&unresolved),
-            "working tree (uncommitted changes; HEAD commit unresolved)"
-        );
-    }
-}
+mod tests;

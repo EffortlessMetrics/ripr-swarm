@@ -38,6 +38,13 @@
         "observe": {"state":"no","confidence":"low","summary":"Strongest extracted oracle kind: `unknown` (rank 0)"},
         "discriminate": {"state":"no","confidence":"low","summary":"TypeScript preview adapter found no strong discriminator; use `toBe` / `toEqual` / `toStrictEqual` to escalate. TypeScript `toThrow` forms remain broad error evidence until payload inspection lands."}
        },
+      "evidence_stages": [
+        {"stage":"reach","state":"no","confidence":"low","basis":[{"code":"no_related_test","summary":"no related test reaches the changed owner"}]},
+        {"stage":"infect","state":"unknown","confidence":"low"},
+        {"stage":"propagate","state":"unknown","confidence":"low"},
+        {"stage":"observe","state":"no","confidence":"low"},
+        {"stage":"discriminate","state":"no","confidence":"low"}
+      ],
       "evidence_path": ["reach no: 0 related test(s) found for owner `save`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation no: Strongest extracted oracle kind: `unknown` (rank 0)", "discriminator no: TypeScript preview adapter found no strong discriminator; use `toBe` / `toEqual` / `toStrictEqual` to escalate. TypeScript `toThrow` forms remain broad error evidence until payload inspection lands.", "local flow reaches returned value: return value.trim(); (line 7)"],
       "flow_sinks": [
         {"kind":"return_value","text":"return value.trim();","line":7}
@@ -134,9 +141,9 @@
       "confidence_basis": [
         {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (TypeScript)"},
         {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
-        {"code": "no_related_test", "summary": "no related test reaches the changed owner"}
+        {"code": "heuristic_related_test_only", "summary": "the related-test link is heuristic only"}
       ],
-      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; no related test reaches the changed owner. Preview score, not on the same scale as Rust confidence.",
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; the related-test link is heuristic only. Preview score, not on the same scale as Rust confidence.",
       "probe": {
         "id": "probe:src_dispatch.ts:typescript_preview:dd0f8848",
         "family": "side_effect",
@@ -153,6 +160,13 @@
         "observe": {"state":"weak","confidence":"low","summary":"Strongest extracted oracle kind: `smoke_only` (rank 2)"},
         "discriminate": {"state":"weak","confidence":"low","summary":"TypeScript preview adapter found no strong discriminator; use `toBe` / `toEqual` / `toStrictEqual` to escalate. TypeScript `toThrow` forms remain broad error evidence until payload inspection lands."}
        },
+      "evidence_stages": [
+        {"stage":"reach","state":"weak","confidence":"low","basis":[{"code":"heuristic_related_test_only","summary":"the related-test link is heuristic only"}]},
+        {"stage":"infect","state":"unknown","confidence":"low"},
+        {"stage":"propagate","state":"unknown","confidence":"low"},
+        {"stage":"observe","state":"weak","confidence":"low"},
+        {"stage":"discriminate","state":"weak","confidence":"low"}
+      ],
       "evidence_path": ["reach weak: 1 related test(s) found for owner `dispatch`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation weak: Strongest extracted oracle kind: `smoke_only` (rank 2)", "discriminator weak: TypeScript preview adapter found no strong discriminator; use `toBe` / `toEqual` / `toStrictEqual` to escalate. TypeScript `toThrow` forms remain broad error evidence until payload inspection lands.", "related test tests/dispatch.test.ts:1 dispatch smoke uses smoke only oracle: expect(...).toBeTruthy(...)"],
       "flow_sinks": [
       ],
@@ -241,8 +255,8 @@
         "why_not_actionable": "static limit `dynamic_dispatch` prevents bounded TypeScript repair guidance"
       },
       "stop_reasons": [],
-      "oracle_kind": "smoke_only",
-      "oracle_strength": "smoke",
+      "oracle_kind": "unknown",
+      "oracle_strength": "none",
       "recommended_next_step": "TypeScript preview advisory: static limit `dynamic_dispatch`; Repair route: inspect the concrete dispatch key or add analyzer support for explicit dispatch-map resolution before issuing a repair packet.; no actionable repair packet is emitted.",
       "suggested_next_action": "TypeScript preview advisory: static limit `dynamic_dispatch`; Repair route: inspect the concrete dispatch key or add analyzer support for explicit dispatch-map resolution before issuing a repair packet.; no actionable repair packet is emitted.",
       "language": "typescript",
@@ -253,15 +267,16 @@
     },
     {
       "id": "probe:src_label.jsx:typescript_preview:a7ceb842",
+      "canonical_gap_id": "gap:typescript:typescript_preview:a7ceb842",
       "classification": "weakly_exposed",
       "severity": "warning",
       "confidence": 0.40,
       "confidence_basis": [
         {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (JavaScript)"},
         {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
-        {"code": "no_related_test", "summary": "no related test reaches the changed owner"}
+        {"code": "heuristic_related_test_only", "summary": "the related-test link is heuristic only"}
       ],
-      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (JavaScript); syntax-first, no type or import resolution; no related test reaches the changed owner. Preview score, not on the same scale as Rust confidence.",
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (JavaScript); syntax-first, no type or import resolution; the related-test link is heuristic only. Preview score, not on the same scale as Rust confidence.",
       "probe": {
         "id": "probe:src_label.jsx:typescript_preview:a7ceb842",
         "family": "return_value",
@@ -278,6 +293,13 @@
         "observe": {"state":"weak","confidence":"low","summary":"Strongest extracted oracle kind: `smoke_only` (rank 2)"},
         "discriminate": {"state":"weak","confidence":"low","summary":"TypeScript preview adapter found no strong discriminator; use `toBe` / `toEqual` / `toStrictEqual` to escalate. TypeScript `toThrow` forms remain broad error evidence until payload inspection lands."}
        },
+      "evidence_stages": [
+        {"stage":"reach","state":"weak","confidence":"low","basis":[{"code":"heuristic_related_test_only","summary":"the related-test link is heuristic only"}]},
+        {"stage":"infect","state":"unknown","confidence":"low"},
+        {"stage":"propagate","state":"unknown","confidence":"low"},
+        {"stage":"observe","state":"weak","confidence":"low"},
+        {"stage":"discriminate","state":"weak","confidence":"low"}
+      ],
       "evidence_path": ["reach weak: 1 related test(s) found for owner `LabelView`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation weak: Strongest extracted oracle kind: `smoke_only` (rank 2)", "discriminator weak: TypeScript preview adapter found no strong discriminator; use `toBe` / `toEqual` / `toStrictEqual` to escalate. TypeScript `toThrow` forms remain broad error evidence until payload inspection lands.", "local flow reaches returned value: return normalizeLabel(props.label); (line 3)", "related test tests/label.test.jsx:1 LabelView smoke uses smoke only oracle: expect(...).toBeTruthy(...)"],
       "flow_sinks": [
         {"kind":"return_value","text":"return normalizeLabel(props.label);","line":3}
@@ -367,8 +389,8 @@
         "why_not_actionable": "static limit `missing_import_graph` prevents bounded TypeScript repair guidance"
       },
       "stop_reasons": [],
-      "oracle_kind": "smoke_only",
-      "oracle_strength": "smoke",
+      "oracle_kind": "unknown",
+      "oracle_strength": "none",
       "recommended_next_step": "TypeScript preview advisory: static limit `missing_import_graph`; Repair route: add import graph support or inspect the imported implementation before issuing a repair packet.; no actionable repair packet is emitted.",
       "suggested_next_action": "TypeScript preview advisory: static limit `missing_import_graph`; Repair route: add import graph support or inspect the imported implementation before issuing a repair packet.; no actionable repair packet is emitted.",
       "language": "javascript",
@@ -379,15 +401,16 @@
     },
     {
       "id": "probe:src_proxy.js:typescript_preview:1bd78c56",
+      "canonical_gap_id": "gap:typescript:typescript_preview:1bd78c56",
       "classification": "weakly_exposed",
       "severity": "warning",
       "confidence": 0.40,
       "confidence_basis": [
         {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (JavaScript)"},
         {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
-        {"code": "no_related_test", "summary": "no related test reaches the changed owner"}
+        {"code": "heuristic_related_test_only", "summary": "the related-test link is heuristic only"}
       ],
-      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (JavaScript); syntax-first, no type or import resolution; no related test reaches the changed owner. Preview score, not on the same scale as Rust confidence.",
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (JavaScript); syntax-first, no type or import resolution; the related-test link is heuristic only. Preview score, not on the same scale as Rust confidence.",
       "probe": {
         "id": "probe:src_proxy.js:typescript_preview:1bd78c56",
         "family": "return_value",
@@ -404,6 +427,13 @@
         "observe": {"state":"weak","confidence":"low","summary":"Strongest extracted oracle kind: `smoke_only` (rank 2)"},
         "discriminate": {"state":"weak","confidence":"low","summary":"TypeScript preview adapter found no strong discriminator; use `toBe` / `toEqual` / `toStrictEqual` to escalate. TypeScript `toThrow` forms remain broad error evidence until payload inspection lands."}
        },
+      "evidence_stages": [
+        {"stage":"reach","state":"weak","confidence":"low","basis":[{"code":"heuristic_related_test_only","summary":"the related-test link is heuristic only"}]},
+        {"stage":"infect","state":"unknown","confidence":"low"},
+        {"stage":"propagate","state":"unknown","confidence":"low"},
+        {"stage":"observe","state":"weak","confidence":"low"},
+        {"stage":"discriminate","state":"weak","confidence":"low"}
+      ],
       "evidence_path": ["reach weak: 1 related test(s) found for owner `wrap`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation weak: Strongest extracted oracle kind: `smoke_only` (rank 2)", "discriminator weak: TypeScript preview adapter found no strong discriminator; use `toBe` / `toEqual` / `toStrictEqual` to escalate. TypeScript `toThrow` forms remain broad error evidence until payload inspection lands.", "local flow reaches returned value: return new Proxy(target, handler); (line 2)", "related test tests/proxy.test.js:1 wrap smoke uses smoke only oracle: expect(...).toBeTruthy(...)"],
       "flow_sinks": [
         {"kind":"return_value","text":"return new Proxy(target, handler);","line":2}
@@ -493,8 +523,8 @@
         "why_not_actionable": "static limit `metaprogramming` prevents bounded TypeScript repair guidance"
       },
       "stop_reasons": [],
-      "oracle_kind": "smoke_only",
-      "oracle_strength": "smoke",
+      "oracle_kind": "unknown",
+      "oracle_strength": "none",
       "recommended_next_step": "TypeScript preview advisory: static limit `metaprogramming`; Repair route: add metaprogramming-aware modeling or keep the finding as human-review-only before issuing a repair packet.; no actionable repair packet is emitted.",
       "suggested_next_action": "TypeScript preview advisory: static limit `metaprogramming`; Repair route: add metaprogramming-aware modeling or keep the finding as human-review-only before issuing a repair packet.; no actionable repair packet is emitted.",
       "language": "javascript",
@@ -515,5 +545,5 @@
       "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
     }
   ],
-  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"src/dispatch.ts","digest":"sha256:8cdd08df8164f1f33b5dfd8de740f759537b7ba6a4fb6675e562f29cb350f013"}]}
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"src/dispatch.ts","digest":"sha256:8cdd08df8164f1f33b5dfd8de740f759537b7ba6a4fb6675e562f29cb350f013"},{"path":"src/label.jsx","digest":"sha256:3657d8b7f6f6f1676c38ec993c8fbb09bfcca370a4155b4f5eb0e5a1a460fe9c"},{"path":"src/proxy.js","digest":"sha256:2a648c217c0e088ee6acb2ece3dde338daca189c0d1f5c7631f68aa83818528d"}]}
 }

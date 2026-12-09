@@ -29,6 +29,13 @@
         "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
         "discriminate": {"state":"weak","confidence":"medium","summary":"Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)"}
        },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"medium"},
+        {"stage":"infect","state":"yes","confidence":"medium"},
+        {"stage":"propagate","state":"yes","confidence":"high"},
+        {"stage":"observe","state":"yes","confidence":"medium"},
+        {"stage":"discriminate","state":"weak","confidence":"medium"}
+      ],
       "evidence_path": ["reach yes: Related tests appear to reach masked: masked_pin", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches returned value: move |x| n + (x - OFFSET)", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "local flow reaches returned value: move |x| n + (x - OFFSET) (line 4)", "related test src/lib.rs:48 masked_pin uses strong exact value oracle: assert_eq!(masked(2)(3), 2);", "related test src/lib.rs:52 identifier_pin uses strong exact value oracle: assert_eq!(identifier(_2)(3), 3);", "related test src/lib.rs:68 imported_rival_pin uses strong exact value oracle: assert_eq!(imported_rival(2)(3), captured);", "related test src/lib.rs:60 overwritten_pin uses strong exact value oracle: assert_eq!(captured, 5);", "related test src/lib.rs:66 qualified_rival_pin uses strong exact value oracle: assert_eq!(crate::rivals::qualified_rival(2)(3), captured);", "source assertion argument value 2 at line 48", "source function argument value n = 2 at line 48", "source assertion argument value 1 at line 50", "source assertion argument value 5 at line 50", "source assertion argument value 3 at line 52", "source assertion argument value 2 at line 54", "source assertion argument value 3 at line 54", "source assertion argument value 1 at line 56"],
       "flow_sinks": [
         {"kind":"return_value","text":"move |x| n + (x - OFFSET)","line":4}
@@ -340,8 +347,8 @@
         }
       ],
       "stop_reasons": ["gap_evidence_unresolved"],
-      "oracle_kind": "exact_value",
-      "oracle_strength": "strong",
+      "oracle_kind": "unknown",
+      "oracle_strength": "none",
       "recommended_next_step": "`masked_pin` (src/lib.rs:48) pins this code's whole result with an exact `assert_eq!`, but the changed code is part of a closure the call runs, and ripr does not map the pinned input to what the closure does, so ripr does not report a gap. Check that the pinned input runs the changed code and that its expected value differs between the old and the new behavior; add a test only if either fails.",
       "suggested_next_action": "`masked_pin` (src/lib.rs:48) pins this code's whole result with an exact `assert_eq!`, but the changed code is part of a closure the call runs, and ripr does not map the pinned input to what the closure does, so ripr does not report a gap. Check that the pinned input runs the changed code and that its expected value differs between the old and the new behavior; add a test only if either fails.",
       "language": "rust",
@@ -375,6 +382,13 @@
         "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
         "discriminate": {"state":"weak","confidence":"medium","summary":"Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)"}
        },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"medium"},
+        {"stage":"infect","state":"yes","confidence":"medium"},
+        {"stage":"propagate","state":"yes","confidence":"high"},
+        {"stage":"observe","state":"yes","confidence":"medium"},
+        {"stage":"discriminate","state":"weak","confidence":"medium"}
+      ],
       "evidence_path": ["reach yes: Related tests appear to reach unit: unit_pin", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches returned value: move |x| n * x", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "local flow reaches returned value: move |x| n * x (line 7)", "related test src/lib.rs:50 unit_pin uses strong exact value oracle: assert_eq!(unit(5)(1), 5);", "related test src/lib.rs:52 identifier_pin uses strong exact value oracle: assert_eq!(identifier(_2)(3), 3);", "related test src/lib.rs:68 imported_rival_pin uses strong exact value oracle: assert_eq!(imported_rival(2)(3), captured);", "related test src/lib.rs:48 masked_pin uses strong exact value oracle: assert_eq!(masked(2)(3), 2);", "related test src/lib.rs:60 overwritten_pin uses strong exact value oracle: assert_eq!(captured, 5);", "source assertion argument value 2 at line 48", "source assertion argument value 3 at line 48", "source assertion argument value 5 at line 50", "source function argument value n = 5 at line 50", "source assertion argument value 3 at line 52", "source assertion argument value 2 at line 54", "source assertion argument value 3 at line 54", "source assertion argument value 5 at line 58"],
       "flow_sinks": [
         {"kind":"return_value","text":"move |x| n * x","line":7}
@@ -665,8 +679,8 @@
         }
       ],
       "stop_reasons": ["gap_evidence_unresolved"],
-      "oracle_kind": "exact_value",
-      "oracle_strength": "strong",
+      "oracle_kind": "unknown",
+      "oracle_strength": "none",
       "recommended_next_step": "`unit_pin` (src/lib.rs:50) pins this code's whole result with an exact `assert_eq!`, but the changed code is part of a closure the call runs, and ripr does not map the pinned input to what the closure does, so ripr does not report a gap. Check that the pinned input runs the changed code and that its expected value differs between the old and the new behavior; add a test only if either fails.",
       "suggested_next_action": "`unit_pin` (src/lib.rs:50) pins this code's whole result with an exact `assert_eq!`, but the changed code is part of a closure the call runs, and ripr does not map the pinned input to what the closure does, so ripr does not report a gap. Check that the pinned input runs the changed code and that its expected value differs between the old and the new behavior; add a test only if either fails.",
       "language": "rust",
@@ -700,6 +714,13 @@
         "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
         "discriminate": {"state":"weak","confidence":"medium","summary":"Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)"}
        },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"medium"},
+        {"stage":"infect","state":"yes","confidence":"medium"},
+        {"stage":"propagate","state":"yes","confidence":"high"},
+        {"stage":"observe","state":"yes","confidence":"medium"},
+        {"stage":"discriminate","state":"weak","confidence":"medium"}
+      ],
       "evidence_path": ["reach yes: Related tests appear to reach identifier: identifier_pin", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches returned value: move |x| n + x", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "local flow reaches returned value: move |x| n + x (line 10)", "related test src/lib.rs:52 identifier_pin uses strong exact value oracle: assert_eq!(identifier(_2)(3), 3);", "related test src/lib.rs:68 imported_rival_pin uses strong exact value oracle: assert_eq!(imported_rival(2)(3), captured);", "related test src/lib.rs:48 masked_pin uses strong exact value oracle: assert_eq!(masked(2)(3), 2);", "related test src/lib.rs:60 overwritten_pin uses strong exact value oracle: assert_eq!(captured, 5);", "related test src/lib.rs:66 qualified_rival_pin uses strong exact value oracle: assert_eq!(crate::rivals::qualified_rival(2)(3), captured);", "source assertion argument value 2 at line 48", "source assertion argument value 3 at line 48", "source assertion argument value 1 at line 50", "source assertion argument value 5 at line 50", "source assertion argument value 3 at line 52", "source function argument value n = 0 at line 52", "source assertion argument value 2 at line 54", "source assertion argument value 3 at line 54"],
       "flow_sinks": [
         {"kind":"return_value","text":"move |x| n + x","line":10}
@@ -1021,8 +1042,8 @@
         }
       ],
       "stop_reasons": ["gap_evidence_unresolved"],
-      "oracle_kind": "exact_value",
-      "oracle_strength": "strong",
+      "oracle_kind": "unknown",
+      "oracle_strength": "none",
       "recommended_next_step": "`identifier_pin` (src/lib.rs:52) pins this code's whole result with an exact `assert_eq!`, but the changed code is part of a closure the call runs, and ripr does not map the pinned input to what the closure does, so ripr does not report a gap. Check that the pinned input runs the changed code and that its expected value differs between the old and the new behavior; add a test only if either fails.",
       "suggested_next_action": "`identifier_pin` (src/lib.rs:52) pins this code's whole result with an exact `assert_eq!`, but the changed code is part of a closure the call runs, and ripr does not map the pinned input to what the closure does, so ripr does not report a gap. Check that the pinned input runs the changed code and that its expected value differs between the old and the new behavior; add a test only if either fails.",
       "language": "rust",
@@ -1056,6 +1077,13 @@
         "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
         "discriminate": {"state":"weak","confidence":"medium","summary":"Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)"}
        },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"medium"},
+        {"stage":"infect","state":"yes","confidence":"medium"},
+        {"stage":"propagate","state":"yes","confidence":"high"},
+        {"stage":"observe","state":"yes","confidence":"medium"},
+        {"stage":"discriminate","state":"weak","confidence":"medium"}
+      ],
       "evidence_path": ["reach yes: Related tests appear to reach uppercase: uppercase_pin", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches returned value: move |x| n + OFFSET_FN(x)", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "local flow reaches returned value: move |x| n + OFFSET_FN(x) (line 13)", "related test src/lib.rs:54 uppercase_pin uses strong exact value oracle: assert_eq!(uppercase(2)(3), 2);", "related test src/lib.rs:52 identifier_pin uses strong exact value oracle: assert_eq!(identifier(_2)(3), 3);", "related test src/lib.rs:68 imported_rival_pin uses strong exact value oracle: assert_eq!(imported_rival(2)(3), captured);", "related test src/lib.rs:48 masked_pin uses strong exact value oracle: assert_eq!(masked(2)(3), 2);", "related test src/lib.rs:60 overwritten_pin uses strong exact value oracle: assert_eq!(captured, 5);", "source assertion argument value 2 at line 48", "source assertion argument value 3 at line 48", "source assertion argument value 1 at line 50", "source assertion argument value 5 at line 50", "source assertion argument value 3 at line 52", "source assertion argument value 2 at line 54", "source function argument value n = 2 at line 54", "source assertion argument value 1 at line 56"],
       "flow_sinks": [
         {"kind":"return_value","text":"move |x| n + OFFSET_FN(x)","line":13}
@@ -1367,8 +1395,8 @@
         }
       ],
       "stop_reasons": ["gap_evidence_unresolved"],
-      "oracle_kind": "exact_value",
-      "oracle_strength": "strong",
+      "oracle_kind": "unknown",
+      "oracle_strength": "none",
       "recommended_next_step": "`uppercase_pin` (src/lib.rs:54) pins this code's whole result with an exact `assert_eq!`, but the changed code is part of a closure the call runs, and ripr does not map the pinned input to what the closure does, so ripr does not report a gap. Check that the pinned input runs the changed code and that its expected value differs between the old and the new behavior; add a test only if either fails.",
       "suggested_next_action": "`uppercase_pin` (src/lib.rs:54) pins this code's whole result with an exact `assert_eq!`, but the changed code is part of a closure the call runs, and ripr does not map the pinned input to what the closure does, so ripr does not report a gap. Check that the pinned input runs the changed code and that its expected value differs between the old and the new behavior; add a test only if either fails.",
       "language": "rust",
@@ -1402,6 +1430,13 @@
         "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
         "discriminate": {"state":"weak","confidence":"medium","summary":"Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)"}
        },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"medium"},
+        {"stage":"infect","state":"yes","confidence":"medium"},
+        {"stage":"propagate","state":"yes","confidence":"high"},
+        {"stage":"observe","state":"yes","confidence":"medium"},
+        {"stage":"discriminate","state":"weak","confidence":"medium"}
+      ],
       "evidence_path": ["reach yes: Related tests appear to reach token_unit: token_unit_pin", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches returned value: move |argument| captured * argument", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "local flow reaches returned value: move |argument| captured * argument (line 16)", "related test src/lib.rs:56 token_unit_pin uses strong exact value oracle: assert_eq!(token_unit(5)(1), captured);", "related test src/lib.rs:52 identifier_pin uses strong exact value oracle: assert_eq!(identifier(_2)(3), 3);", "related test src/lib.rs:68 imported_rival_pin uses strong exact value oracle: assert_eq!(imported_rival(2)(3), captured);", "related test src/lib.rs:48 masked_pin uses strong exact value oracle: assert_eq!(masked(2)(3), 2);", "related test src/lib.rs:60 overwritten_pin uses strong exact value oracle: assert_eq!(captured, 5);", "source assertion argument value 2 at line 48", "source assertion argument value 3 at line 48", "source assertion argument value 1 at line 50", "source assertion argument value 5 at line 50", "source assertion argument value 3 at line 52", "source assertion argument value 2 at line 54", "source assertion argument value 3 at line 54", "source function argument value captured = 5 at line 56"],
       "flow_sinks": [
         {"kind":"return_value","text":"move |argument| captured * argument","line":16}
@@ -1701,8 +1736,8 @@
         }
       ],
       "stop_reasons": ["gap_evidence_unresolved"],
-      "oracle_kind": "exact_value",
-      "oracle_strength": "strong",
+      "oracle_kind": "unknown",
+      "oracle_strength": "none",
       "recommended_next_step": "`token_unit_pin` (src/lib.rs:56) pins this code's whole result with an exact `assert_eq!`, but the changed code is part of a closure the call runs, and ripr does not map the pinned input to what the closure does, so ripr does not report a gap. Check that the pinned input runs the changed code and that its expected value differs between the old and the new behavior; add a test only if either fails.",
       "suggested_next_action": "`token_unit_pin` (src/lib.rs:56) pins this code's whole result with an exact `assert_eq!`, but the changed code is part of a closure the call runs, and ripr does not map the pinned input to what the closure does, so ripr does not report a gap. Check that the pinned input runs the changed code and that its expected value differs between the old and the new behavior; add a test only if either fails.",
       "language": "rust",
@@ -1748,6 +1783,13 @@
         "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
         "discriminate": {"state":"weak","confidence":"medium","summary":"Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)"}
        },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"medium"},
+        {"stage":"infect","state":"yes","confidence":"medium"},
+        {"stage":"propagate","state":"yes","confidence":"high"},
+        {"stage":"observe","state":"yes","confidence":"medium"},
+        {"stage":"discriminate","state":"weak","confidence":"medium"}
+      ],
       "evidence_path": ["reach yes: Related tests appear to reach token_unused: token_unused_pin", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches returned value: move |argument| captured * argument", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "local flow reaches returned value: move |argument| captured * argument (line 19)", "related test src/lib.rs:58 token_unused_pin uses strong exact value oracle: assert_eq!(argument, 5);", "related test src/lib.rs:52 identifier_pin uses strong exact value oracle: assert_eq!(identifier(_2)(3), 3);", "related test src/lib.rs:68 imported_rival_pin uses strong exact value oracle: assert_eq!(imported_rival(2)(3), captured);", "related test src/lib.rs:48 masked_pin uses strong exact value oracle: assert_eq!(masked(2)(3), 2);", "related test src/lib.rs:60 overwritten_pin uses strong exact value oracle: assert_eq!(captured, 5);", "source assertion argument value 2 at line 48", "source assertion argument value 3 at line 48", "source assertion argument value 1 at line 50", "source assertion argument value 5 at line 50", "source assertion argument value 3 at line 52", "source assertion argument value 2 at line 54", "source assertion argument value 3 at line 54", "source assertion argument value 1 at line 56"],
       "flow_sinks": [
         {"kind":"return_value","text":"move |argument| captured * argument","line":19}
@@ -2069,8 +2111,8 @@
         }
       ],
       "stop_reasons": [],
-      "oracle_kind": "exact_value",
-      "oracle_strength": "strong",
+      "oracle_kind": "unknown",
+      "oracle_strength": "none",
       "recommended_next_step": "The related test `token_unused_pin` already has an exact assertion; this does not establish observation of the returned value. Check whether the change can affect the returned value. If it can, add a separating input and assert the exact returned value. If it cannot, test the changed effect separately; another input cannot distinguish unchanged returns.",
       "suggested_next_action": "The related test `token_unused_pin` already has an exact assertion; this does not establish observation of the returned value. Check whether the change can affect the returned value. If it can, add a separating input and assert the exact returned value. If it cannot, test the changed effect separately; another input cannot distinguish unchanged returns.",
       "language": "rust",
@@ -2108,6 +2150,13 @@
         "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
         "discriminate": {"state":"weak","confidence":"medium","summary":"Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)"}
        },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"medium"},
+        {"stage":"infect","state":"yes","confidence":"medium"},
+        {"stage":"propagate","state":"yes","confidence":"high"},
+        {"stage":"observe","state":"yes","confidence":"medium"},
+        {"stage":"discriminate","state":"weak","confidence":"medium"}
+      ],
       "evidence_path": ["reach yes: Related tests appear to reach overwritten: overwritten_pin", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches returned value: move |argument| captured + argument", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "local flow reaches returned value: move |argument| captured + argument (line 22)", "related test src/lib.rs:60 overwritten_pin uses strong exact value oracle: assert_eq!(captured, 5);", "related test src/lib.rs:52 identifier_pin uses strong exact value oracle: assert_eq!(identifier(_2)(3), 3);", "related test src/lib.rs:68 imported_rival_pin uses strong exact value oracle: assert_eq!(imported_rival(2)(3), captured);", "related test src/lib.rs:48 masked_pin uses strong exact value oracle: assert_eq!(masked(2)(3), 2);", "related test src/lib.rs:66 qualified_rival_pin uses strong exact value oracle: assert_eq!(crate::rivals::qualified_rival(2)(3), captured);", "source assertion argument value 2 at line 48", "source assertion argument value 3 at line 48", "source assertion argument value 1 at line 50", "source assertion argument value 5 at line 50", "source assertion argument value 3 at line 52", "source assertion argument value 2 at line 54", "source assertion argument value 3 at line 54", "source assertion argument value 1 at line 56"],
       "flow_sinks": [
         {"kind":"return_value","text":"move |argument| captured + argument","line":22}
@@ -2429,8 +2478,8 @@
         }
       ],
       "stop_reasons": [],
-      "oracle_kind": "exact_value",
-      "oracle_strength": "strong",
+      "oracle_kind": "unknown",
+      "oracle_strength": "none",
       "recommended_next_step": "The related test `overwritten_pin` already has an exact assertion; this does not establish observation of the returned value. Check whether the change can affect the returned value. If it can, add a separating input and assert the exact returned value. If it cannot, test the changed effect separately; another input cannot distinguish unchanged returns.",
       "suggested_next_action": "The related test `overwritten_pin` already has an exact assertion; this does not establish observation of the returned value. Check whether the change can affect the returned value. If it can, add a separating input and assert the exact returned value. If it cannot, test the changed effect separately; another input cannot distinguish unchanged returns.",
       "language": "rust",
@@ -2468,6 +2517,13 @@
         "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
         "discriminate": {"state":"weak","confidence":"medium","summary":"Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)"}
        },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"medium"},
+        {"stage":"infect","state":"yes","confidence":"medium"},
+        {"stage":"propagate","state":"yes","confidence":"high"},
+        {"stage":"observe","state":"yes","confidence":"medium"},
+        {"stage":"discriminate","state":"weak","confidence":"medium"}
+      ],
       "evidence_path": ["reach yes: Related tests appear to reach shadowed: shadowed_pin", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches returned value: move |argument| captured + argument", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "local flow reaches returned value: move |argument| captured + argument (line 25)", "related test src/lib.rs:62 shadowed_pin uses strong exact value oracle: assert_eq!(captured, 5);", "related test src/lib.rs:52 identifier_pin uses strong exact value oracle: assert_eq!(identifier(_2)(3), 3);", "related test src/lib.rs:68 imported_rival_pin uses strong exact value oracle: assert_eq!(imported_rival(2)(3), captured);", "related test src/lib.rs:48 masked_pin uses strong exact value oracle: assert_eq!(masked(2)(3), 2);", "related test src/lib.rs:60 overwritten_pin uses strong exact value oracle: assert_eq!(captured, 5);", "source assertion argument value 2 at line 48", "source assertion argument value 3 at line 48", "source assertion argument value 1 at line 50", "source assertion argument value 5 at line 50", "source assertion argument value 3 at line 52", "source assertion argument value 2 at line 54", "source assertion argument value 3 at line 54", "source assertion argument value 1 at line 56"],
       "flow_sinks": [
         {"kind":"return_value","text":"move |argument| captured + argument","line":25}
@@ -2789,8 +2845,8 @@
         }
       ],
       "stop_reasons": [],
-      "oracle_kind": "exact_value",
-      "oracle_strength": "strong",
+      "oracle_kind": "unknown",
+      "oracle_strength": "none",
       "recommended_next_step": "The related test `shadowed_pin` already has an exact assertion; this does not establish observation of the returned value. Check whether the change can affect the returned value. If it can, add a separating input and assert the exact returned value. If it cannot, test the changed effect separately; another input cannot distinguish unchanged returns.",
       "suggested_next_action": "The related test `shadowed_pin` already has an exact assertion; this does not establish observation of the returned value. Check whether the change can affect the returned value. If it can, add a separating input and assert the exact returned value. If it cannot, test the changed effect separately; another input cannot distinguish unchanged returns.",
       "language": "rust",
@@ -2828,6 +2884,13 @@
         "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
         "discriminate": {"state":"weak","confidence":"medium","summary":"Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)"}
        },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"medium"},
+        {"stage":"infect","state":"yes","confidence":"medium"},
+        {"stage":"propagate","state":"yes","confidence":"high"},
+        {"stage":"observe","state":"yes","confidence":"medium"},
+        {"stage":"discriminate","state":"weak","confidence":"medium"}
+      ],
       "evidence_path": ["reach yes: Related tests appear to reach replaced: replaced_pin", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches returned value: move |argument| captured + argument", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "local flow reaches returned value: move |argument| captured + argument (line 28)", "related test src/lib.rs:64 replaced_pin uses strong exact value oracle: assert_eq!(captured(3), 5);", "related test src/lib.rs:52 identifier_pin uses strong exact value oracle: assert_eq!(identifier(_2)(3), 3);", "related test src/lib.rs:68 imported_rival_pin uses strong exact value oracle: assert_eq!(imported_rival(2)(3), captured);", "related test src/lib.rs:48 masked_pin uses strong exact value oracle: assert_eq!(masked(2)(3), 2);", "related test src/lib.rs:60 overwritten_pin uses strong exact value oracle: assert_eq!(captured, 5);", "source assertion argument value 2 at line 48", "source assertion argument value 3 at line 48", "source assertion argument value 1 at line 50", "source assertion argument value 5 at line 50", "source assertion argument value 3 at line 52", "source assertion argument value 2 at line 54", "source assertion argument value 3 at line 54", "source assertion argument value 1 at line 56"],
       "flow_sinks": [
         {"kind":"return_value","text":"move |argument| captured + argument","line":28}
@@ -3149,8 +3212,8 @@
         }
       ],
       "stop_reasons": [],
-      "oracle_kind": "exact_value",
-      "oracle_strength": "strong",
+      "oracle_kind": "unknown",
+      "oracle_strength": "none",
       "recommended_next_step": "The related test `replaced_pin` already has an exact assertion; this does not establish observation of the returned value. Check whether the change can affect the returned value. If it can, add a separating input and assert the exact returned value. If it cannot, test the changed effect separately; another input cannot distinguish unchanged returns.",
       "suggested_next_action": "The related test `replaced_pin` already has an exact assertion; this does not establish observation of the returned value. Check whether the change can affect the returned value. If it can, add a separating input and assert the exact returned value. If it cannot, test the changed effect separately; another input cannot distinguish unchanged returns.",
       "language": "rust",
@@ -3188,6 +3251,13 @@
         "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
         "discriminate": {"state":"weak","confidence":"medium","summary":"Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)"}
        },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"medium"},
+        {"stage":"infect","state":"yes","confidence":"medium"},
+        {"stage":"propagate","state":"yes","confidence":"high"},
+        {"stage":"observe","state":"yes","confidence":"medium"},
+        {"stage":"discriminate","state":"weak","confidence":"medium"}
+      ],
       "evidence_path": ["reach yes: Related tests appear to reach qualified_rival: qualified_rival_pin", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches returned value: move |argument| captured + argument", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "local flow reaches returned value: move |argument| captured + argument (line 31)", "related test src/lib.rs:66 qualified_rival_pin uses strong exact value oracle: assert_eq!(crate::rivals::qualified_rival(2)(3), captured);", "related test src/lib.rs:52 identifier_pin uses strong exact value oracle: assert_eq!(identifier(_2)(3), 3);", "related test src/lib.rs:68 imported_rival_pin uses strong exact value oracle: assert_eq!(imported_rival(2)(3), captured);", "related test src/lib.rs:48 masked_pin uses strong exact value oracle: assert_eq!(masked(2)(3), 2);", "related test src/lib.rs:60 overwritten_pin uses strong exact value oracle: assert_eq!(captured, 5);", "source assertion argument value 2 at line 48", "source assertion argument value 3 at line 48", "source assertion argument value 1 at line 50", "source assertion argument value 5 at line 50", "source assertion argument value 3 at line 52", "source assertion argument value 2 at line 54", "source assertion argument value 3 at line 54", "source assertion argument value 1 at line 56"],
       "flow_sinks": [
         {"kind":"return_value","text":"move |argument| captured + argument","line":31}
@@ -3204,7 +3274,6 @@
         "60": "assert_eq!(captured, 5);",
         "62": "assert_eq!(captured, 5);",
         "64": "assert_eq!(captured(3), 5);",
-        "66": "fn qualified_rival_pin() { let _ignored = crate::qualified_rival(2)(3); let captured = 5; assert_eq!(crate::rivals::qualified_rival(2)(3), captured); }",
         "68": "assert_eq!(imported_rival(2)(3), captured);"
       },
       "activation": {
@@ -3278,11 +3347,6 @@
             "line": 64,
             "value": "5",
             "context": "assertion_argument"
-          },
-          {
-            "line": 66,
-            "value": "captured = 2",
-            "context": "function_argument"
           },
           {
             "line": 68,
@@ -3368,11 +3432,6 @@
           "line": 64,
           "value": "5",
           "context": "assertion_argument"
-        },
-        {
-          "line": 66,
-          "value": "captured = 2",
-          "context": "function_argument"
         },
         {
           "line": 68,
@@ -3487,8 +3546,8 @@
         }
       ],
       "stop_reasons": [],
-      "oracle_kind": "exact_value",
-      "oracle_strength": "strong",
+      "oracle_kind": "unknown",
+      "oracle_strength": "none",
       "recommended_next_step": "The related test `qualified_rival_pin` already has an exact assertion; this does not establish observation of the returned value. Check whether the change can affect the returned value. If it can, add a separating input and assert the exact returned value. If it cannot, test the changed effect separately; another input cannot distinguish unchanged returns.",
       "suggested_next_action": "The related test `qualified_rival_pin` already has an exact assertion; this does not establish observation of the returned value. Check whether the change can affect the returned value. If it can, add a separating input and assert the exact returned value. If it cannot, test the changed effect separately; another input cannot distinguish unchanged returns.",
       "language": "rust",
@@ -3514,6 +3573,13 @@
         "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
         "discriminate": {"state":"weak","confidence":"medium","summary":"Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)"}
        },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"medium"},
+        {"stage":"infect","state":"yes","confidence":"medium"},
+        {"stage":"propagate","state":"yes","confidence":"high"},
+        {"stage":"observe","state":"yes","confidence":"medium"},
+        {"stage":"discriminate","state":"weak","confidence":"medium"}
+      ],
       "evidence_path": ["reach yes: Related tests appear to reach imported_rival: imported_rival_pin", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches returned value: move |argument| captured + argument", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "local flow reaches returned value: move |argument| captured + argument (line 34)", "related test src/lib.rs:68 imported_rival_pin uses strong exact value oracle: assert_eq!(imported_rival(2)(3), captured);", "related test src/lib.rs:52 identifier_pin uses strong exact value oracle: assert_eq!(identifier(_2)(3), 3);", "related test src/lib.rs:48 masked_pin uses strong exact value oracle: assert_eq!(masked(2)(3), 2);", "related test src/lib.rs:60 overwritten_pin uses strong exact value oracle: assert_eq!(captured, 5);", "related test src/lib.rs:66 qualified_rival_pin uses strong exact value oracle: assert_eq!(crate::rivals::qualified_rival(2)(3), captured);", "source assertion argument value 2 at line 48", "source assertion argument value 3 at line 48", "source assertion argument value 1 at line 50", "source assertion argument value 5 at line 50", "source assertion argument value 3 at line 52", "source assertion argument value 2 at line 54", "source assertion argument value 3 at line 54", "source assertion argument value 1 at line 56"],
       "flow_sinks": [
         {"kind":"return_value","text":"move |argument| captured + argument","line":34}
@@ -3530,8 +3596,7 @@
         "60": "assert_eq!(captured, 5);",
         "62": "assert_eq!(captured, 5);",
         "64": "assert_eq!(captured(3), 5);",
-        "66": "assert_eq!(crate::rivals::qualified_rival(2)(3), captured);",
-        "68": "fn imported_rival_pin() { use crate::rivals::imported_rival; let _ignored = crate::imported_rival(2)(3); let captured = 5; assert_eq!(imported_rival(2)(3), captured); }"
+        "66": "assert_eq!(crate::rivals::qualified_rival(2)(3), captured);"
       },
       "activation": {
         "observed_values": [
@@ -3614,11 +3679,6 @@
             "line": 66,
             "value": "3",
             "context": "assertion_argument"
-          },
-          {
-            "line": 68,
-            "value": "captured = 2",
-            "context": "function_argument"
           }
         ],
         "missing_discriminators": [
@@ -3704,11 +3764,6 @@
           "line": 66,
           "value": "3",
           "context": "assertion_argument"
-        },
-        {
-          "line": 68,
-          "value": "captured = 2",
-          "context": "function_argument"
         }
       ],
       "missing_discriminators": [
@@ -3813,8 +3868,8 @@
         }
       ],
       "stop_reasons": ["gap_evidence_unresolved"],
-      "oracle_kind": "exact_value",
-      "oracle_strength": "strong",
+      "oracle_kind": "unknown",
+      "oracle_strength": "none",
       "recommended_next_step": "`imported_rival_pin` (src/lib.rs:68) pins this code's whole result with an exact `assert_eq!`, but the changed code is part of a closure the call runs, and ripr does not map the pinned input to what the closure does, so ripr does not report a gap. Check that the pinned input runs the changed code and that its expected value differs between the old and the new behavior; add a test only if either fails.",
       "suggested_next_action": "`imported_rival_pin` (src/lib.rs:68) pins this code's whole result with an exact `assert_eq!`, but the changed code is part of a closure the call runs, and ripr does not map the pinned input to what the closure does, so ripr does not report a gap. Check that the pinned input runs the changed code and that its expected value differs between the old and the new behavior; add a test only if either fails.",
       "language": "rust",

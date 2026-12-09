@@ -315,3 +315,100 @@ fn planned_deprecated_and_invalid_lifecycle_keep_existing_owners() -> Result<(),
         Ok(())
     })
 }
+
+#[test]
+fn planned_semantics_require_each_declared_control_and_refuse_promotion() -> Result<(), String> {
+    with_temp_cwd("spec-only-semantics", |root| {
+        fixture(root, "proposed", PLANNED, "[]", "[]")?;
+        let path = root.join(SPEC);
+        let spec = fs::read_to_string(&path).map_err(|error| error.to_string())?;
+        fs::write(path, spec.replace("Missing proof stays missing.",
+            "<a id=\"intent-non-claim-unknown-reach\"></a>\nScope alone cannot establish reach.\nAn inline sample: `<a id=\"intent-negative-inline\"></a>`.\n    <a id=\"intent-negative-indented\"></a>"))
+            .map_err(|error| error.to_string())?;
+        let path = root.join(".ripr/traceability.toml");
+        let manifest = fs::read_to_string(&path).map_err(|error| error.to_string())?;
+        for (field, diagnostic) in [
+            ("", "missing semantic intent"),
+            (
+                "semantic_intent = [\"intent-non-claim-unknown-reach implemented_fixture\"]",
+                "expected not_proven",
+            ),
+            (
+                "semantic_intent = [\"intent-non-claim-unknown-reach not_proven\"]",
+                "",
+            ),
+        ] {
+            fs::write(&path, format!("{manifest}{field}\n")).map_err(|error| error.to_string())?;
+            let result = check_traceability();
+            if diagnostic.is_empty() {
+                result?;
+            } else {
+                assert!(result.unwrap_err().contains(diagnostic));
+            }
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn pilot_examples_still_require_registration_when_anchor_and_row_are_both_absent() {
+    for (id, spec, anchor) in [
+        (
+            "RIPR-SPEC-0395",
+            include_str!(
+                "../../../docs/specs/RIPR-SPEC-0395-apple-shared-project-swift-objective-c-evidence-contracts.md"
+            ),
+            "intent-non-claim-target-membership-is-not-reach",
+        ),
+        (
+            "RIPR-SPEC-0397",
+            include_str!(
+                "../../../docs/specs/RIPR-SPEC-0397-beam-shared-application-facts-and-actor-test-contracts.md"
+            ),
+            "intent-non-claim-shared-facts-do-not-strengthen-semantics",
+        ),
+    ] {
+        let marker = format!("<a id=\"{anchor}\"></a>");
+        assert!(spec.contains(&marker));
+        let mut errors = Vec::new();
+        crate::validate_semantic_intent(
+            &Default::default(),
+            id,
+            &spec.replace(&marker, ""),
+            &mut errors,
+            &mut Vec::new(),
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains("acceptance example is missing its semantic anchor"))
+        );
+    }
+}
+
+#[test]
+fn pilot_list_items_require_an_anchor_and_a_registered_row() {
+    for prefix in ["- ", "* ", "+ ", " - ", "   + ", "9) ", "23.  ", "-\t"] {
+        for (item, diagnostic) in [
+            (
+                "**Unbound receive.** No reach.",
+                "missing its semantic anchor",
+            ),
+            (
+                "<a id=\"intent-negative-unbound-receive\"></a> **Unbound receive.** No reach.",
+                "missing semantic intent intent-negative-unbound-receive",
+            ),
+        ] {
+            let spec = format!("## Acceptance Examples\n{prefix}{item}\n");
+            let mut errors = Vec::new();
+            crate::validate_semantic_intent(
+                &Default::default(),
+                "RIPR-SPEC-0397",
+                &spec,
+                &mut errors,
+                &mut Vec::new(),
+            );
+            assert!(errors.iter().any(|error| error.contains(diagnostic)));
+        }
+    }
+}

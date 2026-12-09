@@ -223,3 +223,104 @@ fn bounded_byte_drain_requires_terminal_output() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn bounded_byte_capture_clears_unselected_environment() -> Result<(), String> {
+    const MODE: &str = "RIPR_BYTE_CAPTURE_CLEAN_ENV_CHILD";
+    const AMBIENT: &str = "RIPR_BYTE_CAPTURE_AMBIENT_CONTROL";
+    const VALUE: &str = "fixture-only-not-a-credential";
+    let root = root()?;
+    let budget = ByteCaptureBudget {
+        timeout: Duration::from_secs(5),
+        stdout_bytes: 4096,
+        stderr_bytes: 4096,
+    };
+    if std::env::var(MODE).as_deref() == Ok("fixture") {
+        // The outer invocation supplies this synthetic ambient value to this
+        // process. No process-wide environment mutation or real secret read.
+        let args = vec![
+            "-c".to_string(),
+            "IFS= read -r value; printf '%s|%s|%s' \
+             \"${RIPR_BYTE_CAPTURE_AMBIENT_CONTROL-unset}\" \
+             \"${RIPR_BYTE_CAPTURE_SELECTED_CONTROL-unset}\" \"$value\""
+                .to_string(),
+        ];
+        let inherited = capture_bytes_in_dir_with_input_env_budget(
+            Path::new("/bin/sh"),
+            &args,
+            (&root.0, Some(b"retained input\n")),
+            (&[], &["RIPR_BYTE_CAPTURE_SELECTED_CONTROL"]),
+            budget,
+            "synthetic inherited environment control",
+        )?;
+        assert!(inherited.status.is_some_and(|status| status.success()));
+        assert!(!inherited.timed_out);
+        assert_eq!(
+            inherited.stdout,
+            b"fixture-only-not-a-credential|unset|retained input"
+        );
+
+        let cleared = capture_bytes_in_dir_with_input_clean_env_budget(
+            Path::new("/bin/sh"),
+            &args,
+            (&root.0, Some(b"retained input\n")),
+            &[("RIPR_BYTE_CAPTURE_SELECTED_CONTROL", "declared")],
+            budget,
+            "synthetic clean environment control",
+        )?;
+        assert!(cleared.status.is_some_and(|status| status.success()));
+        assert!(!cleared.timed_out);
+        assert_eq!(cleared.stdout, b"unset|declared|retained input");
+        assert!(cleared.stderr.is_empty());
+
+        let refused = capture_bytes_in_dir_with_input_clean_env_budget(
+            &root.0.join("absent-program"),
+            &[VALUE.to_string()],
+            (&root.0, None),
+            &[(AMBIENT, VALUE)],
+            budget,
+            "synthetic unavailable program",
+        );
+        let error = refused
+            .err()
+            .ok_or("absent program unexpectedly executed")?;
+        assert!(error.contains("synthetic unavailable program"));
+        assert!(
+            !error.contains(VALUE),
+            "argv/environment appeared in an error"
+        );
+        println!("clean-environment-child-executed");
+        return Ok(());
+    }
+
+    // Re-exec the real test entry so the control value is inherited by the
+    // inner command owner, instead of only being an explicit overlay argument.
+    let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+    let args = [
+        "--exact",
+        "run::input_tests::bounded_byte_capture_clears_unselected_environment",
+        "--nocapture",
+        "--test-threads=1",
+    ]
+    .into_iter()
+    .map(str::to_string)
+    .collect::<Vec<_>>();
+    let output = capture_bytes_in_dir_with_input_env_budget(
+        &executable,
+        &args,
+        (&root.0, None),
+        (&[(MODE, "fixture"), (AMBIENT, VALUE)], &[]),
+        ByteCaptureBudget {
+            timeout: Duration::from_secs(20),
+            ..budget
+        },
+        "synthetic clean environment child",
+    )?;
+    assert!(output.status.is_some_and(|status| status.success()));
+    assert!(!output.timed_out);
+    let stdout = String::from_utf8(output.stdout).map_err(|error| error.to_string())?;
+    assert!(stdout.contains("clean-environment-child-executed"));
+    assert!(!stdout.contains(VALUE));
+    assert!(!String::from_utf8_lossy(&output.stderr).contains(VALUE));
+    Ok(())
+}

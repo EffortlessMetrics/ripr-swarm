@@ -287,8 +287,10 @@ fn multiline_literals_use_complete_unshared_layout_without_spacing_loss() {
                 super::super::JsonPointerWording::CheckFlag,
             );
             let commands = format!(
-                "Drill in:\n  ripr explain {}\n  ripr context --at {}\n",
-                finding.id, finding.id
+                "Drill in:\n  {}\n  ripr explain {}\n  ripr context --at {}\n",
+                crate::output::human::FINDING_ID_COMMAND_LABEL,
+                finding.id,
+                finding.id
             );
             assert_eq!(expected.matches(&body).count(), 1);
             expected = expected.replacen(&body, &(body.clone() + &commands), 1);
@@ -342,4 +344,30 @@ fn identical_value_and_flow_captions_keep_distinct_raw_provenance_local() {
             .count(),
         2
     );
+}
+
+/// #15325: a hoisted adapter phrase names the members' own language. The
+/// share context includes the language, so a JavaScript entry never spans a
+/// TypeScript finding; a TypeScript run keeps the producer wording.
+#[test]
+fn hoisted_adapter_phrase_names_the_members_language() {
+    for (language, shown) in [
+        (crate::domain::LanguageId::JavaScript, "JavaScript"),
+        (crate::domain::LanguageId::TypeScript, "TypeScript"),
+    ] {
+        let mut input = findings();
+        for finding in &mut input {
+            finding.language = Some(language);
+            finding.ripr.reach.summary = "TypeScript preview adapter reaches test".to_string();
+        }
+        let report = render(input);
+        let definitions = definitions_for(
+            &report,
+            &format!("reach yes: {shown} preview adapter reaches test"),
+        );
+        assert_eq!(definitions.len(), 1, "{report}");
+        if language == crate::domain::LanguageId::JavaScript {
+            assert!(!report.contains("TypeScript preview adapter"), "{report}");
+        }
+    }
 }

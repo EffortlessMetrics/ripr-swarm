@@ -162,6 +162,8 @@ pub(super) const NO_SEAM_GRIPPED_SURFACES: &[&str] = &[
     "rust_trait_default_shadow/human.txt",
     "rust_trait_impl_shadow/human.txt",
     "rust_trait_parent_shadow/human.txt",
+    "rust_f64_trait_impl_shadow/human.txt",
+    "rust_f64_trait_parent_shadow/human.txt",
     "same_name_sibling_file_test/human.txt",
     "self_computed_expected_helper/human.txt",
     "self_computed_expected_value/human.txt",
@@ -169,7 +171,6 @@ pub(super) const NO_SEAM_GRIPPED_SURFACES: &[&str] = &[
     "shared_target_assertion_return/human.txt",
     "source_role_harness_suppression/human.txt",
     "split_test_boundary_oracle/human.txt",
-    "unwrap_err_variant_single_line/human.txt",
     "whole_value_string_from_shadow/human.txt",
 ];
 
@@ -247,6 +248,8 @@ pub(super) const MIGRATIONS: &[Migration] = &[
             "rust_trait_default_import/human.txt",
             "rust_trait_impl_import/human.txt",
             "rust_trait_parent_import/human.txt",
+            "rust_f64_trait_impl_import/human.txt",
+            "rust_f64_trait_parent_import/human.txt",
             "rust_twin_collection_read_literal_control/human.txt",
             "same_name_use_imported_owner/human.txt",
             "strong_boundary_oracle/human.txt",

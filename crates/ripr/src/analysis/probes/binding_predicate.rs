@@ -33,6 +33,8 @@
 
 use crate::analysis::language::{changed_let_binding, mask_rust_comments_and_strings};
 
+mod resolution_memo;
+
 /// Which operand position the binding occupies at the predicate use.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PredicateOperandSide {
@@ -82,6 +84,10 @@ pub(crate) enum BindingValueResolution {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ChangedBindingPredicateUse {
     pub(crate) binding: String,
+    /// Absolute (new-file) line of the changed `let` declaration, so a
+    /// finding retargeted onto an unchanged predicate line can name the
+    /// changed binding's own line (#12118).
+    pub(crate) binding_line: usize,
     /// The changed initializer text (the `…` of `let ident = …;`).
     pub(crate) initializer: String,
     /// The exact predicate line text at the use site.
@@ -116,7 +122,30 @@ const COMPARISON_OPERATORS: [&str; 6] = ["==", "!=", "<=", ">=", "<", ">"];
 /// scopes or unmodeled capture), and lines inside an unclosed foreign
 /// expression (running parentheses from a previous line) are
 /// continuations, not use sites.
+///
+/// Every seam of an owner asks this about the same owner body, so the
+/// answer is memoized per thread by the exact question (#15189).
 pub(crate) fn resolve_changed_binding_uses(
+    binding: &str,
+    initializer: &str,
+    body: &str,
+    body_start_line: usize,
+    changed_line: usize,
+) -> BindingPredicateResolution {
+    resolution_memo::resolved(
+        resolution_memo::Question {
+            binding,
+            initializer,
+            body,
+            body_start_line,
+            changed_line,
+        },
+        scan_changed_binding_uses,
+    )
+}
+
+/// The uncached reading behind [`resolve_changed_binding_uses`].
+fn scan_changed_binding_uses(
     binding: &str,
     initializer: &str,
     body: &str,
@@ -257,6 +286,7 @@ pub(crate) fn resolve_changed_binding_uses(
                     } else {
                         uses.push(ChangedBindingPredicateUse {
                             binding: binding.to_string(),
+                            binding_line: changed_line,
                             initializer: initializer.to_string(),
                             predicate_expression: raw_line.trim().to_string(),
                             predicate_line: absolute,
@@ -426,6 +456,11 @@ fn direct_predicate_operand(line: &str, binding: &str) -> Option<PredicateOperan
     let head = strip_control_keywords(base);
     for operator in COMPARISON_OPERATORS {
         let mut search = 0;
+        // Operator offsets only grow within one pass, so both operand
+        // scans keep their place instead of re-reading the line for every
+        // operator (#14096).
+        let mut left_scan = LeftOperandScan::new(head);
+        let mut right_scan = RightOperandScan::new(head);
         while let Some(offset) = head[search..].find(operator) {
             let at = search + offset;
             // A `<`/`>` that is half of a shift operator is not a
@@ -437,12 +472,13 @@ fn direct_predicate_operand(line: &str, binding: &str) -> Option<PredicateOperan
             }
             // An operator inside unclosed parentheses/brackets sits in
             // a call or index argument, not at statement level.
-            if has_unclosed_group_before(&head[..at]) {
+            left_scan.advance_to(at);
+            if left_scan.has_unclosed_group() {
                 search = at + operator.len();
                 continue;
             }
-            let left = operand_before(&head[..at]);
-            let right = operand_after(&head[at + operator.len()..]);
+            let left = left_scan.operand_before();
+            let right = right_scan.operand_after(at + operator.len());
             if operand_is_binding(left, binding) {
                 return Some(PredicateOperandSide::Left);
             }
@@ -498,57 +534,165 @@ fn strip_control_keywords(base: &str) -> &str {
         .unwrap_or(base)
 }
 
-/// Whether the text before an operator leaves a `(`/`[` unclosed at the
-/// operator itself: the operator sits inside a call or index argument.
-/// A fully closed group before the operator is fine — the operator is
-/// still at statement level.
-fn has_unclosed_group_before(text: &str) -> bool {
-    let mut depth = 0isize;
-    for character in text.chars() {
-        match character {
-            '(' | '[' => depth += 1,
-            ')' | ']' => depth -= 1,
-            _ => {}
+/// What lies left of an operator, read once per line.
+///
+/// `advance_to(at)` extends the scanned prefix to `head[..at]`; offsets only
+/// grow within one operator pass, so a line is read once however many
+/// operators it holds. Re-reading the prefix for every operator made a
+/// 500 KB one-line body take 18 seconds (#14096).
+struct LeftOperandScan<'a> {
+    head: &'a str,
+    scanned: usize,
+    /// Open `(`/`[` minus closed `)`/`]` in the scanned prefix.
+    depth: isize,
+    /// End offset of the rightmost `&&` in the scanned prefix.
+    last_and_end: usize,
+    /// End offset of the rightmost `||` in the scanned prefix.
+    last_or_end: usize,
+    /// Rightmost `(`/`[`/`{`/`,` in the scanned prefix.
+    last_boundary: Option<(usize, u8)>,
+    /// Rightmost `)`/`]` in the scanned prefix.
+    last_close: Option<usize>,
+}
+
+impl<'a> LeftOperandScan<'a> {
+    fn new(head: &'a str) -> Self {
+        Self {
+            head,
+            scanned: 0,
+            depth: 0,
+            last_and_end: 0,
+            last_or_end: 0,
+            last_boundary: None,
+            last_close: None,
         }
     }
-    depth > 0
+
+    fn advance_to(&mut self, at: usize) {
+        let bytes = self.head.as_bytes();
+        let at = at.min(bytes.len());
+        for index in self.scanned..at {
+            let byte = bytes[index];
+            match byte {
+                b'(' | b'[' => {
+                    self.depth += 1;
+                    self.last_boundary = Some((index, byte));
+                }
+                b')' | b']' => {
+                    self.depth -= 1;
+                    self.last_close = Some(index);
+                }
+                b'{' | b',' => self.last_boundary = Some((index, byte)),
+                b'&' if index > 0 && bytes[index - 1] == b'&' => self.last_and_end = index + 1,
+                b'|' if index > 0 && bytes[index - 1] == b'|' => self.last_or_end = index + 1,
+                _ => {}
+            }
+        }
+        self.scanned = self.scanned.max(at);
+    }
+
+    /// Whether the scanned prefix leaves a `(`/`[` unclosed at the operator
+    /// itself: the operator sits inside a call or index argument. A fully
+    /// closed group before the operator is fine — the operator is still at
+    /// statement level.
+    fn has_unclosed_group(&self) -> bool {
+        self.depth > 0
+    }
+
+    /// The operand text immediately left of the operator: the segment
+    /// since the nearest `&&`/`||`/`(`/`[`/`{`/`,` boundary. `None` when
+    /// that boundary was a group opener or the segment still holds a group
+    /// character — both mean the operand position is a call/index interior
+    /// or a composite.
+    fn operand_before(&self) -> Option<&'a str> {
+        // A `||` counts only when it follows the last `&&`.
+        let term_start = self.last_and_end.max(self.last_or_end);
+        let start = match self.last_boundary {
+            Some((at, _)) if at < term_start => term_start,
+            Some((_, b'(' | b'[')) => return None,
+            Some((at, _)) => at + 1,
+            None => term_start,
+        };
+        if self.last_close.is_some_and(|close| close >= start) {
+            return None;
+        }
+        self.head.get(start..self.scanned)
+    }
 }
 
-/// The operand text immediately left of an operator: the segment since
-/// the nearest `(`/`[`/`{`/`,` boundary. `None` when that boundary was
-/// a group opener or the segment still holds a group character — both
-/// mean the operand position is a call/index interior or a composite.
-fn operand_before(text: &str) -> Option<&str> {
-    let after_and = text.rsplit("&&").next().unwrap_or(text);
-    let after_or = after_and.rsplit("||").next().unwrap_or(after_and);
-    let boundary = after_or
-        .rfind(['(', '[', '{', ','])
-        .map(|at| (at, after_or.as_bytes()[at] as char));
-    let segment = match boundary {
-        Some((_, '(' | '[')) => return None,
-        Some((at, _)) => &after_or[at + 1..],
-        None => after_or,
-    };
-    if segment.contains(['(', ')', '[', ']', ',']) {
-        return None;
-    }
-    Some(segment)
+/// What lies right of an operator, read once per line: the next `&&`,
+/// `||` and group character at or after a start offset that only grows
+/// within one operator pass.
+struct RightOperandScan<'a> {
+    head: &'a str,
+    next_and: NextOccurrence,
+    next_or: NextOccurrence,
+    next_group: NextOccurrence,
 }
 
-/// The operand text immediately right of an operator: the segment up to
-/// the nearest `(`/`[`/`)`/`]`/`{`/`,` boundary. `None` when the segment
-/// holds a group character — the operand is a call/index or composite.
-fn operand_after(text: &str) -> Option<&str> {
-    let before_and = text.split("&&").next().unwrap_or(text);
-    let before_or = before_and.split("||").next().unwrap_or(before_and);
-    let cut = before_or
-        .find(['(', '[', ')', ']', '{', ','])
-        .unwrap_or(before_or.len());
-    let segment = &before_or[..cut];
-    if segment.contains(['(', ')', '[', ']', ',']) {
-        return None;
+impl<'a> RightOperandScan<'a> {
+    fn new(head: &'a str) -> Self {
+        Self {
+            head,
+            next_and: NextOccurrence::default(),
+            next_or: NextOccurrence::default(),
+            next_group: NextOccurrence::default(),
+        }
     }
-    Some(segment)
+
+    /// The operand text immediately right of an operator that ends at
+    /// `start`: the segment up to the nearest
+    /// `&&`/`||`/`(`/`[`/`)`/`]`/`{`/`,` boundary.
+    fn operand_after(&mut self, start: usize) -> Option<&'a str> {
+        let head = self.head;
+        let and = self
+            .next_and
+            .at_or_after(head, start, |rest| rest.find("&&"));
+        let or = self
+            .next_or
+            .at_or_after(head, start, |rest| rest.find("||"));
+        let group = self.next_group.at_or_after(head, start, |rest| {
+            rest.find(['(', '[', ')', ']', '{', ','])
+        });
+        let end = [and, or, group]
+            .into_iter()
+            .flatten()
+            .min()
+            .unwrap_or(head.len());
+        head.get(start..end)
+    }
+}
+
+/// The leftmost occurrence of one pattern at or after a growing start
+/// offset. A cached answer stays the answer until the start passes it, so
+/// the line is searched once across all queries.
+#[derive(Default)]
+struct NextOccurrence {
+    searched: bool,
+    found: Option<usize>,
+}
+
+impl NextOccurrence {
+    fn at_or_after(
+        &mut self,
+        head: &str,
+        start: usize,
+        find: impl Fn(&str) -> Option<usize>,
+    ) -> Option<usize> {
+        let stale = match self.found {
+            Some(found) => found < start,
+            // Nothing from an earlier start means nothing from a later one.
+            None => !self.searched,
+        };
+        if stale {
+            self.searched = true;
+            self.found = head
+                .get(start..)
+                .and_then(find)
+                .map(|offset| start + offset);
+        }
+        self.found
+    }
 }
 
 /// The `&&`/`||`-separated terms of a boolean condition.
@@ -684,518 +828,4 @@ fn earliest_operation(trimmed: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    const BODY_START: usize = 1;
-
-    fn resolve_end(body: &str, changed_line: usize) -> BindingPredicateResolution {
-        resolve_changed_binding_uses(
-            "end",
-            "input.rfind(delim).map_or(0, |idx| idx)",
-            body,
-            BODY_START,
-            changed_line,
-        )
-    }
-
-    fn blocked_scope(resolution: &BindingPredicateResolution) -> Result<BindingUseScope, String> {
-        match resolution {
-            BindingPredicateResolution::NoDirectUse { scope } => Ok(scope.clone()),
-            BindingPredicateResolution::DirectUses(uses) => {
-                Err(format!("expected no direct use, got {uses:?}"))
-            }
-        }
-    }
-
-    fn direct_uses(
-        resolution: &BindingPredicateResolution,
-    ) -> Result<&[ChangedBindingPredicateUse], String> {
-        match resolution {
-            BindingPredicateResolution::DirectUses(uses) => Ok(uses),
-            BindingPredicateResolution::NoDirectUse { scope } => {
-                Err(format!("expected direct uses, blocked by {scope:?}"))
-            }
-        }
-    }
-
-    #[test]
-    fn resolves_changed_binding_to_equality_predicate() -> Result<(), String> {
-        let body = "pub fn split(input: &str, delim: char) -> &str {\n    let end = input.rfind(delim).map_or(0, |idx| idx);\n    let start = delim.chars().next().map_or(0, |c| c.len_utf8());\n    if end == start {\n        &input[..end]\n    } else {\n        input\n    }\n}\n";
-        let resolution = resolve_end(body, 2);
-        let uses = direct_uses(&resolution)?;
-        assert_eq!(uses.len(), 1);
-        assert_eq!(uses[0].predicate_line, 4);
-        assert_eq!(uses[0].predicate_expression, "if end == start {");
-        assert_eq!(uses[0].operand_side, PredicateOperandSide::Left);
-        assert_eq!(
-            uses[0].value_resolution,
-            BindingValueResolution::Unresolved {
-                earliest_operation: ".rfind(".to_string()
-            }
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn literal_initializer_resolves_to_text() -> Result<(), String> {
-        let body = "pub fn f() -> bool {\n    let limit = 10;\n    limit > 2\n}\n";
-        let resolution = resolve_changed_binding_uses("limit", "10", body, BODY_START, 2);
-        let uses = direct_uses(&resolution)?;
-        assert_eq!(
-            uses[0].value_resolution,
-            BindingValueResolution::ResolvedToText("10".to_string())
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn earliest_operation_is_leftmost_not_first_listed() {
-        // `.rfind(` is listed before `+`, but `+` is the leftmost
-        // operation in the initializer, so it is the named edge.
-        let resolution = value_resolution("a + b.rfind(c)");
-        assert_eq!(
-            resolution,
-            BindingValueResolution::Unresolved {
-                earliest_operation: "+".to_string()
-            }
-        );
-    }
-
-    #[test]
-    fn unsupported_calls_and_arithmetic_stay_unresolved() {
-        let cases = [
-            ("input.len()", "input.len("),
-            ("compute(x)", "compute("),
-            ("x - 1", "-"),
-            ("a * b", "*"),
-        ];
-        for (initializer, operation) in cases {
-            assert_eq!(
-                value_resolution(initializer),
-                BindingValueResolution::Unresolved {
-                    earliest_operation: operation.to_string()
-                },
-                "initializer `{initializer}` must stay unresolved"
-            );
-        }
-    }
-
-    #[test]
-    fn literals_and_identifier_copies_resolve_to_text() {
-        for initializer in ["10", "-1", "\"done\"", "\"50%\"", "\"a/b\"", "copied"] {
-            assert_eq!(
-                value_resolution(initializer),
-                BindingValueResolution::ResolvedToText(initializer.to_string()),
-                "initializer `{initializer}` is a bare value copy"
-            );
-        }
-    }
-
-    #[test]
-    fn supports_comparison_boolean_and_match_positions() {
-        let cases = [
-            ("if end == start {", PredicateOperandSide::Left),
-            ("if start == end {", PredicateOperandSide::Right),
-            ("if end != start {", PredicateOperandSide::Left),
-            ("if start >= end {", PredicateOperandSide::Right),
-            ("while end > limit {", PredicateOperandSide::Left),
-            ("if end {", PredicateOperandSide::Boolean),
-            ("else if end {", PredicateOperandSide::Boolean),
-            ("match end {", PredicateOperandSide::MatchScrutinee),
-            ("if other && end == start {", PredicateOperandSide::Left),
-            (
-                "if start == end || unrelated {",
-                PredicateOperandSide::Right,
-            ),
-        ];
-        for (line, expected) in cases {
-            assert_eq!(
-                direct_predicate_operand(line, "end"),
-                Some(expected),
-                "operand position mismatch for `{line}`"
-            );
-        }
-    }
-
-    #[test]
-    fn field_paths_and_longer_identifiers_never_relate() {
-        assert_eq!(
-            direct_predicate_operand("if self.end == start {", "end"),
-            None
-        );
-        assert_eq!(
-            direct_predicate_operand("if endpoint == start {", "end"),
-            None
-        );
-        assert_eq!(
-            direct_predicate_operand("if end_two == start {", "end"),
-            None
-        );
-        assert_eq!(direct_predicate_operand("if start == rend {", "end"), None);
-    }
-
-    // Strict direct-operand semantics (#3294 review): a method
-    // receiver, a composite expression operand, and a call or index
-    // interior are never predicate uses.
-    #[test]
-    fn receivers_composites_and_call_interiors_never_relate() {
-        assert_eq!(direct_predicate_operand("if end.is_empty() {", "end"), None);
-        assert_eq!(direct_predicate_operand("match end.kind() {", "end"), None);
-        assert_eq!(direct_predicate_operand("if end + 1 == 2 {", "end"), None);
-        assert_eq!(
-            direct_predicate_operand("if map.get(&end) < limit {", "end"),
-            None
-        );
-        assert_eq!(direct_predicate_operand("if f(a == end, b) {", "end"), None);
-        // A reference or dereference of the binding is still direct.
-        assert_eq!(
-            direct_predicate_operand("if *end == 2 {", "end"),
-            Some(PredicateOperandSide::Left)
-        );
-        assert_eq!(
-            direct_predicate_operand("if ready && end {", "end"),
-            Some(PredicateOperandSide::Boolean)
-        );
-    }
-
-    #[test]
-    fn sibling_function_use_never_relates() -> Result<(), String> {
-        // The wiring scopes the resolver to the owner function of the
-        // changed line (`find_owner_function`), so a same-named binding
-        // in a sibling function is never even scanned. This pins the
-        // owner-scoped body's outcome; the end-to-end sibling control
-        // lives in the #3294 fixtures.
-        let body = "pub fn first(input: &str) -> &str {\n    let end = 1;\n    input\n}\n";
-        let resolution = resolve_end(body, 2);
-        assert_eq!(blocked_scope(&resolution)?, BindingUseScope::NoPredicateUse);
-        Ok(())
-    }
-
-    #[test]
-    fn inner_scope_shadowing_blocks_later_uses() -> Result<(), String> {
-        let body = "pub fn f() -> bool {\n    let end = 1;\n    {\n        let end = 2;\n        end == 3\n    }\n}\n";
-        let resolution = resolve_end(body, 2);
-        assert_eq!(
-            blocked_scope(&resolution)?,
-            BindingUseScope::ShadowedBeforeUse
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn destructuring_rebind_blocks_later_uses() -> Result<(), String> {
-        let body = "pub fn f(pair: (usize, usize)) -> bool {\n    let end = 1;\n    let (end, other) = pair;\n    end == other\n}\n";
-        let resolution = resolve_end(body, 2);
-        assert_eq!(
-            blocked_scope(&resolution)?,
-            BindingUseScope::ShadowedBeforeUse
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn reassignment_blocks_later_uses() -> Result<(), String> {
-        let body =
-            "pub fn f() -> bool {\n    let mut end = 1;\n    end = compute();\n    end == 3\n}\n";
-        let resolution = resolve_end(body, 2);
-        assert_eq!(
-            blocked_scope(&resolution)?,
-            BindingUseScope::ReassignedBeforeUse
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn compound_reassignment_blocks_later_uses() -> Result<(), String> {
-        let body = "pub fn f() -> bool {\n    let mut end = 1;\n    end += 1;\n    end == 3\n}\n";
-        let resolution = resolve_end(body, 2);
-        assert_eq!(
-            blocked_scope(&resolution)?,
-            BindingUseScope::ReassignedBeforeUse
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn use_before_reassignment_still_relates() -> Result<(), String> {
-        let body = "pub fn f() -> bool {\n    let mut end = 1;\n    if end == 2 { }\n    end = 5;\n    end == 9\n}\n";
-        let resolution = resolve_end(body, 2);
-        let uses = direct_uses(&resolution)?;
-        assert_eq!(uses.len(), 1, "only the pre-reassignment use relates");
-        assert_eq!(uses[0].predicate_line, 3);
-        Ok(())
-    }
-
-    #[test]
-    fn closure_use_fails_closed() -> Result<(), String> {
-        // The comparison inside the foreign closure initializer is not
-        // a direct use, and pipes on the line block any candidate.
-        let body = "pub fn f() -> bool {\n    let end = 1;\n    let check = |other: usize| end == other;\n    check(2)\n}\n";
-        let resolution = resolve_end(body, 2);
-        assert_eq!(blocked_scope(&resolution)?, BindingUseScope::NoPredicateUse);
-        Ok(())
-    }
-
-    #[test]
-    fn closure_pipes_on_the_use_line_block_it() -> Result<(), String> {
-        let body = "pub fn f() -> bool {\n    let end = 1;\n    if end == 2 { sink(|c| c); }\n    true\n}\n";
-        let resolution = resolve_end(body, 2);
-        assert_eq!(
-            blocked_scope(&resolution)?,
-            BindingUseScope::ClosureCaptureUnsupported
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn macro_use_fails_closed() -> Result<(), String> {
-        // A comparison inside macro parentheses is not a direct use;
-        // the macro blocker fires for a statement-level use on a line
-        // that also invokes a macro.
-        let body = "pub fn f() -> bool {\n    let end = 1;\n    if end == 2 { ensure!(true); }\n    true\n}\n";
-        let resolution = resolve_end(body, 2);
-        assert_eq!(
-            blocked_scope(&resolution)?,
-            BindingUseScope::MacroExpansionUnsupported
-        );
-        Ok(())
-    }
-
-    // `!(` negation is not a macro invocation; the negated (grouped)
-    // comparison is simply not a direct operand and fails closed
-    // without the wrong blocker.
-    #[test]
-    fn negated_grouped_comparison_is_not_a_macro() -> Result<(), String> {
-        assert!(!is_macro_invocation_line("if !(end == start) {"));
-        let body = "pub fn f() -> bool {\n    let end = 1;\n    if !(end == 2) {\n        true\n    } else {\n        false\n    }\n}\n";
-        let resolution = resolve_end(body, 2);
-        assert_eq!(blocked_scope(&resolution)?, BindingUseScope::NoPredicateUse);
-        Ok(())
-    }
-
-    // A changed declaration inside an inner block ends with the block:
-    // a later same-named outer binding's use never relates to it.
-    #[test]
-    fn block_scope_exit_ends_the_live_span() -> Result<(), String> {
-        let body = "pub fn f(flag: bool) -> bool {\n    let end = 1;\n    {\n        let end = 2;\n        flag\n    }\n    end == 4\n}\n";
-        // The changed declaration is the inner `let end = 2;` (line 4);
-        // the later `end == 4` belongs to the outer binding.
-        let resolution = resolve_end(body, 4);
-        assert_eq!(
-            blocked_scope(&resolution)?,
-            BindingUseScope::ScopeExitedBeforeUse
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn comment_and_string_mentions_never_relate() -> Result<(), String> {
-        let body = "// let end = 1;\nlet end = 1;\n// if end == start { }\nlet label = \"if end == start\";\n";
-        let resolution = resolve_end(body, 2);
-        assert_eq!(blocked_scope(&resolution)?, BindingUseScope::NoPredicateUse);
-        Ok(())
-    }
-
-    #[test]
-    fn if_let_pattern_rebind_blocks_later_uses() -> Result<(), String> {
-        // `if let Some(end) = opt` binds its own `end`: it is a re-bind,
-        // never a boolean use of the changed binding.
-        let body = "pub fn f(opt: Option<usize>) -> bool {\n    let end = 1;\n    if let Some(end) = opt {\n        end == 3\n    } else {\n        false\n    }\n}\n";
-        let resolution = resolve_end(body, 2);
-        assert_eq!(
-            blocked_scope(&resolution)?,
-            BindingUseScope::ShadowedBeforeUse
-        );
-        Ok(())
-    }
-
-    // The rustfmt shape `} else if let Some(end) = opt {` re-binds
-    // its pattern variable: the leading `}` must not hide the pattern.
-    #[test]
-    fn else_if_let_pattern_rebind_blocks_later_uses() -> Result<(), String> {
-        let body = "pub fn f(opt: Option<usize>) -> bool {\n    let end = 1;\n    if opt.is_none() {\n        false\n    } else if let Some(end) = opt {\n        end == 3\n    } else {\n        false\n    }\n}\n";
-        let resolution = resolve_end(body, 2);
-        assert_eq!(
-            blocked_scope(&resolution)?,
-            BindingUseScope::ShadowedBeforeUse
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn for_loop_pattern_rebind_blocks_later_uses() -> Result<(), String> {
-        let body = "pub fn f(items: &[usize]) -> bool {\n    let end = 1;\n    for end in items {\n        end == 3\n    }\n    false\n}\n";
-        let resolution = resolve_end(body, 2);
-        assert_eq!(
-            blocked_scope(&resolution)?,
-            BindingUseScope::ShadowedBeforeUse
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn foreign_if_let_keeps_outer_binding_live() -> Result<(), String> {
-        // `if let Some(other)` re-binds `other`, not `end`: the later
-        // use of `end` still relates.
-        let body = "pub fn f(opt: Option<usize>) -> bool {\n    let end = 1;\n    if let Some(other) = opt {\n        other == 3\n    }\n    end == 4\n}\n";
-        let resolution = resolve_end(body, 2);
-        let uses = direct_uses(&resolution)?;
-        assert_eq!(uses.len(), 1);
-        assert_eq!(uses[0].predicate_line, 6);
-        Ok(())
-    }
-
-    // #3294 review finding 1 (blocker): shift operators are not
-    // comparisons — `flags << end` on a call or assignment line must
-    // never read as a predicate use of the binding.
-    #[test]
-    fn shift_operands_never_relate() -> Result<(), String> {
-        let shapes = [
-            "pub fn f(flags: u32, sink: &mut u32) {\n    let end = 1;\n    sink(flags << end);\n}\n",
-            "pub fn f(flags: u32, sum: &mut u32) {\n    let end = 1;\n    *sum += flags << end;\n}\n",
-        ];
-        for body in shapes {
-            let resolution = resolve_end(body, 2);
-            assert_eq!(
-                blocked_scope(&resolution)?,
-                BindingUseScope::NoPredicateUse,
-                "shift operand must not relate: {body}"
-            );
-        }
-        // A shift inside a real comparison whose operand is the
-        // composite `(1 << end)` is not a direct identifier operand:
-        // strict semantics fail closed.
-        assert_eq!(direct_predicate_operand("if (1 << end) > 2 {", "end"), None);
-        Ok(())
-    }
-
-    // #3294 review finding 2: a closure body opened on a previous line
-    // is a no-use region; the captured use never relates.
-    #[test]
-    fn multiline_closure_body_never_relates() -> Result<(), String> {
-        let body = "pub fn f() -> bool {\n    let end = 1;\n    let check = |other: usize| {\n        end == other\n    };\n    check(2)\n}\n";
-        let resolution = resolve_end(body, 2);
-        assert_eq!(
-            blocked_scope(&resolution)?,
-            BindingUseScope::NoPredicateUse,
-            "a use inside the closure body must not relate"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn closure_local_shadow_does_not_end_outer_liveness() -> Result<(), String> {
-        let body = "pub fn f() -> bool {\n    let end = 1;\n    let check = |x: usize| {\n        let end = 2;\n        end == 2\n    };\n    end == 3\n}\n";
-        let resolution = resolve_end(body, 2);
-        let uses = direct_uses(&resolution)?;
-        assert_eq!(uses.len(), 1, "only the post-closure outer use relates");
-        assert_eq!(uses[0].predicate_line, 7);
-        Ok(())
-    }
-
-    // #3294 review finding 3: a nested item is a separate binding
-    // scope; its parameters and locals never relate.
-    #[test]
-    fn nested_function_body_never_relates() -> Result<(), String> {
-        let body = "pub fn f() -> bool {\n    let end = 1;\n    fn inner(end: usize) -> bool {\n        end == 3\n    }\n    inner(end)\n}\n";
-        let resolution = resolve_end(body, 2);
-        assert_eq!(
-            blocked_scope(&resolution)?,
-            BindingUseScope::NoPredicateUse,
-            "nested item parameters are a different binding"
-        );
-        Ok(())
-    }
-
-    // #3294 review finding 5: a comparison inside a foreign `let`'s
-    // multi-line initializer is a continuation line, not a use.
-    #[test]
-    fn foreign_let_multiline_initializer_never_relates() -> Result<(), String> {
-        let body = "pub fn f(wrap: fn(bool) -> bool) -> bool {\n    let end = 1;\n    let other = wrap(\n        end == 3\n    );\n    other\n}\n";
-        let resolution = resolve_end(body, 2);
-        assert_eq!(
-            blocked_scope(&resolution)?,
-            BindingUseScope::NoPredicateUse,
-            "continuation lines inside foreign parens are not use sites"
-        );
-        Ok(())
-    }
-
-    // #3294 review finding 6: bit operations in the initializer are
-    // unresolved operations, not resolved text.
-    #[test]
-    fn bit_operation_initializers_stay_unresolved() {
-        let cases = [("flags & mask", "&"), ("1 << shift", "<<"), ("x | y", "|")];
-        for (initializer, operation) in cases {
-            assert_eq!(
-                value_resolution(initializer),
-                BindingValueResolution::Unresolved {
-                    earliest_operation: operation.to_string()
-                },
-                "initializer `{initializer}` must stay unresolved"
-            );
-        }
-    }
-
-    // A single `|` between operands is a bitwise OR, not a closure
-    // pipe — but the composite `a | end` is not a direct comparison
-    // operand either, so the shape fails closed on both readings.
-    #[test]
-    fn bitwise_or_in_condition_is_not_a_closure() -> Result<(), String> {
-        assert_eq!(direct_predicate_operand("if a | end == b {", "end"), None);
-        let body = "pub fn f(a: u8, b: u8) -> bool {\n    let end = 1;\n    if a | end == b {\n        true\n    } else {\n        false\n    }\n}\n";
-        let resolution = resolve_end(body, 2);
-        assert_eq!(blocked_scope(&resolution)?, BindingUseScope::NoPredicateUse);
-        Ok(())
-    }
-
-    #[test]
-    fn modulo_reassignment_ends_liveness() -> Result<(), String> {
-        let body = "pub fn f() -> bool {\n    let mut end = 7;\n    end %= 2;\n    end == 3\n}\n";
-        let resolution = resolve_end(body, 2);
-        assert_eq!(
-            blocked_scope(&resolution)?,
-            BindingUseScope::ReassignedBeforeUse
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn brace_leading_else_if_still_relates() {
-        assert_eq!(
-            direct_predicate_operand("} else if end {", "end"),
-            Some(PredicateOperandSide::Boolean)
-        );
-    }
-
-    // The unit of relation is the predicate use line: the same
-    // binding appearing twice in one predicate statement yields one
-    // relation naming that statement, not two occurrences of the same
-    // line and text (#3294 review: deterministic by design).
-    #[test]
-    fn duplicated_operand_on_one_line_yields_one_relation() -> Result<(), String> {
-        let body = "pub fn f(start: usize) -> bool {\n    let end = 1;\n    if end == start || end == start {\n        true\n    } else {\n        false\n    }\n}\n";
-        let resolution = resolve_end(body, 2);
-        let uses = direct_uses(&resolution)?;
-        assert_eq!(uses.len(), 1);
-        assert_eq!(
-            uses[0].predicate_expression,
-            "if end == start || end == start {"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn two_predicate_uses_stay_separately_identifiable() -> Result<(), String> {
-        let body = "pub fn f() -> usize {\n    let end = 1;\n    if end == 2 { }\n    if end != 3 { }\n    end\n}\n";
-        let resolution = resolve_end(body, 2);
-        let uses = direct_uses(&resolution)?;
-        assert_eq!(uses.len(), 2);
-        assert_eq!(uses[0].predicate_line, 3);
-        assert_eq!(uses[0].predicate_expression, "if end == 2 { }");
-        assert_eq!(uses[1].predicate_line, 4);
-        assert_eq!(uses[1].predicate_expression, "if end != 3 { }");
-        Ok(())
-    }
-}
+mod tests;

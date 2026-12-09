@@ -12,7 +12,8 @@
 //! The carrier is established once per probe and only for the narrow shape
 //! where the written state is statically bounded:
 //!
-//! 1. The changed expression is exactly `self.callee(args)` with no `?`, no
+//! 1. The changed expression is exactly `self.callee(args)` or `callee(self)`
+//!    (a single `self` argument to a free function), with no `?` and no
 //!    `&mut` argument, inside a method of an inherent or trait impl in a
 //!    parser-backed file.
 //! 2. `callee` resolves to exactly one `&mut self` method of the same self
@@ -45,6 +46,9 @@
 //! asserts, so every whole-object equality in it is admitted. Mock
 //! expectations and snapshots are never refused.
 
+mod initializers;
+
+use self::initializers::TestBody;
 use super::super::rust_index::{FunctionSummary, OracleFact, RustIndex, TestSummary};
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::FunctionContainer;
@@ -52,9 +56,12 @@ use crate::domain::{OracleKind, Probe, ProbeFamily};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
+mod methods;
 mod recording;
+
+use methods::{MethodCensus, SelfTypeMethods};
 
 /// Bound on transitive `self.method(..)` resolution and on `let` chains.
 const MAX_DEPTH: usize = 6;
@@ -222,6 +229,7 @@ const PURE_MACROS: &[&str] = &[
 
 #[cfg(test)]
 thread_local! {
+    static INITIALIZER_INDEX_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Test-body tokenizations performed on this thread (#7049 item 2).
     pub(in crate::analysis) static TEST_BODY_TOKENIZE_COUNT: std::cell::Cell<usize> =
         const { std::cell::Cell::new(0) };
@@ -290,15 +298,15 @@ fn matching_close(tokens: &[Tok], open: usize) -> Option<usize> {
     None
 }
 
-fn base_type_name(self_ty: &str) -> Option<String> {
+pub(in crate::analysis::classify) fn base_type_name(self_ty: &str) -> Option<&str> {
     let without_generics = self_ty.trim().split('<').next()?.trim();
     let base = without_generics.rsplit("::").next()?.trim();
     let plain = base.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
         && base.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-    plain.then(|| base.to_string())
+    plain.then_some(base)
 }
 
-fn container_self_type(container: &FunctionContainer) -> Option<String> {
+fn container_self_type(container: &FunctionContainer) -> Option<&str> {
     match container {
         FunctionContainer::Inherent { self_ty } | FunctionContainer::TraitImpl { self_ty, .. } => {
             base_type_name(self_ty)
@@ -333,15 +341,71 @@ struct FieldUse {
 /// receiver (`format!("{self:?}")`) sits in a masked string, so it is read
 /// from the raw text and counts as a bare `self` (#7046 review).
 fn function_field_use(function: &FunctionSummary) -> Option<FieldUse> {
-    let (_, body) = split_signature(function)?;
-    let mut uses = scan_field_use(&body);
-    if inline_format_captures(&function.body)
-        .iter()
-        .any(|capture| capture == "self")
-    {
-        uses.whole_self = true;
+    let (signature, body) = split_signature(function)?;
+    if function.item.has_self_param {
+        let mut uses = scan_field_use(&body, "self");
+        if inline_format_captures(&function.body)
+            .iter()
+            .any(|capture| capture == "self")
+        {
+            uses.whole_self = true;
+        }
+        return Some(uses);
     }
-    Some(uses)
+    let param = free_fn_mut_self_param_name(&signature)?;
+    Some(free_fn_field_use(&body, &param))
+}
+
+/// Field reads/writes through the free helper's `&mut Self` parameter, treated
+/// like `self.<field>` on a method body (#6579).
+fn free_fn_field_use(body: &[Tok], param: &str) -> FieldUse {
+    let mut aliased = body.to_vec();
+    for token in &mut aliased {
+        if let Tok::Ident(name) = token
+            && name == param
+        {
+            *token = Tok::Ident("self".to_string());
+        }
+    }
+    scan_field_use(&aliased, "self")
+}
+
+/// The identifier of the first `&mut` parameter whose type names the self type.
+fn free_fn_mut_self_param_name(signature: &[Tok]) -> Option<String> {
+    let open = signature
+        .iter()
+        .position(|token| *token == Tok::Punct('('))?;
+    let mut index = open + 1;
+    while index < signature.len() && !punct(signature, index, ')') {
+        let start = index;
+        let mut depth = 0isize;
+        let mut end = index;
+        while let Some(token) = signature.get(end) {
+            match token {
+                Tok::Punct('(' | '[' | '<') => depth += 1,
+                Tok::Punct(')' | ']' | '>') if depth == 0 => break,
+                Tok::Punct(')' | ']' | '>') => depth -= 1,
+                Tok::Punct(',') if depth == 0 => break,
+                _ => {}
+            }
+            end += 1;
+        }
+        let param = &signature[start..end];
+        let mut_borrow = param
+            .windows(2)
+            .any(|pair| pair[0] == Tok::Punct('&') && pair[1] == Tok::Ident("mut".to_string()));
+        if mut_borrow {
+            let name = param.iter().find_map(|token| {
+                let Tok::Ident(name) = token else {
+                    return None;
+                };
+                (!KEYWORDS.contains(&name.as_str())).then(|| name.clone())
+            })?;
+            return Some(name);
+        }
+        index = end + 1;
+    }
+    None
 }
 
 fn statement_start(tokens: &[Tok], index: usize) -> bool {
@@ -360,7 +424,7 @@ fn assignment_at(tokens: &[Tok], index: usize) -> bool {
     }
 }
 
-fn scan_field_use(body: &[Tok]) -> FieldUse {
+fn scan_field_use(body: &[Tok], receiver: &str) -> FieldUse {
     let mut uses = FieldUse::default();
     for (index, token) in body.iter().enumerate() {
         let Tok::Ident(name) = token else { continue };
@@ -374,7 +438,7 @@ fn scan_field_use(body: &[Tok]) -> FieldUse {
         }
         let previous_is_path =
             index > 0 && (punct(body, index - 1, '.') || punct(body, index - 1, ':'));
-        if name == "self" {
+        if name == receiver {
             scan_self_access(body, index, &mut uses);
             continue;
         }
@@ -539,7 +603,10 @@ fn enclosing_call_open(tokens: &[Tok], index: usize) -> Option<usize> {
 /// The declared field types of the self type's one `struct` definition in
 /// the workspace, by field name; `None` when it is missing, defined more than
 /// once, generic or not a braced struct.
-fn self_type_field_types(self_ty: &str, index: &RustIndex) -> Option<BTreeMap<String, String>> {
+pub(in crate::analysis::classify) fn self_type_field_types(
+    self_ty: &str,
+    index: &RustIndex,
+) -> Option<BTreeMap<String, String>> {
     let mut found = None;
     for facts in index.files().values() {
         let source =
@@ -612,51 +679,58 @@ fn std_only_type(ty: &str) -> bool {
         .all(|segment| STD_FIELD_TYPES.contains(&segment) || STD_ROOTS.contains(&segment))
 }
 
-/// Methods of the owner's self type, by name.
-struct SelfTypeMethods<'a> {
-    by_name: BTreeMap<&'a str, Vec<&'a FunctionSummary>>,
-    /// Names also defined as a method on another type, in a trait, or in an
-    /// unparsed file: a call by that name may not reach this type.
-    contested: BTreeSet<&'a str>,
+/// Run-local method lookups. Each table is built on first use.
+pub(in crate::analysis) struct EffectMethods<'a> {
+    index: &'a RustIndex,
+    names: OnceLock<Arc<BTreeSet<String>>>,
+    census: OnceLock<MethodCensus<'a>>,
+    #[cfg(test)]
+    visits: std::sync::atomic::AtomicUsize,
 }
 
-impl<'a> SelfTypeMethods<'a> {
-    fn collect(self_ty: &'a str, index: &'a RustIndex) -> Self {
-        let mut by_name: BTreeMap<&str, Vec<&FunctionSummary>> = BTreeMap::new();
-        let mut contested = BTreeSet::new();
-        for function in index.functions().iter() {
-            let own = container_self_type(&function.item.container).as_deref() == Some(self_ty);
-            if own && function.item.has_self_param {
-                by_name
-                    .entry(function.name.as_str())
-                    .or_default()
-                    .push(function);
-            } else if function.item.has_self_param
-                || matches!(
-                    function.item.container,
-                    FunctionContainer::Unknown | FunctionContainer::Trait { .. }
-                )
-            {
-                contested.insert(function.name.as_str());
-            }
+impl<'a> EffectMethods<'a> {
+    pub(super) fn new(index: &'a RustIndex) -> Self {
+        Self {
+            index,
+            names: OnceLock::new(),
+            census: OnceLock::new(),
+            #[cfg(test)]
+            visits: std::sync::atomic::AtomicUsize::new(0),
         }
-        Self { by_name, contested }
     }
 
-    /// The one definition a `self.name(..)` call reaches, when established.
-    fn resolve(&self, name: &str) -> Option<&'a FunctionSummary> {
-        if self.contested.contains(name) {
-            return None;
+    fn names(&self, index: &RustIndex) -> Arc<BTreeSet<String>> {
+        if !std::ptr::eq(self.index, index) {
+            return self.collect_names(index);
         }
-        match self.by_name.get(name).map(Vec::as_slice) {
-            Some([only]) => Some(*only),
-            _ => None,
-        }
+        Arc::clone(self.names.get_or_init(|| self.collect_names(self.index)))
+    }
+
+    fn for_type(&self, self_ty: &str) -> SelfTypeMethods<'_> {
+        self.census
+            .get_or_init(|| MethodCensus::collect(self.index))
+            .for_type(self_ty)
+    }
+
+    fn collect_names(&self, index: &RustIndex) -> Arc<BTreeSet<String>> {
+        Arc::new(
+            index
+                .functions()
+                .iter()
+                .filter(|function| {
+                    #[cfg(test)]
+                    self.visits
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    methods::is_method_candidate(function)
+                })
+                .map(|function| function.name.clone())
+                .collect(),
+        )
     }
 }
 
 type TestBodyCacheKey = (PathBuf, usize, u64);
-type TestBodyTokenCache = RefCell<BTreeMap<TestBodyCacheKey, Arc<[Tok]>>>;
+type TestBodyCache = RefCell<BTreeMap<TestBodyCacheKey, Arc<TestBody>>>;
 
 /// The owner-side half: the fields the deleted call may write and the
 /// self-type methods that read one of them.
@@ -671,13 +745,17 @@ pub(in crate::analysis) struct EffectStateCarrier {
     /// the receiver itself.
     self_fields: BTreeSet<String>,
     /// Every name defined as a method anywhere in the workspace.
-    any_method: BTreeSet<String>,
+    any_method: Arc<BTreeSet<String>>,
     /// Reader methods other than the owner that take `&mut self`: a test
     /// that calls one can move the written state into any field before it
     /// asserts (`inv.reorder()` turning `low_stock` into log entries).
     mutating_readers: BTreeSet<String>,
-    /// Tokenized test bodies keyed by `(file, start_line, body hash)`.
-    body_token_cache: TestBodyTokenCache,
+    /// The owner method whose call on a test binding may feed the assertion
+    /// (`receive`, `add`, ...). Used with `binding_untouched_after_owner_call`
+    /// (#6579 / #7688 review).
+    owner_name: String,
+    /// Tokenized test bodies and their lazy initializer indexes, keyed by `(file, start_line, body hash)`.
+    test_body_cache: TestBodyCache,
 }
 
 impl EffectStateCarrier {
@@ -692,11 +770,28 @@ impl EffectStateCarrier {
     }
 
     /// `None` unless every gate in the module docs holds.
-    pub(in crate::analysis) fn establish(
+    #[cfg(test)]
+    fn establish(
         probe: &Probe,
         owner: &FunctionSummary,
         index: &RustIndex,
         workspace_complete: bool,
+    ) -> Option<Self> {
+        Self::establish_with_methods(
+            probe,
+            owner,
+            index,
+            workspace_complete,
+            &EffectMethods::new(index),
+        )
+    }
+
+    pub(in crate::analysis) fn establish_with_methods(
+        probe: &Probe,
+        owner: &FunctionSummary,
+        index: &RustIndex,
+        workspace_complete: bool,
+        effect_methods: &EffectMethods<'_>,
     ) -> Option<Self> {
         // An omitted file may hold a same-name method, a `Drop` impl or the
         // self type's definition, so a partial index proves nothing bounded
@@ -719,11 +814,24 @@ impl EffectStateCarrier {
             return None;
         }
         let self_ty = container_self_type(&owner.item.container)?;
-        let callee_name = self_call_name(&probe.expression)?;
-        let methods = SelfTypeMethods::collect(&self_ty, index);
-        let callee = methods.resolve(&callee_name)?;
+        // A mismatched reach context must never lend definitions from its index.
+        let local;
+        let methods = if std::ptr::eq(effect_methods.index, index) {
+            effect_methods.for_type(self_ty)
+        } else {
+            local = MethodCensus::collect(index);
+            local.for_type(self_ty)
+        };
+        let (callee, callee_name) =
+            resolve_effect_callee(&probe.expression, self_ty, index, &methods)?;
         let (signature, _) = split_signature(callee)?;
-        if !mut_self_without_return(&signature) {
+        if callee.item.has_self_param {
+            if !mut_self_without_return(&signature) {
+                return None;
+            }
+        } else if !free_fn_takes_mut_self(&signature, self_ty)
+            || !fn_signature_has_no_return(&signature)
+        {
             return None;
         }
         // A user `Drop` impl runs on values a collection mutator removes or
@@ -747,7 +855,7 @@ impl EffectStateCarrier {
         // user type's `push` or `AddAssign` may publish state, so every
         // written field must be declared with std and primitive types only
         // (#7046 review).
-        let field_types = self_type_field_types(&self_ty, index)?;
+        let field_types = self_type_field_types(self_ty, index)?;
         if !written_fields.iter().all(|field| {
             field_types
                 .get(field.as_str())
@@ -761,10 +869,15 @@ impl EffectStateCarrier {
         // (`if self.low_stock.contains(..) { self.log.push(..) }`).
         let owner_uses = function_field_use(owner)?;
         if owner_uses.whole_self
-            || owner_uses
-                .reads
-                .iter()
-                .any(|field| written_fields.contains(field))
+            && (callee.item.has_self_param
+                || !owner_bare_self_only_hands_to_callee(owner, &callee_name))
+        {
+            return None;
+        }
+        if owner_uses
+            .reads
+            .iter()
+            .any(|field| written_fields.contains(field))
             || owner_uses
                 .self_calls
                 .iter()
@@ -782,7 +895,7 @@ impl EffectStateCarrier {
         let non_reader_methods = methods
             .by_name
             .keys()
-            .filter(|name| !methods.contested.contains(*name) && !reader_methods.contains(**name))
+            .filter(|name| !methods.is_contested(name) && !reader_methods.contains(**name))
             .map(|name| (*name).to_string())
             .collect();
         let mutating_readers = reader_methods
@@ -806,27 +919,17 @@ impl EffectStateCarrier {
             })
             .cloned()
             .collect();
-        let any_method = index
-            .functions()
-            .iter()
-            .filter(|function| {
-                function.item.has_self_param
-                    || matches!(
-                        function.item.container,
-                        FunctionContainer::Unknown | FunctionContainer::Trait { .. }
-                    )
-            })
-            .map(|function| function.name.clone())
-            .collect();
+        let any_method = effect_methods.names(index);
         Some(Self {
-            self_ty,
+            self_ty: self_ty.to_owned(),
             written_fields,
             reader_methods,
             non_reader_methods,
             self_fields,
             any_method,
             mutating_readers,
-            body_token_cache: RefCell::new(BTreeMap::new()),
+            owner_name: owner.name.clone(),
+            test_body_cache: RefCell::new(BTreeMap::new()),
         })
     }
 
@@ -839,19 +942,19 @@ impl EffectStateCarrier {
         (test.file.clone(), test.start_line, hasher.finish())
     }
 
-    fn test_body_tokens(&self, test: &TestSummary) -> Arc<[Tok]> {
+    fn cached_test_body(&self, test: &TestSummary) -> Arc<TestBody> {
         let body = test.body.as_str();
         let key = Self::test_body_cache_key(test);
-        if let Some(tokens) = self.body_token_cache.borrow().get(&key) {
-            return Arc::clone(tokens);
+        if let Some(cached) = self.test_body_cache.borrow().get(&key) {
+            return Arc::clone(cached);
         }
         #[cfg(test)]
         TEST_BODY_TOKENIZE_COUNT.with(|count| count.set(count.get() + 1));
-        let tokens: Arc<[Tok]> = Arc::from(tokenize(body).into_boxed_slice());
-        self.body_token_cache
+        let cached = Arc::new(TestBody::new(tokenize(body)));
+        self.test_body_cache
             .borrow_mut()
-            .insert(key, Arc::clone(&tokens));
-        tokens
+            .insert(key, Arc::clone(&cached));
+        cached
     }
 
     /// Whether `assertion` may observe the written state. Only a whole-object
@@ -860,8 +963,11 @@ impl EffectStateCarrier {
         if !matches!(assertion.kind, OracleKind::WholeObjectEquality) {
             return true;
         }
-        let body = self.test_body_tokens(test);
-        if self.calls_mutating_reader(&body) {
+        if !self.owner_binding_untouched_for_assertion(test, assertion) {
+            return false;
+        }
+        let body = self.cached_test_body(test);
+        if self.calls_mutating_reader(&body.tokens) {
             return true;
         }
         // An inline format capture (`format!("{inv:?}")`) names its value only
@@ -873,6 +979,129 @@ impl EffectStateCarrier {
             return true;
         }
         self.may_carry(&tokenize(&assertion.text), &body, 0)
+    }
+
+    /// #6579 / #7688 review: refuse a whole-object equality when the test
+    /// rewrote the owner-fed binding between the owner call and the assertion.
+    fn owner_binding_untouched_for_assertion(
+        &self,
+        test: &TestSummary,
+        assertion: &OracleFact,
+    ) -> bool {
+        let compared = Self::compared_bindings_in_whole_object_assertion(&assertion.text);
+        for binding in &compared {
+            if super::reveal::owner_call_preceded_but_rebound_before_read(
+                &test.body,
+                test.start_line,
+                binding,
+                &self.owner_name,
+                assertion.line,
+            ) {
+                return false;
+            }
+        }
+        let bindings = self.bindings_calling_owner_before_assertion(test, assertion.line);
+        let relevant: BTreeSet<String> = if compared.is_empty() {
+            bindings
+        } else {
+            bindings
+                .into_iter()
+                .filter(|binding| compared.contains(binding))
+                .collect()
+        };
+        if relevant.is_empty() {
+            return true;
+        }
+        relevant.iter().all(|binding| {
+            super::reveal::binding_untouched_after_owner_call(
+                &test.body,
+                test.start_line,
+                binding,
+                &self.owner_name,
+                assertion.line,
+            )
+        })
+    }
+
+    /// The compared receiver binding(s) in a whole-object `assert_eq!` /
+    /// `assert_ne!` macro (`assert_eq!(inv, expected)` → `inv`).
+    fn compared_bindings_in_whole_object_assertion(assertion: &str) -> BTreeSet<String> {
+        let tokens = tokenize(assertion.trim());
+        let macro_at = tokens.iter().position(|token| {
+            matches!(
+                token,
+                Tok::Ident(name)
+                    if name == "assert_eq" || name == "assert_ne" || name == "assert"
+            )
+        });
+        let Some(macro_at) = macro_at else {
+            return BTreeSet::new();
+        };
+        let open = (macro_at + 1..tokens.len()).find(|index| punct(&tokens, *index, '('));
+        let Some(open) = open else {
+            return BTreeSet::new();
+        };
+        let mut bindings = BTreeSet::new();
+        let first = open + 1;
+        if let Some(name) = ident(&tokens, first)
+            && !KEYWORDS.contains(&name)
+            && name != "Self"
+        {
+            bindings.insert(name.to_string());
+        }
+        bindings
+    }
+
+    fn bindings_calling_owner_before_assertion(
+        &self,
+        test: &TestSummary,
+        read_line: usize,
+    ) -> BTreeSet<String> {
+        let masked = mask_comments_and_strings(&test.body);
+        let ident = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+        let needle = format!(".{}(", self.owner_name);
+        let mut bindings = BTreeSet::new();
+        for (at, _) in masked.match_indices(&needle) {
+            if !masked[..at]
+                .chars()
+                .next_back()
+                .is_some_and(|before| ident(before) || before == '.')
+            {
+                continue;
+            }
+            let prefix = masked[..at].trim_end();
+            let binding = prefix
+                .rsplit_once(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+                .map_or(prefix, |(_, name)| name)
+                .trim();
+            if binding.is_empty() || binding == "Self" {
+                continue;
+            }
+            if super::reveal::owner_call_precedes_read(
+                &test.body,
+                test.start_line,
+                binding,
+                &self.owner_name,
+                read_line,
+                None,
+            ) {
+                bindings.insert(binding.to_string());
+            }
+        }
+        let self_needle = format!("self.{}(", self.owner_name);
+        if masked.contains(&self_needle)
+            && super::reveal::owner_call_precedes_read(
+                &test.body,
+                test.start_line,
+                "self",
+                &self.owner_name,
+                read_line,
+                None,
+            )
+        {
+            bindings.insert("self".to_string());
+        }
+        bindings
     }
 
     /// Whether the test calls a `&mut self` reader (`inv.reorder()`,
@@ -959,7 +1188,7 @@ impl EffectStateCarrier {
         false
     }
 
-    fn may_carry(&self, tokens: &[Tok], test_body: &[Tok], depth: usize) -> bool {
+    fn may_carry(&self, tokens: &[Tok], test_body: &TestBody, depth: usize) -> bool {
         for (index, token) in tokens.iter().enumerate() {
             let Tok::Ident(name) = token else { continue };
             let name = name.as_str();
@@ -1050,7 +1279,7 @@ impl EffectStateCarrier {
             if depth >= MAX_BINDING_DEPTH {
                 return true;
             }
-            let Some((annotation, initializer)) = single_let_initializer(test_body, name) else {
+            let Some((annotation, initializer)) = test_body.single_let_initializer(name) else {
                 return true;
             };
             if annotation
@@ -1061,14 +1290,14 @@ impl EffectStateCarrier {
                 return true;
             }
             if initializer.iter().enumerate().any(|(at, token)| {
-                matches!(token, Tok::Ident(_)) && punct(&initializer, at + 1, '!')
+                matches!(token, Tok::Ident(_)) && punct(initializer, at + 1, '!')
             }) {
                 // A macro initializer (`format!("{inv:?}")`) may capture the
                 // receiver inside a string the tokenizer masks (#7046
                 // review).
                 return true;
             }
-            if self.may_carry(&initializer, test_body, depth + 1) {
+            if self.may_carry(initializer, test_body, depth + 1) {
                 return true;
             }
         }
@@ -1083,6 +1312,111 @@ fn is_screaming_case(name: &str) -> bool {
         && name
             .chars()
             .all(|ch| ch.is_ascii_uppercase() || ch.is_ascii_digit() || ch == '_')
+}
+
+/// Resolve the callee whose effect state the carrier bounds.
+fn resolve_effect_callee<'a>(
+    expression: &str,
+    self_ty: &str,
+    index: &'a RustIndex,
+    methods: &SelfTypeMethods<'a>,
+) -> Option<(&'a FunctionSummary, String)> {
+    if let Some(name) = self_call_name(expression) {
+        let callee = methods.resolve(&name)?;
+        return Some((callee, name));
+    }
+    let name = free_self_argument_call_name(expression)?;
+    let callee = resolve_free_mut_self_callee(&name, self_ty, index, methods)?;
+    Some((callee, name))
+}
+
+/// `callee` for an expression that is exactly `callee(self)` or
+/// `callee(self, ..)`.
+fn free_self_argument_call_name(expression: &str) -> Option<String> {
+    let trimmed = expression.trim().trim_end_matches(';').trim_end();
+    let tokens = tokenize(trimmed);
+    if ident(&tokens, 0) == Some("self") || !punct(&tokens, 1, '(') {
+        return None;
+    }
+    let name = ident(&tokens, 0)?;
+    let close = matching_close(&tokens, 1)?;
+    if close + 1 != tokens.len() {
+        return None;
+    }
+    let args = &tokens[2..close];
+    (args.first() == Some(&Tok::Ident("self".to_string()))).then(|| name.to_string())
+}
+
+fn resolve_free_mut_self_callee<'a>(
+    name: &str,
+    self_ty: &str,
+    index: &'a RustIndex,
+    methods: &SelfTypeMethods<'a>,
+) -> Option<&'a FunctionSummary> {
+    if methods.is_contested(name) {
+        return None;
+    }
+    let candidates: Vec<_> = index
+        .functions()
+        .iter()
+        .filter(|function| {
+            function.name == name
+                && !function.item.has_self_param
+                && matches!(
+                    function.item.container,
+                    FunctionContainer::Free | FunctionContainer::Unknown
+                )
+        })
+        .collect();
+    match candidates.as_slice() {
+        [only] => {
+            let (signature, _) = split_signature(only)?;
+            (free_fn_takes_mut_self(&signature, self_ty) && fn_signature_has_no_return(&signature))
+                .then_some(*only)
+        }
+        _ => None,
+    }
+}
+
+/// Whether the first parameter of a free `fn` is `&mut` of the owner's self type.
+fn free_fn_takes_mut_self(signature: &[Tok], self_ty: &str) -> bool {
+    let Some(base) = base_type_name(self_ty) else {
+        return false;
+    };
+    let Some(open) = signature.iter().position(|token| *token == Tok::Punct('(')) else {
+        return false;
+    };
+    let index = open + 1;
+    if punct(signature, index, ')') {
+        return false;
+    }
+    let mut depth = 0isize;
+    let mut end = index;
+    while let Some(token) = signature.get(end) {
+        match token {
+            Tok::Punct('(' | '[' | '<') => depth += 1,
+            Tok::Punct(')' | ']' | '>') if depth == 0 => break,
+            Tok::Punct(')' | ']' | '>') => depth -= 1,
+            Tok::Punct(',') if depth == 0 => break,
+            _ => {}
+        }
+        end += 1;
+    }
+    let param = &signature[index..end];
+    let mut_borrow = param
+        .windows(2)
+        .any(|pair| pair[0] == Tok::Punct('&') && pair[1] == Tok::Ident("mut".to_string()));
+    let names_type = param
+        .iter()
+        .any(|token| matches!(token, Tok::Ident(name) if name == base));
+    mut_borrow && names_type
+}
+
+fn fn_signature_has_no_return(signature: &[Tok]) -> bool {
+    !signature
+        .iter()
+        .enumerate()
+        .any(|(index, _)| punct(signature, index, '-') && punct(signature, index + 1, '>'))
 }
 
 /// `callee` for an expression that is exactly `self.callee(args)`.
@@ -1135,6 +1469,37 @@ fn mut_self_without_return(signature: &[Tok]) -> bool {
     mut_self
 }
 
+fn owner_bare_self_only_hands_to_callee(owner: &FunctionSummary, callee_name: &str) -> bool {
+    let (_, body) = match split_signature(owner) {
+        Some(parts) => parts,
+        None => return false,
+    };
+    for (index, token) in body.iter().enumerate() {
+        if !matches!(token, Tok::Ident(name) if name == "self") || punct(&body, index + 1, '.') {
+            continue;
+        }
+        if !self_argument_hands_to_callee(&body, index, callee_name) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether `self` at `index` is the first argument of `callee_name(..)`.
+fn self_argument_hands_to_callee(body: &[Tok], index: usize, callee_name: &str) -> bool {
+    let Some(open) = enclosing_call_open(body, index) else {
+        return false;
+    };
+    if open == 0 || ident(body, open - 1) != Some(callee_name) {
+        return false;
+    }
+    let Some(close) = matching_close(body, open) else {
+        return false;
+    };
+    let args = &body[open + 1..close];
+    args.first() == Some(&Tok::Ident("self".to_string()))
+}
+
 fn transitive_writes(
     callee: &FunctionSummary,
     methods: &SelfTypeMethods<'_>,
@@ -1165,7 +1530,7 @@ fn transitive_writes(
 /// whole receiver, or calls a reader or an unresolved self method.
 fn reader_methods(methods: &SelfTypeMethods<'_>, written: &BTreeSet<String>) -> BTreeSet<String> {
     let mut direct = BTreeMap::new();
-    for (name, definitions) in &methods.by_name {
+    for (name, definitions) in methods.by_name {
         for definition in definitions {
             let uses = function_field_use(definition);
             direct
@@ -1202,68 +1567,6 @@ fn reader_methods(methods: &SelfTypeMethods<'_>, written: &BTreeSet<String>) -> 
         }
     }
     readers
-}
-
-/// The initializer tokens of the one `let [mut] name [: T] = ..;` in the test
-/// body. `None` when there is no such `let` or more than one.
-fn single_let_initializer(body: &[Tok], name: &str) -> Option<(Vec<Tok>, Vec<Tok>)> {
-    let mut found = None;
-    let mut count = 0usize;
-    for (index, token) in body.iter().enumerate() {
-        if *token != Tok::Ident("let".to_string()) {
-            continue;
-        }
-        let mut cursor = index + 1;
-        if ident(body, cursor) == Some("mut") {
-            if ident(body, cursor + 1) == Some(name) {
-                // Later writes to a `mut` binding are not tracked: unknown.
-                return None;
-            }
-            cursor += 1;
-        }
-        if ident(body, cursor) != Some(name) {
-            continue;
-        }
-        cursor += 1;
-        let annotation_start = cursor;
-        // Skip a type annotation up to the `=` at depth zero.
-        let mut depth = 0isize;
-        while let Some(token) = body.get(cursor) {
-            match token {
-                Tok::Punct('<' | '(' | '[') => depth += 1,
-                Tok::Punct('>' | ')' | ']') => depth -= 1,
-                Tok::Punct('=') if depth <= 0 => break,
-                Tok::Punct(';') => break,
-                _ => {}
-            }
-            cursor += 1;
-        }
-        if !punct(body, cursor, '=') {
-            continue;
-        }
-        let start = cursor + 1;
-        let mut end = start;
-        let mut depth = 0isize;
-        while let Some(token) = body.get(end) {
-            match token {
-                Tok::Punct('(' | '[' | '{') => depth += 1,
-                Tok::Punct(')' | ']' | '}') => depth -= 1,
-                Tok::Punct(';') if depth <= 0 => break,
-                _ => {}
-            }
-            if depth < 0 {
-                break;
-            }
-            end += 1;
-        }
-        count += 1;
-        let annotation = body
-            .get(annotation_start..cursor)
-            .unwrap_or_default()
-            .to_vec();
-        found = Some((annotation, body[start..end].to_vec()));
-    }
-    if count == 1 { found } else { None }
 }
 
 /// Path roots whose functions are std library calls, decided by their

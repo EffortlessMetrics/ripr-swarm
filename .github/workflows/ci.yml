@@ -35,25 +35,19 @@ on:
       run_vscode:
         type: boolean
         required: true
-  pull_request:
-    types: [opened, synchronize, reopened, labeled]
-  push:
-    branches: [main, master]
   workflow_dispatch:
 
 permissions:
   contents: read
 
-# Only a `merge-ready` labeled request shares this group, so a re-applied label
-# supersedes the older run for the same PR. Every other pull_request event
-# (opened, synchronize, reopened, other labels) gets a unique group: its jobs
-# are skipped and it can neither cancel nor replace a pending merge-ready run.
+# Callable requests are isolated by admitted request and subject. Legacy PR
+# expressions below are dormant: this leaf has no development-event subscriber.
 concurrency:
   group: ${{ github.workflow }}-${{ inputs.request_id || github.event.pull_request.number || github.ref }}-${{ inputs.subject_sha || ((github.event_name == 'pull_request' && !(github.event.action == 'labeled' && github.event.label.name == 'merge-ready')) && github.run_id || 'run') }}
   cancel-in-progress: ${{ !contains(toJSON(inputs), '"subject_sha"') && (github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name == 'merge-ready') }}
 
 # Staged #4987 leaf: the trusted caller owns fresh review/admission and selection.
-# Production triggers remain until caller/result integration is qualified.
+# Callable and explicit manual proof remain; development subscriptions are retired.
 # full-ci/release-check are legacy guards only; callable runs consume frozen intent.
 jobs:
   source-identity:
@@ -112,11 +106,13 @@ jobs:
           ref: ${{ inputs.subject_sha || github.sha }}
           persist-credentials: false
           fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@035fceb3c12fb0c6a9461b52775e16473133e591 # 1.95.0
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: 1.100.0
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: ripr-release-proof-1.95-${{ runner.os }}
+          shared-key: ripr-release-proof-1.100-${{ runner.os }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # The routed Rust workflow owns ordinary merge-safety and repository
@@ -131,22 +127,27 @@ jobs:
       - name: Package list (release surface)
         if: contains(toJSON(inputs), '"subject_sha"') || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')) || contains(github.event.pull_request.labels.*.name, 'release-check') || contains(github.event.pull_request.labels.*.name, 'full-ci')
         run: cargo package -p ripr --list
+      # ADR 0027 lockstep: `ripr` needs `ripr-contract =x.y.z` on crates.io,
+      # so a bare `cargo publish -p ripr --dry-run` cannot pass pre-publish.
+      # The xtask rehearsal dry-runs ripr-contract, packages both crates in one
+      # multi-package `cargo package` from the publish stage, and leaves both
+      # .crate files in target/package. The
+      # tail of this step is the unlocked-install resolution (#3787): build
+      # the packaged crate the way `cargo install ripr` without `--locked`
+      # does — drop its lockfile and re-resolve — with ripr-contract taken
+      # from the packaged crate beside it, not the registry.
       - name: Publish dry-run (release surface)
-        if: contains(toJSON(inputs), '"subject_sha"') || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')) || contains(github.event.pull_request.labels.*.name, 'release-check') || contains(github.event.pull_request.labels.*.name, 'full-ci')
-        run: cargo publish -p ripr --dry-run
-      # `cargo install ripr` without `--locked` ignores Cargo.lock and resolves
-      # fresh, so a lock-only pin never reaches it (#3787). Build the packaged
-      # crate the way that command does: drop its lockfile and re-resolve.
-      - name: Unlocked install resolution (release surface)
         shell: bash
         if: contains(toJSON(inputs), '"subject_sha"') || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')) || contains(github.event.pull_request.labels.*.name, 'release-check') || contains(github.event.pull_request.labels.*.name, 'full-ci')
         run: |
-          cargo package -p ripr --no-verify
+          cargo xtask publish-dry-run
           package_id="$(cargo pkgid -p ripr)"
           package_version="${package_id##*#}"
           test -n "$package_version"
+          tar xzf "target/package/ripr-contract-$package_version.crate" -C "$RUNNER_TEMP"
           tar xzf "target/package/ripr-$package_version.crate" -C "$RUNNER_TEMP"
           cd "$RUNNER_TEMP/ripr-$package_version"
+          printf '\n[patch.crates-io]\nripr-contract = { path = "../ripr-contract-%s" }\n' "$package_version" >> Cargo.toml
           rm Cargo.lock
           cargo generate-lockfile
           cargo check --target-dir "$RUNNER_TEMP/unlocked-target"
@@ -242,13 +243,15 @@ jobs:
           classify
           echo "rust=$rust" >> "$GITHUB_OUTPUT"
           { echo "### Rust-Only Surface Detection"; echo ""; echo "- rust: \`$rust\`"; echo "- reason: \`$reason\`"; } >> "$GITHUB_STEP_SUMMARY"
-      - uses: dtolnay/rust-toolchain@035fceb3c12fb0c6a9461b52775e16473133e591 # 1.95.0
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         if: steps.surface.outputs.rust == 'true'
+        with:
+          toolchain: 1.100.0
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         if: steps.surface.outputs.rust == 'true'
         with:
-          shared-key: ripr-rust-only-1.95-${{ runner.os }}
+          shared-key: ripr-rust-only-1.100-${{ runner.os }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Prepare locked owner-return fixture dependencies
         if: steps.surface.outputs.rust == 'true'
@@ -267,9 +270,9 @@ jobs:
         run: cargo test -p ripr --locked --no-default-features --features lang-rust --no-fail-fast
 
   msrv:
-    # Routed Rust already runs the declared 1.95.0 toolchain on every ordinary
-    # PR and main push. Keep the duplicate named proof only for explicit full
-    # CI and manual investigation.
+    # The build/release compiler is newer than the declared minimum. Select
+    # 1.95.0 explicitly so the repository toolchain pin cannot turn this proof
+    # into another build-compiler check. Keep the existing callable/manual route.
     needs: source-identity
     if: >-
       always() && !cancelled() &&
@@ -277,6 +280,8 @@ jobs:
       (!contains(toJSON(inputs), '"subject_sha"') && (github.event_name != 'pull_request' || (contains(github.event.pull_request.labels.*.name, 'merge-ready') && (github.event.action == 'labeled' && github.event.label.name == 'merge-ready'))) && (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'full-ci')))))
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      RUSTUP_TOOLCHAIN: 1.95.0
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -288,7 +293,7 @@ jobs:
         with:
           shared-key: ripr-msrv-1.95-${{ runner.os }}
           save-if: false
-      - run: cargo check --workspace --all-targets
+      - run: cargo +1.95.0 check --locked --workspace --all-targets
 
   # #12252: pull requests run the extension e2e from routed-rust.yml, where the
   # Result reads it as a `needs` result of its own run. This lane keeps push,

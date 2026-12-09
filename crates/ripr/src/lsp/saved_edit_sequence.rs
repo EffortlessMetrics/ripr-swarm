@@ -19,7 +19,7 @@ use crate::analysis::seam_cache::{CacheLoad, RepoSeamFactCache};
 use crate::app::Mode;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub(super) const SCHEMA_VERSION: &str = "ripr-lsp-saved-edit-sequence-v1";
 pub(super) const REPORT_NAME: &str = "lsp-performance";
@@ -666,7 +666,7 @@ fn honest_step(step: SequenceStep) -> StepReceipt {
         run_status: run_status.to_string(),
         cache_load_status: cache,
         full_scan_fallback_reason: (step == SequenceStep::CorruptCache).then(|| {
-            "corrupt_ignored: fixture cache bytes were not a classified-seam entry".to_string()
+            "corrupt_ignored: fixture cache bytes were not a classified-gap entry".to_string()
         }),
         full_rescan,
         input_identity_unchanged: input_unchanged,
@@ -687,7 +687,7 @@ fn honest_step(step: SequenceStep) -> StepReceipt {
     }
 }
 
-fn honest_receipt() -> SavedEditSequenceReceipt {
+pub(super) fn honest_receipt() -> SavedEditSequenceReceipt {
     SavedEditSequenceReceipt {
         identity: SequenceIdentity {
             source_sha: Some("abc123".to_string()),
@@ -884,6 +884,25 @@ fn analyses_started(scheduler: &RefreshScheduler) -> u64 {
     scheduler.telemetry().analyses_started
 }
 
+#[cfg(test)]
+fn timed_step<T, F>(operation: F) -> Result<(T, u128), String>
+where
+    F: FnOnce() -> Result<T, String>,
+{
+    let start = Instant::now();
+    let value = operation()?;
+    Ok((value, start.elapsed().as_millis()))
+}
+
+#[cfg(test)]
+fn sequence_total_elapsed(receipt: &SavedEditSequenceReceipt) -> u128 {
+    receipt
+        .steps
+        .iter()
+        .filter_map(|step| step.elapsed_ms)
+        .sum()
+}
+
 /// Drive the saved-edit sequence against production analysis, scheduler, and
 /// cache-load owners. Used by the CI harness and the report writer.
 #[cfg(test)]
@@ -905,13 +924,13 @@ pub(super) fn drive_saved_edit_sequence(
         return Err("cold start must start analysis".to_string());
     };
     let cold_request = *cold_request;
-    let cold = observe_diagnostics(root, &config, true)?;
+    let (cold, cold_elapsed) = timed_step(|| observe_diagnostics(root, &config, true))?;
     scheduler.record_attempt_outcome(RefreshAttemptOutcome::Published, Duration::from_millis(1));
     if scheduler.finish(&cold_request, true).is_some() {
         return Err("cold start must not leave a queued refresh".to_string());
     }
     if !cold.3 {
-        return Err("cold interactive analysis must defer seam inventory".to_string());
+        return Err("cold interactive analysis must defer the full gap list".to_string());
     }
     steps.push(StepReceipt {
         step: SequenceStep::ColdStart,
@@ -928,7 +947,7 @@ pub(super) fn drive_saved_edit_sequence(
         semantic_scope: SemanticScope::Interactive,
         semantic_output_digest: Some(cold.0.clone()),
         stale_semantic_output: false,
-        elapsed_ms: Some(1),
+        elapsed_ms: Some(cold_elapsed),
         rss_bytes: None,
         actionable_finding_count: cold.1,
         related_evidence_invalidated: None,
@@ -947,7 +966,7 @@ pub(super) fn drive_saved_edit_sequence(
             ));
         }
     }
-    let unchanged = observe_diagnostics(root, &config, true)?;
+    let (unchanged, unchanged_elapsed) = timed_step(|| observe_diagnostics(root, &config, true))?;
     if unchanged.0 != cold.0 {
         return Err("unchanged save must preserve complete-scope semantic output".to_string());
     }
@@ -967,7 +986,7 @@ pub(super) fn drive_saved_edit_sequence(
         semantic_scope: SemanticScope::Interactive,
         semantic_output_digest: Some(unchanged.0.clone()),
         stale_semantic_output: false,
-        elapsed_ms: Some(1),
+        elapsed_ms: Some(unchanged_elapsed),
         rss_bytes: None,
         actionable_finding_count: unchanged.1,
         related_evidence_invalidated: None,
@@ -986,7 +1005,8 @@ pub(super) fn drive_saved_edit_sequence(
             ));
         }
     }
-    let unchanged_refresh = observe_diagnostics(root, &config, true)?;
+    let (unchanged_refresh, unchanged_refresh_elapsed) =
+        timed_step(|| observe_diagnostics(root, &config, true))?;
     steps.push(StepReceipt {
         step: SequenceStep::UnchangedRefresh,
         analyses_started_delta: analyses_started(&scheduler).saturating_sub(started_before_refresh),
@@ -1002,7 +1022,7 @@ pub(super) fn drive_saved_edit_sequence(
         semantic_scope: SemanticScope::Interactive,
         semantic_output_digest: Some(unchanged_refresh.0),
         stale_semantic_output: false,
-        elapsed_ms: Some(1),
+        elapsed_ms: Some(unchanged_refresh_elapsed),
         rss_bytes: None,
         actionable_finding_count: unchanged_refresh.1,
         related_evidence_invalidated: None,
@@ -1017,7 +1037,7 @@ pub(super) fn drive_saved_edit_sequence(
         "pub fn gate_state(flag: bool) -> bool {\n    if flag { true } else { false }\n}\n",
     )
     .map_err(|err| format!("production edit: {err}"))?;
-    let production = observe_diagnostics(root, &config, true)?;
+    let (production, production_elapsed) = timed_step(|| observe_diagnostics(root, &config, true))?;
     if production.0 == cold.0 {
         return Err("production expression edit must change semantic output".to_string());
     }
@@ -1036,7 +1056,7 @@ pub(super) fn drive_saved_edit_sequence(
         semantic_scope: SemanticScope::Interactive,
         semantic_output_digest: Some(production.0.clone()),
         stale_semantic_output: false,
-        elapsed_ms: Some(1),
+        elapsed_ms: Some(production_elapsed),
         rss_bytes: None,
         actionable_finding_count: production.1,
         related_evidence_invalidated: None,
@@ -1051,7 +1071,7 @@ pub(super) fn drive_saved_edit_sequence(
         "#[test]\nfn observes_gate() {\n    assert!(!lsp_seq::gate_state(false));\n    assert!(lsp_seq::gate_state(true));\n}\n",
     )
     .map_err(|err| format!("related test edit: {err}"))?;
-    let related = observe_diagnostics(root, &config, true)?;
+    let (related, related_elapsed) = timed_step(|| observe_diagnostics(root, &config, true))?;
     let related_invalidated = related.0 != production.0 || related.2 != production.2;
     steps.push(StepReceipt {
         step: SequenceStep::RelatedTestEdit,
@@ -1068,7 +1088,7 @@ pub(super) fn drive_saved_edit_sequence(
         semantic_scope: SemanticScope::Interactive,
         semantic_output_digest: Some(related.0.clone()),
         stale_semantic_output: false,
-        elapsed_ms: Some(1),
+        elapsed_ms: Some(related_elapsed),
         rss_bytes: None,
         actionable_finding_count: related.1,
         related_evidence_invalidated: Some(related_invalidated),
@@ -1084,7 +1104,7 @@ pub(super) fn drive_saved_edit_sequence(
         "#[test]\nfn arithmetic() {\n    assert_eq!(2 + 2, 4);\n}\n",
     )
     .map_err(|err| format!("unrelated test edit: {err}"))?;
-    let unrelated = observe_diagnostics(root, &config, true)?;
+    let (unrelated, unrelated_elapsed) = timed_step(|| observe_diagnostics(root, &config, true))?;
     let manufactured = unrelated.1.saturating_sub(related_actionable);
     steps.push(StepReceipt {
         step: SequenceStep::UnrelatedTestEdit,
@@ -1101,7 +1121,7 @@ pub(super) fn drive_saved_edit_sequence(
         semantic_scope: SemanticScope::Interactive,
         semantic_output_digest: Some(unrelated.0.clone()),
         stale_semantic_output: false,
-        elapsed_ms: Some(1),
+        elapsed_ms: Some(unrelated_elapsed),
         rss_bytes: None,
         actionable_finding_count: manufactured,
         related_evidence_invalidated: None,
@@ -1119,7 +1139,7 @@ pub(super) fn drive_saved_edit_sequence(
     )
     .map_err(|err| format!("update lib after rename: {err}"))?;
     super::tests::run_lsp_scope_git(root, &["add", "-A"])?;
-    let renamed = observe_diagnostics(root, &config, true)?;
+    let (renamed, renamed_elapsed) = timed_step(|| observe_diagnostics(root, &config, true))?;
     steps.push(StepReceipt {
         step: SequenceStep::Rename,
         analyses_started_delta: 1,
@@ -1135,7 +1155,7 @@ pub(super) fn drive_saved_edit_sequence(
         semantic_scope: SemanticScope::Interactive,
         semantic_output_digest: Some(renamed.0),
         stale_semantic_output: false,
-        elapsed_ms: Some(1),
+        elapsed_ms: Some(renamed_elapsed),
         rss_bytes: None,
         actionable_finding_count: renamed.1,
         related_evidence_invalidated: None,
@@ -1149,7 +1169,8 @@ pub(super) fn drive_saved_edit_sequence(
         .map_err(|err| format!("write config: {err}"))?;
     let mut config_changed = config.clone();
     config_changed.mode = Mode::Fast;
-    let after_config = observe_diagnostics(root, &config_changed, true)?;
+    let (after_config, after_config_elapsed) =
+        timed_step(|| observe_diagnostics(root, &config_changed, true))?;
     steps.push(StepReceipt {
         step: SequenceStep::ConfigChange,
         analyses_started_delta: 1,
@@ -1165,7 +1186,7 @@ pub(super) fn drive_saved_edit_sequence(
         semantic_scope: SemanticScope::Interactive,
         semantic_output_digest: Some(after_config.0),
         stale_semantic_output: false,
-        elapsed_ms: Some(1),
+        elapsed_ms: Some(after_config_elapsed),
         rss_bytes: None,
         actionable_finding_count: after_config.1,
         related_evidence_invalidated: None,
@@ -1249,7 +1270,7 @@ pub(super) fn drive_saved_edit_sequence(
         .store_classified_seams_with_limit(&key, &[], None, 20_000)
         .map_err(|err| format!("store cache fixture: {err}"))?;
     corrupt_json_files(&cache_dir)?;
-    let fallback = match cache.load_classified_seams(&key) {
+    let fallback = match cache.load_classified_seams(&key)? {
         CacheLoad::CorruptIgnored { reason } => reason,
         other => {
             return Err(format!(
@@ -1257,7 +1278,8 @@ pub(super) fn drive_saved_edit_sequence(
             ));
         }
     };
-    let after_corrupt = observe_diagnostics(root, &config, true)?;
+    let (after_corrupt, after_corrupt_elapsed) =
+        timed_step(|| observe_diagnostics(root, &config, true))?;
     steps.push(StepReceipt {
         step: SequenceStep::CorruptCache,
         analyses_started_delta: 1,
@@ -1273,7 +1295,7 @@ pub(super) fn drive_saved_edit_sequence(
         semantic_scope: SemanticScope::Interactive,
         semantic_output_digest: Some(after_corrupt.0),
         stale_semantic_output: false,
-        elapsed_ms: Some(1),
+        elapsed_ms: Some(after_corrupt_elapsed),
         rss_bytes: None,
         actionable_finding_count: after_corrupt.1,
         related_evidence_invalidated: None,
@@ -1283,9 +1305,9 @@ pub(super) fn drive_saved_edit_sequence(
         timeout_last_completed_phase: None,
     });
 
-    let full = observe_diagnostics(root, &config, false)?;
+    let (full, full_elapsed) = timed_step(|| observe_diagnostics(root, &config, false))?;
     if full.3 {
-        return Err("explicit full refresh must not leave seams deferred".to_string());
+        return Err("explicit full refresh must not leave gaps deferred".to_string());
     }
     steps.push(StepReceipt {
         step: SequenceStep::ExplicitFullRefresh,
@@ -1302,7 +1324,7 @@ pub(super) fn drive_saved_edit_sequence(
         semantic_scope: SemanticScope::Full,
         semantic_output_digest: Some(full.0),
         stale_semantic_output: false,
-        elapsed_ms: Some(1),
+        elapsed_ms: Some(full_elapsed),
         rss_bytes: None,
         actionable_finding_count: full.1,
         related_evidence_invalidated: None,
@@ -1380,309 +1402,4 @@ fn require_any_code(violations: &[SequenceViolation], codes: &[&str]) -> Result<
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn honest_sequence_passes() -> Result<(), String> {
-        evaluate_sequence(&honest_receipt()).map_err(|violations| format!("{violations:?}"))
-    }
-
-    #[test]
-    fn stale_cached_answer_cannot_satisfy_speed_target() -> Result<(), String> {
-        let mut receipt = honest_receipt();
-        mutate_step(&mut receipt, SequenceStep::UnchangedSave, |step| {
-            step.stale_semantic_output = true;
-            step.elapsed_ms = Some(3);
-            step.cache_load_status = CacheLoadStatus::Hit;
-        })?;
-        let violations = expect_violations(&receipt, "stale+fast must fail")?;
-        require_code(&violations, "stale_cache_satisfied_speed_target")?;
-        require_code(&violations, "stale_semantic_output")
-    }
-
-    #[test]
-    fn stale_semantic_output_fails_independently_of_elapsed_time() -> Result<(), String> {
-        let mut receipt = honest_receipt();
-        mutate_step(&mut receipt, SequenceStep::ProductionEdit, |step| {
-            step.stale_semantic_output = true;
-            step.elapsed_ms = Some(PROPOSED_WARM_SAVE_P95_MS.saturating_add(500));
-            step.cache_load_status = CacheLoadStatus::Miss;
-        })?;
-        let violations = expect_violations(&receipt, "slow stale miss must fail")?;
-        require_code(&violations, "stale_semantic_output")?;
-        if violations
-            .iter()
-            .any(|violation| violation.code == "stale_cache_satisfied_speed_target")
-        {
-            return Err(
-                "slow stale miss must not be classified as a speed-target story".to_string(),
-            );
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn fast_redundant_full_rescan_is_caught() -> Result<(), String> {
-        let mut receipt = honest_receipt();
-        mutate_step(&mut receipt, SequenceStep::UnchangedRefresh, |step| {
-            step.full_rescan = true;
-            step.elapsed_ms = Some(4);
-        })?;
-        let violations = expect_violations(&receipt, "fast rescan must fail")?;
-        require_code(&violations, "redundant_full_rescan")
-    }
-
-    #[test]
-    fn duplicate_diagnostic_publication_is_caught_even_when_fast() -> Result<(), String> {
-        let mut receipt = honest_receipt();
-        mutate_step(&mut receipt, SequenceStep::UnchangedSave, |step| {
-            step.published_payload_bytes = 99;
-            step.elapsed_ms = Some(1);
-        })?;
-        let violations = expect_violations(&receipt, "duplicate publish must fail")?;
-        require_code(&violations, "duplicate_diagnostic_publication")
-    }
-
-    #[test]
-    fn related_test_edit_must_invalidate_evidence() -> Result<(), String> {
-        let mut receipt = honest_receipt();
-        mutate_step(&mut receipt, SequenceStep::RelatedTestEdit, |step| {
-            step.related_evidence_invalidated = Some(false);
-        })?;
-        let violations = expect_violations(&receipt, "related no-op must fail")?;
-        require_code(&violations, "related_test_did_not_invalidate_evidence")
-    }
-
-    #[test]
-    fn unrelated_test_edit_cannot_manufacture_actionable_findings() -> Result<(), String> {
-        let mut receipt = honest_receipt();
-        mutate_step(&mut receipt, SequenceStep::UnrelatedTestEdit, |step| {
-            step.actionable_finding_count = 2;
-        })?;
-        let violations = expect_violations(&receipt, "unrelated findings must fail")?;
-        require_code(
-            &violations,
-            "unrelated_test_manufactured_actionable_finding",
-        )
-    }
-
-    #[test]
-    fn unrelated_test_edit_cannot_claim_no_work_was_needed() -> Result<(), String> {
-        let mut receipt = honest_receipt();
-        mutate_step(&mut receipt, SequenceStep::UnrelatedTestEdit, |step| {
-            step.claimed_no_work_needed = true;
-        })?;
-        let violations = expect_violations(&receipt, "false no-work claim must fail")?;
-        require_code(&violations, "unrelated_test_false_no_work_claim")
-    }
-
-    #[test]
-    fn explicit_full_refresh_cannot_be_labelled_interactive() -> Result<(), String> {
-        let mut receipt = honest_receipt();
-        mutate_step(&mut receipt, SequenceStep::ExplicitFullRefresh, |step| {
-            step.semantic_scope = SemanticScope::Interactive;
-            step.run_status = "seams_deferred".to_string();
-        })?;
-        let violations = expect_violations(&receipt, "mislabelled full refresh must fail")?;
-        require_any_code(
-            &violations,
-            &[
-                "full_refresh_labeled_interactive",
-                "full_refresh_reported_seams_deferred",
-            ],
-        )
-    }
-
-    #[test]
-    fn proposed_latency_targets_cannot_be_gates() -> Result<(), String> {
-        let mut receipt = honest_receipt();
-        let Some(envelope) = receipt.proposed_envelopes.get_mut(0) else {
-            return Err("missing first proposed envelope".to_string());
-        };
-        envelope.class = EnvelopeClass::Gating;
-        let violations = expect_violations(&receipt, "gating proposal must fail")?;
-        require_code(&violations, "proposed_latency_treated_as_gate")
-    }
-
-    #[test]
-    fn hidden_workspace_binary_is_rejected() -> Result<(), String> {
-        let mut receipt = honest_receipt();
-        receipt.identity.hidden_workspace_binary = true;
-        let violations = expect_violations(&receipt, "hidden binary must fail")?;
-        require_code(&violations, "hidden_workspace_binary")
-    }
-
-    #[test]
-    fn superseded_work_cannot_present_as_current_zero_gap() -> Result<(), String> {
-        let mut receipt = honest_receipt();
-        mutate_step(&mut receipt, SequenceStep::Cancellation, |step| {
-            step.superseded_presented_as_current = true;
-            step.last_known_good_visible = false;
-        })?;
-        let violations = expect_violations(&receipt, "superseded-as-current must fail")?;
-        require_any_code(
-            &violations,
-            &["superseded_presented_as_current", "last_known_good_cleared"],
-        )
-    }
-
-    #[test]
-    fn corrupt_cache_hit_is_rejected() -> Result<(), String> {
-        let mut receipt = honest_receipt();
-        mutate_step(&mut receipt, SequenceStep::CorruptCache, |step| {
-            step.cache_load_status = CacheLoadStatus::Hit;
-            step.full_scan_fallback_reason = None;
-            step.stale_semantic_output = true;
-        })?;
-        let violations = expect_violations(&receipt, "corrupt hit must fail")?;
-        require_any_code(
-            &violations,
-            &[
-                "corrupt_cache_reported_as_hit",
-                "corrupt_cache_unnamed_fallback",
-            ],
-        )
-    }
-
-    #[test]
-    fn config_change_warm_hit_is_rejected() -> Result<(), String> {
-        let mut receipt = honest_receipt();
-        mutate_step(&mut receipt, SequenceStep::ConfigChange, |step| {
-            step.cache_load_status = CacheLoadStatus::Hit;
-        })?;
-        let violations = expect_violations(&receipt, "config warm hit must fail")?;
-        require_code(&violations, "stale_warm_hit_after_config_change")
-    }
-
-    #[test]
-    fn missing_step_is_rejected() -> Result<(), String> {
-        let mut receipt = honest_receipt();
-        if receipt.steps.pop().is_none() {
-            return Err("honest receipt had no steps".to_string());
-        }
-        let violations = expect_violations(&receipt, "missing step must fail")?;
-        require_code(&violations, "missing_sequence_step")
-    }
-
-    #[test]
-    fn proposed_envelopes_are_not_achieved_results() -> Result<(), String> {
-        let mut receipt = honest_receipt();
-        let Some(envelope) = receipt.proposed_envelopes.get_mut(2) else {
-            return Err("missing third proposed envelope".to_string());
-        };
-        envelope.class = EnvelopeClass::Achieved;
-        let violations = expect_violations(&receipt, "achieved proposal must fail")?;
-        require_code(&violations, "proposed_latency_treated_as_gate")
-    }
-
-    #[test]
-    fn envelope_and_verdict_vocabulary_is_complete() -> Result<(), String> {
-        let classes = [
-            EnvelopeClass::Proposal,
-            EnvelopeClass::Advisory,
-            EnvelopeClass::Provisional,
-            EnvelopeClass::Gating,
-            EnvelopeClass::NotMeasured,
-            EnvelopeClass::Achieved,
-        ];
-        let names = classes.map(EnvelopeClass::as_str);
-        if names
-            != [
-                "proposal",
-                "advisory",
-                "provisional",
-                "gating",
-                "not_measured",
-                "achieved",
-            ]
-        {
-            return Err(format!("unexpected envelope class names: {names:?}"));
-        }
-        if OptimizationVerdict::NoChange.as_str() != "no_change" {
-            return Err("no_change vocabulary drifted".to_string());
-        }
-        if OptimizationVerdict::NotEstablished.as_str() != "not_established" {
-            return Err("not_established vocabulary drifted".to_string());
-        }
-        let mut receipt = honest_receipt();
-        receipt.optimization_verdict = OptimizationVerdict::NotEstablished;
-        let Some(cold) = receipt.proposed_envelopes.get_mut(1) else {
-            return Err("missing cold envelope".to_string());
-        };
-        cold.class = EnvelopeClass::Advisory;
-        let Some(warm_pr) = receipt.proposed_envelopes.get_mut(2) else {
-            return Err("missing warm PR envelope".to_string());
-        };
-        warm_pr.class = EnvelopeClass::Provisional;
-        evaluate_sequence(&receipt).map_err(|violations| format!("{violations:?}"))?;
-        let mut measured = honest_receipt();
-        let Some(warm) = measured.proposed_envelopes.get_mut(0) else {
-            return Err("missing warm envelope".to_string());
-        };
-        warm.class = EnvelopeClass::NotMeasured;
-        evaluate_sequence(&measured).map_err(|violations| format!("{violations:?}"))
-    }
-
-    #[test]
-    fn timeout_must_not_fabricate_later_phases() -> Result<(), String> {
-        let mut receipt = honest_receipt();
-        mutate_step(&mut receipt, SequenceStep::Cancellation, |step| {
-            step.timeout_last_completed_phase = Some("fabricated".to_string());
-        })?;
-        let violations = expect_violations(&receipt, "fabricated phases must fail")?;
-        require_code(&violations, "timeout_fabricated_later_phases")
-    }
-
-    #[test]
-    fn cancellation_must_count_superseded_or_coalesced_work() -> Result<(), String> {
-        let mut receipt = honest_receipt();
-        mutate_step(&mut receipt, SequenceStep::Cancellation, |step| {
-            step.requests_coalesced_delta = 0;
-            step.completed_but_superseded_delta = 0;
-        })?;
-        let violations = expect_violations(&receipt, "invisible cancellation must fail")?;
-        require_code(&violations, "cancellation_not_visible")
-    }
-
-    #[test]
-    fn interactive_cold_start_cannot_report_full() -> Result<(), String> {
-        let mut receipt = honest_receipt();
-        mutate_step(&mut receipt, SequenceStep::ColdStart, |step| {
-            step.semantic_scope = SemanticScope::Interactive;
-            step.run_status = "full".to_string();
-        })?;
-        let violations = expect_violations(&receipt, "full cold start must fail")?;
-        require_code(&violations, "interactive_cold_start_reported_full")
-    }
-
-    #[test]
-    fn saved_edit_sequence_fixture_harness() -> Result<(), String> {
-        let root = super::super::tests::unique_lsp_test_root("saved-edit-sequence")?;
-        let binary = env!("CARGO_MANIFEST_DIR")
-            .replace('\\', "/")
-            .trim_end_matches("/crates/ripr")
-            .to_string()
-            + "/target/debug/ripr";
-        let receipt = drive_saved_edit_sequence(root.path(), &binary)?;
-        evaluate_sequence(&receipt).map_err(|violations| format!("{violations:?}"))?;
-        let json = receipt_to_json(&receipt);
-        let reports = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/ripr/reports");
-        std::fs::create_dir_all(&reports).map_err(|err| format!("create reports dir: {err}"))?;
-        std::fs::write(
-            reports.join("lsp-performance.json"),
-            format!(
-                "{}\n",
-                serde_json::to_string_pretty(&json)
-                    .map_err(|err| format!("serialize receipt: {err}"))?
-            ),
-        )
-        .map_err(|err| format!("write receipt: {err}"))?;
-        std::fs::write(
-            reports.join("lsp-performance.md"),
-            receipt_markdown(&receipt),
-        )
-        .map_err(|err| format!("write markdown: {err}"))?;
-        Ok(())
-    }
-}
+mod tests;

@@ -100,9 +100,12 @@ A truncated cached result must never later report `run_status: "complete"`.
 This is enforced by:
 
 1. **Seam-limit key in the cache key**: `RepoSeamCacheKey` includes a
-   `seam_limit_key` field (`"limit_10000"`, `"limit_N"`, or
-   `"unlimited"`). Capped and unbounded runs write to separate cache
-   files and never share a hit.
+   `seam_limit_key` field (`"limit_10000"` or `"limit_N"` for the
+   built-in default, `"limit_N_configured"` for an explicit
+   `RIPR_REPO_EXPOSURE_SEAM_LIMIT`, or `"unlimited"`). Capped and
+   unbounded runs write to separate cache files and never share a hit,
+   and an explicit limit never reuses a default-limit entry of the same
+   count, whose cut repair may widen (#1887).
 2. **`seam_limit_info` stored in the cache envelope**: `CacheEnvelope`
    and `ShardedCacheManifest` carry `seam_limit_info:
    Option<CachedSeamLimitInfo>`. On a warm hit, the stored
@@ -186,12 +189,75 @@ scope, not `seam_limit_applied`. Header-generated files that only a
 later generated-source predicate will skip remain inventoried until
 that predicate exists on this trunk.
 
+### Slice C (Failed seam-evidence pass, #13340)
+
+When the shared evidence warm of the classified seam walk fails (a panic is
+contained, and every seam carries the opaque stand-in evidence), the walk
+reports one pass-wide `producer_failure` limitation and is never cached.
+`repo-exposure-json` then reports `"run_status": "limited_seam_evidence"` with
+one `limitations[]` entry `{"category": "producer_failure", "producer_stage",
+"scope": "pass_wide", "detail", "repair_route"}`. The entry names no file,
+because no single file is the cause. This status outranks `seam_limit_applied`
+and `limited_declined_files` (their entries still appear): the seams left are
+stand-ins, so no count read from them is an inventory result. A healthy run is
+byte-identical to before: `complete`, no `producer_failure` entry. The change is
+additive within schema version `0.3`. The python after snapshot
+carries the same `limited_seam_evidence` status as its receipt (verification
+accepts it since #13507). The `repo-exposure-md` report (and the pilot
+`repo-exposure.md` artifact) discloses the same failure in its `## Limitations`
+section as one `> Seam evidence unavailable (producer_failure; ...)` note that
+says the counts are not a complete inventory result; a healthy report is
+byte-identical (#13340).
+
+`repo-sarif` and `repo-sarif-compact` carry the same disclosure in the SARIF
+run (#13340), additively and without a schema bump or a new result/rule class:
+`runs[0].properties.run_status` is `limited_seam_evidence` (outranking
+`seam_limit_applied`, as in JSON), `runs[0].properties.limitations[]` carries
+the same `producer_failure` entry shape, and `runs[0].invocations[0]` carries
+`executionSuccessful: true` with one warning-level
+`toolExecutionNotifications` entry per limitation, declared once as
+`tool.driver.notifications[].id = "seam_evidence_limited"`. Rationale: the
+tool ran to completion, so this is a notification, not a refusal
+(`executionSuccessful: false`) and not a finding (code scanning would open an
+alert with no source location). A healthy run emits no `invocations` and is
+byte-identical to before.
+
+`ripr agent status` (the pilot withheld-every-seam stop) reads the retained
+pilot `repo-exposure.json` by `limitations[]` category as well as `run_status`.
+A pass-wide `producer_failure` (or `limited_seam_evidence`) replaces the
+settled opaque-evidence message with a transient-failure message: rerun
+`ripr pilot` after the producer recovers. It never says a rerun withholds
+the seams again or that no repair applies. A seam-cap or declined-files entry
+that coexists with the failure still adds its own repair step. A per-file
+`producer_failure` without `"scope": "pass_wide"` is not this fact, and a
+healthy report keeps its message unchanged.
+
+The scoped (diff-scoped) inventory consumers that have no limitation channel
+refuse a failed warm through `ScopedClassifiedSeamInventory::
+require_complete_evidence`, which shares its `producer_failure` refusal text
+(pass-wide scope, bounded detail, repair route) with
+`ClassifiedSeamsReport::require_complete_evidence` (#13340): the canonical-gap
+`ripr rerun --gap` selection, the `--at` test stub and `ripr review-comments`.
+The stub's inventory class disclosure is omitted rather than read from a
+stand-in. `review-comments` records a `failed` run receipt at
+`canonical_analysis` with the pass-wide repair route and writes no review
+artifact; `BoundedAgentBrief` is only the streaming sink for that walk and its
+sole production caller is `review-comments`, so the gate sits at the caller
+that owns the result. A healthy run is byte-identical.
+
+The repo badge (`repo-badge-json`, `repo-badge-shields` and the repo arm of
+badge-plus) reads the full `ClassifiedSeamsReport` rather than the scoped
+inventory, and refuses the same failed warm through
+`ClassifiedSeamsReport::require_complete_evidence("repo badge")` instead of
+projecting a clean-looking zero (#13340).
+
 ### Static-language boundary
 
 `run_status` and `category` values use static vocabulary only:
 `complete`, `seam_limit_applied`, `limited_declined_files`,
-`repo_seam_limit_applied`, `generated_rust_source_skipped`,
-`rust_files_declined`. The forbidden runtime-mutation words
+`limited_seam_evidence`, `repo_seam_limit_applied`,
+`generated_rust_source_skipped`, `rust_files_declined`, `producer_failure`.
+The forbidden runtime-mutation words
 (`killed`, `survived`, `untested`, `proven`, `adequate`) are not used.
 
 ### Internal representation
@@ -234,24 +300,49 @@ second tuple element via `let (classified, _) = ...`.
 
 **Slice B**:
 
+- The unit test `apply_repo_exposure_seam_limit_default_does_not_truncate_when_at_or_below_cap` in
+  `crates/ripr/src/analysis/seam_inventory/tests.rs` checks the retained seams and optional
+  limit metadata below, at and above a small default-source cap.
+- The three inventory tests in `crates/ripr/src/analysis/seam_inventory/default_cap_tests.rs`
+  exercise the documented default with the override unset. On a confirmed
+  cold computation and cache hit, the inventory retains all 9,999 or 10,000
+  seams and returns no limit metadata. At 10,001, both paths retain 10,000
+  and return the exact total and default source used by the JSON renderer.
 - Unit tests in `crates/ripr/src/analysis/seam_inventory.rs`:
   - `apply_repo_exposure_seam_limit_default_applies_when_above_cap`
-  - `apply_repo_exposure_seam_limit_default_does_not_truncate_when_at_or_below_cap`
   - `apply_repo_exposure_seam_limit_configured_source_when_env_set`
   - `apply_repo_exposure_seam_limit_opt_out_none_returns_none_for_any_size`
-  - `apply_repo_exposure_seam_limit_default_source_below_cap_returns_none`
-  - `apply_repo_exposure_seam_limit_below_default_cap_is_complete`
 - Unit tests in `crates/ripr/src/analysis/seam_cache.rs`:
   - `cache_envelope_with_limit_info_round_trips`
   - `cache_envelope_missing_limit_info_field_deserializes_as_none`
   - `complete_run_stores_none_limit_info_in_envelope`
-  - `capped_cold_then_warm_cache_hit_returns_same_limit_info`
+- Unit test in `crates/ripr/src/analysis/seam_inventory/tests.rs`:
+  - `capped_cold_run_stores_limit_info_and_warm_run_returns_seam_limit_applied`
+    checks the analyzed count, total and source returned by a cache hit.
 - Smoke tests in `crates/ripr/tests/cli_smoke.rs`:
   - `check_repo_exposure_json_limit_source_configured_when_env_set`
     — asserts `limit_source="configured"` when env var is set.
   - `check_repo_exposure_json_cache_roundtrip_preserves_seam_limit_applied`
     — runs twice with env=1; asserts both runs report
     `seam_limit_applied` (critical cache-honesty test).
+
+**Slice C (pilot summary, #13340)**:
+
+- `failed_inventory_evidence_warm_is_disclosed_in_every_pilot_rendering` in
+  `crates/ripr/src/output/pilot/tests.rs`: unarmed control on a separate root
+  (no field, no `producer_failure`), then `WarmPanicGuard::arm(1)` and `arm(2)`
+  on fresh roots disclose `inventory_evidence_limitations` in the summary JSON,
+  Markdown and terminal.
+- `agent_status_names_declined_files_when_pilot_ranks_and_withholds_nothing`
+  in `crates/ripr/src/app/agent_status.rs`: the declined-files-only stop names
+  a failed evidence pass read from the summary or the repo exposure report, and
+  keeps its plain message otherwise.
+
+- `review_comments_refuses_a_failed_seam_evidence_warm` in
+  `crates/ripr/src/cli/commands/review_comments.rs`: unarmed control on a
+  separate root publishes the artifacts; `WarmPanicGuard::arm(1)` and `arm(2)`
+  on fresh roots refuse with `producer_failure`, record a failed receipt and
+  publish no artifact.
 
 **Both slices**:
 
@@ -264,9 +355,15 @@ second tuple element via `let (classified, _) = ...`.
 - No schema version bump; `0.3` additive additions are explicitly
   allowed per `docs/OUTPUT_SCHEMA.md`.
 - `run_status` is not added to `repo-exposure-summary-json`,
-  `repo-sarif`, `agent-seam-packets-json`, or any other format.
-- The md renderer (`render_repo_exposure_md`) does not carry
-  `limit_info`; the advisory note is omitted.
+  `agent-seam-packets-json`, or any other format. Slice C adds a value to the
+  existing `repo-exposure-json` field and discloses the same status in the
+  `repo-sarif` run properties (which already carried `run_status`); the
+  agent-packet disclosure of a failed evidence pass is a separate consumer. The
+  Markdown report carries the failed-evidence note only; it has no `run_status`
+  line.
+- The md renderer (`render_repo_exposure_md`) carries `limit_info` as the
+  existing partial-scan note and the failed-evidence limitations as one
+  additive note per limitation.
 - No mutation-testing integration.
 - No new flags or configuration surface.
 - Slice B does not add a CLI flag to override the default cap; the env
@@ -324,6 +421,13 @@ truncated scan.
 
 ## Test Mapping
 
+**Slice C**:
+
+- `crates/ripr/src/output/render.rs::tests::repo_sarif_discloses_a_failed_evidence_warm`
+- `crates/ripr/src/output/render.rs::tests::repo_exposure_json_discloses_a_failed_evidence_warm`
+- `crates/ripr/src/output/render.rs::tests::repo_exposure_md_discloses_a_failed_evidence_warm`
+- `crates/ripr/src/app/python_repair_verification.rs::python_repair_verification_semantics::failed_evidence_warm_snapshot_and_receipt_status_agree`
+
 **Slice A**:
 
 - `crates/ripr/src/output/repo_exposure.rs::tests::json_carries_run_status_complete_when_no_limit_applied`
@@ -334,15 +438,16 @@ truncated scan.
 **Slice B**:
 
 - `crates/ripr/src/analysis/seam_inventory.rs::tests::apply_repo_exposure_seam_limit_default_applies_when_above_cap`
-- `crates/ripr/src/analysis/seam_inventory.rs::tests::apply_repo_exposure_seam_limit_default_does_not_truncate_when_at_or_below_cap`
+- `crates/ripr/src/analysis/seam_inventory/tests.rs::apply_repo_exposure_seam_limit_default_does_not_truncate_when_at_or_below_cap`
 - `crates/ripr/src/analysis/seam_inventory.rs::tests::apply_repo_exposure_seam_limit_configured_source_when_env_set`
 - `crates/ripr/src/analysis/seam_inventory.rs::tests::apply_repo_exposure_seam_limit_opt_out_none_returns_none_for_any_size`
-- `crates/ripr/src/analysis/seam_inventory.rs::tests::apply_repo_exposure_seam_limit_default_source_below_cap_returns_none`
-- `crates/ripr/src/analysis/seam_inventory.rs::tests::apply_repo_exposure_seam_limit_below_default_cap_is_complete`
+- `crates/ripr/src/analysis/seam_inventory/default_cap_tests.rs::below_default_cap_is_complete_cold_and_warm`
+- `crates/ripr/src/analysis/seam_inventory/default_cap_tests.rs::at_default_cap_is_complete_cold_and_warm`
+- `crates/ripr/src/analysis/seam_inventory/default_cap_tests.rs::above_default_cap_is_bounded_cold_and_warm`
 - `crates/ripr/src/analysis/seam_cache.rs::tests::cache_envelope_with_limit_info_round_trips`
 - `crates/ripr/src/analysis/seam_cache.rs::tests::cache_envelope_missing_limit_info_field_deserializes_as_none`
 - `crates/ripr/src/analysis/seam_cache.rs::tests::complete_run_stores_none_limit_info_in_envelope`
-- `crates/ripr/src/analysis/seam_cache.rs::tests::capped_cold_then_warm_cache_hit_returns_same_limit_info`
+- `crates/ripr/src/analysis/seam_inventory/tests.rs::capped_cold_run_stores_limit_info_and_warm_run_returns_seam_limit_applied`
 - `crates/ripr/tests/cli_smoke.rs::check_repo_exposure_json_limit_source_configured_when_env_set`
 - `crates/ripr/tests/cli_smoke.rs::check_repo_exposure_json_cache_roundtrip_preserves_seam_limit_applied`
 - `crates/ripr/src/output/repo_exposure.rs::tests::json_discloses_generated_rust_skip_without_changing_run_status`

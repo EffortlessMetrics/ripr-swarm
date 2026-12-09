@@ -38,7 +38,8 @@ changed behavior, related test, Next step, base/head, doctor, pilot.
 
 ## What the check scans
 
-`cargo xtask check-user-text` reads real output, not source strings:
+`cargo xtask check-user-text` reads real output, plus the editor strings the LSP
+sidecar sends (scanned from source, see the last bullet):
 
 - every committed default-format golden, `fixtures/**/expected/human.txt`
   (each golden is judged on its own: the `golden-human` ceiling bounds the
@@ -48,6 +49,22 @@ changed behavior, related test, Next step, base/head, doctor, pilot.
   `repair` refusals (missing `.gitignore` entry, uncommitted source change),
   `agent card` (unknown ID and a real gap), `agent packet`, `agent repair`,
   and the help screens (`--help`, `help --all`, and `help <command>`).
+- the editor strings of the LSP sidecar (#12213), surface `lsp-source`: every
+  quoted string literal in the non-test Rust sources of `crates/ripr/src/lsp.rs` and under
+  `crates/ripr/src/lsp/` (status messages, hover, code actions, lens, error
+  strings sent to editors). Skipped: comments; `tests.rs`, `tests/` and
+  `*_tests.rs` files; inline test modules written as `#[cfg(test)]` followed by
+  a column-0 `mod name {` and closed by a column-0 `}` (a `#[cfg(test)]` helper
+  function is still scanned); and single-token literals shaped like machine
+  keys (starting with `ripr-` or containing `_`, `.`, `/`, `::`, a digit, a `{}` placeholder or
+  camelCase, such as `seams_deferred` or `seamDiagnostics`). Bare words and
+  labels (`"Seam"`, `"Seam:"`, `"seam-level"`) are prose and are scanned. A
+  literal that must keep a banned word (a machine id seed, a diagnostic code, or
+  text matched against a producer's own wording) carries
+  `user-text-exempt: <reason>` on its line or the comment line directly above;
+  a marker without a reason does not exempt. The ceilings are in the baseline
+  file like any other surface; `seam` and `discriminator` have none, so any new
+  use fails.
 
 Explicitly not scanned (the allowlist printed in every report):
 
@@ -81,10 +98,29 @@ what to do next (a flag to pass, a command to run, a file to create). The
 
 The cue is a clause that starts with an action (`pass ...`, `run ...`, `set
 ...`), or a named command, flag or `--help`. It proves the message offers
-something to do, not that it is the right thing. Existing messages without a
-cue are listed per source file in `policy/refusal-next-step.d/`; fixing one
-means deleting its line (`RIPR_PRUNE_REFUSAL_BASELINE=1` drops fixed lines and
-never adds any). Tracking: #11539.
+something to do, not that it is the right thing. Any new message without a cue
+fails; `crates/ripr/tests/cli_error_message_snapshots.rs` pins the exact text
+of the argument refusals.
+
+The scan reads all production code in a file: it skips each `#[cfg(test)]`
+item, and judges each message on the text inside its own call. Before #14163
+it stopped at the first `#[cfg(test)]` in a file and read on to the next `;`,
+so a test-only import near the top hid the rest of the file and a message in
+expression position could borrow the next statement's cue. The messages that
+became visible are listed in `policy/refusal-next-step.d/`, one fragment per
+source file. The list only shrinks: fixing a message means deleting its line,
+and a line whose message is fixed or gone fails the test until it is removed.
+Tracking: #11539, #13688, #14163.
+
+The one exception is a scanner-coverage fix, which may add rows once, in the
+same PR that widens the scan, and only for messages the scan could not see
+before. #16394 is such a fix. Before it, the scan stopped at the `{` of a
+block-bodied closure (`.map_err(|e| { format!(..) })`, the shape rustfmt uses
+for a long message), so those messages were never judged. That PR records the
+real gaps it newly sees. The same PR also stopped counting three shapes as
+missing a cue. A `\` line continuation is folded before the check. A next step
+passed as its own argument to fill a trailing `{}` counts. A step after
+`, then` counts. Ordinary changes still only shrink the list.
 
 ## Baseline ceilings
 

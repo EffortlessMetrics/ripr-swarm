@@ -418,3 +418,55 @@ MOD  crates/ripr/src/lsp/actions.rs
   contain the named limitation section.
 - Authority boundary unchanged: all four surfaces carry
   `authority_boundary: preview_advisory_only`; TypeScript remains `preview`.
+
+## Advisory unknown findings in the first-pr ledger (#12930)
+
+The check-output ledger retains a TypeScript or JavaScript preview finding as
+an advisory static limitation when its classification is `weakly_exposed` or
+`static_unknown`, no repair packet is present, `repair_packet_ready` is explicitly
+false, and the producer provides a nonempty reason. An `already_observed` state
+is excluded. The record preserves the original language and reason; it provides
+no repair route, verification command, receipt, or gate/agent/badge authority.
+Unknown language, missing explanation, and exposed/no-path findings do not enter
+this limitation route.
+
+This prevents a valid unknown finding from disappearing into an empty ledger
+and an ineffective regeneration instruction. It does not establish whole-corpus
+currentness: first-pr retains `source_currentness_unavailable` where required,
+now with the actual limitation attached.
+
+## JavaScript producer identity (#16581)
+
+The TypeScript-family adapter analyzes TypeScript and JavaScript through one
+producer. Repair-packet projection (`GapRecord.language`), the rendered
+`typescript_repair_packet.language`, check-output ledger reconstruction
+(repair-packet and no-action), preview receipt routing, and gap-bound packet
+rendering, first-pr gap selection (including its language label and the evidence/why wording) and the PR-comment package-root confinement preserve the producer language (`typescript` or `javascript`) instead
+of collapsing JavaScript to TypeScript. A repair packet whose language disagrees
+with its finding's language is refused (fail closed) rather than normalized. The
+canonical gap namespace stays `gap:typescript:` for the whole family, including
+identities the ledger reader synthesizes when the input omits
+`canonical_gap_id`; readiness, authority boundary, support tier and schema
+versions are unchanged, and TypeScript output is byte-identical.
+
+Regression mapping:
+
+- `typescript_packet_projection::tests::gap_record_preserves_typescript_family_language`
+- `gap_decision_ledger::tests::check_output_typescript_family_no_action_preserves_language`
+- `gap_decision_ledger::tests::check_output_typescript_family_repair_packet_preserves_language`
+- `agent_seam_packets_tests::javascript_gap_repair_packet_renders_through_shared_builder`
+- `first_pr::tests::javascript_gap_record_is_selected_with_javascript_wording`
+- `review_comments::tests::typescript_review_verify_uses_the_confined_package_root` (runs for TypeScript and JavaScript records)
+
+Check JSON source-subject stamps also include the source anchors of these
+retained records. Their file digests bind the observed source bytes even when
+parsing or reach is limited; they do not establish corpus currentness, a
+completed analysis, or repair authority. Existing source-file digests remain
+unchanged. The eleven affected JSON goldens retain identical findings and
+verdicts, with only this provenance added or expanded.
+
+Regression mapping:
+
+- `gap_decision_ledger::tests::check_output_typescript_family_unknown_preserves_advisory_limit`
+- `first_pr_run_chain::run_chain_retains_javascript_unknown_as_advisory_limitation`
+- `first_pr_run_chain::run_chain_retains_typescript_unknown_as_advisory_limitation`

@@ -23,6 +23,7 @@ export type RiprStatusKind =
   | 'ready'
   | 'analysisRunning'
   | 'analysisReady'
+  | 'analysisFiltered'
   | 'analysisLimited'
   | 'languageNotEnabled'
   | 'gapActionable'
@@ -39,7 +40,17 @@ export interface RiprStatusState {
   summary: string;
   detail?: string;
   enabledLanguages?: string[];
+  /** Typed unavailable-language rows from the latest `ripr/analysisStatus` (#2962). */
+  unavailableLanguages?: RiprUnavailableLanguageStatus[];
   nextStep?: string;
+}
+
+export interface RiprUnavailableLanguageStatus {
+  language: string;
+  file_count?: number;
+  recovery?: string | null;
+  availability_state?: string | null;
+  remediation?: string[];
 }
 
 export interface FirstUsefulActionStatus {
@@ -88,16 +99,20 @@ export interface StatusBarColors {
  * Whether the main status-bar item should occupy shared status-bar space.
  *
  * Hide `disabled`: `ripr.enabled` already documents that it controls status,
- * and the user has explicitly opted out of editor analysis. Hide
- * `serverUnavailable`: the missing-server warning already names the recovery,
- * so a persistent red item is a second surface for the same failure (#5319).
+ * and the user has explicitly opted out of editor analysis.
+ * Keep `serverUnavailable` visible (`ripr: server missing`). #5319 hid it on
+ * the premise that the missing-server popup replaces it, but that popup is a
+ * transient toast: once it is dismissed or times out, nothing says ripr is not
+ * running (#13638). A missing server is not keystroke noise (that was the
+ * per-edit `stale` colour #5319 removed); it is a persistent, actionable
+ * failure, and clicking the item runs Show Status with the recovery.
  * Keep `noWorkspace` visible. Opening a loose file is not an opt-out; the item
  * remains the persistent next-step cue (`ripr: open workspace`) because the
  * walkthrough is one-shot and this change adds no visibility setting.
  * Other error and warning states stay visible so they can still demand attention.
  */
 export function shouldShowMainStatusBar(kind: RiprStatusKind): boolean {
-  return kind !== 'disabled' && kind !== 'serverUnavailable';
+  return kind !== 'disabled';
 }
 
 /**
@@ -172,6 +187,8 @@ export function statusText(kind: RiprStatusKind, firstAction?: FirstUsefulAction
       return '$(sync~spin) ripr: analyzing';
     case 'analysisReady':
       return '$(check) ripr: diagnostics';
+    case 'analysisFiltered':
+      return '$(filter) ripr: findings hidden';
     case 'analysisLimited':
       return '$(warning) ripr: limited';
     case 'languageNotEnabled':
@@ -280,6 +297,7 @@ export function statusBarColors(kind: RiprStatusKind): StatusBarColors | undefin
         background: new vscode.ThemeColor('statusBarItem.errorBackground'),
         foreground: new vscode.ThemeColor('statusBarItem.errorForeground'),
       };
+    case 'analysisFiltered':
     case 'analysisLimited':
     case 'languageNotEnabled':
     case 'workspaceAmbiguous':
