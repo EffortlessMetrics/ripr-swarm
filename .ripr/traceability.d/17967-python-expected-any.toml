@@ -1,0 +1,11 @@
+# RIPR-SPEC-0238 rule 1: an expected side made only of ANY (#17967).
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/wildcard_expected_tests.rs::an_expected_side_made_only_of_any_is_a_weak_relational_check",
+  "crates/ripr/src/analysis/language/python/wildcard_expected_tests.rs::a_side_that_pins_a_value_beside_any_stays_exact",
+]
+fixtures = [
+  "fixtures/python_expected_any_only_weakly_exposed",
+  "fixtures/python_expected_any_beside_pinned_value_control",
+]

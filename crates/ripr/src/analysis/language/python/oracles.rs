@@ -428,7 +428,8 @@ fn bound_exception_comparison(
                 let pinned = |read: &Expr, other: &Expr| {
                     reads_raised_error(read, bound, field) && !mentions_name(source, other, bound)
                 };
-                if !same_tokens(source, left, right) && (pinned(left, right) || pinned(right, left))
+                if !pins_no_value(source, left, right)
+                    && (pinned(left, right) || pinned(right, left))
                 {
                     // The failure message observes nothing (rule 4).
                     return Some(format!(
@@ -1229,7 +1230,7 @@ fn oracle_for_compare(
         .chain(compare.comparators.iter())
         .collect::<Vec<_>>()
         .windows(2)
-        .all(|pair| same_tokens(source, pair[0], pair[1]));
+        .all(|pair| pins_no_value(source, pair[0], pair[1]));
     let (kind, strength) = if has_exact && all_exact && !tautology {
         (OracleKind::ExactValue, OracleStrength::Strong)
     } else {
@@ -1410,9 +1411,11 @@ fn oracle_for_call(
         "assertEqual" | "assertDictEqual" | "assertAlmostEqual"
     ) && (last_segment != "assertAlmostEqual"
         || is_unittest_receiver(&name, "assertAlmostEqual"))
-        && compared_operands(call).is_some_and(|(first, second)| same_tokens(source, first, second))
+        && compared_operands(call)
+            .is_some_and(|(first, second)| pins_no_value(source, first, second))
     {
-        // RIPR-SPEC-0238 rule 1: comparing an expression with itself pins nothing.
+        // RIPR-SPEC-0238 rule 1: comparing an expression with itself, or with
+        // a side made only of `ANY`, pins nothing.
         return Some((
             OracleKind::RelationalCheck,
             OracleStrength::Weak,
@@ -1644,6 +1647,33 @@ fn compared_operands(call: &ast::ExprCall) -> Option<(&Expr, &Expr)> {
     let first = positional.next().or_else(|| keyword("first"))?;
     let second = positional.next().or_else(|| keyword("second"))?;
     Some((first, second))
+}
+
+/// Whether an equality between `left` and `right` pins no value: the two are
+/// the same token sequence, or one side is made only of `ANY`
+/// (RIPR-SPEC-0238 rule 1).
+fn pins_no_value(source: &str, left: &Expr, right: &Expr) -> bool {
+    same_tokens(source, left, right) || is_wildcard_only(left) || is_wildcard_only(right)
+}
+
+/// Whether `expr` is `ANY` / `mock.ANY`, or a non-empty list, tuple or dict
+/// display whose every element or value is (#17967). `unittest.mock.ANY`
+/// compares equal to everything, so such a side fixes a shape and dict keys
+/// but no value. The name is read as spelled: an alias of `ANY`, and a
+/// display that mixes `ANY` with pinned values, keep the exact reading.
+fn is_wildcard_only(expr: &Expr) -> bool {
+    match expr {
+        Expr::Name(name) => name.id.as_str() == "ANY",
+        Expr::Attribute(attribute) => attribute.attr.as_str() == "ANY",
+        Expr::List(list) => !list.elts.is_empty() && list.elts.iter().all(is_wildcard_only),
+        Expr::Tuple(tuple) => !tuple.elts.is_empty() && tuple.elts.iter().all(is_wildcard_only),
+        Expr::Dict(dict) => {
+            !dict.values.is_empty()
+                && dict.keys.iter().all(Option::is_some)
+                && dict.values.iter().all(is_wildcard_only)
+        }
+        _ => false,
+    }
 }
 
 /// Whether two expressions are the same token sequence, ignoring whitespace

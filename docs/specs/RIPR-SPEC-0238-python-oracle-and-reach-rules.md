@@ -247,7 +247,14 @@ one changed raise only (#12952); the general class-only table row stays weak.
    discriminate a change to the code both sides run. This mirrors
    RIPR-SPEC-0231 step 3. In an all-`==` chain only a chain whose every
    link is such a pair is weak: `fee(10) == fee(10) == 30` still pins the
-   result through its last link. A comparison chain that mixes `==` with any
+   result through its last link. A side made only of `ANY` reads the same
+   way (#17967): `unittest.mock.ANY` equals everything, so `f(2) == ANY`,
+   `assertEqual(f(2), mock.ANY)`, `f(2) == [ANY]` and
+   `f(2) == {"size": ANY}` (a non-empty list, tuple or dict display whose
+   every element or value is `ANY`) fix a shape and dict keys but no value.
+   The name is read as spelled (`ANY`, `<x>.ANY`); an alias of `ANY`, a
+   hand-written matcher object and a display that mixes `ANY` with pinned
+   values keep the exact reading. A comparison chain that mixes `==` with any
    other operator (`int('1') == 1 < parse('x')`) also assigns
    `relational_check` / weak: the operand the owner result sits in may be
    compared only by the other operator.
