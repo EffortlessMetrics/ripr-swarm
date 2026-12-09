@@ -6850,7 +6850,7 @@ fn explain_evidence_window_names_check_json_not_an_explain_flag() {
     );
 
     // #18348: when ripr kept fewer rows than it matched, Why this verdict
-    // lists only the kept ones, so the pointer names how many it adds.
+    // lists only the kept ones, so the pointer says so without a row count.
     let mut capped = finding.clone();
     capped.related_tests_matched_total = Some(14);
     let capped_explained = super::render_finding_with_context_command(
@@ -6860,7 +6860,9 @@ fn explain_evidence_window_names_check_json_not_an_explain_flag() {
         Path::new("."),
     );
     assert!(
-        capped_explained.contains("related tests (showing 5 of 14; 4 more under Why this verdict)"),
+        capped_explained.contains(
+            "related tests (showing 5 of 14; the rest ripr kept are under Why this verdict)"
+        ),
         "{capped_explained}"
     );
 

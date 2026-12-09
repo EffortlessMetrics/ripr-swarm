@@ -542,21 +542,21 @@ fn evidence_path<T>(
         let kept = finding.related_tests.len();
         let json_pointer = if kept > related_tests_shown {
             match wording {
-                JsonPointerWording::CheckFlag => "; more in --format json".to_string(),
+                JsonPointerWording::CheckFlag => "; more in --format json",
                 // #18348: `explain` lists every kept row under "Why this
                 // verdict" below, so point there rather than at check JSON.
                 // When ripr kept fewer rows than it matched, only the kept
-                // ones are listed there, so name how many.
+                // ones are listed there, so say so. No count: these are
+                // assertion rows, and Why this verdict groups them by test.
                 JsonPointerWording::ExplainNamesCheck if kept == related_tests_total => {
-                    "; the rest are under Why this verdict".to_string()
+                    "; the rest are under Why this verdict"
                 }
-                JsonPointerWording::ExplainNamesCheck => format!(
-                    "; {} more under Why this verdict",
-                    kept - related_tests_shown
-                ),
+                JsonPointerWording::ExplainNamesCheck => {
+                    "; the rest ripr kept are under Why this verdict"
+                }
             }
         } else {
-            String::new()
+            ""
         };
         lines.push(project(format!(
             "related tests (showing {related_tests_shown} of {related_tests_total}{json_pointer})"

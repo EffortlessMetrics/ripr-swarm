@@ -167,6 +167,8 @@ fn explain_finding_renders_typescript_actionable_packet_field_note() -> Result<(
     require_not_contains(&rendered, "ripr outcome")?;
     require_contains(&rendered, "authority: preview_advisory_only")?;
     require_not_contains(&rendered, "status: not actionable")?;
+    // #18348 trims only a blocked record; an actionable one keeps it whole.
+    require_not_contains(&rendered, "full record: ripr check --format human-full")?;
     Ok(())
 }
 
@@ -203,6 +205,31 @@ fn explain_finding_renders_typescript_blocked_packet_limitation() -> Result<(), 
         &rendered,
         "canonical gap: gap:typescript:typescript_preview:bac50022",
     )?;
+    Ok(())
+}
+
+/// #18348: a blocked record that still projects a non-delegatable target
+/// shape keeps that shape in explain, without the limitation and analyzer
+/// next-capability lines the trimmed Preview actionability block replaces.
+#[test]
+#[cfg(feature = "lang-typescript")]
+fn explain_finding_keeps_typescript_blocked_target_shape() -> Result<(), String> {
+    let rendered = explain_fixture(
+        "ts_repair_packet_boundary_unreachable",
+        "probe:src_auth.ts:typescript_preview:23e9836b",
+    )?;
+
+    require_contains(&rendered, "repair packet ready: false")?;
+    require_contains(&rendered, "full record: ripr check --format human-full")?;
+    require_contains(&rendered, "TypeScript repair packet (advisory)")?;
+    require_contains(&rendered, "status: not actionable")?;
+    require_contains(
+        &rendered,
+        "target shape (not delegatable): expect(login(/* boundary input for user.length == 3 */)).toBe(expected)",
+    )?;
+    require_not_contains(&rendered, "  limitation: ")?;
+    require_not_contains(&rendered, "next capability needed:")?;
+    require_not_contains(&rendered, "repair route:")?;
     Ok(())
 }
 

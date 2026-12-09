@@ -217,7 +217,7 @@
       "disposition": "must_remain_non_actionable",
       "repair_packet_ready": false,
       "authority_boundary": "preview_advisory_only",
-      "why_not_actionable": "no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route",
+      "why_not_actionable": "no trusted related test or observer is available for a bounded TypeScript repair route",
       "repair_route": "add trusted related-test matching for this owner shape before emitting a repair packet",
       "future_support": "test title, describe title, and file-stem tokens never relate a test that does not reference the owner; they only rank tests that already reference it",
       "must_remain_non_actionable": true,

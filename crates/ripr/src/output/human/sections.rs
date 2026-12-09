@@ -1012,10 +1012,16 @@ fn render_finding_block(
     }
 
     if let Some(actionability) = preview_actionability_for(finding) {
+        // #18348 trims the blocked record for TypeScript/JavaScript, the
+        // languages its spec note covers; other preview languages keep it.
         push_preview_actionability(
             &mut out,
             &actionability,
-            wording == JsonPointerWording::ExplainNamesCheck,
+            wording == JsonPointerWording::ExplainNamesCheck
+                && matches!(
+                    finding.language,
+                    Some(LanguageId::TypeScript | LanguageId::JavaScript)
+                ),
         );
     }
 
