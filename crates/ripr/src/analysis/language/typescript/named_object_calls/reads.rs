@@ -125,16 +125,11 @@ impl Reader<'_> {
         }
         let (path, object, receiver) = match member.object.without_parentheses() {
             Expression::Identifier(id) => {
-                let Some(import) = self
+                let import = self
                     .imports
                     .iter()
-                    .find(|i| !i.namespace && i.local == id.name.as_str())
-                else {
-                    return None;
-                };
-                let Some(object) = import.imported.as_deref() else {
-                    return None;
-                };
+                    .find(|i| !i.namespace && i.local == id.name.as_str())?;
+                let object = import.imported.as_deref()?;
                 (import.source.as_str(), object, id.name.as_str())
             }
             Expression::StaticMemberExpression(object) if !object.optional => {
