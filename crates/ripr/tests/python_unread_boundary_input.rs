@@ -147,5 +147,15 @@ fn a_readable_list_beside_an_unread_compared_argument_fails_closed() -> Result<(
     let read = "from app import f\n\n\ndef test_at_limit():\n    assert f([1, 2], 0.1) is True\n";
     let finding_read = finding(app, read, diff)?;
     assert_eq!(finding_read["classification"], "exposed", "{finding_read}");
+    // An attribute of the unread parameter (`e.days`) is unread too.
+    let attr_app =
+        "def f(xs, e, limit=1):\n    if e.days >= limit:\n        return True\n    return False\n";
+    let attr_diff = "diff --git a/app.py b/app.py\n--- a/app.py\n+++ b/app.py\n@@ -1,4 +1,4 @@\n def f(xs, e, limit=1):\n-    if e.days > limit:\n+    if e.days >= limit:\n         return True\n     return False\n";
+    let attr_test = "from datetime import timedelta as td\nfrom app import f\n\n\ndef test_days():\n    assert f([1, 2], td(days=2)) is True\n";
+    let finding_attr = finding(attr_app, attr_test, attr_diff)?;
+    assert_eq!(
+        finding_attr["classification"], "weakly_exposed",
+        "{finding_attr}"
+    );
     Ok(())
 }
