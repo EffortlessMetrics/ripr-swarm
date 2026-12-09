@@ -953,8 +953,10 @@ pub(crate) fn call_sites(
         // under the bare callee name, and name identity is not callee
         // identity. Only a direct free-function call site may bind.
         if is_direct_call_site(&call.text, callee_name) {
-            let arguments = direct_call_paren(&call.text, callee_name)
-                .and_then(|paren| call_arguments(caller, call, paren))?;
+            let arguments = direct_call_paren(&call.text, callee_name).and_then(|name_start| {
+                // `direct_call_paren` is where the callee name starts.
+                call_arguments(caller, call, name_start + callee_name.len())
+            })?;
             sites.push((call.text.to_string(), arguments));
             continue;
         }
@@ -1076,7 +1078,7 @@ pub(super) fn call_arguments(
     call: &crate::analysis::facts::CallFact,
     paren: usize,
 ) -> Option<Vec<String>> {
-    if let Some(arguments) = split_call_arguments_at_paren(&call.text, paren) {
+    if let Some(arguments) = split_masked_call_arguments(&call.text, paren) {
         return Some(arguments);
     }
     let index = call.line.checked_sub(caller.start_line)?;
@@ -1088,22 +1090,52 @@ pub(super) fn call_arguments(
     for line in lines.take(MAX_CALL_ARGUMENT_LINES) {
         text.push('\n');
         text.push_str(line);
-        if let Some(arguments) = split_call_arguments_at_paren(&text, paren) {
+        if let Some(arguments) = split_masked_call_arguments(&text, paren) {
             return Some(arguments);
         }
     }
     None
 }
 
-/// Bound on how many following lines complete a wrapped argument list.
+/// Bound on how many following lines complete a wrapped argument list. A
+/// list that is still open after this many lines fails closed: the call is
+/// not a call site, so the chain stops rather than binding truncated text.
 const MAX_CALL_ARGUMENT_LINES: usize = 64;
 
-/// Split the argument texts of the call whose argument list opens at
-/// byte `open_paren` in `text` (the method-call form of
-/// [`split_call_arguments_text`]).
-fn split_call_arguments_at_paren(text: &str, open_paren: usize) -> Option<Vec<String>> {
-    let after = &text[open_paren + 1..];
-    let mut arguments = Vec::new();
+/// The argument texts of the list opening at `open_paren`. The list
+/// structure is found on the comment- and string-masked text (offsets are
+/// preserved), so a `)` or `,` inside a comment or literal cannot close or
+/// split the list early. The argument texts are sliced from the original; a
+/// span holding only comment lines (a comment after a trailing comma) is not
+/// an argument.
+fn split_masked_call_arguments(text: &str, open_paren: usize) -> Option<Vec<String>> {
+    let masked = crate::analysis::language::mask_rust_comments_and_strings(text);
+    let spans = argument_spans(&masked, open_paren)?;
+    Some(
+        spans
+            .into_iter()
+            .map(|(start, end)| text[start..end].trim())
+            .filter(|argument| !argument.is_empty() && !is_comment_only(argument))
+            .map(str::to_string)
+            .collect(),
+    )
+}
+
+/// Whether every non-blank line of `text` starts a line or block comment.
+fn is_comment_only(text: &str) -> bool {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .all(|line| line.starts_with("//") || line.starts_with("/*") || line.starts_with('*'))
+}
+
+/// Byte ranges of the argument texts of the call whose list opens at
+/// `open_paren` (the method-call form of [`split_call_arguments_text`]),
+/// quote- and nesting-aware; `None` when the list never closes.
+fn argument_spans(text: &str, open_paren: usize) -> Option<Vec<(usize, usize)>> {
+    let base = open_paren + 1;
+    let after = &text[base..];
+    let mut spans = Vec::new();
     let mut depth = 0usize;
     let mut literal: Option<char> = None;
     let mut escaped = false;
@@ -1124,19 +1156,13 @@ fn split_call_arguments_at_paren(text: &str, open_paren: usize) -> Option<Vec<St
             '(' | '[' => depth += 1,
             ')' | ']' => {
                 if depth == 0 {
-                    let last = after[start..at].trim();
-                    if !last.is_empty() {
-                        arguments.push(last.to_string());
-                    }
-                    return Some(arguments);
+                    spans.push((base + start, base + at));
+                    return Some(spans);
                 }
                 depth -= 1;
             }
             ',' if depth == 0 => {
-                let argument = after[start..at].trim();
-                if !argument.is_empty() {
-                    arguments.push(argument.to_string());
-                }
+                spans.push((base + start, base + at));
                 start = at + 1;
             }
             _ => {}

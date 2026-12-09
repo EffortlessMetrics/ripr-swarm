@@ -257,16 +257,79 @@ fn wrapped_direct_call_arguments_link_like_the_one_line_spelling() -> Result<(),
     Ok(())
 }
 
+/// `go` calls the free `unit` with the given call text; `top` calls `go`.
+fn free_chain(call: &str) -> String {
+    format!(
+        "pub fn unit(a: u64, b: u64) -> u64 {{ a + b }}\npub fn go() -> u64 {{\n{call}\n}}\npub fn top(n: u64) -> u64 {{\n    go() + n\n}}\n"
+    )
+}
+
 #[test]
-fn wrapped_call_to_an_unrelated_same_named_function_stays_unlinked() -> Result<(), String> {
-    // A free `unit` of different arity makes the callee name ambiguous, so
-    // the wrapped call must not bind to the method.
-    let extra = "pub fn unit(only: u64) -> u64 { only }\n";
-    let (names, chain) = hops_above_unit(&[("src/lib.rs", &args_lib(WRAPPED_UNIT_CALL, extra))])?;
-    assert!(names.is_empty(), "{chain:?}");
-    // A wrapped call whose list never closes is not a call site.
-    let unclosed = args_lib("        self.unit(\n            1,\n            2,", "");
-    let (names, _) = hops_above_unit(&[("src/lib.rs", &unclosed)])?;
-    assert!(!names.contains(&"go".to_string()));
+fn comment_paren_in_a_wrapped_list_does_not_close_it_early() -> Result<(), String> {
+    // `)` and `,` inside comments must neither close nor split the list.
+    let call = "    unit(\n        1, // see unit(1)\n        2, /* a, b) */\n    )";
+    let (names, chain) = hops_above_unit(&[("src/lib.rs", &free_chain(call))])?;
+    assert_eq!(names, ["go", "top"], "{chain:?}");
+    let go = chain.hops.first().ok_or("go hop")?;
+    assert_eq!(go.arguments, ["1", "2"], "{chain:?}");
+    // The method form shares the list reader.
+    let method = "        self.unit(\n            1, // see foo)\n            2,\n        )";
+    let (_, chain) = hops_above_unit(&[("src/lib.rs", &args_lib(method, ""))])?;
+    let go = chain
+        .hops
+        .iter()
+        .find(|hop| hop.caller.name == "go")
+        .ok_or("go hop")?;
+    assert_eq!(go.arguments, ["1", "2"], "{chain:?}");
+    Ok(())
+}
+
+#[test]
+fn wrapped_chain_links_two_hops_above_the_callee() -> Result<(), String> {
+    let source = "pub fn unit(a: u64, b: u64) -> u64 { a + b }\npub fn mid(x: u64) -> u64 {\n    unit(\n        x,\n        2,\n    )\n}\npub fn go(y: u64) -> u64 {\n    mid(\n        y,\n    )\n}\npub fn top(n: u64) -> u64 {\n    go(\n        n,\n    )\n}\n";
+    let (names, chain) = hops_above_unit(&[("src/lib.rs", source)])?;
+    assert_eq!(names, ["mid", "go", "top"], "{chain:?}");
+    Ok(())
+}
+
+#[test]
+fn unclosed_wrapped_list_is_not_a_call_site() -> Result<(), String> {
+    // Reaches `call_sites`: `unit` is the only function of that name.
+    let source = free_chain("    unit(\n        1,\n        2,");
+    let (names, _) = hops_above_unit(&[("src/lib.rs", &source)])?;
+    assert!(!names.contains(&"go".to_string()), "{names:?}");
+    Ok(())
+}
+
+#[test]
+fn argument_count_is_not_checked_when_binding_a_wrapped_call() -> Result<(), String> {
+    // Documented limit: a call site's arity is never compared with the
+    // callee's parameter count (rustc rejects a mismatch), so the wrapped
+    // spelling binds like the one-line spelling and carries what it wrote.
+    for call in ["    unit(1)", "    unit(\n        1,\n    )"] {
+        let (names, chain) = hops_above_unit(&[("src/lib.rs", &free_chain(call))])?;
+        assert_eq!(names, ["go", "top"], "{call}: {chain:?}");
+        assert_eq!(chain.hops[0].arguments, ["1"], "{call}");
+    }
+    Ok(())
+}
+
+#[test]
+fn call_arguments_completes_wrapped_lists_for_every_hop_kind() -> Result<(), String> {
+    // `qualified_hop`, `cross_crate_hop` and `own_crate_test_hop` read their
+    // call's list through the same `call_arguments` (#18009).
+    let source = free_chain("    unit(\n        1,\n        2,\n    )");
+    let index = index_of(&[("src/lib.rs", &source)])?;
+    let go = index
+        .functions()
+        .iter()
+        .find(|function| function.name == "go")
+        .ok_or("go")?;
+    let call = go.calls.iter().find(|c| c.name == "unit").ok_or("call")?;
+    let paren = call.text.find('(').ok_or("paren")?;
+    assert_eq!(
+        call_arguments(go, call, paren),
+        Some(vec!["1".into(), "2".into()])
+    );
     Ok(())
 }
