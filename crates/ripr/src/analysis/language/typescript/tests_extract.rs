@@ -2292,6 +2292,7 @@ fn namespace_member_call_locals(imports: &[TypeScriptImport], code: &str) -> Vec
             // through the namespace.
             let mut path_end = tail;
             let mut reaches_prototype = false;
+            let mut chain: Vec<String> = Vec::new();
             loop {
                 let rest = path_end.trim_start();
                 let Some(next) = ["?.", "!.", "."]
@@ -2306,6 +2307,7 @@ fn namespace_member_call_locals(imports: &[TypeScriptImport], code: &str) -> Vec
                 }
                 reaches_prototype |= segment == "prototype" || segment == "__proto__";
                 path_end = &next[segment.len()..];
+                chain.push(segment);
             }
             let after = path_end.trim_start();
             let assigned =
@@ -2327,6 +2329,14 @@ fn namespace_member_call_locals(imports: &[TypeScriptImport], code: &str) -> Vec
             }
             if tail.starts_with('(') && !members.contains(&name) {
                 members.push(name);
+            } else if !chain.is_empty() && after.starts_with('(') {
+                // A call through a member chain (`ns.a.b.fn(`, #18086) is
+                // recorded with its dotted path; consumers that read plain
+                // member names never match it.
+                let path = format!("{name}.{}", chain.join("."));
+                if !members.contains(&path) {
+                    members.push(path);
+                }
             }
         }
         if clean {

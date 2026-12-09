@@ -3192,6 +3192,17 @@ keys); do not take the next number.
   `fixtures/typescript_added_fallback_empty_input_control` in the
   cross-language evidence-promotion-honesty corpus.
 
+- #18086 (namespace member chains):
+  `crates/ripr/tests/typescript_namespace_member_chain.rs` runs the binary over
+  `ns.a.fn()` and `ns.a.b.fn()` calls whose links are `export * as` namespace
+  re-exports (also `import * as a; export { a }`), a decoy module exporting the
+  same name, a missing link, a link that is an object value, and local-shadow,
+  spy, assignment, optional-link, sub-namespace-alias, comment and string
+  controls. Each link must resolve to a namespace re-export and the last name
+  to the owner's own declaration; the relation is credited only to the
+  declaring module and the finding stays `weakly_exposed` until a chain-aware
+  oracle credit exists.
+
 - #15939 (replaced owner function):
   `crates/ripr/tests/typescript_replaced_owner_function.rs` runs the binary over
   each replacement call in the test body, in a hook and at the top level, the
