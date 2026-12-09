@@ -8,50 +8,37 @@ on:
 permissions:
   contents: read
   actions: read
-env:
-  EXE_RUN: "48214953694"
-  EXE_ARTIFACT: ripr-windows-exe
 jobs:
   probe:
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
           sparse-checkout: scratch/winprobe
       - uses: actions/download-artifact@v4
         with:
-          name: ${{ env.EXE_ARTIFACT }}
-          run-id: ${{ env.EXE_RUN }}
+          name: ripr-windows-exe
+          run-id: "48214953694"
           github-token: ${{ github.token }}
-          path: ${{ runner.temp }}/dl
-      - name: Locate ripr.exe
-        shell: pwsh
-        run: |
-          Get-ChildItem -Recurse "$env:RUNNER_TEMP\dl" | Select-Object -First 60 FullName, Length | Format-Table -AutoSize | Out-String -Width 300
-          Get-ChildItem -Recurse "$env:RUNNER_TEMP\dl" -Filter *.zip | ForEach-Object { Expand-Archive $_.FullName -DestinationPath "$env:RUNNER_TEMP\dl\x-$($_.BaseName)" -Force }
-          $exe = Get-ChildItem -Recurse "$env:RUNNER_TEMP\dl" -Filter ripr.exe | Select-Object -First 1
-          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\rbin" | Out-Null
-          Copy-Item $exe.FullName "$env:RUNNER_TEMP\rbin\ripr.exe"
-          & "$env:RUNNER_TEMP\rbin\ripr.exe" --version
-      - name: Environment
-        shell: pwsh
-        run: |
-          git --version; git config --show-origin --get-all core.autocrlf; git config --show-origin --get-all core.longpaths; git config --show-origin --get-all core.symlinks
-          python --version; node --version; $PSVersionTable.PSVersion.ToString(); chcp
-          [Console]::OutputEncoding.WebName; Get-PSDrive -PSProvider FileSystem | Format-Table -AutoSize
-          fsutil 8dot3name query D:; fsutil 8dot3name query C:
-      - name: Probe
+          path: ${{ runner.temp }}/old
+      - uses: actions/download-artifact@v4
+        with:
+          name: ripr-windows-exe
+          run-id: "48223209135"
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/new
+      - name: "#17912: main eb0e19f5"
         continue-on-error: true
         shell: pwsh
-        run: python scratch/winprobe/probe.py --bin "$env:RUNNER_TEMP\rbin\ripr.exe" --work "$env:RUNNER_TEMP\wp" --out "$env:RUNNER_TEMP\out" --autocrlf true --seed-only
-      - name: Probe round 5
+        run: python scratch/winprobe/probe6.py --bin "$env:RUNNER_TEMP\old\ripr.exe" --work "$env:RUNNER_TEMP\wo" --out "$env:RUNNER_TEMP\out\old"
+      - name: "#17912: with the fix"
         continue-on-error: true
         shell: pwsh
-        run: python scratch/winprobe/probe5.py --bin "$env:RUNNER_TEMP\rbin\ripr.exe" --work "$env:RUNNER_TEMP\wp" --out "$env:RUNNER_TEMP\out\r5"
+        run: python scratch/winprobe/probe6.py --bin "$env:RUNNER_TEMP\new\ripr.exe" --work "$env:RUNNER_TEMP\wn" --out "$env:RUNNER_TEMP\out\new"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: probe-out
           path: ${{ runner.temp }}/out
-          retention-days: 7
+          retention-days: 14
