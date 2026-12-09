@@ -485,7 +485,7 @@ fn skip_identifier(text: &str) -> Option<&str> {
 /// `at` directly (not inside an object, array or nested function), or `None`
 /// when the name is no call argument. `if (x)`, `while (x)` and the like are
 /// no calls.
-fn call_argument_callee(masked: &str, at: usize) -> Option<&str> {
+pub(super) fn call_argument_callee(masked: &str, at: usize) -> Option<&str> {
     let mut depth = 0usize;
     let mut open = None;
     for (index, c) in masked[..at].char_indices().rev() {

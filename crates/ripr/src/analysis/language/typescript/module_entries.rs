@@ -106,6 +106,11 @@ pub(crate) struct TypeScriptModuleEntry {
     /// modeled, so such reach is never more than unknown.
     #[serde(default)]
     pub(crate) closure: bool,
+    /// The local factory in `export const entry = factory(owner)` (#18334).
+    /// A test can pass the product on without ever calling it by name.
+    // A null field records a checked non-product. Missing metadata is stale.
+    #[serde(deserialize_with = "serde::Deserialize::deserialize")]
+    pub(crate) callback_factory: Option<String>,
     /// `true` when the entry is the module's CommonJS whole export
     /// (`module.exports = other`, `export = other`, #16369): a test binds it
     /// with `const other = require(...)`, so its stand-in is a CommonJS whole
@@ -191,6 +196,8 @@ struct ModuleNode<'s> {
     /// Factory whose returned function this node's value is (`const p = f()`).
     /// Borrowed from an AST atom — no per-node allocation (#10087).
     factory: Option<&'s str>,
+    /// Bare arguments of a call that initializes a constant.
+    callback_arguments: Vec<&'s str>,
     /// Function texts the declaration returns directly, when it is a factory.
     returned_texts: Vec<CallText<'s>>,
     /// Names the declaration's code references (#13592): every identifier
@@ -537,9 +544,18 @@ pub(crate) fn module_entries_and_outbound<'a>(
             // export already reaches by calls, and each export is visited
             // once, so no entry here duplicates another.
             let owner_entries = entries.entry(reached.to_string()).or_default();
+            let callback_factory = nodes.get(local.as_str()).and_then(|node| {
+                node.factory.filter(|factory| {
+                    node.callback_arguments.contains(&reached)
+                        && nodes.contains_key(factory)
+                        && !reassigned.contains(factory)
+                        && !reassigned.contains(local.as_str())
+                })
+            });
             owner_entries.extend(exported.iter().map(|entry| TypeScriptModuleEntry {
                 hops: u8::try_from(hops).unwrap_or(u8::MAX),
                 closure: true,
+                callback_factory: callback_factory.map(str::to_owned),
                 ..entry.clone()
             }));
         }
@@ -737,6 +753,7 @@ fn export_entry(exported: &str) -> TypeScriptModuleEntry {
         hops: 0,
         cross_module: None,
         closure: false,
+        callback_factory: None,
         commonjs_whole: false,
     }
 }
@@ -923,7 +940,18 @@ fn collect_variables<'a>(
                     add_value(values);
                     continue;
                 }
-                nodes.entry(name).or_default().factory = Some(callee.name.as_str());
+                let node = nodes.entry(name).or_default();
+                node.factory = Some(callee.name.as_str());
+                if is_const && !call.optional {
+                    node.callback_arguments
+                        .extend(call.arguments.iter().filter_map(|arg| {
+                            if let Argument::Identifier(id) = arg {
+                                Some(id.name.as_str())
+                            } else {
+                                None
+                            }
+                        }));
+                }
                 // The callee and every argument (callbacks included) are
                 // closure references of the built value (#13592).
                 let mut references = References::default();
@@ -931,7 +959,6 @@ fn collect_variables<'a>(
                 let References {
                     referenced, bound, ..
                 } = references;
-                let node = nodes.entry(name).or_default();
                 push_unbound(&mut node.references, referenced, &bound);
                 names.push(name);
             }

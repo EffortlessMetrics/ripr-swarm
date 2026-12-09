@@ -215,6 +215,158 @@ fn combinator_built_constants_reach_their_callbacks_and_combinator() -> Result<(
 }
 
 #[test]
+fn an_imported_predicate_passed_to_a_call_reaches_its_private_callback() -> Result<(), String> {
+    const SOURCE: &str = "function isNullish(value: unknown) {\n  return value === null;\n}\nfunction when(fn: (value: unknown) => boolean) {\n  return fn;\n}\nexport const nullish = when(isNullish);\n";
+    let finding = |label: &str, source: &str, import: &str, setup: &str, body: &str| {
+        let test = format!(
+            "import {{ it, expect, vi }} from 'vitest';\n{import}\n{setup}\nit('checks values', () => {{\n  {body}\n}});\n"
+        );
+        finding_at(
+            label,
+            &vec![
+                ("src/patterns.ts", source.to_owned()),
+                (
+                    "src/index.ts",
+                    "import * as Pattern from './patterns';\nexport { Pattern as P };\n".to_owned(),
+                ),
+                ("tests/match.test.ts", test),
+            ],
+            "src/patterns.ts",
+            "  return value === null;",
+            "isNullish",
+        )
+    };
+    let namespace = "import * as P from '../src/patterns';";
+    let use_value = "expect([null].some(P.nullish)).toBe(true);";
+    for (label, import, body) in [
+        ("callback-product", namespace, use_value),
+        (
+            "callback-product-barrel",
+            "import { P } from '../src/index';",
+            use_value,
+        ),
+        (
+            "callback-product-alias",
+            "import { nullish as predicate } from '../src/patterns';",
+            "expect([null].some(predicate)).toBe(true);",
+        ),
+        (
+            "callback-product-direct",
+            namespace,
+            "expect(P.nullish(null)).toBe(true);",
+        ),
+    ] {
+        assert_closure_related(label, &finding(label, SOURCE, import, "", body)?);
+    }
+    for (label, import, setup, body) in [
+        (
+            "callback-product-foreign",
+            "import * as P from '../src/other';",
+            "",
+            use_value,
+        ),
+        (
+            "callback-product-shadow",
+            namespace,
+            "",
+            "const P = { nullish: () => true }; expect([null].some(P.nullish)).toBe(true);",
+        ),
+        (
+            "callback-product-member-only",
+            namespace,
+            "",
+            "expect(P.nullish).toBeDefined();",
+        ),
+        (
+            "callback-product-unused",
+            namespace,
+            "",
+            "const unused = P.nullish; expect(true).toBe(true);",
+        ),
+        (
+            "callback-product-string",
+            namespace,
+            "",
+            "expect('[null].some(P.nullish)').toBeTruthy();",
+        ),
+        (
+            "callback-product-mocked",
+            namespace,
+            "vi.mock('../src/patterns');",
+            use_value,
+        ),
+        (
+            "callback-product-spy",
+            namespace,
+            "vi.spyOn(P, 'nullish').mockReturnValue(true);",
+            use_value,
+        ),
+        (
+            "callback-product-spied-factory",
+            namespace,
+            "vi.spyOn(P, 'when').mockReturnValue(() => true);",
+            use_value,
+        ),
+        (
+            "callback-product-replaced",
+            namespace,
+            "P.nullish = () => true;",
+            use_value,
+        ),
+    ] {
+        let observed = finding(label, SOURCE, import, setup, body)?;
+        assert!(
+            !relates_through_entry(&observed),
+            "{label}: {:?}",
+            observed.related_tests
+        );
+    }
+    for (label, source) in [
+        (
+            "callback-product-rebound-owner",
+            format!("{SOURCE}isNullish = () => true;\n"),
+        ),
+        (
+            "callback-product-rebound-factory",
+            format!("{SOURCE}when = () => () => true;\n"),
+        ),
+        (
+            "callback-product-different-argument",
+            SOURCE.replace("when(isNullish)", "when(() => true)"),
+        ),
+    ] {
+        let observed = finding(label, &source, namespace, "", use_value)?;
+        assert!(
+            !relates_through_entry(&observed),
+            "{label}: {:?}",
+            observed.related_tests
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn persisted_closure_entries_require_callback_product_metadata() -> Result<(), String> {
+    let entry = extract_owners(Path::new("src/m.ts"), REVIVER)
+        .into_iter()
+        .find(|owner| owner.name == "reviver")
+        .and_then(|owner| owner.module_entries.into_iter().find(|entry| entry.closure))
+        .ok_or("missing closure entry")?;
+    let mut json = serde_json::to_value(&entry).map_err(|err| err.to_string())?;
+    assert_eq!(
+        serde_json::from_value::<TypeScriptModuleEntry>(json.clone())
+            .map_err(|err| err.to_string())?,
+        entry
+    );
+    json.as_object_mut()
+        .ok_or("expected an entry object")?
+        .remove("callback_factory")
+        .ok_or("missing callback_factory")?;
+    assert!(serde_json::from_value::<TypeScriptModuleEntry>(json).is_err());
+    Ok(())
+}
+
+#[test]
 fn a_function_both_called_and_passed_is_a_closure_entry() {
     // The bare-call graph refuses a name with any non-call mention (it may be
     // an alias); the closure edge still records the reach, as unknown.

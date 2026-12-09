@@ -636,6 +636,7 @@ impl ReExportIndex {
                             chain_names: names.iter().cloned().collect(),
                         }),
                         closure: frame.closure,
+                        callback_factory: None,
                         commonjs_whole: false,
                     };
                     best.insert(key, entry.clone());
@@ -794,6 +795,7 @@ impl ReExportIndex {
                             chain_names: Vec::new(),
                         }),
                         closure: false,
+                        callback_factory: None,
                         commonjs_whole: false,
                     });
                 }
@@ -3767,8 +3769,67 @@ fn reaching_module_entry_positions(
             }
             owner_call_relation(test, stand_in, reexport_index, alias_map, workspace_root)
                 .is_some_and(TypeScriptRelationKind::uses_oracle)
+                || entry.callback_factory.as_deref().is_some_and(|factory| {
+                    callback_product_passed(
+                        test,
+                        owner,
+                        stand_in,
+                        factory,
+                        alias_map,
+                        workspace_root,
+                    )
+                })
         })
         .collect()
+}
+
+/// A test passes the product of `factory(owner)` to another call (#18334).
+/// The consumer may invoke the callback. This is only a closure path.
+fn callback_product_passed(
+    test: &TypeScriptTest,
+    owner: &TypeScriptOwner,
+    entry: &TypeScriptOwner,
+    factory: &str,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> bool {
+    if test_mocks_owner_module(test, owner, alias_map, workspace_root)
+        || test.member_replacements_in_file.iter().any(|name| {
+            name == super::tests_extract::MEMBER_REPLACEMENT_ANY
+                || name == &owner.name
+                || name == &entry.name
+                || name == factory
+        })
+    {
+        return false;
+    }
+    let body = test.reach_body_text.as_deref().unwrap_or(&test.body_text);
+    let masked = super::classifier::ts_mask_literals_and_comments(body);
+    test.imports_in_file.iter().any(|import| {
+        if !import_source_matches_owner(import, &test.file, entry, alias_map, workspace_root)
+            || enclosing_scope_shadows(test, &import.local)
+            || local_identifier_declared_in_test_body(&masked, &import.local)
+            || super::tests_extract::identifier_written_strictly(&masked, &import.local)
+            || test.written_locals_in_file.contains(&import.local)
+        {
+            return false;
+        }
+        let binding = if import.namespace && !entry.commonjs_whole_function {
+            format!("{}.{}", import.local, entry.name)
+        } else if !import.namespace && import.imported.as_deref() == Some(&entry.name) {
+            import.local.clone()
+        } else {
+            return false;
+        };
+        masked.match_indices(&binding).any(|(start, _)| {
+            masked[..start].trim_end().ends_with(['(', ','])
+                && masked[start + binding.len()..]
+                    .trim_start()
+                    .starts_with([')', ','])
+                && super::dropped_term_guard::call_argument_callee(&masked, start)
+                    .is_some_and(|callee| !matches!(callee, "expect" | "assert"))
+        })
+    })
 }
 
 /// The owner as a test of `entry` sees it: same module, the entry's exported
