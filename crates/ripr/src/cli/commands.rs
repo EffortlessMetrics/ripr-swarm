@@ -150,6 +150,8 @@ mod check;
 mod check_budget;
 #[path = "commands/check_fanout.rs"]
 mod check_fanout;
+#[path = "commands/check_positional_scope.rs"]
+mod check_positional_scope;
 pub(super) use check::check;
 #[cfg(unix)]
 pub(super) use check::check_with_interrupt_flags;
