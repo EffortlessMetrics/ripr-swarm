@@ -187,3 +187,91 @@ fn a_computed_callee_keeps_the_side_channel_reading() -> Result<(), String> {
     assert_eq!(class(old, new, test)?, "exposed");
     Ok(())
 }
+
+fn helper_case(helper: &str) -> Result<String, String> {
+    let old = owner("audit('processed ' + n);", helper);
+    let new = owner(";", helper);
+    class(&old, &new, LOG_TEST)
+}
+
+#[test]
+fn an_unresolvable_method_inside_a_helper_does_not_reach_the_asserted_state() -> Result<(), String> {
+    // `console.info`, `forEach` and `trim` are unresolvable methods whose
+    // receivers and arguments do not name `log`.
+    for helper in [
+        "function audit(msg: string): void {\n  console.info(msg);\n}",
+        "function audit(msg: string): void {\n  console.log(msg);\n}",
+        "function audit(msg: string): void {\n  [msg].forEach((x) => void x);\n}",
+        "function audit(msg: string): void {\n  msg.trim();\n}",
+    ] {
+        assert_eq!(helper_case(helper)?, "weakly_exposed", "{helper}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_property_or_string_named_like_the_asserted_state_is_not_the_state() -> Result<(), String> {
+    // `console.log(msg)` and a string mentioning `log` are not the module `log`.
+    let helper = "function audit(msg: string): void {\n  void msg;\n}";
+    let old = owner("audit('log ' + n);", helper);
+    let new = owner(";", helper);
+    assert_eq!(class(&old, &new, LOG_TEST)?, "weakly_exposed");
+    // `other.log.push(..)` writes a property of another object.
+    let helper = "const other = { log: [] as string[] };";
+    let old = owner("other.log.push('x' + n);", helper);
+    let new = owner(";", helper);
+    assert_eq!(class(&old, &new, LOG_TEST)?, "weakly_exposed");
+    Ok(())
+}
+
+#[test]
+fn a_method_on_an_instance_that_writes_other_state_is_not_observed() -> Result<(), String> {
+    let old = "export class P {\n  log: string[] = [];\n  other: string[] = [];\n  record(v: string) { this.other.push(v); }\n  process(n: number): number {\n    this.log.push('start');\n    this.record('x');\n    return n * 2;\n  }\n}\n";
+    let new = old.replace("    this.record('x');\n", "    ;\n");
+    let test = "import { P } from '../src/m';\ntest('p', () => {\n  const p = new P();\n  p.process(2);\n  expect(p.log).toEqual(['start']);\n});";
+    assert_eq!(class(old, &new, test)?, "weakly_exposed");
+    // Control: the same method writing `this.log` is observed.
+    let old = old.replace("this.other.push(v)", "this.log.push(v)");
+    let new = old.replace("    this.record('x');\n", "    ;\n");
+    let test = test.replace("['start']", "['start', 'x']");
+    assert_eq!(class(&old, &new, &test)?, "exposed");
+    Ok(())
+}
+
+#[test]
+fn a_same_named_function_is_not_the_called_method() -> Result<(), String> {
+    // `new Other().audit(..)` runs the class method, not the top-level
+    // `audit` that writes `log`.
+    let old = "export const log: string[] = [];\nfunction audit(m: string): void {\n  log.push(m);\n}\nclass Other {\n  audit(m: string): void {\n    void m;\n  }\n}\nexport function process(n: number): number {\n  log.push('start');\n  new Other().audit('x' + n);\n  return n * 2;\n}\n";
+    let new = old.replace("  new Other().audit('x' + n);\n", "  ;\n");
+    assert_eq!(class(old, &new, LOG_TEST)?, "weakly_exposed");
+    Ok(())
+}
+
+#[test]
+fn a_helper_handed_the_asserted_state_is_still_observed() -> Result<(), String> {
+    let old = "export const log: string[] = [];\nfunction add(arr: string[], v: string): void {\n  arr.push(v);\n}\nexport function process(n: number): number {\n  log.push('start');\n  add(log, 'x');\n  return n * 2;\n}\n";
+    let new = old.replace("  add(log, 'x');\n", "  ;\n");
+    let test = LOG_TEST.replace("['start']", "['start', 'x']");
+    assert_eq!(class(old, &new, &test)?, "exposed");
+    Ok(())
+}
+
+#[test]
+fn a_parameter_type_literal_does_not_hide_the_helper_body() -> Result<(), String> {
+    let old = "export const log: string[] = [];\nfunction note(opts: { v: string }): void {\n  log.push(opts.v);\n}\nexport function process(n: number): number {\n  log.push('start');\n  note({ v: 'x' });\n  return n * 2;\n}\n";
+    let new = old.replace("  note({ v: 'x' });\n", "  ;\n");
+    let test = LOG_TEST.replace("['start']", "['start', 'x']");
+    assert_eq!(class(old, &new, &test)?, "exposed");
+    Ok(())
+}
+
+#[test]
+fn a_call_statement_is_not_a_declaration_of_its_callee() -> Result<(), String> {
+    // `audit(..)` on a line of its own is a call, not a declaration whose
+    // "body" is the next block.
+    let old = "export const log: string[] = [];\nexport function process(n: number): number {\n  log.push('start');\n  audit('a' + n)\n  if (n) {\n    log.push('x');\n  }\n  return n * 2;\n}\nfunction audit(msg: string): void {\n  void msg;\n}\n";
+    let new = old.replace("  audit('a' + n)\n", "  ;\n");
+    assert_eq!(class(old, &new, LOG_TEST)?, "weakly_exposed");
+    Ok(())
+}

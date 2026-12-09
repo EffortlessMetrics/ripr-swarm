@@ -20,6 +20,24 @@ use std::collections::BTreeSet;
 
 const MAX_CALLEE_DEPTH: usize = 3;
 
+/// Bare global callees that compute a value and write no program state.
+const GLOBAL_CALLEES: &[&str] = &[
+    "String",
+    "Number",
+    "Boolean",
+    "Symbol",
+    "BigInt",
+    "parseInt",
+    "parseFloat",
+    "isNaN",
+    "isFinite",
+    "Array",
+    "Object",
+    "Error",
+    "Date",
+    "super",
+];
+
 /// Method names that compute a value and write nothing on their receiver.
 const PURE_METHODS: &[&str] = &[
     "replace",
@@ -42,10 +60,26 @@ const PURE_METHODS: &[&str] = &[
     "endsWith",
     "padStart",
     "padEnd",
+    "stringify",
+];
+
+/// Receivers that are never test-supplied state.
+const BUILTIN_RECEIVERS: &[&str] = &[
+    "console",
+    "Math",
+    "JSON",
+    "Object",
+    "Array",
     "String",
     "Number",
-    "Boolean",
-    "stringify",
+    "Date",
+    "Promise",
+    "process",
+    "Reflect",
+    "Symbol",
+    "Intl",
+    "this",
+    "super",
 ];
 
 const KEYWORDS: &[&str] = &[
@@ -98,36 +132,175 @@ fn state_path_segments(observed: &str) -> Option<Vec<String>> {
     (!segments.is_empty()).then_some(segments)
 }
 
-/// Callee names invoked in `code` (already masked), as `(name, is_method)`.
-fn callees(code: &str) -> Vec<(String, bool)> {
-    let bytes = code.as_bytes();
+/// One call found in changed or callee code.
+struct Call {
+    name: String,
+    /// The receiver expression of `receiver.name(...)`.
+    receiver: Option<String>,
+    /// Constructed with `new name(...)`.
+    is_new: bool,
+    /// A call through a computed or call-result callee.
+    dynamic: bool,
+    args: String,
+}
+
+fn matching_close(chars: &[char], open_at: usize) -> Option<usize> {
+    let (open, close) = match chars.get(open_at)? {
+        '(' => ('(', ')'),
+        '[' => ('[', ']'),
+        '{' => ('{', '}'),
+        _ => return None,
+    };
+    let mut depth = 0usize;
+    for (offset, &ch) in chars.get(open_at..)?.iter().enumerate() {
+        if ch == open {
+            depth += 1;
+        } else if ch == close {
+            depth -= 1;
+            if depth == 0 {
+                return Some(open_at + offset);
+            }
+        }
+    }
+    None
+}
+
+fn matching_open(chars: &[char], close_at: usize) -> Option<usize> {
+    let (open, close) = match chars.get(close_at)? {
+        ')' => ('(', ')'),
+        ']' => ('[', ']'),
+        _ => return None,
+    };
+    let mut depth = 0usize;
+    for index in (0..=close_at).rev() {
+        let ch = *chars.get(index)?;
+        if ch == close {
+            depth += 1;
+        } else if ch == open {
+            depth -= 1;
+            if depth == 0 {
+                return Some(index);
+            }
+        }
+    }
+    None
+}
+
+/// The receiver expression ending just before the `.` at `dot`.
+fn receiver_text(chars: &[char], dot: usize) -> String {
+    let mut pos = dot;
+    if pos > 0 && chars.get(pos - 1) == Some(&'?') {
+        pos -= 1;
+    }
+    loop {
+        let mut end = pos;
+        while end > 0 && chars.get(end - 1) == Some(&' ') {
+            end -= 1;
+        }
+        let Some(&last) = end.checked_sub(1).and_then(|i| chars.get(i)) else {
+            break;
+        };
+        if matches!(last, ')' | ']') {
+            match matching_open(chars, end - 1) {
+                Some(open) => {
+                    pos = open;
+                    continue;
+                }
+                None => break,
+            }
+        }
+        if !ident_char(last) {
+            break;
+        }
+        let mut begin = end;
+        while begin > 0 && chars.get(begin - 1).is_some_and(|c| ident_char(*c)) {
+            begin -= 1;
+        }
+        pos = begin;
+        let mut before = begin;
+        while before > 0 && chars.get(before - 1) == Some(&' ') {
+            before -= 1;
+        }
+        if before >= 3
+            && chars.get(before - 3..before) == Some(&['n', 'e', 'w'][..])
+            && (before == 3 || !chars.get(before - 4).is_some_and(|c| ident_char(*c)))
+        {
+            pos = before - 3;
+            break;
+        }
+        if before > 0 && chars.get(before - 1) == Some(&'.') {
+            pos = before - 1;
+            if pos > 0 && chars.get(pos - 1) == Some(&'?') {
+                pos -= 1;
+            }
+            continue;
+        }
+        break;
+    }
+    chars
+        .get(pos..dot)
+        .map(|c| c.iter().collect())
+        .unwrap_or_default()
+}
+
+/// Calls in `code` (already masked).
+fn callees(code: &str) -> Vec<Call> {
+    let chars: Vec<char> = code.chars().collect();
     let mut found = Vec::new();
     let mut i = 0;
-    while i < bytes.len() {
-        if ident_char(bytes[i] as char) {
+    while i < chars.len() {
+        let ch = chars[i];
+        if ident_char(ch) {
             let start = i;
-            while i < bytes.len() && ident_char(bytes[i] as char) {
+            while i < chars.len() && ident_char(chars[i]) {
                 i += 1;
             }
             let mut j = i;
-            while j < bytes.len() && bytes[j] == b' ' {
+            while j < chars.len() && chars[j] == ' ' {
                 j += 1;
             }
-            let name = &code[start..i];
-            if bytes.get(j) == Some(&b'(')
-                && !KEYWORDS.contains(&name)
+            let name: String = chars[start..i].iter().collect();
+            if chars.get(j) == Some(&'(')
+                && !KEYWORDS.contains(&name.as_str())
                 && !name.chars().next().is_some_and(|c| c.is_ascii_digit())
             {
-                let is_method = code[..start].trim_end().ends_with('.');
-                found.push((name.to_string(), is_method));
+                let args = matching_close(&chars, j)
+                    .map(|close| chars[j + 1..close].iter().collect())
+                    .unwrap_or_default();
+                let mut before = start;
+                while before > 0 && chars[before - 1] == ' ' {
+                    before -= 1;
+                }
+                let receiver = (before > 0 && chars[before - 1] == '.')
+                    .then(|| receiver_text(&chars, before - 1));
+                let is_new = receiver.is_none()
+                    && before >= 3
+                    && chars[before - 3..before] == ['n', 'e', 'w']
+                    && (before == 3 || !ident_char(chars[before - 4]));
+                found.push(Call {
+                    name,
+                    receiver,
+                    is_new,
+                    dynamic: false,
+                    args,
+                });
             }
         } else {
             // A call through a computed or call-result callee (`handlers[key]()`,
             // `make()()`, `f?.()`) names nothing resolvable.
-            if bytes[i] == b'(' {
-                let before = code[..i].trim_end();
-                if before.ends_with([']', ')', '`', '.']) {
-                    found.push((String::from("<dynamic>"), false));
+            if ch == '(' {
+                let before: String = chars[..i].iter().collect();
+                if before.trim_end().ends_with([']', ')', '`', '.']) {
+                    let args = matching_close(&chars, i)
+                        .map(|close| chars[i + 1..close].iter().collect())
+                        .unwrap_or_default();
+                    found.push(Call {
+                        name: String::from("<dynamic>"),
+                        receiver: None,
+                        is_new: false,
+                        dynamic: true,
+                        args,
+                    });
                 }
             }
             i += 1;
@@ -136,90 +309,345 @@ fn callees(code: &str) -> Vec<(String, bool)> {
     found
 }
 
-/// The masked body of the function-like declaration named `name` in
-/// `source` (masked), from its declaration line through the matching close.
-fn declaration_body<'s>(source: &'s str, name: &str) -> Option<&'s str> {
-    let mut offset = 0;
-    for line in source.split_inclusive('\n') {
-        let trimmed = line.trim_start();
-        let rest = trimmed
-            .strip_prefix("export ")
-            .unwrap_or(trimmed)
-            .trim_start();
-        let rest = rest.strip_prefix("default ").unwrap_or(rest);
-        let rest = rest
-            .strip_prefix("static ")
-            .or_else(|| rest.strip_prefix("private "))
-            .or_else(|| rest.strip_prefix("public "))
-            .or_else(|| rest.strip_prefix("protected "))
-            .unwrap_or(rest);
-        let rest = rest.strip_prefix("async ").unwrap_or(rest);
-        let rest = rest.strip_prefix("function").map_or(rest, str::trim_start);
-        let variable = rest
-            .strip_prefix("const ")
-            .or_else(|| rest.strip_prefix("let "));
-        let rest = variable.unwrap_or(rest);
-        if let Some(after) = rest.strip_prefix(name)
-            && !after.starts_with(ident_char)
-            && (after.trim_start().starts_with(['(', '<'])
-                || (variable.is_some() && after.trim_start().starts_with(['=', ':'])))
-            && !line.trim_end().ends_with(';')
+/// `true` when `text` (masked) reads the asserted path from its root: the
+/// root identifier is the head of an access path (not a property after a
+/// `.`), or `this.<first property>` when the asserted root is an instance.
+fn names_path(text: &str, segments: &[String]) -> bool {
+    let Some(root) = segments.first() else {
+        return false;
+    };
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if !ident_char(chars[i]) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < chars.len() && ident_char(chars[i]) {
+            i += 1;
+        }
+        let token: String = chars[start..i].iter().collect();
+        if token.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        let mut before = start;
+        while before > 0 && chars[before - 1] == ' ' {
+            before -= 1;
+        }
+        if before > 0 && chars[before - 1] == '.' {
+            continue;
+        }
+        if token == *root {
+            return true;
+        }
+        if token == "this"
+            && let Some(property) = segments.get(1)
         {
-            let from = offset + (line.len() - line.trim_start().len());
-            let mut depth = 0usize;
-            let mut opened = false;
-            for (idx, ch) in source[from..].char_indices() {
-                match ch {
-                    '{' => {
-                        depth += 1;
-                        opened = true;
-                    }
-                    '}' if opened => {
-                        depth = depth.saturating_sub(1);
-                        if depth == 0 {
-                            return Some(&source[from..from + idx + 1]);
-                        }
-                    }
-                    _ => {}
+            let mut k = i;
+            while k < chars.len() && chars[k] == ' ' {
+                k += 1;
+            }
+            if chars.get(k) == Some(&'?') {
+                k += 1;
+            }
+            if chars.get(k) == Some(&'.') {
+                k += 1;
+                while k < chars.len() && chars[k] == ' ' {
+                    k += 1;
+                }
+                let mut end = k;
+                while end < chars.len() && ident_char(chars[end]) {
+                    end += 1;
+                }
+                if chars[k..end].iter().collect::<String>() == *property {
+                    return true;
                 }
             }
-            return None;
         }
-        offset += line.len();
+    }
+    false
+}
+
+fn skip_spaces(source: &str, mut at: usize) -> usize {
+    while source
+        .as_bytes()
+        .get(at)
+        .is_some_and(|b| b.is_ascii_whitespace())
+    {
+        at += 1;
+    }
+    at
+}
+
+/// The offset just past a balanced `(`..`)` or `<`..`>` group starting at `at`.
+fn skip_group(source: &str, at: usize) -> Option<usize> {
+    let bytes = source.as_bytes();
+    let (open, close) = match bytes.get(at)? {
+        b'(' => (b'(', b')'),
+        b'<' => (b'<', b'>'),
+        _ => return None,
+    };
+    let mut depth = 0usize;
+    for (offset, &b) in bytes.get(at..)?.iter().enumerate() {
+        let index = at + offset;
+        if b == open {
+            depth += 1;
+        } else if b == close && !(open == b'<' && index > 0 && bytes.get(index - 1) == Some(&b'=')) {
+            depth -= 1;
+            if depth == 0 {
+                return Some(index + 1);
+            }
+        }
     }
     None
 }
 
-/// `true` when some callee reachable from `code` names a segment, or cannot
-/// be resolved.
-fn callees_reach(
-    code: &str,
+/// The offset just past the brace block starting at `at`.
+fn skip_braces(source: &str, at: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (offset, b) in source.as_bytes().get(at..)?.iter().enumerate() {
+        match b {
+            b'{' => depth += 1,
+            b'}' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(at + offset + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The body of a function-like declaration whose parameter list (after the
+/// optional generics) starts at `at`; `None` when no body follows the
+/// parameters (a call, an overload signature, an interface member).
+fn function_body(source: &str, at: usize) -> Option<&str> {
+    let mut at = skip_spaces(source, at);
+    if source.as_bytes().get(at) == Some(&b'<') {
+        at = skip_spaces(source, skip_group(source, at)?);
+    }
+    let after_params = skip_group(source, at).filter(|_| source.as_bytes().get(at) == Some(&b'('))?;
+    let brace = source.get(after_params..)?.find('{')? + after_params;
+    let header = source.get(after_params..brace)?;
+    if header.trim().is_empty() {
+        // plain `{`
+    } else if !header.trim_start().starts_with(':') || header.contains([';', '\n']) {
+        return None;
+    }
+    let mut end = skip_braces(source, brace)?;
+    // A return-type literal (`): { a: number } {`) precedes the real body.
+    let mut from = brace;
+    while !header.trim().is_empty() {
+        let next = skip_spaces(source, end);
+        if source.as_bytes().get(next) != Some(&b'{') {
+            break;
+        }
+        from = next;
+        end = skip_braces(source, next)?;
+    }
+    source.get(from..end)
+}
+
+/// The body of an arrow or function expression that starts at `at` (after `=`).
+fn expression_body(source: &str, at: usize) -> Option<&str> {
+    let at = skip_spaces(source, at);
+    let rest = source.get(at..)?;
+    let rest = rest.strip_prefix("async ").map_or(rest, str::trim_start);
+    let at = source.len() - rest.len();
+    if let Some(after) = rest.strip_prefix("function") {
+        let after = after.trim_start().trim_start_matches(ident_char).trim_start();
+        return function_body(source, source.len() - after.len());
+    }
+    let arrow = if rest.starts_with('(') {
+        let close = skip_group(source, at)?;
+        let tail = source.get(close..)?;
+        let arrow = tail.find("=>")?;
+        let between = tail.get(..arrow)?;
+        if between.contains([';', '{', '\n']) {
+            return None;
+        }
+        close + arrow + 2
+    } else {
+        let name_len = rest.find(|c: char| !ident_char(c))?;
+        let tail = rest.get(name_len..)?;
+        let trimmed = tail.trim_start();
+        if name_len == 0 || !trimmed.starts_with("=>") {
+            return None;
+        }
+        source.len() - trimmed.len() + 2
+    };
+    let body_at = skip_spaces(source, arrow);
+    if source.as_bytes().get(body_at) == Some(&b'{') {
+        return source.get(body_at..skip_braces(source, body_at)?);
+    }
+    // An expression body runs to the next `;` outside any group.
+    let mut depth = 0i32;
+    for (offset, b) in source.as_bytes().get(body_at..)?.iter().enumerate() {
+        match b {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth -= 1,
+            b';' if depth <= 0 => return source.get(body_at..body_at + offset),
+            _ => {}
+        }
+        if depth < 0 {
+            return source.get(body_at..body_at + offset);
+        }
+    }
+    source.get(body_at..)
+}
+
+/// The masked bodies of every function-like declaration named `name` in
+/// `source` (masked). A declaration needs a function/method/arrow form with a
+/// body; a call or a bodiless signature is not one.
+fn declaration_bodies<'s>(source: &'s str, name: &str) -> Vec<&'s str> {
+    let mut bodies = Vec::new();
+    let mut offset = 0;
+    for line in source.split_inclusive('\n') {
+        let line_start = offset;
+        offset += line.len();
+        let trimmed = line.trim_start();
+        let mut rest = trimmed;
+        for prefix in ["export ", "default "] {
+            rest = rest.strip_prefix(prefix).unwrap_or(rest).trim_start();
+        }
+        for prefix in ["static ", "private ", "public ", "protected ", "readonly "] {
+            rest = rest.strip_prefix(prefix).unwrap_or(rest).trim_start();
+        }
+        rest = rest.strip_prefix("async ").unwrap_or(rest).trim_start();
+        let function = rest.strip_prefix("function");
+        let had_function = function.is_some_and(|r| r.starts_with(|c: char| c.is_whitespace()));
+        if had_function {
+            rest = function.map_or(rest, str::trim_start);
+        }
+        let variable = rest
+            .strip_prefix("const ")
+            .or_else(|| rest.strip_prefix("let "));
+        rest = variable.map_or(rest, str::trim_start);
+        let Some(after) = rest.strip_prefix(name) else {
+            continue;
+        };
+        if after.starts_with(ident_char) {
+            continue;
+        }
+        let after_at = line_start + (line.len() - trimmed.len()) + (trimmed.len() - after.len());
+        let after_at = after_at.min(source.len());
+        let tail = after.trim_start();
+        let body = if variable.is_none() && (tail.starts_with('(') || tail.starts_with('<')) {
+            function_body(source, after_at)
+        } else if tail.starts_with(['=', ':']) && !had_function {
+            // `name = ...` or `name: Type = ...`: find the initializer `=`.
+            let mut depth = 0i32;
+            let mut eq = None;
+            for (k, b) in tail.bytes().enumerate() {
+                match b {
+                    b'(' | b'[' | b'{' | b'<' => depth += 1,
+                    b')' | b']' | b'}' => depth -= 1,
+                    b'>' if k > 0 && tail.as_bytes().get(k - 1) != Some(&b'=') => depth -= 1,
+                    b'=' if depth <= 0 && tail.as_bytes().get(k + 1) != Some(&b'>') => {
+                        eq = Some(k);
+                        break;
+                    }
+                    b';' | b'\n' if depth <= 0 => break,
+                    _ => {}
+                }
+            }
+            eq.and_then(|k| expression_body(source, source.len() - tail.len() + k + 1))
+        } else {
+            None
+        };
+        if let Some(body) = body {
+            bodies.push(body);
+        }
+    }
+    bodies
+}
+
+/// `true` when a method call on `receiver` may run code the test supplied: its
+/// root is a plain identifier that no `const`/`let`/`var`/`class`/`function`
+/// in the file declares (a parameter or an import) and is not a builtin.
+fn receiver_may_run_test_code(receiver: &str, method: &str, source: &str) -> bool {
+    if PURE_METHODS.contains(&method) {
+        return false;
+    }
+    let root: String = receiver
+        .trim_start()
+        .chars()
+        .take_while(|c| ident_char(*c))
+        .collect();
+    if root.is_empty()
+        || root == "new"
+        || root.starts_with(|c: char| c.is_ascii_digit())
+        || BUILTIN_RECEIVERS.contains(&root.as_str())
+    {
+        return false;
+    }
+    let mut previous = "";
+    for token in identifiers(source) {
+        if token == root && matches!(previous, "const" | "let" | "var" | "class" | "function") {
+            return false;
+        }
+        previous = token;
+    }
+    true
+}
+
+/// `true` when `call` may write the asserted path.
+fn call_reaches(
+    call: &Call,
     source: &str,
-    segments: &BTreeSet<&str>,
+    segments: &[String],
     visited: &mut BTreeSet<String>,
     depth: usize,
 ) -> bool {
-    for (name, is_method) in callees(code) {
-        if is_method && PURE_METHODS.contains(&name.as_str()) {
-            continue;
-        }
-        if !visited.insert(name.clone()) {
-            continue;
-        }
-        let Some(body) = declaration_body(source, &name) else {
-            return true;
-        };
-        if identifiers(body).iter().any(|id| segments.contains(id)) {
-            return true;
-        }
-        if depth + 1 >= MAX_CALLEE_DEPTH {
-            return true;
-        }
-        if callees_reach(body, source, segments, visited, depth + 1) {
-            return true;
-        }
+    if call.dynamic {
+        return true;
     }
-    false
+    // The statement is handed the state, or reads it through its receiver.
+    if names_path(&call.args, segments)
+        || call
+            .receiver
+            .as_deref()
+            .is_some_and(|receiver| names_path(receiver, segments))
+    {
+        return true;
+    }
+    let bodies = match call.receiver.as_deref().map(str::trim) {
+        // A method on anything but `this`, or a construction, cannot be
+        // resolved by name: it reaches the state only through its receiver
+        // or arguments (checked above).
+        Some("this" | "super") => declaration_bodies(source, &call.name),
+        Some(receiver) => return receiver_may_run_test_code(receiver, &call.name, source),
+        None if call.is_new => return false,
+        None => {
+            let bodies = declaration_bodies(source, &call.name);
+            if bodies.is_empty() {
+                // An imported or unknown bare callee may write anything,
+                // except a global that only computes a value.
+                return !GLOBAL_CALLEES.contains(&call.name.as_str());
+            }
+            bodies
+        }
+    };
+    // Several declarations of one name, or none: not resolvable to one body.
+    let [body] = bodies.as_slice() else {
+        return false;
+    };
+    if !visited.insert(call.name.clone()) {
+        return false;
+    }
+    let body = *body;
+    if names_path(body, segments) {
+        return true;
+    }
+    if depth + 1 >= MAX_CALLEE_DEPTH {
+        return true;
+    }
+    callees(body)
+        .iter()
+        .any(|inner| call_reaches(inner, source, segments, visited, depth + 1))
 }
 
 /// `true` when the observed state may be written by the changed statement.
@@ -240,15 +668,13 @@ pub(super) fn observed_may_reach_changed_statement(
     let Some(source) = owner_file_source else {
         return true;
     };
-    let segment_set: BTreeSet<&str> = segments.iter().map(String::as_str).collect();
     let changed = ts_mask_literals_and_comments(changed_line);
-    if identifiers(&changed)
-        .iter()
-        .any(|id| segment_set.contains(id))
-    {
+    if names_path(&changed, &segments) {
         return true;
     }
     let masked_source = ts_mask_literals_and_comments(source);
     let mut visited = BTreeSet::new();
-    callees_reach(&changed, &masked_source, &segment_set, &mut visited, 0)
+    callees(&changed)
+        .iter()
+        .any(|call| call_reaches(call, &masked_source, &segments, &mut visited, 0))
 }
