@@ -167,7 +167,7 @@ pub(crate) const VERIFICATION_CORPUS_BINDINGS: &[Binding] = &[
         schema_path: "schemas/ripr/agent-receipt.schema.json",
         pointer: None,
         corpus: Corpus::Authority(
-            "narrower authority: issued_agent_receipts_conform_to_the_published_schema in crates/ripr/tests/agent_receipt_json_schema.rs validates real receipts from ripr agent receipt for the improved, unchanged, new and resolved buckets and the complete, incomplete, missing and invalid producer outcomes, and from seam and gap-bound ripr agent repair attempts, and published_receipt_schema_rejects_documents_it_forbids is the negative experiment; receipts name the host's root and carry a wall-clock generated_at, so the committed captures are portable edge fixtures",
+            "narrower authority: issued_agent_receipts_conform_to_the_published_schema in crates/ripr/tests/agent_receipt_json_schema.rs validates real receipts from ripr agent receipt for every seam of a fixture with improved, regressed, unchanged (with a guidance note), new and resolved seams and the complete, incomplete, missing and invalid producer outcomes, and from seam and gap-bound ripr agent repair attempts, and published_receipt_schema_rejects_documents_it_forbids is the negative experiment; receipts name the host's root and carry a wall-clock generated_at, so the committed captures are portable edge fixtures",
         ),
         edge_fixtures: &[
             "tests/fixtures/verification/ripr/agent-receipt.valid.json",

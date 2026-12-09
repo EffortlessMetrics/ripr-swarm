@@ -115,9 +115,8 @@
           "minLength": 1
         },
         "repo_root": {
-          "type": "string",
-          "minLength": 1,
-          "description": "The --root argument as a filesystem locator, with one leading ./ omitted."
+          "description": "The --root argument as a filesystem locator, with one leading ./ omitted; `--root ./` therefore renders as the empty string (#18301).",
+          "type": "string"
         },
         "config_fingerprint": {
           "description": "Fingerprint of ripr.toml under the root, or null when there is none.",
@@ -493,7 +492,8 @@
           "pattern": "^sha256:[0-9a-f]{64}$"
         },
         "current": {
-          "type": "boolean"
+          "description": "Issuance refuses an attempt whose live worktree no longer matches the bound delta, so an issued receipt is always current.",
+          "const": true
         },
         "edit_cage_verdict": {
           "type": "object",
@@ -503,13 +503,10 @@
             "changed_paths",
             "violations"
           ],
+          "description": "The after phase's recorded verdict. Issuance refuses any verdict but compliant, which has no violations.",
           "properties": {
             "status": {
-              "enum": [
-                "compliant",
-                "violated",
-                "incomparable"
-              ]
+              "const": "compliant"
             },
             "changed_paths": {
               "type": "array",
@@ -519,6 +516,7 @@
             },
             "violations": {
               "type": "array",
+              "maxItems": 0,
               "items": {
                 "type": "object",
                 "additionalProperties": false,
@@ -557,9 +555,16 @@
               "description": "The --base spelling."
             },
             "base_commit": {
-              "type": "string",
-              "minLength": 1,
-              "description": "The full commit the before phase resolved the base to."
+              "description": "The full commit the before phase resolved the base to; null only for an attempt a C2a-era build started.",
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "string",
+                  "minLength": 1
+                }
+              ]
             }
           }
         }
@@ -1068,6 +1073,24 @@
                     "const": "resolved"
                   }
                 }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "bound_gap"
+        ]
+      },
+      "then": {
+        "properties": {
+          "seam": {
+            "properties": {
+              "change": {
+                "const": "improved"
               }
             }
           }

@@ -4,9 +4,10 @@
 //! `schemas/ripr/agent-receipt.schema.json` describes the document of
 //! `ripr agent receipt --json` and the receipt the after phase of
 //! `ripr agent repair` writes to `target/ripr/reports/agent-receipt.json`
-//! (#17458). The receipts are issued over small fixtures: one seam receipt
-//! for each verify bucket the fixture produces (`improved`, `unchanged`,
-//! `new`, `resolved`), one for each producer outcome state (`complete`,
+//! (#17458). The receipts are issued over small fixtures: a seam receipt for
+//! every seam the fixture's verify document lists (`improved`, `regressed`,
+//! `unchanged` with and without a guidance note, `new`, `resolved`), one for
+//! each producer outcome state (`complete`,
 //! `incomplete`, `missing`, `invalid`), a seam repair attempt and, with the
 //! TypeScript adapter, a gap-bound repair attempt.
 
@@ -112,13 +113,15 @@ fn commit(root: &Path, message: &str) -> Result<(), String> {
     fixture_git_ok(root, &["commit", "-q", "-m", message])
 }
 
-const BASE_LIB: &str = "pub fn discounted_total(amount: u64, threshold: u64) -> u64 {\n    if amount >= threshold {\n        amount - 10\n    } else {\n        amount\n    }\n}\n\npub fn fee_applies(amount: u64) -> bool {\n    amount > 50\n}\n\npub fn legacy_cap(amount: u64) -> bool {\n    amount < 1000\n}\n";
-const BASE_TESTS: &str = "use pricing::*;\n\n#[test]\nfn big_amount_gets_discount() {\n    assert!(discounted_total(500, 100) < 500);\n}\n\n#[test]\nfn fee() {\n    assert!(fee_applies(60));\n}\n\n#[test]\nfn cap() {\n    assert!(legacy_cap(5));\n}\n";
+const BASE_LIB: &str = "pub fn discounted_total(amount: u64, threshold: u64) -> u64 {\n    if amount >= threshold {\n        amount - 10\n    } else {\n        amount\n    }\n}\n\npub fn small_order(amount: u64) -> bool {\n    amount < 20\n}\n\npub fn fee_applies(amount: u64) -> bool {\n    amount > 50\n}\n\npub fn legacy_cap(amount: u64) -> bool {\n    amount < 1000\n}\n";
+const BASE_TESTS: &str = "use pricing::*;\n\n#[test]\nfn big_amount_gets_discount() {\n    assert!(discounted_total(500, 100) < 500);\n}\n\n#[test]\nfn fee() {\n    assert!(fee_applies(60));\n}\n\n#[test]\nfn cap() {\n    assert!(legacy_cap(5));\n}\n\n#[test]\nfn small() {\n    assert_eq!(small_order(5), true);\n    assert_eq!(small_order(19), true);\n    assert_eq!(small_order(20), false);\n}\n";
 /// The after side: the threshold gains its equality-boundary test
-/// (`improved`), `fee_applies` is untouched (`unchanged`), `legacy_cap` is
-/// gone (`resolved`) and `surcharge_applies` is new (`new`).
-const AFTER_LIB: &str = "pub fn discounted_total(amount: u64, threshold: u64) -> u64 {\n    if amount >= threshold {\n        amount - 10\n    } else {\n        amount\n    }\n}\n\npub fn fee_applies(amount: u64) -> bool {\n    amount > 50\n}\n\npub fn surcharge_applies(amount: u64) -> bool {\n    amount > 9000\n}\n";
-const AFTER_TESTS: &str = "use pricing::*;\n\n#[test]\nfn big_amount_gets_discount() {\n    assert!(discounted_total(500, 100) < 500);\n}\n\n#[test]\nfn at_threshold() {\n    assert_eq!(discounted_total(100, 100), 90);\n}\n\n#[test]\nfn fee() {\n    assert!(fee_applies(60));\n}\n\n#[test]\nfn surcharge() {\n    assert!(surcharge_applies(9500));\n}\n";
+/// (`improved`), `fee_applies` gains assertions that leave its class where it
+/// was (`unchanged` with a guidance note), `small_order` loses its
+/// assertions (`regressed`), `legacy_cap` is gone (`resolved`) and
+/// `surcharge_applies` is new (`new`).
+const AFTER_LIB: &str = "pub fn discounted_total(amount: u64, threshold: u64) -> u64 {\n    if amount >= threshold {\n        amount - 10\n    } else {\n        amount\n    }\n}\n\npub fn small_order(amount: u64) -> bool {\n    amount < 20\n}\n\npub fn fee_applies(amount: u64) -> bool {\n    amount > 50\n}\n\npub fn surcharge_applies(amount: u64) -> bool {\n    amount > 9000\n}\n";
+const AFTER_TESTS: &str = "use pricing::*;\n\n#[test]\nfn big_amount_gets_discount() {\n    assert!(discounted_total(500, 100) < 500);\n}\n\n#[test]\nfn at_threshold() {\n    assert_eq!(discounted_total(100, 100), 90);\n}\n\n#[test]\nfn fee() {\n    assert!(fee_applies(60));\n    assert!(fee_applies(70));\n    assert!(!fee_applies(10));\n}\n\n#[test]\nfn surcharge() {\n    assert!(surcharge_applies(9500));\n}\n\n#[test]\nfn small() {\n    let _ = small_order(19);\n}\n";
 
 /// A committed Rust package with the base functions and tests.
 fn rust_fixture(label: &str) -> Result<PathBuf, String> {
@@ -174,16 +177,43 @@ fn verify_across_commit(root: &Path) -> Result<Value, String> {
     read_json(&root.join(VERIFY))
 }
 
-/// The first seam id in a verify bucket.
-fn seam_in(verify: &Value, bucket: &str) -> Result<String, String> {
-    verify
-        .get(bucket)
-        .and_then(Value::as_array)
-        .and_then(|seams| seams.first())
-        .and_then(|seam| seam.get("seam_id"))
-        .and_then(Value::as_str)
+/// Every seam id the verify document lists, with its bucket.
+fn verify_seams(verify: &Value) -> Vec<(String, String)> {
+    let mut seams = Vec::new();
+    for bucket in [
+        "changed_seams",
+        "unchanged_seams",
+        "new_gaps",
+        "resolved_gaps",
+    ] {
+        for seam in verify
+            .get(bucket)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(id) = seam.get("seam_id").and_then(Value::as_str) {
+                seams.push((bucket.to_string(), id.to_string()));
+            }
+        }
+    }
+    seams
+}
+
+/// The seam on the threshold line, which the fixture's new test improves.
+fn threshold_seam(verify: &Value) -> Result<String, String> {
+    verify["changed_seams"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|seam| {
+            seam["file"] == "src/lib.rs" && seam["line"] == 2 && seam["change"] == "improved"
+        })
+        .and_then(|seam| seam["seam_id"].as_str())
         .map(str::to_string)
-        .ok_or_else(|| format!("the fixture verify document has no seam in `{bucket}`"))
+        .ok_or_else(|| {
+            "the fixture verify document has no improved threshold seam at src/lib.rs:2".to_string()
+        })
 }
 
 fn receipt(root: &Path, seam_id: &str, extra: &[&str]) -> Result<Value, String> {
@@ -226,16 +256,11 @@ fn seam_receipts() -> Result<Vec<(String, Value)>, String> {
     let root = rust_fixture("seam")?;
     let collected = (|| {
         let verify = verify_across_commit(&root)?;
-        let improved = seam_in(&verify, "changed_seams")?;
+        let improved = threshold_seam(&verify)?;
         let mut documents = Vec::new();
-        documents.push((
-            "improved seam, no producer outcome".to_string(),
-            receipt(&root, &improved, &[])?,
-        ));
-        for bucket in ["unchanged_seams", "new_gaps", "resolved_gaps"] {
-            let seam = seam_in(&verify, bucket)?;
+        for (bucket, seam) in verify_seams(&verify) {
             documents.push((
-                format!("{bucket} seam, no producer outcome"),
+                format!("{bucket} seam {seam}, no producer outcome"),
                 receipt(&root, &seam, &[])?,
             ));
         }
@@ -451,7 +476,13 @@ fn rejects(
         Ok(()) => Err(format!(
             "the published receipt schema accepted a document the contract forbids: {label}"
         )),
-        Err(error) if error.contains(location) => {
+        // A dotted location must be followed by `:` so that, say,
+        // `receipt.analysis_outcome` does not also match
+        // `receipt.analysis_outcome_error`.
+        Err(error)
+            if error.contains(&format!("{location}:"))
+                || (location.starts_with('`') && error.contains(location)) =>
+        {
             println!("rejected as expected ({label}): {error}");
             Ok(())
         }
@@ -537,7 +568,7 @@ fn issued_agent_receipts_conform_to_the_published_schema() -> Result<(), String>
         ("/status", &["advisory", "incomplete", "invalid"]),
         (
             "/seam/change",
-            &["improved", "new", "resolved", "unchanged"],
+            &["improved", "new", "regressed", "resolved", "unchanged"],
         ),
     ];
     for (pointer, expected) in expectations {
@@ -553,6 +584,12 @@ fn issued_agent_receipts_conform_to_the_published_schema() -> Result<(), String>
             .iter()
             .any(|(_, document)| document.get(member).is_some())
     };
+    if !documents
+        .iter()
+        .any(|(_, document)| document["seam"]["guidance_note"].is_string())
+    {
+        return Err("no issued receipt carried a `guidance_note`".to_string());
+    }
     if !with("repair_attempt") {
         return Err("no issued receipt carried `repair_attempt`".to_string());
     }
@@ -583,7 +620,7 @@ fn issued_agent_receipts_conform_to_the_published_schema() -> Result<(), String>
         &schema,
         "a movement kind that is not the new-gap kind",
         "receipt.summary.next_action.kind",
-        |doc| doc["summary"]["next_action"]["kind"] = json!("new"),
+        |doc| doc["summary"]["next_action"]["kind"] = json!("unchanged"),
     )?;
     rejects(
         new_gap,
@@ -631,6 +668,18 @@ fn issued_agent_receipts_conform_to_the_published_schema() -> Result<(), String>
         rejects(
             gap,
             &schema,
+            "a bound gap on a seam that did not improve",
+            "receipt.seam.change",
+            |doc| {
+                doc["seam"]["change"] = json!("unchanged");
+                doc["provenance"]["movement"] = json!("unchanged");
+                doc["summary"]["receipt_state"] = json!("receipt_movement_unchanged");
+                doc["summary"]["next_action"]["kind"] = json!("unchanged");
+            },
+        )?;
+        rejects(
+            gap,
+            &schema,
             "a gap binding without its commit",
             "`base_commit`",
             |doc| {
@@ -651,7 +700,7 @@ fn published_receipt_schema_rejects_documents_it_forbids() -> Result<(), String>
     let schema = published_schema::read(RECEIPT_SCHEMA)?;
     let repaired = seam_repair_receipt()?;
     conforms(&repaired, &schema)?;
-    let cases: [Case; 14] = [
+    let cases: [Case; 16] = [
         ("unknown field", "`verdict`", |doc| {
             doc["verdict"] = json!("ok")
         }),
@@ -719,9 +768,22 @@ fn published_receipt_schema_rejects_documents_it_forbids() -> Result<(), String>
             },
         ),
         (
-            "an unknown edit-cage status",
+            "a repair binding that no longer matches the worktree",
+            "receipt.repair_attempt.current",
+            |doc| doc["repair_attempt"]["current"] = json!(false),
+        ),
+        (
+            "an edit-cage violation on an issued receipt",
+            "receipt.repair_attempt.edit_cage_verdict.violations",
+            |doc| {
+                doc["repair_attempt"]["edit_cage_verdict"]["violations"] =
+                    json!([{"kind": "outside_cage", "path": "src/lib.rs", "reason": "edited"}])
+            },
+        ),
+        (
+            "a violated edit cage",
             "receipt.repair_attempt.edit_cage_verdict.status",
-            |doc| doc["repair_attempt"]["edit_cage_verdict"]["status"] = json!("passed"),
+            |doc| doc["repair_attempt"]["edit_cage_verdict"]["status"] = json!("violated"),
         ),
     ];
     for (label, location, mutate) in cases {

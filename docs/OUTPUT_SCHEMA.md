@@ -10855,7 +10855,9 @@ The document is published as
 (#17458). The schema closes every object and ties `status` to
 `analysis_outcome_status`, the outcome and its error to that status, and
 `provenance.movement`, `summary.receipt_state`, `summary.next_action.kind` and
-the one-sided class fields to `seam.change`. Its `analysis_outcome`
+the one-sided class fields to `seam.change`. It also fixes the issued
+`repair_attempt` at `current: true` with a compliant, violation-free cage,
+and a `bound_gap` receipt at `improved`. Its `analysis_outcome`
 definitions are a copy of the check schema's, and a test holds the two equal.
 `crates/ripr/tests/agent_receipt_json_schema.rs` validates real receipts
 against it.
@@ -10980,7 +10982,8 @@ Field contract:
   locator, with one leading `./` omitted. On Unix, literal filename
   backslashes are preserved; on Windows, path separators render as `/`.
   Consumers must preserve Unix filename backslashes when reopening this
-  identity.
+  identity. An explicit `--root ./` currently renders as the empty string
+  (#18301).
 - `provenance.config_fingerprint` - stable fingerprint of `ripr.toml` when that
   file exists under the root, or `null` when no config file is present. The
   receipt reads the file text only; it does not rerun analysis.
@@ -11076,6 +11079,9 @@ Field contract:
   packet and edit delta the after phase bound); `current` (whether the live
   worktree still matches that bound delta); and `edit_cage_verdict`
   (`status`, `changed_paths`, `violations`, as the after phase recorded them).
+  Issuance refuses a stale binding or a cage verdict other than `compliant`,
+  so an issued receipt always has `current: true`, `status: "compliant"` and
+  no violations.
   A gap-bound attempt adds `gap_binding` (`base`, `base_commit`; see
   "Gap-Bound Repair Start"); seam-bound receipts omit it.
 
