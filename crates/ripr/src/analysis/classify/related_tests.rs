@@ -7236,6 +7236,16 @@ fn inherent_receiver_call_resolves_with(
                 && index.is_some_and(|index| !file_rebinds_type(index, &test.file, impl_type))
         })
     };
+    // #17944: a literal receiver (`"ab".shout()`, `14i32.avg(16)`) names a
+    // primitive type by its spelling, so it can type a call to a trait impl
+    // on that primitive. The impl's `str` must be the primitive itself: no
+    // workspace type of that name, and no `use .. as str` in the impl's file.
+    let literal_self = index.zip(owner).is_some_and(|(index, owner)| {
+        matches!(owner.item.container, FunctionContainer::TraitImpl { .. })
+            && is_primitive_type_qualifier(impl_type)
+            && super::owner_pin::workspace_type_name_count(impl_type, index) == 0
+            && !file_rebinds_type(index, &owner.file, impl_type)
+    });
     // #15277: the one `Deref` wrapper of the owner's type, read only when a
     // call is not otherwise resolved.
     let deref_wrapper = std::cell::OnceCell::new();
@@ -7248,6 +7258,7 @@ fn inherent_receiver_call_resolves_with(
             (&unit_struct, variant),
             &factory,
             &owner_unrebound,
+            literal_self,
         ) || (ast::MethodCallExpr::cast(node.clone())
             .and_then(|call| call.name_ref())
             .is_some_and(|name| name.text() == method)
@@ -7671,6 +7682,7 @@ fn inherent_call_node_resolves(
     (unit_struct, unit_variant): (BareValueProbe<'_>, BareValueProbe<'_>),
     factory: &dyn Fn(&str, &str) -> bool,
     owner_unrebound: &dyn Fn() -> bool,
+    literal_self: bool,
 ) -> bool {
     if !ast::MethodCallExpr::can_cast(node.kind()) && !ast::CallExpr::can_cast(node.kind()) {
         return false;
@@ -7698,6 +7710,7 @@ fn inherent_call_node_resolves(
                     unit_variant,
                     factory,
                     owner_unrebound,
+                    literal_self,
                 )
             });
     }
@@ -7723,6 +7736,7 @@ fn inherent_call_node_resolves(
                     unit_variant,
                     factory,
                     owner_unrebound,
+                    literal_self,
                 )
             })
 }
@@ -7759,6 +7773,7 @@ fn deref_wrapper_call_resolves(
             (&refuse, &refuse),
             &constructor,
             &|| false,
+            false,
         )
 }
 
@@ -7933,6 +7948,25 @@ fn assertion_arguments_resolve_with(
     all_named_calls.is_some() && named_call_seen
 }
 
+/// The primitive type a literal receiver has by its spelling alone: a string
+/// literal is a `str`, a char a `char`, `true` a `bool`, `b'a'` a `u8`, and a
+/// numeric literal only with a type suffix (`14i32`). An unsuffixed number,
+/// whose type inference picks, and a byte or C string, an array or `CStr`,
+/// name none.
+fn literal_receiver_type(literal: &ast::Literal) -> Option<String> {
+    match literal.kind() {
+        ast::LiteralKind::String(_) => Some("str".to_string()),
+        ast::LiteralKind::Char(_) => Some("char".to_string()),
+        ast::LiteralKind::Bool(_) => Some("bool".to_string()),
+        ast::LiteralKind::Byte(_) => Some("u8".to_string()),
+        ast::LiteralKind::IntNumber(_) | ast::LiteralKind::FloatNumber(_) => {
+            suffixed_numeric_literal_type(literal.syntax().text().to_string().trim())
+                .map(str::to_string)
+        }
+        _ => None,
+    }
+}
+
 fn scoped_receiver_names_type(
     mut receiver: ast::Expr,
     call: &SyntaxNode,
@@ -7941,6 +7975,7 @@ fn scoped_receiver_names_type(
     unit_variant: &dyn Fn(&str) -> bool,
     factory: &dyn Fn(&str, &str) -> bool,
     owner_unrebound: &dyn Fn() -> bool,
+    literal_self: bool,
 ) -> bool {
     // Parentheses and borrows preserve this bounded receiver identity.
     for _ in 0..32 {
@@ -7975,6 +8010,12 @@ fn scoped_receiver_names_type(
                     owner_unrebound,
                 );
             }
+        }
+        // A literal's type is fixed by its own spelling (#17944): `"ab"` is
+        // a `str`, `14i32` an `i32`. Only a caller that established the owner
+        // is a trait impl on that primitive passes `literal_self`.
+        ast::Expr::Literal(literal) => {
+            return literal_self && literal_receiver_type(literal).as_deref() == Some(impl_type);
         }
         ast::Expr::CallExpr(_) | ast::Expr::RecordExpr(_) => {}
         _ => return false,

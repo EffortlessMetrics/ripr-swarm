@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Rust: a test that calls a trait method on a literal, such as `"CamelCase".to_kebab_case()` for `impl ToKebabCase for str` or `14i32.avg(16)` for `impl Avg for i32`, now counts as calling that impl instead of sharing only a name token with it. An unsuffixed number stays name-only, because inference may pick another impl ([#17944](https://github.com/EffortlessMetrics/ripr-swarm/issues/17944)).

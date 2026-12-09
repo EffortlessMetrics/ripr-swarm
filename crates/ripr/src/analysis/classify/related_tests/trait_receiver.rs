@@ -46,8 +46,10 @@ pub(super) fn typed_receiver_runs_trait_impl(
         return false;
     }
     // The receiver is typed by the type's name alone, so the name must
-    // declare one type.
-    if super::super::owner_pin::workspace_type_name_count(impl_type, index) != 1 {
+    // declare one type. A primitive (`impl Shout for str`, #17944) is declared
+    // by no workspace item, and one that is would be that item instead.
+    let declared = super::super::owner_pin::workspace_type_name_count(impl_type, index);
+    if declared != usize::from(!super::is_primitive_type_qualifier(impl_type)) {
         return false;
     }
     let owner_trait = impl_trait_name_from_path(trait_path);
