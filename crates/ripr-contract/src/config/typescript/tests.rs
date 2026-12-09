@@ -391,7 +391,13 @@ fn javascript_led_source_dir_markers_canonicalize_with_the_host_path_rule() {
     }
     assert_eq!(javascript_led_source_dir_marker_name("assets"), None);
     let insensitive = crate::path_identity::host_paths_case_insensitive();
-    for (spelling, canonical) in [("Src", "src"), ("Test", "test"), ("TESTS", "tests")] {
+    for (spelling, canonical) in [
+        ("Src", "src"),
+        ("Lib", "lib"),
+        ("Test", "test"),
+        ("TESTS", "tests"),
+        ("__TESTS__", "__tests__"),
+    ] {
         assert_eq!(
             javascript_led_source_dir_marker_name(spelling),
             insensitive.then_some(canonical),
@@ -400,7 +406,13 @@ fn javascript_led_source_dir_markers_canonicalize_with_the_host_path_rule() {
     }
     // Explicit-rule form discriminates on any host, mirroring the Python
     // marker test: the exact pre-fix comparison rejected these outright.
-    for (spelling, canonical) in [("Src", "src"), ("Test", "test"), ("TESTS", "tests")] {
+    for (spelling, canonical) in [
+        ("Src", "src"),
+        ("Lib", "lib"),
+        ("Test", "test"),
+        ("TESTS", "tests"),
+        ("__TESTS__", "__tests__"),
+    ] {
         assert_eq!(
             canonical_marker_name_on(JAVASCRIPT_LED_SOURCE_DIRS, spelling, true),
             Some(canonical)

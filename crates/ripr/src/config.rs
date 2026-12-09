@@ -752,7 +752,8 @@ pub(crate) fn init_detected_preview_languages(root: &Path) -> Vec<LanguageId> {
 /// Source is required, so `package.json` or `tsconfig.json` alone never counts.
 /// For this child-directory rule, hidden, excluded (`node_modules`, `dist`,
 /// ...) and `docs` directories never count, and beside a `Cargo.toml` neither
-/// do `test`/`tests` (host case rule), which hold Rust integration tests and
+/// do `test`/`tests` (host case rule; `lib`/`__tests__` still count, #17738),
+/// which hold Rust integration tests and
 /// fixtures (#11418). Marker detection above still reads `tests/` on its own.
 fn init_child_dir_holds_typescript_source(root: &Path) -> bool {
     if !LanguageId::TypeScript.is_available() {
@@ -770,7 +771,8 @@ fn init_child_dir_holds_typescript_source(root: &Path) -> bool {
                 // Host case rule, so `Test/` beside a Cargo.toml on a
                 // case-insensitive host is excluded too.
                 let rust_test_dir = beside_cargo
-                    && javascript_led_source_dir_marker_name(name).is_some_and(|dir| dir != "src");
+                    && javascript_led_source_dir_marker_name(name)
+                        .is_some_and(|dir| matches!(dir, "test" | "tests"));
                 !(name.starts_with('.')
                     || name == "docs"
                     || is_typescript_excluded_dir_everywhere(name)

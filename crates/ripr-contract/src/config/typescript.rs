@@ -343,8 +343,10 @@ pub const JAVASCRIPT_LED_MANIFESTS: &[&str] = &["package.json"];
 /// Source directories that `detect_javascript_led_root` reads below a
 /// package-led root. Beside a `Cargo.toml`, only `src` counts. `lib` and
 /// `__tests__` cover the common Jest layout (#17738); `package.json` plus
-/// source there is still required, and `lib`'s other uses (vendored or
-/// generated JavaScript) are filtered by the same excluded/generated rules.
+/// source there is still required. Named vendored/build directories
+/// (`node_modules`, `vendor`, `dist`, ...) and hidden directories stay
+/// excluded, but a committed bundle or compiled output directly in `lib/`
+/// still counts as source, as it already does under `src/`.
 #[cfg(any(feature = "lang-typescript", test))]
 pub const JAVASCRIPT_LED_SOURCE_DIRS: &[&str] = &["src", "lib", "test", "tests", "__tests__"];
 
@@ -487,7 +489,7 @@ pub enum NestedDetectionInput {
     /// Detectable TypeScript source below a package's `src`/`tests`.
     TypescriptSource,
     /// A container package's `package.json`, or its JavaScript or TypeScript
-    /// source at the package root or below `src`/`test`/`tests`.
+    /// source at the package root or below `src`/`lib`/`test`/`tests`/`__tests__`.
     PackageLedPresence,
 }
 
