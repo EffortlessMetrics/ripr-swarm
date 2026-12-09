@@ -3168,6 +3168,13 @@ The evidence-first fields are additive in schema `0.2`:
   and their prose, copyable verification, queue rows, `agent status` and
   gap-ledger review-comment guidance show it as `(cd -- <dir> && <command>)`.
   On Windows the route stays root-relative and no `verify_cwd` is emitted.
+  A nested TypeScript or JavaScript package (a `package.json` below the root,
+  the existing `typescript_package_root`, #5439) carries the same shape
+  (#18019): `typescript_preview_card.verify.cwd`,
+  `typescript_repair_packet.verify_cwd` and the gap-ledger `verify_cwd` name
+  that directory while the command stays package-relative, and the human
+  `verify:` lines and Safe next action print `(cd -- <dir> && <command>)`.
+  A root-level package omits the field and its output is unchanged.
   In raw `ripr check` output, `receipt.command` may still be `null` because the
   renderer does not know where the caller will save before/after check
   snapshots. Raw check cards include `receipt.guidance`, and pilot projections

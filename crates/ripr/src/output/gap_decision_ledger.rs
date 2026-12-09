@@ -2208,7 +2208,9 @@ fn gap_record_from_typescript_repair_finding(finding: &Value, index: usize) -> O
         typescript_package_root: crate::output::markdown::typescript_package_root_from_gap_record(
             finding,
         ),
-        verify_cwd: None,
+        verify_cwd: string_at(packet, &["verify_cwd"])
+            .filter(|cwd| !cwd.trim().is_empty())
+            .map(ToString::to_string),
     })
 }
 

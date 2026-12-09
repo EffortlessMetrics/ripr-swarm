@@ -1553,7 +1553,13 @@ fn push_typescript_preview_card(out: &mut String, card: &TypeScriptPreviewCard) 
         ));
     }
     if let Some(command) = &card.verify_command {
-        out.push_str(&format!("  verify: {command}\n"));
+        out.push_str(&format!(
+            "  verify: {}\n",
+            crate::output::python_repair_card::rooted_verify_display(
+                card.verify_cwd.as_deref(),
+                command
+            )
+        ));
     }
     out.push_str(&format!(
         "  repair packet ready: {}\n",
@@ -1636,7 +1642,13 @@ pub(crate) fn push_typescript_repair_packet_field_note(out: &mut String, finding
             }
             // Verify + receipt commands
             if let Some(verify) = record.verification_commands.first() {
-                out.push_str(&format!("  verify: {verify}\n"));
+                out.push_str(&format!(
+                    "  verify: {}\n",
+                    crate::output::python_repair_card::rooted_verify_display(
+                        record.verify_cwd.as_deref(),
+                        verify
+                    )
+                ));
             }
             if let Some(receipt) = record.receipt_command.as_deref() {
                 out.push_str(&format!("  receipt: {receipt}\n"));
