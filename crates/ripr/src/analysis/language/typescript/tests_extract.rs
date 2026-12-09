@@ -1834,12 +1834,14 @@ fn collect_scope_bindings(
                 );
                 let mut writes = Vec::new();
                 let mut returned = false;
-                // NestJS testing modules this callback compiles (#18085).
-                let modules = if super::nest_testing_module::imports_nest_testing(source) {
-                    super::nest_testing_module::testing_modules(body)
-                } else {
-                    Vec::new()
-                };
+                // NestJS testing modules this callback compiles (#18085). The
+                // file-wide import scan runs only for a callback that compiles
+                // one, so a file with many hooks is not rescanned per hook.
+                let mut modules = super::nest_testing_module::testing_modules(body);
+                if !modules.is_empty() && !super::nest_testing_module::imports_nest_testing(source)
+                {
+                    modules.clear();
+                }
                 for inner in body {
                     // Only a runner hook's writes are recorded; any other
                     // callback's writes stay unrecorded, so they withhold.
