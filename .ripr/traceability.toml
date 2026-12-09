@@ -11785,6 +11785,7 @@ id = "RIPR-SPEC-0122"
 name = "bounded human check output"
 spec = "docs/specs/RIPR-SPEC-0122-bounded-human-check-output.md"
 tests = [
+  "crates/ripr/src/output/human/tests.rs::preview_state_names_the_selected_verdict_and_qualifies_its_reach",
   "crates/ripr/src/output/human/triage/removal_action/tests.rs::removed_lines_name_their_static_evidence",
   "crates/ripr/src/output/human/triage/removal_action/tests.rs::a_moved_line_keeps_the_earlier_wording",
   "crates/ripr/src/output/human/triage/removal_action/tests.rs::unresolved_or_empty_sets_keep_the_earlier_wording",

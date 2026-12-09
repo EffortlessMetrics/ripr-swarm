@@ -197,7 +197,7 @@ impl HumanTriageState {
         }
     }
 
-    /// The state in words; the stable id follows it in parentheses.
+    /// Human-facing state words. The stable id belongs to machine output.
     fn plain_label(self) -> &'static str {
         match self {
             Self::TopGap => "a test gap to inspect or repair",
@@ -424,29 +424,43 @@ pub(crate) fn render_human_triage(
     // has one authority.
     let check_case = check_case_or_fallback(triage, output, drill_in, provenance);
     let all_noticed = reads_all_clear_for_case(check_case, output);
-    out.push_str(&format!(
-        "  State: {}\n",
-        if all_noticed {
-            "no test gap found"
-        } else if triage.selected.is_none()
-            && triage.state == HumanTriageState::NoActionableGap
-            && removal_action::is_removal_only(&triage.omitted)
+    let state_label = if all_noticed {
+        "no test gap found"
+    } else if triage.selected.is_none()
+        && triage.state == HumanTriageState::NoActionableGap
+        && removal_action::is_removal_only(&triage.omitted)
+    {
+        // #15335: name why nothing is selected for a removal-only run.
+        removal_action::REMOVAL_ONLY_STATE
+    } else if triage.state == HumanTriageState::TopGap
+        && triage.selected.is_some_and(|finding| {
+            super::sections::reach_claim_is_unsupported(&finding.class, &finding.ripr)
+        })
+    {
+        // #15336: the selected finding's reach is not established, so it
+        // is a possible gap. The `top_gap` state id and the canonical
+        // next action are unchanged; only the words are.
+        UNCONFIRMED_REACH_TOP_GAP_LABEL
+    } else {
+        triage.state.plain_label()
+    };
+    out.push_str("  State: ");
+    if triage.state == HumanTriageState::PreviewLimited
+        && let Some(finding) = triage.selected
+    {
+        let verdict = if super::sections::reach_claim_is_unsupported(&finding.class, &finding.ripr)
         {
-            // #15335: name why nothing is selected for a removal-only run.
-            removal_action::REMOVAL_ONLY_STATE
-        } else if triage.state == HumanTriageState::TopGap
-            && triage.selected.is_some_and(|finding| {
-                super::sections::reach_claim_is_unsupported(&finding.class, &finding.ripr)
-            })
-        {
-            // #15336: the selected finding's reach is not established, so it
-            // is a possible gap. The `top_gap` state id and the canonical
-            // next action are unchanged; only the words are.
-            UNCONFIRMED_REACH_TOP_GAP_LABEL
+            "ripr could not confirm a test reaches this change"
+        } else if finding.class == ExposureClass::WeaklyExposed {
+            "partly noticed by tests"
         } else {
-            triage.state.plain_label()
-        }
-    ));
+            finding.class.plain_gloss()
+        };
+        out.push_str(&format!("{verdict} ({state_label})"));
+    } else {
+        out.push_str(state_label);
+    }
+    out.push('\n');
     // #10709: the one recommended route is stated only when the Safe next
     // action line and the `Next` block can both name it, so they cannot
     // disagree about which command is recommended.

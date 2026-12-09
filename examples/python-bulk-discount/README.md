@@ -21,7 +21,7 @@ Selected lines of the output:
 
 ```text
 Start here:
-  State: preview language, advisory only
+  State: partly noticed by tests (preview language, advisory only)
   File: pricing/core.py:3
   Language: python
   Static exposure: weak (severity: warning, confidence 0.40)
