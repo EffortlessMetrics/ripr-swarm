@@ -33,6 +33,8 @@ enum WorkspaceShape {
     /// Twelve `docs/*.txt` files: the #11767 producer that still trips the
     /// 5× total-entry backstop under a tiny cap.
     DocsTree,
+    /// The changed expression also calls an opaque external import.
+    DocsWithExternalCall,
     /// Twenty `tests/baselines/reference/*.js` files: #11984 item 2. Without
     /// the path-shaped prune these candidate sources would consume a tiny
     /// cap; with it the walk finishes.
@@ -64,9 +66,16 @@ fn check_output(cap: Option<&str>, shape: WorkspaceShape, format: &str) -> Resul
         "ripr.toml",
         "[languages]\nenabled = [\"rust\", \"typescript\"]\n",
     )?;
-    write("src/discount.ts", SOURCE)?;
+    let (source, diff) = match shape {
+        WorkspaceShape::DocsWithExternalCall => (
+            "import { adjust } from 'external';\nexport function calc(n: number) {\n  return adjust(n + 2);\n}\n",
+            "diff --git a/src/discount.ts b/src/discount.ts\n--- a/src/discount.ts\n+++ b/src/discount.ts\n@@ -1,4 +1,4 @@\n import { adjust } from 'external';\n export function calc(n: number) {\n-  return adjust(n + 1);\n+  return adjust(n + 2);\n }\n",
+        ),
+        WorkspaceShape::DocsTree | WorkspaceShape::BaselinesReference => (SOURCE, DIFF),
+    };
+    write("src/discount.ts", source)?;
     match shape {
-        WorkspaceShape::DocsTree => {
+        WorkspaceShape::DocsTree | WorkspaceShape::DocsWithExternalCall => {
             for index in 0..12 {
                 write(&format!("docs/page{index}.txt"), "unrelated\n")?;
             }
@@ -80,7 +89,7 @@ fn check_output(cap: Option<&str>, shape: WorkspaceShape, format: &str) -> Resul
             }
         }
     }
-    write("diff.patch", DIFF)?;
+    write("diff.patch", diff)?;
     let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"));
     command
         .args(["check", "--root"])
@@ -184,6 +193,35 @@ fn a_truncated_walk_withholds_no_static_path() -> Result<(), String> {
         "{human}"
     );
     assert_eq!(report["analysis_outcome"]["analysis_complete"], false);
+    Ok(())
+}
+
+#[test]
+fn an_opaque_callee_does_not_establish_absent_reach_on_a_truncated_walk() -> Result<(), String> {
+    let complete = check_json(None, WorkspaceShape::DocsWithExternalCall)?;
+    let finding = only_finding(&complete)?;
+    assert_eq!(finding["classification"], "no_static_path");
+    assert_eq!(finding["static_limit_kind"], "missing_import_graph");
+
+    let truncated = check_json(Some("3"), WorkspaceShape::DocsWithExternalCall)?;
+    let finding = only_finding(&truncated)?;
+    assert_eq!(finding["classification"], "static_unknown");
+    assert_eq!(
+        finding["static_limit_kind"],
+        "typescript_workspace_discovery_truncated"
+    );
+    for stage in ["reach", "observe", "discriminate"] {
+        assert_eq!(finding["ripr"][stage]["state"], "unknown", "{stage}");
+    }
+    assert!(
+        finding["evidence"]
+            .as_array()
+            .ok_or("missing evidence")?
+            .iter()
+            .any(|entry| entry
+                .as_str()
+                .is_some_and(|s| s.contains("missing_import_graph") && s.contains("adjust")))
+    );
     Ok(())
 }
 

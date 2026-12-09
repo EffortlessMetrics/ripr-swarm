@@ -73,8 +73,8 @@ pub(in crate::analysis) fn withhold_unsupported_gap(finding: &mut Finding) -> bo
 /// limit (the candidate-source cap or the total directory-entry backstop),
 /// the missing test may be one the walk never reached, so the finding is
 /// withheld as `static_unknown` under a limit that names both bounds.
-/// Findings that have a related test, and findings another limit already
-/// withheld, are untouched. Returns `true` when rewritten.
+/// A separate limit on a changed expression remains in the evidence. It
+/// cannot establish that the incomplete walk found every test.
 #[cfg(feature = "lang-typescript")]
 pub(in crate::analysis) fn withhold_truncated_discovery_gap(
     finding: &mut Finding,
@@ -82,7 +82,7 @@ pub(in crate::analysis) fn withhold_truncated_discovery_gap(
     entry_backstop: usize,
     cap_env: &str,
 ) -> bool {
-    if finding.class != ExposureClass::NoStaticPath || finding.static_limit_kind.is_some() {
+    if finding.class != ExposureClass::NoStaticPath {
         return false;
     }
     let first_unresolved_edge = format!(
