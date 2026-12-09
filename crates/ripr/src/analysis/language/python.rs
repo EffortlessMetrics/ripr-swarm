@@ -366,6 +366,7 @@ mod no_behavior;
 mod oracles;
 mod owner_exact;
 mod owner_result_field;
+mod owner_substitution;
 mod owners_tests;
 mod package_aliases;
 mod param_fixtures;
