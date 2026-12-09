@@ -257,7 +257,7 @@ impl str::FromStr for Unit {
 fn to_string_truncate(unit: &str) -> String {
     const MAX_UNIT_LEN: usize = 3;
 
-    if unit.len() > MAX_UNIT_LEN {
+    if unit.len() >= MAX_UNIT_LEN {
         // TODO(MSRV 1.91): use ceil_char_boundary
 
         if unit.is_char_boundary(3) {
