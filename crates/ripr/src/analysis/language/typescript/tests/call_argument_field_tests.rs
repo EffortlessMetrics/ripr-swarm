@@ -121,3 +121,33 @@ fn a_literal_bound_returned_or_inside_a_callback_is_not_a_call_argument() {
 fn an_unparsable_source_is_not_read() {
     assert!(!reads("export function (", 1));
 }
+
+#[test]
+fn a_called_with_payload_spelling_the_new_property_observes_the_argument() {
+    use super::call_argument_field::payload_spells_changed_property as spells;
+    let old = "    headers: { accept: \"text/plain\" },";
+    let new = "    headers: { accept: \"application/json\" }, // json now";
+    // The exact argument, with other spacing and quotes.
+    assert!(spells(
+        old,
+        new,
+        "\"/api/a\", {headers: {accept: 'application/json'}}"
+    ));
+    // `expect.anything()` is not a literal payload; an argument that names
+    // the old value, another value or only the key does not observe it.
+    for payload in [
+        "\"/api/a\", { headers: { accept: \"text/plain\" } }",
+        "\"/api/a\", { headers: { accept: \"text/html\" } }",
+        "\"/api/a\", { headers: {} }",
+        "\"application/json\"",
+    ] {
+        assert!(!spells(old, new, payload), "{payload}");
+    }
+    // A line that is not one `key: value` property, or an unchanged one.
+    assert!(!spells("  });", "  }, 1);", "{ headers: 1 }"));
+    assert!(!spells(
+        new,
+        new,
+        "{ headers: { accept: \"application/json\" } }"
+    ));
+}

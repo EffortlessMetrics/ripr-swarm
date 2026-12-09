@@ -14,7 +14,7 @@ Analyze the committed change in `diff.patch` with the TypeScript adapter.
 
 ## Then
 
-The field finding is `weakly_exposed`, never `exposed`: the changed field goes to a call outside the project, not into the owner's return, so the exact assertion on the result passes on both versions while `fetch` is stubbed. The limitation names the argument and suggests asserting what the call receives.
+The field finding is `weakly_exposed`, never `exposed`: the changed field goes to a call outside the project, not into the owner's return, so the exact assertion on the result passes on both versions while `fetch` is stubbed. The limitation names the argument and suggests asserting what the call receives; `typescript_call_argument_field_asserted_argument` shows that following that advice clears it.
 The honesty corpus independently rejects promotion to `exposed`, even if the
 golden report is regenerated.
 

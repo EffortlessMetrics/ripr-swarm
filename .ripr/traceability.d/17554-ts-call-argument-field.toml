@@ -10,10 +10,12 @@ tests = [
   "crates/ripr/src/analysis/language/typescript/tests/call_argument_field_tests.rs::a_value_building_global_keeps_the_old_reading",
   "crates/ripr/src/analysis/language/typescript/tests/call_argument_field_tests.rs::a_literal_bound_returned_or_inside_a_callback_is_not_a_call_argument",
   "crates/ripr/src/analysis/language/typescript/tests/call_argument_field_tests.rs::an_unparsable_source_is_not_read",
+  "crates/ripr/src/analysis/language/typescript/tests/call_argument_field_tests.rs::a_called_with_payload_spelling_the_new_property_observes_the_argument",
 ]
 fixtures = [
   "fixtures/typescript_call_argument_field_stubbed_fetch",
   "fixtures/typescript_call_argument_field_workspace_callee",
+  "fixtures/typescript_call_argument_field_asserted_argument",
 ]
 
 [[extend]]
@@ -21,4 +23,5 @@ id = "RIPR-SPEC-0108"
 fixtures = [
   "fixtures/typescript_call_argument_field_stubbed_fetch",
   "fixtures/typescript_call_argument_field_workspace_callee",
+  "fixtures/typescript_call_argument_field_asserted_argument",
 ]

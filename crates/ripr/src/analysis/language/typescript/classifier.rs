@@ -10948,7 +10948,23 @@ pub(crate) fn classify_resolved_owner(
             .and_then(|sources| sources.get(file))
             .is_some_and(|source| {
                 super::call_argument_field::changed_field_is_call_argument(file, source, line)
-            });
+            })
+        // A related `toHaveBeenCalledWith` whose literal arguments spell the
+        // changed property with its new value observes the argument itself.
+        && !related_candidates.iter().any(|candidate| {
+            candidate.test.assertions.iter().any(|assertion| {
+                assertion.mock_payload.as_ref().is_some_and(|payload| {
+                    payload.kind == TypeScriptMockPayloadKind::CalledWith
+                        && old_line_text.is_some_and(|old_line_text| {
+                            super::call_argument_field::payload_spells_changed_property(
+                                old_line_text,
+                                line_text,
+                                &payload.expected,
+                            )
+                        })
+                })
+            })
+        });
     // #15285: a change that only differs for a named input class is not
     // observed unless a related call supplies that class.
     let unwitnessed_input_class = if strong_oracle_present {

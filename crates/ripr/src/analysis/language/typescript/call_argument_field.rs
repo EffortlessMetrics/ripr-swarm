@@ -67,6 +67,62 @@ pub(crate) fn changed_field_is_call_argument(file: &Path, source: &str, line: us
     .unwrap_or(false)
 }
 
+/// Whether a `toHaveBeenCalledWith` payload (its literal arguments as
+/// written) spells the changed property with its new value and not its old
+/// one, so the assertion fails on the old version (#17554 review). Text is
+/// compared with whitespace removed and quotes unified; a line that is not a
+/// single `key: value` property never matches.
+pub(crate) fn payload_spells_changed_property(
+    old_line: &str,
+    new_line: &str,
+    payload: &str,
+) -> bool {
+    let (Some(old), Some(new)) = (property_text(old_line), property_text(new_line)) else {
+        return false;
+    };
+    if old == new {
+        return false;
+    }
+    let payload = normalized(payload);
+    payload.contains(&new) && !payload.contains(&old)
+}
+
+/// `key: value` of a one-property line, without a trailing comma or line
+/// comment, normalized; `None` when the line is not shaped like a property.
+fn property_text(line: &str) -> Option<String> {
+    let code = strip_line_comment(line).trim().trim_end_matches(',').trim();
+    let (key, value) = code.split_once(':')?;
+    let key = key.trim().trim_matches(|c| c == '"' || c == '\'');
+    let simple_key = !key.is_empty()
+        && key
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$' || c == '-');
+    (simple_key && !value.trim().is_empty()).then(|| normalized(&format!("{key}:{value}")))
+}
+
+fn strip_line_comment(line: &str) -> &str {
+    let mut quote = None;
+    let mut previous = '\0';
+    for (index, ch) in line.char_indices() {
+        match quote {
+            Some(open) if ch == open && previous != '\\' => quote = None,
+            Some(_) => {}
+            None if ch == '"' || ch == '\'' || ch == '`' => quote = Some(ch),
+            None if ch == '/' && previous == '/' => return &line[..index - 1],
+            None => {}
+        }
+        previous = ch;
+    }
+    line
+}
+
+fn normalized(text: &str) -> String {
+    text.chars()
+        .filter(|c| !c.is_whitespace())
+        .map(|c| if c == '\'' { '"' } else { c })
+        .collect()
+}
+
 fn line_start_offset(source: &str, line: usize) -> Option<usize> {
     if line == 0 {
         return None;
