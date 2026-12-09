@@ -11256,7 +11256,10 @@ adapter, grouped by language. Only languages contributing to either measurement
 appear. For example, a diff with one reviewed Rust production file and two
 unsupported Go files reports one reviewed file for Rust and two unsupported files
 for Go. The reviewed count excludes test-only files and immediate callers. The unsupported
-count includes changed test files in those languages. Older guidance and ledger-only input can omit this field.
+count includes changed test files in those languages. The languages with a positive
+unsupported count must match the exclusion list. RIPR Zero treats a missing or
+inconsistent list with this breakdown as incomplete. Older guidance and ledger-only
+input can omit the breakdown.
 
 The command is a pure renderer. The default path joins existing static seam
 evidence with the changed-line diff, but it reports a scoped review input
