@@ -11,3 +11,14 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — python_guarded_rebind_distinguishing_input (2)
+
+Reason:
+RIPR-SPEC-0108: Retain the full human report for both outcomes of the Python predicate control
+
+Command:
+`cargo xtask goldens bless python_guarded_rebind_distinguishing_input --reason "..."`
+
+Updated:
+- `expected/human-full.txt`
