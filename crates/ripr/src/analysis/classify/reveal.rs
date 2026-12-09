@@ -798,6 +798,17 @@ fn field_collection_observer_confirms(
     if !owner_fed.is_empty() && chain_built {
         return false;
     }
+    // #18003: a compared side built through a helper, builder or any other
+    // call ripr cannot show is independent of the owner may have run the
+    // owner out of sight, so the comparison cannot be credited.
+    if !owner_fed.is_empty()
+        && reads.iter().any(|read| {
+            !owner_fed.contains_key(read.binding.as_str())
+                && binding_built_through_unresolved_call(test, &read.binding, assertion.line)
+        })
+    {
+        return false;
+    }
     if owner_fed.len() > 1 && equivalent_owner_histories(test, &owner_fed, path, assertion.line) {
         return false;
     }
@@ -1058,6 +1069,86 @@ fn binding_built_through_owner(
         })
         .last()
         .unwrap_or(false)
+}
+
+/// #18003: whether `binding`'s declaration live at the read has a right-hand
+/// side ripr cannot show is independent of the owner: a helper call
+/// (`make_bag(20)`), a builder or other method call (`base.with(20)`,
+/// `c.clone()`), a block, a plain alias or any associated function other
+/// than a std-style constructor (`new`, `default`, `from`, `with_capacity`).
+/// Only a struct literal, `vec![..]` and those constructors, with literal or
+/// constructor arguments, count as independent. A binding with no `let` in
+/// the test (a parameter, a loop variable) is not judged.
+fn binding_built_through_unresolved_call(
+    test: &TestSummary,
+    binding: &str,
+    read_line: usize,
+) -> bool {
+    let masked = mask_comments_and_strings(&test.body);
+    let end = read_window_end(&masked, test.start_line, read_line);
+    let ident = |ch: char| ch.is_alphanumeric() || ch == '_';
+    masked
+        .get(..end)
+        .unwrap_or_default()
+        .match_indices("let ")
+        .filter_map(|(at, keyword)| {
+            if masked[..at].chars().next_back().is_some_and(ident) {
+                return None;
+            }
+            let rest = masked[at + keyword.len()..].trim_start();
+            let rest = rest.strip_prefix("mut ").map_or(rest, str::trim_start);
+            let after = rest.strip_prefix(binding)?;
+            if after.starts_with(ident) {
+                return None;
+            }
+            let stmt = after.split(';').next().unwrap_or_default();
+            Some(match stmt.split_once('=') {
+                Some((_, rhs)) => !independent_constructor(rhs),
+                None => true,
+            })
+        })
+        .last()
+        .unwrap_or(false)
+}
+
+/// Whether `rhs` is a struct literal, `vec![..]` or a std-style constructor
+/// whose every call is itself such a constructor (see
+/// `binding_built_through_unresolved_call`).
+fn independent_constructor(rhs: &str) -> bool {
+    let rhs = rhs.trim();
+    let ident = |ch: char| ch.is_alphanumeric() || ch == '_';
+    if !(rhs.starts_with("vec!") || rhs.chars().next().is_some_and(char::is_uppercase)) {
+        return false;
+    }
+    let chars: Vec<char> = rhs.chars().collect();
+    for (at, &ch) in chars.iter().enumerate() {
+        if ch != '(' {
+            continue;
+        }
+        let mut start = at;
+        while start > 0 && ident(chars[start - 1]) {
+            start -= 1;
+        }
+        let name: String = chars[start..at].iter().collect();
+        let before = &chars[..start];
+        let method = before.last() == Some(&'.');
+        let qualified = before.ends_with(&[':', ':']);
+        let allowed = if method {
+            matches!(name.as_str(), "to_string" | "to_owned" | "into" | "to_vec")
+        } else if qualified {
+            matches!(name.as_str(), "new" | "default" | "from" | "with_capacity")
+        } else {
+            matches!(name.as_str(), "Some" | "Ok" | "Err" | "vec")
+        };
+        if !allowed {
+            return false;
+        }
+    }
+    // A brace block, closure or control-flow word hides statements.
+    !rhs.contains('|')
+        && !rhs
+            .split(|c: char| !ident(c))
+            .any(|w| matches!(w, "if" | "match" | "loop" | "while" | "unsafe" | "move"))
 }
 
 /// #8204: whether the test may already hold, in `binding.path`, the key an

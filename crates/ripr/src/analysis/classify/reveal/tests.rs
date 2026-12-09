@@ -8595,3 +8595,68 @@ fn a_macro_or_receiver_named_with_a_multibyte_mark_fails_closed() {
         "add"
     ));
 }
+
+/// #18003: only a struct literal, `vec![..]` and std-style constructors are
+/// shown independent of the owner; helpers, builders, aliases and blocks are
+/// not.
+#[test]
+fn only_literal_and_std_style_constructors_are_independent_of_the_owner() {
+    for independent in [
+        " Bag::new()",
+        " Bag::default()",
+        " Bag { items: vec![20] }",
+        " Bag::from(vec![1, 2])",
+        " Bag::with_capacity(4)",
+        " vec![1, 2]",
+        " Bag::new(\"a\".to_string())",
+        " Default::default()",
+    ] {
+        assert!(independent_constructor(independent), "{independent}");
+    }
+    for unresolved in [
+        " make_bag(20)",
+        " Bag::new().with(20)",
+        " base.with(20)",
+        " c.clone()",
+        " c",
+        " Bag::seeded(20)",
+        " { let mut x = Bag::new(); x }",
+        " helpers::new()",
+        " Bag::new(make(1))",
+        " if ready { Bag::new() } else { Bag::new() }",
+    ] {
+        assert!(!independent_constructor(unresolved), "{unresolved}");
+    }
+}
+
+#[test]
+fn a_binding_built_through_a_helper_or_builder_is_unresolved_at_the_read() {
+    let unresolved = |lines: &str, binding: &str| {
+        let body = format!("fn t() {{\n{lines}\n    assert_eq!(c.items, d.items);\n}}");
+        let test = TestSummary {
+            start_line: 1,
+            ..test_with_body_assertions("t", &body, Vec::new())
+        };
+        let read_line = body.lines().count() - 1;
+        binding_built_through_unresolved_call(&test, binding, read_line)
+    };
+    assert!(unresolved("    let d = make_bag(20);", "d"));
+    assert!(unresolved("    let d = Bag::new().with(20);", "d"));
+    assert!(unresolved("    let d = c.clone();", "d"));
+    assert!(!unresolved(
+        "    let mut d = Bag::new();\n    d.add(20);",
+        "d"
+    ));
+    assert!(!unresolved("    let d = Bag { items: vec![20] };", "d"));
+    // A shadowing `let` replaces the earlier one; only the live one counts.
+    assert!(!unresolved(
+        "    let d = make_bag(1);\n    let d = Bag::new();",
+        "d"
+    ));
+    assert!(unresolved(
+        "    let d = Bag::new();\n    let d = make_bag(1);",
+        "d"
+    ));
+    // No `let` (a parameter or loop binding) is not judged.
+    assert!(!unresolved("    let e = make_bag(1);", "d"));
+}

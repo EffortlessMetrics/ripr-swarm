@@ -183,9 +183,19 @@ name is not evidence. Histories compare source text, so equivalent spellings
 of an argument (`10 + 10` against `20`) read as different and keep the
 credit; chained sides refuse whatever their arguments. The owner call is
 found as a
-`binding.owner(..)` statement by method name only: a twin built through another
-helper or builder, or fed by a same-named method of another type, is not
-recognised as fed (a missed refusal or a missed credit respectively).
+`binding.owner(..)` statement by method name only, so a twin cannot be shown
+fed when it is built any other way. Fail closed (#18003): when one compared
+side is owner-fed and the other side is a binding whose live `let` is built by
+a call ripr cannot show is independent of the owner (a helper
+`make_bag(20)`, a builder or other method call `Bag::new().with(20)` or
+`base.with(20)`, `c.clone()`, a block, a plain alias, or an associated
+function other than `new`, `default`, `from` or `with_capacity`), the
+comparison refuses and the credit is withheld. A struct literal, `vec![..]`
+and those std-style constructors with literal or constructor arguments stay
+independent, so an expected side built from literals keeps the credit. A
+same-named method of another type (`Other::new()` then `d.add(..)`) neither
+feeds nor hides a twin: the other-type binding is judged by its construction
+alone. A parameter or loop binding with no `let` in the test is not judged.
 
 A read of a sibling field keeps a `FieldValue` missing discriminator for `f`,
 as for constructed fields (RIPR-SPEC-0005). A test that reaches the owner and
