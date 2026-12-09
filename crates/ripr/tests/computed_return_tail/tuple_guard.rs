@@ -164,3 +164,21 @@ fn a_neighbour_test_that_never_names_the_owner_keeps_the_missed_branch_weak() ->
     );
     Ok(())
 }
+
+/// #18328 review: a trait method runs from calls that never spell it. Here a
+/// generic helper's `+` reaches `Money::add` with an operand that enters the
+/// edited branch, and the neighbour test calling it is linked only by file,
+/// so it must not be dropped: credit stays.
+#[test]
+fn a_neighbour_reaching_a_trait_owner_implicitly_keeps_its_credit() -> Result<(), String> {
+    let missed = test_fn("assert_eq!(Money(2) + Money(3), Money(0));");
+    let generic = "    fn total<T: std::ops::Add<Output = T>>(x: T, y: T) -> T {\n        x + y\n    }\n\n    #[test]\n    fn via_generic() {\n        assert_eq!(total(Money(200), Money(3)), Money(203));\n    }\n";
+    let found = finding_with_tests(
+        ADD,
+        "Money(self.0 + b.0)",
+        "Money(b.0 + self.0)",
+        &format!("{missed}{generic}"),
+    )?;
+    assert_eq!(found.class, ExposureClass::Exposed);
+    Ok(())
+}

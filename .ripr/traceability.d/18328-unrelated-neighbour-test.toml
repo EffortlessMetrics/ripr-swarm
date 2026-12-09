@@ -7,6 +7,7 @@ code = [
 ]
 tests = [
   "crates/ripr/tests/computed_return_tail/tuple_guard.rs::a_neighbour_test_that_never_names_the_owner_keeps_the_missed_branch_weak",
+  "crates/ripr/tests/computed_return_tail/tuple_guard.rs::a_neighbour_reaching_a_trait_owner_implicitly_keeps_its_credit",
 ]
 fixtures = [
   "fixtures/rust_tuple_guard_unrelated_neighbour",

@@ -4070,8 +4070,10 @@ fn whole_body_text(function: &str) -> Option<String> {
 /// header and plain `use` paths sits in a kept test (the RIPR-SPEC-0263
 /// mention rule), so no alias, table, field or macro body can hold it.
 /// A spelling in a comment or string keeps the test (fail closed), and a
-/// macro-generated test is always kept. Without an owner, or when another
-/// holder exists, every related test is kept.
+/// macro-generated test is always kept. Every related test is kept without
+/// an owner, for a trait or unestablished owner (implicit dispatch), when
+/// another holder exists, when a `#[path]` module may sit outside the index,
+/// or when a dropped test calls a helper or unread macro that may reach it.
 fn owner_reaching_related_tests<'a>(
     related: &[(&'a TestSummary, RelationReason)],
     owner: Option<&FunctionSummary>,
@@ -4095,9 +4097,30 @@ fn owner_reaching_related_tests<'a>(
     let keeps = |(test, reason): &(&TestSummary, RelationReason)| {
         *reason == RelationReason::DirectOwnerCall || spells_owner(test)
     };
+    // A trait method runs from calls that never spell it (`+` reaching
+    // `add` inside a generic helper, `.into()` reaching `from`, `{}`
+    // reaching `fmt`), so only a known non-trait owner drops a test
+    // (#18328 review, as in the RIPR-SPEC-0263 reading).
+    let non_trait_owner = matches!(
+        owner.item.container,
+        crate::analysis::facts::FunctionContainer::Free
+            | crate::analysis::facts::FunctionContainer::Local
+            | crate::analysis::facts::FunctionContainer::Inherent { .. }
+    );
     if owner_has_other_callers
+        || !non_trait_owner
         || related.iter().all(keeps)
         || crate::analysis::classify::mounts_path_module(index)
+    {
+        return related.to_vec();
+    }
+    // A dropped test that calls a helper reaching the owner, or invokes a
+    // macro whose expansion is not read (`paste!` can build the owner's
+    // name), may run it without spelling it: keep every test.
+    if related
+        .iter()
+        .filter(|row| !keeps(row))
+        .any(|(test, _)| crate::analysis::classify::test_may_reach_owner_unread(test, name, index))
     {
         return related.to_vec();
     }

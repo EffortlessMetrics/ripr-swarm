@@ -5219,6 +5219,7 @@ fn missing_guard_entry_discriminator(
     }
     let mut inputs = Vec::new();
     let mut read_a_call = false;
+    let path_module = std::cell::OnceCell::new();
     for test in related_tests {
         if may_reach_owner_unread(test, &owner.name, &functions_by_name) {
             return None;
@@ -5226,7 +5227,9 @@ fn missing_guard_entry_discriminator(
         // #18328: every mention of the owner is in a related test (checked
         // above) and no helper this test calls reaches it, so a test linked
         // only by file or name that never spells the owner cannot run it.
-        if !test_spells_name(test, &owner.name) && !mounts_path_module(index) {
+        if !test_spells_name(test, &owner.name)
+            && !*path_module.get_or_init(|| mounts_path_module(index))
+        {
             continue;
         }
         inputs.extend(guard.unentered_inputs(test)?);
@@ -5242,10 +5245,36 @@ fn missing_guard_entry_discriminator(
 pub(in crate::analysis) fn mounts_path_module(
     index: &crate::analysis::rust_index::RustIndex,
 ) -> bool {
-    index
-        .files()
-        .values()
-        .any(|file| file.source.contains("#[path"))
+    // Spacing is free inside an attribute (`#[ path = ..]`), and
+    // `#[cfg_attr(cond, path = ..)]` mounts one too, so read the source with
+    // whitespace removed and refuse on any `cfg_attr` naming `path`.
+    index.files().values().any(|file| {
+        let compact = file
+            .source
+            .chars()
+            .filter(|ch| !ch.is_whitespace())
+            .collect::<String>();
+        compact.contains("#[path")
+            || (compact.contains("cfg_attr(") && compact.contains("path="))
+    })
+}
+
+/// Whether `test` calls an indexed helper that (transitively) names `owner`
+/// or invokes an unread macro, or itself invokes an unread macro, so it may
+/// run the owner without spelling it (#18328 review).
+pub(in crate::analysis) fn test_may_reach_owner_unread(
+    test: &TestSummary,
+    owner: &str,
+    index: &crate::analysis::rust_index::RustIndex,
+) -> bool {
+    let mut functions_by_name = std::collections::BTreeMap::<&str, Vec<_>>::new();
+    for function in index.functions() {
+        functions_by_name
+            .entry(function.name.as_str())
+            .or_default()
+            .push(function);
+    }
+    may_reach_owner_unread(test, owner, &functions_by_name)
 }
 
 /// Whether `test`'s body or attributes spell `name` as a whole word, or the
