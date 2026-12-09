@@ -55,10 +55,9 @@ pub(crate) fn test_file_integer_constant(
         return None;
     }
     let root = workspace_root?;
-    let source = String::from_utf8(
+    let source = super::decode_source_bytes(
         crate::analysis::committed_source::read_source_bytes(root, &test.file).ok()??,
-    )
-    .ok()?;
+    )?;
     ts_module_integer_constant(&test.file, &source, name).map(|value| value.to_string())
 }
 
