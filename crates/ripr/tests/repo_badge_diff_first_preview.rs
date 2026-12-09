@@ -195,3 +195,18 @@ fn rust_root_with_zero_seams_and_a_script_keeps_rust_verdict() -> Result<(), Str
     assert_eq!(skipped(&badge), vec!["python"], "{badge}");
     Ok(())
 }
+
+#[test]
+fn plus_badge_for_mixed_root_is_unchanged_by_the_preview_disclosure() -> Result<(), String> {
+    // The diff-first disclosure belongs to the repo badge projection only;
+    // the repo plus badge keeps its own preview semantics (#18309 review).
+    let fx = Fixture::new("plus")?;
+    fx.rust()?;
+    fx.python()?;
+    let text = fx.badge("repo-badge-plus-json")?;
+    let badge: Value =
+        serde_json::from_str(&text).map_err(|e| format!("plus badge json: {e}\n{text}"))?;
+    assert!(skipped(&badge).is_empty(), "{badge}");
+    assert!(!text.contains("preview-skipped"), "{badge}");
+    Ok(())
+}

@@ -740,11 +740,7 @@ fn ripr_repo_canonical_actionable_summary(
         suppressions_path: config.suppressions().display_path(),
         ..badge::BadgePolicy::default()
     };
-    let mut summary =
-        badge::ripr_canonical_actionable_gap_badge_summary(&report.classified, policy);
-    // #18309: diff-first preview languages emit no repo-mode seams; name them
-    // so a zero-seam Python/TypeScript root is not read as a clean result.
-    summary.preview_skipped = repo_diff_first_preview_languages(&output.root);
+    let summary = badge::ripr_canonical_actionable_gap_badge_summary(&report.classified, policy);
     // A seam-capped inventory must not project its partial count as a clean
     // full-run badge (review round 1, #5261): the limit travels with the
     // summary so the public projection resolves to the limited state.
@@ -803,6 +799,11 @@ fn attach_repo_badge_projection(
     source_report: Option<&str>,
     root: &std::path::Path,
 ) {
+    // #18309: diff-first preview languages emit no repo-mode seams; name them
+    // so a zero-seam Python/TypeScript root is not read as a clean result.
+    // Set here, not in the shared summary builder, so the repo plus badge
+    // keeps its own preview semantics.
+    summary.preview_skipped = repo_diff_first_preview_languages(root);
     match limit_info {
         Some(limit) => {
             let limited_reason = format!(
