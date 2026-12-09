@@ -310,3 +310,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_nested_use_dependency_alias (26)
+
+Reason:
+RIPR-SPEC-0122: Hidden rows name the old line of removed code (#17421)
+
+Command:
+`cargo xtask goldens bless rust_nested_use_dependency_alias --reason "..."`
+
+Updated:
+- `expected/human.txt`
