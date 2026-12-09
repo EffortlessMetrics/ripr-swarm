@@ -1363,6 +1363,10 @@ pub(crate) fn inventory_seam_grip_class_counts_at_with_config(
 /// not the full related-test/evidence payload carried by repo exposure. This
 /// mirrors the compact repo-badge count path while retaining the seam records
 /// needed to deduplicate canonical repair items.
+///
+/// Test-only since #18294: every production format, the repo-exposure summary
+/// included, reads the complete classified report.
+#[cfg(test)]
 pub(crate) fn inventory_compact_classified_seams_at_with_config(
     root: &Path,
     config: &RiprConfig,

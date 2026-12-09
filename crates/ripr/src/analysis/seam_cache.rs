@@ -2945,8 +2945,8 @@ impl RepoSeamFactCache {
         )
     }
 
-    /// Construct the separate compact-classified cache used by repo badge
-    /// projection. It deliberately does not share entries with full repo
+    /// Construct the separate compact-classified cache (published alongside
+    /// the full family; no production format reads it since #18294). It deliberately does not share entries with full repo
     /// exposure because compact evidence omits the large related-test payload.
     pub(crate) fn at_compact_classified(workspace_root: &Path) -> Self {
         Self::at_named(

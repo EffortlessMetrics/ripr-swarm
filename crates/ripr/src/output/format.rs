@@ -128,9 +128,8 @@ struct OutputFormatSpec {
     /// test-efficiency report exists (#5263 review), so it discloses too.
     is_full_repo_analysis: bool,
     /// `true` only when warm reruns of the format's walk can hit a
-    /// seam-facts cache: the classified and compact-classified inventory
-    /// paths (`seam_inventory.rs` `RepoSeamFactCache::at` /
-    /// `::at_compact_classified`). The raw `repo-seams-*` walks rebuild the
+    /// seam-facts cache: the classified inventory path (`seam_inventory.rs`
+    /// `RepoSeamFactCache::at`). The raw `repo-seams-*` walks rebuild the
     /// corpus index on every invocation and read no cache, so their
     /// disclosure must not promise cache-backed warm reruns (#4945 review).
     is_seam_fact_cache_backed: bool,

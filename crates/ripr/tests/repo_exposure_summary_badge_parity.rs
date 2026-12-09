@@ -23,12 +23,12 @@ impl Repo {
             std::process::id(),
             SEQUENCE.fetch_add(1, Ordering::Relaxed)
         ));
+        let repo = Self(root);
         let input = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../fixtures")
             .join(name)
             .join("input");
-        copy_dir(&input, &root)?;
-        let repo = Self(root);
+        copy_dir(&input, &repo.0)?;
         repo.git(&["init", "-q"])?;
         repo.git(&["add", "."])?;
         repo.git(&[
