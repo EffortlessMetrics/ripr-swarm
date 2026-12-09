@@ -1056,8 +1056,10 @@ fn description_length_budgets_keep_session_context_lean() -> Result<(), String> 
     // one read; status is not a prerequisite) nets zero: its longer flow
     // sentence is paid for by dropping the INSTRUCTIONS copy of "Refresh
     // after edits" (the refresh description carries it) and the status
-    // description's contradicting "Call this first".
-    assert_eq!(total, 10847);
+    // description's contradicting "Call this first". #18022: the refresh
+    // description's cancellation sentence (was "A cancelled attempt still
+    // commits ...") grew by 14 bytes, inside its 1185 ceiling.
+    assert_eq!(total, 10861);
     Ok(())
 }
 
@@ -1336,7 +1338,7 @@ fn tool_descriptions_state_positive_contracts_and_bounds() -> Result<(), String>
                 // #15983: what an agent must know before a client-side
                 // timeout: status answers, and a repeat is not the fix.
                 "Can take minutes; ripr_workspace_status still answers. After a timeout do not re-send: poll status.",
-                "cancelled attempt still commits as a completed snapshot when it finishes",
+                "Cancel or stdin EOF aborts the attempt (failed, nothing committed, last-known-good kept)",
                 "a superseded attempt is never committed",
                 "workspace_unavailable",
                 "unsupported_profile",
