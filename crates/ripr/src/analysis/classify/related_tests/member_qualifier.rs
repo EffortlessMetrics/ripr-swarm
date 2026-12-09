@@ -27,8 +27,9 @@
 //! `mk` through that package's own manifest edge to the owner's library: the
 //! test must then be an integration-test crate root Cargo auto-discovers for
 //! its package (`<package>/tests/<name>.rs`), so the shadowing reading of its
-//! file is the crate root's. A re-export through a facade crate
-//! (`facade::Meta`) and a struct literal are not read here.
+//! file is the crate root's. A one-hop re-export through a facade library
+//! (`facade::Meta` where `facade/src/lib.rs` has `pub use core_k::Meta;`) is
+//! read by [`facade_reexports_owner_type`]. A struct literal is not read here.
 
 use super::{
     FunctionSummary, RustIndex, TestSummary, crate_name_unshadowed_in_file,
@@ -77,11 +78,75 @@ pub(super) fn member_test_names_owner_type(
         || (!test.file.starts_with(package) || package.as_os_str().is_empty())
             && index.member_crates.auto_discovers_target_root(&test.file);
     test_crate_root
-        && index
+        && (index
             .member_crates
             .import_names(&test.file, &owner_root)
             .iter()
             .any(|name| name == krate)
+            || facade_reexports_owner_type(index, test, &owner_root, krate, ty))
         && library_root_names_owner_type(index, owner, package, ty)
         && crate_name_unshadowed_in_file(index, &test.file, &test.body, krate)
+}
+
+/// Whether `krate`, as the test's crate imports it, is a facade library of
+/// the workspace that re-exports the owner's type unrenamed from the owner's
+/// library (`pub use core_k::Meta;` in `facade/src/lib.rs`, #17528), so
+/// `facade::Meta` is the owner's `core_k::Meta`.
+///
+/// One hop only. The facade is the one selected library root other than the
+/// owner's that the test's manifests import as `krate`; its own
+/// `[dependencies]` edge to the owner's library is named `dep`
+/// (`MemberCrates::library_dependency_name`), unshadowed in the facade's
+/// root; and the facade root declares no type named `ty` and has exactly one
+/// `pub use` that binds `ty`, which is `dep::ty` (or `::dep::ty`) without a
+/// rename. A glob re-export, a renamed or nested re-export, a second facade
+/// imported as `krate` and a facade that reaches the owner only through a
+/// dev-dependency are all refused.
+fn facade_reexports_owner_type(
+    index: &RustIndex,
+    test: &TestSummary,
+    owner_root: &Path,
+    krate: &str,
+    ty: &str,
+) -> bool {
+    let Some(roots) = index.member_crates.library_root_files() else {
+        return false;
+    };
+    let mut facades = roots.iter().filter(|root| {
+        root.as_path() != owner_root
+            && index
+                .member_crates
+                .import_names(&test.file, root)
+                .iter()
+                .any(|name| name == krate)
+    });
+    let (Some(facade), None) = (facades.next(), facades.next()) else {
+        return false;
+    };
+    let Some(dep) = index
+        .member_crates
+        .library_dependency_name(facade, owner_root)
+    else {
+        return false;
+    };
+    let Some(facts) = index.files().get(facade) else {
+        return false;
+    };
+    let binds_ty = |item: &&super::super::reveal::UsePath| {
+        item.path.ends_with("::*")
+            || item
+                .alias
+                .as_deref()
+                .unwrap_or_else(|| item.path.rsplit("::").next().unwrap_or(item.path.as_str()))
+                == ty
+    };
+    let reexports = super::super::reveal::flattened_pub_use_paths(&facts.source);
+    let mut binding = reexports.iter().filter(binds_ty);
+    let (Some(item), None) = (binding.next(), binding.next()) else {
+        return false;
+    };
+    item.alias.is_none()
+        && [format!("{dep}::{ty}"), format!("::{dep}::{ty}")].contains(&item.path)
+        && super::super::owner_pin::source_type_declaration_count(&facts.source, ty) == 0
+        && crate_name_unshadowed_in_file(index, facade, "", &dep)
 }

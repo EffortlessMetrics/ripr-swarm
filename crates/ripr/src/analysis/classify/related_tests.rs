@@ -41,6 +41,7 @@ mod equality_dispatch;
 mod generic_sibling;
 mod implicit_dispatch;
 mod into_dispatch;
+mod invoked_closure;
 mod iterator_dispatch;
 mod member_qualifier;
 mod operator_dispatch;
@@ -3022,7 +3023,10 @@ fn file_may_bind_name(stripped: &str, name: &str) -> bool {
             let before = stripped[..start].trim_end().chars().next_back();
             let after = stripped[index..].trim_start();
             if BINDERS.contains(&previous_word)
-                || before == Some('|')
+                // #17528: `|| krate::Ty::new(1)` or `|k| krate::Ty::new(k)`
+                // spells a path after the bar; a pattern followed by `::`
+                // is a path, never a binding.
+                || (before == Some('|') && !after.starts_with("::"))
                 || (after.starts_with(':') && !after.starts_with("::"))
             {
                 return true;
@@ -7653,9 +7657,15 @@ fn function_calls_resolve(
         return false;
     };
     let executable = |node: &SyntaxNode| node_executes_in(node, function.syntax());
+    // #17528: a call inside a closure the test binds and then invokes by name
+    // runs too. Only plain calls take this wider scope; assertion operands
+    // keep the strict boundary below.
+    let invoked = |node: &SyntaxNode| {
+        invoked_closure::node_executes_through_invoked_closures(node, function.syntax())
+    };
     syntax
         .descendants()
-        .filter(executable)
+        .filter(invoked)
         .any(|node| resolves(node, None))
         || syntax
             .descendants()
@@ -8157,9 +8167,37 @@ fn visible_receiver_binding_names_type(
     owner_unrebound: &dyn Fn() -> bool,
 ) -> bool {
     for ancestor in call.ancestors().skip(1) {
-        // These patterns may bind the receiver. This small admission does not
-        // infer their types, and never borrows an outer same-spelled binding.
-        if ast::ClosureExpr::can_cast(ancestor.kind()) || ast::MatchArm::can_cast(ancestor.kind()) {
+        // #17528: a closure binds only its own parameters. When none spells
+        // the receiver, the receiver is a captured binding visible around the
+        // closure (`let m = ..; let check = || m.is_event();`), so the walk
+        // continues outward, as a call outside any closure would. A parameter
+        // that does spell it is typed only by a plain annotation, read as an
+        // enclosing fn's parameter is (`|m: &Meta| m.is_event()`); an
+        // unannotated or destructured one is inferred from a callee this
+        // admission does not read, and still refuses.
+        if let Some(closure) = ast::ClosureExpr::cast(ancestor.clone()) {
+            let Some(params) = closure.param_list() else {
+                return false;
+            };
+            let mut binding = params.params().filter(|param| {
+                param.pat().is_none_or(|pattern| {
+                    pattern.syntax().descendants().any(|node| {
+                        ast::MacroPat::can_cast(node.kind())
+                            || ast::MacroCall::can_cast(node.kind())
+                    }) || ident_pat_binds_name(Some(pattern), name)
+                })
+            });
+            match (binding.next(), binding.next()) {
+                (None, _) => continue,
+                (Some(param), None) => {
+                    return owner_unrebound() && param_names_type(&param, name, impl_type);
+                }
+                _ => return false,
+            }
+        }
+        // A match arm may bind the receiver. This small admission does not
+        // infer its type, and never borrows an outer same-spelled binding.
+        if ast::MatchArm::can_cast(ancestor.kind()) {
             return false;
         }
         // #6485: a `for` loop binds only its own pattern. When that pattern
@@ -8279,25 +8317,28 @@ fn visible_receiver_binding_names_type(
 /// generic argument list or `impl`/`dyn` type is not the nominal owner.
 fn fn_param_names_type(function: &ast::Fn, name: &str, impl_type: &str) -> bool {
     function.param_list().is_some_and(|list| {
-        list.params().any(|param| {
-            let Some(ast::Pat::IdentPat(pattern)) = param.pat() else {
-                return false;
-            };
-            if pattern.at_token().is_some()
-                || pattern.name().is_none_or(|bound| bound.text() != name)
-            {
-                return false;
-            }
-            let Some(ty) = param.ty() else {
-                return false;
-            };
-            let text = ty.syntax().text().to_string();
-            let text = text.trim();
-            let text = text.strip_prefix('&').map_or(text, str::trim_start);
-            let text = text.strip_prefix("mut ").unwrap_or(text).trim();
-            text == impl_type
-        })
+        list.params()
+            .any(|param| param_names_type(&param, name, impl_type))
     })
+}
+
+/// Whether `param`, of a fn or closure, is a plain `name` whose annotated
+/// type is the unqualified `impl_type` as [`fn_param_names_type`] reads it.
+fn param_names_type(param: &ast::Param, name: &str, impl_type: &str) -> bool {
+    let Some(ast::Pat::IdentPat(pattern)) = param.pat() else {
+        return false;
+    };
+    if pattern.at_token().is_some() || pattern.name().is_none_or(|bound| bound.text() != name) {
+        return false;
+    }
+    let Some(ty) = param.ty() else {
+        return false;
+    };
+    let text = ty.syntax().text().to_string();
+    let text = text.trim();
+    let text = text.strip_prefix('&').map_or(text, str::trim_start);
+    let text = text.strip_prefix("mut ").unwrap_or(text).trim();
+    text == impl_type
 }
 
 /// Whether `owner` is declared in `file` inside an `impl` that is a direct item

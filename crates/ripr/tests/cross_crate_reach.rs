@@ -1688,3 +1688,124 @@ fn another_members_test_without_the_dependency_or_test_discovery_stays_name_only
     }
     Ok(())
 }
+
+/// #17528 facade: `crates/app` is a facade library over `mk`; its own
+/// integration test spells the owner's type through the facade (`app::Meta`).
+fn facade_case(app_toml: &str, app_lib: &str, mk_lib_extra: &str, test: &str) -> Case {
+    let mut cross = cross_member_case(app_toml, test);
+    for (path, text) in &mut cross.files {
+        match *path {
+            "crates/app/src/lib.rs" => *text = app_lib.to_string(),
+            "crates/mk/src/lib.rs" => *text = format!("{}{mk_lib_extra}", member_meta_lib(1)),
+            _ => {}
+        }
+    }
+    cross.changed.1 = format!("{}{mk_lib_extra}", member_meta_lib(3));
+    cross
+}
+
+const FACADE_METHOD_TEST: &str =
+    "#[test]\nfn method_call() {\n    let m = app::Meta::new(1);\n    assert!(m.is_event());\n}\n";
+
+#[test]
+fn a_facade_reexport_of_the_owner_type_reaches_the_owner() -> Result<(), String> {
+    for (app_toml, app_lib) in [
+        (
+            format!("{APP_HEADER}\n[dependencies]\nmk = {{ path = \"../mk\" }}\n"),
+            "pub use mk::Meta;\n",
+        ),
+        (
+            format!("{APP_HEADER}\n[dependencies]\nmk = {{ path = \"../mk\" }}\n"),
+            "pub use ::mk::Meta;\n",
+        ),
+        (
+            format!(
+                "{APP_HEADER}\n[dependencies]\nmeta_kit = {{ path = \"../mk\", package = \"mk\" }}\n"
+            ),
+            "pub use meta_kit::Meta;\n",
+        ),
+    ] {
+        let case = facade_case(&app_toml, app_lib, "", FACADE_METHOD_TEST);
+        let (reach, reason) = member_method_reach(&case, "method_call")?;
+        assert_eq!(
+            (reach.as_str(), reason.as_str()),
+            ("yes", "direct_owner_call"),
+            "{app_lib}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_facade_name_that_is_not_the_owner_type_stays_name_only() -> Result<(), String> {
+    let app_toml = format!("{APP_HEADER}\n[dependencies]\nmk = {{ path = \"../mk\" }}\n");
+    let flag = "\npub struct Flag {\n    kind: u8,\n}\n\nimpl Flag {\n    pub fn new(kind: u8) -> Self {\n        Flag { kind }\n    }\n\n    pub fn is_event(&self) -> bool {\n        self.kind > 0\n    }\n}\n";
+    // `app::Meta` is `mk::Flag` renamed; or a macro-generated `Meta` of the
+    // facade's own while only a nested module re-exports `mk::Meta` (the
+    // splice refusal is the only guard for this row).
+    for (app_lib, mk_extra) in [
+        ("pub use mk::Flag as Meta;\n", flag),
+        (
+            "macro_rules! define {\n    ($n:ident) => {\n        pub struct $n(u8);\n        impl $n {\n            pub fn new(k: u8) -> Self {\n                $n(k)\n            }\n            pub fn is_event(&self) -> bool {\n                self.0 > 0\n            }\n        }\n    };\n}\n\ndefine!(Meta);\n\npub mod inner {\n    pub use mk::Meta;\n}\n",
+            "",
+        ),
+    ] {
+        let case = facade_case(&app_toml, app_lib, mk_extra, FACADE_METHOD_TEST);
+        let (reach, reason) = member_method_reach(&case, "method_call")?;
+        assert!(
+            reach != "yes" && reason != "direct_owner_call",
+            "{app_lib}: reach {reach}, relation {reason}"
+        );
+    }
+    Ok(())
+}
+
+/// #17528 closures: the call sits in a closure the test binds with `let` and
+/// then invokes by name.
+#[test]
+fn a_method_call_in_a_closure_the_test_invokes_reaches_the_owner() -> Result<(), String> {
+    for body in [
+        "    let m = mk::Meta::new(1);\n    let check = || m.is_event();\n    assert!(check());\n",
+        "    let is_event = |kind| mk::Meta::new(kind).is_event();\n    assert!(is_event(1));\n",
+        "    let check = || mk::Meta::new(1).is_event();\n    let got = check();\n    assert!(got);\n",
+        "    let m = mk::Meta::new(1);\n    let check = || m.is_event();\n    let outer = || check();\n    assert!(outer());\n",
+    ] {
+        let test = format!("#[test]\nfn method_call() {{\n{body}}}\n");
+        let case = member_method_case(member_other_lib("Flag"), &test);
+        let (reach, reason) = member_method_reach(&case, "method_call")?;
+        assert_eq!(
+            (reach.as_str(), reason.as_str()),
+            ("yes", "direct_owner_call"),
+            "{body}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_method_call_in_a_closure_the_test_never_invokes_or_cannot_type_stays_name_only()
+-> Result<(), String> {
+    for body in [
+        // Declared, never called.
+        "    let m = mk::Meta::new(1);\n    let _check = || m.is_event();\n    assert!(true);\n",
+        // Handed to a callee: whether it runs is the callee's business.
+        "    let m = mk::Meta::new(1);\n    let check = || m.is_event();\n    assert!(run(check));\n",
+        // `check` is rebound before the call, which runs the second closure.
+        "    let m = mk::Meta::new(1);\n    let check = || m.is_event();\n    let check = || true;\n    assert!(check());\n",
+        // Called only from a closure that never runs.
+        "    let m = mk::Meta::new(1);\n    let check = || m.is_event();\n    let _outer = || check();\n    assert!(true);\n",
+        // An unannotated parameter typed only by the callee's bound.
+        "    assert!(with(1, |m| m.is_event()));\n",
+    ] {
+        let test = format!(
+            "fn run<F: Fn() -> bool>(_f: F) -> bool {{\n    true\n}}\n\nfn with<F: Fn(&mk::Meta) -> bool>(kind: u8, f: F) -> bool {{\n    f(&mk::Meta::new(kind))\n}}\n\n#[test]\nfn method_call() {{\n{body}}}\n"
+        );
+        let case = member_method_case(member_other_lib("Flag"), &test);
+        let (reach, reason) = member_method_reach(&case, "method_call")?;
+        assert!(
+            reason != "direct_owner_call",
+            "{body}: reach {reach}, relation {reason}"
+        );
+    }
+    Ok(())
+}
