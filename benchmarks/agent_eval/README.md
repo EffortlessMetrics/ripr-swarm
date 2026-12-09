@@ -131,6 +131,14 @@ package imported through its root, a jshttp/cookie-style TypeScript package
 imported through `index.ts`). `py_redirect_property` keys a `@property` that
 tests read without a call, and `ts_lru_evict_method` a class method.
 
+When the six newest scenarios were added (main `6fb113c7`), `cli-agent-find`
+answered none of them and `check --format agent` missed 7 of their 8 keyed
+gaps: a false `exposed` on a returned clamp (#17347) and on a tuple member
+added to a computed operand (#18094); `no_static_path` for a receiver built
+as `new C<T>(...)` (#18093); `static_unknown` for a `@property` (#15490); and
+preview findings with no concrete discriminator printing no row or `next=`
+(#17795). The baseline records those as NO, so a fix shows up as a note.
+
 To add a scenario, append it there and rerun with `--write-baseline`. Good
 additions are changes agents get wrong today, noisy reports, and silent
 controls. Keep each project dependency-free (pytest and Node's built-in
