@@ -46,7 +46,9 @@ fn diff_for(file: &str, old: &str, new: &str) -> String {
         }
     }
     let count = old_lines.len();
-    format!("diff --git a/{file} b/{file}\n--- a/{file}\n+++ b/{file}\n@@ -1,{count} +1,{count} @@\n{body}")
+    format!(
+        "diff --git a/{file} b/{file}\n--- a/{file}\n+++ b/{file}\n@@ -1,{count} +1,{count} @@\n{body}"
+    )
 }
 
 fn classes(
@@ -76,7 +78,11 @@ fn classes(
         },
         &config,
     )?;
-    Ok(report.findings.iter().map(|finding| finding.class.clone()).collect())
+    Ok(report
+        .findings
+        .iter()
+        .map(|finding| finding.class.clone())
+        .collect())
 }
 
 const ERRORS_OLD: &str = "export class NotFound extends Error {}\nexport class Forbidden extends Error {}\n\nexport function errorFor(status: number): Error {\n  if (status === 404) {\n    return new NotFound(\"missing\");\n  }\n  return new Forbidden(\"denied\");\n}\n";
@@ -100,7 +106,13 @@ fn with_header(header: &str, source: &str) -> String {
 fn instanceof_credit_survives_a_multi_line_block_comment() -> Result<(), String> {
     let old = ERRORS_OLD;
     let new = old.replace("status === 404", "404 === status");
-    let plain = classes("src/errors.ts", old, &new, "test/errors.test.ts", ERRORS_TEST)?;
+    let plain = classes(
+        "src/errors.ts",
+        old,
+        &new,
+        "test/errors.test.ts",
+        ERRORS_TEST,
+    )?;
     assert_eq!(plain, vec![ExposureClass::Exposed], "plain control");
     for header in HEADERS {
         let got = classes(

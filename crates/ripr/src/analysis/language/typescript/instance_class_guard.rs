@@ -474,7 +474,11 @@ fn plain_module_code(source: &str) -> Option<String> {
                 let mut star = false;
                 loop {
                     let next = chars.next()?;
-                    out.push(if matches!(next, '\n' | '\r') { next } else { ' ' });
+                    out.push(if matches!(next, '\n' | '\r') {
+                        next
+                    } else {
+                        ' '
+                    });
                     if star && next == '/' {
                         break;
                     }
