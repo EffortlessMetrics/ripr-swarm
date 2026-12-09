@@ -1572,6 +1572,9 @@ pub(crate) fn early_exits_before(
     if wanted.is_empty() {
         return None;
     }
+    // CRLF line ends are read as LF; a lone `\r` elsewhere stays refused.
+    let normalized = owner_source.replace("\r\n", "\n");
+    let owner_source = normalized.as_str();
     let lines: Vec<&str> = owner_source.lines().collect();
     let index = changed_line
         .checked_sub(start_line)
@@ -1585,14 +1588,25 @@ pub(crate) fn early_exits_before(
     // The header line (index 0) holds the signature, not a statement.
     for at in 1..index {
         let masked_line = masked_lines[at];
+        // A `break` / `continue` (possibly labeled) can leave a block or
+        // loop that holds the changed line, and an `assert(` / `invariant(`
+        // / `expect(` statement throws: neither is bounded by a guard here.
+        if ["break", "continue"]
+            .iter()
+            .any(|word| !word_offsets(masked_line, word).is_empty())
+            || implicit_throw_call(masked_line)
+        {
+            return None;
+        }
         let count = ["return", "throw"]
             .iter()
             .map(|word| word_offsets(masked_line, word).len())
-            .sum::<usize>();
+            .sum::<usize>()
+            + exit_call_count(masked_line);
         if count == 0 {
             continue;
         }
-        // The readers below index bytes; CRLF or non-ASCII text is refused.
+        // The readers below index bytes; a lone CR or non-ASCII text is refused.
         if count > 1 || owner_source.contains('\r') || !owner_source.is_ascii() {
             return None;
         }
@@ -1612,6 +1626,43 @@ pub(crate) fn early_exits_before(
         )?);
     }
     Some(exits)
+}
+
+/// `x.exit(` / `x.abort(` calls (`process.exit`, `Deno.exit`, ...): they end
+/// the run like a `return`.
+fn exit_call_count(masked_line: &str) -> usize {
+    ["exit", "abort"]
+        .iter()
+        .map(|word| {
+            word_offsets(masked_line, word)
+                .into_iter()
+                .filter(|at| {
+                    masked_line[..*at].ends_with('.')
+                        && masked_line[at + word.len()..].trim_start().starts_with('(')
+                })
+                .count()
+        })
+        .sum()
+}
+
+/// A statement call to `assert` / `invariant` / `expect` (also `assert.ok(`):
+/// it throws on a failed check, so the line after it may never run.
+fn implicit_throw_call(masked_line: &str) -> bool {
+    ["assert", "invariant", "expect"].iter().any(|word| {
+        word_offsets(masked_line, word).into_iter().any(|at| {
+            let rest = masked_line[at + word.len()..].trim_start();
+            rest.starts_with('(') || rest.starts_with('.')
+        })
+    })
+}
+
+fn starts_with_exit_call(body: &str) -> bool {
+    let end = body
+        .find(|c: char| !(is_identifier_char(c) || c == '.'))
+        .unwrap_or(body.len());
+    let callee = &body[..end];
+    (callee.ends_with(".exit") || callee.ends_with(".abort"))
+        && body[end..].trim_start().starts_with('(')
 }
 
 fn word_offsets(text: &str, word: &str) -> Vec<usize> {
@@ -1657,7 +1708,9 @@ fn inline_if_exit(masked_line: &str, original_line: &str) -> Option<String> {
         None => tail,
     };
     // One exit statement and nothing else on the line.
-    if !(starts_with_word(body, "return") || starts_with_word(body, "throw"))
+    if !(starts_with_word(body, "return")
+        || starts_with_word(body, "throw")
+        || starts_with_exit_call(body))
         || body.contains('{')
         || body.contains('}')
         || body.trim_end_matches(';').contains(';')

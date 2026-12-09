@@ -224,3 +224,111 @@ fn an_exit_the_reader_cannot_bound_is_no_witness() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// A whole `wrap` owner whose line `line` was `old`; same verdict contract
+/// as `assert_class`.
+fn assert_owner_class(
+    label: &str,
+    owner: &str,
+    (line, old): (usize, &str),
+    (call, expected): (&str, &str),
+    class: &str,
+) -> Result<(), String> {
+    let found = owner_finding(label, owner, (line, old), "wrap", &test_file(call, expected))?;
+    let limited = found.text.contains(LIMITATION);
+    if found.class != class || limited != (class == "weakly_exposed") {
+        return Err(format!(
+            "{label}: expected {class}, got {} (early-exit limitation shown: {limited})",
+            found.class
+        ));
+    }
+    Ok(())
+}
+
+const HEAD: &str = "export function wrap(x: number, n: number): number {\n";
+
+#[test]
+fn a_labeled_break_before_the_changed_line_is_no_witness() -> Result<(), String> {
+    let exiting = format!(
+        "{HEAD}  let total = x;\n  outer: {{\n    if (n === 5) break outer;\n    total = x + n + n;\n  }}\n  return total;\n}}\n"
+    );
+    // `wrap(1, 5)` leaves the block before the changed line: 1 on both sides.
+    assert_owner_class(
+        "label-break",
+        &exiting,
+        (5, "    total = x + n;"),
+        ("wrap(1, 5)", "1"),
+        "weakly_exposed",
+    )?;
+    // The same block without the `break` keeps the credit.
+    let plain = format!(
+        "{HEAD}  let total = x;\n  outer: {{\n    if (n === 5) total = 0;\n    total = x + n + n;\n  }}\n  return total;\n}}\n"
+    );
+    assert_owner_class(
+        "label-no-break",
+        &plain,
+        (5, "    total = x + n;"),
+        ("wrap(1, 2)", "5"),
+        "exposed",
+    )
+}
+
+#[test]
+fn a_process_exit_before_the_changed_line_is_an_exit() -> Result<(), String> {
+    for (label, guard) in [
+        ("process-exit", "  if (n === 5) process.exit(1);"),
+        ("deno-exit", "  if (n === 5) { Deno.exit(1); }"),
+        ("bare-exit", "  process.exit(1);"),
+    ] {
+        assert_class(label, guard, "wrap(1, 5)", "1", "weakly_exposed")?;
+    }
+    // A guard the call provably misses keeps the credit.
+    assert_class(
+        "process-exit-passed",
+        "  if (n === 5) process.exit(1);",
+        "wrap(1, 2)",
+        "5",
+        "exposed",
+    )
+}
+
+#[test]
+fn an_assertion_call_before_the_changed_line_may_throw() -> Result<(), String> {
+    for (label, guard) in [
+        ("assert", "  assert(n !== 5);"),
+        ("invariant", "  invariant(n !== 5, 'five');"),
+        ("assert-ok", "  assert.ok(n !== 5);"),
+    ] {
+        assert_class(label, guard, "wrap(1, 2)", "5", "weakly_exposed")?;
+    }
+    // An unrelated call earlier in the owner is not an assertion.
+    assert_class(
+        "other-call",
+        "  const seen = [x].map(String);",
+        "wrap(1, 2)",
+        "5",
+        "exposed",
+    )
+}
+
+#[test]
+fn crlf_owners_read_their_early_exits() -> Result<(), String> {
+    let crlf = |guard: &str| {
+        format!("{HEAD}{guard}\n  return x + n + n;\n}}\n").replace('\n', "\r\n")
+    };
+    let guard = "  if (n === 5) { return x; }";
+    assert_owner_class(
+        "crlf-taken",
+        &crlf(guard),
+        (3, "  return x + n;"),
+        ("wrap(1, 5)", "1"),
+        "weakly_exposed",
+    )?;
+    assert_owner_class(
+        "crlf-passed",
+        &crlf(guard),
+        (3, "  return x + n;"),
+        ("wrap(1, 2)", "5"),
+        "exposed",
+    )
+}
