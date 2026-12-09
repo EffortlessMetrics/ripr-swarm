@@ -31,7 +31,7 @@ pub(crate) fn assigned_parameter_field_unreturned(
     line: usize,
     line_text: &str,
 ) -> Option<(String, String)> {
-    let (root, field) = parameter_field_write(line_text)?;
+    let (root, intermediates, field) = parameter_field_write(line_text)?;
     if !owner.params.iter().any(|param| param == root) {
         return None;
     }
@@ -74,6 +74,17 @@ pub(crate) fn assigned_parameter_field_unreturned(
     if ts_references_identifier(after, field) || member_call_after(after, root) {
         return None;
     }
+    // A nested write (`cart.meta.dirty = v`) lands on `cart.meta`, which the
+    // body could return, spread or pass whole (`return cart.meta;`) or have
+    // aliased earlier (`const m = cart.meta;`). Every intermediate member
+    // is therefore named on the changed line only (graphite review on
+    // #17679).
+    let before = masked.get(body_start..line_start)?;
+    if intermediates.iter().any(|member| {
+        ts_references_identifier(before, member) || ts_references_identifier(after, member)
+    }) {
+        return None;
+    }
     Some((root.to_string(), field.to_string()))
 }
 
@@ -107,9 +118,10 @@ fn member_call_after(text: &str, root: &str) -> bool {
     })
 }
 
-/// `root.a.b = value;` split into `root` and `b`. Compound assignments,
-/// comparisons, computed members, `this` and optional chains are refused.
-fn parameter_field_write(line_text: &str) -> Option<(&str, &str)> {
+/// `root.a.b = value;` split into `root`, the intermediate members (`a`)
+/// and `b`. Compound assignments, comparisons, computed members, `this` and
+/// optional chains are refused.
+fn parameter_field_write(line_text: &str) -> Option<(&str, Vec<&str>, &str)> {
     let statement = line_text
         .trim()
         .strip_suffix(';')
@@ -134,7 +146,8 @@ fn parameter_field_write(line_text: &str) -> Option<(&str, &str)> {
     if root == "this" || !is_identifier(root) || !members.iter().all(|m| is_identifier(m)) {
         return None;
     }
-    Some((root, field))
+    let intermediates = members[..members.len() - 1].to_vec();
+    Some((root, intermediates, field))
 }
 
 /// Whether every strong assertion in the oracle-using related tests observes

@@ -50,6 +50,27 @@ fn a_return_or_later_read_that_can_carry_the_write_is_not_read() {
 }
 
 #[test]
+fn a_nested_write_whose_intermediate_object_can_carry_it_is_not_read() {
+    let nested = |before: &str, returned: &str| {
+        format!(
+            "export function addItem(cart: Cart, item: string): number {{\n{before}  cart.meta.dirty = true;\n  {returned}\n}}\n"
+        )
+    };
+    for (before, returned) in [
+        ("", "return cart.meta;"),
+        ("", "return { ...cart.meta };"),
+        ("", "return summarize(cart.meta);"),
+        ("  const meta = cart.meta;\n", "return count(meta);"),
+    ] {
+        assert_eq!(
+            read(&nested(before, returned), "  cart.meta.dirty = true;"),
+            None,
+            "{before}{returned}"
+        );
+    }
+}
+
+#[test]
 fn an_alias_taken_before_the_write_is_not_read() {
     let source = "export function addItem(cart: Cart, item: string): number {\n  const saved = cart;\n  cart.dirty = true;\n  return count(saved);\n}\n";
     assert_eq!(read(source, WRITE), None);
