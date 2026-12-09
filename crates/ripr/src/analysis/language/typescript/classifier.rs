@@ -10048,7 +10048,7 @@ pub(crate) fn owner_line_context<'a>(
         alias_map,
         relation_index,
     );
-    let mock_paths = mock_paths_from_candidates(&related_candidates);
+    let mock_paths = mock_paths_from_candidates(&related_candidates, relation_index);
     // One relation-index enumeration feeds both named-limitation scans
     // (#10925); each used to enumerate the same candidates itself.
     let index_candidates = relation_index.candidates(owner, all_tests);
@@ -12226,11 +12226,13 @@ fn ts_apply_post_ladder_rules(
         context.alias_map,
         context.workspace_root,
     ) {
-        let limit = match static_limit {
-            Some(limit) if limit.kind == StaticLimitKind::MockedModule => static_limit.take(),
-            _ => mocked_module_limit(context.mock_paths),
-        };
-        if let Some(mut limit) = limit {
+        // A runner setup mock belongs in this limit when every exposing test
+        // substitutes this particular callee on the changed line.
+        let mut paths = context.mock_paths.to_vec();
+        if !paths.contains(&callee.mock) {
+            paths.push(callee.mock.clone());
+        }
+        if let Some(mut limit) = mocked_module_limit(&paths) {
             limit.evidence.push(callee.evidence_line());
             *static_limit = Some(limit);
             verdict.class = ExposureClass::StaticUnknown;

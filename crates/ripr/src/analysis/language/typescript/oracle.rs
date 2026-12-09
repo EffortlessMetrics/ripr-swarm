@@ -5009,7 +5009,7 @@ pub(crate) fn related_mock_payload_oracle(related: &[RelatedTest]) -> Option<Str
 /// Related tests are identified through the same fallback ordering as
 /// `find_related_tests`: trusted call/import relations first, then
 /// uncertainty-only name/proximity links only when no trusted relation exists.
-/// Each selected test's `mocks_in_file` list is contributed once. The
+/// Each selected test contributes its file-local mock registrations. The
 /// classifier uses the resulting list to surface the `mocked_module`
 /// static-limit per RIPR-SPEC-0026.
 ///
@@ -5030,14 +5030,17 @@ pub(crate) fn collect_related_mock_paths(
     alias_map: Option<&TsAliasMap>,
     relation_index: &RelationIndex,
 ) -> Vec<String> {
-    mock_paths_from_candidates(&related_test_candidates(
-        owner,
-        all_tests,
-        workspace_root,
-        reexport_index,
-        alias_map,
+    mock_paths_from_candidates(
+        &related_test_candidates(
+            owner,
+            all_tests,
+            workspace_root,
+            reexport_index,
+            alias_map,
+            relation_index,
+        ),
         relation_index,
-    ))
+    )
 }
 
 /// The mock-path projection of an already computed candidate list: each
@@ -5047,10 +5050,19 @@ pub(crate) fn collect_related_mock_paths(
 /// the same inputs.
 pub(crate) fn mock_paths_from_candidates(
     candidates: &[TypeScriptRelatedCandidate<'_>],
+    relation_index: &RelationIndex,
 ) -> Vec<String> {
     let mut paths: Vec<String> = Vec::new();
     for candidate in candidates {
-        for path in &candidate.test.mocks_in_file {
+        let mocks = &candidate.test.mocks_in_file;
+        let local = relation_index
+            .local_mock_counts
+            .get(&candidate.test.file)
+            .copied()
+            .unwrap_or(mocks.len());
+        // An inherited mock already filtered substituted routes during relation
+        // resolution. Its registration alone says nothing about this owner.
+        for path in mocks.iter().take(local) {
             if !paths.iter().any(|existing| existing == path) {
                 paths.push(path.clone());
             }

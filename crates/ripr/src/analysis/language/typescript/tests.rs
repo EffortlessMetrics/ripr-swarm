@@ -8284,7 +8284,10 @@ fn mock_paths_projection_matches_reference_loop_in_order() {
         .map(|path| path.to_string())
         .collect();
     assert_eq!(reference_mock_paths(&candidates), expected);
-    assert_eq!(mock_paths_from_candidates(&candidates), expected);
+    assert_eq!(
+        mock_paths_from_candidates(&candidates, &RelationIndex::empty()),
+        expected
+    );
     let context = owner_line_context(
         &owner,
         &tests,
@@ -8307,7 +8310,7 @@ fn mock_paths_projection_matches_reference_loop_in_order() {
     );
     assert_eq!(candidates.len(), 2, "fixture must relate both tests");
     assert!(reference_mock_paths(&candidates).is_empty());
-    assert!(mock_paths_from_candidates(&candidates).is_empty());
+    assert!(mock_paths_from_candidates(&candidates, &RelationIndex::empty()).is_empty());
     let context = owner_line_context(
         &owner,
         &bare,
