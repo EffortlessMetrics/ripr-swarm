@@ -1046,17 +1046,18 @@ fn repo_exposure_null_typed_command_slots_remain_legacy_readable() -> Result<(),
 }
 
 /// #4307 (written non-claim fork): the repo-exposure → gap-record bridge
-/// must carry the record's canonical verify and receipt identity verbatim
-/// — the advisory Direct pilot-snapshot verify and the receipt reading the
-/// workflow loop's verify artifact — so the gate carry pinned by
+/// must carry the record's canonical verify identity verbatim — the advisory
+/// Direct pilot-snapshot verify — so the gate carry pinned by
 /// `gap_record_carry_keeps_the_direct_verify_and_the_receipt_input` cannot
-/// be reentered from the bridge side (a redirect, a snapshot-family swap,
-/// or a dropped receipt input). The ends alone are pinned at the record
-/// owner and the gate; this pins the seam between them.
+/// be reentered from the bridge side (a redirect or a snapshot-family swap).
+///
+/// #16329: the bridge prints the canonical receipt writer, keyed by the
+/// record's `canonical_gap_id`, not the packet's `ripr agent receipt`: the
+/// workflow document that writes fails `ripr receipt check --ledger`.
 #[test]
-fn repo_exposure_seam_carries_the_record_verify_and_receipt_identity() -> Result<(), String> {
+fn repo_exposure_seam_carries_the_record_verify_and_canonical_receipt() -> Result<(), String> {
     let verify = "ripr agent verify --root . --before target/ripr/pilot/repo-exposure.json --after target/ripr/pilot/after.repo-exposure.json --json";
-    let receipt = crate::agent::loop_commands::agent_receipt_command(
+    let legacy_receipt = crate::agent::loop_commands::agent_receipt_command(
         ".",
         crate::agent::loop_commands::WORKFLOW_AGENT_VERIFY_ARTIFACT,
         "seam-pricing-threshold",
@@ -1064,7 +1065,8 @@ fn repo_exposure_seam_carries_the_record_verify_and_receipt_identity() -> Result
     );
     let mut seam = make_repo_exposure_seam("actionable", "add_focused_test", "predicate_boundary");
     seam["evidence_record"]["canonical_item"]["verify_command"] = Value::String(verify.to_string());
-    seam["evidence_record"]["canonical_item"]["receipt_command"] = Value::String(receipt.clone());
+    seam["evidence_record"]["canonical_item"]["receipt_command"] =
+        Value::String(legacy_receipt.clone());
     let payload = serde_json::json!({"seams": [seam]});
     let records = gap_records_from_repo_exposure_json(&payload.to_string())
         .map_err(|error| format!("bridge parse failed: {error}"))?;
@@ -1085,21 +1087,40 @@ fn repo_exposure_seam_carries_the_record_verify_and_receipt_identity() -> Result
     let carried_receipt = record
         .receipt_command
         .as_deref()
-        .ok_or_else(|| "bridge must carry the record receipt command".to_string())?;
+        .ok_or_else(|| "a repairable record must carry a receipt command".to_string())?;
     assert_eq!(
-        carried_receipt, receipt,
-        "bridge must carry the record receipt identity verbatim"
+        carried_receipt,
+        format!(
+            "ripr receipt write --gap {} --verify-command '{verify}' --status not_run",
+            record.canonical_gap_id
+        ),
+        "the bridge must print the canonical writer, keyed by canonical_gap_id"
     );
-    let verify_json_at = carried_receipt
-        .split("--verify-json ")
-        .nth(1)
-        .and_then(|rest| rest.split(' ').next())
-        .ok_or_else(|| "carried receipt must name its verify-json input".to_string())?;
-    assert_eq!(
-        verify_json_at,
-        crate::agent::loop_commands::WORKFLOW_AGENT_VERIFY_ARTIFACT,
-        "bridged receipt must keep reading the workflow verify artifact"
-    );
+    assert_ne!(carried_receipt, legacy_receipt);
+    assert!(!carried_receipt.contains("--out"), "{carried_receipt}");
+    Ok(())
+}
+
+/// #16329: no verify command, no receipt command (`receipt write` requires
+/// `--verify-command`), and a non-repairable row never carries one.
+#[test]
+fn repo_exposure_receipt_command_needs_a_repairable_row_and_a_verify_command() -> Result<(), String>
+{
+    let mut no_verify =
+        make_repo_exposure_seam("actionable", "add_focused_test", "predicate_boundary");
+    no_verify["evidence_record"]["canonical_item"]["verify_command"] = Value::Null;
+    no_verify["evidence_record"]["recommendation"]["verify_command"] = Value::Null;
+    let mut gripped = make_repo_exposure_seam("observed", "none", "predicate_boundary");
+    gripped["evidence_record"]["canonical_item"]["receipt_command"] =
+        Value::String("ripr agent receipt --root . --json".to_string());
+    for (label, seam) in [("no verify", no_verify), ("not repairable", gripped)] {
+        let records =
+            gap_records_from_repo_exposure_json(&serde_json::json!({"seams": [seam]}).to_string())?;
+        let record = records
+            .first()
+            .ok_or_else(|| format!("{label}: no record"))?;
+        assert_eq!(record.receipt_command, None, "{label}");
+    }
     Ok(())
 }
 
