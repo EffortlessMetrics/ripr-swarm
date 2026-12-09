@@ -154,5 +154,5 @@
       "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
     }
   ],
-  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"src/pad.js","digest":"sha256:0abd5e0bd2f2e7bbbb41b1bb9f50baa1323a66c87621b7dcb849e6ac71eedc7a"}]}
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"src/pad.js","digest":"sha256:74b77d44ca30415d3ca00f72b8813d178049064e25c6d3c2354baca914c03c4c"}]}
 }
