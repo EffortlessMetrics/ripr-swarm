@@ -11,7 +11,8 @@ because `project/` has a `pyproject.toml`.
 
 ## See the finding
 
-From this directory:
+From this directory of a `ripr-swarm` clone (`examples/python-bulk-discount`; see
+[Starter examples](../README.md)):
 
 ```bash
 ripr check --root project --diff change.diff
@@ -43,6 +44,11 @@ ripr check --root project --diff change.diff
 ```
 
 The summary now reads `1 appear noticed by tests` and the finding is `exposed`.
+
+This example reads a diff file, so `check` offers no guided repair start; add
+the test by hand as above. In a Git repository with the change committed,
+`check` prints a `ripr agent repair --gap-id ...` start instead (see the
+[repair route](../../docs/QUICKSTART.md#python-and-typescript-repair-route)).
 To run the tests themselves: `cd project && python -m pytest`.
 
 Restore the starting point with
