@@ -1294,6 +1294,10 @@ fn unsafe_top_level_names(
         references: HashSet<String>,
     }
     impl<'a> Visit<'a> for Scan {
+        fn visit_ts_type(&mut self, _ty: &oxc_ast::ast::TSType<'a>) {
+            // A type query such as `typeof globalThis` does not evaluate the value.
+        }
+
         fn visit_this_expression(&mut self, _expression: &ThisExpression) {
             self.escapes = true;
         }

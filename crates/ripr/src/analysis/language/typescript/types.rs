@@ -881,6 +881,9 @@ pub(crate) enum TypeScriptRelationKind {
     /// Direct call through the manifest source of an unread package build.
     /// The runtime bundle may be stale, so this never lends oracle credit.
     PackageBuildSource,
+    /// The test calls a known exported key, but other uses of the object leave
+    /// the runtime member unverified. Its assertions supply no oracle evidence.
+    UnresolvedDefaultObjectCall,
     SameFileProximity,
     DescribeName,
     TestName,
@@ -900,7 +903,9 @@ impl TypeScriptRelationKind {
             // Below every relation that calls the owner itself.
             Self::ModuleEntryCall | Self::DecoratedMethodCall => 3,
             Self::SameFileProximity => 3,
-            Self::ModuleValueUse | Self::PackageBuildSource => 2,
+            Self::ModuleValueUse | Self::PackageBuildSource | Self::UnresolvedDefaultObjectCall => {
+                2
+            }
             Self::DescribeName => 2,
             Self::TestName => 1,
         }
@@ -938,6 +943,7 @@ impl TypeScriptRelationKind {
             Self::DecoratedMethodCall => "decorated_method_call",
             Self::ModuleValueUse => "module_value_use",
             Self::PackageBuildSource => "package_build_source",
+            Self::UnresolvedDefaultObjectCall => "unresolved_default_object_call",
             Self::SameFileProximity => "same_file_proximity",
             Self::DescribeName => "describe_name",
             Self::TestName => "test_name",

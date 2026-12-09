@@ -128,6 +128,49 @@ fn default_export_object_key_ties_boundary_credit_to_the_called_member() -> Resu
 }
 
 #[test]
+fn another_use_of_the_default_object_retains_only_the_possible_member_path() -> Result<(), String> {
+    let source = format!(
+        "type Constructor = typeof globalThis;\n{}",
+        OWNER.replace(
+            "export default { merge };",
+            "export default { combine: merge };"
+        )
+    );
+    let root = ts_unique_tempdir("default-object-possible-path")?;
+    ts_write_file(&root.join("src/utils.ts"), &source)?;
+    let body = format!(
+        "inspect(utils); {}",
+        CALL.replace("utils.merge", "utils.combine")
+    );
+    ts_write_file(&root.join("test/utils.test.ts"), &test_with(&body))?;
+    let result = TypeScriptAdapter.analyze_diff(
+        &ts_analysis_options(root.clone()),
+        &OraclePolicy::default(),
+        &[changed_with_lines(
+            "src/utils.ts",
+            &[(CHANGED_LINE.0 + 1, CHANGED_LINE.1)],
+        )],
+    )?;
+    let _ = std::fs::remove_dir_all(&root);
+    let finding = result
+        .findings
+        .iter()
+        .find(|f| {
+            f.probe
+                .owner
+                .as_ref()
+                .is_some_and(|o| o.0.ends_with("::merge"))
+        })
+        .ok_or("missing merge finding")?;
+    assert!(!finding.related_tests.is_empty());
+    assert!(!matches!(
+        finding.class,
+        ExposureClass::NoStaticPath | ExposureClass::Exposed
+    ));
+    Ok(())
+}
+
+#[test]
 fn a_renamed_member_with_an_unresolved_binding_credits_nothing() -> Result<(), String> {
     let call = test_with(&CALL.replace("utils.merge", "utils.combine"));
     for (label, export) in [

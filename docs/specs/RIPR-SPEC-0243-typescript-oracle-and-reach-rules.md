@@ -1414,7 +1414,10 @@ by `export default`, or the single object literal passed to
 target, rebound or escaped object, shadowed `Object`, or special function
 property withholds the relation. A spread, computed key, method, getter,
 explicit `__proto__` initializer or duplicate key leaves every owner unmarked, as does a
-top-level name declared more than once.
+top-level name declared more than once. If a test calls a renamed key bound
+to the changed owner but also uses the object elsewhere, the call supplies a
+possible import path only. Its assertions cannot establish exposure. Erased
+type references have no effect on runtime member stability.
 A sibling member called as `local.other()` could replace the owner before
 the asserted call (#13694 review), so each owner records the siblings whose
 declaration is unsafe: it contains `this`, `import(...)`, `import.meta`, a

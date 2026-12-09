@@ -1,6 +1,7 @@
 [[extend]]
 id = "RIPR-SPEC-0243"
 tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/default_object_member_tests.rs::another_use_of_the_default_object_retains_only_the_possible_member_path",
   "crates/ripr/src/analysis/language/typescript/tests/default_object_member_tests.rs::default_export_object_key_ties_boundary_credit_to_the_called_member",
   "crates/ripr/src/analysis/language/typescript/tests/default_object_member_tests.rs::a_renamed_member_with_an_unresolved_binding_credits_nothing",
 ]

@@ -12043,6 +12043,12 @@ pub(crate) fn classify_resolved_owner(
             candidate.relation.as_str(),
             candidate.test.name
         ));
+        if candidate.relation == TypeScriptRelationKind::UnresolvedDefaultObjectCall {
+            evidence.push(format!(
+                "test `{}` calls a property bound to the changed function in the default export. Other uses of the object leave the called implementation unresolved",
+                candidate.test.name
+            ));
+        }
         if candidate.relation == TypeScriptRelationKind::PackageBuildSource {
             evidence.push(format!(
                 "test `{}` calls the package through its build entry. RIPR found one tracked source candidate for this entry. The loaded bundle is unverified",
