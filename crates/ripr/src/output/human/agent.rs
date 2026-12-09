@@ -809,23 +809,31 @@ fn render_limited_records(
     terminal: &str,
     repair_command: Option<&str>,
 ) -> String {
-    // #13594: a record with `missing=-` names nothing to fix, so only a
-    // finding carrying a concrete producer discriminator earns one. The rest
-    // stay counted in `limits=` and reachable through the `next=` explain
-    // drill-in, which still names the first limited finding.
-    let records: Vec<&Finding> = limited
-        .iter()
-        .copied()
-        .filter(|finding| limited_record_projects_missing(finding))
-        .collect();
+    // #13594: `missing=` stays limited to a concrete producer discriminator.
+    // A limited finding without one still gets a row (so an agent learns it
+    // exists, not just a `limits=` count), but its `missing=` field is
+    // replaced by `limit=` (`gap_line`), and discriminator-bearing rows print
+    // first so the cap never drops the more actionable ones.
+    let mut records: Vec<&Finding> = limited.to_vec();
+    records.sort_by_key(|finding| !limited_record_projects_missing(finding));
     let mut tests: Vec<TestRef> = Vec::new();
     for finding in records.iter().take(MIN_GAP_LINES) {
         let test_ref = finding
             .headline_related_test()
             .map(|test| intern_test(&mut tests, &output.root, test));
-        out.push_str(&gap_line(&output.root, finding, test_ref, true));
+        let with_missing = limited_record_projects_missing(finding);
+        let row = if with_missing {
+            gap_line(&output.root, finding, test_ref, true)
+        } else {
+            limit_row(&output.root, finding, test_ref)
+        };
+        out.push_str(&row);
         out.push('\n');
         push_stage_rows(&mut out, finding);
+        if !with_missing && let Some(line) = owner_line(finding) {
+            out.push_str(&line);
+            out.push('\n');
+        }
     }
     for (index, test) in tests.iter().enumerate() {
         out.push_str(&format!("t{}={}\n", index + 1, test.line));
@@ -1388,6 +1396,27 @@ fn test_and_stages_key(root: &Path, finding: &Finding) -> (Option<String>, Strin
 }
 
 fn gap_line(root: &Path, finding: &Finding, test_ref: Option<usize>, with_missing: bool) -> String {
+    gap_row(root, finding, test_ref, with_missing, None)
+}
+
+/// The `stop=` record for a limited finding that has no concrete
+/// discriminator: `limit=KIND` takes the place of `missing=`.
+fn limit_row(root: &Path, finding: &Finding, test_ref: Option<usize>) -> String {
+    let kind = finding
+        .static_limit_kind
+        .and_then(|kind| serde_json::to_value(kind).ok())
+        .and_then(|value| value.as_str().map(str::to_string))
+        .unwrap_or_else(|| "-".to_string());
+    gap_row(root, finding, test_ref, false, Some(kind))
+}
+
+fn gap_row(
+    root: &Path,
+    finding: &Finding,
+    test_ref: Option<usize>,
+    with_missing: bool,
+    limit: Option<String>,
+) -> String {
     let location = format!(
         "{}:{}",
         repository_display_path(root, &finding.probe.location.file),
@@ -1424,15 +1453,22 @@ fn gap_line(root: &Path, finding: &Finding, test_ref: Option<usize>, with_missin
         clip(missing)
     };
     let test = test_ref.map_or_else(|| "-".to_string(), |index| format!("t{index}"));
+    // A limited row with no concrete discriminator names the producer's
+    // limit kind (its serde spelling, `-` when it named none) instead of
+    // `missing=-`, which would claim a discriminator slot ripr never filled.
+    let gap = match limit {
+        Some(kind) => format!("limit={}", field(&kind)),
+        None => format!("missing={}", field(&missing)),
+    };
     format!(
-        "{}|{}|{}|missing={}|test={}|id={}",
+        "{}|{}|{}|{}|test={}|id={}",
         finding.class.as_str(),
         field(&location),
         field(&clip(&crate::output::flow_sink_line::with_arm_result(
             finding,
             &finding.probe.expression
         ))),
-        field(&missing),
+        gap,
         test,
         finding.id
     )

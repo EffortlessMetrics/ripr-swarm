@@ -1382,13 +1382,14 @@ verify=complete|outcome=O|findings=N|exposed=N
   finding is listed in the gap line shape (with `missing=-`), the weak test in
   its `tK` row, `limits=` still counts it, and `next=` is the `ripr explain` drill-in. A limit with no such
   row, or any other limit kind, keeps `stop=`.
-- When `stop=` ends a run with no test-side gap, records are printed only for
-  limited findings that carry a concrete next step (a producer-established
-  discriminator on preview-limited evidence that is not also static-limited),
-  capped at five with the rest counted. A static-limited finding would print
-  `missing=-`, which names nothing to fix, so it gets no record and stays
-  counted in `limits=`. `next=` drills into the first printed record, or the
-  first limited finding when none is printed (#13594).
+- When `stop=` ends a run with no test-side gap, one record is printed per
+  limited finding, capped at five with the rest counted. `missing=` stays
+  limited to a producer-established discriminator on preview-limited evidence
+  that is not also static-limited. A limited finding without one prints
+  `CLASS|FILE:LINE|EXPR|limit=KIND|test=tK|id=ID` (`KIND` is the producer's
+  static-limit kind, `-` when it named none; never `missing=`), then its
+  `stages=` row and an `owner=NAME` line. Discriminator-bearing records print
+  first. `next=` drills into the first printed record (#13594).
 - Terminal states are one explicit line: `done=` (no weak or unobserved gap is
   left to fix from the test side, no changed behavior was found in scope, or
   the selected preview finding already reads `exposed`),
