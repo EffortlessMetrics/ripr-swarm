@@ -313,8 +313,9 @@ an assertion in an unresolved callback. The rule relates no test and credits no
 oracle; an owner with a related test keeps its ordinary verdict. A literal
 load, a candidate module importing another name, an importer outside the
 loader's directory and a computed load without a file listing keep the
-confident negative. A computed load that appears only in a comment still
-triggers this unknown.
+confident negative. Both detections scan source text, so a file listing or
+computed load that appears only in a comment or string still triggers this
+unknown.
 
 **Rule 22. A test inside `describe.skipIf(cond)` / `describe.runIf(cond)` is reached, never credited (#10629).**
 Vitest's conditional suite factories take a runtime condition static analysis

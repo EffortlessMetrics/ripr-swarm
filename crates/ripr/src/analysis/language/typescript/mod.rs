@@ -388,6 +388,14 @@ fn source_type_for_extension(path: &Path) -> SourceType {
 /// `MAX_CROSS_MODULE_ENTRIES` of them call it, keyed by owner identity (#13592).
 type FanInLimitedOwners = std::collections::HashSet<(PathBuf, String, usize)>;
 
+/// Per-run reach facts a changed owner's line context reads: the fan-in
+/// limit (#13592) and the modules a computed load may reach (#18359).
+#[derive(Clone, Copy)]
+struct OwnerReachLimits<'r> {
+    fan_in_limited: &'r FanInLimitedOwners,
+    computed_load_reach: &'r computed_module_loads::ComputedLoadReach,
+}
+
 /// The per-owner line context every changed-line pass (added and deleted)
 /// shares, carrying the owner's fan-in limit so no pass can drop it (#13592).
 fn changed_owner_line_context<'a>(
@@ -397,9 +405,12 @@ fn changed_owner_line_context<'a>(
     reexport_index: &related_tests::ReExportIndex,
     relation_index: &relation_index::RelationIndex,
     alias_map: Option<&TsAliasMap>,
-    fan_in_limited: &FanInLimitedOwners,
-    computed_load_reach: &computed_module_loads::ComputedLoadReach,
+    reach_limits: OwnerReachLimits<'_>,
 ) -> OwnerLineContext<'a> {
+    let OwnerReachLimits {
+        fan_in_limited,
+        computed_load_reach,
+    } = reach_limits;
     let mut context = owner_line_context(
         owner,
         all_tests,
@@ -1220,12 +1231,6 @@ impl TypeScriptAdapter {
             Some(&options.root),
         );
 
-        // #13592: an owner of a changed file that no test calls directly is
-        // also reached through exports of OTHER modules that call it by an
-        // imported binding. Resolved only for changed files, through the
-        // re-export index's import identity, and bounded like the
-        // same-module caller chain. An owner past the fan-in limit gets none
-        // and its finding discloses the limit.
         // #18359: a test that loads modules by a computed path may reach any
         // module under its directory, so an owner one of them imports reads
         // unknown instead of `no_static_path`. Sorted for a stable report.
@@ -1245,6 +1250,12 @@ impl TypeScriptAdapter {
                 sources.iter().copied(),
             )
         };
+        // #13592: an owner of a changed file that no test calls directly is
+        // also reached through exports of OTHER modules that call it by an
+        // imported binding. Resolved only for changed files, through the
+        // re-export index's import identity, and bounded like the
+        // same-module caller chain. An owner past the fan-in limit gets none
+        // and its finding discloses the limit.
         let mut cross_module_fan_in_limited = FanInLimitedOwners::new();
         for owner in &mut all_owners {
             if owner.class_name.is_none()
@@ -1683,8 +1694,10 @@ impl TypeScriptAdapter {
                                 &reexport_index,
                                 &relation_index,
                                 alias_map_ref,
-                                &cross_module_fan_in_limited,
-                                &computed_load_reach,
+                                OwnerReachLimits {
+                                    fan_in_limited: &cross_module_fan_in_limited,
+                                    computed_load_reach: &computed_load_reach,
+                                },
                             );
                             context.single_line_replacement = matches!(
                                 (changed.added_lines.as_slice(), changed.removed_lines.as_slice()),
@@ -1855,8 +1868,10 @@ impl TypeScriptAdapter {
                             &reexport_index,
                             &relation_index,
                             alias_map_ref,
-                            &cross_module_fan_in_limited,
-                            &computed_load_reach,
+                            OwnerReachLimits {
+                                fan_in_limited: &cross_module_fan_in_limited,
+                                computed_load_reach: &computed_load_reach,
+                            },
                         );
                         context
                             .removed_throw_candidates
