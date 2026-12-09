@@ -5229,7 +5229,7 @@ entries below are the complete record.
   explicit error when the seam-evidence warm fails, instead of returning the
   opaque stand-in as a complete result (#13340).
 - The repo badge (JSON, Shields and badge-plus) now refuses a failed seam-evidence warm with the pass-wide `producer_failure` error instead of rendering a clean-looking zero badge (#13340).
-- `repo-exposure-json` now reports `run_status: "limited_seam_evidence"` with one pass-wide `producer_failure` limitation when the seam-evidence pass fails, instead of presenting opaque stand-in seams as a complete inventory; healthy output is unchanged. The entries below cover the Markdown, SARIF and agent-packet renderers (#13340)
+- `repo-exposure-json` now reports `run_status: "limited_seam_evidence"` with one pass-wide `producer_failure` limitation when the seam-evidence pass fails, instead of presenting opaque stand-in seams as a complete inventory; healthy output is unchanged. Other #13340 entries cover the Markdown, SARIF and agent-packet renderers (#13340)
 - The repo-exposure Markdown report (and the pilot `repo-exposure.md` artifact) now discloses a failed seam-evidence pass in its Limitations section instead of presenting the stand-in counts as a complete inventory; healthy reports are unchanged (#13340)
 - `repo-sarif` and `repo-sarif-compact` now report `run_status: "limited_seam_evidence"`, a pass-wide `producer_failure` limitation and a warning-level invocation notification when the seam-evidence pass fails, instead of presenting opaque stand-in seams as a complete result; healthy output is unchanged (#13340)
 - `ripr rerun --gap` and the scoped `--at` test stub now refuse with a pass-wide `producer_failure` error when the seam-evidence pass fails, instead of selecting a gap or scaffolding a stub from opaque stand-in seams (#13340).
@@ -7834,7 +7834,7 @@ entries below are the complete record.
   different literal kind (`b'A'` to `65`) and anything the folder does not
   read (`vec!`, names, calls, a line with a trailing comment) keep their
   finding (#14938).
-- TypeScript: a `test.each` / `it.each` row whose expected value cannot be resolved now also reports `typescript_table_case_unresolved`, naming the unresolved row (#1495).
+- TypeScript: a `test.each` / `it.each` row whose expected value cannot be resolved now also reports `typescript_table_case_unresolved`, naming the table-driven test and assertion line (#1495).
 - `ripr check` and PR guidance now agree on a changed function nothing calls
   whose boundary compares a computed operand (`cents % 100 > 49`). The new
   typed `activation_boundary_input_unresolved` static limit is carried on the
@@ -12401,8 +12401,8 @@ entries below are the complete record.
   A macro call, and a macro in which any trait impl has a self type that is a
   std type or otherwise not established keeps the existing relation. A
   macro whose impl self type is an `$name:ident` metavariable is name-only
-  too unless a local macro call passes a std type, as described below
-  (#11113).
+  too unless a local macro call passes a std type or a name for it, as
+  described below (#11113).
 - Next-step output that follows a repair start now points to the after-phase
   command the `ripr agent repair --phase before` summary actually prints, instead
   of spelling out an `--attempt ... --phase after` command. That summary prints
