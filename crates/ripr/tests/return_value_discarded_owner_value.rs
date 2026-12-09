@@ -148,13 +148,17 @@ fn a_shared_name_that_carries_the_owner_value_stays_exposed() -> Result<(), Stri
         // A dropped call beside an assertion that carries a later call.
         "let _ = v.bumped();\n        assert_eq!(v.major, 1);\n        let major = v.bumped();\n        assert_eq!(major, 2);",
     ];
+    // The #12010 identity gate credits no method-owner value through a local
+    // here, so each case reads weak; the shared name still links the
+    // assertion to the owner call rather than being dropped as a discarded
+    // value (#17712).
     for body in cases {
         let finding = return_value_finding(body)?;
         let class = classification(&finding);
-        if class != "exposed" {
+        let related = related_oracle(&finding);
+        if class != "weakly_exposed" || !related.contains("via direct_owner_call") {
             return Err(format!(
-                "expected exposed for {body}, found {class} ({}): {finding}",
-                related_oracle(&finding)
+                "expected weakly_exposed via direct_owner_call for {body}, found {class} ({related}): {finding}"
             ));
         }
     }

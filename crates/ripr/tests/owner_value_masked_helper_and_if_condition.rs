@@ -338,11 +338,11 @@ fn a_helper_that_reads_its_argument_or_cannot_be_resolved_keeps_the_forwarding_r
         // #17276: a deferred `let`, or a raw-spelled local, shadows too.
         (
             "let ignore; ignore = |v: bool| v; assert_eq!(ignore(over(10)), true);",
-            "exposed",
+            "weakly_exposed",
         ),
         (
             "let r#ignore = |v: bool| v; assert_eq!(r#ignore(over(10)), true);",
-            "exposed",
+            "weakly_exposed",
         ),
         // A path-qualified call is not read through the file's helper.
         (
@@ -364,8 +364,11 @@ fn a_helper_that_reads_its_argument_or_cannot_be_resolved_keeps_the_forwarding_r
 #[test]
 fn a_glob_imported_helper_keeps_the_forwarding_reading() -> Result<(), String> {
     let body = "assert_eq!(pass(over(10)), true);";
+    // The #12010 identity gate resolves no helper body, so the glob-imported
+    // helper reads weak, but not masked (#17712).
     let (class, summary) = predicate_finding_in(TAIL, &GLOB_FORWARDING, body)?;
-    assert_eq!(class, "exposed", "glob: {summary}");
+    assert_eq!(class, "weakly_exposed", "glob: {summary}");
+    assert!(!summary.contains(MASKED_SUMMARY), "glob: {summary}");
     let (class, summary) = predicate_finding_in(TAIL, &LOCAL_ONLY, body)?;
     assert_eq!(class, "weakly_exposed", "local: {summary}");
     assert!(summary.contains(MASKED_SUMMARY), "local: {summary}");
