@@ -9,6 +9,8 @@ tests = [
   "crates/ripr/tests/evidence_only_change.rs::a_production_line_beside_an_inline_test_edit_adds_no_disclosure",
   "crates/ripr/tests/evidence_only_change.rs::a_production_item_deleted_just_above_a_test_module_is_not_test_code",
   "crates/ripr/tests/evidence_only_change.rs::a_production_item_deleted_just_above_a_test_fn_is_not_test_code",
+  "crates/ripr/tests/evidence_only_change.rs::a_production_item_deleted_between_two_flat_test_fns_is_not_test_code",
+  "crates/ripr/tests/evidence_only_change.rs::gating_an_existing_module_behind_cfg_test_is_a_production_change",
   "crates/ripr/tests/evidence_only_change.rs::a_python_test_only_change_is_named",
   "crates/ripr/tests/evidence_only_change.rs::a_typescript_test_only_change_is_named",
   "crates/ripr/tests/evidence_only_change.rs::a_python_test_edit_beside_an_unprobed_rust_production_edit_adds_no_disclosure",

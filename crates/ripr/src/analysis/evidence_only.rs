@@ -65,8 +65,9 @@ pub(crate) fn evidence_only_limitation(
     ))
 }
 
-/// Keep the `evidence_only_change` records only when each language that
-/// counted a changed file also vouched that all of them are test code, and no
+/// Keep the `evidence_only_change` records only when each language with a
+/// changed file (as an adapter counted it, or as the router routes it when no
+/// adapter ran) also vouched that all of them are test code, and no
 /// non-advisory limitation (an unanalyzed language, an excluded adapter, an
 /// unread or skipped file) says part of the change went unseen, and
 /// `other_unread_change` (a deleted source file) is false. A Python test
@@ -74,7 +75,7 @@ pub(crate) fn evidence_only_limitation(
 /// must not read as "only tests changed".
 pub(crate) fn retain_only_when_every_language_vouches(
     limitations: &mut Vec<AnalysisLimitation>,
-    changed_files_by_language: &[(LanguageId, usize)],
+    changed_files_by_language: &[(&str, usize)],
     vouching_languages: &[LanguageId],
     other_unread_change: bool,
 ) {
@@ -84,9 +85,12 @@ pub(crate) fn retain_only_when_every_language_vouches(
     {
         return;
     }
-    let unvouched_language = changed_files_by_language
-        .iter()
-        .any(|(language, count)| *count > 0 && !vouching_languages.contains(language));
+    let unvouched_language = changed_files_by_language.iter().any(|(language, count)| {
+        *count > 0
+            && !vouching_languages
+                .iter()
+                .any(|vouching| vouching.as_str() == *language)
+    });
     let unseen_change = limitations
         .iter()
         .any(|limitation| !limitation.kind.is_advisory_disclosure());

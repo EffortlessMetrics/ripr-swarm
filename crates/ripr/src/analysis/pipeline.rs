@@ -2635,9 +2635,16 @@ fn run_pipeline_for_diff_text_with_language_config(
     // #18053: "only test code changed" holds for the run only when every
     // language with changed files vouched for it and nothing went unseen; a
     // deleted source file is a change no adapter read.
+    // Routed counts cover a language whose adapter did not run (not built
+    // in, not selected) and so reported no count of its own.
+    let changed_language_counts = changed_files_by_language
+        .iter()
+        .map(|(language, count)| (language.as_str(), *count))
+        .chain(routed_changed_file_counts(&analysis_changed_files))
+        .collect::<Vec<_>>();
     crate::analysis::evidence_only::retain_only_when_every_language_vouches(
         &mut limitations,
-        &changed_files_by_language,
+        &changed_language_counts,
         &evidence_only_languages,
         deleted_paths
             .iter()

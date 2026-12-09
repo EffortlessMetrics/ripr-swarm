@@ -598,3 +598,32 @@ fn a_deleted_source_file_beside_a_test_edit_adds_no_disclosure() -> Result<(), S
     assert!(evidence_only(&json).is_empty(), "{json}");
     Ok(())
 }
+
+#[test]
+fn gating_an_existing_module_behind_cfg_test_is_a_production_change() -> Result<(), String> {
+    // Adding `#[cfg(test)]` drops `helpers` from non-test builds; the added
+    // attribute frames a test module only when the diff added that module.
+    let old = "pub fn f(x: i32) -> bool {\n    x > 1\n}\n\nmod helpers {\n    pub fn h() -> i32 {\n        1\n    }\n}\n";
+    let new = "pub fn f(x: i32) -> bool {\n    x > 1\n}\n#[cfg(test)]\nmod helpers {\n    pub fn h() -> i32 {\n        1\n    }\n}\n";
+    let fixture = Fixture::new(&[Edit {
+        path: "src/lib.rs",
+        old,
+        new,
+    }])?;
+    let json = fixture.json()?;
+    assert!(evidence_only(&json).is_empty(), "{json}");
+    Ok(())
+}
+
+#[test]
+fn a_production_item_deleted_between_two_flat_test_fns_is_not_test_code() -> Result<(), String> {
+    // Both neighbours of the removed line are test code (the end of `a`, the
+    // `#[test] fn b` line), but they belong to different test fns.
+    let new = "pub fn f(x: i32) -> bool {\n    x > 1\n}\n#[test] fn a() {\n    assert!(f(11));\n}\n#[test] fn b() {\n    assert!(f(12));\n}\n";
+    let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -4,5 +4,4 @@\n #[test] fn a() {\n     assert!(f(11));\n }\n-pub use std::fmt::Debug;\n #[test] fn b() {\n";
+    let fixture = Fixture::raw(&[("src/lib.rs", new)], diff)?;
+    let json = fixture.json()?;
+    assert_eq!(outcome_kind(&json), "no_behavioral_candidates", "{json}");
+    assert!(evidence_only(&json).is_empty(), "{json}");
+    Ok(())
+}

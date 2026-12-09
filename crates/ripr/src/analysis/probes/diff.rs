@@ -2701,27 +2701,49 @@ pub(crate) fn changed_lines_only_in_test_code(
     }
     let ranges = inline_test_module_ranges(&facts.source);
     let source_lines: Vec<&str> = facts.source.lines().collect();
-    // Lines that frame a test module: `mod tests {`, its closing brace, and
-    // the attribute lines directly above the `mod` line.
+    // Lines that frame a test module the diff added whole: `mod tests {`,
+    // its closing brace, and the attribute lines directly above the `mod`
+    // line. A gate or `mod` line edited on a module that already existed is
+    // not framing: adding `#[cfg(test)]` to a production module removes it
+    // from non-test builds, which is a production change.
+    let added: BTreeSet<usize> = changed
+        .added_lines
+        .iter()
+        .map(|line| line.new_side_line)
+        .collect();
     let mut framing = BTreeSet::new();
-    for range in ranges.iter().filter(|range| range.requires_test) {
-        framing.insert(range.open_line);
-        if range.close_line != usize::MAX {
-            framing.insert(range.close_line);
-        }
-        let mut line = range.open_line;
+    for range in ranges
+        .iter()
+        .filter(|range| range.requires_test && range.close_line != usize::MAX)
+    {
+        let mut first = range.open_line;
         for _ in 0..MAX_ATTRIBUTE_LOOKBEHIND_LINES {
-            line = line.saturating_sub(1);
-            let Some(text) = line.checked_sub(1).and_then(|at| source_lines.get(at)) else {
+            let above = first.saturating_sub(1);
+            let Some(text) = above.checked_sub(1).and_then(|at| source_lines.get(at)) else {
                 break;
             };
             if !text.trim_start().starts_with("#[") {
                 break;
             }
-            framing.insert(line);
+            first = above;
+        }
+        if (first..=range.close_line).all(|line| added.contains(&line)) {
+            framing.extend(first..range.open_line);
+            framing.insert(range.open_line);
+            framing.insert(range.close_line);
         }
     }
     let in_test = |line: usize| changed_line_is_test_evidence(index, &changed.path, line, &ranges);
+    let in_test_module = |line: usize| line_in_module_ranges(&ranges, line);
+    let same_evidence_owner = |line: usize, before: usize| match (
+        find_owner_function(index, &changed.path, line),
+        find_owner_function(index, &changed.path, before),
+    ) {
+        (Some(owner), Some(other)) => {
+            owner.start_line == other.start_line && owner.end_line == other.end_line
+        }
+        _ => false,
+    };
     let opens_test_module = |line: usize| {
         ranges
             .iter()
@@ -2741,9 +2763,9 @@ pub(crate) fn changed_lines_only_in_test_code(
     }
     // A removed line has no new-side home of its own: it sat between new
     // lines `line - 1` and `line`. It was test code only when both neighbours
-    // are inside test code (or they open and close the test module), so a
-    // production item deleted just above a test module or `#[test]` fn is
-    // never read as test code.
+    // sit inside one inline test module (or open and close it), or inside one
+    // test function, so a production item deleted just above a test module,
+    // or between two flat `#[test]` fns, is never read as test code.
     for removed in &changed.removed_lines {
         let text = removed.text.trim();
         if text.is_empty() || text.starts_with("//") {
@@ -2754,10 +2776,13 @@ pub(crate) fn changed_lines_only_in_test_code(
         let closes_test_module = ranges
             .iter()
             .any(|range| range.requires_test && range.close_line == line);
-        if !(in_test(line) || closes_test_module)
-            || before == 0
-            || !(in_test(before) || opens_test_module(before))
-        {
+        if before == 0 {
+            return None;
+        }
+        let inside_module = (in_test_module(line) || closes_test_module)
+            && (in_test_module(before) || opens_test_module(before));
+        let inside_test_fn = in_test(line) && in_test(before) && same_evidence_owner(line, before);
+        if !(inside_module || inside_test_fn) {
             return None;
         }
         counted += 1;

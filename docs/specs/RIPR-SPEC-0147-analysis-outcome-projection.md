@@ -245,9 +245,10 @@ production behavior was checked and points at the `note=` lines.
 ### Amendment (#18053, #18055): every language, and inline test code
 
 A production Rust file whose changed lines all sit in inline test code
-(`#[test]` functions or inline `#[cfg(test)]` modules, including the module's
-attribute, opening and closing lines) is evidence for this disclosure; a
-removed line counts only when the new lines on both sides of it are test code.
+(`#[test]` functions or inline `#[cfg(test)]` modules, plus the attribute,
+opening and closing lines of a module the diff added whole) is evidence for
+this disclosure; a removed line counts only when the new lines on both sides of
+it sit in one test module or one test function.
 The Python and TypeScript/JavaScript adapters attach `evidence_only_change`
 when every changed file they counted is a test file by their own rules. The
 pipeline keeps these records only when every language with changed files

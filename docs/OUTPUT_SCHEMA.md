@@ -1865,11 +1865,15 @@ source layout), so ripr examined no production behavior.` in place of
 
 Since #18055 a production Rust file whose changed lines all sit in inline
 test code (inside `#[test]` or other evidence-role functions, or inside an
-inline `#[cfg(test)]` module, counting the module's own attribute, opening and
-closing lines) counts as evidence too; the per-role breakdown names it as
+inline `#[cfg(test)]` module; the module's own attribute, opening and closing
+lines count only when the diff added the whole module, since gating an existing
+module behind `#[cfg(test)]` is a production change) counts as evidence too; the per-role breakdown names it as
 `inline test code: N file(s), M line(s)`. A removed line counts only when the
-new lines on both sides of it are test code, so an item deleted just above a
-test module is never read as test code. Since #18053 the Python and
+new lines on both sides of it sit in one test module or one test function, so
+an item deleted just above a test module, or between two flat `#[test]`
+functions, is never read as test code. Languages are compared by both the
+adapter counts and the router's own routing, so a language whose adapter did
+not run still blocks the claim. Since #18053 the Python and
 TypeScript/JavaScript adapters attach the same kind when every changed file
 they counted is a test file by their own test-file rules (`test: N`); a
 generated, excluded, absent, declaration (`.d.ts`) or production file
