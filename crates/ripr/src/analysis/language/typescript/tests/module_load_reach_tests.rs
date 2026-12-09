@@ -9,7 +9,10 @@ const SRC: &str = "const args = process.argv.slice(2);\nconst watch = !args.incl
 fn watch_finding(label: &str, test: &str) -> Result<Finding, String> {
     let root = ts_unique_tempdir(label)?;
     ts_write_file(&root.join("src/scripts/cli.js"), SRC)?;
-    ts_write_file(&root.join("src/runner.js"), "module.exports = { run() {} };\n")?;
+    ts_write_file(
+        &root.join("src/runner.js"),
+        "module.exports = { run() {} };\n",
+    )?;
     ts_write_file(&root.join("src/__tests__/script.test.js"), test)?;
     let result = TypeScriptAdapter.analyze_diff(
         &ts_analysis_options(root.clone()),
@@ -53,7 +56,12 @@ fn a_bare_import_of_the_module_makes_the_value_unknown() -> Result<(), String> {
     let test = "import \"../scripts/cli\";\ntest(\"loads\", () => {\n  expect(1).toBe(1);\n});\n";
     let finding = watch_finding("load-bare-import", test)?;
     assert_eq!(finding.class, ExposureClass::StaticUnknown);
-    assert!(finding.missing.join("\n").contains("`import \"../scripts/cli\"`"));
+    assert!(
+        finding
+            .missing
+            .join("\n")
+            .contains("`import \"../scripts/cli\"`")
+    );
     Ok(())
 }
 
@@ -88,11 +96,6 @@ fn load_calls_are_read_only_with_one_literal_argument() {
         .collect();
     assert_eq!(
         found,
-        vec![
-            "require:./a",
-            "require:./e",
-            "require:./h",
-            "import:./b",
-        ]
+        vec!["require:./a", "require:./e", "require:./h", "import:./b",]
     );
 }
