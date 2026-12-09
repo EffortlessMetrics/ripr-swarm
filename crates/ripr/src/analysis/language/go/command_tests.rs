@@ -9,6 +9,9 @@ func TestPrice(t *testing.T) {
 func TestComputed(t *testing.T){
  t.Run("scope",func(child *testing.T){child.Run(name(),func(*testing.T){})})
 }
+func TestAbsent(t *testing.T){
+ t.Run("parent",func(child *testing.T){if false {child.Run(name()+"-absent",func(*testing.T){})}})
+}
 func name() string{return "runtime"}
 "#;
 
@@ -322,5 +325,31 @@ fn standalone_module_root_can_hold_spaces_and_unicode() -> Result<(), String> {
     assert_eq!(plan.command.cwd, "nested Ω");
     assert!(plan.command.args.iter().any(|arg| arg == "./lib"));
     assert_eq!(plan.workspace_go_version, None);
+    Ok(())
+}
+
+#[test]
+fn inactive_computed_child_has_no_exact_event_identity_even_when_its_parent_can_pass()
+-> Result<(), String> {
+    let context = target("linux");
+    let call = offset("child.Run(name()+");
+    let focus = GoTestFocus::Subtest {
+        test: offset("func TestAbsent"),
+        call,
+    };
+    let plan = from_snapshot(
+        &std::env::temp_dir(),
+        &files(),
+        request(&context, focus),
+        CommandPlatform::Linux,
+    )
+    .map_err(|e| format!("{e:?}"))?;
+    assert_eq!(plan.retrieval, GoTestRetrieval::Parent("computed_name"));
+    assert_eq!(plan.components, ["TestAbsent", "parent"]);
+    assert!(plan.requires_parent_execution);
+    assert!(
+        matches!(plan.requested,GoTestFocus::Subtest{call:source_call,..} if source_call==call)
+    );
+    assert!(!plan.command.display.contains("absent"));
     Ok(())
 }

@@ -81,7 +81,8 @@ pub struct FocusedTestCommand {
     pub source_digest: String,
     /// Package and build-context generation used to admit the occurrence.
     pub project_revision: String,
-    /// Machine-readable scope and fallback reason.
+    /// Machine-readable scope and fallback reason. A passing parent/package cannot
+    /// establish a child event. Consumers must separately admit Go JSON events.
     pub retrieval: GoTestRetrieval,
     /// Runtime name components of the test route; the package route is empty.
     pub components: Vec<String>,
