@@ -1,8 +1,8 @@
 [[extend]]
 id = "RIPR-SPEC-0243"
 tests = [
-  "crates/ripr/src/analysis/language/typescript/tests/unused_default_tests.rs::a_standalone_literal_default_is_a_signature_edit",
-  "crates/ripr/src/analysis/language/typescript/tests/unused_default_tests.rs::a_standalone_literal_assignment_to_a_parameter_in_the_body_is_still_a_write",
+  "crates/ripr/tests/typescript_default_applied.rs::a_standalone_literal_default_is_a_signature_edit",
+  "crates/ripr/tests/typescript_default_applied.rs::a_standalone_literal_assignment_to_a_parameter_in_the_body_is_still_a_write",
 ]
 code = [
   "crates/ripr/src/analysis/language/typescript/classifier.rs",

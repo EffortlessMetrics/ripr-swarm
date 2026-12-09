@@ -60,60 +60,6 @@ fn pick_test(call: &str, expected: &str) -> String {
     )
 }
 
-#[test]
-fn a_standalone_literal_default_is_a_signature_edit() -> Result<(), String> {
-    let old = "  pad = ' ',";
-    let new = "  pad = '-',";
-    for (label, head, tail, import) in [
-        (
-            "declared",
-            "export function pick(",
-            "}",
-            "import { pick } from '../src/def';",
-        ),
-        (
-            "assigned",
-            "exports.pick = function pick(",
-            "};",
-            "const { pick } = require('../src/def');",
-        ),
-    ] {
-        let source = format!("{head}\n  name,\n{old}\n) {{\n  return name + pad;\n{tail}\n");
-        let test = format!(
-            "import {{ it, expect }} from 'vitest';\n{import}\nit('picks', () => {{\n  const ch = String.fromCharCode(33);\n  expect(pick('x', ch)).toBe('x!');\n}});\n"
-        );
-        let finding = finding_at(label, &source, 3, old, new, &[("tests/def.test.ts", &test)])?;
-        assert_ne!(
-            finding.probe.family,
-            ProbeFamily::FieldConstruction,
-            "{label}"
-        );
-        assert_eq!(
-            finding.class,
-            ExposureClass::InfectionUnknown,
-            "{label}: {:?}",
-            finding.missing
-        );
-    }
-    Ok(())
-}
-
-#[test]
-fn a_standalone_literal_assignment_to_a_parameter_in_the_body_is_still_a_write()
--> Result<(), String> {
-    let source = "export function pick(name, pad = ' ') {\n  pad = 'x'\n  return name + pad;\n}\n";
-    let finding = finding_at(
-        "body-assignment",
-        source,
-        2,
-        "  pad = 'x'",
-        "  pad = 'y'",
-        &[("tests/def.test.ts", &pick_test("pick('z')", "'zx'"))],
-    )?;
-    assert_eq!(finding.probe.family, ProbeFamily::FieldConstruction);
-    Ok(())
-}
-
 /// tinycolor `isReadable`: every call passes the defaulted argument, so the
 /// changed default on its own signature line never applies.
 #[test]
