@@ -2303,7 +2303,7 @@ pub(super) fn constructor_return_path_names_impl(
 }
 
 /// Establish the impl type's declaration in the module containing this member.
-fn inherent_type_declaration<'a>(
+pub(super) fn inherent_type_declaration<'a>(
     index: &RustIndex,
     owner: &'a FunctionSummary,
     receiver: Option<crate::analysis::syntax::fn_signature::OwnerReceiver>,
@@ -2319,10 +2319,11 @@ fn inherent_type_declaration<'a>(
     {
         return None;
     }
-    let signature =
-        crate::analysis::syntax::fn_signature::owner_signature_at_line(source, owner.start_line)?;
-    if signature.name != owner.name
-        || signature.receiver != receiver
+    // This member can share its opening line with the impl header. Read the
+    // indexed function's declaration, including its true byte range.
+    let declaration = owner_snapshot.declaration(owner)?;
+    let signature = crate::analysis::syntax::fn_signature::signature_of(&declaration);
+    if signature.receiver != receiver
         || !matches!(&signature.container,
             crate::analysis::syntax::fn_signature::OwnerContainer::Inherent { self_type }
                 if self_type == self_ty)

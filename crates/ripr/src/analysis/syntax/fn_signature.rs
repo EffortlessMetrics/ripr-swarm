@@ -818,7 +818,8 @@ pub(crate) fn field_init_is_returned(source: &str, byte_offset: usize) -> Option
     }
 }
 
-fn signature_of(function: &ast::Fn) -> OwnerSignature {
+/// Read the signature of an already identified function declaration.
+pub(in crate::analysis) fn signature_of(function: &ast::Fn) -> OwnerSignature {
     let name = function
         .name()
         .map(|name| name.text().to_string())

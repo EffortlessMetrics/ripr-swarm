@@ -714,10 +714,14 @@ wrong credits.
      binding, and every `let` that binds it must be a simple
      `let [mut] recv [: T] = ..;` whose type ripr can read: an annotation,
      a struct or tuple literal (`T { .. }`, `T(..)`), or a constructor call
-     whose signature returns the type: `T::default()` and `T::from(..)`
-     directly, `T::try_from(..)` only after `?`, `.unwrap()` or
-     `.expect(..)`, and any other `T::f(..)` only when `f` is `T`'s one
-     inherent associated function of that name and declares `-> Self` (or
+     whose signature returns the type. When no inherent member takes
+     precedence, the standard `default` and `from` trait constructors return
+     the type directly and `try_from` requires `?`, `.unwrap()` or `.expect(..)`.
+     A same-name inherent declaration whose impl type could alias the
+     receiver prevents this fallback. A separately established nominal
+     type's inherent constructor does not compete.
+     An inherent constructor is admitted only when it is the type's one
+     associated function of that name and declares `-> Self` (or
      `-> T`), or `Result`/`Option` of it followed by `?`, `.unwrap()` or
      `.expect(..)`. A qualified constructor return counts only when its path
      resolves to the impl type's declaring module (#17150). Other admitted
