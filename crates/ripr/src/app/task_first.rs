@@ -3521,9 +3521,10 @@ pub(crate) fn selected_gap_bound_route(
 /// The classified seams are derived only from the evidence this check
 /// run already computed: the selected finding's canonical gap names its
 /// file, and its related tests name the files that carry their evidence.
-/// Only that file's seams are classified, with test-grip evidence from
+/// Only that file's seams under the finding's owner are classified (the
+/// only ones a join can bind, #18343), with test-grip evidence from
 /// the finding's own related-test files
-/// ([`classify_seams_in_file_with_shared_index`](crate::analysis::classify_seams_in_file_with_shared_index)).
+/// ([`classify_seams_in_file_with_shared_index_where`](crate::analysis::classify_seams_in_file_with_shared_index_where)).
 /// A fresh workspace inventory — full or diff-scoped — is never built
 /// here: on a large workspace either one builds a workspace-wide index
 /// and evidence context, and the full inventory additionally classified
@@ -3692,17 +3693,25 @@ fn repair_route_lookup(
     // `gap.file` is stable path text (`%` escaped as `%25`); the seam
     // classifier opens the file, so it needs the native name.
     let gap_file = crate::analysis::decode_stable_path_text(&gap.file);
-    let Ok(classified) = crate::analysis::classify_seams_in_file_with_shared_index(
-        root,
-        &config,
-        &gap_file,
-        &evidence_files,
-        seam_index,
-    ) else {
+    // Every join below binds or names a seam for this finding only under the
+    // gap's owner (`seam_may_name_gap`), and evidence is per seam, so only
+    // those seams get an evidence pass: in a large file the other owners'
+    // seams were classified and never read. The limit and "no seam" counts
+    // still read the whole file.
+    let Ok((classified, seams_in_file)) =
+        crate::analysis::classify_seams_in_file_with_shared_index_where(
+            root,
+            &config,
+            &gap_file,
+            &evidence_files,
+            seam_index,
+            &|seam| super::repair_card_handoff::seam_may_name_gap(gap, seam),
+        )
+    else {
         return CheckRepairRoute::Refused(RepairRouteRefusal::ClassificationFailed);
     };
     match crate::analysis::repo_exposure_seam_limit() {
-        Ok(Some((limit, _))) if classified.len() > limit => {
+        Ok(Some((limit, _))) if seams_in_file > limit => {
             return CheckRepairRoute::Refused(RepairRouteRefusal::SeamLimit);
         }
         Ok(_) => {}
@@ -3747,9 +3756,7 @@ fn repair_route_lookup(
                     .collect(),
             });
         }
-        return CheckRepairRoute::Refused(RepairRouteRefusal::NoBindingSeam {
-            seams_in_file: classified.len(),
-        });
+        return CheckRepairRoute::Refused(RepairRouteRefusal::NoBindingSeam { seams_in_file });
     };
     if bound.next().is_some() {
         return CheckRepairRoute::Refused(RepairRouteRefusal::SeveralBindingSeams);

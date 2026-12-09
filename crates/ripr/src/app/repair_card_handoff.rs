@@ -1224,19 +1224,38 @@ fn producer_gap_names_seam(gap: &FindingCanonicalGap, seam: &RepoSeam, probe_lin
     if gap.file != seam_file {
         return false;
     }
-    let owner = seam.owner();
-    let owner_matches = gap.owner == owner
-        || owner
-            .strip_prefix(seam_file.as_str())
-            .and_then(|tail| tail.strip_prefix("::"))
-            == Some(gap.owner.as_str());
-    if !owner_matches {
+    if !gap_owner_names_seam_owner(gap, seam, &seam_file) {
         return false;
     }
     if crate::analysis::seam_kind_for_probe_family(&gap.probe_kind) != Some(seam.kind()) {
         return false;
     }
     probe_line_names_seam(probe_line, seam)
+}
+
+/// The owner half of every seam-to-finding join above: the gap's owner is
+/// the seam's owner, bare or under the seam's stable file path. Both joins
+/// ([`gap_names_seam`]'s exact owner and [`producer_gap_names_seam`]) need it,
+/// so a seam this refuses can never bind a finding with this gap.
+fn gap_owner_names_seam_owner(gap: &FindingCanonicalGap, seam: &RepoSeam, seam_file: &str) -> bool {
+    let owner = seam.owner();
+    gap.owner == owner
+        || owner
+            .strip_prefix(seam_file)
+            .and_then(|tail| tail.strip_prefix("::"))
+            == Some(gap.owner.as_str())
+}
+
+/// Whether `seam` could be bound to a finding whose canonical gap is `gap`
+/// by [`finding_for_seam`] or named by the location joins
+/// ([`finding_names_seam_by_location`], [`seams_tied_on_finding_line`]):
+/// every one of them requires the gap's owner on the seam. The file is left
+/// unchecked (the exact-id join does not read it), so this never refuses a
+/// seam a join could accept. A caller that reads the joins for one finding
+/// only may classify just these seams (#18343).
+pub(crate) fn seam_may_name_gap(gap: &FindingCanonicalGap, seam: &RepoSeam) -> bool {
+    let seam_file = crate::analysis::stable_path_text(seam.file());
+    gap_owner_names_seam_owner(gap, seam, &seam_file)
 }
 
 /// Whether a 1-based probe line falls on the seam: inside its parser span

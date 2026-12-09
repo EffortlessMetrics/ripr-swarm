@@ -4946,8 +4946,25 @@ impl FileSeamIndex {
         seams_from_index_files_with_context(std::slice::from_ref(&file.to_path_buf()), &self.index)
     }
 
+    #[cfg(test)]
     pub(crate) fn classify_in_file(&self, file: &Path) -> Result<Vec<ClassifiedSeam>, String> {
-        let (seams, shared_context) = self.seams_in_file_with_context(file)?;
+        self.classify_in_file_where(file, &|_| true)
+            .map(|(classified, _)| classified)
+    }
+
+    /// [`Self::classify_in_file`] for the seams `evaluate` accepts, plus the
+    /// number of seams in the file. Evidence is per seam, so each returned
+    /// entry equals its entry in the whole-file result; the others get no
+    /// evidence pass. Every seam still goes through the same seam walk and
+    /// admission, so the count is the whole-file result's length.
+    pub(crate) fn classify_in_file_where(
+        &self,
+        file: &Path,
+        evaluate: &dyn Fn(&RepoSeam) -> bool,
+    ) -> Result<(Vec<ClassifiedSeam>, usize), String> {
+        let (mut seams, shared_context) = self.seams_in_file_with_context(file)?;
+        let seams_in_file = seams.len();
+        seams.retain(|seam| evaluate(seam));
         let (evidence, evidence_limitations) =
             test_grip_evidence::evidence_for_seams_reporting_failure_with_shared_context(
                 &seams,
@@ -4955,7 +4972,10 @@ impl FileSeamIndex {
                 shared_context,
             )?;
         require_complete_evidence(&evidence_limitations, "in-file seam classification")?;
-        Ok(seam_classification::classify_seams(&seams, &evidence))
+        Ok((
+            seam_classification::classify_seams(&seams, &evidence),
+            seams_in_file,
+        ))
     }
 }
 
@@ -5073,6 +5093,7 @@ thread_local! {
 /// is built (and stored for the next consumer) only when the shared one
 /// does not already cover the whole set. With no shared index this is
 /// the historical bounded builder.
+#[cfg(test)]
 pub(crate) fn classify_seams_in_file_with_shared_index(
     root: &Path,
     config: &RiprConfig,
@@ -5080,9 +5101,31 @@ pub(crate) fn classify_seams_in_file_with_shared_index(
     evidence_files: &[PathBuf],
     seam_index: &mut Option<FileSeamIndex>,
 ) -> Result<Vec<ClassifiedSeam>, String> {
+    classify_seams_in_file_with_shared_index_where(
+        root,
+        config,
+        file,
+        evidence_files,
+        seam_index,
+        &|_| true,
+    )
+    .map(|(classified, _)| classified)
+}
+
+/// [`classify_seams_in_file_with_shared_index`] that classifies only the
+/// seams `evaluate` accepts (see [`FileSeamIndex::classify_in_file_where`])
+/// and also returns the number of seams in the file.
+pub(crate) fn classify_seams_in_file_with_shared_index_where(
+    root: &Path,
+    config: &RiprConfig,
+    file: &Path,
+    evidence_files: &[PathBuf],
+    seam_index: &mut Option<FileSeamIndex>,
+    evaluate: &dyn Fn(&RepoSeam) -> bool,
+) -> Result<(Vec<ClassifiedSeam>, usize), String> {
     let context = production_role_context(root, config, std::iter::once(file));
     if !workspace::seeds_repo_seams(file, &context) {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), 0));
     }
     let mut files = vec![file.to_path_buf()];
     for evidence_file in evidence_files {
@@ -5091,10 +5134,10 @@ pub(crate) fn classify_seams_in_file_with_shared_index(
         }
     }
     if let Some(index) = seam_index.as_ref().filter(|index| index.covers(&files)) {
-        return index.classify_in_file(file);
+        return index.classify_in_file_where(file, evaluate);
     }
     let built = FileSeamIndex::build(root, config, &files)?;
-    let classified = built.classify_in_file(file)?;
+    let classified = built.classify_in_file_where(file, evaluate)?;
     *seam_index = Some(built);
     Ok(classified)
 }
