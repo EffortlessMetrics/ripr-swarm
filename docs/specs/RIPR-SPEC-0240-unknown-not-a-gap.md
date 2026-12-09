@@ -135,7 +135,9 @@ native host, that is `target_family = "wasm"`, `target_arch = "wasm32"` or
 is compiled. The rule applies only when nothing visible to the analysis may
 select another target: `CARGO_BUILD_TARGET` is unset, and no
 `.cargo/config` / `.cargo/config.toml` at the root, an ancestor or the Cargo
-home sets `[build] target` or fails to read or parse
+home sets `[build] target`, has a top-level `include` key (#17877: Cargo
+merges the named files, any of which may set the target, and they are not
+read) or fails to read or parse
 (`cargo_configuration_may_select_a_target`, the inputs the seam cache key
 already binds). A `--target` on a CI command line is not visible and is not
 modelled; ripr reads the plain host `cargo test`.
@@ -1402,7 +1404,7 @@ test is not read as an oracle.
   their `any`/`all` forms reads `exposed` like the ungated control, while a
   positive wasm gate, `not(unix)`, `not(target_os = "linux")`, a mixed
   `not(any(wasm32, unix))`, and a Cargo configuration that sets or may set
-  `[build] target` do not.
+  `[build] target` (an `include` of another file among them, #17877) do not.
 - `default_feature_test_gate.rs` pins the default-feature rule (#8780): a
   file, function or `all(test, ..)` gate on a feature in the default closure
   reads `exposed` like the ungated control, while a non-default feature, a
