@@ -1125,6 +1125,7 @@ case fixtures/go-judged-corpus/manifest.json#policy-threshold
 case fixtures/go-judged-corpus/manifest.json#sibling-switch-row
 case fixtures/go-judged-corpus/manifest.json#testify
 case fixtures/go-judged-corpus/manifest.json#wrong-owner
+case fixtures/go-judged-corpus/upstream/selection.json#masterminds-semver-less-equal
 case fixtures/perl-real-repo-evals/corpus.json#cpan_alpha_actionable_real_exporter_eval
 case fixtures/perl-real-repo-evals/corpus.json#cpan_alpha_already_observed_real_exporter_eval
 case fixtures/perl-real-repo-evals/corpus.json#cpan_alpha_dynamic_dispatch_real_exporter_eval

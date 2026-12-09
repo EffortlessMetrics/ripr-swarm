@@ -98,6 +98,12 @@ pub(crate) fn check_fixture_contracts() -> Result<(), String> {
             ),
             Err(error) => violations.push(format!("Go synthetic inputs: {error}")),
         }
+        match go_judged::check_upstream(&go_pack.join("upstream")) {
+            Ok(selected) => {
+                println!("Go public inputs: selected={selected}, judged=0; quality unavailable")
+            }
+            Err(error) => violations.push(format!("Go public inputs: {error}")),
+        }
     }
     validate_evidence_record_contract_fixture_corpus(&mut violations)?;
     validate_lane1_evidence_quality_failure_fixture_corpus(&mut violations)?;
