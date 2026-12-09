@@ -2162,17 +2162,26 @@ fn ripr_zero_status_refuses_a_malformed_excluded_language_list() {
 #[test]
 fn ripr_zero_refuses_inconsistent_diff_review_counts() -> Result<(), serde_json::Error> {
     let mut delta: Value = serde_json::from_str(&delta_with_excluded(0, GO_EXCLUDED_ROW))?;
-    let counted = json!({"go": {"reviewed_changed_production_files": 0, "unsupported_changed_files": 1}});
+    let counted =
+        json!({"go": {"reviewed_changed_production_files": 0, "unsupported_changed_files": 1}});
     delta["analysis_scope"]["diff_review_file_counts"] = counted.clone();
     let consistent = zero_report_for_delta(&delta.to_string());
     assert_eq!(consistent.ripr_zero.state, "unknown");
-    assert!(consistent.warnings.iter().any(|w| w.contains("excluded from analysis (go)")));
+    assert!(
+        consistent
+            .warnings
+            .iter()
+            .any(|w| w.contains("excluded from analysis (go)"))
+    );
 
     for (excluded, counts) in [
         (None, counted.clone()),
         (Some(json!([])), counted.clone()),
         (Some(json!([{"language":"other"}])), counted),
-        (Some(json!([{"language":"go"}])), json!({"go": {"unsupported_changed_files": -1}})),
+        (
+            Some(json!([{"language":"go"}])),
+            json!({"go": {"unsupported_changed_files": -1}}),
+        ),
         (None, json!({})),
     ] {
         delta["analysis_scope"] = json!({"diff_review_file_counts": counts});
@@ -2181,7 +2190,14 @@ fn ripr_zero_refuses_inconsistent_diff_review_counts() -> Result<(), serde_json:
         }
         let report = zero_report_for_delta(&delta.to_string());
         assert_eq!(report.ripr_zero.state, "unknown", "{delta}");
-        assert!(report.warnings.iter().any(|w| w.contains("analysis_scope.diff_review_file_counts")), "{:?}", report.warnings);
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w.contains("analysis_scope.diff_review_file_counts")),
+            "{:?}",
+            report.warnings
+        );
     }
     Ok(())
 }
