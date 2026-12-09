@@ -12,6 +12,8 @@ use sha2::{Digest, Sha256};
 mod manifest;
 pub mod selection;
 pub use manifest::{ModuleDeclaration, ModuleLimitation};
+#[cfg(feature = "lang-go")]
+pub(crate) use manifest::dependency_free;
 
 /// An entry in the selected repository snapshot.
 #[non_exhaustive]

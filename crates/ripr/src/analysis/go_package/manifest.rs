@@ -41,6 +41,18 @@ pub enum ModuleLimitation {
 // Common module/go/toolchain directives, canonical dependency versions, and local unversioned replacements are
 // admitted. Other directives, escape sequences and version forms stay limited.
 pub(super) fn parse(bytes: &[u8]) -> Result<ModuleDeclaration<'_>, ModuleLimitation> {
+    parse_graph(bytes).map(|(module, _)| module)
+}
+
+/// Repository import targets can only be taken from the current module when
+/// this manifest cannot add another provider through the dependency graph.
+#[cfg(feature = "lang-go")]
+pub(crate) fn dependency_free(bytes: &[u8]) -> bool {
+    parse_graph(bytes).is_ok_and(|(_, has_dependencies)| !has_dependencies)
+}
+
+fn parse_graph(bytes: &[u8]) -> Result<(ModuleDeclaration<'_>, bool), ModuleLimitation> {
+    let mut has_dependencies = false;
     use ModuleLimitation::{Malformed, MissingDirective, Unsupported};
     let text = std::str::from_utf8(bytes).map_err(|error| ModuleLimitation::InvalidUtf8 {
         valid_up_to: error.valid_up_to(),
@@ -116,12 +128,16 @@ pub(super) fn parse(bytes: &[u8]) -> Result<ModuleDeclaration<'_>, ModuleLimitat
             }
             // A syntactically recognized requirement does not resolve the dependency.
             ("require" | "exclude", [path, version])
-                if canonical_dependency(unquote(path)?, version) => {}
+                if canonical_dependency(unquote(path)?, version) =>
+            {
+                has_dependencies = true;
+            }
             // Admit only the unversioned, relative local replacement shape.
             ("replace", [old, "=>", new])
                 if portable_path(unquote(old)?) && local_replacement(unquote(new)?) =>
             {
                 let at = start + line.find(code).ok_or(Malformed)?;
+                has_dependencies = true;
                 unresolved_replacements.push(at..at + code.len());
             }
             ("module", _) => return Err(Malformed),
@@ -132,13 +148,16 @@ pub(super) fn parse(bytes: &[u8]) -> Result<ModuleDeclaration<'_>, ModuleLimitat
         return Err(Malformed);
     }
     let (path, path_span) = module.ok_or(MissingDirective)?;
-    Ok(ModuleDeclaration {
-        path,
-        path_span,
-        go_version,
-        toolchain,
-        unresolved_replacements,
-    })
+    Ok((
+        ModuleDeclaration {
+            path,
+            path_span,
+            go_version,
+            toolchain,
+            unresolved_replacements,
+        },
+        has_dependencies,
+    ))
 }
 
 fn unquote(token: &str) -> Result<&str, ModuleLimitation> {
