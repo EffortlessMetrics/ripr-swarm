@@ -1502,10 +1502,8 @@ fn patch_writer_reachable(tokens: &[(Tok, TextRange)]) -> bool {
             Tok::Star if in_import => return true,
             Tok::Name { name } => {
                 if (in_import && name == "patch")
-                    || matches!(
-                        name.as_str(),
-                        "mock" | "mocker" | "importlib" | "__import__" | "import_module"
-                    )
+                    || is_mock_marker(name)
+                    || matches!(name.as_str(), "importlib" | "__import__" | "import_module")
                 {
                     return true;
                 }
@@ -1514,7 +1512,7 @@ fn patch_writer_reachable(tokens: &[(Tok, TextRange)]) -> bool {
                 if !kind.is_any_fstring()
                     && value
                         .split(|c: char| !(c.is_alphanumeric() || c == '_'))
-                        .any(|part| matches!(part, "mock" | "mocker")) =>
+                        .any(is_mock_marker) =>
             {
                 return true;
             }
@@ -1523,6 +1521,12 @@ fn patch_writer_reachable(tokens: &[(Tok, TextRange)]) -> bool {
         line_start = false;
     }
     false
+}
+
+/// `mock`, `mocker` or a pytest-mock fixture spelled `*mocker`
+/// (`class_mocker`, `session_mocker`, `module_mocker`, `package_mocker`).
+fn is_mock_marker(name: &str) -> bool {
+    name == "mock" || name.ends_with("mocker")
 }
 
 const DYNAMIC_NAMESPACE_WRITERS: [&str; 11] = [

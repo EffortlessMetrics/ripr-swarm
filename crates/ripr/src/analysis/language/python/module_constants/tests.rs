@@ -376,6 +376,9 @@ fn module_bound_patch_is_not_a_dynamic_write_but_mock_patch_is() {
     for source in [
         "class Version:\n    def __init__(self, major, minor, patch=0):\n        self._patch = patch\n\n    @property\n    def patch(self):\n        return self._patch\n\n    def to_dict(self):\n        return {\"patch\": self.patch}\n",
         "def bump(version, patch):\n    return version.patch + patch\n",
+        // Accepted gap (#18112): a mock module passed in as a parameter is not
+        // seen by this function; the test-side mock-syntax limit covers tests.
+        "def f(mock_lib):\n    mock_lib.patch('pkg.X', 5)\n",
     ] {
         assert!(!super::writes_namespace_dynamically(source), "{source}");
     }
@@ -387,6 +390,10 @@ fn module_bound_patch_is_not_a_dynamic_write_but_mock_patch_is() {
         "from unittest import mock as m\n\ndef f():\n    m.patch('pkg.X', 5)\n",
         "from unittest.mock import *\n\ndef f():\n    patch('pkg.X', 5)\n",
         "def test_x(mocker):\n    mocker.patch('pkg.X', 5)\n",
+        "def test_x(class_mocker):\n    class_mocker.patch('pkg.X', 5)\n",
+        "def test_x(session_mocker):\n    session_mocker.patch('pkg.X', 5)\n",
+        "def test_x(module_mocker):\n    module_mocker.patch('pkg.X', 5)\n",
+        "def test_x(package_mocker):\n    package_mocker.patch('pkg.X', 5)\n",
         "import importlib\n\ndef f():\n    importlib.import_module('unittest.mock').patch('pkg.X', 5)\n",
         "from helpers import patch as p\n",
     ] {
