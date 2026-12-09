@@ -10,10 +10,14 @@
 //! file or `policy/` path changed (the caller checks those), the listing is
 //! the merge base's, which hosted qualification already enumerated.
 //!
-//! The reach is read as text, so it over-approximates: a `#[path]` inside a
-//! string literal or comment also counts, and a reached file's whole directory
-//! counts. A file that cannot be read makes its package reached. Over-reaching
-//! only costs a build; it never skips a listing that could have changed.
+//! The reach over-approximates: a pulled-in file's whole directory counts when
+//! it declares an out-of-line child module, and
+//! a `#[path]` written inside inline modules counts from every nesting depth.
+//! A file that cannot be read, or an `include!`/`#[path]` whose argument is
+//! not a plain string literal, makes its package reached. Over-reaching only
+//! costs a build; it never skips a listing that could have changed. The
+//! caller also refuses to skip anything when a manifest changes or a changed
+//! file can export a macro (another package's tests could expand it).
 
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
@@ -61,8 +65,11 @@ fn is_under(path: &str, place: &str) -> bool {
             .is_some_and(|rest| rest.starts_with('/'))
 }
 
-/// Directories outside `package_root` that the package's Rust files pull in,
-/// relative to the repository root. Followed transitively through the files
+/// Paths outside `package_root` that the package's Rust files pull in,
+/// relative to the repository root: each pulled-in file (every place a
+/// `#[path]` or `include!` may resolve to, existing or not), and the directory
+/// of a pulled-in file that declares out-of-line child modules. Followed
+/// transitively through the files
 /// they reach. `None` when a file cannot be read: the package is then treated
 /// as reached.
 fn external_reach(root: &Path, package_root: &str) -> Option<BTreeSet<String>> {
@@ -76,18 +83,20 @@ fn external_reach(root: &Path, package_root: &str) -> Option<BTreeSet<String>> {
         }
         let text = std::fs::read_to_string(&file).ok()?;
         let relative_file = file.strip_prefix(root).ok()?;
-        for target in included_paths(&text) {
+        // A file outside the package that declares an out-of-line child
+        // module compiles files beside it: its whole directory counts.
+        if !is_under(&slash_path(relative_file)?, package_root) && declares_child_module(&text) {
+            directories.insert(slash_path(relative_file.parent()?)?);
+        }
+        for target in included_paths(&text)? {
             for candidate in candidate_targets(relative_file, &target) {
-                let Some(directory) = candidate.parent().and_then(slash_path) else {
-                    continue;
-                };
                 let Some(target_text) = slash_path(&candidate) else {
                     continue;
                 };
                 if is_under(&target_text, package_root) {
                     continue;
                 }
-                directories.insert(directory);
+                directories.insert(target_text);
                 let absolute = root.join(&candidate);
                 if absolute.is_file() {
                     files.push(absolute);
@@ -119,43 +128,264 @@ fn collect_rust_files(directory: &Path, files: &mut Vec<PathBuf>) -> Option<()> 
     Some(())
 }
 
-/// The string arguments of `#[path = ".."]` and `include!("..")` in `text`,
-/// read as plain text. A value holding a backslash (an escaped quote inside a
-/// fixture string) is left out.
-fn included_paths(text: &str) -> Vec<String> {
+/// The string arguments of `#[path = ".."]`, `#[cfg_attr(.., path = "..")]`
+/// and `include!("..")` in the Rust code of `text`; comments and the contents
+/// of string and character literals are not code. `None` when one of those
+/// forms has any other argument (`include!(concat!(..))`, a macro
+/// metavariable, an escaped literal): the caller then treats the package as
+/// reached.
+fn included_paths(text: &str) -> Option<Vec<String>> {
+    let tokens = tokens(text);
     let mut paths = Vec::new();
-    for (marker, opener) in [("#[path", '='), ("include!(", '(')] {
-        let mut rest = text;
-        while let Some(index) = rest.find(marker) {
-            rest = &rest[index + marker.len()..];
-            let after = rest.trim_start();
-            let after = if opener == '=' {
-                match after.strip_prefix('=') {
-                    Some(value) => value.trim_start(),
-                    None => continue,
+    let mut index = 0;
+    while index < tokens.len() {
+        match &tokens[index] {
+            Token::Punct('#') if tokens.get(index + 1) == Some(&Token::Punct('[')) => {
+                match tokens.get(index + 2) {
+                    Some(Token::Ident(name)) if name == "path" => {
+                        paths.push(assigned_literal(&tokens, index + 3)?);
+                    }
+                    Some(Token::Ident(name)) if name == "cfg_attr" => {
+                        let mut depth = 0usize;
+                        let mut inner = index + 3;
+                        while let Some(token) = tokens.get(inner) {
+                            match token {
+                                Token::Punct('(' | '[' | '{') => depth += 1,
+                                Token::Punct(')' | ']' | '}') => {
+                                    depth = depth.saturating_sub(1);
+                                    if depth == 0 {
+                                        break;
+                                    }
+                                }
+                                Token::Ident(name) if name == "path" => {
+                                    paths.push(assigned_literal(&tokens, inner + 1)?);
+                                }
+                                _ => {}
+                            }
+                            inner += 1;
+                        }
+                    }
+                    _ => {}
                 }
-            } else {
-                after
-            };
-            let Some(quoted) = after.strip_prefix('"') else {
-                continue;
-            };
-            let Some(end) = quoted.find('"') else {
-                continue;
-            };
-            let value = &quoted[..end];
-            if !value.is_empty() && !value.contains('\\') {
-                paths.push(value.to_string());
             }
+            Token::Ident(name)
+                if name == "include" && tokens.get(index + 1) == Some(&Token::Punct('!')) =>
+            {
+                let opens = matches!(tokens.get(index + 2), Some(Token::Punct('(' | '[' | '{')));
+                let closes = matches!(tokens.get(index + 4), Some(Token::Punct(')' | ']' | '}')));
+                match tokens.get(index + 3) {
+                    Some(Token::Str(Some(value))) if opens && closes => paths.push(value.clone()),
+                    _ => return None,
+                }
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+    Some(paths)
+}
+
+/// Whether the Rust code of `text` declares an out-of-line module (`mod x;`).
+fn declares_child_module(text: &str) -> bool {
+    tokens(text).windows(3).any(|window| {
+        matches!(
+            window,
+            [Token::Ident(keyword), Token::Ident(_), Token::Punct(';')] if keyword == "mod"
+        )
+    })
+}
+
+/// The plain string literal after `=` at `index`, or `None`.
+fn assigned_literal(tokens: &[Token], index: usize) -> Option<String> {
+    match (tokens.get(index), tokens.get(index + 1)) {
+        (Some(Token::Punct('=')), Some(Token::Str(Some(value)))) => Some(value.clone()),
+        _ => None,
+    }
+}
+
+/// Whether the Rust code of `text` can define a macro another package uses:
+/// a `#[macro_export]` or a procedural macro. Such a file can change the test
+/// names of every package that depends on its own.
+pub(crate) fn defines_exported_macro(text: &str) -> bool {
+    tokens(text).iter().any(|token| {
+        matches!(token, Token::Ident(name) if matches!(
+            name.as_str(),
+            "macro_export" | "proc_macro" | "proc_macro_attribute" | "proc_macro_derive"
+        ))
+    })
+}
+
+#[derive(Debug, PartialEq)]
+enum Token {
+    Ident(String),
+    Punct(char),
+    /// A string literal: its value when it is a plain or raw string without
+    /// escapes, `None` for a byte or C string or one holding an escape.
+    Str(Option<String>),
+    /// A number, character literal or lifetime.
+    Other,
+}
+
+/// A small Rust lexer: enough to tell code from comments and literals.
+fn tokens(text: &str) -> Vec<Token> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut tokens = Vec::new();
+    let mut index = 0;
+    while let Some(&current) = chars.get(index) {
+        let next = chars.get(index + 1).copied();
+        if current.is_whitespace() {
+            index += 1;
+        } else if current == '/' && next == Some('/') {
+            while chars.get(index).is_some_and(|&c| c != '\n') {
+                index += 1;
+            }
+        } else if current == '/' && next == Some('*') {
+            let mut depth = 0usize;
+            while index < chars.len() {
+                if chars[index] == '/' && chars.get(index + 1) == Some(&'*') {
+                    depth += 1;
+                    index += 2;
+                } else if chars[index] == '*' && chars.get(index + 1) == Some(&'/') {
+                    depth -= 1;
+                    index += 2;
+                    if depth == 0 {
+                        break;
+                    }
+                } else {
+                    index += 1;
+                }
+            }
+        } else if current == '"' {
+            let (value, end) = quoted(&chars, index + 1);
+            tokens.push(Token::Str(value));
+            index = end;
+        } else if current == '\'' {
+            index = quote_or_lifetime_end(&chars, index);
+            tokens.push(Token::Other);
+        } else if current.is_alphanumeric() || current == '_' {
+            let start = index;
+            while chars
+                .get(index)
+                .is_some_and(|&c| c.is_alphanumeric() || c == '_')
+            {
+                index += 1;
+            }
+            let word: String = chars[start..index].iter().collect();
+            let prefix = matches!(word.as_str(), "r" | "b" | "br" | "c" | "cr");
+            let raw = word.ends_with('r');
+            match chars.get(index) {
+                Some('"') if prefix => {
+                    let (value, end) = if raw {
+                        raw_quoted(&chars, index + 1, 0)
+                    } else {
+                        quoted(&chars, index + 1)
+                    };
+                    tokens.push(Token::Str(if word == "r" { value } else { None }));
+                    index = end;
+                }
+                Some('#') if prefix && raw => {
+                    let mut hashes = 0;
+                    while chars.get(index + hashes) == Some(&'#') {
+                        hashes += 1;
+                    }
+                    if chars.get(index + hashes) == Some(&'"') {
+                        let (value, end) = raw_quoted(&chars, index + hashes + 1, hashes);
+                        tokens.push(Token::Str(if word == "r" { value } else { None }));
+                        index = end;
+                    } else if word == "r" {
+                        // A raw identifier `r#name`.
+                        let start = index + 1;
+                        index = start;
+                        while chars
+                            .get(index)
+                            .is_some_and(|&c| c.is_alphanumeric() || c == '_')
+                        {
+                            index += 1;
+                        }
+                        tokens.push(Token::Ident(chars[start..index].iter().collect()));
+                    } else {
+                        tokens.push(Token::Ident(word));
+                    }
+                }
+                _ if current.is_ascii_digit() => tokens.push(Token::Other),
+                _ => tokens.push(Token::Ident(word)),
+            }
+        } else {
+            tokens.push(Token::Punct(current));
+            index += 1;
         }
     }
-    paths
+    tokens
+}
+
+/// The value of a `"`-quoted literal whose body starts at `start`, and the
+/// index after its closing quote. The value is `None` when it holds an escape.
+fn quoted(chars: &[char], start: usize) -> (Option<String>, usize) {
+    let mut index = start;
+    let mut escaped = false;
+    while let Some(&current) = chars.get(index) {
+        match current {
+            '\\' => {
+                escaped = true;
+                index += 2;
+            }
+            '"' => {
+                let value: String = chars[start..index].iter().collect();
+                return ((!escaped).then_some(value), index + 1);
+            }
+            _ => index += 1,
+        }
+    }
+    (None, chars.len())
+}
+
+/// The value of a raw literal closed by `"` and `hashes` `#`s.
+fn raw_quoted(chars: &[char], start: usize, hashes: usize) -> (Option<String>, usize) {
+    let mut index = start;
+    while index < chars.len() {
+        if chars[index] == '"' && (1..=hashes).all(|offset| chars.get(index + offset) == Some(&'#'))
+        {
+            let value: String = chars[start..index].iter().collect();
+            return (Some(value), index + 1 + hashes);
+        }
+        index += 1;
+    }
+    (None, chars.len())
+}
+
+/// The index after a character literal or a lifetime starting at `start`.
+fn quote_or_lifetime_end(chars: &[char], start: usize) -> usize {
+    match (chars.get(start + 1), chars.get(start + 2)) {
+        (Some('\\'), _) => {
+            let mut index = start + 2;
+            while chars.get(index).is_some_and(|&c| c != '\'') {
+                index += 1;
+            }
+            // The escaped character itself may be a quote: `'\''`.
+            if chars.get(start + 2) == Some(&'\'') && chars.get(start + 3) == Some(&'\'') {
+                index = start + 3;
+            }
+            index + 1
+        }
+        (Some(_), Some('\'')) => start + 3,
+        _ => {
+            let mut index = start + 1;
+            while chars
+                .get(index)
+                .is_some_and(|&c| c.is_alphanumeric() || c == '_')
+            {
+                index += 1;
+            }
+            index
+        }
+    }
 }
 
 /// Where `target`, written in `file`, can point, relative to the repository
-/// root: beside the file, and (for a module declared inside a non-`mod.rs`
-/// file) under the directory named after the file. A candidate that leaves
-/// the repository is left out.
+/// root: beside the file, under the directory named after the file (a module
+/// declared inside a non-`mod.rs` file), and from inline modules nested any
+/// depth below either, whose unknown names each cancel one leading `..`. A
+/// candidate that leaves the repository is left out.
 fn candidate_targets(file: &Path, target: &str) -> Vec<PathBuf> {
     let Some(directory) = file.parent() else {
         return Vec::new();
@@ -164,9 +394,16 @@ fn candidate_targets(file: &Path, target: &str) -> Vec<PathBuf> {
     if let Some(stem) = file.file_stem() {
         bases.push(directory.join(stem));
     }
+    let mut targets = vec![target];
+    let mut rest = target;
+    while let Some(shorter) = rest.strip_prefix("../") {
+        targets.push(shorter);
+        rest = shorter;
+    }
     bases
-        .into_iter()
-        .filter_map(|base| normalize(&base.join(target)))
+        .iter()
+        .flat_map(|base| targets.iter().map(move |target| base.join(target)))
+        .filter_map(|path| normalize(&path))
         .collect()
 }
 
@@ -198,7 +435,7 @@ fn slash_path(path: &Path) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ReachPackage, included_paths, unreached_packages};
+    use super::{ReachPackage, defines_exported_macro, included_paths, unreached_packages};
     use std::path::{Path, PathBuf};
 
     struct Tree(PathBuf);
@@ -291,7 +528,9 @@ mod tests {
             (&["crates/a/tests/it.rs"], &["b", "tool"]),
             // `b` compiles a file in this directory through `#[path]`.
             (&["crates/a/src/shared/common.rs"], &["tool"]),
-            (&["crates/a/src/shared/sibling.rs"], &["tool"]),
+            // `common.rs` declares no child module, so its siblings are
+            // compiled only by `a`.
+            (&["crates/a/src/shared/sibling.rs"], &["b", "tool"]),
             // `a` includes this file itself; `b` reaches it transitively
             // through the `#[path]` file that includes it.
             (&["support/extra.rs"], &["tool"]),
@@ -337,11 +576,106 @@ mod tests {
         let text = concat!(
             "#[path = \"../x/a.rs\"]\nmod a;\n",
             "#[path=\"b.rs\"] mod b;\n",
-            "include!(\"gen/c.rs\");\n",
+            "std::include!(\"gen/c.rs\");\n",
+            "#[path = r\"raw/d.rs\"] mod d;\n",
+            "#[path = r#\"hashed/e.rs\"#] mod e;\n",
+            "#[cfg_attr(unix, path = \"unix/f.rs\")] mod f;\n",
             "include_str!(\"data.txt\");\n",
             "#[pathological]\n",
-            "const S: &str = \"#[path = \\\"../../e.rs\\\"]\";\n",
+            "let path = \"not/an/attribute.rs\";\n",
+            "// #[path = \"../commented.rs\"]\n",
+            "/* include!(concat!(\"nested\")) /* deeper */ */\n",
+            "/// Mentions `include!(concat!(..))` and `#[path]` in a doc comment.\n",
+            "const S: &str = \"#[path = \\\"../../g.rs\\\"] include!(x)\";\n",
+            "const R: &str = r#\"#[path = \"../../h.rs\"]\"#;\n",
+            "fn life<'a>(c: char) -> bool { c == '\"' || c == '\\'' }\n",
+            "#[path = \"after/i.rs\"] mod i;\n",
         );
-        assert_eq!(included_paths(text), ["../x/a.rs", "b.rs", "gen/c.rs"]);
+        assert_eq!(
+            included_paths(text),
+            Some(
+                [
+                    "../x/a.rs",
+                    "b.rs",
+                    "gen/c.rs",
+                    "raw/d.rs",
+                    "hashed/e.rs",
+                    "unix/f.rs",
+                    "after/i.rs"
+                ]
+                .map(String::from)
+                .to_vec()
+            )
+        );
+    }
+
+    /// An argument the scan cannot read makes the whole file opaque.
+    #[test]
+    fn an_unreadable_include_or_path_argument_is_opaque() {
+        for text in [
+            "include!(concat!(env!(\"OUT_DIR\"), \"/gen.rs\"));",
+            "macro_rules! m { ($f:expr) => { include!($f); } }",
+            "#[path = \"a\\\\b.rs\"] mod b;",
+            "#[cfg_attr(unix, path)] mod c;",
+            "include!(b\"bytes.rs\");",
+        ] {
+            assert_eq!(included_paths(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn exported_macros_are_read_from_code_only() {
+        assert!(defines_exported_macro(
+            "#[macro_export]\nmacro_rules! m { () => {} }"
+        ));
+        assert!(defines_exported_macro(
+            "#[proc_macro_derive(Thing)]\npub fn thing() {}"
+        ));
+        assert!(!defines_exported_macro(
+            "// #[macro_export]\nconst S: &str = \"#[macro_export]\";"
+        ));
+    }
+
+    /// A `#[path]` inside nested inline modules resolves from a deeper
+    /// directory; every depth counts.
+    #[test]
+    fn a_path_inside_nested_inline_modules_reaches_out_from_every_depth() -> Result<(), String> {
+        let tree = Tree::new("nested")?;
+        tree.write(
+            "crates/a/src/lib.rs",
+            "mod outer { mod inner { #[path = \"../../../../../shared/x.rs\"] mod x; } }\n",
+        )?;
+        tree.write("crates/b/src/lib.rs", "pub fn b() {}\n")?;
+        tree.write(
+            "tool/src/lib.rs",
+            "include!(concat!(\"opaque\", \".rs\"));\n",
+        )?;
+        // From `crates/a/src/lib/outer/inner` the path climbs to
+        // `crates/shared/x.rs`, which only a nesting-aware scan sees.
+        let observed = unreached(&tree, &["crates/shared/x.rs"]);
+        if observed != ["b"] {
+            return Err(format!("unreached {observed:?}, expected [\"b\"]"));
+        }
+        Ok(())
+    }
+
+    /// A pulled-in file that declares `mod kid;` compiles the file beside it,
+    /// so a change there reaches the package that pulls the parent in.
+    #[test]
+    fn a_pulled_in_file_with_child_modules_reaches_its_directory() -> Result<(), String> {
+        let tree = Tree::new("child")?;
+        tree.write("crates/a/src/lib.rs", "pub mod parent;\n")?;
+        tree.write("crates/a/src/parent.rs", "mod kid;\n")?;
+        tree.write("crates/a/src/kid.rs", "pub fn kid() {}\n")?;
+        tree.write(
+            "crates/b/src/lib.rs",
+            "#[path = \"../../a/src/parent.rs\"]\nmod parent;\n",
+        )?;
+        tree.write("tool/src/lib.rs", "pub fn tool() {}\n")?;
+        let observed = unreached(&tree, &["crates/a/src/kid.rs"]);
+        if observed != ["tool"] {
+            return Err(format!("unreached {observed:?}, expected [\"tool\"]"));
+        }
+        Ok(())
     }
 }

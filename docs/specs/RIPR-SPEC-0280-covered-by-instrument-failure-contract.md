@@ -304,7 +304,11 @@ such a pulled-in file. It does so only when all of these hold:
 - the change set is complete;
 - the impact plan does not widen to the workspace, and no workspace-wide Rust
   control file changed;
-- no changed path lies under `policy/`;
+- no changed path lies under `policy/`, and no `Cargo.toml` changed (a
+  member manifest can change the features a dependent compiles with);
+- no workspace package is a procedural-macro crate, and no changed Rust file
+  declares `#[macro_export]` or a procedural macro in code (a dependent's tests
+  could expand it);
 - the workspace package graph is known.
 
 A selector with exactly one `-p`/`--package` value naming an unreached
@@ -317,9 +321,15 @@ packages under `skipped`. A selector of any other shape (`--manifest-path`,
 `--workspace`, several packages, a joined `-pNAME` or `--package=NAME`) is
 validated as before, and so is every selector of a reached package.
 
-The reach is read as text and over-approximates: a `#[path]` inside a string
-or comment also counts, a reached file's whole directory counts, and a
-package directory that cannot be read is reached. Over-reaching only costs a
+The reach is read from Rust code with a small lexer, so comments and string
+contents do not count. It over-approximates: each place a `#[path]` or
+`include!` may resolve to counts, existing or not; a pulled-in file that
+declares an out-of-line child module (`mod x;`) brings in its whole
+directory; a `#[path]` (plain, raw-string or inside `cfg_attr`) is resolved from
+every inline-module nesting depth, and a package is reached when one of its
+files cannot be read or holds an `include!` or `#[path]` whose argument is not
+a plain string literal (`include!(concat!(..))`, a macro metavariable, an
+escaped literal). Over-reaching only costs a
 build. Hosted `ci-policy` and the standalone `cargo xtask check-file-policy`
 build and list every applicable selector.
 

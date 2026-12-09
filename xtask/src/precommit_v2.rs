@@ -1088,6 +1088,15 @@ fn unreached_coverage_packages(
         || roots.is_empty()
         || workspace_widening_reason(&paths).is_some()
         || paths.iter().any(|path| path_is_under(path, "policy"))
+        || paths
+            .iter()
+            .any(|path| path == "Cargo.toml" || path.ends_with("/Cargo.toml"))
+        || roots.iter().any(|package| package.proc_macro)
+        || paths.iter().any(|path| {
+            path.ends_with(".rs")
+                && fs::read_to_string(root.join(path))
+                    .is_ok_and(|text| crate::covered_by_reach::defines_exported_macro(&text))
+        })
     {
         return Vec::new();
     }
@@ -2349,6 +2358,10 @@ mod tests {
         let fixture = TestRepo::new()?;
         fixture.write("crates/a/src/lib.rs", "pub fn a() {}\n")?;
         fixture.write("crates/b/src/lib.rs", "pub fn b() {}\n")?;
+        fixture.write(
+            "crates/a/src/macros.rs",
+            "#[macro_export]\nmacro_rules! cases { () => {} }\n",
+        )?;
         let root = fs::canonicalize(&fixture.path).map_err(|error| error.to_string())?;
         let roots = ["a", "b"].map(|name| PackageRoot {
             name: name.to_string(),
@@ -2384,6 +2397,14 @@ mod tests {
             ),
             ("lockfile", single_path_change_set("Cargo.lock", None, true)),
             (
+                "member manifest",
+                single_path_change_set("crates/a/Cargo.toml", None, true),
+            ),
+            (
+                "exported macro",
+                single_path_change_set("crates/a/src/macros.rs", None, true),
+            ),
+            (
                 "policy",
                 single_path_change_set("policy/non-rust-allowlist.toml", None, true),
             ),
@@ -2401,6 +2422,12 @@ mod tests {
         require(
             unreached(&a_only, &[]).is_empty(),
             "an unknown package graph leaves nothing unreached",
+        )?;
+        let mut with_proc_macro = roots.to_vec();
+        with_proc_macro[0].proc_macro = true;
+        require(
+            unreached(&a_only, &with_proc_macro).is_empty(),
+            "a workspace procedural-macro package leaves nothing unreached",
         )?;
         let disclosure = coverage_packages_unreached_disclosure(&["b".to_string()]);
         require(
