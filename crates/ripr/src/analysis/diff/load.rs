@@ -1511,7 +1511,7 @@ fn resolve_default_base_typed(
             return Ok(configured);
         }
         return Err(CoreError::base_unresolvable(
-            configured_base_unresolved_message(&configured),
+            configured_base_unresolved_message(root, &configured),
         ));
     }
 
@@ -1553,28 +1553,31 @@ fn resolve_default_base_typed(
 /// here (#17771). Names the key and file, and gives literal next steps. The
 /// fetch command is offered only for a plain branch spelling, so the advice
 /// never carries shell metacharacters.
-fn configured_base_unresolved_message(configured: &str) -> String {
+fn configured_base_unresolved_message(root: &Path, configured: &str) -> String {
+    let git = base_advice::git_in_root_prefix(root);
     let qualified = configured.strip_prefix("origin/");
     let branch = qualified.unwrap_or(configured);
     let plain = !branch.is_empty()
         && branch
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'/' | b'-'));
-    // `git fetch origin <b>` only updates `origin/<b>`, so it repairs an
-    // `origin/<b>` spelling; a bare name needs a local branch or the
-    // remote-tracking spelling.
+    // A plain `git fetch origin <b>` only writes FETCH_HEAD in a single-branch
+    // clone, so every advised fetch names its destination explicitly.
     let fetch = if !plain {
         String::new()
     } else if qualified.is_some() {
-        format!("Run `git fetch origin {branch}` to fetch it, or ")
+        format!(
+            "Run `{git}fetch origin refs/heads/{branch}:refs/remotes/origin/{branch}` to fetch it, or "
+        )
     } else if branch.contains('/') {
         // `upstream/main` or `refs/heads/x` is not a branch on `origin`;
         // a guessed fetch would be wrong advice.
         String::new()
     } else {
         format!(
-            "Run `git fetch origin {branch}:{branch}` to create a local `{branch}` branch, or \
-             set `analysis.base_ref = \"origin/{branch}\"` after `git fetch origin {branch}`, or "
+            "Run `{git}fetch origin refs/heads/{branch}:refs/heads/{branch}` to create a local \
+             `{branch}` branch, or set `analysis.base_ref = \"origin/{branch}\"` after \
+             `{git}fetch origin refs/heads/{branch}:refs/remotes/origin/{branch}`, or "
         )
     };
     format!(

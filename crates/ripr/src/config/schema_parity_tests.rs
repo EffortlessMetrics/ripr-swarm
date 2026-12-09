@@ -586,3 +586,68 @@ fn analysis_base_typo_suggests_base_ref() {
         .unwrap_or_default();
     assert!(error.contains("base_ref"), "{error}");
 }
+
+/// Decodes the `\uXXXX` characters and ranges of one schema character class.
+fn schema_class_members(class: &str) -> Result<Vec<(u32, u32)>, String> {
+    fn unit(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> Result<u32, String> {
+        if chars.next() != Some('\\') || chars.next() != Some('u') {
+            return Err("class entry is not a \\uXXXX escape".to_string());
+        }
+        let hex: String = chars.by_ref().take(4).collect();
+        u32::from_str_radix(&hex, 16).map_err(|e| format!("{hex}: {e}"))
+    }
+    let mut chars = class.chars().peekable();
+    let mut members = Vec::new();
+    while chars.peek().is_some() {
+        let start = unit(&mut chars)?;
+        let end = if chars.peek() == Some(&'-') {
+            chars.next();
+            unit(&mut chars)?
+        } else {
+            start
+        };
+        members.push((start, end));
+    }
+    Ok(members)
+}
+
+/// #17771: the schema's `base_ref` pattern rejects exactly the control and
+/// invisible format characters the runtime rejects (whitespace is covered by
+/// `\s` in the same pattern), so an editor cannot validate a file `ripr`
+/// refuses. Plane-0 characters are compared one by one; the Tags block is
+/// pinned through its surrogate-pair spelling.
+#[test]
+fn base_ref_schema_pattern_matches_the_runtime_character_rejections() -> Result<(), String> {
+    let schema = schema()?;
+    let pattern = schema["properties"]["analysis"]["properties"]["base_ref"]["pattern"]
+        .as_str()
+        .ok_or("base_ref has no pattern")?;
+    let class_start = pattern.find("(?!.*[").ok_or("no rejection class")? + "(?!.*[".len();
+    let class_end = pattern[class_start..]
+        .find("]|")
+        .ok_or("rejection class is not closed")?
+        + class_start;
+    let members = schema_class_members(&pattern[class_start..class_end])?;
+    let in_schema = |c: u32| members.iter().any(|(lo, hi)| (*lo..=*hi).contains(&c));
+    for code in 0u32..=0xFFFF {
+        let Some(c) = char::from_u32(code) else {
+            continue;
+        };
+        let runtime = c.is_control() || is_format_char(c);
+        assert_eq!(
+            in_schema(code),
+            runtime,
+            "U+{code:04X}: schema class vs runtime rejection"
+        );
+    }
+    assert!(
+        pattern.contains("\\uDB40[\\uDC01\\uDC20-\\uDC7F]"),
+        "Tags block U+E0001 and U+E0020..E007F: {pattern}"
+    );
+    // The accepted control cases.
+    assert!(!in_schema('d' as u32) && !in_schema('/' as u32));
+    assert!(validate_base_ref_value("develop").is_ok());
+    assert!(validate_base_ref_value("dev\u{200B}elop").is_err());
+    assert!(validate_base_ref_value("dev\u{0}elop").is_err());
+    Ok(())
+}

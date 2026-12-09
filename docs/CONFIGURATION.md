@@ -1313,9 +1313,13 @@ CI does not choose a base: a pull-request job uses the same default as a local
 run (#17756). A configured ref that does not resolve is refused, never skipped
 for the automatic search: the message names `analysis.base_ref` and says it
 came from `ripr.toml` (it does not print the file's path), and gives a repair:
-`git fetch origin <branch>` for an `origin/<branch>` value, or for a bare name
-`git fetch origin <branch>:<branch>` or `analysis.base_ref = "origin/<branch>"`,
-plus correcting or removing the key. When no base resolves automatically, the
+`git fetch origin refs/heads/<branch>:refs/remotes/origin/<branch>` for an
+`origin/<branch>` value, or for a bare name
+`git fetch origin refs/heads/<branch>:refs/heads/<branch>` or
+`analysis.base_ref = "origin/<branch>"` after the first fetch above (the explicit
+destination matters: a plain `git fetch origin <branch>` writes only `FETCH_HEAD`
+in a single-branch clone), plus correcting or removing the key. The commands
+carry `git -C <root>` when `--root` is not the current directory. When no base resolves automatically, the
 refusal also points at `analysis.base_ref` as the persistent fix. `ripr check` prints one stderr line naming the base
 and the `ripr.toml` key when the configured base is in use.
 

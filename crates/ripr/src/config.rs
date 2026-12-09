@@ -1378,12 +1378,16 @@ impl RiprConfig {
                 // the default-base resolver, which names this key then.
                 // The message never echoes the value.
                 if let Err(message) = validate_base_ref_value(base_ref.get_ref()) {
-                    return Err(Box::new(ConfigDiagnostic::at_value(
+                    let mut diagnostic = ConfigDiagnostic::at_value(
                         message,
                         "analysis.base_ref",
                         base_ref.span(),
                         text,
-                    )));
+                    );
+                    // Machine-readable diagnostics (`doctor --json`) must not
+                    // carry the rejected value either; field and location stay.
+                    diagnostic.invalid_value = None;
+                    return Err(Box::new(diagnostic));
                 }
                 config.analysis.base_ref = Some(base_ref.into_inner());
             }

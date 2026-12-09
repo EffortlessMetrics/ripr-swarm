@@ -85,6 +85,12 @@ impl Repo {
 }
 
 impl Repo {
+    /// Adds an `origin` remote (this repository's own path) that has no
+    /// `refs/remotes/origin/HEAD`; no fetch is needed.
+    fn add_origin_without_head(&self) -> Result<(), String> {
+        self.git(&["remote", "add", "origin", &path_str(&self.0)])
+    }
+
     /// Run with an explicit `--root`, for a subdirectory analysis root.
     fn ripr_at(&self, root: &Path, args: &[&str]) -> Result<Output, String> {
         Command::new(env!("CARGO_BIN_EXE_ripr"))
@@ -211,10 +217,23 @@ fn unresolvable_configured_ref_refuses_naming_the_key() -> Result<(), String> {
     assert_eq!(out.status.code(), Some(2), "{stdout}\n{stderr}");
     assert!(stderr.contains("analysis.base_ref"), "{stderr}");
     assert!(stderr.contains("ripr.toml"), "{stderr}");
+    // The explicit destination matters: a plain `git fetch origin release`
+    // writes only FETCH_HEAD in a single-branch clone. The harness passes an
+    // absolute `--root`, so each command is bound to it with `git -C`.
+    let root = repo.0.display().to_string();
     assert!(
-        stderr.contains("git fetch origin release:release"),
+        stderr.contains(&format!(
+            "git -C {root} fetch origin refs/heads/release:refs/heads/release"
+        )) || stderr.contains(&format!(
+            "git -C '{root}' fetch origin refs/heads/release:refs/heads/release"
+        )),
         "{stderr}"
     );
+    assert!(
+        stderr.contains("fetch origin refs/heads/release:refs/remotes/origin/release"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("fetch origin release"), "{stderr}");
     assert!(
         stderr.contains("analysis.base_ref = \"origin/release\""),
         "{stderr}"
@@ -249,11 +268,36 @@ fn every_default_base_consumer_honors_the_key() -> Result<(), String> {
         doctor_all.contains("Default base `develop` has a merge base"),
         "{doctor_all}"
     );
-    // origin/HEAD no longer governs the base, so its advisory is not shown.
-    assert!(
-        !doctor_all.contains("origin/HEAD is missing"),
-        "{doctor_all}"
+    // origin/HEAD no longer governs the base, so its advisory is not shown
+    // even though this repository has an `origin` without `origin/HEAD`.
+    repo.add_origin_without_head()?;
+    let with_origin = repo.ripr(&["doctor"])?;
+    let with_origin_all = format!(
+        "{}\n{}",
+        text(&with_origin.stdout),
+        text(&with_origin.stderr)
     );
+    assert!(
+        with_origin_all.contains("Default base `develop` has a merge base"),
+        "{with_origin_all}"
+    );
+    assert!(
+        !with_origin_all.contains("origin/HEAD is missing"),
+        "{with_origin_all}"
+    );
+
+    // Control: the same remote with an automatic base (`main`) does emit it,
+    // so the assertion above fails if the `base_configured` guard is removed.
+    let auto = Repo::develop_trunk(None)?;
+    auto.git(&["branch", "main"])?;
+    auto.add_origin_without_head()?;
+    let auto_doctor = auto.ripr(&["doctor"])?;
+    let auto_all = format!(
+        "{}\n{}",
+        text(&auto_doctor.stdout),
+        text(&auto_doctor.stderr)
+    );
+    assert!(auto_all.contains("origin/HEAD is missing"), "{auto_all}");
 
     // The same repository without the key is the control: each one stops.
     let bare = Repo::develop_trunk(None)?;
@@ -276,6 +320,73 @@ fn malformed_base_ref_is_a_config_error_that_does_not_echo_the_value() -> Result
     assert!(all.contains("analysis.base_ref"), "{all}");
     assert!(!all.contains("canary"), "{all}");
     let _ = path_str(&repo.0);
+    Ok(())
+}
+
+#[test]
+fn doctor_json_does_not_carry_the_rejected_base_ref_value() -> Result<(), String> {
+    for bad in [
+        "-secret_canary",
+        "two words_secret_canary",
+        "bidi\\u202Esecret_canary",
+        "tab\\tsecret_canary",
+    ] {
+        let repo = Repo::develop_trunk(Some(&format!("[analysis]\nbase_ref = \"{bad}\"\n")))?;
+        let out = repo.ripr(&["doctor", "--json"])?;
+        let all = format!("{}\n{}", text(&out.stdout), text(&out.stderr));
+        assert!(!all.contains("secret_canary"), "{bad}: {all}");
+        // The field and location remain so the finding is still actionable.
+        assert!(all.contains("analysis.base_ref"), "{bad}: {all}");
+        assert!(all.contains("config_validation"), "{bad}: {all}");
+    }
+    Ok(())
+}
+
+#[test]
+fn advised_fetch_makes_the_configured_ref_resolve_in_a_single_branch_clone() -> Result<(), String> {
+    // The remote has `develop` and `feature`; the clone tracks only `feature`.
+    let remote = Repo::develop_trunk(None)?;
+    let clone_dir = std::env::temp_dir().join(format!(
+        "ripr-configured-base-clone-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&clone_dir);
+    let cloned = Command::new("git")
+        .args(["clone", "-q", "--single-branch", "--branch", "feature"])
+        .arg(path_str(&remote.0))
+        .arg(&clone_dir)
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(cloned.status.success(), "{}", text(&cloned.stderr));
+    let clone = Repo(clone_dir);
+    clone.write("ripr.toml", "[analysis]\nbase_ref = \"origin/develop\"\n")?;
+    clone.git(&["add", "ripr.toml"])?;
+    clone.git(&["commit", "-q", "-m", "config"])?;
+
+    let refused = clone.ripr(&["check"])?;
+    assert_eq!(refused.status.code(), Some(2), "{}", text(&refused.stderr));
+
+    // A plain `git fetch origin develop` would leave this refused (FETCH_HEAD
+    // only); the advised explicit destination resolves it.
+    clone.git(&["fetch", "-q", "origin", "develop"])?;
+    assert_eq!(
+        clone.ripr(&["check"])?.status.code(),
+        Some(2),
+        "plain fetch must not resolve origin/develop"
+    );
+    clone.git(&[
+        "fetch",
+        "-q",
+        "origin",
+        "refs/heads/develop:refs/remotes/origin/develop",
+    ])?;
+    let resolved = clone.ripr(&["check", "--json"])?;
+    assert_eq!(
+        json_base(&resolved)?,
+        "origin/develop",
+        "{}",
+        text(&resolved.stderr)
+    );
     Ok(())
 }
 
