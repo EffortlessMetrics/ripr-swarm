@@ -16,7 +16,6 @@ Start here:
   Changed behavior: self.major + 1
   Related test: tests/check.rs:4 bound_value_named_like_the_field
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion yes
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach next_major: bound_value_named_like_the_field
     - infection yes: Reachable tests can plausibly activate this changed behavior
     - 6 more detail line(s) in --format human-full
