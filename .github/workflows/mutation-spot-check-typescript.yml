@@ -64,7 +64,7 @@ jobs:
           : > "$status"; : > "$baseline"; : > "$RUNNER_TEMP/xtask-args"
           for name in $(jq -r '.packages[].name' "$corpus"); do
             pkg() { jq -r --arg n "$name" ".packages[]|select(.name==\$n).$1" "$corpus"; }
-            url=$(pkg url); sha=$(pkg sha); glob=$(pkg mutate); prepare=$(pkg 'prepare_script // ""')
+            url=$(pkg url); sha=$(pkg sha); glob=$(pkg mutate); prepare=$(pkg prepare_script); prepare=${prepare#null}
             dir="$RUNNER_TEMP/corpus/$name"; rc=0; base=0
             { [[ $sha =~ ^[0-9a-f]{40}$ ]] && mkdir "$dir" && cd "$dir" \
               && git init -q && git remote add origin "$url" \
