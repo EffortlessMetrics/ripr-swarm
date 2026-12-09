@@ -10579,6 +10579,22 @@ fn classify_resolved_owner_once(
     } else {
         ast_shape.unwrap_or_else(|| classify_probe_shape_detail(line_text))
     };
+    // A standalone default such as `ch = ' '` can look exactly like a
+    // field write. Verify the changed initializer against both versions of
+    // this owner's signature, so a same-spelled assignment in its body keeps
+    // its own shape (#18139).
+    let standalone_default = context.single_line_replacement
+        && super::infection_shape::standalone_literal_default_changed(
+            owner,
+            line,
+            line_text,
+            old_line_text,
+        );
+    let probe_shape = if standalone_default {
+        TypeScriptProbeShape::ambiguous_fallback()
+    } else {
+        probe_shape
+    };
     // A one-line guard whose condition is unchanged was edited in its
     // statement (`if (n > 100) return n - 20;`), so the guard's boundary is not
     // the changed behavior; the shape stays unrecognised rather than crediting
@@ -11624,6 +11640,11 @@ fn classify_resolved_owner_once(
         let weak = matches!(verdict.class, ExposureClass::WeaklyExposed);
         let exposed = matches!(verdict.class, ExposureClass::Exposed);
         let is_predicate = matches!(probe_shape.family, ProbeFamily::Predicate);
+        let unmodeled_shape = if standalone_default {
+            Some(super::infection_shape::unmodeled_default_parameter())
+        } else {
+            super::infection_shape::ts_unmodeled_infection(old_line_text, line_text, is_predicate)
+        };
         // The stronger fact wins: a changed line no test input enters is
         // infection `no`, whatever shape the edit has.
         let untaken = if weak && !is_predicate {
@@ -11663,8 +11684,7 @@ fn classify_resolved_owner_once(
                     unused.parameter, unused.observed
                 ),
             });
-        } else if let Some(shape) =
-            super::infection_shape::ts_unmodeled_infection(old_line_text, line_text, is_predicate)
+        } else if let Some(shape) = &unmodeled_shape
             && shape.shape == "default_parameter"
             && weak
             && ts_default_applied(&post_ladder_context)
@@ -11680,8 +11700,7 @@ fn classify_resolved_owner_once(
                 shape: "default_applied",
                 summary: "Every related test call ripr read omits the changed default parameter, so the new default applies on those calls.".to_string(),
             });
-        } else if let Some(shape) =
-            super::infection_shape::ts_unmodeled_infection(old_line_text, line_text, is_predicate)
+        } else if let Some(shape) = unmodeled_shape
             && (weak || (exposed && shape.behavior_neutral))
             // The join rule already checked whether these same test inputs take
             // the fallback and distinguish its separator in the resulting string.
