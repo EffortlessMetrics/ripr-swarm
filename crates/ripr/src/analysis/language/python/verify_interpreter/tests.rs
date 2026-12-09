@@ -265,6 +265,72 @@ fn windows_keeps_path_python_even_with_a_venv_layout() -> std::io::Result<()> {
     Ok(())
 }
 
+/// #14230: the nested-project decision reads the same checkout on every
+/// platform. POSIX moves the route into the project; Windows keeps the
+/// root-relative route, which may not import the project's package, so it is
+/// not `high` there. A root-level project keeps `high` on both.
+#[test]
+fn windows_keeps_a_nested_project_route_at_the_root_below_high() -> std::io::Result<()> {
+    let dir = TempRoot::new("nested-windows")?;
+    std::fs::create_dir_all(dir.path().join("svc/a/tests"))?;
+    std::fs::write(
+        dir.path().join("svc/a/pyproject.toml"),
+        "[project]\nname = \"a\"\n",
+    )?;
+    let nested_route = [
+        "suggested_test_file: svc/a/tests/test_x.py",
+        "suggested_test_node_id: svc/a/tests/test_x.py::test_price",
+        "suggested_verify_command: python -m pytest svc/a/tests/test_x.py::test_price",
+        "suggested_verify_command_confidence: high",
+    ];
+    let run = |windows: bool, lines: &[&str]| {
+        let mut finding = crate::output::typescript_packet_projection::tests::complete_finding();
+        finding.language = Some(LanguageId::Python);
+        finding.evidence = evidence(lines);
+        let mut findings = vec![finding];
+        apply_at_on(dir.path(), &mut findings, windows);
+        findings.remove(0).evidence
+    };
+
+    let posix = run(false, &nested_route);
+    assert!(
+        posix.contains(&"suggested_verify_cwd: svc/a".to_string()),
+        "{posix:?}"
+    );
+    assert!(posix.contains(&format!(
+        "suggested_verify_command: {}",
+        crate::domain::python_pytest_verify_display("tests/test_x.py", "test_price", false)
+            .unwrap_or_default()
+    )));
+    assert!(posix.contains(&"suggested_verify_command_confidence: high".to_string()));
+
+    let windows = run(true, &nested_route);
+    assert!(
+        !windows.iter().any(|line| line.starts_with(VERIFY_CWD)),
+        "{windows:?}"
+    );
+    assert!(windows.contains(
+        &"suggested_verify_command: python -m pytest svc/a/tests/test_x.py::test_price".to_string()
+    ));
+    assert!(
+        windows.contains(&"suggested_verify_command_confidence: medium".to_string()),
+        "{windows:?}"
+    );
+
+    // No nested project: Windows keeps the root route at its confidence.
+    let root_route = [
+        "suggested_test_file: tests/test_x.py",
+        "suggested_test_node_id: tests/test_x.py::test_price",
+        "suggested_verify_command: python -m pytest tests/test_x.py::test_price",
+        "suggested_verify_command_confidence: high",
+    ];
+    assert_eq!(run(true, &root_route), run(false, &root_route));
+    assert!(
+        run(true, &root_route).contains(&"suggested_verify_command_confidence: high".to_string())
+    );
+    Ok(())
+}
+
 /// #17400: which static facts configure Django settings for each runner.
 /// A Django test module with none of them gets `low` and a reason line; a
 /// module that never imports `django` is untouched.
