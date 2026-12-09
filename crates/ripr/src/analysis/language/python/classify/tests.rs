@@ -8134,7 +8134,15 @@ fn direct_none_identity_uses_the_actual_return_or_raise() -> Result<(), String> 
         finding.static_limit_kind,
         Some(StaticLimitKind::UnsupportedSyntax)
     );
-    assert!(finding.repair_placement.is_none());
+    assert!(finding.missing_discriminators.is_empty());
+    assert!(
+        !finding
+            .evidence
+            .iter()
+            .any(|line| line.starts_with("suggested_test_file: ")),
+        "{:?}",
+        finding.evidence
+    );
     Ok(())
 }
 
