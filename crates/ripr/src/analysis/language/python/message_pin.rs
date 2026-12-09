@@ -911,10 +911,15 @@ fn multiline_raise_message(
 /// The message expression of a multi-line raise's argument line, and whether
 /// that line also closes the call (`    f"...")`, the wcwidth form).
 fn raise_message_line(line: &str) -> Option<(Message, bool)> {
-    match line.trim_end().strip_suffix(')') {
-        Some(argument) => Some((plain_str_literal_line(argument)?, true)),
-        None => Some((plain_str_literal_line(line)?, false)),
+    if let Some(message) = line
+        .trim_end()
+        .strip_suffix(')')
+        .and_then(plain_str_literal_line)
+    {
+        return Some((message, true));
     }
+    // A line ending in a call's own `)`, such as `"{}".format(a)`.
+    Some((plain_str_literal_line(line)?, false))
 }
 
 /// One message expression on a line, optionally with one trailing `,`.

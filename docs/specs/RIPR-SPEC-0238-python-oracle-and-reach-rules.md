@@ -305,9 +305,10 @@ one changed raise only (#12952); the general class-only table row stays weak.
    matches such a message when it matches inside one literal run, and matches
    neither when no match can cover a literal character (its outcome then
    depends on the values alone, which the edit does not change); a pattern
-   that may straddle a value and the literal text fails open. If EVERY strong `exact_error_variant` assertion of the strong related
-   tests is a `pytest.raises(E, match=...)` or `assertRaisesRegex(E, ...)` with
-   a literal pattern made of literal characters (`.` is read as the regex
+   that may straddle a value and the literal text fails open. If EVERY
+   strong `exact_error_variant` assertion of the strong related tests is a
+   `pytest.raises(E, match=...)` or `assertRaisesRegex(E, ...)` with a
+   literal pattern made of literal characters (`.` is read as the regex
    wildcard) that matches both messages, the patterns pin only the exception
    class and the finding is `weakly_exposed` with missing discriminator
    `message "<new message>"`. A literal pattern that matches NEITHER message

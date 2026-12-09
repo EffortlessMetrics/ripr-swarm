@@ -374,6 +374,8 @@ fn message_expr_reads_fstrings_and_literal_templates_with_plain_values() {
     assert_eq!(text("f\"{v} is not valid\""), Some(hole("# is not valid")));
     assert_eq!(text("f\"a {self.x!r:>3} b\""), Some(hole("a # b")));
     assert_eq!(text("f\"{{v}} {v}\""), Some(hole("{v} #")));
+    // The `=` debug form renders its own literal `x=` before the value.
+    assert_eq!(text("f\"bad {x=}\""), Some(hole("bad x=#")));
     assert_eq!(text("\"%s is %d%%\" % (v, n)"), Some(hole("# is #%")));
     assert_eq!(text("\"%(name)s!\" % values"), Some(hole("#!")));
     assert_eq!(
@@ -460,6 +462,16 @@ fn changed_message_reads_a_multiline_raise_message_that_closes_the_call() {
     assert_eq!(
         changed_message(new, split_old, &owner, Some(source), 4),
         None
+    );
+    assert_eq!(
+        raise_message_line("            \"a {}\".format(end)"),
+        Some((
+            Message {
+                text: format!("a {HOLE}"),
+                holes: vec!["{}|end".to_string()],
+            },
+            false
+        ))
     );
     for line in [
         "            f\"a {end}\", 1)",
