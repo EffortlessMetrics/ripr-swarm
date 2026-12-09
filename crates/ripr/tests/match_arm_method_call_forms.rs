@@ -426,14 +426,20 @@ fn a_package_rooted_ufcs_call_stays_unproven() -> Result<(), String> {
 }
 
 /// One verified UFCS call beside an unverified same-named call on the same
-/// line: every mention must be a verified call of the owner's type.
+/// line: every mention must be a verified call of the owner's type. Both
+/// spellings are two well-formed asserts on one line; only the receiver type
+/// of the second call differs.
 #[test]
 fn a_verified_ufcs_call_beside_another_types_call_does_not_select_the_arm() -> Result<(), String> {
-    assert_pair(
+    let setup = "let w = Window::new(1); let o = Other { tier: 1 };";
+    let first = "assert_eq!(Window::rate(&w, \"silver\"), \"silver-v2\");";
+    assert_gripped(
         PRELUDE,
-        "let w = Window::new(1); let o = Other { tier: 1 };",
-        "Window::rate(&w, \"silver\")",
-        "Window::rate(&w, \"silver\")); assert_eq!(Other::rate(&o, \"silver\")",
+        &format!("{setup} {first} assert_eq!(Window::rate(&w, \"silver\"), \"silver-v2\");"),
+    )?;
+    assert_not_gripped(
+        PRELUDE,
+        &format!("{setup} {first} assert_eq!(Other::rate(&o, \"silver\"), \"other-none\");"),
     )
 }
 
