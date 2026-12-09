@@ -207,6 +207,17 @@ const VERSION_AUTHORITIES: &[(&str, &[VersionProducer])] = &[
         )],
     ),
     (
+        // The native badge document of `ripr check --format badge-json`,
+        // `badge-plus-json`, `repo-badge-json` and `repo-badge-plus-json`.
+        // The Shields endpoint formats have their own schema.
+        "badge",
+        &[producer(
+            "crates/ripr/src/output/badge/model.rs",
+            "pub const BADGE_SCHEMA_VERSION: &str = \"",
+            1,
+        )],
+    ),
+    (
         // `ripr cache export` success stdout. This versions the export report,
         // not the copied cache layers.
         "cache-export",
@@ -808,6 +819,17 @@ const CONTRACTS: &[VerificationContract] = &[
         subject: ContractSubject::Document,
         doc_path: "docs/OUTPUT_SCHEMA.md",
         doc_markers: &["classified_entries", "logical_file_bytes"],
+    },
+    // Native badge JSON (#17458). The fixture is a real `repo-badge-json`
+    // capture; its public projection carries the wall-clock `generated_at`.
+    // The producer-byte authority is `badge_json_schema.rs`.
+    VerificationContract {
+        schema_path: "schemas/ripr/badge.schema.json",
+        schema_pointer: None,
+        fixture_path: "tests/fixtures/verification/ripr/badge-repo.valid.json",
+        subject: ContractSubject::Document,
+        doc_path: "docs/OUTPUT_SCHEMA.md",
+        doc_markers: &["public_projection", "preview_skipped", "reason_counts"],
     },
     // `ripr cache status --json`. The fixture is hand-written with a portable
     // path. The real document carries a host-specific cache path.
