@@ -2371,8 +2371,10 @@ supplies `min`, and a generic parameter named like the integer type.
 For any primitive-scalar owner under the same check, `vec![call][0]`
 compared by `assert_eq!` pins the call (trap-pile-first-element-control):
 a one-element vector indexed at zero holds the call's own value. The
-assertion's only nested macros are plain, unqualified `vec!` calls; a
-second element, another index, the repeat form `vec![call; n]`, anything
+two compared operands may contain only plain, unqualified `vec!` macros.
+A `format!` or `vec!` used solely in the failure message does not select a
+projection or supply a value pin. The syntax gate still checks that message for
+shadowed macros and early exits (#7953). A second element, another index, the repeat form `vec![call; n]`, anything
 around the index, `assert_ne!` and `assert!` refuse. As with `format!`,
 admitting a nested `vec!` is an execution fact shared by every
 `assert_eq!` the syntax gate reads: the trap twin
