@@ -151,13 +151,24 @@ pub(crate) fn marker_state(
     root: &Path,
     worktrees: &[PathBuf],
 ) -> MarkerState {
+    marker_state_within(marker, root, worktrees, None)
+}
+
+/// `marker_state`, looking for a checkout only at or below `ceiling` when one
+/// is given (tests run inside this repository's checkout, so they set one).
+pub(crate) fn marker_state_within(
+    marker: &Option<PathBuf>,
+    root: &Path,
+    worktrees: &[PathBuf],
+    ceiling: Option<&Path>,
+) -> MarkerState {
     let Some(raw) = marker else {
         return MarkerState::Absent;
     };
     let owner = canonical(raw);
     if owner == root {
         MarkerState::Own
-    } else if owner.exists() && is_inside_checkout(&owner, worktrees) {
+    } else if owner.exists() && is_inside_checkout(&owner, worktrees, ceiling) {
         MarkerState::Foreign(owner)
     } else {
         MarkerState::Stale(owner)
@@ -166,9 +177,10 @@ pub(crate) fn marker_state(
 
 /// Whether `owner` (a recorded `workspace_root`, which may be a subdirectory
 /// of its checkout) lies in a registered worktree or any Git checkout.
-fn is_inside_checkout(owner: &Path, worktrees: &[PathBuf]) -> bool {
+fn is_inside_checkout(owner: &Path, worktrees: &[PathBuf], ceiling: Option<&Path>) -> bool {
     owner
         .ancestors()
+        .take_while(|dir| ceiling.is_none_or(|ceiling| dir.starts_with(ceiling)))
         .any(|dir| worktrees.iter().any(|worktree| worktree == dir) || dir.join(".git").exists())
 }
 

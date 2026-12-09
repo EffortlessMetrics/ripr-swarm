@@ -177,34 +177,46 @@ fn parallel_build_dir_stale_marker_is_reclaimed_and_live_foreign_names_marker() 
     let root = canonical(&a);
     let worktrees = canonical_worktrees(&facts(&a, &tgt, &[&b]), &root);
 
-    // An unregistered directory that is not a checkout, and a registered owner
-    // that is gone, are stale.
-    let unregistered = Some(canonical(&base.join("a")).join("x"));
-    mkdirs(&[&a.join("x")])?;
-    assert!(matches!(
-        marker_state(&unregistered, &root, &worktrees),
-        MarkerState::Stale(_)
-    ));
+    // An unregistered directory that is not a checkout is stale, and a
+    // registered owner that is gone is stale (below). The test temp dir lies
+    // inside this repository's checkout, so the checkout search stops at the
+    // fixture base.
+    let ceiling = canonical(&base);
+    let state = |owner: &Path| {
+        marker_state_within(
+            &Some(owner.to_path_buf()),
+            &root,
+            &worktrees,
+            Some(&ceiling),
+        )
+    };
+    mkdirs(&[&base.join("x")])?;
+    assert!(matches!(state(&base.join("x")), MarkerState::Stale(_)));
     // A live separate clone (unregistered here, but a Git checkout) keeps its
     // claim.
     let clone = base.join("clone");
     mkdirs(&[&clone.join(".git")])?;
-    assert_eq!(
-        marker_state(&Some(clone.clone()), &root, &worktrees),
-        MarkerState::Foreign(canonical(&clone))
-    );
+    assert_eq!(state(&clone), MarkerState::Foreign(canonical(&clone)));
     // A recorded workspace root below a checkout's top level (a Cargo
     // workspace in a subdirectory) is live too, for a clone and for a
-    // registered worktree.
-    mkdirs(&[&clone.join("sub"), &b.join("sub")])?;
+    // registered worktree; a plain subdirectory of a non-checkout is not.
+    mkdirs(&[
+        &clone.join("sub"),
+        &b.join("sub"),
+        &base.join("x").join("sub"),
+    ])?;
     assert_eq!(
-        marker_state(&Some(clone.join("sub")), &root, &worktrees),
+        state(&clone.join("sub")),
         MarkerState::Foreign(canonical(&clone.join("sub")))
     );
     assert_eq!(
-        marker_state(&Some(b.join("sub")), &root, &worktrees),
+        state(&b.join("sub")),
         MarkerState::Foreign(canonical(&b.join("sub")))
     );
+    assert!(matches!(
+        state(&base.join("x").join("sub")),
+        MarkerState::Stale(_)
+    ));
     let mut with_gone = facts(&a, &tgt, &[&b, &gone]);
     with_gone.target_marker = Some(gone.clone());
     judge(&with_gone, path_contains).map_err(|err| format!("stale marker refused: {err}"))?;
