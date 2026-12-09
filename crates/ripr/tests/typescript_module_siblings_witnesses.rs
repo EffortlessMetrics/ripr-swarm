@@ -183,6 +183,23 @@ fn loop_count_witness_refuses_siblings_that_can_reach_the_owner() {
         "\nfunction zz() { withRetry = (null as any); }\n",
     ));
     cases.push(("names-owner-in-string", "", "\nconst s = 'withRetry';\n"));
+    cases.push((
+        "overload-signature",
+        "",
+        "\nexport function withRetry(a: number): void;\n",
+    ));
+    cases.push(("same-name-local", "", "\nfunction withRetry(): void {}\n"));
+    cases.push(("default-exports-owner", "", "\nexport default withRetry;\n"));
+    cases.push((
+        "sibling-calls-owner",
+        "",
+        "\nfunction zz() { return withRetry(async () => 1, 1); }\n",
+    ));
+    cases.push((
+        "import-shadows-owner",
+        "import { withRetry } from './other';\n",
+        "",
+    ));
     for (label, before, after) in cases {
         assert_class(&RETRY_CASE, label, before, after, "static_unknown");
     }
@@ -210,6 +227,18 @@ fn call_removal_witness_refuses_siblings_that_can_reach_the_owner_or_sink() {
         "\nfunction zz() { record = (null as any); }\n",
     ));
     cases.push(("aliases-sink", "", "\nconst s2 = sink;\n"));
+    cases.push(("same-name-local", "", "\nfunction record(): void {}\n"));
+    cases.push(("default-exports-owner", "", "\nexport default record;\n"));
+    cases.push((
+        "sibling-calls-owner",
+        "",
+        "\nfunction zz() { record('x'); }\n",
+    ));
+    cases.push((
+        "import-shadows-sink",
+        "import { sink } from './other';\n",
+        "",
+    ));
     cases.push(("export-list", "", "\nexport { sink as s3 };\n"));
     cases.push(("let-sink", "", "\nexport let sink = 1;\n"));
     for (label, before, after) in cases {
