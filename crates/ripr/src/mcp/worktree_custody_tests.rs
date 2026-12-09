@@ -122,7 +122,7 @@ fn ready_item(snapshot: &super::workspace::Snapshot) -> Result<String, String> {
 }
 
 fn assert_withheld(snapshot: &super::workspace::Snapshot, reason_part: &str) -> Result<(), String> {
-    let SourceCustody::NotEstablished { reason } = &snapshot.custody else {
+    let SourceCustody::NotEstablished { reason, .. } = &snapshot.custody else {
         return Err(format!("custody must be withheld: {:?}", snapshot.custody));
     };
     // The refusal names the path with the host's separators; the control names
@@ -225,20 +225,54 @@ fn source_movement_between_findings_and_inventory_withholds_the_card() -> Result
         .first()
         .map(|item| item.canonical_id.clone())
         .ok_or("no item")?;
+    if withheld.source_moved_during_refresh().is_none() {
+        return Err(format!(
+            "a source move between the passes must be typed as moved: {:?}",
+            withheld.custody
+        ));
+    }
     let withheld_id = withheld.snapshot_id.clone();
-    let session = session_over(withheld);
-    let refusal = session
-        .repair_card_document(&canonical_id, None, Some(&fixture.root))
-        .err()
-        .ok_or("a card must not be served over moved source")?;
-    if refusal.code != super::repair_card::CODE_INCOMPLETE_INVENTORY {
-        return Err(format!("unexpected refusal: {}", refusal.code));
+    let mut session = session_over(withheld);
+    // #17764: the snapshot describes no single saved state, so the card and
+    // repair preparation route to a refresh (the typed `stale_snapshot`), not
+    // to a CLI packet or a producer fact a refresh would never change.
+    for (surface, refusal) in [
+        (
+            "card",
+            session
+                .repair_card_document(&canonical_id, None, Some(&fixture.root))
+                .err(),
+        ),
+        (
+            "prepare",
+            session
+                .prepare_repair(
+                    &canonical_id,
+                    None,
+                    Some(ROOT_IDENTITY),
+                    Some(&fixture.root),
+                )
+                .err(),
+        ),
+    ] {
+        let refusal = refusal.ok_or(format!("{surface} must refuse over moved source"))?;
+        if refusal.code != CODE_STALE_SNAPSHOT || !refusal.recovery.contains("ripr_refresh") {
+            return Err(format!(
+                "{surface} must refuse stale with a refresh route: {} / {}",
+                refusal.code, refusal.recovery
+            ));
+        }
     }
     let scope = refresh_document(&session);
     if scope.pointer("/scope/consumed_source_commitment") != Some(&Value::from("not_established"))
         || scope.pointer("/scope/repair_cards") != Some(&Value::from("withheld"))
     {
         return Err(format!("scope must withhold: {scope}"));
+    }
+    if scope.get("fresh_for_working_tree") != Some(&Value::Bool(false)) {
+        return Err(format!(
+            "a snapshot over source that moved mid-refresh is not fresh: {scope}"
+        ));
     }
 
     // A fresh analysis over the moved bytes establishes custody again.
@@ -295,6 +329,9 @@ fn head_movement_between_findings_and_inventory_withholds_the_card() -> Result<(
     });
     let withheld = worktree_refresh(&fixture.root)?;
     assert_withheld(&withheld, "repository head")?;
+    if withheld.source_moved_during_refresh().is_none() {
+        return Err("an observed head that moved between the passes is a move".to_string());
+    }
     Ok(())
 }
 
@@ -402,6 +439,30 @@ fn inventory_failure_degrades_to_withheld_custody_and_keeps_findings() -> Result
     });
     let withheld = worktree_refresh(&fixture.root)?;
     assert_withheld(&withheld, "seam inventory could not be gathered")?;
+    // #17764 control: a withheld custody that is not a source move keeps its
+    // own refusal and freshness; only a move routes to a refresh.
+    if withheld.source_moved_during_refresh().is_some() {
+        return Err("an inventory failure is not a source move".to_string());
+    }
+    let canonical_id = withheld
+        .items
+        .first()
+        .map(|item| item.canonical_id.clone())
+        .ok_or("no item")?;
+    let session = session_over(withheld);
+    let refusal = session
+        .repair_card_document(&canonical_id, None, Some(&fixture.root))
+        .err()
+        .ok_or("a card must not be served without custody")?;
+    if refusal.code != super::repair_card::CODE_INCOMPLETE_INVENTORY {
+        return Err(format!("unexpected refusal: {}", refusal.code));
+    }
+    let document = refresh_document(&session);
+    if document.get("fresh_for_working_tree") != Some(&Value::Bool(true)) {
+        return Err(format!(
+            "an unmoved worktree snapshot stays fresh: {document}"
+        ));
+    }
     Ok(())
 }
 
