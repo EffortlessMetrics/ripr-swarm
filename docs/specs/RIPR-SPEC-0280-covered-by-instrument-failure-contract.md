@@ -306,11 +306,13 @@ such a pulled-in file. It does so only when all of these hold:
   control file changed;
 - no changed path lies under `policy/`, and no `Cargo.toml` changed (a
   member manifest can change the features a dependent compiles with);
-- no workspace package is a procedural-macro crate; no changed file
-  (`include!` can splice in any extension) declares `#[macro_export]` or a
-  procedural macro in code, in the working tree or at the merge base; and no
-  changed `.rs` file is unreadable in both (a dependent's tests could expand
-  such a macro);
+- no workspace package is a procedural-macro crate; no reached package holds
+  an attribute naming `macro_export` in a file outside its `tests`, `benches`
+  and `examples` directories (only a library exports one to dependents); no changed file (`include!` can splice in any extension) does so in
+  the working tree or at the merge base; no changed `.rs` file is unreadable
+  in both, or present at the merge base but unreadable there; and no change
+  lies inside a package the scan cannot read (a dependent's tests could
+  expand such a macro);
 - the workspace package graph is known.
 
 A selector with exactly one `-p`/`--package` value naming an unreached

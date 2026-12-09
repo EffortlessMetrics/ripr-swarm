@@ -1112,20 +1112,34 @@ fn unreached_coverage_packages(
 
 /// Whether the changed file `path` defines an exported macro now or at the
 /// merge base, so removing one counts too. Any file is read, since `include!`
-/// can splice in any extension. A `.rs` file readable in neither place may
-/// have, so it counts as well.
+/// can splice in any extension. A `.rs` file readable in neither place, or
+/// present at the merge base but unreadable there, may have, so it counts as
+/// well.
 fn may_change_exported_macro(root: &Path, merge_base: Option<&str>, path: &str) -> bool {
+    let rust = path.ends_with(".rs");
     let current = fs::read_to_string(root.join(path)).ok();
-    let base = merge_base.and_then(|base| {
-        git_text(
-            root,
-            &["show", &format!("{base}:{path}")],
-            "read merge-base file",
-        )
-        .ok()
-    });
+    let mut base = None;
+    if let Some(merge_base) = merge_base {
+        let spec = format!("{merge_base}:{path}");
+        match git_text(root, &["show", &spec], "read merge-base file") {
+            Ok(text) => base = Some(text),
+            Err(_) => {
+                // Absent at the merge base (an added file) is fine; a Rust
+                // file that existed there but could not be read may have
+                // exported a macro.
+                let listed = git_text(
+                    root,
+                    &["ls-tree", "--name-only", merge_base, "--", path],
+                    "list merge-base file",
+                );
+                if rust && !listed.is_ok_and(|listing| listing.trim().is_empty()) {
+                    return true;
+                }
+            }
+        }
+    }
     if current.is_none() && base.is_none() {
-        return path.ends_with(".rs");
+        return rust;
     }
     [current, base]
         .iter()
@@ -2387,14 +2401,6 @@ mod tests {
                 &format!("[package]\nname = \"{name}\"\n"),
             )?;
         }
-        fixture.write(
-            "crates/a/src/macros.inc",
-            "#[macro_export]\nmacro_rules! spliced { () => {} }\n",
-        )?;
-        fixture.write(
-            "crates/a/src/macros.rs",
-            "#[macro_export]\nmacro_rules! cases { () => {} }\n",
-        )?;
         let root = fs::canonicalize(&fixture.path).map_err(|error| error.to_string())?;
         let roots = ["a", "b"].map(|name| PackageRoot {
             name: name.to_string(),
@@ -2424,6 +2430,16 @@ mod tests {
             .is_empty(),
             "the old path of a rename reaches its package",
         )?;
+        // `macros.inc` is compiled by no package, so only the changed-file
+        // guard sees it; the package scan sees `macros.rs`.
+        fixture.write(
+            "crates/a/macros.inc",
+            "#[macro_export]\nmacro_rules! spliced { () => {} }\n",
+        )?;
+        fixture.write(
+            "crates/a/macros.rs",
+            "#[macro_export]\nmacro_rules! cases { () => {} }\n",
+        )?;
         for (label, change_set) in [
             (
                 "incomplete",
@@ -2436,11 +2452,11 @@ mod tests {
             ),
             (
                 "exported macro",
-                single_path_change_set("crates/a/src/macros.rs", None, true),
+                single_path_change_set("crates/a/macros.rs", None, true),
             ),
             (
                 "spliced non-Rust file",
-                single_path_change_set("crates/a/src/macros.inc", None, true),
+                single_path_change_set("crates/a/macros.inc", None, true),
             ),
             (
                 "deleted Rust file",
@@ -2465,6 +2481,8 @@ mod tests {
             unreached(&a_only, &[]).is_empty(),
             "an unknown package graph leaves nothing unreached",
         )?;
+        fs::remove_file(fixture.path.join("crates/a/macros.rs"))
+            .map_err(|error| error.to_string())?;
         // A macro removed since the merge base still counts.
         fixture.write(
             "crates/a/src/removed.rs",

@@ -22255,6 +22255,7 @@ tests = [
   "xtask/src/covered_by_reach.rs::tests::a_pulled_in_file_with_child_modules_reaches_its_directory",
   "xtask/src/covered_by_reach.rs::tests::a_child_module_of_a_pulled_in_file_is_scanned_for_its_own_reach",
   "xtask/src/covered_by_reach.rs::tests::child_module_and_manifest_target_forms_are_read_conservatively",
+  "xtask/src/covered_by_reach.rs::tests::a_reached_package_compiling_an_exported_macro_leaves_nothing_unreached",
   "xtask/src/precommit_v2.rs::tests::unreached_packages_are_computed_only_for_a_bounded_local_change_set",
   "xtask/src/precommit_v2.rs::tests::composition_passes_unreached_packages_to_policy_and_discloses_them",
   "xtask/src/policy/file_policy.rs::tests::selectors_of_unreached_packages_are_not_built_and_never_read_as_listed",

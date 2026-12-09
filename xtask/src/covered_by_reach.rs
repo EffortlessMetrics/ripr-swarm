@@ -30,7 +30,10 @@ pub(crate) struct ReachPackage<'a> {
     pub(crate) relative_root: &'a str,
 }
 
-/// Names of the packages that no path in `changed` can reach, sorted. Every
+/// Names of the packages that no path in `changed` can reach, sorted. Empty
+/// when a reached package's library may `#[macro_export]` a macro (any of
+/// its files outside `tests`, `benches` and `examples`), or a change lies inside
+/// a package that cannot be read. Every
 /// path in `changed` is relative to `root` with `/` separators, and must
 /// include the old path of a rename.
 pub(crate) fn unreached_packages(
@@ -41,15 +44,28 @@ pub(crate) fn unreached_packages(
     let mut unreached = Vec::new();
     for package in packages {
         let mut places = vec![package.relative_root.to_string()];
-        match external_reach(root, package.relative_root) {
-            Some(directories) => places.extend(directories),
-            None => continue,
-        }
+        let Some((directories, exports_macro)) = external_reach(root, package.relative_root) else {
+            // Unreadable: reached, so never skipped. A change inside it may
+            // touch a macro the scan could not see: skip nothing.
+            if changed
+                .iter()
+                .any(|path| is_under(path, package.relative_root))
+            {
+                return Vec::new();
+            }
+            continue;
+        };
+        places.extend(directories);
         let reached = changed
             .iter()
             .any(|path| places.iter().any(|place| is_under(path, place)));
         if !reached {
             unreached.push(package.name.to_string());
+        } else if exports_macro {
+            // A reached package whose library may export a macro can change
+            // its dependents' test names, whichever of its files changed:
+            // skip nothing.
+            return Vec::new();
         }
     }
     unreached.sort();
@@ -73,7 +89,7 @@ fn is_under(path: &str, place: &str) -> bool {
 /// transitively through the files
 /// they reach. `None` when a file cannot be read: the package is then treated
 /// as reached.
-fn external_reach(root: &Path, package_root: &str) -> Option<BTreeSet<String>> {
+fn external_reach(root: &Path, package_root: &str) -> Option<(BTreeSet<String>, bool)> {
     let manifest = std::fs::read_to_string(root.join(package_root).join("Cargo.toml")).ok()?;
     if manifest_targets_leave_package(&manifest) {
         return None;
@@ -82,12 +98,28 @@ fn external_reach(root: &Path, package_root: &str) -> Option<BTreeSet<String>> {
     collect_rust_files(&root.join(package_root), &mut files)?;
     let mut directories = BTreeSet::new();
     let mut seen = BTreeSet::new();
+    let mut exports_macro = false;
     while let Some(file) = files.pop() {
         if !seen.insert(file.clone()) {
             continue;
         }
         let text = std::fs::read_to_string(&file).ok()?;
         let relative_file = file.strip_prefix(root).ok()?;
+        // Only a library can export a `macro_rules!` macro to another
+        // package (procedural-macro crates are refused by the caller), so
+        // the package's own `tests`, `benches` and `examples` (and fixture
+        // data under them) do not count.
+        let own_non_library = ["tests", "benches", "examples"].iter().any(|directory| {
+            let place = if package_root.is_empty() {
+                (*directory).to_string()
+            } else {
+                format!("{package_root}/{directory}")
+            };
+            slash_path(relative_file).is_some_and(|path| is_under(&path, &place))
+        });
+        if !own_non_library {
+            exports_macro |= attribute_names_any(&text, &["macro_export"]);
+        }
         // A file outside the package that declares an out-of-line child
         // module compiles files beside it: its whole directory counts, and
         // every Rust file there is scanned in turn.
@@ -113,15 +145,16 @@ fn external_reach(root: &Path, package_root: &str) -> Option<BTreeSet<String>> {
             }
         }
     }
-    Some(directories)
+    Some((directories, exports_macro))
 }
 
 /// Whether the manifest may name a target or build-script path outside the
 /// package directory. Read as raw lines, without parsing quotes: every line
 /// outside a dependency, `patch`, `replace` or `metadata` table that holds
 /// `..` or a backslash counts, whatever its key or shape, and so does one
-/// naming `path =` or `build =` with an absolute value (`include` globs such
-/// as `"/README.md"` are anchored, not absolute). Over-reading only costs a
+/// naming `path =` or `build =` (quoted or not) with an absolute or
+/// drive-prefixed value (`include` globs such as `"/README.md"` are anchored,
+/// not absolute). Over-reading only costs a
 /// build.
 fn manifest_targets_leave_package(manifest: &str) -> bool {
     let mut in_dependencies = false;
@@ -139,13 +172,14 @@ fn manifest_targets_leave_package(manifest: &str) -> bool {
         if in_dependencies {
             continue;
         }
-        let names_path = compact.contains("path=") || compact.contains("build=");
-        if compact.contains("..")
-            || compact.contains('\\')
-            || (names_path
-                && ["\"/", "'/", ":/"]
-                    .iter()
-                    .any(|marker| compact.contains(marker)))
+        let unquoted: String = compact
+            .chars()
+            .filter(|c| !matches!(c, '"' | '\''))
+            .collect();
+        let names_path = unquoted.contains("path=") || unquoted.contains("build=");
+        if unquoted.contains("..")
+            || unquoted.contains('\\')
+            || (names_path && (unquoted.contains("=/") || unquoted.contains(':')))
         {
             return true;
         }
@@ -253,15 +287,54 @@ fn assigned_literal(tokens: &[Token], index: usize) -> Option<String> {
 }
 
 /// Whether the Rust code of `text` can define a macro another package uses:
-/// a `#[macro_export]` or a procedural macro. Such a file can change the test
+/// an attribute (`#[..]`, `#![..]`, including inside `cfg_attr`) naming
+/// `macro_export` or a procedural-macro kind. Such a file can change the test
 /// names of every package that depends on its own.
 pub(crate) fn defines_exported_macro(text: &str) -> bool {
-    tokens(text).iter().any(|token| {
-        matches!(token, Token::Ident(name) if matches!(
-            name.as_str(),
-            "macro_export" | "proc_macro" | "proc_macro_attribute" | "proc_macro_derive"
-        ))
-    })
+    attribute_names_any(
+        text,
+        &[
+            "macro_export",
+            "proc_macro",
+            "proc_macro_attribute",
+            "proc_macro_derive",
+        ],
+    )
+}
+
+/// Whether an attribute in the Rust code of `text` names any of `names`.
+fn attribute_names_any(text: &str, names: &[&str]) -> bool {
+    let tokens = tokens(text);
+    let mut index = 0;
+    while index < tokens.len() {
+        let opens = tokens.get(index) == Some(&Token::Punct('#'))
+            && (tokens.get(index + 1) == Some(&Token::Punct('['))
+                || (tokens.get(index + 1) == Some(&Token::Punct('!'))
+                    && tokens.get(index + 2) == Some(&Token::Punct('['))));
+        if opens {
+            let mut depth = 0usize;
+            let mut inner = index + 1;
+            while let Some(token) = tokens.get(inner) {
+                match token {
+                    Token::Punct('(' | '[' | '{') => depth += 1,
+                    Token::Punct(')' | ']' | '}') => {
+                        depth = depth.saturating_sub(1);
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                    Token::Ident(name) if names.contains(&name.as_str()) => {
+                        return true;
+                    }
+                    _ => {}
+                }
+                inner += 1;
+            }
+            index = inner;
+        }
+        index += 1;
+    }
+    false
 }
 
 #[derive(Debug, PartialEq)]
@@ -693,6 +766,12 @@ mod tests {
         assert!(!defines_exported_macro(
             "// #[macro_export]\nconst S: &str = \"#[macro_export]\";"
         ));
+        assert!(defines_exported_macro(
+            "#[cfg_attr(feature = \"x\", macro_export)]\nmacro_rules! m { () => {} }"
+        ));
+        assert!(!defines_exported_macro(
+            "struct Root { proc_macro: bool }\nfn f(r: Root) -> bool { r.proc_macro }"
+        ));
     }
 
     /// A `#[path]` inside nested inline modules resolves from a deeper
@@ -787,6 +866,8 @@ mod tests {
             "bin = [{ name = \"o'brien\", path = \"../b.rs\" }]\n",
             "lib = { name = 'it\"s', path = \"./../x.rs\" }\n",
             "[lib]\npath = \"\\x2e\\x2e/x.rs\"\n",
+            "[lib]\n\"path\" = \"/abs/b.rs\"\n",
+            "[lib]\npath = \"D:lib.rs\"\n",
             "[target.'cfg(unix)'.dependencies]\nx = { path = \"../x\" }\n[[bin]]\npath = \"../b.rs\"\n",
         ] {
             assert!(manifest_targets_leave_package(manifest), "{manifest}");
@@ -797,5 +878,36 @@ mod tests {
         assert!(!manifest_targets_leave_package(
             "[lib]\npath = \"src/lib.rs\"\n[dependencies]\nother = { path = \"../other\" }\n[dependencies.x]\npath = \"../x\"\n[target.'cfg(unix)'.dev-dependencies]\ny = { path = \"../y\" }\n[patch.crates-io]\nz = { path = \"../z\" }\n"
         ));
+    }
+
+    /// A reached package that compiles an exported macro anywhere can change
+    /// a dependent's tests even when the changed file holds no macro (a new
+    /// `mod macros;` wiring an existing one in): nothing is left unreached.
+    #[test]
+    fn a_reached_package_compiling_an_exported_macro_leaves_nothing_unreached() -> Result<(), String>
+    {
+        let tree = tree("macro")?;
+        tree.write(
+            "crates/a/src/macros.rs",
+            "#[macro_export]\nmacro_rules! cases { () => {} }\n",
+        )?;
+        let observed = unreached(&tree, &["crates/a/src/other.rs"]);
+        if !observed.is_empty() {
+            return Err(format!("unreached {observed:?}, expected none"));
+        }
+        // The same tree without the macro skips `tool` as before, even with
+        // a macro in test fixture data, which no dependent can import.
+        tree.write("crates/a/src/macros.rs", "pub fn plain() {}\n")?;
+        tree.write(
+            "crates/a/tests/fixtures/data.rs",
+            "#[macro_export]\nmacro_rules! fixture { () => {} }\n",
+        )?;
+        let observed = unreached(&tree, &["crates/a/src/other.rs"]);
+        if observed != ["b", "tool"] {
+            return Err(format!(
+                "unreached {observed:?}, expected [\"b\", \"tool\"]"
+            ));
+        }
+        Ok(())
     }
 }
