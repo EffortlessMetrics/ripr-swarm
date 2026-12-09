@@ -5772,10 +5772,11 @@ impl UnextractedTestFinder<'_> {
     /// re-export-only spelling, a member callee (`test.each`), a titled call,
     /// a call without type arguments and a name a parameter rebinds all keep
     /// the disclosure. The type arguments are what separate a type-level check
-    /// from a relative module that re-exports a title-optional runner
-    /// (node:test, AVA): their title-less `test(fn)` signatures take none, so
-    /// that shape stays disclosed without reading the other module, which the
-    /// per-file fact cache forbids.
+    /// from a relative module that re-exports a title-optional runner:
+    /// node:test's title-less `test(fn)` takes none, and an AVA call spelled
+    /// `test<[]>(fn)` is rare enough to accept as the residual, so that shape
+    /// stays disclosed without reading the other module, which the per-file
+    /// fact cache forbids.
     fn title_less_call_of_local_helper(&self, call: &oxc_ast::ast::CallExpression<'_>) -> bool {
         let Expression::Identifier(callee) = &call.callee else {
             return false;
