@@ -1353,9 +1353,12 @@ fn opens_with_tokens(text: &str, wanted: &str) -> bool {
     if rest.is_empty() {
         return true;
     }
-    let fragment_is_open = ["{", "=>", ",", ";", "(", "[", "|", "else"]
+    let fragment_is_open = ["{", "=>", ",", ";", "(", "["]
         .iter()
-        .any(|end| wanted.ends_with(end));
+        .any(|end| wanted.ends_with(end))
+        || wanted
+            .strip_suffix("else")
+            .is_some_and(|head| !head.ends_with(|c: char| c.is_alphanumeric() || c == '_'));
     if fragment_is_open {
         return !(wanted.ends_with("else")
             && rest.starts_with(|c: char| c.is_alphanumeric() || c == '_'));
