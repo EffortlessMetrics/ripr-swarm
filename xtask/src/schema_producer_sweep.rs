@@ -185,7 +185,7 @@ pub(crate) const VERIFICATION_CORPUS_BINDINGS: &[Binding] = &[
         schema_path: "schemas/ripr/badge.schema.json",
         pointer: None,
         corpus: Corpus::Authority(
-            "narrower authority: badge_json_formats_conform_to_the_published_schema in crates/ripr/tests/badge_json_schema.rs validates the real CLI bytes of badge-json, badge-plus-json, repo-badge-json and repo-badge-plus-json, including the missing test-efficiency, gap-ledger and refusal forms, and published_badge_schema_rejects_documents_it_forbids is the negative experiment; no badge document is committed because the repo badges carry a wall-clock generated_at, so the committed captures are edge fixtures",
+            "narrower authority: badge_json_formats_conform_to_the_published_schema in crates/ripr/tests/badge_json_schema.rs validates the real CLI bytes of badge-json, badge-plus-json, repo-badge-json and repo-badge-plus-json, including the no-analysis-subject, limited, missing test-efficiency, gap-ledger and refusal forms, and published_badge_schema_rejects_documents_it_forbids is the negative experiment; no producer corpus is committed because the repo badges carry a wall-clock generated_at, so the committed captures are edge fixtures",
         ),
         edge_fixtures: &[
             "tests/fixtures/verification/ripr/badge-diff.valid.json",

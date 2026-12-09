@@ -3,11 +3,13 @@
 //!
 //! `schemas/ripr/badge.schema.json` describes the document of
 //! `ripr check --format badge-json`, `badge-plus-json`, `repo-badge-json` and
-//! `repo-badge-plus-json` (#17458). Every format and form the CLI can reach on
-//! a small fixture is rendered here and validated: the diff badges, the
-//! repo badges with their public projection, the `ripr+` badges with and
-//! without a test-efficiency report, the `--gap-ledger` projection and the
-//! refusal badge.
+//! `repo-badge-plus-json` (#17458). Each format is rendered over a small
+//! fixture and validated, in these forms: a diff badge with findings and one
+//! with no analysis subject, repo badges in the `actionable`, `limited` and
+//! `zero_actionable` public states, the `ripr+` badges with and without a
+//! test-efficiency report, the `--gap-ledger` projection and the refusal
+//! badge. The incomplete-analysis and preview-skipped forms are committed
+//! captures checked by `cargo xtask check-verification-contracts`.
 
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -54,9 +56,9 @@ fn write(root: &Path, path: &str, text: &str) -> Result<(), String> {
     std::fs::write(root.join(path), text).map_err(|error| format!("write {path}: {error}"))
 }
 
-/// A one-commit Rust package with one function and one test, plus an
-/// uncommitted change to the function's comparison so the diff badges have
-/// a changed behavior to count.
+/// A one-commit Rust package with two functions and one test, so a seam
+/// limit of one caps the repo inventory. The tree is clean; `change` adds
+/// a behavior change for the diff badges.
 fn fixture_repo(label: &str) -> Result<PathBuf, String> {
     let root = unique(label);
     for dir in ["src", "tests"] {
@@ -76,7 +78,7 @@ fn fixture_repo(label: &str) -> Result<PathBuf, String> {
     write(
         &root,
         "src/lib.rs",
-        "pub fn over(amount: i32, threshold: i32) -> bool {\n    amount > threshold\n}\n",
+        "pub fn over(amount: i32, threshold: i32) -> bool {\n    amount > threshold\n}\n\npub fn under(amount: i32, threshold: i32) -> bool {\n    amount < threshold\n}\n",
     )?;
     write(
         &root,
@@ -85,12 +87,17 @@ fn fixture_repo(label: &str) -> Result<PathBuf, String> {
     )?;
     fixture_git_ok(&root, &["add", "-A"])?;
     fixture_git_ok(&root, &["commit", "-q", "-m", "base"])?;
-    write(
-        &root,
-        "src/lib.rs",
-        "pub fn over(amount: i32, threshold: i32) -> bool {\n    amount >= threshold\n}\n",
-    )?;
     Ok(root)
+}
+
+/// Changes `over`'s comparison in the working tree so the diff badges have
+/// a changed behavior to count.
+fn change(root: &Path) -> Result<(), String> {
+    write(
+        root,
+        "src/lib.rs",
+        "pub fn over(amount: i32, threshold: i32) -> bool {\n    amount >= threshold\n}\n\npub fn under(amount: i32, threshold: i32) -> bool {\n    amount < threshold\n}\n",
+    )
 }
 
 /// Writes the documented minimum `test-efficiency.json` shape
@@ -120,10 +127,16 @@ fn write_test_efficiency_report(root: &Path) -> Result<(), String> {
 /// Runs `ripr check` with `args` against `root` and parses stdout, which
 /// every badge format writes, refusals included.
 fn badge(root: &Path, args: &[&str]) -> Result<Value, String> {
+    badge_with_env(root, &[], args)
+}
+
+/// [`badge`] with extra environment variables for the child.
+fn badge_with_env(root: &Path, envs: &[(&str, &str)], args: &[&str]) -> Result<Value, String> {
     let root_arg = root.display().to_string();
     let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
         .args(["check", "--root", &root_arg])
         .args(args)
+        .envs(envs.iter().copied())
         .output()
         .map_err(|error| format!("spawn ripr check {args:?}: {error}"))?;
     serde_json::from_slice(&output.stdout).map_err(|error| {
@@ -153,6 +166,19 @@ fn rendered_badges() -> Result<Vec<(String, Value)>, String> {
     let ledger = repo_path(GAP_LEDGER).display().to_string();
     let collected = (|| {
         let mut documents = Vec::new();
+        documents.push((
+            "repo-badge-json under a seam limit".to_string(),
+            badge_with_env(
+                &root,
+                &[("RIPR_REPO_EXPOSURE_SEAM_LIMIT", "1")],
+                &["--format", "repo-badge-json"],
+            )?,
+        ));
+        documents.push((
+            "badge-json on a clean tree".to_string(),
+            badge(&root, &["--base", "HEAD", "--format", "badge-json"])?,
+        ));
+        change(&root)?;
         let mut run = |label: &str, args: &[&str]| -> Result<(), String> {
             documents.push((label.to_string(), badge(&root, args)?));
             Ok(())
@@ -236,9 +262,10 @@ fn the_badge_analysis_outcome_matches_the_check_schema() -> Result<(), String> {
     }
 }
 
-/// Every native badge format and form validates, and the run covers the
-/// shapes the schema distinguishes: both kinds, both scopes, all three CLI
-/// bases, a typed diff outcome, a public projection and a refusal.
+/// Every rendered badge validates, and the runs cover the shapes the schema
+/// distinguishes: both kinds, both scopes, all three CLI bases, a typed diff
+/// outcome with and without an analysis subject, the actionable, limited
+/// and zero public states, a refusal and a measured `ripr+`.
 #[test]
 fn badge_json_formats_conform_to_the_published_schema() -> Result<(), String> {
     let schema = published_schema::read(BADGE_SCHEMA)?;
@@ -260,7 +287,10 @@ fn badge_json_formats_conform_to_the_published_schema() -> Result<(), String> {
         "canonical_actionable_gap": seen("basis", "canonical_actionable_gap"),
         "gap_decision_ledger": seen("basis", "gap_decision_ledger"),
         "typed outcome": documents.iter().any(|(_, d)| d["analysis_outcome"].is_object()),
-        "public projection": documents.iter().any(|(_, d)| d["public_projection"].is_object()),
+        "actionable state": documents.iter().any(|(_, d)| d["public_projection"]["state"] == json!("actionable")),
+        "limited state": documents.iter().any(|(_, d)| d["public_projection"]["state"] == json!("limited") && d["public_projection"]["limited_reason"].is_string()),
+        "zero state": documents.iter().any(|(_, d)| d["public_projection"]["state"] == json!("zero_actionable")),
+        "no analysis subject": documents.iter().any(|(_, d)| d["message"].as_str().is_some_and(|m| m.starts_with("no analysis subject: "))),
         "refusal": documents.iter().any(|(_, d)| d["message"].as_str().is_some_and(|m| m.starts_with("refused: "))),
         "measured ripr+": documents.iter().any(|(_, d)| d["kind"] == json!("ripr_plus") && d["counts"]["analyzed_tests"].as_u64().unwrap_or(0) > 0),
     });
@@ -287,10 +317,11 @@ fn badge_json_formats_conform_to_the_published_schema() -> Result<(), String> {
 /// contract term is broken.
 #[test]
 fn published_badge_schema_rejects_documents_it_forbids() -> Result<(), String> {
-    type Mutation = fn(&mut Value);
+    type Case = (&'static str, &'static str, fn(&mut Value));
     let schema = published_schema::read(BADGE_SCHEMA)?;
     let root = fixture_repo("negative")?;
     let documents = (|| {
+        change(&root)?;
         Ok::<_, String>((
             badge(&root, &["--base", "HEAD", "--format", "badge-json"])?,
             badge(&root, &["--format", "repo-badge-json"])?,
@@ -300,49 +331,59 @@ fn published_badge_schema_rejects_documents_it_forbids() -> Result<(), String> {
     let (diff_badge, repo_badge) = documents?;
     conforms(&diff_badge, &schema)?;
     conforms(&repo_badge, &schema)?;
-    let diff_cases: [(&str, Mutation); 8] = [
-        ("unknown field", |doc| doc["verdict"] = json!("ok")),
-        ("another version", |doc| {
+    let diff_cases: [Case; 8] = [
+        ("unknown field", "`verdict`", |doc| {
+            doc["verdict"] = json!("ok")
+        }),
+        ("another version", "badge.schema_version", |doc| {
             doc["schema_version"] = json!("0.7")
         }),
-        ("the test-only seam_native basis", |doc| {
+        ("the test-only seam_native basis", "badge.basis", |doc| {
             doc["basis"] = json!("seam_native")
         }),
-        ("a ripr+ label on a ripr badge", |doc| {
+        ("a ripr+ label on a ripr badge", "badge.label", |doc| {
             doc["label"] = json!("ripr+")
         }),
-        ("a pass badge that is not green", |doc| {
+        ("a pass badge that is not green", "badge.color", |doc| {
             doc["status"] = json!("pass")
         }),
-        ("a negative count", |doc| {
+        ("a negative count", "badge.counts.unknowns", |doc| {
             doc["counts"]["unknowns"] = json!(-1)
         }),
-        ("an unknown reason key", |doc| {
+        ("an unknown reason key", "`made_up_reason`", |doc| {
             doc["reason_counts"]["made_up_reason"] = json!(0)
         }),
-        ("a missing field", |doc| {
+        ("a missing field", "`preview_skipped`", |doc| {
             if let Some(object) = doc.as_object_mut() {
                 object.remove("preview_skipped");
             }
         }),
     ];
-    let repo_cases: [(&str, Mutation); 3] = [
-        ("a diff badge with a public projection", |doc| {
-            doc["scope"] = json!("diff");
-            doc["basis"] = json!("finding_exposure");
-        }),
-        ("a count beside a degraded public state", |doc| {
-            doc["public_projection"]["state"] = json!("limited")
-        }),
-        ("a repo badge with a diff outcome flag", |doc| {
-            doc["analysis_complete"] = json!(true)
-        }),
+    let repo_cases: [Case; 3] = [
+        (
+            "a diff badge with a public projection",
+            "\"public_projection\"",
+            |doc| {
+                doc["scope"] = json!("diff");
+                doc["basis"] = json!("finding_exposure");
+            },
+        ),
+        (
+            "a count beside a degraded public state",
+            "badge.public_projection.actionable_count",
+            |doc| doc["public_projection"]["state"] = json!("limited"),
+        ),
+        (
+            "a repo badge with a diff outcome flag",
+            "badge.analysis_complete",
+            |doc| doc["analysis_complete"] = json!(true),
+        ),
     ];
     let cases = diff_cases
         .iter()
         .map(|case| (&diff_badge, case))
         .chain(repo_cases.iter().map(|case| (&repo_badge, case)));
-    for (original, (label, mutate)) in cases {
+    for (original, (label, location, mutate)) in cases {
         let mut document = original.clone();
         mutate(&mut document);
         if &document == original {
@@ -354,7 +395,16 @@ fn published_badge_schema_rejects_documents_it_forbids() -> Result<(), String> {
                     "the published badge schema accepted a document the contract forbids: {label}"
                 ));
             }
-            Err(error) => println!("rejected as expected ({label}): {error}"),
+            // The error must name the term the mutation broke, so a later
+            // schema edit cannot keep this passing for an unrelated reason.
+            Err(error) if error.contains(location) => {
+                println!("rejected as expected ({label}): {error}")
+            }
+            Err(error) => {
+                return Err(format!(
+                    "{label}: rejected, but not at `{location}`: {error}"
+                ));
+            }
         }
     }
     Ok(())

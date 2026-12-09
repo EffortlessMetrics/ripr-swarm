@@ -4923,8 +4923,8 @@ The schema closes every object, ties `label` to `kind`, `basis` to `scope`
 and `color` to `status`, and allows `public_projection` only on repo-scoped
 badges. Its `analysis_outcome` definitions are a copy of the check schema's,
 and a test holds the two equal. `crates/ripr/tests/badge_json_schema.rs`
-validates the real CLI bytes of all four formats against it:
-
+validates the real CLI bytes of all four formats against it.
+An example document:
 
 ```json
 {
