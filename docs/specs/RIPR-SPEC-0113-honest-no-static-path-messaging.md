@@ -78,6 +78,11 @@ in `crates/ripr-contract/src/domain/classification.rs`, re-exported through
 assertion in `analysis::classifier` reference this single const; the literal is
 not duplicated.
 
+For a candidate-current Rust function with this generic advice, a diff run
+whose complete workspace index finds zero Rust tests suggests a first Rust
+test that exercises the changed line and checks its result or effect (#17440).
+The existing classification and repair eligibility still govern the finding.
+
 ### All-no-path disclosure Note (human output)
 
 When all findings in a diff are `no_static_path / infection_unknown /

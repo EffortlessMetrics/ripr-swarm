@@ -3986,6 +3986,21 @@ impl RustAdapter {
                 if let Some(edges) = &dependency_edges {
                     edges.disclose_dependent_test_host(&mut finding, &changed.path);
                 }
+                // Only the full Rust index can distinguish a new project's first test
+                // from a test outside the selected files. Keep specialized remedies
+                // (for example build scripts and harness limitations) with their owners.
+                if workspace_index_complete
+                    && index.tests().is_empty()
+                    && finding.class == crate::domain::ExposureClass::NoStaticPath
+                    && finding.static_limit_kind.is_none()
+                    && finding.is_candidate_actionable()
+                    && finding.probe.owner.is_some()
+                    && finding.recommended_next_step.as_deref()
+                        == Some(crate::domain::NO_STATIC_PATH_NEXT_STEP)
+                {
+                    finding.recommended_next_step =
+                        Some(crate::domain::NO_INDEXED_RUST_TESTS_NEXT_STEP.to_string());
+                }
                 push_retained_finding(&mut findings, finding);
             }
         }

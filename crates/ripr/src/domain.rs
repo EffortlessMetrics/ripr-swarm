@@ -96,6 +96,8 @@ pub use ripr_contract::domain::LanguageStatus;
 pub(crate) use ripr_contract::domain::MISSING_DISCRIMINATOR_VALUE_PREFIX;
 pub use ripr_contract::domain::MissingDiscriminatorFact;
 pub(crate) use ripr_contract::domain::NO_STATIC_PATH_NEXT_STEP;
+/// Diff guidance when the complete Rust workspace index contains no tests.
+pub(crate) const NO_INDEXED_RUST_TESTS_NEXT_STEP: &str = "Add a Rust test with an input that reaches the changed line and assert the result or effect you expect.";
 pub use ripr_contract::domain::NetworkPolicy;
 pub use ripr_contract::domain::ORACLE_ALIGNMENT_VALUES;
 pub(crate) use ripr_contract::domain::ObligationSatisfaction;
