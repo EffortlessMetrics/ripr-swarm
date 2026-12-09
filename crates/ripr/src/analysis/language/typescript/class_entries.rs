@@ -355,7 +355,7 @@ fn has_method_shorthand(code: &str, body_start: usize) -> bool {
     })
 }
 
-fn matching_open_paren(code: &str, close: usize) -> Option<usize> {
+pub(super) fn matching_open_paren(code: &str, close: usize) -> Option<usize> {
     let mut depth = 0usize;
     for (index, ch) in code[..=close].char_indices().rev() {
         match ch {

@@ -1272,6 +1272,17 @@ Candidates come from the first non-empty tier:
    moves 296 caught mutants and 49 missed ones from `no_static_path` to
    `static_unknown` against main with #13719, and changes no other verdict.
    File-fact schema 13 carries the `closure` flag.
+
+   For `export const pattern = factory(callback)` with a same-module factory
+   and callback, a test can pass the imported product by reference (#18334).
+   The first argument of a supported synchronous array callback method, or the
+   first pattern of `match(input).with(pattern, handler)` on an unshadowed
+   workspace import of `match`, preserves the closure path and its
+   `static_unknown` ceiling. Named imports, aliases and resolved namespace
+   members retain their import identity. Rebinding, a mocked module or a
+   replaced participant withholds the path. Comparing the predicate's
+   identity, using it as an array search value, or supplying a method's
+   `thisArg` supplies no callback edge.
 3. **Heuristic relations** when tiers 1 and 2 are empty, package-filtered,
    for function, arrow and component owners, when the test body
    references the owner name and does not import that name from an

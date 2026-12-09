@@ -3775,6 +3775,7 @@ fn reaching_module_entry_positions(
                         owner,
                         stand_in,
                         factory,
+                        reexport_index,
                         alias_map,
                         workspace_root,
                     )
@@ -3790,6 +3791,7 @@ fn callback_product_passed(
     owner: &TypeScriptOwner,
     entry: &TypeScriptOwner,
     factory: &str,
+    reexport_index: &ReExportIndex,
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
 ) -> bool {
@@ -3822,13 +3824,75 @@ fn callback_product_passed(
             return false;
         };
         masked.match_indices(&binding).any(|(start, _)| {
-            masked[..start].trim_end().ends_with(['(', ','])
-                && masked[start + binding.len()..]
-                    .trim_start()
-                    .starts_with([')', ','])
-                && super::dropped_term_guard::call_argument_callee(&masked, start)
-                    .is_some_and(|callee| !matches!(callee, "expect" | "assert"))
+            let head = masked[..start].trim_end();
+            let tail = masked[start + binding.len()..].trim_start();
+            head.ends_with('(')
+                && (tail.starts_with([')', ','])
+                    && class_entries::callback_runs_synchronously(head)
+                    || tail.starts_with(',')
+                        && match_pattern_slot(
+                            head,
+                            &masked,
+                            test,
+                            reexport_index,
+                            alias_map,
+                            workspace_root,
+                        ))
         })
+    })
+}
+
+/// The first pattern in `match(input).with(pattern, handler)`. A plain
+/// `.with` on an array or a test-local object is a different consumer.
+fn match_pattern_slot(
+    head: &str,
+    masked: &str,
+    test: &TypeScriptTest,
+    reexport_index: &ReExportIndex,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> bool {
+    let Some(receiver) = head
+        .strip_suffix('(')
+        .and_then(|head| head.trim_end().strip_suffix("with"))
+        .and_then(|head| head.trim_end().strip_suffix('.'))
+        .map(str::trim_end)
+        .filter(|head| head.ends_with(')'))
+    else {
+        return false;
+    };
+    let Some(open) = class_entries::matching_open_paren(receiver, receiver.len() - 1) else {
+        return false;
+    };
+    let callee = receiver[..open].trim_end();
+    test.imports_in_file.iter().any(|import| {
+        if import.namespace
+            || import.imported.as_deref() != Some("match")
+            || !callee.ends_with(&import.local)
+            || !has_member_call_boundary(callee, callee.len() - import.local.len())
+            || enclosing_scope_shadows(test, &import.local)
+            || local_identifier_declared_in_test_body(masked, &import.local)
+            || test.written_locals_in_file.contains(&import.local)
+            || test
+                .member_replacements_in_file
+                .iter()
+                .any(|name| name == "with" || name == "match" || name == &import.local)
+        {
+            return false;
+        }
+        let Some(module) = normalized_relative_import_module(
+            &test.file,
+            &import.source,
+            alias_map,
+            workspace_root,
+        ) else {
+            return false;
+        };
+        let mocked = |module: &str| test_mocks_module(test, module, alias_map, workspace_root);
+        matches!(
+            reexport_index.resolve_export(&module, "match", 0, &mut Vec::new(), &mocked),
+            ExportResolution::Found(_, _)
+        )
     })
 }
 

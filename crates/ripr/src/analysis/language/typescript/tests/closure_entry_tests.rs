@@ -227,7 +227,7 @@ fn an_imported_predicate_passed_to_a_call_reaches_its_private_callback() -> Resu
                 ("src/patterns.ts", source.to_owned()),
                 (
                     "src/index.ts",
-                    "import * as Pattern from './patterns';\nexport { Pattern as P };\n".to_owned(),
+                    "import * as Pattern from './patterns';\nexport { Pattern as P };\nexport function match(value: unknown) {\n  return { with: (predicate, handler) => predicate(value) && handler(value) };\n}\n".to_owned(),
                 ),
                 ("tests/match.test.ts", test),
             ],
@@ -251,6 +251,11 @@ fn an_imported_predicate_passed_to_a_call_reaches_its_private_callback() -> Resu
             "expect([null].some(predicate)).toBe(true);",
         ),
         (
+            "callback-product-match",
+            "import { match as inspect, P } from '../src/index';",
+            "expect(inspect(null).with(P.nullish, () => true)).toBe(true);",
+        ),
+        (
             "callback-product-direct",
             namespace,
             "expect(P.nullish(null)).toBe(true);",
@@ -270,6 +275,48 @@ fn an_imported_predicate_passed_to_a_call_reaches_its_private_callback() -> Resu
             namespace,
             "",
             "const P = { nullish: () => true }; expect([null].some(P.nullish)).toBe(true);",
+        ),
+        (
+            "callback-product-negated-expected",
+            namespace,
+            "",
+            "expect(undefined).not.toBe(P.nullish);",
+        ),
+        (
+            "callback-product-node-actual",
+            namespace,
+            "import assert from 'node:assert/strict';",
+            "assert.strictEqual(P.nullish, undefined);",
+        ),
+        (
+            "callback-product-identity",
+            namespace,
+            "",
+            "expect(Object.is(P.nullish, undefined)).toBe(false);",
+        ),
+        (
+            "callback-product-array-search",
+            namespace,
+            "",
+            "expect([undefined].includes(P.nullish)).toBe(false);",
+        ),
+        (
+            "callback-product-this-argument",
+            namespace,
+            "",
+            "expect([null].some(() => true, P.nullish)).toBe(true);",
+        ),
+        (
+            "callback-product-array-with",
+            namespace,
+            "",
+            "expect([null].with(P.nullish, true)).toBeDefined();",
+        ),
+        (
+            "callback-product-local-match",
+            namespace,
+            "",
+            "const match = () => []; expect(match(null).with(P.nullish, () => true)).toBeTruthy();",
         ),
         (
             "callback-product-member-only",
