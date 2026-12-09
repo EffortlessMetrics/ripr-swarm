@@ -103,10 +103,12 @@ fn stop_reasons_all_is_a_gap_free_ordinal_sequence() {
 #[test]
 fn every_static_limit_names_an_actionable_next_step() {
     for kind in StaticLimitKind::ALL {
-        let step = kind.next_step();
-        assert!(is_actionable(step), "{}: {step}", kind.as_str());
-        assert!(!step.contains("  "), "{}: {step}", kind.as_str());
-        assert_ne!(step, kind.describe(), "{}", kind.as_str());
+        let ts = kind.next_step_for_language(Some(LanguageId::TypeScript));
+        for step in [kind.next_step(), ts] {
+            assert!(is_actionable(step), "{}: {step}", kind.as_str());
+            assert!(!step.contains("  "), "{}: {step}", kind.as_str());
+            assert_ne!(step, kind.describe(), "{}", kind.as_str());
+        }
     }
 }
 
@@ -235,7 +237,12 @@ fn next_steps_make_no_runtime_or_coverage_claim() {
     let stops = StopReason::all();
     let steps = StaticLimitKind::ALL
         .iter()
-        .map(StaticLimitKind::next_step)
+        .flat_map(|kind| {
+            [
+                kind.next_step(),
+                kind.next_step_for_language(Some(LanguageId::TypeScript)),
+            ]
+        })
         .chain(stops.iter().map(StopReason::next_step));
     for step in steps {
         for word in banned {
@@ -251,15 +258,16 @@ fn next_steps_make_no_runtime_or_coverage_claim() {
 fn typescript_production_side_limits_say_a_test_cannot_clear_them() {
     assert_eq!(
         StaticLimitKind::DynamicDispatch.next_step_for_language(Some(LanguageId::TypeScript)),
-        "A test cannot clear this limit: it comes from the changed line's computed call, whose \
-         target ripr cannot resolve statically. Check by hand that a test pins the dispatched \
-         result for the key this change selects, or confirm it with real mutation testing."
+        "Check by hand that a test pins the dispatched result for the key this change selects, \
+         or confirm it with real mutation testing; a test cannot clear this limit, because it \
+         comes from the changed line's computed call."
     );
     for kind in StaticLimitKind::ALL {
         for language in [LanguageId::TypeScript, LanguageId::JavaScript] {
             let step = kind.next_step_for_language(Some(language));
             if kind.is_production_side_in_typescript() {
-                assert!(step.starts_with("A test cannot clear this limit"), "{step}");
+                assert!(step.contains("a test cannot clear this limit"), "{step}");
+                assert!(is_actionable(step), "{step}");
                 assert!(!step.contains("Add a test"), "{step}");
                 assert!(!step.contains("macro"), "{step}");
                 assert!(!step.contains("Import the owner in the test"), "{step}");

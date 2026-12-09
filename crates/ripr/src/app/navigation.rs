@@ -548,8 +548,9 @@ impl RepairRouteRefusal {
                 production_side_limit: true,
             } => format!(
                 "no repair start offered: ripr has no complete repair packet for this {language} \
-                 finding ({reason}); a test change cannot clear that limit, so follow the Static \
-                 limitation guidance for this finding instead of adding a test"
+                 finding ({reason}); a test change cannot clear that limit, so check the changed \
+                 code by hand instead of adding a test (`ripr check --format human-full` prints \
+                 the Static limitation guidance)"
             ),
             Self::PreviewPacketNotComplete { language, reason, .. } if language == "Python" => {
                 format!(

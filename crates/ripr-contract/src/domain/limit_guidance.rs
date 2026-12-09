@@ -265,27 +265,25 @@ impl StaticLimitKind {
         }
         match self {
             StaticLimitKind::DynamicDispatch => {
-                "A test cannot clear this limit: it comes from the changed line's computed \
-                 call, whose target ripr cannot resolve statically. Check by hand that a test \
-                 pins the dispatched result for the key this change selects, or confirm it \
-                 with real mutation testing."
+                "Check by hand that a test pins the dispatched result for the key this change \
+                 selects, or confirm it with real mutation testing; a test cannot clear this \
+                 limit, because it comes from the changed line's computed call."
             }
             StaticLimitKind::Metaprogramming => {
-                "A test cannot clear this limit: it comes from the changed line's Proxy, \
-                 Reflect or property-definition code, whose runtime behavior ripr does not \
-                 infer. Check by hand that a test asserts on the behavior this line creates, \
-                 or confirm it with real mutation testing."
+                "Check by hand that a test asserts on the behavior this line creates, or \
+                 confirm it with real mutation testing; a test cannot clear this limit, \
+                 because it comes from the changed line's Proxy, Reflect or property-definition \
+                 code."
             }
             StaticLimitKind::MissingImportGraph => {
-                "A test cannot clear this limit: it comes from an import the changed \
-                 production line calls, and ripr does not follow production imports. Check by \
-                 hand that a test asserts on the effect of that call, or confirm it with real \
-                 mutation testing."
+                "Check by hand that a test asserts on the effect of that call, or confirm it \
+                 with real mutation testing; a test cannot clear this limit, because it comes \
+                 from an import the changed production line calls."
             }
             StaticLimitKind::DecoratorIndirection => {
-                "A test cannot clear this limit: it comes from a decorator on the changed \
-                 owner, which ripr does not resolve. Check by hand that a test asserts on the \
-                 decorated result, or confirm it with real mutation testing."
+                "Check by hand that a test asserts on the decorated result, or confirm it \
+                 with real mutation testing; a test cannot clear this limit, because it comes \
+                 from a decorator on the changed owner."
             }
             _ => self.next_step(),
         }
