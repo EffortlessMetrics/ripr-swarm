@@ -12239,8 +12239,6 @@ struct RowArrayScan {
     /// A `[(` row array beneath a call that may compute its elements, or an
     /// index such as `rows[(1, 2)]`.
     opaque: bool,
-    /// Groups still open at the end of the line.
-    unclosed: usize,
     /// The line ends inside an array opened beneath an opaque call
     /// (`check_all(&[`), so the rows on the next lines feed that call.
     opens_opaque_array: bool,
@@ -12321,7 +12319,6 @@ fn scan_row_arrays(line: &str) -> RowArrayScan {
             _ => {}
         }
     }
-    scan.unclosed = open.len();
     scan.opens_opaque_array = open.last().is_some_and(|(_, opener)| *opener == b'[')
         && open.iter().any(|(transparent, _)| !transparent);
     scan

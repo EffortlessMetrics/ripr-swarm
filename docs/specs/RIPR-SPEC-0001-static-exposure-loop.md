@@ -814,13 +814,13 @@ is neither credited nor dropped silently: when no owner input matches the
 boundary the changed boundary is unresolved, not a weak gap, because the call
 may forward the rows to the owner. A line with one dirty `[(` is rejected as a
 whole, and the abstain is conservative: a test whose rows truly miss the
-boundary also reads unresolved. A callee spelled with non-ASCII identifier characters (`café(10)`) is a call like any
-other. A builder call whose argument list is still open at the end of a line
+boundary also reads unresolved. A callee spelled with non-ASCII identifier
+characters (`café(10)`) is a call like any other. A builder call whose argument list is still open at the end of a line
 (`.amount(base` then `+ 10)`) is not read line by line: it leaves the changed
 boundary unresolved, not a weak gap, under the same condition as a deep line.
 That condition also holds when the owner is passed as a path
-(`rows.into_iter().all(score)`), whose rows no call argument shows. A nested continuation (`.amount(helper(` then
-`10))`) is a known limit: the line-at-a-time reader does not detect it. Below
+(`rows.into_iter().all(score)`), whose rows no call argument shows. A nested
+continuation (`.amount(helper(` then `10))`) is a known limit: the line-at-a-time reader does not detect it. Below
 the line itself, only a constructor or variant whose last path segment is
 UpperCamel (`Some(10)`, `Token::Num(5)`, `Case { n: 1 }`), `vec![..]`, or a
 bare tuple or array passes its contents through; a method call
