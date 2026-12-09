@@ -3101,7 +3101,7 @@ Readiness options:
                                         default and relative --out / --out-md paths. Defaults to the
                                         current directory, then walks up to the enclosing workspace or
                                         package, or the git top level; `--root .` pins this directory.
-                                        Input paths are read as typed from the current directory.
+                                        Other input paths are read as typed from the current directory.
   --gate-decision PATH                  Optional gate-decision JSON from `ripr gate evaluate`.
   --baseline-delta PATH                 Optional baseline-debt-delta JSON from `ripr baseline diff`.
   --recommendation-calibration PATH     Optional recommendation calibration JSON.
@@ -3109,7 +3109,8 @@ Readiness options:
   --waiver-aging PATH                   Optional waiver-aging JSON.
   --suppression-health PATH             Optional suppression-health JSON.
   --repo-config PATH                    Optional repo config summary JSON.
-  --previous-readiness PATH             Optional prior policy-readiness JSON.
+  --previous-readiness PATH             Optional prior policy-readiness JSON; a relative path resolves
+                                        against the root, like --out, so a rolling update reads the file it writes.
   --out PATH                            JSON output path. Defaults to target/ripr/reports/policy-readiness.json
                                         under the root; a relative path resolves against the root.
   --out-md PATH                         Markdown output path. Defaults to target/ripr/reports/policy-readiness.md
@@ -3358,7 +3359,7 @@ Readiness options:
                                         default and relative --out / --out-md paths. Defaults to the
                                         current directory, then walks up to the enclosing workspace or
                                         package, or the git top level; `--root .` pins this directory.
-                                        Input paths are read as typed from the current directory.
+                                        Other input paths are read as typed from the current directory.
   --gate-decision PATH                  Optional gate-decision JSON from `ripr gate evaluate`.
   --baseline-delta PATH                 Optional baseline-debt-delta JSON from `ripr baseline diff`.
   --recommendation-calibration PATH     Optional recommendation calibration JSON.
@@ -3366,7 +3367,8 @@ Readiness options:
   --waiver-aging PATH                   Optional waiver-aging JSON.
   --suppression-health PATH             Optional suppression-health JSON.
   --repo-config PATH                    Optional repo config summary JSON.
-  --previous-readiness PATH             Optional prior policy-readiness JSON.
+  --previous-readiness PATH             Optional prior policy-readiness JSON; a relative path resolves
+                                        against the root, like --out, so a rolling update reads the file it writes.
   --out PATH                            JSON output path. Defaults to target/ripr/reports/policy-readiness.json
                                         under the root; a relative path resolves against the root.
   --out-md PATH                         Markdown output path. Defaults to target/ripr/reports/policy-readiness.md
