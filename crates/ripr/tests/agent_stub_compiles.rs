@@ -1513,6 +1513,38 @@ fn kind_refusal_command(root: &Path, at: &str, kind: Option<&str>) -> Command {
     stub
 }
 
+/// The location and write selectors share the same refusal even when the
+/// checkout spells line breaks with two bytes.
+#[test]
+fn same_boundary_output_refuses_write_with_lf_and_crlf() -> Result<(), String> {
+    let fixture = "// pad\npub fn cap(x: u32) -> u32 {\n    if x > 120 { 120 } else { x }\n}\n";
+    for source in [fixture.to_string(), fixture.replace('\n', "\r\n")] {
+        let scratch = kind_refusal_crate(&source)?;
+        let mut stub = kind_refusal_command(&scratch.directory, "src/lib.rs:3", Some("predicate"));
+        stub.arg("--write");
+        let output = run_bounded(stub, &scratch.directory, "boundary", Duration::from_mins(2))?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let (envelope, prose) = split_refusal_envelope(&stdout, &stderr)?;
+        if output.status.code() != Some(3)
+            || envelope
+                .pointer("/refusal/kind")
+                .and_then(serde_json::Value::as_str)
+                != Some("same_boundary_output")
+            || envelope.get("state").and_then(serde_json::Value::as_str) != Some("refused")
+            || !prose.contains("same value")
+            || std::fs::read(scratch.directory.join("src/lib.rs")).map_err(|e| e.to_string())?
+                != source.as_bytes()
+        {
+            return Err(format!(
+                "unexpected boundary write result: {} {envelope} {prose}",
+                output.status
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// #7390: under `--json` a not-found refusal puts the typed `rust_test_stub`
 /// `state: "refused"` envelope (pretty-printed) on stdout and the prose
 /// refusal line on stderr. Returns the parsed envelope and the prose.

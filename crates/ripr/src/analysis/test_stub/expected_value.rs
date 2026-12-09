@@ -5,7 +5,8 @@
 //! select, the `expected` fill-in's label names that constant, and for a
 //! relational boundary also the constant the owner returns with the changed
 //! operator's neighbor (`>` as `>=`). The stub never writes either as the
-//! expected value: the changed code may be the bug, so which one is intended
+//! expected value. If both operators give the same known result the producer
+//! refuses this input; otherwise the changed code may be the bug, so which one is intended
 //! stays the developer's choice, and the stub still stops at that `todo!()`.
 //!
 //! The evaluation is deliberately small and fail-closed. The owner has no
@@ -69,6 +70,19 @@ pub(super) struct ExpectedHint {
     pub(super) neighbor: Option<(&'static str, String)>,
 }
 
+impl ExpectedHint {
+    /// Equality is established only when both evaluations yield a value.
+    /// Integer spellings can differ between a derived input and a literal.
+    pub(super) fn same_boundary_output(&self) -> bool {
+        self.neighbor.as_ref().is_some_and(|(_, value)| {
+            self.changed == *value
+                || parse_integer(&self.changed)
+                    .zip(parse_integer(value))
+                    .is_some_and(|(changed, neighbor)| changed == neighbor)
+        })
+    }
+}
+
 /// What a statement does to the walk.
 enum Flow {
     /// The owner returns this constant.
@@ -90,6 +104,16 @@ pub(super) fn expected_value(
     if signature.receiver.is_some() || signature.has_type_generics || signature.is_async {
         return None;
     }
+    // Predicate seams are measured in the same CRLF/BOM-normalized source
+    // as the index. Keep placement in file bytes, but look up the comparison
+    // in the coordinate space that produced its offset.
+    let indexed;
+    let source = if seam.kind() == super::SeamKind::PredicateBoundary {
+        indexed = crate::analysis::facts::rust_source_text(source.as_bytes());
+        indexed.text.as_ref()
+    } else {
+        source
+    };
     let parse = parse_clean_source_file(source)?;
     let file = parse.tree();
     let offset = TextSize::try_from(seam.byte_offset()).ok()?;

@@ -1331,6 +1331,9 @@ pub(super) fn hidden_stub_route_findings<'a>(triage: &HumanTriage<'a>) -> Vec<&'
 /// route or recovery it omits that clause. Either way the reader is never
 /// pointed at a command that would refuse.
 fn hand_written_test_step(finding: &Finding, stub_refusal: &str, no_route: bool) -> String {
+    if stub_refusal == TestStubRefusal::SameBoundaryOutput.reason() {
+        return "Inspect the intended behavior. Add a test if you find an input or observable side effect that distinguishes the change.\n".to_string();
+    }
     let shape = match finding.probe.family {
         // The changed field sits in a value the owner does not return
         // directly (an `Err` payload, a wrapper), so it cannot be read off

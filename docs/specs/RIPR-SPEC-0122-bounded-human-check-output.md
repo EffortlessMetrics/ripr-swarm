@@ -599,7 +599,10 @@ no ordering operator; the true and false sides for a condition with no
 comparison. String literal contents are ignored, and an angle bracket left
 after removing `=>`, `->`, `<<` and `>>` (an ordering operator, a generic
 argument or a mixed predicate) keeps the limit wording (#14349). A refusal that already names the existing test to
-strengthen (the weak-assertion pointer) gets no such line. When several seams
+strengthen (the weak-assertion pointer) gets no such line. When the proposed
+boundary input has the same known return value under both comparison operators,
+the guidance asks the reader to inspect the intended behavior and look for a
+distinguishing input or observable side effect before adding a test. When several seams
 share the line and exactly one is the finding's changed expression, the block
 prints the stub command for that seam (`--seam-id`) instead of listing the
 others, so every printed `ripr agent stub` command produces a stub. When the

@@ -134,6 +134,7 @@ pub(crate) struct RustTestStub {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum TestStubRefusal {
     NotAGap,
+    SameBoundaryOutput,
     CrossLanguage,
     NotRustSource,
     ObserverRequired,
@@ -159,6 +160,7 @@ impl TestStubRefusal {
     pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::NotAGap => "not_a_gap",
+            Self::SameBoundaryOutput => "same_boundary_output",
             Self::CrossLanguage => "cross_language_target",
             Self::NotRustSource => "not_rust_source",
             Self::ObserverRequired => "observer_required",
@@ -184,6 +186,9 @@ impl TestStubRefusal {
     pub(crate) fn reason(self) -> &'static str {
         match self {
             Self::NotAGap => "the seam is not a reported gap",
+            Self::SameBoundaryOutput => {
+                "the proposed boundary input returns the same value with both comparison operators, so asserting on that return value cannot distinguish them"
+            }
             Self::CrossLanguage => "the test target is in another language",
             Self::NotRustSource => "the owner is not a Rust source file",
             Self::ObserverRequired => {
@@ -602,6 +607,16 @@ fn scope_contains_test_fn(scope: &StubScope<'_>, rendered: &str, name: &str) -> 
     let Some(parse) = parse_clean_source_file(scope.parse_unit) else {
         return false;
     };
+    let expected = normalize_test_fn_text(rendered);
+    // A previous ripr wrote the unconditional prompt for this same test.
+    // Match that complete rendering too so --write preserves an existing stub.
+    let previous = expected.contains(CONDITIONAL_PREDICATE_HINT).then(|| {
+        expected.replacen(
+            CONDITIONAL_PREDICATE_HINT,
+            " before the predicate change",
+            1,
+        )
+    });
     parse
         .tree()
         .syntax()
@@ -616,10 +631,11 @@ fn scope_contains_test_fn(scope: &StubScope<'_>, rendered: &str, name: &str) -> 
             let end = usize::from(range.end());
             // The whole fn item — attributes, signature, and body — sits inside
             // the uniqueness scope.
-            start >= scope.range.start
-                && end <= scope.range.end
-                && normalize_test_fn_text(&function.syntax().text().to_string())
-                    == normalize_test_fn_text(rendered)
+            if start < scope.range.start || end > scope.range.end {
+                return false;
+            }
+            let actual = normalize_test_fn_text(&function.syntax().text().to_string());
+            actual == expected || previous.as_ref() == Some(&actual)
         })
 }
 
@@ -1307,6 +1323,13 @@ fn stub_body(
                     )
                 })
                 .flatten();
+            if seam.kind() == SeamKind::PredicateBoundary
+                && value_hint
+                    .as_ref()
+                    .is_some_and(expected_value::ExpectedHint::same_boundary_output)
+            {
+                return Err(TestStubRefusal::SameBoundaryOutput);
+            }
             let hint = if !derived_inputs.is_empty() {
                 format!(" for {}", inputs_text(&written_inputs))
             } else if value_hint.is_some()
@@ -2237,12 +2260,14 @@ fn chosen_inputs_text(inputs: &[String]) -> String {
     }
 }
 
-/// A predicate change alters which branch the written inputs reach, so the
-/// value the developer writes is the one the code returned before the change.
-/// The label says so instead of letting it read as the changed code's result.
+const CONDITIONAL_PREDICATE_HINT: &str =
+    " (use the pre-change result if modifying an existing predicate)";
+
+/// A location selector can name either a new predicate or an edit to an existing
+/// one. The previous result is a reference only for the latter.
 fn before_predicate_change(seam: &RepoSeam, hint: String) -> String {
     if seam.kind() == SeamKind::PredicateBoundary {
-        format!("{hint} before the predicate change")
+        format!("{hint}{CONDITIONAL_PREDICATE_HINT}")
     } else {
         hint
     }
