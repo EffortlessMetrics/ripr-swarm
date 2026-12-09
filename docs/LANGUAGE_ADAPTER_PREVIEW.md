@@ -119,6 +119,13 @@ canonical gap, missing discriminator, test target, verify command, stop
 conditions, bounded agent packet, and before/after receipt. It does not promote
 other Python evidence, generated CI, gates, badges, baselines, or RIPR Zero.
 
+The Python verify command names `.venv/bin/python` (or `venv/bin/python`) when
+the project root has that virtual environment, and `python` otherwise. The
+choice comes from files in the repository, never from the `PATH` of the
+machine that ran the analysis, so the command is the same on every host. If
+your shell has no `python` command, see
+[Troubleshooting](TROUBLESHOOTING.md#python-command-not-found-from-a-python-verify-command).
+
 Exposure classes keep RIPR's conservative vocabulary: `exposed`,
 `weakly_exposed`, `reachable_unrevealed`, `no_static_path`,
 `infection_unknown`, `propagation_unknown`, and `static_unknown`.

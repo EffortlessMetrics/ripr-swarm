@@ -313,6 +313,31 @@ exists, but this run has no finding anywhere in it
   a comment or test code does. When the analysis was incomplete, the message
   says so instead, because the file may not have been analyzed at all.
 
+## A printed command does not run
+
+### `python: command not found` from a Python verify command
+
+The verify command `ripr check` prints for a Python finding starts with
+`python -m pytest` or `python -m unittest`. On a host that has `python3` but
+no `python` on `PATH` (a plain Debian, Ubuntu or macOS shell outside a virtual
+environment), the shell stops with `python: command not found`.
+
+- If the project has a virtual environment, activate it and run the command
+  again: an active environment provides `python`. When the environment is a
+  `.venv` or `venv` directory at the project root, `ripr check` on Linux and
+  macOS already prints the command with `.venv/bin/python`, which needs no
+  activation.
+- Otherwise run the same command once with `python3` in place of `python`.
+- `ripr doctor` tells you which case you are in: its pytest line reports
+  whether `python -m pytest` can run on this host.
+
+The command spells the interpreter `python` on every host on purpose. `ripr`
+does not look at your `PATH` when it analyzes code, so the same repository
+gives the same command, in the output and in the saved reports, on a laptop,
+in CI and on Windows, where `python3` is usually not a command. The confidence
+printed beside the command says how sure `ripr` is that it names the right
+test from the right directory; it does not say the interpreter is installed.
+
 ## The editor shows nothing
 
 Run `ripr: Show Status` in VS Code, save the file and use the refresh action.
