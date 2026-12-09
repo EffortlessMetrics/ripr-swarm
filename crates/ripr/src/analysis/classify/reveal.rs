@@ -819,6 +819,21 @@ fn field_collection_observer_confirms(
             owner_fed: &owner_fed,
             body_cache: std::cell::RefCell::new(std::collections::BTreeMap::new()),
         };
+        if let Some([left, right]) = assertion_comparison_operands(&assertion.text) {
+            let owner_side = |side: &str| {
+                super::propagation_witness::whole_collection_read(side, path).is_some_and(|read| {
+                    owner_fed.get(read.binding.as_str()) == Some(&read.getter.as_deref())
+                })
+            };
+            let other = match (owner_side(left), owner_side(right)) {
+                (true, false) => Some(right),
+                (false, true) => Some(left),
+                _ => None,
+            };
+            if other.is_some_and(|operand| !independence.compared_operand_independent(operand)) {
+                return false;
+            }
+        }
         if reads
             .iter()
             .filter(|read| !owner_fed.contains_key(read.binding.as_str()))
@@ -1379,6 +1394,21 @@ fn twin_tokens(text: &str) -> Vec<(usize, usize)> {
 }
 
 impl TwinIndependence<'_> {
+    /// Whole-field equality can hide the owner in a helper result or a local
+    /// initialized from it. Keep literal-only comparisons (including slices)
+    /// on the existing path; judge calls and their local arguments transitively.
+    fn compared_operand_independent(&self, operand: &str) -> bool {
+        let masked = mask_comments_and_strings(operand);
+        let needs_resolution = twin_tokens(&masked).into_iter().any(|(from, to)| {
+            let name = &masked[from..to];
+            masked[to..].trim_start().starts_with('(')
+                || (twin_macro_call(&masked, to) && !twin_std_macro(name))
+                || (!twin_path_step(masked[..from].trim_end()) && self.is_local(name))
+        });
+        let value = operand.trim().strip_prefix('&').unwrap_or(operand).trim();
+        !needs_resolution || self.rhs_independent(value, 0)
+    }
+
     /// Whether `binding`, as declared and rewritten before the read, is built
     /// only from values ripr can show are independent of the owner. A pattern
     /// binding, a `&mut` escape to an unresolved call, an owner call on the

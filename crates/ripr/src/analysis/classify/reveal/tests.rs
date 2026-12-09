@@ -8622,6 +8622,58 @@ fn a_macro_or_receiver_named_with_a_multibyte_mark_fails_closed() {
     ));
 }
 
+#[test]
+fn whole_field_compares_helpers_in_both_operand_orders() {
+    for (setup, other, expected) in [
+        ("", "make_bag(20).items", false),
+        ("", "unresolved(20)", false),
+        ("let d = make_bag(20).items;", "d", false),
+        ("", "vec![20]", true),
+        ("", "[20]", true),
+        ("let d = vec![20];", "d", true),
+        ("", "expected().items", true),
+    ] {
+        for (left, right) in [("c.items", other), (other, "c.items")] {
+            let assertion = format!("assert_eq!({left}, {right});");
+            let body =
+                format!("fn t() {{\nlet mut c = Bag::new();\nc.add(20);\n{setup}\n{assertion}\n}}");
+            let test = TestSummary {
+                start_line: 1,
+                ..test_with_body_assertions(
+                    "t",
+                    &body,
+                    vec![OracleFact {
+                        line: 5,
+                        ..oracle(&assertion, OracleKind::ExactValue, OracleStrength::Strong)
+                    }],
+                )
+            };
+            let bodies = |name: &str| {
+                TWIN_LIB
+                    .iter()
+                    .filter(|(known, _)| *known == name)
+                    .map(|(_, body)| (*body).to_owned())
+                    .collect()
+            };
+            assert_eq!(
+                field_collection_observer_confirms(
+                    "items",
+                    false,
+                    true,
+                    None,
+                    OwnerCall::from_symbol("src/lib.rs::impl Bag::add"),
+                    &test,
+                    &test.assertions[0],
+                    &|_, _, _| false,
+                    &bodies,
+                ),
+                expected,
+                "{setup} {assertion}"
+            );
+        }
+    }
+}
+
 /// #18003: judge whether `binding` is independent of the owner `add` at the
 /// last line of a test body, with `lib` standing for the crate's functions.
 fn twin_independent(lines: &str, binding: &str, lib: &[(&str, &str)], fed: &[&str]) -> bool {

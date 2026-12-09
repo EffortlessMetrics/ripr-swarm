@@ -184,7 +184,9 @@ of an argument (`10 + 10` against `20`) read as different and keep the
 credit; chained sides refuse whatever their arguments. The owner call is
 found as a
 `binding.owner(..)` statement by method name only, so a twin cannot be shown
-fed when it is built any other way. Fail closed (#18003): when one compared
+fed when it is built any other way. For whole-field equality, an inline helper result or a local
+initialized from the result’s field must also be independent of the owner.
+Both operand orders use the same rule (#18413). Fail closed (#18003): when one compared
 side is owner-fed and the other side is a binding that is not, the comparison
 refuses and the credit is withheld unless ripr can show that other side
 independent of the owner. The binding is judged by its live `let` and by any

@@ -1,0 +1,20 @@
+{
+  "id": "rust_field_collection_inline_helper",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/rust_field_collection_inline_helper",
+  "vector": "a_comparison_against_the_same_owner_through_an_inline_helper",
+  "probe_family": "side_effect",
+  "assertions": [
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "must_not_report_clean"
+    }
+  ]
+}
