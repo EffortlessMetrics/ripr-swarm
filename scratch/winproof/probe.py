@@ -92,7 +92,7 @@ def paths(ripr, work, env, expect):
     for label, args, cwd in (("json-abs", [absf], repo), ("json-subdir", ["lib.rs"], src)):
         rc, so, se, _ = run([ripr] + b + ["--format", "json"] + args, cwd, env)
         try:
-            files = sorted({f["probe"]["file"].replace("\\", "/") for f in json.loads(so)["findings"]})
+            files = sorted({f["probe"]["file"].replace("\\", "/").removeprefix("./") for f in json.loads(so)["findings"]})
         except Exception as ex:
             files = "NOJSON %s" % str(ex)[:80]
         ok = files == ["src/lib.rs"]
