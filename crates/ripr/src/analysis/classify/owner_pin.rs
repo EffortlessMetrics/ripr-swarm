@@ -3647,17 +3647,18 @@ fn source_may_declare_file_module(source: &str) -> bool {
 
 /// How many `mod name;` spellings `source` holds lexically (comments and
 /// strings masked), whether or not the module index parsed them. A name
-/// spelled `$name` or `r#name` counts.
+/// spelled `$name`, `$ name` or `r#name` counts.
 fn lexical_file_module_count(source: &str) -> usize {
     let masked = mask_comments_and_strings(source);
     whole_word_offsets(&masked, "mod")
         .into_iter()
         .filter(|offset| {
             masked.get(offset + "mod".len()..).is_some_and(|rest| {
-                rest.trim_start()
-                    .trim_start_matches(|ch: char| {
-                        ch.is_alphanumeric() || ch == '_' || ch == '#' || ch == '$'
-                    })
+                let rest = rest.trim_start();
+                // A macro metavariable may put trivia between `$` and its
+                // name (`mod $ module;`), which Rust accepts.
+                let rest = rest.strip_prefix('$').map_or(rest, str::trim_start);
+                rest.trim_start_matches(|ch: char| ch.is_alphanumeric() || ch == '_' || ch == '#')
                     .trim_start()
                     .starts_with(';')
             })

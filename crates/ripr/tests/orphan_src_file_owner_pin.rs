@@ -115,6 +115,14 @@ fn a_mounted_or_unreadably_mounted_file_stays_conservative() -> Result<(), Strin
             "macro_rules! m { () => { mod zz; } }\nm!();\n",
         ),
         (
+            "metavariable mod",
+            "macro_rules! m { ($module:ident) => { mod $module; } }\nm!(zz);\n",
+        ),
+        (
+            "spaced metavariable mod",
+            "macro_rules! m { ($module:ident) => { mod $ module; } }\nm!(zz);\n",
+        ),
+        (
             "cfg_if mod",
             "cfg_if::cfg_if! { if #[cfg(unix)] { mod zz; } else { } }\n",
         ),
