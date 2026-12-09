@@ -283,6 +283,9 @@ ripr-server-v<VERSION>-aarch64-apple-darwin.tar.gz
 ripr-server-v<VERSION>-<target>.(zip|tar.gz).sha256   (one bare-digest sidecar per archive)
 ```
 
+Releases up to `v0.10.0` name the combined checksum file `checksums.txt`
+instead of `SHA256SUMS`.
+
 Then download the archive for the current platform, verify the SHA-256 from the
 manifest or sidecar checksum, extract it, and run:
 
