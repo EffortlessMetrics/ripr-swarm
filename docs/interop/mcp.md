@@ -802,9 +802,9 @@ oracle kind and strength, the nonnegative `related_tests_total` before the
 retained-row cap (the first eight rows in producer order, as in check JSON),
 the producer's `evidence` lines without the per-test lines of rows the cap
 omits, with `evidence_omitted` counting the dropped lines, and typed
-limitation states for anything the producer did not establish. The readiness block reports the committed
-producer repair-readiness facts (candidate actionability, an established
-discriminator, and a strong directly-related test fix site on a test
+limitation states for anything the producer did not establish. The readiness
+block reports the committed producer repair-readiness facts (candidate
+actionability, an established discriminator, and a strong directly-related test fix site on a test
 surface; for a weakly exposed item that names its missing discriminator, the
 weak directly-related test the repair targets; the new test goes beside it
 and the edit cage keeps it byte-identical) with the typed first-failing-gate reason when not ready — this
