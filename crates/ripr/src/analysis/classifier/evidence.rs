@@ -1829,9 +1829,14 @@ impl ClassifiedProbeEvidence {
                     })
                 },
                 effect_state_carried: &|test, assertion| {
-                    effect_carrier
-                        .as_ref()
-                        .is_none_or(|carrier| carrier.admits(test, assertion))
+                    effect_carrier.as_ref().is_none_or(|carrier| {
+                        carrier.admits_with_local_helpers(
+                            test,
+                            assertion,
+                            context.index,
+                            pin_syntax,
+                        )
+                    })
                 },
                 setter_writes_field: &|impl_type, setter, field| {
                     setter_plainly_writes(context.index, impl_type, setter, field)

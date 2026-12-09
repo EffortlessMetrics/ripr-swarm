@@ -957,6 +957,23 @@ impl EffectStateCarrier {
         cached
     }
 
+    pub(in crate::analysis) fn admits_with_local_helpers(
+        &self,
+        test: &TestSummary,
+        assertion: &OracleFact,
+        index: &RustIndex,
+        syntax: &super::owner_pin::OwnerPinSyntax,
+    ) -> bool {
+        self.admits(test, assertion)
+            && !super::literal_assertion::compares_constant_helper_receipt(
+                test,
+                assertion,
+                &self.self_ty,
+                index,
+                syntax,
+            )
+    }
+
     /// Whether `assertion` may observe the written state. Only a whole-object
     /// equality is ever refused.
     pub(in crate::analysis) fn admits(&self, test: &TestSummary, assertion: &OracleFact) -> bool {

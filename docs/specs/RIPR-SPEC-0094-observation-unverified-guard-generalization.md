@@ -418,6 +418,15 @@ is decided by its arguments; any other free or module-path call
 (`setup()`, `fixtures::stocked()`, or an associated function of a non-std
 type such as `TestBed::with_inventory()`) may return the receiver and carries.
 
+A whole-record equality directly following an immutable `let actual = finish(..);`
+can rule out a carrier when the same-file helper's entire body constructs a
+record of literal fields and the other compared operand constructs the same
+record from literals. The record must resolve to a declaration with derived
+value equality. The helper takes no arguments or one bare receiver-type value.
+A state-dependent result or expected operand, an intervening write, custom
+equality, or unresolved call leaves the existing carrier reading in effect
+(#18454).
+
 State can also reach a non-reading observer through a later test action. When
 the test calls a `&mut self` method of the self type, other than the owner,
 that reads a written field (`inv.reorder()` turning `low_stock` into log

@@ -1,0 +1,5 @@
+[[extend]]
+id = "RIPR-SPEC-0094"
+code = ["crates/ripr/src/analysis/classify/literal_assertion/constant_receipt.rs"]
+tests = ["crates/ripr/src/analysis/classify/effect_carrier/tests.rs::constant_helper_equality_requires_two_fixed_receipts_at_the_assertion"]
+fixtures = ["fixtures/rust_constant_helper_receipt"]
