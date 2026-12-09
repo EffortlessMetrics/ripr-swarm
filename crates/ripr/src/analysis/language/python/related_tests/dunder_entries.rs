@@ -189,13 +189,15 @@ type SharedClassMethods = (
     std::sync::Arc<Vec<String>>,
 );
 
+/// [`SharedClassMethods`] while a class's methods are still being collected.
+type ClassMethodFacts = (Vec<String>, bool, Vec<String>);
+
 /// Fills [`PythonClassFacts`] on each method owner from the owners that share
 /// its file and class.
 pub(in crate::analysis::language::python) fn apply_class_facts(owners: &mut [PythonOwner]) {
     // Keyed by (file, class): a linear search per owner made this pass
     // methods x classes on large workspaces (#10735).
-    let mut grouped: HashMap<(&std::path::Path, &str), (Vec<String>, bool, Vec<String>)> =
-        HashMap::new();
+    let mut grouped: HashMap<(&std::path::Path, &str), ClassMethodFacts> = HashMap::new();
     for owner in owners.iter() {
         if owner.class_path.is_empty()
             || !matches!(
