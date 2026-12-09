@@ -1,0 +1,9 @@
+diff --git a/src/version.py b/src/version.py
+--- a/src/version.py
++++ b/src/version.py
+@@ -7,4 +7,4 @@
+         return (self.patch, self.pre) == (other.patch, other.pre)
+ 
+     def bump_pre(self, token):
+-        return Version(self.patch, "1")
++        return Version(self.patch, "2")

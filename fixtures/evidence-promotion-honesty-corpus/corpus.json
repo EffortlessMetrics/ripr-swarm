@@ -7246,6 +7246,34 @@
       ]
     },
     {
+      "id": "python_receiver_rebound_by_tuple_target",
+      "language": "python",
+      "tier": "pure",
+      "source_fixture": "fixtures/python_receiver_rebound_by_tuple_target",
+      "vector": "receiver_rebound_by_tuple_target_is_not_bound_once",
+      "probe_family": "return_value",
+      "assertions": [
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_not_report_clean"},
+        {"type": "must_not_promote"},
+        {"type": "expected_class", "class": "weakly_exposed"}
+      ]
+    },
+    {
+      "id": "python_receiver_tuple_value_keeps_binding",
+      "language": "python",
+      "tier": "pure",
+      "source_fixture": "fixtures/python_receiver_tuple_value_keeps_binding",
+      "vector": "receiver_in_a_tuple_value_keeps_its_one_binding",
+      "control": "must_stay_exposed",
+      "probe_family": "return_value",
+      "assertions": [
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_promote"},
+        {"type": "expected_class", "class": "exposed"}
+      ]
+    },
+    {
       "id": "python_guarded_write_receiver_rebound",
       "language": "python",
       "tier": "pure",

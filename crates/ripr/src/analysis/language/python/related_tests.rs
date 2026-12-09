@@ -2527,7 +2527,7 @@ pub(super) fn local_binding_calls_owner(test: &PythonTest, owner: &PythonOwner) 
         return false;
     };
     // Guard E: the bound local is called, and assigned exactly once.
-    contains_call_name(body, &local_var) && assignment_count(body, &local_var) == 1
+    contains_call_name(body, &local_var) && bound_exactly_once(body, &local_var)
 }
 
 /// Given the byte index of a `Class(` construction, returns the single local
@@ -2580,6 +2580,18 @@ fn assignment_count(body_text: &str, name: &str) -> usize {
             rest.starts_with('=') && !rest.starts_with("==")
         })
         .count()
+}
+
+/// Whether `name` has exactly one binding in the test body: one plain
+/// `name = ...` line and no second binding of any other form. The line count
+/// alone reads only lines that start with `name =`, so a tuple target
+/// (`v, old = old, v`), a chained target (`w = v = other`), a starred target
+/// (`*rest, v = items`), a second statement after `;` and an annotated
+/// assignment rebound the name unseen and the local still read as bound to
+/// its first value (#17878). The parsed scope answers those forms; a tuple
+/// value, a subscript index and a call argument never bind the name.
+fn bound_exactly_once(body_text: &str, name: &str) -> bool {
+    assignment_count(body_text, name) == 1 && !parsed_receiver_rebound(body_text, name)
 }
 
 fn import_alias_calls_owner(test: &PythonTest, owner: &PythonOwner) -> bool {
@@ -2724,7 +2736,7 @@ pub(super) fn owner_result_locals(
             && is_whole_call
             && !python_text_hides_code(body, start + (line.len() - line.trim_start().len()))
             && bracket_depth_at(body, start) == 0
-            && assignment_count(body, target) == 1
+            && bound_exactly_once(body, target)
             && !binds_other_than_assignment(test, target)
             && !test.fixtures.iter().any(|fixture| fixture == target)
         {
@@ -4123,7 +4135,7 @@ pub(super) fn body_calls_method_on_owner_bound_receiver(
     // assignment of the bound local) then a method call on that local.
     if constructions.len() == 1
         && let Some(var) = binding_target_for_construction(body, constructions[0])
-        && assignment_count(body, &var) == 1
+        && bound_exactly_once(body, &var)
         && contains_attribute_call(body, &var, method)
     {
         return true;
@@ -4155,7 +4167,7 @@ pub(super) fn owner_method_bound_locals(
             .collect();
         if constructions.len() == 1
             && let Some(var) = binding_target_for_construction(body, constructions[0])
-            && assignment_count(body, &var) == 1
+            && bound_exactly_once(body, &var)
             && !binds_other_than_assignment(test, &var)
             && contains_attribute_call(body, &var, method)
             && !locals.contains(&var)
