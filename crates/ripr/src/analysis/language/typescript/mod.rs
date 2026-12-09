@@ -157,6 +157,7 @@ mod nested_owner_call;
 #[cfg(test)]
 mod new_declaration_tests;
 mod nullish_chain_guard;
+mod object_member_replacement;
 mod object_rows;
 pub(crate) use nested_owner_call::{NestedOwnerIdentity, nested_owner_call};
 mod oracle;

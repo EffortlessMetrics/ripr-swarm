@@ -1,0 +1,11 @@
+diff --git a/src/m.ts b/src/m.ts
+index 7989817..8226e16 100644
+--- a/src/m.ts
++++ b/src/m.ts
+@@ -1,5 +1,5 @@
+ export const api = {
+   rate(region: string): number {
+-    return 20;
++    return 21;
+   },
+ };
