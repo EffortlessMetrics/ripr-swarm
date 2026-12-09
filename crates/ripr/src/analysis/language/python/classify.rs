@@ -1647,9 +1647,13 @@ fn classify_change_for_owner_inner<'a>(
     // test passes. An activation gap read off them (no example enters the
     // guard or sits on the boundary) abstains as `property_based_test` instead
     // of a weak finding that prescribes an input the strategy may already
-    // generate.
+    // generate. A chained-receiver gap is about what the assertion reads, not
+    // which inputs run, so it stays.
     let example_rows_limit = (static_limit.is_none()
-        && (boundary_gap.is_some() || guarded_arm_gap.is_some()))
+        && (boundary_gap.is_some()
+            || guarded_arm_gap
+                .as_ref()
+                .is_some_and(|gap| !gap.chained_receiver)))
     .then(|| example_rows_leave_generated_inputs_open(&related_candidates))
     .flatten();
     let (static_limit, boundary_gap, guarded_arm_gap) = match example_rows_limit {
