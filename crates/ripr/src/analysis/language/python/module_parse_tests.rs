@@ -135,3 +135,47 @@ fn a_full_memo_is_cleared_and_reparses() -> Check {
     }
     Ok(())
 }
+
+/// A comment-only module of exactly `bytes` bytes: cheap to parse at any size.
+fn comment_module(bytes: usize) -> String {
+    let mut text = "#".repeat(bytes.saturating_sub(1));
+    text.push('\n');
+    text
+}
+
+#[test]
+fn a_memo_over_its_byte_budget_is_cleared_and_reparses() -> Check {
+    let first = "FIRST_BYTES = 1\n";
+    parse_module_result(Path::new("m.py"), first)?;
+    // Two texts that fit the per-text cap but together pass the byte budget.
+    let big_a = comment_module(MEMO_TEXT_BYTES);
+    let big_b = format!("{}#\n", comment_module(MEMO_TEXT_BYTES - 2));
+    if big_a.len() + big_b.len() + first.len() <= MEMO_SOURCE_BYTES {
+        return Err("the fill texts do not pass the byte budget".to_string());
+    }
+    parse_module_result(Path::new("a.py"), &big_a)?;
+    parse_module_result(Path::new("b.py"), &big_b)?;
+    let parses = parses_during(|| parse_module_result(Path::new("m.py"), first).map(|_| ()))?;
+    if parses != 1 {
+        return Err(format!(
+            "a text cleared by the byte budget ran {parses} parses, expected 1"
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_text_over_the_per_text_cap_bypasses_the_memo() -> Check {
+    let huge = comment_module(MEMO_TEXT_BYTES + 1);
+    let parses = parses_during(|| {
+        parse_module_result(Path::new("huge.py"), &huge)?;
+        parse_module_result(Path::new("huge.py"), &huge)?;
+        Ok(())
+    })?;
+    if parses != 2 {
+        return Err(format!(
+            "an over-cap text asked twice ran {parses} parses, expected 2"
+        ));
+    }
+    Ok(())
+}

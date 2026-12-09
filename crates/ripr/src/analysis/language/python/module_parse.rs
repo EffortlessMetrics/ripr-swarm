@@ -1,8 +1,9 @@
 //! Per-thread memo of Python module parses (#17677).
 //!
 //! Classification asks the same module text one question per (seam, related
-//! test, oracle), and each question parsed the whole file again: a five-gap
-//! `ripr check` over two small files ran 123 full parses. The memo keeps the
+//! test, oracle), and each question parsed the whole file again: a
+//! five-function diff over two small files ran 123 full parses in one
+//! `ripr check`. The memo keeps the
 //! parse result keyed by the full source text (equality, never a hash alone),
 //! so a hit is exactly what a fresh parse would return. `rustpython_parser`
 //! trees are immutable once built and the parse result does not depend on the
@@ -15,7 +16,10 @@
 //! It is cleared, not evicted entry by entry, when it would exceed its entry
 //! or source-byte budget. A tree takes about seven times its source bytes
 //! (measured on CPython's `argparse.py`, `typing.py` and `json/decoder.py`),
-//! so a full memo holds about 32 MiB of trees per thread.
+//! so a full memo holds about 2 MiB of keys and 14 MiB of trees per thread.
+//! Long-lived threads (each rayon worker, the editor analysis thread) keep
+//! theirs between runs, so the process-wide ceiling is that times the number
+//! of threads that parse Python.
 
 use super::parse_budget::nesting_budget_reason;
 use rustpython_parser::{Mode, ast::Mod, parse};
@@ -32,10 +36,10 @@ pub(super) type SharedModuleParse = Result<Rc<Mod>, String>;
 const MEMO_ENTRIES: usize = 256;
 
 /// Most source bytes the memo keys hold on one thread before it is cleared.
-const MEMO_SOURCE_BYTES: usize = 4 * 1024 * 1024;
+const MEMO_SOURCE_BYTES: usize = 2 * 1024 * 1024;
 
 /// Texts larger than this bypass the memo (parsed on every call).
-const MEMO_TEXT_BYTES: usize = 2 * 1024 * 1024;
+const MEMO_TEXT_BYTES: usize = 1024 * 1024;
 
 #[derive(Default)]
 struct ModuleParseMemo {
