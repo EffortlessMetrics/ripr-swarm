@@ -5771,7 +5771,7 @@ impl UnextractedTestFinder<'_> {
     /// run partial. A runner import, a global `test`, a member callee
     /// (`test.each`), a titled call and a name a parameter rebinds all keep
     /// the disclosure. Residual: a relative module that re-exports a runner's
-    /// `test` and is called without a title (node:test allows it) is not
+    /// `test` and is called without a title (node:test and AVA allow it) is not
     /// disclosed; reading that module would make the verdict depend on
     /// another file's bytes, which the per-file fact cache forbids.
     fn title_less_call_of_local_helper(&self, call: &oxc_ast::ast::CallExpression<'_>) -> bool {

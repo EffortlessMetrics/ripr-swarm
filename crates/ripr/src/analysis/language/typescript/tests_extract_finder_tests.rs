@@ -238,7 +238,8 @@ fn title_less_call_of_a_relatively_imported_helper_is_not_a_partial_extraction_g
     for source in [
         "import { assert, any } from '../../src'\nimport { test } from '..'\n\ntest<any>((x) => {\n  assert(x, any())\n  return x\n})\n",
         "import { test } from '../helpers'\ntest(function (x: number) { return x })\n",
-        "import check from './check'\ncheck((x: number) => x)\nimport { it } from './local'\nit(() => 1)\n",
+        "import test from './check'\ntest((x: number) => x)\n",
+        "const { it } = require('./local')\nit(() => 1)\n",
     ] {
         let tests = extract_tests(file, source);
         assert!(tests.is_empty(), "no runner test is registered: {tests:?}");
@@ -261,6 +262,12 @@ fn title_less_runner_or_titled_helper_calls_stay_partial_extraction_gaps() {
         "import { test } from 'node:test'\ntest(() => {\n  return 1\n})\n",
         // Titled call of the relative helper inside an unwalked loop.
         "import { test } from '..'\nfor (const r of rows) {\n  test('row', () => {})\n}\n",
+        // A namespace import binds a module object, not the helper.
+        "import * as test from './h'\ntest(() => {\n  return 1\n})\n",
+        // A parameter rebinds the relatively imported name.
+        "import { test } from './h'\nfor (const r of rows) {\n  ((test) => test(() => 1))(r)\n}\n",
+        // An unresolved path alias is not provably relative.
+        "import { test } from '~/helpers'\ntest(() => {\n  return 1\n})\n",
     ] {
         let tests = extract_tests(file, source);
         assert!(
