@@ -2105,8 +2105,10 @@ golden fixtures/rust_test_written_expected_file_bound/expected human-full.txt hu
 golden fixtures/rust_tolerance_assertion_macro_limitation/expected human.txt
 golden fixtures/rust_tolerance_ne_assertion_macro_limitation/expected human.txt
 golden fixtures/rust_trait_default_import/expected human-full.txt human.txt
+golden fixtures/rust_trait_default_kept_by_receiver/expected human-full.txt human.txt
 golden fixtures/rust_trait_default_overridden/expected human-full.txt human.txt
 golden fixtures/rust_trait_default_shadow/expected human-full.txt human.txt
+golden fixtures/rust_trait_default_test_double_override/expected human-full.txt human.txt
 golden fixtures/rust_trait_impl_import/expected human-full.txt human.txt
 golden fixtures/rust_trait_impl_shadow/expected human-full.txt human.txt
 golden fixtures/rust_trait_inherent_twin/expected human-full.txt human.txt
