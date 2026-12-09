@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::render_workflow_annotations;
 use serde_json::{Value, json};
 

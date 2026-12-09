@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::{render, render_with_config_anchored};
 use crate::app::{CheckOutput, Mode};
 use crate::config::RiprConfig;

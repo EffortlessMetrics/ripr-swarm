@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::{
     BaselineUpdateInput, baseline_update_after_entry_count, baseline_update_before_entry_count,
     baseline_update_ignored_new_current_count, baseline_update_migrated_count,

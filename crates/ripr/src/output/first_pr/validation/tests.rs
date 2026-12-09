@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::validate_preflight;
 use serde_json::{Value, json};
 

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::*;
 use crate::domain::DiscriminatorShape;
 use crate::domain::{MissingDiscriminatorFact, OracleKind};

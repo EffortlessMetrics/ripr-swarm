@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 //! Behaviour of the step summary the generated workflow prints.
 //!
 //! These replace the text pins on the retired shell step. The complete

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::plain_limitation_detail;
 
 /// #14398: the bounded surface keeps the cause but not its schema code or

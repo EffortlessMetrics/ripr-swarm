@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 #[test]
 fn editor_plain_stop_condition_rewrites_exactly_one_producer_entry() {
     // The LSP renders the producer's stop conditions through

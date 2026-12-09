@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 #[test]
 fn canonical_identity_divergence_matrix_is_pinned_for_gate_and_delta() {
     use super::canonical_identity_divergence as div;
