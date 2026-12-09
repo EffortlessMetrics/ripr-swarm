@@ -6923,40 +6923,17 @@ pub(crate) const MEMBER_REPLACEMENT_ANY: &str = "*";
 /// - an argument list longer than the scan bound replaces every name.
 pub(crate) fn member_replacement_names(source: &str) -> Vec<String> {
     let mut names = member_replacement_names_scan(source);
-    if prototype_written_dynamically(source) {
+    if super::prototype_write_guard::prototype_written_dynamically(source) {
         names.push(MEMBER_REPLACEMENT_PROTOTYPE.to_string());
     }
     names
 }
 
-/// Marker in [`member_replacement_names`] (#18227): the file mentions a
-/// `prototype` and writes members in a form that names no member
-/// (`Object.defineProperty(p, 'm', ...)`, `Object.assign(p, ...)`,
-/// `Reflect.set(...)`, `p[key] = ...`), so any class method may be replaced.
+/// Marker in [`member_replacement_names`] (#18227): the file writes members
+/// through a prototype-shaped target in a form that names no member (see
+/// `prototype_write_guard`), so any class method may be replaced.
 /// Unlike [`MEMBER_REPLACEMENT_ANY`] it refuses a class-method relation.
 pub(crate) const MEMBER_REPLACEMENT_PROTOTYPE: &str = "*prototype";
-
-/// `true` when `source` mentions `prototype` and also writes members without
-/// a named `.name =` target. Raw text, comments and strings included, so it
-/// can only withhold.
-fn prototype_written_dynamically(source: &str) -> bool {
-    if !source.contains("prototype") {
-        return false;
-    }
-    const DYNAMIC_WRITES: [&str; 7] = [
-        "defineProperty",
-        "defineProperties",
-        "setPrototypeOf",
-        "__proto__",
-        "Object.assign",
-        "Reflect.",
-        "__defineGetter__",
-    ];
-    DYNAMIC_WRITES.iter().any(|word| source.contains(word))
-        || source
-            .match_indices(']')
-            .any(|(idx, _)| assignment_follows(&source[idx + 1..]))
-}
 
 fn member_replacement_names_scan(source: &str) -> Vec<String> {
     const ANY_MENTION: [&str; 5] = [

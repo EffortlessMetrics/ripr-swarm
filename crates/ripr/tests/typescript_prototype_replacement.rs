@@ -30,10 +30,9 @@ fn write_file(root: &Path, relative: &str, contents: &str) -> Result<(), String>
     std::fs::write(&path, contents).map_err(|error| format!("write {}: {error}", path.display()))
 }
 
-/// The classification of one finding and its whole JSON text.
+/// The classification of one finding.
 struct OwnerFinding {
     class: String,
-    text: String,
 }
 
 /// Writes `files` plus a diff that changes line `line` of `owner_file` from
@@ -113,10 +112,7 @@ fn owner_finding(
         .as_str()
         .ok_or_else(|| format!("{label}: finding has no classification"))?
         .to_string();
-    Ok(OwnerFinding {
-        class,
-        text: finding.to_string(),
-    })
+    Ok(OwnerFinding { class })
 }
 
 const OWNER: &str = "class Negotiator {\n  constructor(list) { this.list = list; }\n  first() { var set = this.list; return set && set[1]; }\n}\nmodule.exports = Negotiator;\n";
@@ -181,6 +177,30 @@ fn a_prototype_write_outside_the_test_body_withholds_the_relation() -> Result<()
             "computed",
             "const p = Negotiator.prototype; const k = 'first'; p[k] = () => 'a';",
         ),
+        (
+            "replace-property",
+            "jest.replaceProperty(Negotiator.prototype, 'first', () => 'a');",
+        ),
+        (
+            "spy-alias",
+            "const spy = sinon.stub; spy(Negotiator.prototype, 'first');",
+        ),
+        (
+            "sinon-var-key",
+            "const m = 'first'; sinon.stub(Negotiator.prototype, m).returns('a');",
+        ),
+        (
+            "ctor-write",
+            "Negotiator.prototype.constructor = class Sub {};",
+        ),
+        (
+            "set-proto-instance",
+            "const i = new Negotiator(['a', 'b']); Object.setPrototypeOf(i, { first() { return 'a'; } });",
+        ),
+        (
+            "proto-assign-instance",
+            "const i = new Negotiator(['a', 'b']); i.__proto__ = { first() { return 'a'; } };",
+        ),
     ] {
         let class = class_of(label, prelude)?;
         if class == "exposed" || class != "no_static_path" {
@@ -197,6 +217,10 @@ fn controls_without_a_prototype_write_keep_exposed() -> Result<(), String> {
         (
             "array-prototype-read",
             "const s = Array.prototype.slice.call([1]);",
+        ),
+        (
+            "unrelated-shapes",
+            "const s = Array.prototype.slice.call([1]);\nconst [a, b] = [1, 2];\nconst o = Object.assign({}, { x: 1 });\nconst xs = [];\nxs[0] = 1;\nObject.prototype.hasOwnProperty.call(o, 'x'); // prototype",
         ),
     ] {
         let class = class_of(label, prelude)?;

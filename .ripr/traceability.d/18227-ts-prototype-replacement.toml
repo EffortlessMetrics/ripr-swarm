@@ -8,4 +8,5 @@ tests = [
 code = [
   "crates/ripr/src/analysis/language/typescript/method_replacement_guard.rs",
   "crates/ripr/src/analysis/language/typescript/tests_extract.rs",
+  "crates/ripr/src/analysis/language/typescript/prototype_write_guard.rs",
 ]
