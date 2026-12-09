@@ -2576,7 +2576,10 @@ configure the workflow, so changing a mode never means editing the file:
 - `RIPR_SUMMARY_COMMENT` controls the one summary comment on the pull request
   conversation. `true` (the default) posts a short digest of the changed-behavior
   findings and updates that same comment on every push, so a reviewer sees the
-  result without opening the Actions run; `false` turns it off. A clean pull
+  result without opening the Actions run; `false` turns it off. Each row names
+  where the change is, the changed code with its function's short name, and
+  what the tests may miss: the missing check when RIPR has one, otherwise the
+  row's reason (#17807). A clean pull
   request gets no comment, and a comment left by an earlier push is updated to
   say the findings are gone. It is skipped for fork and Dependabot pull
   requests, whose token cannot write; those still get the job summary, check
