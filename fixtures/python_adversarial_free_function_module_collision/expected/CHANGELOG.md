@@ -783,3 +783,14 @@ Updated:
 - `expected/human-full.txt`
 - `expected/sarif.json`
 - `expected/github.txt`
+
+## Pending — python_adversarial_free_function_module_collision (46)
+
+Reason:
+RIPR-SPEC-0122: a Python finding card that prints no test node or verify command no longer points at the printed verify command
+
+Command:
+`cargo xtask goldens bless python_adversarial_free_function_module_collision --reason "..."`
+
+Updated:
+- `expected/human.txt`

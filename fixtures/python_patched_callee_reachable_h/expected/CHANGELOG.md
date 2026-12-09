@@ -102,3 +102,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_patched_callee_reachable_h (9)
+
+Reason:
+RIPR-SPEC-0122: a Python finding card that prints no test node or verify command no longer points at the printed verify command
+
+Command:
+`cargo xtask goldens bless python_patched_callee_reachable_h --reason "..."`
+
+Updated:
+- `expected/human.txt`
