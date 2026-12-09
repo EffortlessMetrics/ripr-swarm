@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: an exact equality on a method's result now also reads `exposed` when the test builds the receiver with a module-level factory function of the class's own file (`v = parse(5)` where `def parse(...): return Version(...)`). The factory must be undecorated, the file's only binding of its name, and every `return` must be a direct construction of exactly that class; a factory that returns another class or a subclass, may return nothing, returns a cached or mutated instance, or lives in another file leaves the receiver unbound (#18216).

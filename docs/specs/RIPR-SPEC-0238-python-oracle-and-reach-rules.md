@@ -1123,7 +1123,20 @@ imports it, also by calling a subscripted generic alias (`Cls[int]`); a call
 of one of the class's own alternate constructors (`Cls.parse(..)`, a method
 decorated with exactly `@classmethod` whose every `return` is `cls(..)` on
 its unrebound first parameter); a local bound exactly once to either; or a
-receiver the bound-receiver branch already accepts. The rest of the
+receiver the bound-receiver branch already accepts; or a call of a
+module-level factory function of the class's own file (#18216): undecorated,
+the file's only binding of its name and not rebound or attribute-assigned
+there (a source module the namespace-writer scan reads as opaque, including
+one that spells `patch`, binds nothing), whose every `return` in its own scope
+is a direct `Cls(..)` of that one top-level plain class, whose last statement
+is a `return`, and which is neither a coroutine nor a generator nor binds the
+class name itself, imported by the test through the owner's module identity
+(`from m import make [as alias]` or `receiver.make`) with the spelling not
+rebound in the test. A factory that returns another class, a subclass, a
+cached or global instance, a local it mutated after construction, a call of
+an alternate constructor, or that may return nothing on a path, binds
+nothing; neither does a factory of another file or a package re-export. The
+rest of the
 assertion must not name the method or a result local again, so the expected
 side is never the owner's own output. A receiver from any other function or
 classmethod, a chained call on another call's result, an attribute of the

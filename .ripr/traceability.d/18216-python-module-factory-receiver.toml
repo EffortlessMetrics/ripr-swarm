@@ -1,0 +1,21 @@
+# Registers the module-level factory receiver binding (#18216) under the Python
+# oracle and reach rules spec, beside the #17883 owner-method-result credit.
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/owner_method_result_tests.rs::a_receiver_from_a_module_level_factory_is_bound",
+  "crates/ripr/src/analysis/language/python/owner_method_result_tests.rs::a_factory_that_may_not_return_exactly_the_class_binds_nothing",
+  "crates/ripr/src/analysis/language/python/owner_method_result_tests.rs::a_factory_name_the_test_cannot_trust_binds_nothing",
+  "crates/ripr/src/analysis/language/python/owner_method_result_tests.rs::module_factories_are_recorded_per_class",
+]
+fixtures = [
+  "fixtures/python_method_result_module_factory_exposed",
+  "fixtures/python_method_result_mixed_factory_no_exposed_credit",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/owner_method_result.rs",
+]
+outputs = [
+  "fixtures/python_method_result_module_factory_exposed/expected/check.json",
+  "fixtures/python_method_result_mixed_factory_no_exposed_credit/expected/check.json",
+]
