@@ -129,12 +129,28 @@ fn non_read_mentions_get_no_edge() {
 
 #[test]
 fn reassigned_or_mutated_binding_gets_no_edge() {
-    // `let`/`var` bindings are not followed at all.
+    // #17783: a `let`/`var` binding nothing rebinds is followed like a
+    // `const`; an assignment anywhere or a second declaration disables it.
     for keyword in ["let", "var"] {
-        let source = format!(
+        let reader = format!(
             "{keyword} SLASH_RE = /x/g;\nexport function f(t: string) {{\n  return t.replace(SLASH_RE, \"\");\n}}\n"
         );
-        assert!(entry_names(&source, "SLASH_RE").is_empty(), "{keyword}");
+        assert_eq!(entry_names(&reader, "SLASH_RE"), vec!["f"], "{keyword}");
+        for rebind in [
+            "export function reset() {\n  SLASH_RE = /y/g;\n}\n",
+            "SLASH_RE = /y/g;\n",
+            "var SLASH_RE = /y/g;\n",
+            "[SLASH_RE] = [/y/g];\n",
+        ] {
+            if keyword == "let" && rebind.starts_with("var ") {
+                continue;
+            }
+            let source = format!("{reader}{rebind}");
+            assert!(
+                entry_names(&source, "SLASH_RE").is_empty(),
+                "{keyword}: {rebind}"
+            );
+        }
     }
     // A const object passed as an argument and then mutated elsewhere in the
     // module disables the edge, even though the reader only reads it.
