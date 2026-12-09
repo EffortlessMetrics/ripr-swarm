@@ -211,6 +211,44 @@ fn pr_review_front_panel_reports_malformed_optional_input() -> Result<(), String
     Ok(())
 }
 
+/// #16890: a mutation calibration file `ripr calibrate` did not write is a
+/// malformed input, not "available" calibration; a producer-shaped file still
+/// reads as available.
+#[test]
+fn front_panel_refuses_a_mutation_calibration_of_the_wrong_shape() -> Result<(), String> {
+    let panel = |contents: &str| {
+        let mut input = suppressed_panel_input(None);
+        input.mutation_calibration_path = Some("mutation-calibration.json".to_string());
+        input.mutation_calibration_json = Some(Ok(contents.to_string()));
+        build_pr_review_front_panel_report(input)
+    };
+    let refused = panel(r#"{"schema_version":"0.4","metrics":{},"matches":[]}"#);
+    assert_eq!(refused.calibration.mutation, "not_available");
+    let warning = refused
+        .warnings
+        .iter()
+        .find(|warning| warning.kind == "malformed_input")
+        .ok_or("expected a malformed_input warning for the calibration")?;
+    assert!(
+        warning.message.contains("supported schemas"),
+        "{}",
+        warning.message
+    );
+    assert_eq!(
+        warning.source_artifact.as_deref(),
+        Some("mutation-calibration.json")
+    );
+    let loaded = panel(r#"{"schema_version":"0.3","metrics":{},"matches":[]}"#);
+    assert_eq!(loaded.calibration.mutation, "available");
+    assert!(
+        loaded
+            .warnings
+            .iter()
+            .all(|warning| warning.kind != "malformed_input")
+    );
+    Ok(())
+}
+
 /// #14628: the markdown "Missing input" line must name the input whose
 /// warning promoted the panel to `missing_required_input`, not whichever
 /// warning happens to be first in the list.
