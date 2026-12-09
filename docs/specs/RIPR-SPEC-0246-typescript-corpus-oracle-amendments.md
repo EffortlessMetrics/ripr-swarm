@@ -505,6 +505,30 @@ condition and differing value instead of the generic changed-arm note; an
 argument only that arm's evaluator can read keeps the generic note. Rule 11
 runs after RIPR-SPEC-0248 rule 2 and removes credit only.
 
+**Rule 12. A closure the owner only hands to another call needs a test in
+which that call runs it.** (Added 2026-12-09, #18457.) When the innermost
+function around the changed line's last character is a closure that opens
+on an earlier line inside a function of the owner (not the owner's own body
+handed to a wrapper), and the owner only passes it as an argument (inline,
+or bound to a `const`/`let` local whose every use in its declaring function
+is an argument of a call), an `exposed` ladder result reads `weakly_exposed`.
+The missing line names the closure and the callee (a chained or long member
+callee by its last member, `.tap`) and says ripr did not establish that the
+callee calls it. A closure the owner calls directly, returns, stores, aliases
+or immediately invokes, one handed to an always-invoking member callee
+(`map`, `forEach`, `filter`, `reduce`, `reduceRight`, `some`, `every`,
+`find`, `findIndex`, `findLast`, `findLastIndex`, `flatMap`, `from`, `sort`,
+`toSorted`, `then`, `catch`, `finally`, `replace`, `replaceAll`) or to
+`new Promise`, and any file the reader cannot parse or whose analyzed line
+text differs from disk, keep the ladder result. Rule 12 runs after rule 6
+and before the value-seam and dropped-term demotions, and removes credit
+only.
+
+Known limits (false gap, never false credit): the reader does not follow the
+callee, so a same-file helper that always calls its argument, a bare imported
+iterator (`map(xs, f)`) or a computed member callee (`xs["map"](f)`) still
+demotes.
+
 ### Decisions
 
 The owner delegated these choices on 2026-10-04 ("make reasonable
@@ -704,6 +728,13 @@ and the rejected alternative.
     An argument the RIPR-SPEC-0243 rule 18 evaluator cannot read (a variable,
     a missing argument): `exposed`; one only that evaluator can read
     (`1 + 1`) reads `weakly_exposed` with the generic unexercised-arm note.
+20. `const add = (x) => { sum = sum + x; }; each(xs, add); return sum;`
+    with `sum = sum + x` changed, test `expect(total([1, 2])).toBe(3)`:
+    `weakly_exposed`, naming `each`. The same closure inline in `each(...)`
+    or as a `function` expression: `weakly_exposed`. Called as `add(x)`,
+    also called once before `each(xs, add)`, handed to `xs.forEach`,
+    `Array.from`, or `new Promise`, or with the change on the line that opens
+    the closure: `exposed`.
 
 ## Test Mapping
 
@@ -729,6 +760,9 @@ and the rejected alternative.
   pins rule 11 (example 19): the reader's shapes and refusals and the
   classifier verdicts; corpus case `shape-template-plural-boundary` pins the
   row.
+- `crates/ripr/src/analysis/language/typescript/tests/passed_closure_tests.rs`
+  pins rule 12 (example 20): the classifier verdicts, the reader's callee
+  naming, the stale-line refusal and the wrapper-owner refusal.
 
 ## Implementation Mapping
 
@@ -758,6 +792,9 @@ and the rejected alternative.
 - `crates/ripr/src/analysis/language/typescript/comparison_edit_guard.rs`,
   `rounding_mode_guard.rs`: `observed_numeric_calls`; `classifier.rs`: the
   rule 11 hook in `ts_apply_post_ladder_rules`.
+- `crates/ripr/src/analysis/language/typescript/passed_closure_guard.rs`:
+  `changed_line_in_passed_closure`; `classifier.rs`: `ts_passed_closure`
+  (rule 12).
 - `crates/ripr/src/analysis/language/typescript/table_rows.rs`:
   `callback_case_assertions`, shared with RIPR-SPEC-0243 rule 11.
 - `crates/ripr/src/analysis/language/typescript/literal_matcher_guard.rs`:

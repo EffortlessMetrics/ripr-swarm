@@ -1,0 +1,12 @@
+# Pin RIPR-SPEC-0246 rule 12: a closure the owner only hands to another call (#18457).
+[[extend]]
+id = "RIPR-SPEC-0246"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/passed_closure_tests.rs::a_closure_only_passed_to_a_helper_is_no_exposed_credit",
+  "crates/ripr/src/analysis/language/typescript/tests/passed_closure_tests.rs::a_closure_the_owner_runs_keeps_exposed",
+  "crates/ripr/src/analysis/language/typescript/tests/passed_closure_tests.rs::a_passed_closure_also_called_in_the_owner_keeps_exposed",
+  "crates/ripr/src/analysis/language/typescript/tests/passed_closure_tests.rs::a_line_that_opens_the_closure_keeps_exposed",
+  "crates/ripr/src/analysis/language/typescript/tests/passed_closure_tests.rs::an_array_from_map_function_keeps_exposed",
+  "crates/ripr/src/analysis/language/typescript/tests/passed_closure_tests.rs::a_chained_callee_is_named_by_its_last_member",
+  "crates/ripr/src/analysis/language/typescript/tests/passed_closure_tests.rs::the_reader_places_the_closure_and_its_callee",
+]
