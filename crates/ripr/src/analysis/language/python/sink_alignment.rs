@@ -44,6 +44,10 @@ pub(super) struct SinkAlignment {
     /// One of `direct | alias | changed_sink_token | orthogonal | unknown`.
     pub(super) oracle_alignment: String,
     pub(super) alignment_reason: String,
+    /// When family selection replaces `alignment_reason`, the strength-only
+    /// sink-alignment reason that would have surfaced before the override
+    /// (#6910 item 1).
+    pub(super) superseded_alignment_reason: Option<String>,
     /// The assertion that credited the alignment, when one did. The finding
     /// reports it as its related test's oracle (RIPR-SPEC-0238 rule 4).
     pub(super) credited: Option<CreditedAssertion>,
@@ -83,6 +87,45 @@ pub(in crate::analysis::language::python) struct PythonRowSinkAlignment {
 }
 
 impl SinkAlignment {
+    /// Preserve the aggregate's exact credit and allow independently credited
+    /// identical assertions to tie. A same-diff stamp can then choose among
+    /// them without promoting an unrelated test that has the same grade.
+    pub(super) fn append_headline_observers(
+        &self,
+        rows: &[RelatedTest],
+        alignments: &[PythonRowSinkAlignment],
+        evidence: &mut Vec<String>,
+    ) {
+        let Some(credit) = self.credited.as_ref().filter(|_| self.observes()) else {
+            return;
+        };
+        let mut counts = std::collections::BTreeMap::new();
+        for row in rows {
+            *counts.entry((&row.file, &row.name)).or_insert(0usize) += 1;
+        }
+        let mut observers = Vec::new();
+        for (row, state) in rows.iter().zip(alignments) {
+            let identity = (&row.file, &row.name);
+            if counts.get(&identity) != Some(&1) {
+                continue;
+            }
+            let equivalent = state.credited.as_ref().is_some_and(|other| {
+                (&other.test_file, &other.test_name) == identity
+                    && other.text == credit.text
+                    && other.kind == credit.kind
+                    && state.observed_sink == self.observed_sink
+            });
+            if identity == (&credit.test_file, &credit.test_name) || equivalent {
+                observers.push(row.headline_observer_evidence());
+            }
+        }
+        // A receipt is only needed to distinguish rows. Equal evidence on
+        // every row leaves the ordinary same-rank changed-test rule in force.
+        if observers.len() != rows.len() {
+            evidence.extend(observers);
+        }
+    }
+
     /// The decision the classifier uses, derived from the alignment so the two
     /// can never drift. A strong oracle observes the owner when the alignment is
     /// `direct`/`alias`/`changed_sink_token`. An empty token set cannot establish
@@ -100,7 +143,12 @@ impl SinkAlignment {
     /// (`other_behavior_assertion_passed_over`), #5572. Only the surfaced
     /// finding fields use it; the classifier decided from `observes()` first,
     /// and the gap ledger never delegates either reason.
-    pub(super) fn with_reason(mut self, reason: &str) -> Self {
+    pub(super) fn with_family_selection_reason(
+        mut self,
+        reason: &str,
+        superseded_alignment_reason: Option<String>,
+    ) -> Self {
+        self.superseded_alignment_reason = superseded_alignment_reason;
         self.alignment_reason = reason.to_string();
         self
     }
@@ -115,6 +163,7 @@ impl SinkAlignment {
             observed_sink: None,
             oracle_alignment: "unknown".to_string(),
             alignment_reason: "no_strong_oracle".to_string(),
+            superseded_alignment_reason: None,
             credited: None,
         }
     }
@@ -709,10 +758,7 @@ pub(super) fn oracle_is_pure_len_aggregate(oracle: &str, changed_literals: &str)
     }
     // The changed literal text appearing in the oracle means it observes the change.
     let trimmed = changed_literals.trim();
-    if trimmed.len() >= 2 && oracle.contains(trimmed) {
-        return false;
-    }
-    true
+    !(trimmed.len() >= 2 && oracle.contains(trimmed))
 }
 
 /// Per-finding state that does not depend on the related rows: the test index
@@ -875,6 +921,7 @@ fn finding_sink_alignment_from_units<'a>(
             observed_sink: Some(unit.reported.clone()),
             oracle_alignment: alignment.to_string(),
             alignment_reason: reason.to_string(),
+            superseded_alignment_reason: None,
             credited: Some(CreditedAssertion {
                 test_name: unit.related.name.clone(),
                 test_file: unit.related.file.clone(),
@@ -887,6 +934,7 @@ fn finding_sink_alignment_from_units<'a>(
             observed_sink: fallback_observed,
             oracle_alignment: "orthogonal".to_string(),
             alignment_reason: "strong_oracle_observes_different_sink".to_string(),
+            superseded_alignment_reason: None,
             credited: None,
         },
         None => SinkAlignment::unknown(changed_sink),
@@ -1073,7 +1121,7 @@ pub(super) fn classify_sink_alignment_prepared(
     .0
 }
 
-fn sink_alignment_and_rows(
+pub(super) fn sink_alignment_and_rows(
     owner: &PythonOwner,
     line_text: &str,
     old_line_text: Option<&str>,

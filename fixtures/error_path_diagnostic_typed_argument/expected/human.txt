@@ -21,6 +21,17 @@ Start here:
     the assertion shape. Add a test input that executes the changed error arm and assert the exact
     variant or payload it produces
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion weak
+    Terms: rerun with `--legend` for the stage, state and summary definitions
+    - reach yes: Related tests appear to reach read_all: reads_successfully
+    - infection yes: Reachable tests can plausibly activate this changed behavior
+    - 9 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/error_path_diagnostic_typed_argument/input --diff <cwd>/fixtures/error_path_diagnostic_typed_argument/diff.patch --mode fast probe:src_lib.rs:error_path:fedbf836
+  ripr context --root <cwd>/fixtures/error_path_diagnostic_typed_argument/input --diff <cwd>/fixtures/error_path_diagnostic_typed_argument/diff.patch --mode fast --at probe:src_lib.rs:error_path:fedbf836
+  no repair start offered: ripr found 1 spot in this finding's file, but could not tie one to this finding's changed line, so it cannot pick one for you; `ripr pilot` lists them, or follow the Next step above
+  Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
       assertion = a test assertion tells intended from wrong behavior
@@ -32,15 +43,6 @@ Start here:
       no test path = no test path found; unclear = analysis limited, not a verdict;
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
-    - reach yes: Related tests appear to reach read_all: reads_successfully
-    - infection yes: Reachable tests can plausibly activate this changed behavior
-    - 9 more detail line(s) in --format human-full
-
-Next: drill into the top finding:
-  (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/error_path_diagnostic_typed_argument/input --diff <cwd>/fixtures/error_path_diagnostic_typed_argument/diff.patch --mode fast probe:src_lib.rs:error_path:fedbf836
-  ripr context --root <cwd>/fixtures/error_path_diagnostic_typed_argument/input --diff <cwd>/fixtures/error_path_diagnostic_typed_argument/diff.patch --mode fast --at probe:src_lib.rs:error_path:fedbf836
-  no repair start offered: ripr found 1 spot in this finding's file, but could not tie one to this finding's changed line, so it cannot pick one for you; `ripr pilot` lists them, or follow the Next step above
 
 More:
   Full evidence: rerun with --format human-full

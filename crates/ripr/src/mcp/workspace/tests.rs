@@ -99,6 +99,7 @@ fn output(
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         partial_scope: None,
@@ -566,6 +567,7 @@ fn session_with_padded_findings(count: usize, id_pad: usize) -> Result<Workspace
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         partial_scope: None,
@@ -658,6 +660,7 @@ fn session_with_varied_findings_plus(
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         partial_scope: None,
@@ -3856,7 +3859,9 @@ fn refresh_document_explains_an_empty_scope() -> Result<(), String> {
             ));
         }
         // No last-good snapshot: no hint at all, even with a desired base
-        // pending; only the verify route falls back to the request's base.
+        // pending. With the failed attempt still recorded there is nothing
+        // to re-check, so no verify route either (#17486); without the
+        // failure the route falls back to the request's base.
         let snapshot_slot = session.last_good.take();
         let no_snapshot_doc = refresh_document(&session);
         if no_snapshot_doc.get("empty_scope_hint").is_some() {
@@ -3864,12 +3869,20 @@ fn refresh_document_explains_an_empty_scope() -> Result<(), String> {
                 "no last-good snapshot must yield no hint: {no_snapshot_doc}"
             ));
         }
-        let no_snapshot = no_snapshot_doc["verify"]["mcp"]["arguments"].clone();
+        if no_snapshot_doc.get("verify").is_some() {
+            return Err(format!(
+                "a failed attempt with no snapshot must offer no verify route: {no_snapshot_doc}"
+            ));
+        }
+        let failure_slot = session.last_failure.take();
+        let pending_doc = refresh_document(&session);
+        let no_snapshot = pending_doc["verify"]["mcp"]["arguments"].clone();
         if no_snapshot != json!({ "source": "worktree", "base": "origin/main" }) {
             return Err(format!(
                 "no-snapshot fallback lost the request base: {no_snapshot}"
             ));
         }
+        session.last_failure = failure_slot;
         session.last_good = snapshot_slot;
         session.last_failure = None;
         if let Some(snapshot) = session.last_good.as_mut().and_then(Arc::get_mut) {
@@ -4008,6 +4021,150 @@ fn worktree_tests_only_snapshot_names_the_base_retry() -> Result<(), String> {
         refresh_document(&with_findings)
             .get("worktree_base_hint")
             .is_none()
+    );
+    Ok(())
+}
+
+/// #16977: a committed `no_scope` snapshot whose diff only deleted files
+/// names the deletion as the cause and offers no base retry, which cannot
+/// make deleted code analyzable. Controls: the same snapshot with nothing
+/// deleted keeps the base retry, and a deletion beside a changed file
+/// (`no_changed_lines`) keeps today's hint.
+#[test]
+fn deletion_only_snapshot_hint_names_the_deleted_files_not_a_base_retry() -> Result<(), String> {
+    let session_for = |kind: AnalysisOutcomeKind,
+                       changed_files: u64,
+                       deleted: &[&str],
+                       other_sections: bool,
+                       base: Option<&str>|
+     -> Result<WorkspaceSession, String> {
+        let mut empty = output(AnalysisOutcomeKind::CompleteNoFindings, 0, Vec::new())?;
+        let mut outcome = AnalysisOutcome::new(
+            kind,
+            Default::default(),
+            AnalysisOutcomeCounts {
+                changed_file_count: changed_files,
+                ..Default::default()
+            },
+            Vec::new(),
+        )?;
+        let mut index = crate::analysis_outcome::ChangedLineIndex::default();
+        for path in deleted {
+            index.record_deleted((*path).to_string());
+        }
+        if other_sections {
+            index.record_other_file_sections();
+        }
+        outcome.changed_lines = Some(index);
+        empty.analysis_outcome = Some(outcome);
+        let mut snapshot = Snapshot::from_output(&empty, Some("root:sha256:test"))
+            .map_err(|failure| failure.detail)?;
+        snapshot.base = base.map(str::to_string);
+        let mut session = session_with(AnalysisOutcomeKind::CompleteNoFindings, 0)?;
+        session.last_good = Some(Arc::new(snapshot));
+        Ok(session)
+    };
+
+    for base in [Some("main"), None] {
+        let document = refresh_document(&session_for(
+            AnalysisOutcomeKind::NoScope,
+            0,
+            &["calc.py"],
+            false,
+            base,
+        )?);
+        let hint = document.get("empty_scope_hint").ok_or_else(|| {
+            format!("{base:?}: deletion-only snapshot must carry a hint: {document}")
+        })?;
+        let why = hint["why"].as_str().unwrap_or_default();
+        if !why.contains("only deleted files")
+            || !why.contains("diff deleted 1 file(s) (calc.py)")
+            || !why.contains("not an all-clear")
+        {
+            return Err(format!("{base:?}: why must name the deletion: {why}"));
+        }
+        if base.is_some_and(|base| !why.contains(&format!("requested base `{base}`"))) {
+            return Err(format!("{base:?}: why must name the analyzed base: {why}"));
+        }
+        if hint.get("pass_base").is_some() || hint.get("pass_base_last_commit").is_some() {
+            return Err(format!(
+                "{base:?}: deletion-only hint offered a base retry: {hint}"
+            ));
+        }
+        assert_eq!(hint["deleted_file_count"], json!(1), "{hint}");
+        assert_eq!(
+            hint["pass_source"],
+            json!(AnalysisOutcomeKind::EMPTY_SCOPE_MCP_SOURCE_RETRY_ROUTE),
+            "{hint}"
+        );
+        // The primary fields still say nothing was analyzed.
+        assert_eq!(
+            document["snapshot"]["analysis_status"],
+            json!("not_analyzed")
+        );
+        assert_eq!(document["snapshot"]["clean"], json!(false));
+    }
+
+    // Control: nothing deleted keeps the base retry.
+    let plain = refresh_document(&session_for(
+        AnalysisOutcomeKind::NoScope,
+        0,
+        &[],
+        false,
+        Some("main"),
+    )?);
+    assert_eq!(
+        plain["empty_scope_hint"]["pass_base"],
+        json!(AnalysisOutcomeKind::EMPTY_SCOPE_MCP_BASE_RETRY_ROUTE),
+        "{plain}"
+    );
+    assert!(
+        plain["empty_scope_hint"]
+            .get("deleted_file_count")
+            .is_none(),
+        "{plain}"
+    );
+
+    // Control: a deletion beside a changed file is not deletion-only.
+    let mixed = refresh_document(&session_for(
+        AnalysisOutcomeKind::NoChangedLines,
+        1,
+        &["calc.py"],
+        false,
+        Some("main"),
+    )?);
+    assert_eq!(
+        mixed["empty_scope_hint"]["pass_base"],
+        json!(AnalysisOutcomeKind::EMPTY_SCOPE_MCP_BASE_RETRY_ROUTE),
+        "{mixed}"
+    );
+    assert!(
+        mixed["empty_scope_hint"]
+            .get("deleted_file_count")
+            .is_none(),
+        "{mixed}"
+    );
+
+    // Control: a deletion beside a file section ripr reads no line of (an
+    // empty added file, a submodule bump) is still `no_scope` with zero
+    // changed files, but not deletion-only, so it keeps the base retry.
+    let beside_empty_add = refresh_document(&session_for(
+        AnalysisOutcomeKind::NoScope,
+        0,
+        &["calc.py"],
+        true,
+        Some("main"),
+    )?);
+    assert_eq!(
+        beside_empty_add["empty_scope_hint"]["pass_base"],
+        json!(AnalysisOutcomeKind::EMPTY_SCOPE_MCP_BASE_RETRY_ROUTE),
+        "{beside_empty_add}"
+    );
+    assert!(
+        beside_empty_add["empty_scope_hint"]
+            .get("deleted_file_count")
+            .is_none(),
+        "{beside_empty_add}"
     );
     Ok(())
 }
@@ -4155,12 +4312,30 @@ fn failure_recovery_bound_is_exact_byte_counted_and_never_truncated() {
 
 #[test]
 fn available_root_serves_the_resolved_root_and_names_a_restart_otherwise() -> Result<(), String> {
+    // A root that does not exist resolves unavailable with `root_missing`.
+    let (status, resolved) = crate::workspace_status::WorkspaceStatus::resolve_with_root(Some(
+        PathBuf::from("target/ripr-17445-no-such-root/nested"),
+    ));
+    if resolved.is_some() {
+        return Err("a missing explicit root must not resolve".to_string());
+    }
     let root = PathBuf::from("resolved-root");
-    assert_eq!(available_root(Some(&root)), Ok(root.as_path()));
-    let Err(failure) = available_root(None) else {
+    assert_eq!(available_root(Some(&root), &status), Ok(root.as_path()));
+    let Err(failure) = available_root(None, &status) else {
         return Err("an unresolved root must not yield a path".to_string());
     };
     assert_eq!(failure.code, CODE_WORKSPACE_UNAVAILABLE);
+    // #17445: the reply names the startup cause and its next step, not only
+    // that the root is unusable; the code rides `data` for clients.
+    assert_eq!(failure.data["root_error_code"], json!("root_missing"));
+    assert!(
+        failure
+            .detail
+            .contains("the configured root does not exist")
+            && failure.detail.contains("check the path for typos"),
+        "{}",
+        failure.detail
+    );
     assert!(
         failure
             .recovery

@@ -1,6 +1,6 @@
 import * as assert from 'assert';
 import * as vscode from 'vscode';
-import { RiprClientController, RiprClientRuntime } from '../../src/client';
+import { RiprClientController, RiprClientRuntime, statusForRunStatus } from '../../src/client';
 import { RiprConfig } from '../../src/config';
 import {
   shouldShowMainStatusBar,
@@ -59,6 +59,19 @@ suite('Passive stale status presentation (#5319)', () => {
     assert.strictEqual(statusBarColors('stale'), undefined);
   });
 
+  test('filtered findings keep a persistent distinct status', () => {
+    assert.strictEqual(statusText('analysisFiltered'), '$(filter) ripr: findings hidden');
+    assert.ok(statusBarColors('analysisFiltered'));
+    const filtered = statusForRunStatus('full', { withheldCount: 3 });
+    assert.strictEqual(filtered.kind, 'analysisFiltered');
+    assert.ok(filtered.summary.includes('3 finding(s) are hidden'));
+    assert.ok((filtered.nextStep ?? '').includes('diagnosticProfile'));
+    // Zero withheld on a complete run stays the ordinary ready status, and
+    // an incomplete run never claims the filtered state.
+    assert.strictEqual(statusForRunStatus('full', { withheldCount: 0 }).kind, 'analysisReady');
+    assert.notStrictEqual(statusForRunStatus('limited', { withheldCount: 3 }).kind, 'analysisFiltered');
+  });
+
   test('degraded and failure kinds keep warning or error styling', () => {
     assert.ok(statusBarColors('analysisLimited'));
     assert.ok(statusText('analysisLimited').includes('$(warning)'));
@@ -96,6 +109,7 @@ const MAIN_STATUS_BAR_VISIBILITY: Record<RiprStatusKind, boolean> = {
   ready: true,
   analysisRunning: true,
   analysisReady: true,
+  analysisFiltered: true,
   analysisLimited: true,
   languageNotEnabled: true,
   gapActionable: true,

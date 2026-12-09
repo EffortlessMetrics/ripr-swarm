@@ -25,6 +25,7 @@ mod position;
 mod progress;
 mod progress_stages;
 mod refresh_scheduler;
+mod reftable_watch;
 mod repair_card;
 mod resolved_findings;
 #[cfg(test)]

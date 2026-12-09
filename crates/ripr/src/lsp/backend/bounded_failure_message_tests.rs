@@ -1,7 +1,7 @@
 use super::{analysis_failure_shown_message, bounded_failure_message};
 
 /// A workspace that is not a Git work tree: the shown warning must keep
-/// the remedy (where to run, `--root`, the no-history pilot command)
+/// the remedy (the editor workspace, the no-history pilot command)
 /// within the 240-character bound, shortening only the cause. The long
 /// root has spaces so the path redaction cannot absorb it.
 #[test]
@@ -19,16 +19,19 @@ fn non_git_workspace_warning_keeps_the_remedy_inside_the_bound() -> Result<(), S
     let error = crate::core_error::CoreError::repository_root_unusable(
         crate::analysis::not_a_work_tree_message(&deep),
     );
-    let shown = analysis_failure_shown_message(
+    // The LSP failure carries the editor remedy (#16964), like
+    // `workspace_analysis_error_diagnostics`.
+    let shown = analysis_failure_shown_message(&crate::analysis::editor_root_remedies(
         &error.with_context("workspace analysis failed").to_string(),
-    );
+    ));
     assert!(shown.contains("is not inside a Git work tree"), "{shown}");
     for remedy in [
-        "pass `--root <path>` to one",
+        "Open a folder inside a Git repository as the editor workspace",
         "`ripr pilot --root .` works without Git history",
     ] {
         assert!(shown.contains(remedy), "remedy {remedy:?} cut: {shown}");
     }
+    assert!(!shown.contains("--root <path>"), "{shown}");
     assert!(
         shown.chars().count() <= super::super::component_outcome::CLIENT_VISIBLE_MESSAGE_CHAR_BOUND,
         "{shown}"
@@ -49,11 +52,11 @@ fn non_git_workspace_warning_keeps_the_remedy_for_short_and_multibyte_roots() {
         let error = crate::core_error::CoreError::repository_root_unusable(
             crate::analysis::not_a_work_tree_message(std::path::Path::new(root)),
         );
-        let shown = analysis_failure_shown_message(
+        let shown = analysis_failure_shown_message(&crate::analysis::editor_root_remedies(
             &error.with_context("workspace analysis failed").to_string(),
-        );
+        ));
         for remedy in [
-            "pass `--root <path>` to one",
+            "Open a folder inside a Git repository as the editor workspace",
             "`ripr pilot --root .` works without Git history",
         ] {
             assert!(shown.contains(remedy), "remedy {remedy:?} cut: {shown}");

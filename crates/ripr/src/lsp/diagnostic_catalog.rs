@@ -548,6 +548,7 @@ const CATALOG: &[CatalogEntry] = &[
     entry("ripr-diagnostic-budget-omitted", DELIVERY_OVERFLOW),
     entry("ripr-diagnostic-quarantine-withdrawn", DELIVERY_QUARANTINE),
     entry("ripr-diagnostic-analysis-pending", DELIVERY_PENDING),
+    entry("ripr-diagnostic-analysis-failed", DELIVERY_PENDING),
     entry(
         "ripr-diagnostic-language-not-analyzed",
         DELIVERY_UNSUPPORTED,
@@ -565,6 +566,12 @@ pub(crate) const DIAGNOSTIC_QUARANTINE_WITHDRAWN_CODE: &str =
 /// snapshot exists yet (#7774): an empty report would claim a clean
 /// workspace, which the server cannot support.
 pub(crate) const DIAGNOSTIC_ANALYSIS_PENDING_CODE: &str = "ripr-diagnostic-analysis-pending";
+/// The same no-snapshot marker after the latest analysis attempt failed, and
+/// the withdrawal marker after a failure (#17006): "has not run yet" resolves
+/// on its own, "failed" needs the user to fix something, so a client that
+/// filters or styles by `Diagnostic.code` must be able to tell them apart.
+/// Same catalog metadata as the pending code; only the code differs.
+pub(crate) const DIAGNOSTIC_ANALYSIS_FAILED_CODE: &str = "ripr-diagnostic-analysis-failed";
 /// The Information marker on a changed file whose language adapter is not
 /// enabled (#10715): the file was not analyzed, so an empty list for it is
 /// not a clean result. Mirrors the typed `language_adapter_unavailable`

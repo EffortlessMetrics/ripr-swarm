@@ -1224,6 +1224,53 @@ fn clean_default_branch_repair_stub_and_pilot_follow_checks_last_commit() -> Res
     Ok(())
 }
 
+/// #16146: count the real classifier calls for the finding on the last
+/// commit. The default range itself is empty. Repeating the default check
+/// therefore classifies this exact probe twice, even with warm file facts.
+#[test]
+fn clean_default_branch_consumers_classify_the_changed_probe_once() -> Result<(), String> {
+    let repo = Repo::create(SUM_OLD, SUM_NEW, SUM_TEST)?;
+    let check = repo.ripr_output(&["check", "--format", "json", "--base", "HEAD~1"], &[])?;
+    assert!(check.status.success());
+    let document: serde_json::Value =
+        serde_json::from_slice(&check.stdout).map_err(|e| e.to_string())?;
+    let id = document["findings"][0]["id"]
+        .as_str()
+        .ok_or("missing changed finding")?;
+    for (args, code) in [
+        (vec!["repair"], 3),
+        (vec!["repair", id], 3),
+        (
+            vec![
+                "agent",
+                "stub",
+                "--at",
+                "src/lib.rs:2",
+                "--kind",
+                "return_value",
+            ],
+            0,
+        ),
+        (vec!["pilot"], 0),
+    ] {
+        let output = repo.ripr_output(&args, &[("RIPR_PROBE_READ_TRACE", "1")])?;
+        assert_eq!(output.status.code(), Some(code), "{args:?}");
+        let mut classified = 0;
+        for row in String::from_utf8_lossy(&output.stderr)
+            .lines()
+            .filter_map(|line| line.strip_prefix("ripr_probe_read_trace "))
+        {
+            let row: serde_json::Value = serde_json::from_str(row).map_err(|e| e.to_string())?;
+            if row["probe_id"].as_str() == Some(id) {
+                assert_eq!(row["classification_returned"], true, "{args:?}: {id}");
+                classified += 1;
+            }
+        }
+        assert_eq!(classified, 1, "{args:?}: completed classifications of {id}");
+    }
+    Ok(())
+}
+
 /// #16082 control: an explicit `--base` names the range, so a clean
 /// checkout compared with itself is not rescoped. Repair keeps the empty
 /// range and says nothing differs from that base.
@@ -2236,6 +2283,86 @@ fn weak_assertion_gap_start_offered_by_check_starts() -> Result<(), String> {
     assert!(
         started.contains("Repair prepared for seam"),
         "the start must print its before-phase summary:\n{started}"
+    );
+    Ok(())
+}
+
+/// #16327: the canonical Rust gap id check labels as script-facing is the
+/// same canonical gap identity the seam repair resolver already accepts.
+/// `agent repair --gap-id` must route it instead of rejecting the id check
+/// printed. The audit command carries no `--base`.
+#[test]
+fn rust_gap_id_printed_by_check_is_accepted_by_agent_repair_gap_id() -> Result<(), String> {
+    let repo = Repo::create(
+        SHIPPING_OLD,
+        SHIPPING_NEW,
+        "use ar::shipping;\n\n#[test]\nfn shipping_is_positive() {\n    assert!(shipping(30) > 0);\n}\n",
+    )?;
+    let check = repo.ripr(&["check", "--base", "HEAD~1"])?;
+    let gap_id = check
+        .lines()
+        .map(str::trim)
+        .find_map(|line| line.strip_prefix("Gap ID (for scripts): "))
+        .ok_or_else(|| format!("check must print the Rust gap id:\n{check}"))?;
+    assert!(
+        gap_id.starts_with("gap:rust:"),
+        "the printed script id must be the Rust canonical gap id:\n{check}"
+    );
+    let (code, started) = repo.ripr_status(&[
+        "agent", "repair", "--gap-id", gap_id, "--root", ".", "--phase", "before",
+    ])?;
+    assert_eq!(
+        code,
+        Some(0),
+        "the exact gap id check printed must start the repair:\n{started}"
+    );
+    assert!(
+        started.contains("Repair prepared for seam"),
+        "the Rust id must route into the existing seam repair before phase:\n{started}"
+    );
+    Ok(())
+}
+
+/// A Rust gap start that carries `--base` must not silently discard a base
+/// Git cannot resolve: the comparison either feeds the seam admission check
+/// or the start refuses before writing an attempt.
+#[test]
+fn rust_gap_id_repair_with_an_unresolvable_base_refuses_before_starting() -> Result<(), String> {
+    let repo = Repo::create(
+        SHIPPING_OLD,
+        SHIPPING_NEW,
+        "use ar::shipping;\n\n#[test]\nfn shipping_is_positive() {\n    assert!(shipping(30) > 0);\n}\n",
+    )?;
+    let check = repo.ripr(&["check", "--base", "HEAD~1"])?;
+    let gap_id = check
+        .lines()
+        .map(str::trim)
+        .find_map(|line| line.strip_prefix("Gap ID (for scripts): "))
+        .ok_or_else(|| format!("check must print the Rust gap id:\n{check}"))?;
+    let (code, refused) = repo.ripr_status(&[
+        "agent",
+        "repair",
+        "--gap-id",
+        gap_id,
+        "--base",
+        "missing-ref-16327",
+        "--root",
+        ".",
+        "--phase",
+        "before",
+    ])?;
+    assert_ne!(
+        code,
+        Some(0),
+        "an unresolvable base must not start the repair:\n{refused}"
+    );
+    assert!(
+        refused.contains("missing-ref-16327"),
+        "the refusal must name the base that did not resolve:\n{refused}"
+    );
+    assert!(
+        !refused.contains("Repair prepared for seam"),
+        "the invalid base must refuse before the before phase starts:\n{refused}"
     );
     Ok(())
 }

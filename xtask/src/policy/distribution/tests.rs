@@ -830,6 +830,11 @@ fn workflow_tokenizer_rejects_embedded_and_alternate_npm_invocations() {
             "      - run: npm dist-tag add pkg@1 --prefix x latest\n",
             "forbidden",
         ),
+        (
+            "      - run: bash -c \"cd pkg && npm.cmd publish\"\n",
+            "explicit non-`latest`",
+        ),
+        ("      - run: \"FOO=1 npm pub\"\n", "explicit non-`latest`"),
     ];
     for (text, needle) in cases {
         assert!(
@@ -838,6 +843,94 @@ fn workflow_tokenizer_rejects_embedded_and_alternate_npm_invocations() {
             workflow_violations(text)
         );
     }
+}
+
+#[test]
+fn workflow_tokenizer_residual_bypasses_fail_closed() {
+    let cases = [
+        (
+            "      - run: echo \"a\\\"b\"; npm publish\n",
+            "explicit non-`latest`",
+        ),
+        (
+            "      - run: echo \\'; npm publish\n",
+            "explicit non-`latest`",
+        ),
+        ("      - run: NPM publish\n", "explicit non-`latest`"),
+        ("      - run: npm pub\n", "explicit non-`latest`"),
+        ("      - run: \"FOO=1 npm\tpub\"\n", "explicit non-`latest`"),
+        (
+            "      - run: |\n          echo 'x\\\n          npm publish'\n",
+            "explicit non-`latest`",
+        ),
+        (
+            "      - run: npm publish --dry-run=0\n",
+            "explicit non-`latest`",
+        ),
+        (
+            "      - run: npm publish --dry-run --dry-run=false\n",
+            "explicit non-`latest`",
+        ),
+        (
+            "      - run: npm publish --dry-run --no-dry-run\n",
+            "explicit non-`latest`",
+        ),
+        (
+            "      - run: npm publish --dry-run --dry-run=0\n",
+            "explicit non-`latest`",
+        ),
+        (
+            "      - run: npm publish --dry-run false\n",
+            "explicit non-`latest`",
+        ),
+        ("      - run: npm publish --ta latest\n", "forbidden"),
+        ("      - run: npm publish --ta=latest\n", "forbidden"),
+        ("      - run: npm publish 2>&1 --tag latest\n", "forbidden"),
+    ];
+    for (text, needle) in cases {
+        assert!(
+            has_violation(&workflow_violations(text), needle),
+            "expected {needle:?} for {text:?}, got {:?}",
+            workflow_violations(text)
+        );
+    }
+    assert!(workflow_violations("      - run: npm pub --tag next\n").is_empty());
+    assert!(workflow_violations("      - run: npm publish --ta next\n").is_empty());
+    assert!(workflow_violations("      - run: npm publish 2>&1 --tag next\n").is_empty());
+}
+
+#[test]
+fn workflow_quoted_npm_command_prose_is_conservatively_rejected() {
+    let violations = workflow_violations("      - run: echo \"npm publish skipped\"\n");
+    assert!(
+        has_violation(&violations, "explicit non-`latest`"),
+        "documented fail-closed prose limit must retain its reason: {violations:?}"
+    );
+}
+
+#[test]
+fn workflow_powershell_backtick_continuation_is_scanned() {
+    let untagged = "      - run: |\n          npm publish `\n            -Access public\n";
+    assert!(has_violation(
+        &workflow_violations(untagged),
+        "explicit non-`latest`"
+    ));
+    let tagged = "      - run: |\n          npm publish `\n            --tag next\n";
+    assert!(workflow_violations(tagged).is_empty());
+    let closed_substitution = "      - run: |\n          echo `echo x`\n          npm publish\n";
+    assert!(
+        has_violation(&workflow_violations(closed_substitution), "wf.yml:3"),
+        "the closing backtick must not join the npm command into line 2: {:?}",
+        workflow_violations(closed_substitution)
+    );
+}
+
+#[test]
+fn workflow_scan_dir_is_repository_anchored_not_cwd_relative() {
+    let dir = workflow_scan_dir();
+    assert!(dir.is_absolute(), "{} is not absolute", dir.display());
+    assert!(dir.ends_with(".github/workflows"), "{}", dir.display());
+    assert!(dir.is_dir(), "{} does not exist", dir.display());
 }
 
 #[test]
@@ -897,6 +990,9 @@ fn workflow_global_flags_dry_run_comments_and_glued_separators() {
     }
     for text in [
         "      - run: npm publish --dry-run\n",
+        "      - run: npm publish --dry-run=true\n",
+        "      - run: npm publish --no-dry-run --dry-run\n",
+        "      - run: npm publish --dry-run=false --dry-run=true\n",
         "# npm publish\n",
         "      - run: echo done # npm publish\n",
         "      - run: npm --otp 123 publish --tag next;\n",
