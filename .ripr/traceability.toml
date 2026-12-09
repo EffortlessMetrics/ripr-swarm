@@ -19476,6 +19476,7 @@ id = "RIPR-SPEC-0238"
 name = "Python oracle and reach rules"
 spec = "docs/specs/RIPR-SPEC-0238-python-oracle-and-reach-rules.md"
 tests = [
+  "crates/ripr/src/analysis/language/python/tests.rs::empty_delta_predicate_change_does_not_credit_a_parameter_named_token",
   "crates/ripr/src/analysis/language/python/approx_band_tests.rs::a_positional_band_is_read_in_pytests_parameter_order",
   "crates/ripr/src/analysis/language/python/property_read_tests.rs::a_literal_comparison_of_a_property_read_is_exposed",
   "crates/ripr/src/analysis/language/python/property_read_tests.rs::an_owner_that_may_not_be_a_plain_builtin_property_keeps_the_limit",
@@ -19706,6 +19707,8 @@ tests = [
   "crates/ripr/src/analysis/language/python/membership_activation_tests.rs",
 ]
 fixtures = [
+  "fixtures/python_predicate_parameter_token_passthrough_field_no_exposed_credit",
+  "fixtures/python_predicate_parameter_token_owner_call_control",
   "fixtures/python-verdict-corpus/subjects/authored-py-nested-call-9814",
   "fixtures/python-verdict-corpus/subjects/authored-py-pytest-membership",
   "fixtures/python-verdict-corpus/cases/py-membership-removed-member-unpassed.json",
@@ -19792,6 +19795,8 @@ code = [
   "crates/ripr/src/analysis/language/python/membership_activation.rs",
 ]
 outputs = [
+  "fixtures/python_predicate_parameter_token_passthrough_field_no_exposed_credit/expected/check.json",
+  "fixtures/python_predicate_parameter_token_owner_call_control/expected/check.json",
   "docs/specs/RIPR-SPEC-0238-python-oracle-and-reach-rules.md",
 ]
 metrics = [
