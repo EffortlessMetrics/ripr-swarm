@@ -272,12 +272,26 @@ pub(crate) fn render_check_with_config_and_progress(
         ),
         OutputFormat::RepoExposureSummaryJson => repo_inventory_with_progress(
             progress,
-            || analysis::inventory_compact_classified_seams_at_with_config(&output.root, config),
-            |mut classified| {
-                let owner_opt_outs = withhold_repo_classified_owner_opt_outs(&mut classified);
+            || {
+                // #18294: the summary's `unsuppressed_exposure_gaps` is the
+                // counterpart of the repo badge basis, so it reads the same
+                // complete report (with evidence) the badge reads; the compact
+                // inventory carries no evidence, so no seam could ever be
+                // actionable there.
+                let report = analysis::inventory_classified_seams_report_at_with_config(
+                    &output.root,
+                    config,
+                )?;
+                report.require_complete_evidence("repo exposure summary")?;
+                Ok::<_, String>(report)
+            },
+            |mut report| {
+                let owner_opt_outs =
+                    withhold_repo_classified_owner_opt_outs(&mut report.classified);
                 Ok(
                     repo_exposure::render_repo_exposure_summary_json_with_owner_opt_outs(
-                        &classified,
+                        &report.classified,
+                        report.limit_info.as_ref(),
                         &output.root,
                         output.base.as_deref(),
                         output.mode.as_str(),
