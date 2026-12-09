@@ -590,6 +590,7 @@ fn full_explain_render(finding: &Finding) -> String {
         finding,
         &crate::config::RiprConfig::default(),
         "ripr context --at probe:test",
+        "ripr check --format human-full",
         std::path::Path::new("."),
         None,
     )
