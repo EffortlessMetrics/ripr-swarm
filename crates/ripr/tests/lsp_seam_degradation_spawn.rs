@@ -454,6 +454,14 @@ fn expect_result<'a>(
 
 /// `initialize` against `root_uri` with the #7170 options, then `initialized`.
 fn handshake(session: &mut SpawnSession, root_uri: &str) -> Result<(), String> {
+    handshake_with_capabilities(session, root_uri, serde_json::json!({}))
+}
+
+fn handshake_with_capabilities(
+    session: &mut SpawnSession,
+    root_uri: &str,
+    capabilities: serde_json::Value,
+) -> Result<(), String> {
     let initialize = session.request(
         "initialize",
         serde_json::json!({
@@ -464,7 +472,7 @@ fn handshake(session: &mut SpawnSession, root_uri: &str) -> Result<(), String> {
                 "checkMode": "instant",
                 "diagnosticProfile": "full"
             },
-            "capabilities": {},
+            "capabilities": capabilities,
         }),
     )?;
     expect_result(&initialize, "initialize")?;
@@ -1201,5 +1209,63 @@ fn spawned_server_refresh_recovery_requires_negotiated_command() -> Result<(), S
     if !mismatches.is_empty() {
         return Err(mismatches.join("\n"));
     }
+    Ok(())
+}
+
+#[test]
+fn spawned_server_negotiates_related_information_on_ordinary_pushes() -> Result<(), String> {
+    let fixture = seeded_git_fixture_root("push-related-information")?;
+    let root = file_uri_for_fixture(&fixture.path)?;
+    let uri = file_uri_for_fixture(&fixture.path.join("src/lib.rs"))?;
+    let mut projections = Vec::new();
+    for supported in [false, true] {
+        let capabilities = if supported {
+            serde_json::json!({"textDocument": {"publishDiagnostics": {"relatedInformation": true}}})
+        } else {
+            serde_json::json!({})
+        };
+        let mut session = SpawnSession::spawn(None)?;
+        handshake_with_capabilities(&mut session, &root, capabilities)?;
+        let (messages, refresh) = collect_refresh(&mut session)?;
+        expect_result(&refresh, "ripr.refresh")?;
+        let diagnostics = last_lib_publish(&uri, &messages)
+            .and_then(|publish| publish["params"]["diagnostics"].as_array())
+            .ok_or("missing ordinary diagnostic publication")?;
+        let mut portable = Vec::new();
+        let mut saw_related = false;
+        for diagnostic in diagnostics {
+            if let Some(rows) = diagnostic.get("relatedInformation") {
+                assert!(supported);
+                assert!(rows.as_array().is_some_and(|rows| !rows.is_empty()));
+                saw_related = true;
+            }
+            portable.push(serde_json::json!([
+                diagnostic["code"],
+                diagnostic["severity"],
+                diagnostic["range"],
+                diagnostic["message"]
+            ]));
+        }
+        assert_eq!(saw_related, supported);
+        let seam = diagnostics
+            .iter()
+            .find(|row| row["code"] == "ripr-seam-weakly-gripped")
+            .ok_or("missing seeded seam diagnostic")?;
+        let hover = session.request(
+            "textDocument/hover",
+            serde_json::json!({
+                "textDocument": {"uri": uri},
+                "position": seam["range"]["start"]
+            }),
+        )?;
+        let text = expect_result(&hover, "textDocument/hover")?["contents"]["value"]
+            .as_str()
+            .ok_or("missing seam hover content")?;
+        assert!(text.contains("tests/pricing.rs:4"));
+        assert!(text.contains("tests/pricing.rs:9"));
+        projections.push(portable);
+        shutdown_exit_and_wait(&mut session)?;
+    }
+    assert_eq!(projections[0], projections[1]);
     Ok(())
 }

@@ -2572,6 +2572,7 @@ impl PythonAdapter {
         let production_files = input.production_files.len();
         let skipped_files = evidence.counts.skipped;
         Ok(LanguageRepoResult {
+            limitations: Vec::new(),
             value_origins: evidence.value_origins,
             findings: evidence.findings,
             // No test-harness registry registrations exist in repo mode

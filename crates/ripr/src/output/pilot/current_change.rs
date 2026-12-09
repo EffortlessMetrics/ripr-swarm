@@ -1,7 +1,7 @@
 //! The current change, as pilot sees it.
 //!
-//! Pilot ranks seams across the whole repository. A developer who just ran
-//! `ripr check` on a branch reads pilot's top recommendation as the next step
+//! Pilot ranks seams across the disclosed repository scope. A developer who
+//! just ran `ripr check` on a branch reads pilot's top recommendation as the next step
 //! for that change, so pilot names whether the recommendation is part of it
 //! and ranks seams on changed lines first. The diff itself comes from the
 //! shared diff loaders (selected in the pilot CLI adapter: base against the

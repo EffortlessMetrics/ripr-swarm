@@ -22,7 +22,10 @@ pub(super) fn read(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, String> {
     read_with_limits(bytes, [ARCHIVE_BYTES, TOTAL_BYTES, MEMBER_BYTES, MEMBERS])
 }
 
-fn read_with_limits(bytes: &[u8], limits: [usize; 4]) -> Result<BTreeMap<String, Vec<u8>>, String> {
+pub(super) fn read_with_limits(
+    bytes: &[u8],
+    limits: [usize; 4],
+) -> Result<BTreeMap<String, Vec<u8>>, String> {
     let [archive_limit, total_limit, member_limit, member_count] = limits;
     if bytes.len() > archive_limit {
         return Err("retained artifact exceeds the compressed byte bound".into());

@@ -819,6 +819,14 @@ pub(super) fn render_header_summary(
         out.push_str("\n\n");
     }
     render_language_file_breakdown(&mut out, output);
+    if let Some(count) = output
+        .summary
+        .typescript_repo_scope_excluded_files
+        .filter(|&n| n > 0)
+    {
+        let noun = if count == 1 { "file" } else { "files" };
+        out.push_str(&format!("Repo scope excluded {count} discovered TypeScript/JavaScript {noun} by role (declarations, docs-site files or tool configs).\n\n"));
+    }
     out
 }
 

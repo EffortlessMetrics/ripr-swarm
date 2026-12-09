@@ -17,6 +17,9 @@
 //! `assert!(g(2).is_err())` or `g(2).unwrap_err()`, or reads a binding bound
 //! from an owner call) gets the count the test has without the literal.
 
+mod field_projection;
+pub(in crate::analysis) use field_projection::compares_fresh_field_projection;
+
 use crate::analysis::classifier::oracle_binds_sink_identity;
 use crate::analysis::extract::{
     assertion_compared_operands, assertion_compares_only_literals, assertion_oracle_text,

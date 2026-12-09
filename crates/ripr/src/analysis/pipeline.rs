@@ -1615,6 +1615,30 @@ fn run_pipeline_for_diff_text_with_language_config(
     let mut harness_projections: Vec<crate::analysis::harness_projection::TestHarnessProjection> =
         Vec::new();
     let deleted_file_count = parsed_diff.deleted_file_count;
+    // A removed/renamed manifest can invalidate ownership just as an edited one can.
+    // Use the parsed paths and the same artifact/operator scope as the source diff.
+    let go_project_inputs = changed_files
+        .iter()
+        .map(|file| &file.path)
+        .chain(&parsed_diff.deleted_paths)
+        .chain(&parsed_diff.renamed_from_paths)
+        .chain(&parsed_diff.binary_paths)
+        .filter(|p| {
+            p.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(super::go_package::selection::is_project_file)
+        })
+        .filter(|p| diff_scope.admits(p) && !diff::is_ripr_artifact_path_under(p, &artifact_roots))
+        .collect::<BTreeSet<_>>();
+    if !go_project_inputs.is_empty() {
+        limitations.push(AnalysisLimitation::new(
+            AnalysisLimitationKind::LanguageScopeUnsupported,
+            AnalysisStage::LanguageAdapter,
+            AnalysisRecovery::new(AnalysisRecoveryKind::InspectFailure,
+                "Review the changed Go module or workspace inputs and the packages they select.")?,
+        ).with_affected_items(go_project_inputs.len() as u64)?
+          .with_detail("Go project graph inputs changed. The affected package scope has not been recomputed.")?);
+    }
     let deleted_paths = parsed_diff.deleted_paths;
     let binary_paths = parsed_diff.binary_paths;
     let submodule_file_count = parsed_diff.submodule_file_count;
@@ -2805,6 +2829,7 @@ pub(crate) fn run_repo_pipeline_with_oracle_policy_and_rust_config(
     // The shared TypeScript adapter serves both ids; merge its result once
     // per family while recording an outcome per label (#10013).
     let mut typescript_family_merged = false;
+    let mut typescript_repo_scope_excluded_files = None;
     for language in languages {
         cancellation::checkpoint()?;
         // Non-abort contract (see the diff loop above): preview-language
@@ -2890,6 +2915,9 @@ pub(crate) fn run_repo_pipeline_with_oracle_policy_and_rust_config(
                     matches!(language, LanguageId::TypeScript | LanguageId::JavaScript)
                         && std::mem::replace(&mut typescript_family_merged, true);
                 if !repeat_typescript_pass {
+                    if matches!(language, LanguageId::TypeScript | LanguageId::JavaScript) {
+                        typescript_repo_scope_excluded_files = result.file_accounting.skipped;
+                    }
                     value_origins.extend(result.value_origins);
                     findings.extend(result.findings);
                     // The shared adapter's file total covers the whole
@@ -2967,6 +2995,7 @@ pub(crate) fn run_repo_pipeline_with_oracle_policy_and_rust_config(
     sort::sort_findings(&mut findings);
     cancellation::checkpoint()?;
     let mut summary_result = summary::summarize_findings(rust_production_files, &findings);
+    summary_result.typescript_repo_scope_excluded_files = typescript_repo_scope_excluded_files;
     for (language, files) in files_by_language {
         summary_result.record_changed_files_by_language(language.as_str(), files);
     }

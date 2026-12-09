@@ -182,7 +182,7 @@ pub(super) fn measure_corpus_entry(
     timeout: Duration,
     samples: &mut Vec<Sample>,
 ) -> Value {
-    let repo = Some(entry.id.clone());
+    let repo = Some(super::SampleRepo::named(entry.id.clone()));
     let sample = |metric: &str, outcome: SampleOutcome, detail: String| Sample {
         metric: metric.to_string(),
         repo: repo.clone(),

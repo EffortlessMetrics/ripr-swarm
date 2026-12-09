@@ -1,21 +1,25 @@
-//! Dormant Go syntax substrate (ADR 0025). No language dispatch consumes it.
+//! Internal syntax-only Go adapter (ADR 0025). Public routing remains dormant.
+mod adapter;
 mod parser;
+mod role;
+mod workspace;
 
-#[cfg_attr(
-    not(test),
-    allow(dead_code, reason = "The parser precedes adapter dispatch (#6355).")
-)]
-struct GoAdapter;
+pub(super) struct GoAdapter;
 
 impl GoAdapter {
-    #[cfg_attr(
-        not(test),
-        allow(dead_code, reason = "The parser precedes adapter dispatch (#6355).")
-    )]
     fn parse(source: String, cancelled: impl Fn() -> bool) -> parser::Outcome {
         parser::parse(&source, cancelled)
     }
 }
 
+// Retain the owned-source parser contract alongside the bounded file-header projection.
+const _: fn(String, fn() -> bool) -> parser::Outcome = GoAdapter::parse;
+
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod role_tests;
+
+#[cfg(test)]
+mod dispatch_tests;

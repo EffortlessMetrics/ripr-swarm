@@ -47,7 +47,9 @@ mod unowned_literal;
 pub(in crate::analysis) use unowned_literal::withhold_unowned_literal_gap;
 mod infection;
 mod literal_assertion;
-pub(in crate::analysis) use literal_assertion::asserts_only_dropped_literals;
+pub(in crate::analysis) use literal_assertion::{
+    asserts_only_dropped_literals, compares_fresh_field_projection,
+};
 mod literal_condition;
 mod literal_length_boundary;
 mod macro_item_names;

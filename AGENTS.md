@@ -415,6 +415,10 @@ or transport tempfail rather than changing product code to satisfy it.
 
 ### Targeted command inventory
 
+On native Windows, run `cargo xtask precommit` from the repository root. It
+checks formatting in bounded rustfmt batches before running other gates. On
+Unix, `cargo fmt --check` runs the formatting check alone.
+
 This is a lookup for appropriate reruns, not a sequential per-edit checklist:
 
 ```bash
@@ -429,7 +433,6 @@ cargo xtask goldens check
 cargo xtask test-oracle-report
 cargo xtask dogfood
 cargo xtask metrics # advisory
-cargo fmt --check
 cargo check --workspace --all-targets
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings

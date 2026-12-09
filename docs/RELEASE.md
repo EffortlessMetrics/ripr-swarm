@@ -198,10 +198,11 @@ public vocabulary, asset verification) that the v0.5.0 release surfaced.
 
 ## Local Gates
 
-Run from the repository root:
+On native Windows, run `cargo xtask precommit` from the repository root. It
+checks formatting in bounded rustfmt batches before running other gates. On
+Unix, `cargo fmt --check` runs the formatting check alone. Run the remaining gates from the repository root.
 
 ```bash
-cargo fmt --check
 cargo check --workspace --all-targets
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings

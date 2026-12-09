@@ -508,6 +508,44 @@ fn attempt_selection_preserves_xml_hashes_and_honest_disclosure() -> Result<(), 
 }
 
 #[test]
+fn rejected_summary_retains_selected_status_and_verifying_attempt() -> Result<(), String> {
+    let root = crate::tests::temp_dir("rejected-shard-summary");
+    put_attempt(&root, 1, 1)?;
+    put_attempt(&root, 2, 1)?;
+    let status = put_attempt(&root, 2, 2)?.join("shard-2.status");
+    let options = attempt_options(&root, 3);
+    let green = verify(&options, Ok(attempt_blobs()));
+    assert!(green.problems.is_empty());
+    assert!(!green.summary.contains("rejected"));
+    for (value, expected) in [
+        (Some("100"), "recorded nextest exit 100"),
+        (Some("143"), "recorded nextest exit 143"),
+        (Some("143\n::error::shutdown"), "invalid nextest status"),
+        (None, "nextest status unavailable"),
+    ] {
+        match value {
+            Some(value) => fs::write(&status, value),
+            None => fs::remove_file(&status),
+        }
+        .map_err(|err| err.to_string())?;
+        let refused = verify(&options, Ok(attempt_blobs()));
+        assert_eq!(refused.problems.len(), 1);
+        assert!(
+            refused
+                .summary
+                .contains("Shard verification rejected at attempt 3. Problems: 1.")
+        );
+        assert!(
+            refused
+                .summary
+                .contains(&format!("shard 2 (attempt 2): {expected}"))
+        );
+        assert!(!refused.summary.contains("shutdown"));
+    }
+    fs::remove_dir_all(root).map_err(|err| err.to_string())
+}
+
+#[test]
 fn invalid_latest_attempt_never_falls_back_to_older_green_evidence() -> Result<(), String> {
     for label in [
         "red",

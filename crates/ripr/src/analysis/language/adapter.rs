@@ -159,6 +159,8 @@ pub(crate) struct LanguageRepoResult {
     /// human/JSON output renders and gates fail closed on. `None` for
     /// complete runs and honest zeros.
     pub(crate) partial_reason: Option<String>,
+    /// Typed adapter limitations retained alongside the repository run summary.
+    pub(crate) limitations: Vec<AnalysisLimitation>,
     /// Typed file accounting (#6466); unmeasured producers leave it default.
     pub(crate) file_accounting: RepoFileAccounting,
     /// Crate-private numeric diagnostic origins for Rust findings (#4464).

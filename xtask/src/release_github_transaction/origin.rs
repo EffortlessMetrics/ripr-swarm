@@ -246,7 +246,10 @@ fn repository(api: &mut dyn GitHubRead, name: &str, id: u64) -> Result<(), Strin
     Ok(())
 }
 
-fn artifact(api: &mut dyn GitHubRead, source: &RetainedSource) -> Result<Vec<u8>, String> {
+pub(super) fn artifact(
+    api: &mut dyn GitHubRead,
+    source: &RetainedSource,
+) -> Result<Vec<u8>, String> {
     let RetainedSource::GithubActionsArtifact {
         repository: repo,
         repository_id,

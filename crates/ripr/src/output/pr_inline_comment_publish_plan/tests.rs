@@ -1201,3 +1201,38 @@ fn input_for_case(case: &FixtureCase) -> Result<CommentPublishPlanInput, String>
         },
     })
 }
+
+#[test]
+fn review_verify_is_atomic_at_the_published_body_budget() -> Result<(), String> {
+    let case = fixture_cases()?
+        .into_iter()
+        .find(|case| case.id == "repair_card_copy")
+        .ok_or("missing repair card fixture")?;
+    let mut input = input_for_case(&case)?;
+    let mut guidance: Value =
+        serde_json::from_str(&input.pr_guidance_json.take().ok_or("missing guidance")??)
+            .map_err(|err| err.to_string())?;
+    let command = format!("(cd -- './{}' && npx vitest run)", "a".repeat(1_050));
+    guidance["comments"][0]["repair_card"]["verify_command"] = serde_json::json!(command);
+    let full = comment_body(&guidance["comments"][0]);
+    let room = PUBLISHED_BODY_BYTE_CEILING - projected_published_body_bytes(&full, "");
+    input.permission.token_available = true;
+    for mode in [CommentMode::Plan, CommentMode::Inline] {
+        input.mode = mode;
+        for (key_len, fits) in [(room, true), (room + 1, false)] {
+            guidance["comments"][0]["dedupe_key"] = serde_json::json!("k".repeat(key_len));
+            input.pr_guidance_json = Some(Ok(guidance.to_string()));
+            let report = build_comment_publish_plan_report(input.clone());
+            let [operation] = report.operations.as_slice() else {
+                return Err("expected one planned operation".into());
+            };
+            let body = operation.body.as_deref().ok_or("missing body")?;
+            let markdown = render_comment_publish_plan_markdown(&report);
+            assert_eq!(body.contains(&command), fits);
+            assert_eq!(markdown.contains(&command), fits);
+            assert_eq!(body.ends_with(VERIFY_IN_ARTIFACT), !fits);
+            assert_eq!(markdown.contains(VERIFY_IN_ARTIFACT), !fits);
+        }
+    }
+    Ok(())
+}

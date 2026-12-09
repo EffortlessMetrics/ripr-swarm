@@ -13,7 +13,7 @@ const DEFAULT_GENERATED_AT: &str = "unknown";
 pub(crate) const DEFAULT_MAX_INLINE_COMMENTS: usize = 3;
 /// Character budget for one untrusted field rendered as a code span in an
 /// inline comment body: a changed expression or behavior, a missing
-/// discriminator, a verify command, or a repair start (#4446). Source text
+/// discriminator, or a repair start (#4446). Source text
 /// has no size bound; without this a 40,000-character string literal made an
 /// 80,324-character body.
 const CODE_FIELD_CHAR_BUDGET: usize = 1_000;
@@ -25,6 +25,7 @@ const TITLE_FIELD_CHAR_BUDGET: usize = 200;
 /// Skip reason for a comment whose projected published body exceeds
 /// [`PUBLISHED_BODY_BYTE_CEILING`] (#4446).
 const SKIP_REASON_COMMENT_BODY_TOO_LARGE: &str = "comment_body_too_large";
+pub(super) const VERIFY_IN_ARTIFACT: &str = "Read the complete Verify command for this gap in the review guidance JSON (repair_card.verify_command).";
 const SKIP_REASON_NOT_PUBLISHABLE: &str = "not_publishable";
 const GAP_STATE_ACTIONABLE: &str = "actionable";
 /// Hard ceiling on the projected published body of one inline comment.
@@ -476,6 +477,8 @@ pub(crate) fn render_comment_publish_plan_markdown(report: &CommentPublishPlanRe
                 }
                 if let Some(verify) = verify_from_body(Some(body)) {
                     out.push_str(&format!("  - verify: {}\n", code_span(&verify)));
+                } else if body.ends_with(VERIFY_IN_ARTIFACT) {
+                    out.push_str(&format!("  - verify: {VERIFY_IN_ARTIFACT}\n"));
                 }
             }
         }
@@ -877,7 +880,26 @@ fn placement_from_comment(item: &Value) -> Option<PlanPlacement> {
 }
 
 fn comment_body(item: &Value) -> String {
-    let body = card_body(item);
+    let verify = item
+        .pointer("/repair_card/verify_command")
+        .and_then(Value::as_str);
+    // The projected limit includes the compact wrapper, dedupe key and any
+    // displaced-line note. Render a whole command or a whole recovery message.
+    let include_verify =
+        verify.is_none_or(|command| command.trim().len() <= PUBLISHED_BODY_BYTE_CEILING);
+    let body = placed_comment_body(item, include_verify);
+    if include_verify
+        && verify.is_some()
+        && projected_published_body_bytes(&body, item["dedupe_key"].as_str().unwrap_or_default())
+            > PUBLISHED_BODY_BYTE_CEILING
+    {
+        return placed_comment_body(item, false);
+    }
+    body
+}
+
+fn placed_comment_body(item: &Value, include_verify: bool) -> String {
+    let body = card_body(item, include_verify);
     // A card placed on another changed line of the seam's function names the
     // gap's own line first (#14303), so "Changed behavior" is not read as the
     // line the comment sits on.
@@ -901,7 +923,7 @@ fn comment_body(item: &Value) -> String {
     }
 }
 
-fn card_body(item: &Value) -> String {
+fn card_body(item: &Value, include_verify: bool) -> String {
     if let Some(card) = item.get("repair_card").and_then(Value::as_object) {
         let gap_kind = card
             .get("gap_kind")
@@ -936,7 +958,11 @@ fn card_body(item: &Value) -> String {
             why,
             repair_route.as_deref(),
             repair,
-            NextStep::Verify(verify),
+            if include_verify {
+                NextStep::Verify(verify)
+            } else {
+                NextStep::VerifyInArtifact
+            },
         );
     }
     if let Some(missing) = string_field(item, "missing_discriminator") {
@@ -982,6 +1008,7 @@ fn card_body(item: &Value) -> String {
 #[derive(Clone, Copy)]
 enum NextStep<'a> {
     Verify(&'a str),
+    VerifyInArtifact,
     /// `ripr agent repair ... --phase before` for a seam past the
     /// repair-packet flip (#3906).
     StartRepair(&'a str),
@@ -1021,10 +1048,11 @@ fn repair_card_body(
     match next {
         NextStep::Verify(verify) => {
             body.push_str("\n\nVerify:\n");
-            body.push_str(&code_span(&bounded_field(
-                verify.trim(),
-                CODE_FIELD_CHAR_BUDGET,
-            )));
+            body.push_str(&code_span(verify.trim()));
+        }
+        NextStep::VerifyInArtifact => {
+            body.push_str("\n\n");
+            body.push_str(VERIFY_IN_ARTIFACT);
         }
         NextStep::StartRepair(command) => {
             body.push_str("\n\nStart the repair:\n");

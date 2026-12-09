@@ -38,8 +38,7 @@ Next: drill into the top finding:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/predicate_constant_of_other_function/input --diff <cwd>/fixtures/predicate_constant_of_other_function/diff.patch --mode fast probe:src_lib.rs:predicate:10ff91b7
   ripr context --root <cwd>/fixtures/predicate_constant_of_other_function/input --diff <cwd>/fixtures/predicate_constant_of_other_function/diff.patch --mode fast --at probe:src_lib.rs:predicate:10ff91b7
-  (spot id, for repair)
-  ripr repair 2377220e7659a12e --root <cwd>/fixtures/predicate_constant_of_other_function/input
+  no repair start offered: ripr does not start an automatic repair here because it cannot tell from reading the code whether the changed value reaches a result a test can check; write the test by hand; run `ripr repair probe:src_lib.rs:predicate:10ff91b7 --root <cwd>/fixtures/predicate_constant_of_other_function/input` for the full gate's answer
 Write a test for it:
   ripr agent stub --root <cwd>/fixtures/predicate_constant_of_other_function/input --at src/lib.rs:2 --kind predicate
 

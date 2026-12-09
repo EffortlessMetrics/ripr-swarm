@@ -245,6 +245,10 @@ Run `cargo test -p xtask --bin xtask golden_drift` to check the classification
 of human evidence drift, including the detail-window swap from
 `manual_let_else_pairing`, and its Markdown and JSON reports.
 
+On native Windows, run `cargo xtask precommit` from the repository root. It
+checks formatting in bounded rustfmt batches before running other gates. On
+Unix, `cargo fmt --check` runs the formatting check alone.
+
 ```bash
 cargo xtask shape
 cargo xtask fix-pr
@@ -254,7 +258,6 @@ cargo xtask check-pr
 cargo xtask fixtures
 cargo xtask goldens check
 cargo xtask golden-drift
-cargo fmt --check
 cargo check --workspace --all-targets
 cargo nextest run --workspace
 cargo test --workspace --doc

@@ -772,3 +772,89 @@ fn a_renamed_registration_root_keeps_exposed_when_entered_or_unread() -> Result<
     }
     Ok(())
 }
+
+#[test]
+fn entry_typeof_member_credits_only_possible_calls() -> Result<(), String> {
+    let source = "export function price(opts: { kind?: unknown }): number {\n  if (typeof opts.kind === 'string') {\n    return opts.kind.length + 1;\n  }\n  return 2;\n}\n";
+    for (label, argument, expected, class) in [
+        (
+            "skipped",
+            "{ kind: 7 }",
+            "2",
+            ExposureClass::ReachableUnrevealed,
+        ),
+        (
+            "trailing-comma",
+            "{ kind: 7, }",
+            "2",
+            ExposureClass::ReachableUnrevealed,
+        ),
+        ("entered", "{ kind: 'paper' }", "5", ExposureClass::Exposed),
+        ("binding", "opts", "2", ExposureClass::Exposed),
+        ("missing-key", "{}", "2", ExposureClass::Exposed),
+        (
+            "spread",
+            "{ kind: 7, ...opts }",
+            "2",
+            ExposureClass::Exposed,
+        ),
+        ("computed-key", "{ [key]: 7 }", "2", ExposureClass::Exposed),
+        (
+            "getter",
+            "{ get kind() { return 'paper'; } }",
+            "5",
+            ExposureClass::Exposed,
+        ),
+        (
+            "undefined-binding",
+            "{ kind: undefined }",
+            "2",
+            ExposureClass::Exposed,
+        ),
+    ] {
+        let test = test_with(&[(&format!("price({argument})"), expected)]).replace(
+            "  expect(",
+            "  const opts = { kind: 7 };\n  const key = 'kind';\n  expect(",
+        );
+        let finding = finding_at(
+            &format!("member-{label}"),
+            source,
+            3,
+            "    return opts.kind.length;",
+            "    return opts.kind.length + 1;",
+            &test,
+        )?;
+        assert_eq!(finding.class, class, "{label}: {:?}", finding.missing);
+    }
+
+    let commented = source.replace("  if", "  /* type check */ if");
+    let skipped = finding_at(
+        "member-comment-before-if",
+        &commented,
+        3,
+        "    return opts.kind.length;",
+        "    return opts.kind.length + 1;",
+        &test_with(&[("price({ kind: 7 })", "2")]),
+    )?;
+    assert_eq!(skipped.class, ExposureClass::ReachableUnrevealed);
+
+    // A prior statement can mutate the literal through an alias. Even the
+    // same guard text at entry cannot prove the value at its second read.
+    for prefix in [
+        "  const alias = opts;\n  alias.kind = 'paper';\n",
+        "  `${opts.kind = 'paper'}`\n",
+        "  if (typeof opts.kind === 'string') {}\n  Object.assign(opts, { kind: 'paper' });\n",
+    ] {
+        let mutated = source.replacen("  if", &format!("{prefix}  if"), 1);
+        let finding = finding_at(
+            "member-after-write",
+            &mutated,
+            3 + prefix.lines().count(),
+            "    return opts.kind.length;",
+            "    return opts.kind.length + 1;",
+            &test_with(&[("price({ kind: 7 })", "5")]),
+        )?;
+        assert_eq!(finding.class, ExposureClass::Exposed, "{prefix}");
+    }
+    Ok(())
+}

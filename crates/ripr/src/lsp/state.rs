@@ -1805,6 +1805,40 @@ pub(super) struct DocumentQuarantine {
     /// True once the withdrawal has been disclosed to the client, so one
     /// quarantine episode emits at most one disclosure.
     pub(super) withdrawal_disclosed: bool,
+    // Retained across reason changes and replaced on exit/re-entry or reopen.
+    // A paused pull holds a clone, so allocation identity cannot be reused.
+    episode: Arc<()>,
+}
+
+impl DocumentQuarantine {
+    fn new(reason: DocumentStalenessReason) -> Self {
+        Self {
+            reason,
+            withdrawal_disclosed: false,
+            episode: Arc::new(()),
+        }
+    }
+}
+
+/// The stored URI may differ from the request's spelling. Keep it with the
+/// episode so disclosure can check one exact entry after rendering resumes.
+pub(super) struct PullQuarantine {
+    stored_uri: Uri,
+    pub(super) path: PathBuf,
+    pub(super) reason: DocumentStalenessReason,
+    episode: Arc<()>,
+}
+
+impl PullQuarantine {
+    pub(super) fn capture(state: &DocumentState) -> Option<Self> {
+        let quarantine = state.quarantine.as_ref()?;
+        Some(Self {
+            stored_uri: state.uri.clone(),
+            path: state.path.clone(),
+            reason: quarantine.reason,
+            episode: quarantine.episode.clone(),
+        })
+    }
 }
 
 /// Owner of the open-document store, per-document save digests and the last
@@ -1875,6 +1909,21 @@ impl QuarantineLedger {
             .ok()?
             .state_or_untracked(uri)
             .map(|state| state.path.clone())
+    }
+
+    /// A superseded pull must leave its successor's one-shot disclosure available.
+    pub(super) fn claim_pull_disclosure(&self, captured: &PullQuarantine) -> bool {
+        let Ok(mut store) = self.documents.lock() else {
+            return false;
+        };
+        let Some(mut state) = store.documents.get_mut(&captured.stored_uri) else {
+            return false;
+        };
+        let Some(live) = state.quarantine.as_mut() else {
+            return false;
+        };
+        Arc::ptr_eq(&live.episode, &captured.episode)
+            && !std::mem::replace(&mut live.withdrawal_disclosed, true)
     }
 
     /// Mark the withdrawal disclosed, returning `(path, reason)` only on the
@@ -2048,6 +2097,14 @@ impl DocumentState {
         }
     }
 
+    fn set_quarantine_reason(&mut self, reason: DocumentStalenessReason) {
+        if let Some(episode) = &mut self.quarantine {
+            episode.reason = reason;
+        } else {
+            self.quarantine = Some(DocumentQuarantine::new(reason));
+        }
+    }
+
     /// Recompute the quarantine state from the current buffer and the
     /// analyzed/saved content identities. A document is quarantined while
     /// its buffer digest differs from the analyzed saved digest. While the
@@ -2059,41 +2116,25 @@ impl DocumentState {
     /// fail-closed state that only a full replacement or client-provided
     /// save text may end.
     pub(super) fn refresh_quarantine(&mut self) -> QuarantineTransition {
+        let prior_reason = self.quarantine.as_ref().map(|q| q.reason);
+        let was_disclosed = self
+            .quarantine
+            .as_ref()
+            .is_some_and(|q| q.withdrawal_disclosed);
         if self.buffer_authority_unknown {
-            let was_quarantined = self.quarantine.is_some();
-            let was_disclosed = self
-                .quarantine
-                .as_ref()
-                .is_some_and(|quarantine| quarantine.withdrawal_disclosed);
-            self.quarantine = Some(DocumentQuarantine {
-                reason: self.authority_loss_reason(),
-                withdrawal_disclosed: was_disclosed,
-            });
-            return if was_quarantined {
+            self.set_quarantine_reason(self.authority_loss_reason());
+            return if prior_reason.is_some() {
                 QuarantineTransition::Unchanged
             } else {
                 QuarantineTransition::Entered
             };
         }
-        let mut next = self
-            .staleness_for_analyzed(self.analyzed_saved_digest.as_ref())
-            .map(|reason| DocumentQuarantine {
-                reason,
-                withdrawal_disclosed: false,
-            });
-        let was_disclosed = self
-            .quarantine
-            .as_ref()
-            .is_some_and(|quarantine| quarantine.withdrawal_disclosed);
-        // Staying quarantined is one episode even when the reason changes;
-        // keep the disclosed marker so the withdrawal is disclosed at most
-        // once per episode.
-        if let (Some(_), Some(next_quarantine)) = (&self.quarantine, &mut next) {
-            next_quarantine.withdrawal_disclosed = was_disclosed;
+        let reason = self.staleness_for_analyzed(self.analyzed_saved_digest.as_ref());
+        if let Some(reason) = reason {
+            self.set_quarantine_reason(reason);
+        } else {
+            self.quarantine = None;
         }
-        let prior_reason = self.quarantine.as_ref().map(|quarantine| quarantine.reason);
-        self.quarantine = next;
-        let reason = self.quarantine.as_ref().map(|quarantine| quarantine.reason);
         match (prior_reason, reason) {
             (None, Some(_)) => QuarantineTransition::Entered,
             (Some(_), None) => QuarantineTransition::Exited { was_disclosed },
@@ -2348,18 +2389,11 @@ fn invalidate_incremental_document_state(state: &mut DocumentState) -> Quarantin
         .quarantine
         .as_ref()
         .map(|quarantine| quarantine.reason);
-    let was_disclosed = state
-        .quarantine
-        .as_ref()
-        .is_some_and(|quarantine| quarantine.withdrawal_disclosed);
     // The retained buffer is no longer a synchronization authority (#1746):
     // later saves and refresh commits must not silently lift this quarantine
     // through the ordinary staleness recomputation.
     state.buffer_authority_unknown = true;
-    state.quarantine = Some(DocumentQuarantine {
-        reason: state.authority_loss_reason(),
-        withdrawal_disclosed: was_disclosed,
-    });
+    state.set_quarantine_reason(state.authority_loss_reason());
     if !was_quarantined {
         QuarantineTransition::Entered
     } else if prior_reason != Some(state.authority_loss_reason()) {
@@ -3058,7 +3092,40 @@ impl DocumentStore {
         &self,
         uri: &Uri,
     ) -> Option<std::borrow::Cow<'_, DocumentState>> {
-        if let Some(state) = self.state_for_uri(uri) {
+        self.or_untracked(uri, self.state_for_uri(uri))
+    }
+
+    /// Exact matches need no index. On the first admitted alias miss, index
+    /// the open documents once, retaining the first BTreeMap entry just as
+    /// state_for_uri's ordered fallback does. The borrow pins this batch.
+    pub(super) fn batch_state_lookup<'a>(
+        &'a self,
+    ) -> impl FnMut(&Uri) -> Option<std::borrow::Cow<'a, DocumentState>> {
+        let mut aliases = None;
+        move |uri| {
+            let tracked = self.documents.get(uri).or_else(|| {
+                let key = super::uri::file_uri_lookup_key(uri)?;
+                let aliases = aliases.get_or_insert_with(|| {
+                    let mut index = BTreeMap::new();
+                    for (stored_uri, state) in &self.documents {
+                        if let Some(key) = super::uri::file_uri_lookup_key(stored_uri) {
+                            index.entry(key).or_insert(state);
+                        }
+                    }
+                    index
+                });
+                aliases.get(&key).copied()
+            });
+            self.or_untracked(uri, tracked)
+        }
+    }
+
+    fn or_untracked<'a>(
+        &self,
+        uri: &Uri,
+        tracked: Option<&'a DocumentState>,
+    ) -> Option<std::borrow::Cow<'a, DocumentState>> {
+        if let Some(state) = tracked {
             return Some(std::borrow::Cow::Borrowed(state));
         }
         if !self.untracked_overflow {

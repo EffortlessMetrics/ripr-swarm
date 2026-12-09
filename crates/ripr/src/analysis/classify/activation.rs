@@ -5629,6 +5629,9 @@ fn missing_field_value_discriminator(
     let variant_heads = std::cell::RefCell::new(std::collections::BTreeMap::<String, usize>::new());
     let field_already_observed = related_tests.iter().any(|test| {
         test.assertions.iter().any(|assertion| {
+            if super::literal_assertion::compares_fresh_field_projection(probe, test, assertion, index) {
+                return false;
+            }
             matches!(
                 assertion.kind,
                 OracleKind::ExactValue

@@ -45,6 +45,10 @@ use render::{
 
 #[cfg(test)]
 use publish_plan::suggested_test_intent;
+pub(crate) const UNAVAILABLE_TYPESCRIPT_PACKAGE_ROOT: &str = "unavailable_typescript_package_root";
+pub(crate) const PACKAGE_ROOT_RECOVERY: &str =
+    "Restore the package directory under the selected root and regenerate the gap ledger.";
+
 pub(crate) const REVIEW_COMMENTS_SCHEMA_VERSION: &str = "0.1";
 pub(crate) const DEFAULT_REVIEW_MAX_INLINE_COMMENTS: usize = 3;
 pub(crate) const DEFAULT_REVIEW_MAX_SUMMARY_ITEMS: usize = 10;
