@@ -22,3 +22,14 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — display_dispatch_ambiguous_callers (3)
+
+Reason:
+RIPR-SPEC-0108 #18342: patch trailing blank context line dropped for git diff --check; only input_identity moves
+
+Command:
+`cargo xtask goldens bless display_dispatch_ambiguous_callers --reason "..."`
+
+Updated:
+- `expected/check.json`
