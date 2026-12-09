@@ -1,4 +1,4 @@
-## ByteSize
+# # ByteSize
 
 <!-- prettier-ignore-start -->
 
@@ -59,3 +59,5 @@ assert_eq!(ByteSize::gb(996), minus);
 ```
 
 <!-- cargo-rdme end -->
+
+See the crate docs for parsing rules.
