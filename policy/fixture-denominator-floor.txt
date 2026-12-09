@@ -973,6 +973,7 @@ case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_push_esca
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_reexport_unparsed_star
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_sinon_spy_arguments
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_sinon_spy_count
+case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_tsc_outdir_committed_emit_control
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_untaken_arm_reachable_unrevealed
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_vitest_unpinned_literal_arm_return
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_vitest_unused_default_parameter
@@ -2355,6 +2356,7 @@ golden fixtures/typescript_then_function_scoped_var_shadow/expected human-full.t
 golden fixtures/typescript_then_inline_receiver_shadow/expected human-full.txt human.txt
 golden fixtures/typescript_tothrow_exact_oracle/expected human.txt
 golden fixtures/typescript_trailing_setup_hook_argument/expected human-full.txt human.txt
+golden fixtures/typescript_tsc_outdir_committed_emit_control/expected human-full.txt human.txt
 golden fixtures/typescript_tsx_preview/expected human.txt
 golden fixtures/typescript_typeof_kind_exposed/expected human.txt
 golden fixtures/typescript_typeof_kind_gap/expected human.txt
