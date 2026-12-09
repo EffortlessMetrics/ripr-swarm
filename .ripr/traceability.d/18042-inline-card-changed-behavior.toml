@@ -1,0 +1,8 @@
+# Registers the inline card fallback Changed behavior tests (#18042) under RIPR-SPEC-0025.
+[[extend]]
+id = "RIPR-SPEC-0025"
+tests = [
+  "crates/ripr/src/output/pr_inline_comment_publish_plan/tests.rs::inline_comment_body_fallback_names_the_changed_code",
+  "crates/ripr/src/output/pr_inline_comment_publish_plan/tests.rs::inline_comment_body_fallback_is_neutral_for_other_kinds",
+  "crates/ripr/src/output/pr_inline_comment_publish_plan/tests.rs::inline_comment_body_fallback_omits_changed_behavior_without_expression",
+]
