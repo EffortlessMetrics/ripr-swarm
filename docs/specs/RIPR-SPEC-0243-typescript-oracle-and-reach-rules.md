@@ -2775,8 +2775,18 @@ The bounded node:test retry-loop count witness reads the exact retry owner
 inside its module, not only a file that is exactly the owner. The module holds
 that owner as one exported function; every other top-level statement must be
 an inert sibling by the same whitelist as the counted removal witness above
-(imports other than namespace imports, and function, class, variable, type
-alias and interface declarations, optionally exported). A sibling naming the
+(imports that bind at least one name and are not namespace imports, and
+function, class, variable, type alias and interface declarations, optionally
+exported). Admission is structural as well as textual, because module load
+runs code: a variable initializer must be an inert expression (literal,
+identifier, function or arrow expression, or an object, array, template,
+unary or type-wrapped form of those, with no call, `new`, assignment, update,
+`await`, `this`, member access, spread or tagged template); a class must carry
+no decorator (on the class or a member, including one written before `export`),
+no static block, no accessor and no non-inert field initializer, computed key
+or `extends` expression; destructuring declarations are refused. Imported
+modules are not evaluated by this check: a named or default import of a module
+with load-time side effects is a residual the whitelist does not see. A sibling naming the
 owner or `eval`, `exports`, `module` or `require`, spelling a name with a
 unicode escape, running code at load, re-exporting, default exporting or
 failing to parse keeps the `static_unknown` abstention. Comments are not
@@ -2801,9 +2811,10 @@ The owner module holds the direct exported function and, when the receiver is
 a module object, that one exported const object. For #18313 comments, imports
 and other inert top-level declarations (function, class, variable, type alias
 or interface declarations, optionally exported) may sit beside them, provided
-their text names neither the owner nor the receiver and none reaches for
+their text names neither the owner nor the receiver, none reaches for
 `eval`, `exports`, `module` or `require`, spells a name with a unicode escape,
-or is a namespace import. Expression statements (code that runs at load),
+or is a namespace or side-effect-only import, and the structural rule above
+(inert initializers, no decorators or static blocks) holds. Expression statements (code that runs at load),
 re-exports, export lists, default exports, enums, a second receiver
 declaration and any sibling that mentions the owner or receiver keep the
 conservative verdict. The test file contains only trusted imports and one

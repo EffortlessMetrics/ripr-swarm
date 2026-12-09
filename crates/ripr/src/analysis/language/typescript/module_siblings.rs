@@ -10,8 +10,91 @@
 //! module-scope escape hatch. Comments are not statements. Everything else
 //! (expression statements, re-exports, default exports, enums, ambient
 //! declarations) is refused.
+//!
+//! Admission is also structural, because module load runs code: a variable
+//! initializer must be an inert expression (a literal, identifier, function or
+//! arrow expression, or an object/array/unary/template/type-wrapped form of
+//! those, with no call, `new`, assignment, update, `await`, `this`, member
+//! access, spread or tagged template), a class may carry no decorator, static
+//! block or non-inert field initializer or heritage, and an import must bind
+//! at least one name (a side-effect-only import is refused).
 use super::*;
-use oxc_ast::ast::ImportDeclarationSpecifier;
+use oxc_ast::ast::{
+    ArrayExpressionElement, BindingPattern, Class, ClassElement, ImportDeclarationSpecifier,
+    ObjectPropertyKind, PropertyKey, UnaryOperator, VariableDeclaration, VariableDeclarationKind,
+};
+
+fn inert_key(key: &PropertyKey<'_>, computed: bool) -> bool {
+    !computed || key.as_expression().is_some_and(inert_expression)
+}
+
+/// An expression whose evaluation at module load cannot run caller-visible
+/// code: it only builds values or closures.
+fn inert_expression(expression: &Expression<'_>) -> bool {
+    match expression {
+        Expression::BooleanLiteral(_)
+        | Expression::NullLiteral(_)
+        | Expression::NumericLiteral(_)
+        | Expression::BigIntLiteral(_)
+        | Expression::RegExpLiteral(_)
+        | Expression::StringLiteral(_)
+        | Expression::Identifier(_)
+        | Expression::FunctionExpression(_)
+        | Expression::ArrowFunctionExpression(_) => true,
+        Expression::TemplateLiteral(template) => template.expressions.iter().all(inert_expression),
+        Expression::ParenthesizedExpression(inner) => inert_expression(&inner.expression),
+        Expression::TSAsExpression(inner) => inert_expression(&inner.expression),
+        Expression::TSSatisfiesExpression(inner) => inert_expression(&inner.expression),
+        Expression::TSNonNullExpression(inner) => inert_expression(&inner.expression),
+        Expression::TSTypeAssertion(inner) => inert_expression(&inner.expression),
+        Expression::UnaryExpression(unary) => {
+            unary.operator != UnaryOperator::Delete && inert_expression(&unary.argument)
+        }
+        Expression::ArrayExpression(array) => array.elements.iter().all(|element| match element {
+            ArrayExpressionElement::SpreadElement(_) => false,
+            ArrayExpressionElement::Elision(_) => true,
+            other => other.as_expression().is_some_and(inert_expression),
+        }),
+        Expression::ObjectExpression(object) => {
+            object.properties.iter().all(|property| match property {
+                ObjectPropertyKind::ObjectProperty(property) => {
+                    inert_key(&property.key, property.computed) && inert_expression(&property.value)
+                }
+                ObjectPropertyKind::SpreadProperty(_) => false,
+            })
+        }
+        _ => false,
+    }
+}
+
+fn inert_class(class: &Class<'_>) -> bool {
+    class.decorators.is_empty()
+        && class.super_class.as_ref().is_none_or(inert_expression)
+        && class.body.body.iter().all(|element| match element {
+            ClassElement::StaticBlock(_) | ClassElement::AccessorProperty(_) => false,
+            ClassElement::MethodDefinition(method) => {
+                method.decorators.is_empty() && inert_key(&method.key, method.computed)
+            }
+            ClassElement::PropertyDefinition(field) => {
+                field.decorators.is_empty()
+                    && inert_key(&field.key, field.computed)
+                    && field.value.as_ref().is_none_or(inert_expression)
+            }
+            ClassElement::TSIndexSignature(_) => true,
+        })
+}
+
+fn inert_variables(declaration: &VariableDeclaration<'_>) -> bool {
+    matches!(
+        declaration.kind,
+        VariableDeclarationKind::Var
+            | VariableDeclarationKind::Let
+            | VariableDeclarationKind::Const
+    ) && declaration.declarations.iter().all(|declarator| {
+        matches!(declarator.id, BindingPattern::BindingIdentifier(_))
+            && declarator.init.as_ref().is_none_or(inert_expression)
+    })
+}
 
 /// Names whose presence anywhere in a sibling withholds the witness: ways to
 /// reach the module's bindings or run text as code.
@@ -35,14 +118,14 @@ fn mentions(text: &str, name: &str) -> bool {
 }
 
 fn inert_declaration(declaration: &Declaration<'_>) -> bool {
-    matches!(
-        declaration,
+    match declaration {
         Declaration::FunctionDeclaration(_)
-            | Declaration::ClassDeclaration(_)
-            | Declaration::VariableDeclaration(_)
-            | Declaration::TSTypeAliasDeclaration(_)
-            | Declaration::TSInterfaceDeclaration(_)
-    )
+        | Declaration::TSTypeAliasDeclaration(_)
+        | Declaration::TSInterfaceDeclaration(_) => true,
+        Declaration::ClassDeclaration(class) => inert_class(class),
+        Declaration::VariableDeclaration(variables) => inert_variables(variables),
+        _ => false,
+    }
 }
 
 /// `statement` can sit beside the owner: it is an inert declaration or a
@@ -51,13 +134,14 @@ fn inert_declaration(declaration: &Declaration<'_>) -> bool {
 /// is refused too.
 pub(super) fn is_inert_sibling(statement: &Statement<'_>, source: &str, guarded: &[&str]) -> bool {
     let admitted = match statement {
-        Statement::ImportDeclaration(import) => import.specifiers.as_ref().is_none_or(|specs| {
-            specs.iter().all(|spec| {
-                !matches!(
-                    spec,
-                    ImportDeclarationSpecifier::ImportNamespaceSpecifier(_)
-                )
-            })
+        Statement::ImportDeclaration(import) => import.specifiers.as_ref().is_some_and(|specs| {
+            !specs.is_empty()
+                && specs.iter().all(|spec| {
+                    !matches!(
+                        spec,
+                        ImportDeclarationSpecifier::ImportNamespaceSpecifier(_)
+                    )
+                })
         }),
         Statement::ExportNamedDeclaration(export) => {
             export.source.is_none()

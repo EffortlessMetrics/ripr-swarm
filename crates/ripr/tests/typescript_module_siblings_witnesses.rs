@@ -127,7 +127,12 @@ fn assert_class(case: &Case, label: &str, before: &str, after: &str, expected: &
 }
 
 /// Siblings that cannot reach the owner, the sink or the module bindings.
-const INERT: [(&str, &str, &str); 6] = [
+const INERT: [(&str, &str, &str); 7] = [
+    (
+        "inert-initializers",
+        "const T = { a: 1, f: () => 2, l: [1, 'x'] };\nlet n = -1;\n",
+        "\nclass Plain { x = 1; m(): number { return this.x; } }\n",
+    ),
     ("comment", "// c\n", ""),
     ("doc-block", "/** doc\n * more */\n", ""),
     ("import", "import { x } from './flaky';\n", ""),
@@ -145,7 +150,19 @@ const INERT: [(&str, &str, &str); 6] = [
 ];
 
 /// Siblings that can rebind, mutate or reach a guarded name, or run at load.
-const HOSTILE: [(&str, &str, &str); 9] = [
+const HOSTILE: [(&str, &str, &str); 13] = [
+    (
+        "decorated-export-class",
+        "",
+        "\n@dec\nexport class A {}\nfunction dec(): void {}\n",
+    ),
+    (
+        "const-initializer-patches-assert",
+        "import assert from 'node:assert/strict';\nconst p = ((assert as any).equal = () => {});\n",
+        "",
+    ),
+    ("static-block", "", "\nclass A { static { void 1; } }\n"),
+    ("side-effect-import", "import './setup';\n", ""),
     ("load-statement", "", "\nconsole.log('x');\n"),
     ("reexport", "", "\nexport { x } from './flaky';\n"),
     ("export-all", "", "\nexport * from './flaky';\n"),
