@@ -2146,10 +2146,10 @@ impl ReExportIndex {
         workspace_root: Option<&Path>,
     ) {
         if classes.is_empty()
-            || (self.entries.is_empty()
+            || (self.commonjs_class_aliases.is_empty()
+                && self.entries.is_empty()
                 && self.star_edges.is_empty()
-                && self.import_forwards.is_empty()
-                && self.commonjs_class_aliases.is_empty())
+                && self.import_forwards.is_empty())
         {
             return;
         }
