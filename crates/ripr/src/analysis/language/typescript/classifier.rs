@@ -11671,10 +11671,19 @@ pub(crate) fn classify_resolved_owner(
         }
     }
     let related_count = related.len();
-    let reach_summary = format!(
-        "{} related test(s) found for owner `{}`",
-        related_count, owner.name
-    );
+    let reach_summary = if named_object_site.is_some() {
+        format!(
+            "{} named-object reference(s) in test registrations point to `{}`; {} related test(s) have an indexed title.",
+            context.named_object_sites.len(),
+            owner.name,
+            related_count
+        )
+    } else {
+        format!(
+            "{} related test(s) found for owner `{}`",
+            related_count, owner.name
+        )
+    };
     let reach = StageEvidence::new(reach_state.clone(), Confidence::Low, &reach_summary);
     let infect = match &infection {
         Some(verdict) => {
