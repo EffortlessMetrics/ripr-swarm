@@ -561,6 +561,51 @@ struct PackageCallIdentityShape {
     layout: CrateLayout,
 }
 
+/// What [`scan_call_identity_shapes`] reads from one indexed file.
+struct CallIdentityFileReading {
+    package: Option<String>,
+    includes_source: bool,
+    mounts_outside_directory: bool,
+    /// A `#[path]` remap that may move a module: `Some(true)` when it only
+    /// rearranges an integration-test crate.
+    remap: Option<bool>,
+    root: Option<(CrateRootSource, std::sync::Arc<str>)>,
+}
+
+enum CrateRootSource {
+    Lib,
+    Main,
+}
+
+fn read_call_identity_file(
+    index: &RustIndex,
+    path: &Path,
+    facts: crate::analysis::facts::FileFactsView<'_>,
+) -> CallIdentityFileReading {
+    let source = &facts.data().source;
+    let remap = (has_path_attribute(source)
+        && !path_attributes_only_select_cfg_alternatives(source))
+    // A `tests/` file whose remaps stay in its own directory can only
+    // rearrange that integration-test crate (#12771).
+    .then(|| under_tests_dir(path) && path_attributes_stay_in_test_dir(source));
+    let root = if under_tests_dir(path) {
+        None
+    } else {
+        match src_body(&super::related_tests::normalize_path(path)) {
+            Some("lib.rs") => Some((CrateRootSource::Lib, std::sync::Arc::clone(source))),
+            Some("main.rs") => Some((CrateRootSource::Main, std::sync::Arc::clone(source))),
+            _ => None,
+        }
+    };
+    CallIdentityFileReading {
+        package: package_key_in(index, path),
+        includes_source: source_includes_a_file(source),
+        mounts_outside_directory: has_path_attribute(source) && !path_literals_stay_below(source),
+        remap,
+        root,
+    }
+}
+
 /// One workspace pass over `index.files()`, grouping the `#[path]` remap
 /// flag and the crate-root sources by package key. Mirrors the per-package
 /// scans it replaces exactly: `has_path_attribute` over every file of the
@@ -577,24 +622,26 @@ fn scan_call_identity_shapes(
     let mut mounts: BTreeSet<Option<String>> = BTreeSet::new();
     let mut libs: BTreeMap<Option<String>, Vec<std::sync::Arc<str>>> = BTreeMap::new();
     let mut mains: BTreeMap<Option<String>, Vec<std::sync::Arc<str>>> = BTreeMap::new();
-    for (path, facts) in index.files().iter() {
-        let package = package_key_in(index, path);
+    // #18222: each file's reading is independent and some parse the file,
+    // so they fan out where that is safe; the fold below stays in index order.
+    let read_file = |(path, facts): (&PathBuf, _)| read_call_identity_file(index, path, facts);
+    let files: Vec<_> = index.files().iter().collect();
+    let read: Vec<CallIdentityFileReading> = if super::owner_pin::nested_parallelism_allowed() {
+        use rayon::prelude::*;
+        files.into_par_iter().map(read_file).collect()
+    } else {
+        files.into_iter().map(read_file).collect()
+    };
+    for file in read {
+        let package = file.package;
         remaps.entry(package.clone()).or_insert((false, false));
-        if source_includes_a_file(&facts.data().source) {
+        if file.includes_source {
             includes.insert(package.clone());
         }
-        if has_path_attribute(&facts.data().source)
-            && !path_literals_stay_below(&facts.data().source)
-        {
+        if file.mounts_outside_directory {
             mounts.insert(package.clone());
         }
-        if has_path_attribute(&facts.data().source)
-            && !path_attributes_only_select_cfg_alternatives(&facts.data().source)
-        {
-            // A `tests/` file whose remaps stay in its own directory can only
-            // rearrange that integration-test crate (#12771).
-            let in_tests =
-                under_tests_dir(path) && path_attributes_stay_in_test_dir(&facts.data().source);
+        if let Some(in_tests) = file.remap {
             let flags = remaps.entry(package.clone()).or_insert((false, false));
             if in_tests {
                 flags.1 = true;
@@ -602,19 +649,10 @@ fn scan_call_identity_shapes(
                 flags.0 = true;
             }
         }
-        if under_tests_dir(path) {
-            continue;
-        }
-        match src_body(&super::related_tests::normalize_path(path)) {
-            Some("lib.rs") => libs
-                .entry(package)
-                .or_default()
-                .push(std::sync::Arc::clone(&facts.data().source)),
-            Some("main.rs") => mains
-                .entry(package)
-                .or_default()
-                .push(std::sync::Arc::clone(&facts.data().source)),
-            _ => {}
+        match file.root {
+            Some((CrateRootSource::Lib, source)) => libs.entry(package).or_default().push(source),
+            Some((CrateRootSource::Main, source)) => mains.entry(package).or_default().push(source),
+            None => {}
         }
     }
     // Every file's package key is inserted into `remaps` above, so it
