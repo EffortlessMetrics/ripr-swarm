@@ -110,13 +110,14 @@ fn a_non_utf8_sibling_does_not_hide_the_real_spelling() -> Result<(), String> {
 /// `\` is an ordinary name character on Unix, not a separator.
 #[cfg(unix)]
 #[test]
-fn a_backslash_is_a_name_character_on_unix() {
+fn a_backslash_is_a_name_character_on_unix() -> Result<(), String> {
     let suffix = crate::testing::unique_temp_suffix();
     let root = std::env::temp_dir().join(format!("ripr-config-spelling-bs-{suffix}"));
     let made = fs::create_dir_all(root.join("tests"))
         .and_then(|()| fs::write(root.join("tests/support.rs"), ""));
     let result = disk_spelling(&root, "tests\\Support.rs");
     let _ = fs::remove_dir_all(&root);
-    assert!(made.is_ok());
+    made.map_err(|error| error.to_string())?;
     assert_eq!(result, None);
+    Ok(())
 }
