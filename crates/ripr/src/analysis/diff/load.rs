@@ -559,14 +559,25 @@ fn cached_worktree_origin(
             head_sha == entry.head_sha && base_sha == entry.base_sha
         }
         None => {
-            // Re-derive the default-base selection from fresh candidate
-            // existence + commits; hit only when the selection (name AND
-            // commit) and HEAD all match what the entry was captured under.
-            let (selected, selected_sha) = probe_default_base_selection(root, git_timeout)?;
-            let head_sha = probe_head_commit_sha(root, git_timeout)?;
-            selected == entry.effective_base
-                && selected_sha == entry.base_sha
-                && head_sha == entry.head_sha
+            if let Some(configured) = crate::config::configured_base_ref(root) {
+                // #17771: a configured `analysis.base_ref` replaces the
+                // candidate search, so the entry is valid only when it was
+                // captured under that ref and both identities still match.
+                let (head_sha, base_sha) =
+                    probe_worktree_identity_shas(root, &configured, git_timeout)?;
+                configured == entry.effective_base
+                    && head_sha == entry.head_sha
+                    && base_sha == entry.base_sha
+            } else {
+                // Re-derive the default-base selection from fresh candidate
+                // existence + commits; hit only when the selection (name AND
+                // commit) and HEAD all match what the entry was captured under.
+                let (selected, selected_sha) = probe_default_base_selection(root, git_timeout)?;
+                let head_sha = probe_head_commit_sha(root, git_timeout)?;
+                selected == entry.effective_base
+                    && selected_sha == entry.base_sha
+                    && head_sha == entry.head_sha
+            }
         }
     };
     if verified {
@@ -1488,6 +1499,18 @@ fn resolve_default_base_typed(
     root: &Path,
     git_timeout: Option<Duration>,
 ) -> Result<String, CoreError> {
+    // #17771: `[analysis] base_ref` is the persistent choice of the repository
+    // and outranks the automatic search. It never falls through to it: a
+    // configured ref that does not resolve is refused with the key named.
+    if let Some(configured) = crate::config::configured_base_ref(root) {
+        if default_base_ref_exists(root, &format!("{configured}^{{commit}}"), git_timeout)? {
+            return Ok(configured);
+        }
+        return Err(CoreError::base_unresolvable(
+            configured_base_unresolved_message(&configured),
+        ));
+    }
+
     // Only advance past a higher-priority ref after its probe answers. A
     // deadline cannot establish that a different comparison base is correct.
     if let Some(output) = default_base_probe(
@@ -1520,6 +1543,29 @@ fn resolve_default_base_typed(
         default_base_failure_context(root, git_timeout),
         crate::domain::WHOLE_REPO_PILOT_COMMAND,
     )))
+}
+
+/// The refusal for a configured `analysis.base_ref` that names no commit
+/// here (#17771). Names the key and file, and gives literal next steps. The
+/// fetch command is offered only for a plain branch spelling, so the advice
+/// never carries shell metacharacters.
+fn configured_base_unresolved_message(configured: &str) -> String {
+    let branch = configured.strip_prefix("origin/").unwrap_or(configured);
+    let plain = !branch.is_empty()
+        && branch
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'/' | b'-'));
+    let fetch = if plain {
+        format!("Run `git fetch origin {branch}` to fetch it, or ")
+    } else {
+        String::new()
+    };
+    format!(
+        "could not resolve `analysis.base_ref = \"{configured}\"` from ripr.toml to a commit \
+         (the analysis did not run). {fetch}correct `analysis.base_ref` in ripr.toml to a ref \
+         this repository has (`git branch --all` lists them), or remove the key. Pass \
+         `--base <ref>` to override it for one run."
+    )
 }
 
 /// The check-time default-base failure, for doctor: `Some(message)` when a

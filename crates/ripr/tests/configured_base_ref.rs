@@ -1,0 +1,247 @@
+//! #17771: `[analysis] base_ref` names the comparison base once for a
+//! repository whose trunk is not `main`/`master`. Precedence is explicit
+//! `--base`/`--diff`, then the configured key, then automatic resolution. A
+//! configured ref that does not resolve is refused with the key named, never
+//! replaced by the automatic search.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+const BASE_LIB: &str = "pub fn limit(n: u32) -> u32 {\n    if n > 10 {\n        10\n    } else {\n        n\n    }\n}\n";
+const NEW_LIB: &str = "pub fn limit(n: u32) -> u32 {\n    if n >= 10 {\n        10\n    } else {\n        n\n    }\n}\n";
+const TEST: &str = "use fx::limit;\n\n#[test]\nfn caps() {\n    assert_eq!(limit(50), 10);\n}\n";
+
+struct Repo(PathBuf);
+
+impl Repo {
+    /// A repository whose trunk is `develop` (no remote, so no `origin/HEAD`)
+    /// with one change committed on `feature`.
+    fn develop_trunk(config: Option<&str>) -> Result<Self, String> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "ripr-configured-base-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::SeqCst)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src")).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(dir.join("tests")).map_err(|e| e.to_string())?;
+        let repo = Self(dir);
+        repo.git(&["init", "-q", "-b", "develop"])?;
+        repo.write(
+            "Cargo.toml",
+            "[package]\nname = \"fx\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )?;
+        repo.write("src/lib.rs", BASE_LIB)?;
+        repo.write("tests/t.rs", TEST)?;
+        if let Some(config) = config {
+            repo.write("ripr.toml", config)?;
+        }
+        repo.git(&["add", "-A"])?;
+        repo.git(&["commit", "-q", "-m", "base"])?;
+        repo.git(&["checkout", "-q", "-b", "feature"])?;
+        repo.write("src/lib.rs", NEW_LIB)?;
+        repo.git(&["commit", "-q", "-am", "change"])?;
+        Ok(repo)
+    }
+
+    fn write(&self, rel: &str, text: &str) -> Result<(), String> {
+        std::fs::write(self.0.join(rel), text).map_err(|e| e.to_string())
+    }
+
+    fn git(&self, args: &[&str]) -> Result<(), String> {
+        let out = Command::new("git")
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.com",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .current_dir(&self.0)
+            .output()
+            .map_err(|e| e.to_string())?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err(String::from_utf8_lossy(&out.stderr).into_owned())
+        }
+    }
+
+    fn ripr(&self, args: &[&str]) -> Result<Output, String> {
+        Command::new(env!("CARGO_BIN_EXE_ripr"))
+            .args(args)
+            .arg("--root")
+            .arg(&self.0)
+            .current_dir(&self.0)
+            .env_remove("GITHUB_ACTIONS")
+            .env_remove("GITHUB_BASE_REF")
+            .output()
+            .map_err(|e| e.to_string())
+    }
+}
+
+impl Drop for Repo {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+fn path_str(path: &Path) -> String {
+    path.display().to_string()
+}
+
+const CONFIG_DEVELOP: &str = "[analysis]\nbase_ref = \"develop\"\n";
+
+#[test]
+fn trunk_without_the_key_has_no_default_base() -> Result<(), String> {
+    let repo = Repo::develop_trunk(None)?;
+    let out = repo.ripr(&["check"])?;
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
+    assert!(
+        text(&out.stderr).contains("could not resolve a default base"),
+        "{}",
+        text(&out.stderr)
+    );
+    Ok(())
+}
+
+#[test]
+fn configured_base_ref_resolves_a_develop_trunk_and_is_disclosed() -> Result<(), String> {
+    let repo = Repo::develop_trunk(Some(CONFIG_DEVELOP))?;
+    let out = repo.ripr(&["check"])?;
+    let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
+    assert!(out.status.success(), "{stdout}\n{stderr}");
+    assert!(
+        stderr.contains("base `develop` (from analysis.base_ref in ripr.toml)"),
+        "{stderr}"
+    );
+    assert!(stdout.contains("develop"), "{stdout}");
+    assert!(!stdout.contains("could not resolve"), "{stdout}");
+    Ok(())
+}
+
+#[test]
+fn configured_base_ref_outranks_automatic_resolution() -> Result<(), String> {
+    let repo = Repo::develop_trunk(Some(CONFIG_DEVELOP))?;
+    // A `main` branch at HEAD would win the automatic search (empty range);
+    // the configured `develop` must still be the base.
+    repo.git(&["branch", "main"])?;
+    let out = repo.ripr(&["check"])?;
+    let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
+    assert!(out.status.success(), "{stdout}\n{stderr}");
+    assert!(
+        stderr.contains("base `develop` (from analysis.base_ref in ripr.toml)"),
+        "{stderr}"
+    );
+    let auto = Repo::develop_trunk(Some("[analysis]\nmode = \"draft\"\n"))?;
+    auto.git(&["branch", "main"])?;
+    let auto_out = auto.ripr(&["check"])?;
+    assert!(
+        !text(&auto_out.stderr).contains("from analysis.base_ref"),
+        "{}",
+        text(&auto_out.stderr)
+    );
+    Ok(())
+}
+
+#[test]
+fn explicit_base_overrides_the_configured_ref() -> Result<(), String> {
+    // The configured ref names nothing here; an explicit --base must not
+    // consult it.
+    let repo = Repo::develop_trunk(Some("[analysis]\nbase_ref = \"release\"\n"))?;
+    let out = repo.ripr(&["check", "--base", "develop"])?;
+    let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
+    assert!(out.status.success(), "{stdout}\n{stderr}");
+    assert!(!stderr.contains("from analysis.base_ref"), "{stderr}");
+    assert!(!stderr.contains("release"), "{stderr}");
+    Ok(())
+}
+
+#[test]
+fn unresolvable_configured_ref_refuses_naming_the_key() -> Result<(), String> {
+    let repo = Repo::develop_trunk(Some("[analysis]\nbase_ref = \"release\"\n"))?;
+    // `develop` is a perfectly good automatic candidate only if it were
+    // main/master; the refusal must not fall back to anything.
+    repo.git(&["branch", "main"])?;
+    let out = repo.ripr(&["check"])?;
+    let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
+    assert_eq!(out.status.code(), Some(2), "{stdout}\n{stderr}");
+    assert!(stderr.contains("analysis.base_ref"), "{stderr}");
+    assert!(stderr.contains("ripr.toml"), "{stderr}");
+    assert!(stderr.contains("git fetch origin release"), "{stderr}");
+    assert!(stderr.contains("--base <ref>"), "{stderr}");
+    assert!(!stdout.contains("base main"), "{stdout}");
+    Ok(())
+}
+
+#[test]
+fn every_default_base_consumer_honors_the_key() -> Result<(), String> {
+    let repo = Repo::develop_trunk(Some(CONFIG_DEVELOP))?;
+
+    let diff = repo.ripr(&["diff"])?;
+    assert!(
+        diff.status.success(),
+        "{}\n{}",
+        text(&diff.stdout),
+        text(&diff.stderr)
+    );
+    assert!(!text(&diff.stderr).contains("could not resolve a default base"));
+
+    let pilot = repo.ripr(&["pilot"])?;
+    let pilot_all = format!("{}\n{}", text(&pilot.stdout), text(&pilot.stderr));
+    assert!(
+        !pilot_all.contains("could not resolve a default base"),
+        "{pilot_all}"
+    );
+
+    let doctor = repo.ripr(&["doctor"])?;
+    let doctor_all = format!("{}\n{}", text(&doctor.stdout), text(&doctor.stderr));
+    assert!(
+        !doctor_all.contains("could not resolve a default base"),
+        "{doctor_all}"
+    );
+
+    // The same repository without the key is the control: each one stops.
+    let bare = Repo::develop_trunk(None)?;
+    let bare_doctor = bare.ripr(&["doctor"])?;
+    let bare_all = format!(
+        "{}\n{}",
+        text(&bare_doctor.stdout),
+        text(&bare_doctor.stderr)
+    );
+    assert!(bare_all.contains("default base"), "{bare_all}");
+    Ok(())
+}
+
+#[test]
+fn malformed_base_ref_is_a_config_error_that_does_not_echo_the_value() -> Result<(), String> {
+    let repo = Repo::develop_trunk(Some("[analysis]\nbase_ref = \"--secret canary\"\n"))?;
+    let out = repo.ripr(&["config", "validate"])?;
+    let all = format!("{}\n{}", text(&out.stdout), text(&out.stderr));
+    assert!(!out.status.success(), "{all}");
+    assert!(all.contains("analysis.base_ref"), "{all}");
+    assert!(!all.contains("canary"), "{all}");
+    let _ = path_str(&repo.0);
+    Ok(())
+}
+
+#[test]
+fn well_formed_base_ref_validates() -> Result<(), String> {
+    let repo = Repo::develop_trunk(Some(CONFIG_DEVELOP))?;
+    let out = repo.ripr(&["config", "validate"])?;
+    assert!(
+        out.status.success(),
+        "{}\n{}",
+        text(&out.stdout),
+        text(&out.stderr)
+    );
+    Ok(())
+}

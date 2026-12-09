@@ -538,3 +538,49 @@ fn source_free_summary_keeps_the_reason_without_file_content() {
         );
     }
 }
+
+/// #17771: `analysis.base_ref` parses into the typed config and rejects
+/// shapes no Git revision has, without echoing the configured value.
+#[test]
+fn analysis_base_ref_parses_and_rejects_non_revisions_without_echo() -> Result<(), String> {
+    let config = parse_config("[analysis]\nbase_ref = \"origin/develop\"\n")?;
+    assert_eq!(config.analysis.base_ref(), Some("origin/develop"));
+    assert_eq!(
+        parse_config("[analysis]\nmode = \"draft\"\n")?
+            .analysis
+            .base_ref(),
+        None
+    );
+
+    for bad in [
+        "",
+        "-secret_canary",
+        "two words_secret_canary",
+        "tab\\tsecret_canary",
+    ] {
+        let error = parse_config(&format!("[analysis]\nbase_ref = \"{bad}\"\n"))
+            .err()
+            .unwrap_or_default();
+        assert!(error.contains("analysis.base_ref"), "{bad}: {error}");
+        assert!(!error.contains("secret_canary"), "{bad}: {error}");
+        assert!(
+            !config_error_summary(&error).contains("secret_canary"),
+            "{bad}: {error}"
+        );
+    }
+
+    let wrong_type = parse_config("[analysis]\nbase_ref = 3\n")
+        .err()
+        .unwrap_or_default();
+    assert!(wrong_type.contains("base_ref"), "{wrong_type}");
+    Ok(())
+}
+
+/// #17771: a near-miss spelling of the new key gets the did-you-mean hint.
+#[test]
+fn analysis_base_typo_suggests_base_ref() {
+    let error = parse_config("[analysis]\nbase = \"develop\"\n")
+        .err()
+        .unwrap_or_default();
+    assert!(error.contains("base_ref"), "{error}");
+}
