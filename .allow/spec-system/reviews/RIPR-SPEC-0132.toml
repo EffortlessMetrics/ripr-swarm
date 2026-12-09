@@ -1,0 +1,16 @@
+schema_version = "1"
+producer = "xtask specs close"
+spec_id = "RIPR-SPEC-0132"
+spec_path = "docs/specs/RIPR-SPEC-0132-spec-v2-runtime-promotion.md"
+content_digest = "sha256:20b67afe8b79312ac46a2a99c711b758784c3c535de36f9bd41b0eb449dcb386"
+status_observed = "proposed"
+observed_at = "2026-12-09"
+reviewed_by = "OpenAI Codex review for #2708 (verified by landing PR review)"
+disposition = "retain_proposed_named_evidence_gap"
+disposition_detail = "The accepted requirement generation in the document matches the PR-local slice, which records implementation and evidence as outstanding and support unchanged. The portable model landed in cargo-allow PR 2285. The repository dialect remains tracked by cargo-allow issue 2260; the installed cargo-allow CLI has no dialect command."
+reasons_inspected = []
+evidence_refs = []
+limitations = []
+receipt_id = "sha256:8b443750f532f9d9dfa2d8f50230bcb341319e9c5411506e2ff253b2fa711d7b"
+claim_boundary = "An asserted, content-bound record that this exact spec content was observed by the named reviewer and reached the labeled advisory maintenance disposition; the PR review that lands the receipt is the verification act."
+non_claims = ["specification correctness or completeness", "normative document status, requirement lifecycle, implementation, evidence, or support state", "acceptance, deprecation, supersession, migration, merge eligibility, or branch protection"]
