@@ -1,4 +1,4 @@
-<p align="center">
+<p align="center"> 
   <img alt="ms" src="./assets/ms-banner.svg" width="100%">
   <h1 align="center">ms</h1>
 </p>
