@@ -124,6 +124,21 @@ pub(super) fn missing_branch_input(
         let [(guard_line, condition)] = conditions.as_slice() else {
             return None;
         };
+        // Name an input a caller can actually supply. A guard such as
+        // `b == 0 and b == 1` also rejects every observed call.
+        let tokens = super::call_variant::spellings(condition)?;
+        let (parameter, value) = match tokens.as_slice() {
+            [(Tok::Name { name }, _), (Tok::EqEqual, _), (_, value)]
+            | [(_, value), (Tok::EqEqual, _), (Tok::Name { name }, _)] => (name, value),
+            _ => return None,
+        };
+        if super::boundary::literal_value(value).is_none()
+            || !owner.parameters.iter().any(|p| p.name == *parameter)
+            || !owner.term_facts.is_stable_parameter(parameter)
+            || !super::constant_arithmetic::runs_on_every_call(source, owner, guard_line + 1)
+        {
+            return None;
+        }
         (
             *guard_line,
             condition.clone(),

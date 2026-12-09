@@ -2726,8 +2726,8 @@ usually already has was the wrong default.
 
 ## Missing branch input guidance (#10705)
 
-When every readable related call to a Python function skips the guard around
-an edited exception message, the finding identifies the guard as the missing
+When every readable related call to a Python function skips a direct parameter-to-literal
+equality guard around an edited exception message, the finding identifies the guard as the missing
 input. For a returned numeric fallback such as `value or 20`, the finding
 names a falsey input when all observed values are truthy. The explanation,
 first missing discriminator and repair recommendation agree on the missed

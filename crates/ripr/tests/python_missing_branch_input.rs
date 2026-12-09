@@ -184,3 +184,23 @@ fn entering_or_unread_calls_do_not_claim_every_input_skips_the_change() -> Resul
     }
     Ok(())
 }
+
+#[test]
+fn an_impossible_guard_is_not_a_missing_input() -> Result<(), Box<dyn Error>> {
+    let impossible = Edit {
+        source: "def ratio(a, b):\n    if b == 0 and b == 1:\n        raise ValueError(\"nope\")\n    return a / b\n",
+        ..RAISE
+    };
+    let (finding, human) = check(
+        &impossible,
+        "def test_ratio():\n    assert ratio(4, 2) == 2",
+    )?;
+    assert!(!human.contains("No observed call"), "{human}");
+    assert!(
+        !finding["recommended_next_step"]
+            .as_str()
+            .is_some_and(|step| step.contains("an input where")),
+        "{finding}"
+    );
+    Ok(())
+}
