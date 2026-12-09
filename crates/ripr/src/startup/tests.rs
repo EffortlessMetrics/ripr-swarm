@@ -65,3 +65,18 @@ fn startup_treats_a_repeated_global_verbose_as_one_enable() {
         Some(args(&["--help"]))
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn startup_refuses_a_non_utf8_argument_instead_of_panicking() -> Result<(), String> {
+    use std::os::unix::ffi::OsStringExt;
+    let bad = std::ffi::OsString::from_vec(b"bad\xff.diff".to_vec());
+    let error = match super::utf8_args(vec!["ripr".into(), "check".into(), bad]) {
+        Ok(args) => return Err(format!("non-UTF-8 argv must be refused, got {args:?}")),
+        Err(error) => error,
+    };
+    assert_eq!(error.exit_code(), 2);
+    assert!(error.message().contains("bad\u{FFFD}.diff"));
+    assert!(error.message().contains("not valid UTF-8"));
+    Ok(())
+}

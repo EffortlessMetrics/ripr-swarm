@@ -3,7 +3,7 @@
 use ripr::cli::CommandError;
 
 pub(crate) fn run() -> Result<(), CommandError> {
-    dispatch(collect_args())
+    dispatch(collect_args()?)
 }
 
 fn dispatch(args: Vec<String>) -> Result<(), CommandError> {
@@ -52,8 +52,27 @@ fn routed_mcp_args(args: &[String]) -> Option<Vec<String>> {
     Some(owned.into_iter().skip(2).collect())
 }
 
-fn collect_args() -> Vec<String> {
-    std::env::args().collect()
+/// #17735: `std::env::args()` panics on a non-Unicode argument, so collect the
+/// raw OS strings and refuse one that is not valid UTF-8 as ordinary usage
+/// (exit 2). On Windows the OS form is WTF-16, so only unpaired surrogates hit
+/// this; the lossy rendering names the argument either way.
+fn collect_args() -> Result<Vec<String>, CommandError> {
+    utf8_args(std::env::args_os())
+}
+
+fn utf8_args(
+    raw: impl IntoIterator<Item = std::ffi::OsString>,
+) -> Result<Vec<String>, CommandError> {
+    raw.into_iter()
+        .map(|arg| {
+            arg.into_string().map_err(|bad| {
+                CommandError::Failure(format!(
+                    "argument {:?} is not valid UTF-8; rename the file or pass a UTF-8 path",
+                    bad.to_string_lossy()
+                ))
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]

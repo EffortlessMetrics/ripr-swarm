@@ -240,3 +240,30 @@ fn only_documented_commands_declare_a_decision_exit() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// #17735: a non-UTF-8 argument is an ordinary usage refusal, not a panic.
+#[cfg(unix)]
+#[test]
+fn a_non_utf8_argument_is_refused_with_exit_two_and_no_panic_report() -> Result<(), String> {
+    use std::os::unix::ffi::OsStringExt;
+    let dir = scratch()?;
+    let bad = std::ffi::OsString::from_vec(b"bad\xff.diff".to_vec());
+    let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .arg("check")
+        .arg("--diff")
+        .arg(bad)
+        .current_dir(&dir)
+        .env_remove("RIPR_QUIET")
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|error| format!("failed to run ripr: {error}"))?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
+    assert!(stderr.contains("bad\u{FFFD}.diff"), "stderr: {stderr}");
+    assert!(stderr.contains("not valid UTF-8"), "stderr: {stderr}");
+    assert!(stderr.contains("rename the file"), "stderr: {stderr}");
+    assert!(!stderr.contains("internal error"), "stderr: {stderr}");
+    assert!(!stderr.contains("backtrace"), "stderr: {stderr}");
+    assert!(output.stdout.is_empty());
+    Ok(())
+}
