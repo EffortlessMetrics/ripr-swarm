@@ -1377,7 +1377,17 @@ is also named by `"default"`. The finding carries
 third argument is an options object literal (`{ times: 1 }`), a
 `defineProperty` whose descriptor literal supplies no `value`, `get` or `set`,
 a two-argument `replace` (`String.prototype.replace`), a replacement naming
-another member and a replacement on a line that is a comment still relate. Not read: `Object.assign(x, { owner: fake })`, a
+another member and a replacement on a line that is a comment still relate.
+`Object.assign(x, { owner: fake })` is read as the same member writes
+(#17990): each key of an object-literal source is written on `x`, and a
+source that is not an object literal, or that holds a spread or a computed
+key, may write every member of `x`. The target must be rooted at an
+identifier, so `Object.assign({}, defaults, options)` records nothing. A
+write to the CommonJS module table (`require.cache[key] = ...`) or to the
+loader (`Module.prototype.require = ...`) anywhere in the file can hand a
+later `require` a substitute module, so it replaces every member of every
+object; `delete require.cache[key]` only forces a fresh load and still
+relates. Not read: a
 replacement made by a helper in another file, and a restore before a sibling
 test's call (that sibling loses its relation). The fact is text-level and can
 only withhold.
