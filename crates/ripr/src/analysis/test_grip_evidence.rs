@@ -6427,7 +6427,8 @@ fn owner_value_is_masked(
     boolean_tail: bool,
     index: &RustIndex,
 ) -> bool {
-    let Some(owner) = owner.filter(|owner| boolean_tail || pure_if_chain_condition(seam, owner))
+    let Some(owner) =
+        owner.filter(|owner| boolean_tail || pure_if_chain_condition(seam, owner, index))
     else {
         return false;
     };
@@ -6464,7 +6465,7 @@ fn owner_value_is_masked(
 /// expression that may panic ([`panic_free_chain_expr`]) answers `false`, and
 /// the seam keeps its existing oracle admission. The gate only lets the
 /// masked reading lower credit; it never raises it.
-fn pure_if_chain_condition(seam: &RepoSeam, owner: &FunctionSummary) -> bool {
+fn pure_if_chain_condition(seam: &RepoSeam, owner: &FunctionSummary, index: &RustIndex) -> bool {
     use ra_ap_syntax::{AstNode, ast, ast::HasName};
     if seam.kind() != SeamKind::PredicateBoundary
         || owner.file != seam.file()
@@ -6566,6 +6567,22 @@ fn pure_if_chain_condition(seam: &RepoSeam, owner: &FunctionSummary) -> bool {
             .flatten()
         })
         .collect::<Vec<_>>();
+    // #17711: a file `const` / `static` of a primitive type is as typed as
+    // such a parameter, unless a parameter of the same name shadows it.
+    let param_names = params
+        .syntax()
+        .descendants()
+        .filter_map(ast::Name::cast)
+        .map(|name| name.text().to_string())
+        .collect::<Vec<_>>();
+    let mut primitive_params = primitive_params;
+    if let Some(facts) = index.files().get(&owner.file) {
+        primitive_params.extend(
+            primitive_file_constants(facts.data().source.as_ref())
+                .into_iter()
+                .filter(|name| !param_names.contains(name)),
+        );
+    }
     // #17066 review: a branch value or later condition that can panic
     // (`T[i]`, `100 / (q - 10)`, `q - 11`) is a second channel: the mutant
     // that selects it turns a masked test red. Outside the changed
@@ -6582,6 +6599,73 @@ fn pure_if_chain_condition(seam: &RepoSeam, owner: &FunctionSummary) -> bool {
                 .any(|ancestor| &ancestor == changed.syntax())
         })
         .all(|expr| panic_free_chain_expr(&expr, &primitive_params))
+}
+
+/// #17711: the names `source` declares exactly once as a non-`mut` `const`
+/// or `static` of a [`primitive_type`]. Fail-closed: a file that does not
+/// parse cleanly, a named `use` that binds the name, or any glob `use` other
+/// than `use super::*;` in an inline module (it could bring another item of
+/// that name into the owner's scope) gives no name.
+fn primitive_file_constants(source: &str) -> Vec<String> {
+    use ra_ap_syntax::{AstNode, ast, ast::HasName};
+    let Some(parse) = crate::analysis::syntax::parse_clean_source_file_memoized(source) else {
+        return Vec::new();
+    };
+    let tree = parse.tree();
+    let uses = tree
+        .syntax()
+        .descendants()
+        .filter_map(ast::UseTree::cast)
+        .collect::<Vec<_>>();
+    if uses.iter().any(|leaf| {
+        leaf.star_token().is_some() && !crate::analysis::classify::same_file_super_glob(leaf)
+    }) {
+        return Vec::new();
+    }
+    let imported = |name: &str| {
+        uses.iter().any(|leaf| {
+            leaf.use_tree_list().is_none()
+                && match leaf.rename() {
+                    Some(rename) => rename.name().is_some_and(|bound| bound.text() == name),
+                    None => leaf
+                        .path()
+                        .and_then(|path| path.segment())
+                        .and_then(|segment| segment.name_ref())
+                        .is_some_and(|bound| bound.text() == name),
+                }
+        })
+    };
+    let mut declared: Vec<(String, bool)> = Vec::new();
+    for node in tree.syntax().descendants() {
+        let item = if let Some(constant) = ast::Const::cast(node.clone()) {
+            constant.name().map(|name| {
+                (
+                    name.text().to_string(),
+                    constant.ty().is_some_and(|ty| primitive_type(&ty)),
+                )
+            })
+        } else if let Some(global) = ast::Static::cast(node) {
+            global.name().map(|name| {
+                (
+                    name.text().to_string(),
+                    global.mut_token().is_none()
+                        && global.ty().is_some_and(|ty| primitive_type(&ty)),
+                )
+            })
+        } else {
+            None
+        };
+        declared.extend(item);
+    }
+    declared
+        .iter()
+        .filter(|(name, primitive)| {
+            *primitive
+                && declared.iter().filter(|(other, _)| other == name).count() == 1
+                && !imported(name)
+        })
+        .map(|(name, _)| name.clone())
+        .collect()
 }
 
 /// Whether `ty` is a primitive scalar or string slice (`u32`, `bool`,

@@ -69,6 +69,12 @@ const IF_COMPUTED_BRANCH: (&str, &str) = (
     "-    if qty > 10 { qty % 2 == 0 } else { false }\n+    if qty >= 10 { qty % 2 == 0 } else { false }\n",
 );
 
+/// #17711: a branch comparing against a `const` of a primitive type.
+const IF_CONST_BRANCH: (&str, &str) = (
+    "pub fn over(qty: u32) -> bool {\n    if qty >= 10 { qty == LIMIT } else { false }\n}\npub const LIMIT: u32 = 12;\n",
+    "-    if qty > 10 { qty == LIMIT } else { false }\n+    if qty >= 10 { qty == LIMIT } else { false }\n",
+);
+
 /// A branch that calls a function: the branch may have an effect the
 /// returned value does not carry.
 const IF_CALLING_BRANCH: (&str, &str) = (
@@ -79,7 +85,7 @@ const IF_CALLING_BRANCH: (&str, &str) = (
 /// #17066 review: branches whose value can panic when the mutant selects
 /// them. A masked assertion still goes red on such a mutant, so these keep
 /// their strong grip. Each pairs the owner with its changed condition.
-const PANICKING_BRANCHES: [(&str, &str); 7] = [
+const PANICKING_BRANCHES: [(&str, &str); 8] = [
     (
         "pub fn over(i: usize) -> bool {\n    if i < 10 { T[i] } else { false }\n}\nconst T: [bool; 10] = [true; 10];\n",
         "i < 10",
@@ -107,6 +113,11 @@ const PANICKING_BRANCHES: [(&str, &str); 7] = [
     ),
     (
         "pub fn over(qty: u32) -> bool {\n    if qty > 10 { PROBE % 2 } else { false }\n}\npub struct Loud;\npub const PROBE: Loud = Loud;\nimpl std::ops::Rem<u32> for Loud {\n    type Output = bool;\n    fn rem(self, _: u32) -> bool {\n        panic!(\"loud\")\n    }\n}\n",
+        "qty > 10",
+    ),
+    // #17711: a const read as primitive only when its declared type is.
+    (
+        "pub fn over(qty: u32) -> bool {\n    if qty > 10 { qty == LIMIT } else { false }\n}\npub struct Loud;\npub const LIMIT: Loud = Loud;\nimpl PartialEq<Loud> for u32 {\n    fn eq(&self, _: &Loud) -> bool {\n        panic!(\"loud\")\n    }\n}\n",
         "qty > 10",
     ),
 ];
@@ -304,6 +315,9 @@ fn a_helper_that_never_reads_its_argument_masks_the_owner_value_in_diff_scope() 
         "assert_eq!(dropped(over(10)), true);",
         // #17276: `r#ignore` is the identifier `ignore`.
         "assert_eq!(r#ignore(over(10)), true);",
+        // #17711: a binding whose scope does not hold the call.
+        "let _ = |ignore: u8| ignore; assert_eq!(ignore(over(10)), true);",
+        "match Some(1) { Some(ignore) => { let _ = ignore; } None => {} } assert_eq!(ignore(over(10)), true);",
         // The two-argument control already reads masked (#14206).
         "assert_eq!(first(true, over(10)), true);",
     ] {
@@ -336,6 +350,11 @@ fn a_helper_that_reads_its_argument_or_cannot_be_resolved_keeps_the_forwarding_r
         ),
         (
             "let r#ignore = |v: bool| v; assert_eq!(r#ignore(over(10)), true);",
+            "exposed",
+        ),
+        // #17711: a closure parameter whose body holds the call.
+        (
+            "let check = |ignore: fn(bool) -> bool| assert_eq!(ignore(over(10)), true); check(|v| v);",
             "exposed",
         ),
         // A path-qualified call is not read through the file's helper.
@@ -395,7 +414,7 @@ fn a_helper_that_never_reads_its_argument_cannot_strongly_grip_either_tail_seam(
 
 #[test]
 fn a_masked_assertion_cannot_strongly_grip_an_if_condition_predicate() -> Result<(), String> {
-    for owner in [IF_TAIL, ELSE_IF_TAIL, IF_COMPUTED_BRANCH] {
+    for owner in [IF_TAIL, ELSE_IF_TAIL, IF_COMPUTED_BRANCH, IF_CONST_BRANCH] {
         for body in [
             "assert_eq!(Some(over(10)).is_some(), true);",
             "assert_eq!({ over(10); true }, true);",
