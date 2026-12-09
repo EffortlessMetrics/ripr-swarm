@@ -7409,7 +7409,7 @@ fn each_refusal_names_the_gate_that_failed() {
     let pin = "assert_eq!(weight(4), 12);";
     assert_eq!(refusal(pin, ""), None);
     assert_eq!(
-        refusal(&format!("for _ in 0..2 {{ {pin} }}"), ""),
+        refusal(&format!("for _ in 0..rounds() {{ {pin} }}"), ""),
         conditional("a `for` loop, which may run zero times")
     );
     assert_eq!(
@@ -7544,6 +7544,10 @@ fn a_for_loop_over_a_non_empty_array_runs_its_assertion() {
         format!("for (x, want) in [(4, weight(4))] {{ {pin} }}"),
         format!("for (x, want) in [(4, Wrap::of(12))] {{ {pin} }}"),
         format!("for (x, want) in [({{ 4 }}, 12), (FOUR + 1, 15), (ROWS[0], 12)] {{ {pin} }}"),
+        // A range of integer literals holding at least one value runs its
+        // body too (#17829); its names are never constant rows.
+        format!("for x in 0..4 {{ let want = x * 3; {pin} }}"),
+        format!("for x in 4..=4 {{ let want = 12; {pin} }}"),
     ] {
         assert_eq!(refusal(&admitted), None, "{admitted}");
     }
@@ -7553,7 +7557,10 @@ fn a_for_loop_over_a_non_empty_array_runs_its_assertion() {
         format!("let cases: [(u32, u32); 0] = [];\nfor (x, want) in cases {{ {pin} }}"),
         format!("for (x, want) in [(4, 12); 0] {{ {pin} }}"),
         format!("for (x, want) in rows() {{ {pin} }}"),
-        format!("for x in 0..4 {{ let want = x * 3; {pin} }}"),
+        format!("for x in 0..0 {{ let want = x * 3; {pin} }}"),
+        format!("for x in 4..0 {{ let want = x * 3; {pin} }}"),
+        format!("for x in 0..limit() {{ let want = x * 3; {pin} }}"),
+        format!("for x in (0..4).rev() {{ let want = x * 3; {pin} }}"),
         format!("for (x, want) in vec![(4, 12)] {{ {pin} }}"),
         format!("for (x, want) in [(4, 12)].iter().skip(1) {{ {pin} }}"),
         format!("for (x, want) in [] {{ {pin} }}"),
