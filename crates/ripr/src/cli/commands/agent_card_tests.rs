@@ -541,7 +541,7 @@ fn plain_brief_joins_sentence_limits_and_names_the_check_result() -> Result<(), 
     card.limitations.push("A third limit.".to_string());
     let lines = brief(&card);
     let capped = format!("{limits}; and 1 more (see --verbose)");
-    if !lines.iter().any(|line| *line == capped) {
+    if !lines.contains(&capped) {
         return Err(format!("capped limits line wrong:\n{}", lines.join("\n")));
     }
     let done = "  Done when: the new test passes and `ripr check` reports no test gap for it.";
