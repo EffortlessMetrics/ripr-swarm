@@ -110,10 +110,15 @@ fn bind_portable_command_binds_only_the_top_level_root() -> Result<(), String> {
             "ripr agent verify --note 'a --root . b' --root . --json".to_string(),
             format!("ripr agent verify --note 'a --root . b' --root {bound} --json"),
         ),
-        // No portable root: unchanged.
+        // `./` is the same portable root as `.` (#17999).
         (
-            "ripr agent verify --root ./sub --json".to_string(),
-            "ripr agent verify --root ./sub --json".to_string(),
+            "ripr agent verify --root ./ --json".to_string(),
+            format!("ripr agent verify --root {bound} --json"),
+        ),
+        // No `--root`: workspace-relative by producer contract, unchanged.
+        (
+            "ripr outcome --before a.json --after b.json --format json".to_string(),
+            "ripr outcome --before a.json --after b.json --format json".to_string(),
         ),
         // A whole quoted `'.'` is the same root once the shell unquotes it.
         (
@@ -235,11 +240,60 @@ fn bind_portable_command_withholds_a_route_it_cannot_bind() {
         bind_portable_command(&root, "ripr agent verify --root . --note '#1' --json")
             .is_some_and(|bound| !bound.contains("--root . "))
     );
-    // Without a portable root there is nothing to withhold.
-    assert_eq!(
-        bind_portable_command(&control_root, "ripr agent verify --root ./sub --json"),
-        Some("ripr agent verify --root ./sub --json".to_string())
-    );
+}
+
+/// #17999: a relative-but-not-`.` root, a foreign absolute root and every
+/// `--root=<path>` spelling are withheld, on the same unquoted tokens
+/// `command_payload_is_safe` reads. The selected workspace root itself (a
+/// re-read bound command), `.`/`./` and a rootless command are kept.
+#[test]
+fn bind_portable_command_decides_every_root_spelling() -> Result<(), String> {
+    let root = std::env::temp_dir().join("ripr-root-spellings");
+    let inside = root.join("sub");
+    let bound = crate::agent::loop_commands::shell_arg(&crate::agent::loop_commands::bound_root(
+        &root.to_string_lossy(),
+    ));
+    for spelling in [".", "./", "'.'", "'./'"] {
+        let command = format!("ripr agent verify --root {spelling} --json");
+        assert_binds(
+            &root,
+            &command,
+            &format!("ripr agent verify --root {bound} --json"),
+        )?;
+    }
+    for command in [
+        "ripr agent verify --root ./sub --json".to_string(),
+        "ripr agent verify --root sub --json".to_string(),
+        "ripr agent verify --root 'sub' --json".to_string(),
+        "ripr agent verify --root=./sub --json".to_string(),
+        "ripr agent verify --root=sub --json".to_string(),
+        "ripr agent verify --root=./ --json".to_string(),
+        "ripr agent verify '--root=./' --json".to_string(),
+        format!("ripr agent verify --root {} --json", inside.display()),
+        // A backslash elsewhere must not skip the decision.
+        "ripr agent verify --note 'p\\q' --root ./sub --json".to_string(),
+        "ripr agent verify --note 'p\\q' --root=sub --json".to_string(),
+        "ripr agent verify --root ./sub --json > target/ripr/agent/v.json".to_string(),
+    ] {
+        assert!(
+            command_payload_is_safe(&root, &command),
+            "{command:?} must be payload-safe so withhold is the binder"
+        );
+        assert_eq!(bind_portable_command(&root, &command), None, "{command:?}");
+    }
+    // Rootless commands and quoted `--root ./sub` data stay as written.
+    for command in [
+        "ripr agent verify --json",
+        "cargo test -p ripr gap",
+        "ripr receipt write --gap G --verify-command 'ripr check --root ./sub' --status not_run",
+    ] {
+        assert_eq!(
+            bind_portable_command(&root, command).as_deref(),
+            Some(command),
+            "{command:?}"
+        );
+    }
+    Ok(())
 }
 
 /// #7054: mixed-quote `--root .` spellings unquote to a portable root in
