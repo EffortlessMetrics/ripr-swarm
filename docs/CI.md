@@ -2325,6 +2325,10 @@ default-branch detection elsewhere.
 runner's temp directory with `actions/cache` pinned to a commit SHA, so later
 pushes re-analyze only changed files. ripr checks each entry against file
 contents, configuration and its own version, so a stale entry is a miss.
+Restore and save are separate steps: the save runs only after a completed
+check that left cache entries and when the restore was not an exact hit, so a
+ripr that writes no cache (0.10.0 and earlier) adds no `actions/cache`
+warning (#18041).
 
 Output: the report goes to the job log and to a file. A text report also goes
 to the job summary (cut at 60 KB). Step outputs are `exit-code` and `report`

@@ -1133,6 +1133,86 @@ fn a_completed_check_lands_in_the_job_summary_and_outputs() -> TestResult {
     Ok(())
 }
 
+/// Runs the check with `RIPR_CACHE_DIR` set, as the Action's step env does,
+/// and returns the step's `cache-written` output.
+fn cache_written_after(label: &str, ripr: &str) -> TestResult<String> {
+    let root = scratch(label)?;
+    let bin = tool_dir(&root)?;
+    stand_in(&bin, "ripr", ripr)?;
+    let work = single_branch_clone(&root)?;
+    let output = work.join("step-output.txt");
+    let output_env = output.to_str().ok_or("path")?.to_string();
+    let cache = root.join("ripr-cache");
+    let cache_env = cache.to_str().ok_or("path")?.to_string();
+    let run = check_steps(
+        &work,
+        &bin,
+        &[
+            ("RIPR_INPUT_BASE", "origin/feature~1"),
+            ("RIPR_INPUT_MODE", "draft"),
+            ("RIPR_INPUT_FORMAT", "human"),
+            ("RIPR_CACHE_DIR", &cache_env),
+            ("GITHUB_OUTPUT", &output_env),
+        ],
+    )?;
+    assert!(run.ok(), "{}", run.text());
+    let output = fs::read_to_string(&output)?;
+    Ok(output
+        .lines()
+        .find_map(|line| line.strip_prefix("cache-written="))
+        .ok_or_else(|| format!("no cache-written output in {output}"))?
+        .to_string())
+}
+
+/// #18041: ripr 0.10.0 (the Action's pinned default until 0.11.0 ships)
+/// never writes `RIPR_CACHE_DIR`, so a save step that always ran warned
+/// "Path Validation Error" on every run. The check reports whether ripr
+/// left cache entries, and the save step runs only then.
+#[test]
+fn the_cache_is_saved_only_when_ripr_wrote_one() -> TestResult {
+    assert_eq!(
+        cache_written_after("cache-none", "echo 'no cache support'")?,
+        "false"
+    );
+    assert_eq!(
+        cache_written_after(
+            "cache-written",
+            "mkdir -p \"$RIPR_CACHE_DIR/repo-file-facts\" && echo entry > \"$RIPR_CACHE_DIR/repo-file-facts/a.json\""
+        )?,
+        "true"
+    );
+    // An empty directory (a restore that found nothing, then a ripr that
+    // wrote nothing) is not a cache worth saving.
+    assert_eq!(
+        cache_written_after("cache-empty", "mkdir -p \"$RIPR_CACHE_DIR\"")?,
+        "false"
+    );
+
+    let save = ACTION
+        .split("- name: Save ripr analysis cache")
+        .nth(1)
+        .ok_or("no save step")?;
+    let save = save.split("\n    - name: ").next().unwrap_or(save);
+    assert!(
+        save.contains("steps.check.outputs.cache-written == 'true'"),
+        "{save}"
+    );
+    assert!(
+        save.contains("steps.restore.outputs.cache-hit != 'true'"),
+        "{save}"
+    );
+    assert!(save.contains("uses: actions/cache/save@"), "{save}");
+    assert!(
+        ACTION.contains("uses: actions/cache/restore@"),
+        "restore must not save in a post step"
+    );
+    assert!(
+        !ACTION.contains("uses: actions/cache@"),
+        "the combined cache action saves in a post step that cannot be skipped"
+    );
+    Ok(())
+}
+
 #[test]
 fn a_check_that_could_not_complete_fails_with_its_reason() -> TestResult {
     let root = scratch("failed")?;

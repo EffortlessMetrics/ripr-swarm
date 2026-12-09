@@ -33,8 +33,9 @@ inputs:
   cache:
     description: >-
       'true' (default) restores and saves ripr's analysis cache with
-      actions/cache, so later pushes re-analyze only changed files. 'false'
-      skips the cache step, as does `install-only`.
+      actions/cache, so later pushes re-analyze only changed files. A ripr
+      that writes no cache (0.10.0 and earlier) saves nothing and adds no
+      warning. 'false' skips both cache steps, as does `install-only`.
     required: false
     default: 'true'
   install-only:
@@ -137,9 +138,13 @@ runs:
     # checkout. Entries are keyed on file contents, configuration and the ripr
     # version by ripr itself, so a restored entry that no longer matches is a
     # miss, never stale evidence. Pinned to a commit SHA like the generated workflow's.
+    # Restore and save are separate steps so the save can be skipped when ripr
+    # wrote no cache: a ripr without `RIPR_CACHE_DIR` (0.10.0 and earlier) or a
+    # run that stopped early would otherwise warn "Path Validation Error" (#18041).
     - name: Restore ripr analysis cache
+      id: restore
       if: inputs.cache == 'true' && inputs.install-only != 'true'
-      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ runner.temp }}/ripr-cache
         key: ripr-check-${{ inputs.version }}-${{ runner.os }}-${{ runner.arch }}-${{ github.event.pull_request.head.sha || github.sha }}
@@ -241,7 +246,10 @@ runs:
         printf '\n::stop-commands::%s\n' "$token"
         [ "$RIPR_INPUT_FORMAT" = github ] || cat "$report"
         cat "$errors"; printf '\n::%s::\n' "$token"
-        [ -z "${GITHUB_OUTPUT:-}" ] || printf 'exit-code=%s\nreport=%s\n' "$status" "$report" >> "$GITHUB_OUTPUT"
+        # `cache-written` gates the save step: true only when ripr left entries.
+        cache_written=false
+        if [ -n "${RIPR_CACHE_DIR:-}" ] && compgen -G "$RIPR_CACHE_DIR/*" >/dev/null; then cache_written=true; fi
+        [ -z "${GITHUB_OUTPUT:-}" ] || printf 'exit-code=%s\nreport=%s\ncache-written=%s\n' "$status" "$report" "$cache_written" >> "$GITHUB_OUTPUT"
         case "$status" in
           0) meaning="" ;; 2) meaning="ripr could not complete the analysis (usage, configuration or operational error)" ;;
           3) meaning="ripr declined the request" ;;
@@ -273,6 +281,18 @@ runs:
           echo "::error title=ripr check exited $status::${message//$'\n'/%0A}"
         fi
         exit "$status"
+
+    # Saved only after a completed check that left cache entries, and not over
+    # an exact-key hit (a rerun of the same head), so no empty entry is stored.
+    - name: Save ripr analysis cache
+      if: >-
+        inputs.cache == 'true' && inputs.install-only != 'true'
+        && steps.check.outputs.cache-written == 'true'
+        && steps.restore.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/ripr-cache
+        key: ripr-check-${{ inputs.version }}-${{ runner.os }}-${{ runner.arch }}-${{ github.event.pull_request.head.sha || github.sha }}
 
 branding:
   icon: 'shield'

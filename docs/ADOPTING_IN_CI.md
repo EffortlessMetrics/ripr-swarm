@@ -23,6 +23,8 @@ For an advisory check before adopting the generated workflow, two steps are enou
 - uses: EffortlessMetrics/ripr/.github/actions/ripr-check@<release tag or commit SHA>
 ```
 
+Use a release tag from v0.11.0 on, or a commit SHA of `EffortlessMetrics/ripr`;
+v0.10.0 and earlier tags do not carry the Action, so they fail to resolve.
 It handles the default shallow checkout, caches analysis, prints the report to
 the job log and summary, and fails only when ripr could not complete. Details:
 [CI strategy](CI.md#composite-action-ripr-check).
