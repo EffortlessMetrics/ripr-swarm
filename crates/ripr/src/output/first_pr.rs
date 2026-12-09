@@ -140,6 +140,8 @@ impl ProofPathLabels {
 mod freshness;
 mod options;
 mod preflight;
+#[cfg(test)]
+pub(crate) use preflight::preflight_project_check_text;
 mod rendering;
 mod run_chain;
 mod validation;
