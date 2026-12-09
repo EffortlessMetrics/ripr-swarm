@@ -380,3 +380,26 @@ fn related(name: &str) -> RelatedTest {
 fn stage(summary: &str) -> StageEvidence {
     StageEvidence::new(StageState::Yes, Confidence::Medium, summary)
 }
+
+#[test]
+fn context_packet_severity_is_note_for_unconfirmed_reach() {
+    // #17794: the packet carries the same effective severity as check JSON,
+    // human, GitHub and SARIF: a configured `warning` on a weakly_exposed
+    // finding whose reach is not established reads `note`.
+    let mut finding = sample_finding();
+    assert_eq!(
+        finding.class,
+        ExposureClass::WeaklyExposed,
+        "fixture subject"
+    );
+    finding.ripr.reach = StageEvidence::new(
+        StageState::Weak,
+        Confidence::Low,
+        "No test is seen calling sample; tests share only a name token",
+    );
+
+    let packet = render_context_packet(&finding, 5, &test_config(), Path::new("."));
+
+    assert!(packet.contains("\"severity\": \"note\""), "{packet}");
+    assert!(packet.contains("\"classification\": \"weakly_exposed\""));
+}

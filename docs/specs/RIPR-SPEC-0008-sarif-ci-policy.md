@@ -398,7 +398,9 @@ This spec does not require:
 ```text
 Given ripr.toml configures weakly_exposed findings as warning,
 when a weakly_exposed Finding is rendered as SARIF,
+and its reach stage is `yes` (not callee-only),
 then the result uses ruleId ripr.finding.weakly_exposed and level warning.
+When the reach is not established, the result uses level note (#17756).
 ```
 
 ### Seam SARIF omits off severity

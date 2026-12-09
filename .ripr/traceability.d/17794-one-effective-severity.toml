@@ -2,6 +2,8 @@
 id = "RIPR-SPEC-0152"
 tests = [
   "crates/ripr/src/output/render/tests.rs::unconfirmed_reach_severity_agrees_across_human_json_github_and_sarif",
+  "crates/ripr/src/output/json/context_packet/tests.rs::context_packet_severity_is_note_for_unconfirmed_reach",
+  "crates/ripr/src/lsp/tests.rs::diagnostic_for_finding_reads_unconfirmed_reach_as_information",
 ]
 code = [
   "crates/ripr/src/output/finding_severity.rs",

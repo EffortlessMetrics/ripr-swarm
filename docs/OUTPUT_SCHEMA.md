@@ -1145,7 +1145,10 @@ current run. A finding's `severity` is the configured value, except that a
 configured `warning` reads `note` for base-side evidence and for a
 `weakly_exposed`/`reachable_unrevealed` finding whose test reach is not
 established; human, GitHub, SARIF, `ripr context` and LSP diagnostics show the
-same effective value (#17794). See [Configuration](CONFIGURATION.md).
+same effective value (#17794). That narrows which value a finding carries
+under the existing field meaning (the run's reporting level for the finding),
+so `schema_version` and the context packet `version` are unchanged. See
+[Configuration](CONFIGURATION.md).
 
 SARIF output is governed by
 [RIPR-SPEC-0008](specs/RIPR-SPEC-0008-sarif-ci-policy.md). SARIF uses the

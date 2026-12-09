@@ -1390,8 +1390,8 @@ cannot be `off`.
 
 `warning` is the only stronger level. `info` and `note` render the same way
 everywhere a level is shown: a GitHub `notice` annotation, a SARIF `note`
-result and an LSP Information diagnostic. The configured word itself is
-printed in human output and JSON `severity`. A configured `warning` is shown
+result and an LSP Information diagnostic. Human output and JSON `severity`
+print the configured word, except that a configured `warning` is shown
 at note level for base-side evidence or an unconfirmed test link (a
 `weakly_exposed` or `reachable_unrevealed` finding whose reach is not
 established): `note` in human output, a GitHub `notice` annotation and a SARIF
