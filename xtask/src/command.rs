@@ -681,6 +681,7 @@ pub(crate) fn known_commands() -> Vec<&'static str> {
         "python-judged-panel feedback [--records <dir>] [--adjudications <dir>] [--out <dir>] [--check]",
         "check-python-judged-panel",
         "python-repair-trust check [--manifest <path>] [--attempts <dir-or-file>]",
+        "python-repair-trust report [--manifest <path>] [--attempts <dir-or-file>] [--receipts <dir-or-file>]",
         "python-repair-trust check-driver [--manifest <path>] --bindings <dir-or-file>",
         "python-repair-trust check-verification [--manifest <path>] --receipts <dir-or-file>",
         "verdict-corpus validate [--language <language>]",
@@ -1477,6 +1478,14 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             false,
             false,
             "Validates the accepted Python repair-trust selection manifest and retained attempt envelopes offline (RIPR-SPEC-0176): immutable selection digests, lifecycle state machine, movement/execution separation, transition-required identities, unsafe edit surfaces, and row-derived aggregates. With no corpus the check reports not_run and never a vacuous pass; it executes no external command and makes no support-tier or repair-correctness claim.",
+        ),
+        command_entry(
+            "python-repair-trust report [--manifest <path>] [--attempts <dir-or-file>] [--receipts <dir-or-file>]",
+            "report_only",
+            "target/ripr/reports/python-repair-trust/report.{json,md}",
+            false,
+            false,
+            "Reports governed Python repair selections, lifecycle evidence and verified receipt observations. Unmeasured outcomes remain unavailable.",
         ),
         command_entry(
             "python-repair-trust check-driver [--manifest <path>] --bindings <dir-or-file>",

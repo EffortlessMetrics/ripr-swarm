@@ -14563,6 +14563,8 @@ tests = [
   "xtask/src/reports/python_repair_trust.rs::python_repair_trust_semantics::rejects_attempt_outside_the_selection_denominator",
   "xtask/src/reports/python_repair_trust.rs::python_repair_trust_semantics::rejects_stale_manifest_digest",
   "xtask/src/reports/python_repair_trust.rs::python_repair_trust_semantics::rejects_duplicate_attempts_across_envelopes",
+  "xtask/src/reports/python_repair_trust/python_repair_trust_semantics/cohort_report_tests.rs::cohort_rows_keep_abandoned_stale_and_unreported_selections",
+  "xtask/src/reports/python_repair_trust/python_repair_trust_semantics/cohort_report_tests.rs::cohort_receipts_bind_to_attempt_evidence_without_granting_acceptance",
   "xtask/src/reports/python_repair_trust.rs::python_repair_trust_semantics::rejects_selection_digest_replacement_and_edit",
   "xtask/src/reports/python_repair_trust.rs::python_repair_trust_semantics::seam_kind_appears_nowhere_in_a_corpus",
   "xtask/src/reports/python_repair_trust.rs::python_repair_trust_semantics::missing_required_identities_at_transitions_fail",
@@ -14654,6 +14656,7 @@ tests = [
 fixtures = []
 code = [
   "xtask/src/reports/python_repair_trust.rs",
+  "xtask/src/reports/python_repair_trust/cohort_report.rs",
   "xtask/src/reports/python_repair_driver.rs",
   "xtask/src/reports/python_repair_verification.rs",
   "crates/ripr/src/app/python_repair_binding.rs",

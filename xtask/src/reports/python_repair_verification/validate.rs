@@ -94,6 +94,7 @@ fn movement_state_from_joins(
 pub(crate) fn validate_receipt(
     display: &str,
     record: &Value,
+    sha256: String,
     manifest: &SelectionManifest,
     manifest_sha256: &str,
 ) -> Result<VerificationReceipt, String> {
@@ -150,7 +151,7 @@ pub(crate) fn validate_receipt(
         let digest = require_string(display, identities, digest_field)?;
         check_sha256_digest(display, &format!("identities.{digest_field}"), &digest)?;
     }
-    require_string(display, identities, "config_profile")?;
+    let config_profile = require_string(display, identities, "config_profile")?;
     let recorded_manifest_digest =
         require_string(display, identities, "selection_manifest_sha256")?;
     if recorded_manifest_digest != manifest_sha256 {
@@ -184,6 +185,13 @@ pub(crate) fn validate_receipt(
                 "the accepted selection manifest retained no canonical preimage for this row",
             )
         })?;
+    if repository_head != require_string(&trust_attempt_id, row_preimage, "head")? {
+        return Err(verification_fail(
+            &trust_attempt_id,
+            "repository_head",
+            "repository head differs from the accepted selection",
+        ));
+    }
     let recorded_selection_digest = require_string(display, identities, "selection_digest")?;
     let recomputed = canonical_selection_digest(row_preimage, &trust_attempt_id)?;
     if recorded_selection_digest != recomputed {
@@ -902,6 +910,11 @@ pub(crate) fn validate_receipt(
     reject_secret_tokens(&record_value, display, "verification receipt")?;
 
     Ok(VerificationReceipt {
+        sha256,
+        patch_digest: require_string(display, identities, "patch_sha256")?,
+        analyzer_digest: require_string(display, identities, "analyzer_binary_sha256")?,
+        config_profile,
+        execution_currentness: currentness,
         display: display.to_string(),
         trust_attempt_id,
         execution_state,
