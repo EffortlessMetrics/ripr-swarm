@@ -4303,6 +4303,17 @@ fold that fails, overflows the declared width or meets a float, an unsupported
 method or a `let` is not evaluable and changes nothing. It asks nothing of
 the oracle's strength and is not a runtime claim.
 
+#### Integer widths in range-shaped tails (#17067)
+
+A membership endpoint or match pattern fits the subject parameter’s declared
+width. A match arm’s result fits the declared return width. For a range sum or
+product the accumulator and the range elements share the return type. For a
+count, a named endpoint or a literal suffix determines the element type, and
+two unsuffixed literal endpoints default to `i32`. A cast of the count
+constrains the result alone. An out-of-range literal leaves the fold unread
+even under `#[allow(overflowing_literals)]`. Inclusive upper bounds are
+checked before conversion to a half-open interval.
+
 #### Through one forwarding wrapper (#15034)
 
 Condition 2 declines whenever another function holds the owner, because that
