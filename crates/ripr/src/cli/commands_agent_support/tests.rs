@@ -382,7 +382,10 @@ fn agent_root_identity_never_empty_for_current_dir_spellings() {
     // Non-empty roots keep the existing single leading `./` omission, and
     // Unix filename backslashes are not rewritten.
     assert_eq!(agent_root_identity_for_host("./sub", false), "sub");
-    assert_eq!(agent_root_identity_for_host("/abs/root", false), "/abs/root");
+    assert_eq!(
+        agent_root_identity_for_host("/abs/root", false),
+        "/abs/root"
+    );
     assert_eq!(agent_root_identity_for_host("a\\b", false), "a\\b");
     assert_eq!(agent_root_identity_path(Path::new("./")), ".");
 }
