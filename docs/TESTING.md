@@ -160,9 +160,9 @@ ran/skipped gates in `target/ripr/reports/check-fast.md` and
 fetch `origin main` and retry if the recorded basis is unexpected. The first
 invocation builds `xtask`. Rust changes select Clippy with `--all-targets` per
 impacted package (reverse dependents included), widened to the whole workspace
-only for workspace-wide control files or when the change set is incomplete. On a
-`ripr` change that still type-checks `ripr`'s test targets, so it is not a
-low-memory route.
+for workspace-wide control or policy files, the precommit implementation, an
+unknown package owner, or an incomplete change set. On a `ripr` change it can
+still type-check `ripr`'s test targets; its peak memory has not been measured.
 This focused route does not replace `precommit` or required hosted CI.
 
 ### Bounded module-motion controls

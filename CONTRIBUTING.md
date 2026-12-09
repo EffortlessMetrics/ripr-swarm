@@ -400,15 +400,15 @@ blockers when performing that explicit verification.
    [its scope](docs/TESTING.md#focused-local-iteration)). It is narrower than
    the workspace commands, but on a `ripr` change its Clippy step still runs
    `cargo clippy -p ripr --all-targets`, which type-checks `ripr`'s test
-   targets, so it is not memory-safe on a small machine.
+   targets; its peak memory has not been measured.
 
    Avoid `--lib`, `--all-targets` and `--workspace` builds unless you have
    enough memory available at build time. The unit-test build of the `ripr`
    library peaks around 13-14 GB RSS, so a 16 GB machine with other programs
    open can still fail.
 
-   If you have well over 14 GB of memory available, or are reproducing what CI does, run the
-   workspace-wide compilation feedback and then the full test suite. These are
+   Run the workspace-wide compilation feedback and then the full test suite when you
+   have well over 14 GB of memory available or are reproducing what CI does. These are
    slower and compile more of the workspace, including test-only code:
 
    ```bash
@@ -795,7 +795,7 @@ cargo xtask goldens check
 cargo xtask test-oracle-report
 cargo xtask dogfood
 cargo xtask metrics # advisory
-# Full-suite builds: >=16 GB free or CI only (lib-test peaks ~13-14 GB RSS); see step 4.
+# Full-suite builds need well over 14 GB of memory available (the ripr library unit-test build peaks ~13-14 GB RSS), or CI; see step 4.
 cargo check --workspace --all-targets
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
