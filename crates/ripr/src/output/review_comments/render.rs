@@ -867,8 +867,6 @@ pub(super) fn analysis_scope_json(scope: &ReviewCommentsAnalysisScope) -> Value 
                 .map(|(row, _)| row.to_json_value())
                 .collect::<Vec<_>>()
         );
-    }
-    if scope.scope == "diff_scoped_changed_files" {
         // Only the changed production files admitted to Rust seam extraction are
         // reviewed here. Immediate callers and gap-ledger anchors are different scopes.
         let mut counts = serde_json::Map::new();
@@ -890,9 +888,7 @@ pub(super) fn analysis_scope_json(scope: &ReviewCommentsAnalysisScope) -> Value 
                 }),
             );
         }
-        if !counts.is_empty() {
-            value["diff_review_file_counts"] = Value::Object(counts);
-        }
+        value["diff_review_file_counts"] = Value::Object(counts);
     }
     if !scope.parser_declined_files.is_empty() {
         value["parser_declined_files"] = json!(scope.parser_declined_files);

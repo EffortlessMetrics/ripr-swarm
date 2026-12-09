@@ -11249,13 +11249,14 @@ the exclusion even when all recommendation lanes are empty. Rust comments in
 the same diff retain their identities. The field is omitted when there are no
 such exclusions and on guidance from older producers.
 
-`analysis_scope.diff_review_file_counts` reports the number of changed production
+When the diff includes unsupported source, `analysis_scope.diff_review_file_counts`
+reports the number of changed production
 files admitted to seam extraction and the number of changed files without an
 adapter, grouped by language. Only languages contributing to either measurement
 appear. For example, a diff with one reviewed Rust production file and two
 unsupported Go files reports one reviewed file for Rust and two unsupported files
-for Go. Tests, immediate callers and adapter-enabled preview analysis fall outside
-these counts. Older guidance and ledger-only input can omit this field.
+for Go. The reviewed count excludes test-only files and immediate callers. The unsupported
+count includes changed test files in those languages. Older guidance and ledger-only input can omit this field.
 
 The command is a pure renderer. The default path joins existing static seam
 evidence with the changed-line diff, but it reports a scoped review input

@@ -950,16 +950,13 @@ fn gate_check_guidance_keeps_unsupported_scope_without_adding_comments() -> Resu
         };
         assert_eq!(
             counts.get("rust"),
-            expect_rust.then(|| count_row(1, 0)).as_ref()
+            (expect_rust && expect_go).then(|| count_row(1, 0)).as_ref()
         );
         assert_eq!(
             counts.get("go"),
             expect_go.then(|| count_row(0, 2)).as_ref()
         );
-        assert_eq!(
-            gate_markdown.contains("| `go` | 0 | 2 |"),
-            expect_go
-        );
+        assert_eq!(gate_markdown.contains("| `go` | 0 | 2 |"), expect_go);
         let excluded = guidance["analysis_scope"].get("excluded_languages");
         if expect_go {
             let row = go.ok_or("fixture did not reach the unsupported Go producer")?;
