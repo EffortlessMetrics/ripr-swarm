@@ -180,3 +180,27 @@ fn linked_leaf_and_linked_parent_count_as_missing() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// #16396: on a case-sensitive host a wrong-case entry stays missing (not a
+/// case-only match) and the refusal names the real spelling. The
+/// case-insensitive branch is proven only by the injected-listing tests in
+/// `spelling_tests.rs`.
+#[test]
+fn wrong_case_entries_are_refused_with_the_real_spelling() -> Result<(), String> {
+    let root = workspace("wrong-case")?;
+    let config = "[analysis]\nproduction_like_targets = [\"tests/Support.rs\", \"Tests/support.rs\"]\n";
+    write(&root, CONFIG_FILE_NAME, config)?;
+    write(&root, "tests/support.rs", "")?;
+    let result = validate_config(&root);
+    let _ = fs::remove_dir_all(&root);
+    let error = result.err().ok_or("wrong-case entries must fail")?;
+    for expected in [
+        "`tests/Support.rs` (a differently cased entry exists: `tests/support.rs`; copy that spelling)",
+        "`Tests/support.rs` (a differently cased entry exists: `tests/support.rs`; copy that spelling)",
+    ] {
+        if !error.contains(expected) {
+            return Err(format!("missing `{expected}` in: {error}"));
+        }
+    }
+    Ok(())
+}

@@ -9,4 +9,9 @@ tests = [
   "crates/ripr/src/cli/commands/config/declared_paths_tests.rs::configs_without_declared_paths_stay_valid",
   "crates/ripr/src/cli/commands/config/declared_paths_tests.rs::preview_language_keys_and_later_harnesses_are_named",
   "crates/ripr/src/cli/commands/config/declared_paths_tests.rs::linked_leaf_and_linked_parent_count_as_missing",
+  "crates/ripr/src/cli/commands/config/declared_paths_tests.rs::wrong_case_entries_are_refused_with_the_real_spelling",
+  "crates/ripr/src/cli/commands/config/spelling_tests.rs::wrong_case_leaf_reports_the_real_spelling",
+  "crates/ripr/src/cli/commands/config/spelling_tests.rs::wrong_case_ancestor_reports_the_real_spelling",
+  "crates/ripr/src/cli/commands/config/spelling_tests.rs::an_exact_entry_wins_over_a_case_variant_sibling",
+  "crates/ripr/src/cli/commands/config/spelling_tests.rs::disk_spelling_reads_real_directory_entries",
 ]

@@ -72,7 +72,11 @@ The configuration layer should:
   `languages.*.handwritten_files`) names no regular file under the root
   (#15495), naming every offending key and value; existence uses workspace
   discovery's no-follow check, so a path reached through a link counts as
-  missing; glob keys are not checked;
+  missing; glob keys are not checked. An entry that resolves but whose
+  spelling differs in case from the real directory entries (possible on
+  case-insensitive filesystems) also fails validation, naming the key, the
+  configured spelling and the real one (#16396); a wrong-case entry on a
+  case-sensitive host stays missing and the refusal names the real spelling;
 - keep output schemas stable unless a later scoped PR explicitly adds config
   metadata.
 
