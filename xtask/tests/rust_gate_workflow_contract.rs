@@ -1704,40 +1704,57 @@ fn sharded_hosted_tests_keep_the_one_command_selection() {
 
 #[test]
 fn perl_continuation_requires_green_rust_only_for_merge_groups() {
-    let job = job_body(SHARDS, "rust-test-shard").unwrap();
-    let steps: Vec<_> = job.split("\n      - ").skip(1).collect();
-    let position = |id| {
+    use yaml_rust2::{Yaml, YamlLoader};
+
+    let documents = YamlLoader::load_from_str(SHARDS).unwrap();
+    let workflow = &documents[0];
+    let job = &workflow["jobs"]["rust-test-shard"];
+    let steps = job["steps"].as_vec().unwrap();
+    let position = |key: &str, value: &str| {
         steps
             .iter()
-            .position(|step| step_id(step) == Some(id))
+            .position(|step| step[key].as_str() == Some(value))
             .unwrap()
     };
-    let rust = position("rust-test-shard");
-    let upload = steps
-        .iter()
-        .position(|step| step.starts_with("name: Upload shard results\n"))
-        .unwrap();
-    let current = position("queue-perl-current");
-    let perl = position("perl-lib-tests");
+    let rust = position("id", "rust-test-shard");
+    let upload = position("name", "Upload shard results");
+    let current = position("id", "queue-perl-current");
+    let perl = position("id", "perl-lib-tests");
     assert!(rust < upload && upload < current && current < perl);
-    assert!(steps[rust].contains("          exit \"$test_exit\""));
-    assert!(steps[upload].contains("        if: ${{ !cancelled() }}"));
+    assert!(
+        steps[rust]["run"]
+            .as_str()
+            .unwrap()
+            .lines()
+            .any(|line| line == "exit \"$test_exit\"")
+    );
+    assert_eq!(steps[upload]["if"].as_str(), Some("${{ !cancelled() }}"));
     let guard = "matrix.shard == 1 && !cancelled() && steps.queue-build-current.outcome != 'failure' && steps.queue-test-current.outcome != 'failure' && (github.event_name != 'merge_group' || steps.rust-test-shard.outcome == 'success')";
     for (step, suffix) in [
         (current, ""),
         (perl, " && steps.queue-perl-current.outcome == 'success'"),
     ] {
-        let expected = format!("        if: ${{{{ {guard}{suffix} }}}}");
+        let expected = format!("${{{{ {guard}{suffix} }}}}");
+        assert_eq!(steps[step]["if"].as_str(), Some(expected.as_str()));
+    }
+    // Inherit the Linux runner shell: a syntax-only override accepts a failing
+    // Perl command without ever running it.
+    for shell in [
+        &workflow["defaults"]["run"]["shell"],
+        &job["defaults"]["run"]["shell"],
+        &steps[perl]["shell"],
+    ] {
         assert_eq!(
-            steps[step]
-                .lines()
-                .find(|line| line.starts_with("        if: ")),
-            Some(expected.as_str())
+            shell,
+            &Yaml::BadValue,
+            "Perl must use the runner's default shell"
         );
     }
-    assert!(steps[perl].lines().any(|line| line
-        == "        run: cargo test -p ripr --lib --locked --features lang-perl -- perl"));
-    assert!(!steps[perl].contains("continue-on-error:"));
+    assert_eq!(
+        steps[perl]["run"].as_str(),
+        Some("cargo test -p ripr --lib --locked --features lang-perl -- perl")
+    );
+    assert_eq!(steps[perl]["continue-on-error"], Yaml::BadValue);
     assert!(ROUTED.contains("elif [ \"$GITHUB_TESTS_RESULT\" != \"success\" ]; then status=fail"));
 }
 
