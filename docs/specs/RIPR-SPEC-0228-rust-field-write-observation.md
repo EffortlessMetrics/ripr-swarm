@@ -185,17 +185,31 @@ credit; chained sides refuse whatever their arguments. The owner call is
 found as a
 `binding.owner(..)` statement by method name only, so a twin cannot be shown
 fed when it is built any other way. Fail closed (#18003): when one compared
-side is owner-fed and the other side is a binding whose live `let` is built by
-a call ripr cannot show is independent of the owner (a helper
-`make_bag(20)`, a builder or other method call `Bag::new().with(20)` or
-`base.with(20)`, `c.clone()`, a block, a plain alias, or an associated
-function other than `new`, `default`, `from` or `with_capacity`), the
-comparison refuses and the credit is withheld. A struct literal, `vec![..]`
-and those std-style constructors with literal or constructor arguments stay
-independent, so an expected side built from literals keeps the credit. A
-same-named method of another type (`Other::new()` then `d.add(..)`) neither
-feeds nor hides a twin: the other-type binding is judged by its construction
-alone. A parameter or loop binding with no `let` in the test is not judged.
+side is owner-fed and the other side is a binding that is not, the comparison
+refuses and the credit is withheld unless ripr can show that other side
+independent of the owner. The binding is judged by its live `let` and by any
+later plain reassignment (`d = make_bag(20)`). It is independent only when
+that right-hand side is a struct literal, `vec![..]`, a std-style
+`new`/`default`/`from`/`with_capacity` constructor, or a call to a function
+or associated function with no same-crate declaration of that name (external),
+or whose every same-named same-crate body (a same-file fixture helper
+`expected()`, `Bag::with_items(vec![21])`) contains no call of the owner's
+name and calls no same-crate function whose body does (one level deeper;
+beyond that, or through a closure local, it is unresolved). Every argument
+and receiver binding and every alias (`let e = d;`) must itself be
+independent, transitively, and not owner-fed. A pattern `let` that binds it
+(`let (d, _k) = ..`), a declaration without a value, a block, `if`/`match`, a
+closure or a `&mut` borrow handed to a call that reaches the owner (or to no
+call) refuses. A later shadowing `let` replaces an earlier owner-fed one, so
+`let d = Bag::with_items(..)` after an owner-fed `d` is judged by the new
+declaration. The owner is matched by method name, not by type: a same-named
+method of another type (`Other::add`) is a call of the owner's name inside a
+helper, so a helper that calls it refuses, and a binding of that type driven by
+`d.add(..)` is owner-fed by name (a pre-existing name-based limit; the class is
+pinned weak, never exposed). Argument values are compared as text: a
+variable argument (`d.add(n)`) or a looped driving statement keeps the
+pre-existing textual-history limits of #7135 and is not claimed to fail
+closed. A parameter or loop binding with no `let` in the test is not judged.
 
 A read of a sibling field keeps a `FieldValue` missing discriminator for `f`,
 as for constructed fields (RIPR-SPEC-0005). A test that reaches the owner and

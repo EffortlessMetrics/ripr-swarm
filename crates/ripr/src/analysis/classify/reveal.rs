@@ -166,6 +166,9 @@ pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
     /// (`builder_override::getter_plainly_reads`). Only a verified getter
     /// lets a read through a method confirm a field-path collection write.
     pub(in crate::analysis) getter_reads_field: &'a dyn Fn(&str, &str, &str) -> bool,
+    /// #18003: every same-crate function body (free or associated) with the
+    /// given name; empty when the crate declares none.
+    pub(in crate::analysis) callee_bodies: &'a dyn Fn(&str) -> Vec<String>,
     /// RIPR-SPEC-0228 keyed getter credit: whether the owner type's method
     /// `(type, getter, field)` looks its one argument up in that field path
     /// (`builder_override::getter_plainly_reads_key`).
@@ -253,6 +256,7 @@ fn reveal_evidence_closed_constant(
             assigned_field_observed: &|_, _| false,
             out_parameter_read: &|_, _| None,
             getter_reads_field: &|_, _, _| false,
+            callee_bodies: &|_| Vec::new(),
             getter_reads_key: &|_, _, _| None,
             owner_argument_names: &[],
             owner_returns_value: true,
@@ -307,6 +311,7 @@ fn reveal_evidence_with_exit(
             assigned_field_observed: &|_, _| false,
             out_parameter_read: &|_, _| None,
             getter_reads_field: &|_, _, _| false,
+            callee_bodies: &|_| Vec::new(),
             getter_reads_key: &|_, _, _| None,
             owner_argument_names: &[],
             owner_returns_value: true,
@@ -380,6 +385,7 @@ fn reveal_evidence_proximity_reach_pinning(
             pushed_literal_observed: &|_, _| false,
             assigned_field_observed: &|_, _| false,
             getter_reads_field: &|_, _, _| false,
+            callee_bodies: &|_| Vec::new(),
             getter_reads_key: &|_, _, _| None,
             owner_argument_names: &[],
             owner_returns_value: true,
@@ -749,6 +755,7 @@ fn field_collection_observer_confirms(
     test: &TestSummary,
     assertion: &OracleFact,
     getter_reads_field: &dyn Fn(&str, &str, &str) -> bool,
+    callee_bodies: &dyn Fn(&str) -> Vec<String>,
 ) -> bool {
     let Some(owner) = owner else {
         return false;
@@ -798,16 +805,25 @@ fn field_collection_observer_confirms(
     if !owner_fed.is_empty() && chain_built {
         return false;
     }
-    // #18003: a compared side built through a helper, builder or any other
-    // call ripr cannot show is independent of the owner may have run the
-    // owner out of sight, so the comparison cannot be credited.
-    if !owner_fed.is_empty()
-        && reads.iter().any(|read| {
-            !owner_fed.contains_key(read.binding.as_str())
-                && binding_built_through_unresolved_call(test, &read.binding, assertion.line)
-        })
-    {
-        return false;
+    // #18003: a compared side built through a helper, builder, alias,
+    // reassignment or any other construction ripr cannot show is independent
+    // of the owner may have run the owner out of sight, so the comparison
+    // cannot be credited.
+    if !owner_fed.is_empty() {
+        let independence = TwinIndependence {
+            test,
+            owner: owner.name(),
+            read_line: assertion.line,
+            callee_bodies,
+            owner_fed: &owner_fed,
+        };
+        if reads
+            .iter()
+            .filter(|read| !owner_fed.contains_key(read.binding.as_str()))
+            .any(|read| !independence.binding_independent(read.binding.as_str(), 0))
+        {
+            return false;
+        }
     }
     if owner_fed.len() > 1 && equivalent_owner_histories(test, &owner_fed, path, assertion.line) {
         return false;
@@ -1071,84 +1087,234 @@ fn binding_built_through_owner(
         .unwrap_or(false)
 }
 
-/// #18003: whether `binding`'s declaration live at the read has a right-hand
-/// side ripr cannot show is independent of the owner: a helper call
-/// (`make_bag(20)`), a builder or other method call (`base.with(20)`,
-/// `c.clone()`), a block, a plain alias or any associated function other
-/// than a std-style constructor (`new`, `default`, `from`, `with_capacity`).
-/// Only a struct literal, `vec![..]` and those constructors, with literal or
-/// constructor arguments, count as independent. A binding with no `let` in
-/// the test (a parameter, a loop variable) is not judged.
-fn binding_built_through_unresolved_call(
-    test: &TestSummary,
-    binding: &str,
+/// #18003: how ripr judges whether a compared side is independent of the owner.
+struct TwinIndependence<'a> {
+    test: &'a TestSummary,
+    owner: &'a str,
     read_line: usize,
-) -> bool {
-    let masked = mask_comments_and_strings(&test.body);
-    let end = read_window_end(&masked, test.start_line, read_line);
-    let ident = |ch: char| ch.is_alphanumeric() || ch == '_';
-    masked
-        .get(..end)
-        .unwrap_or_default()
-        .match_indices("let ")
-        .filter_map(|(at, keyword)| {
-            if masked[..at].chars().next_back().is_some_and(ident) {
-                return None;
-            }
-            let rest = masked[at + keyword.len()..].trim_start();
-            let rest = rest.strip_prefix("mut ").map_or(rest, str::trim_start);
-            let after = rest.strip_prefix(binding)?;
-            if after.starts_with(ident) {
-                return None;
-            }
-            let stmt = after.split(';').next().unwrap_or_default();
-            Some(match stmt.split_once('=') {
-                Some((_, rhs)) => !independent_constructor(rhs),
-                None => true,
-            })
-        })
-        .last()
-        .unwrap_or(false)
+    /// Every same-crate function body with the given name (free or associated).
+    callee_bodies: &'a dyn Fn(&str) -> Vec<String>,
+    owner_fed: &'a std::collections::BTreeMap<&'a str, Option<&'a str>>,
 }
 
-/// Whether `rhs` is a struct literal, `vec![..]` or a std-style constructor
-/// whose every call is itself such a constructor (see
-/// `binding_built_through_unresolved_call`).
-fn independent_constructor(rhs: &str) -> bool {
-    let rhs = rhs.trim();
-    let ident = |ch: char| ch.is_alphanumeric() || ch == '_';
-    if !(rhs.starts_with("vec!") || rhs.chars().next().is_some_and(char::is_uppercase)) {
-        return false;
+fn twin_ident(ch: char) -> bool {
+    ch.is_alphanumeric() || ch == '_'
+}
+
+/// Identifier tokens of `text` with their byte ranges.
+fn twin_tokens(text: &str) -> Vec<(usize, usize)> {
+    let mut tokens = Vec::new();
+    let mut start = None;
+    for (at, ch) in text.char_indices() {
+        match (twin_ident(ch), start) {
+            (true, None) => start = Some(at),
+            (false, Some(from)) => {
+                tokens.push((from, at));
+                start = None;
+            }
+            _ => {}
+        }
     }
-    let chars: Vec<char> = rhs.chars().collect();
-    for (at, &ch) in chars.iter().enumerate() {
-        if ch != '(' {
-            continue;
-        }
-        let mut start = at;
-        while start > 0 && ident(chars[start - 1]) {
-            start -= 1;
-        }
-        let name: String = chars[start..at].iter().collect();
-        let before = &chars[..start];
-        let method = before.last() == Some(&'.');
-        let qualified = before.ends_with(&[':', ':']);
-        let allowed = if method {
-            matches!(name.as_str(), "to_string" | "to_owned" | "into" | "to_vec")
-        } else if qualified {
-            matches!(name.as_str(), "new" | "default" | "from" | "with_capacity")
-        } else {
-            matches!(name.as_str(), "Some" | "Ok" | "Err" | "vec")
-        };
-        if !allowed {
+    if let Some(from) = start {
+        tokens.push((from, text.len()));
+    }
+    tokens
+}
+
+impl TwinIndependence<'_> {
+    /// Whether `binding`, as declared and rewritten before the read, is built
+    /// only from values ripr can show are independent of the owner. A pattern
+    /// binding, a `&mut` escape to an unresolved call, an owner call on the
+    /// binding, a helper whose body (one level deep) calls the owner and an
+    /// ambiguous callee all fail closed.
+    fn binding_independent(&self, binding: &str, depth: usize) -> bool {
+        if depth > 3 || self.owner_fed.contains_key(binding) {
             return false;
         }
+        let masked = mask_comments_and_strings(&self.test.body);
+        let end = read_window_end(&masked, self.test.start_line, self.read_line);
+        let window = masked.get(..end).unwrap_or_default();
+        // (position, right-hand side; None = unresolved)
+        let mut events: Vec<(usize, Option<String>)> = Vec::new();
+        for (at, keyword) in window.match_indices("let ") {
+            if window[..at].chars().next_back().is_some_and(twin_ident) {
+                continue;
+            }
+            let rest = window[at + keyword.len()..].trim_start();
+            let pattern = rest.split(['=', ';']).next().unwrap_or_default();
+            let simple = rest.strip_prefix("mut ").map_or(rest, str::trim_start);
+            if let Some(after) = simple.strip_prefix(binding)
+                && !after.starts_with(twin_ident)
+            {
+                let stmt = after.split(';').next().unwrap_or_default();
+                events.push((at, stmt.split_once('=').map(|(_, rhs)| rhs.to_string())));
+            } else if twin_tokens(pattern)
+                .iter()
+                .any(|&(from, to)| &pattern[from..to] == binding)
+            {
+                events.push((at, None));
+            }
+        }
+        // A plain reassignment `binding = rhs;`.
+        for (from, to) in twin_tokens(window) {
+            if &window[from..to] != binding {
+                continue;
+            }
+            let before = window[..from].trim_end();
+            let after = window[to..].trim_start();
+            let at_statement = before.is_empty() || before.ends_with([';', '{', '}']);
+            if at_statement
+                && let Some(rhs) = after.strip_prefix('=')
+                && !rhs.starts_with(['=', '>'])
+            {
+                events.push((
+                    from,
+                    Some(rhs.split(';').next().unwrap_or_default().to_string()),
+                ));
+            }
+        }
+        let Some((live_at, rhs)) = events.into_iter().max_by_key(|(at, _)| *at) else {
+            // No declaration in the test (a parameter, a loop variable).
+            return true;
+        };
+        let Some(rhs) = rhs else {
+            return false;
+        };
+        let after_decl = &window[live_at..];
+        let owner_call = format!("{binding}.{}(", self.owner);
+        if after_decl.replace(' ', "").contains(&owner_call) {
+            return false;
+        }
+        if !self.escapes_independent(after_decl, binding) {
+            return false;
+        }
+        self.rhs_independent(&rhs, depth)
     }
-    // A brace block, closure or control-flow word hides statements.
-    !rhs.contains('|')
-        && !rhs
-            .split(|c: char| !ident(c))
-            .any(|w| matches!(w, "if" | "match" | "loop" | "while" | "unsafe" | "move"))
+
+    /// Every `&mut binding` in `text` must be an argument of a call to a
+    /// function that never reaches the owner.
+    fn escapes_independent(&self, text: &str, binding: &str) -> bool {
+        let needle = "&mut ";
+        text.match_indices(needle).all(|(at, _)| {
+            let rest = &text[at + needle.len()..];
+            let Some(after) = rest.trim_start().strip_prefix(binding) else {
+                return true;
+            };
+            if after.starts_with(twin_ident) {
+                return true;
+            }
+            // The innermost unclosed `(` before the borrow names the callee.
+            let mut open = 0usize;
+            let mut at_paren = None;
+            for (pos, ch) in text[..at].char_indices().rev() {
+                match ch {
+                    ')' => open += 1,
+                    '(' if open > 0 => open -= 1,
+                    '(' => {
+                        at_paren = Some(pos);
+                        break;
+                    }
+                    ';' | '{' | '}' => break,
+                    _ => {}
+                }
+            }
+            let Some(paren) = at_paren else {
+                return false;
+            };
+            let name: String = text[..paren]
+                .chars()
+                .rev()
+                .take_while(|c| twin_ident(*c))
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect();
+            !name.is_empty() && self.callee_owner_free(&name, 0)
+        })
+    }
+
+    /// Whether every same-crate function named `name` is free of an owner
+    /// call, itself and (one level deeper) through the same-crate functions it
+    /// calls. A name no function in the crate declares is external.
+    fn callee_owner_free(&self, name: &str, depth: usize) -> bool {
+        if name == self.owner {
+            return false;
+        }
+        let bodies = (self.callee_bodies)(name);
+        if bodies.is_empty() {
+            return true;
+        }
+        if depth >= 2 {
+            return false;
+        }
+        bodies.iter().all(|body| {
+            let masked = mask_comments_and_strings(body);
+            twin_tokens(&masked).into_iter().all(|(from, to)| {
+                let called = masked[to..].trim_start().starts_with('(')
+                    && !masked[..from].trim_end().ends_with("fn");
+                !called || self.callee_owner_free(&masked[from..to], depth + 1)
+            })
+        })
+    }
+
+    /// Whether a right-hand side is a struct literal, `vec![..]` or a call
+    /// whose callees never reach the owner, every call argument and receiver
+    /// binding of which is itself independent.
+    fn rhs_independent(&self, rhs: &str, depth: usize) -> bool {
+        let rhs = rhs.trim();
+        let first = rhs.chars().next();
+        if rhs.is_empty()
+            || !first.is_some_and(|ch| ch.is_alphabetic() || ch == '_')
+            || rhs.contains('|')
+            || twin_tokens(rhs).iter().any(|&(from, to)| {
+                matches!(
+                    &rhs[from..to],
+                    "if" | "match" | "loop" | "while" | "unsafe" | "move" | "for" | "let"
+                )
+            })
+        {
+            return false;
+        }
+        let masked = mask_comments_and_strings(&self.test.body);
+        twin_tokens(rhs).into_iter().all(|(from, to)| {
+            let word = &rhs[from..to];
+            let before = rhs[..from].trim_end();
+            let after = rhs[to..].trim_start();
+            if after.starts_with('!') || word.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+                return true;
+            }
+            if after.starts_with('(') {
+                let method = before.ends_with('.');
+                let qualified = before.ends_with("::");
+                let std_ctor = if method {
+                    matches!(word, "to_string" | "to_owned" | "into" | "to_vec")
+                } else if qualified {
+                    matches!(word, "new" | "default" | "from" | "with_capacity")
+                } else {
+                    matches!(word, "Some" | "Ok" | "Err")
+                };
+                // A call through a local (a closure) hides its body.
+                let local_callee = !method
+                    && !qualified
+                    && (masked.contains(&format!("let {word}"))
+                        || masked.contains(&format!("let mut {word}")));
+                return !local_callee && (std_ctor || self.callee_owner_free(word, 0));
+            }
+            // A plain binding (alias, argument or receiver) is judged
+            // transitively; fields, paths and constants are not bindings.
+            if !before.ends_with(['.', ':']) && self.owner_fed.contains_key(word) {
+                return false;
+            }
+            let declared = !before.ends_with(['.', ':'])
+                && word
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_lowercase() || c == '_')
+                && (masked.contains(&format!("let {word}"))
+                    || masked.contains(&format!("let mut {word}")));
+            !declared || self.binding_independent(word, depth + 1)
+        })
+    }
 }
 
 /// #8204: whether the test may already hold, in `binding.path`, the key an
@@ -3199,6 +3365,7 @@ fn analyze_related_assertions(
                     test,
                     assertion,
                     return_admission.getter_reads_field,
+                    return_admission.callee_bodies,
                 )
             });
             // A keyed getter read (`inv.on_hand("A")`) of a map entry the

@@ -4,7 +4,7 @@ Spec: RIPR-SPEC-0228
 
 ## Given
 
-`c.add(20)` runs the owner. The other compared side is built through a helper function (`make_bag(20)`) in one test and through a builder (`Bag::new().with(20)`) in another, both of which run the owner out of sight; then `assert_eq!(c.items, d.items)` compares the collections (#18003). A wrong push moves both sides together.
+`c.add(20)` runs the owner. The other compared side is built through a helper function (`make_bag(20)`) in one test and through a builder (`Bag::new().with(20)`) in another, both of which run the owner out of sight, and through a reassignment, a pattern `let` and a `&mut` borrow into a helper that calls the owner; then `assert_eq!(c.items, d.items)` compares the collections (#18003). A wrong push moves both sides together.
 
 ## When
 

@@ -16,22 +16,22 @@ Start here:
   Gap ID (for scripts): gap:rust:src/lib.rs:impl Bag::add:call_deletion:call_deletion:self.items.push_x
   Changed behavior: self.items.push(x);
   Missing check: No assertion was tied to the changed value
-  No discriminating test identified: the retained rows do not identify an observer (2 matched before the display limit).
-  Next step: The related test `twin_built_by_a_helper` already asserts an exact value; the gap is
-    not the assertion shape. Check whether the value that test asserts depends on the changed call.
-    If it does, the assertion may already notice this change, which ripr could not confirm from the
-    source. If it does not, assert the effect the call produces
+  No discriminating test identified: the retained rows do not identify an observer (5 matched before the display limit).
+  Next step: The related test `twin_reassigned_from_a_helper` already asserts an exact value; the
+    gap is not the assertion shape. Check whether the value that test asserts depends on the changed
+    call. If it does, the assertion may already notice this change, which ripr could not confirm
+    from the source. If it does not, assert the effect the call produces
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion weak
     Terms: rerun with `--legend` for the stage, state and summary definitions
-    - reach yes: Related tests appear to reach add: twin_built_by_a_builder, twin_built_by_a_helper
+    - reach yes: Related tests appear to reach add: twin_bound_by_a_pattern_let, twin_built_by_a_builder, twin_built_by_a_helper
     - infection yes: Reachable tests can plausibly activate this changed behavior
-    - 8 more detail line(s) in --format human-full
+    - 14 more detail line(s) in --format human-full
 
 Next: drill into the top finding:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/rust_twin_collection_read_helper_built/input --diff <cwd>/fixtures/rust_twin_collection_read_helper_built/diff.patch --mode fast probe:src_lib.rs:call_deletion:3c28bb05
   ripr context --root <cwd>/fixtures/rust_twin_collection_read_helper_built/input --diff <cwd>/fixtures/rust_twin_collection_read_helper_built/diff.patch --mode fast --at probe:src_lib.rs:call_deletion:3c28bb05
-  no repair start offered: ripr found 8 spots in this finding's file, but could not tie one to this finding's changed line, so it cannot pick one for you; `ripr pilot` lists them, or follow the Next step above
+  no repair start offered: ripr found 9 spots in this finding's file, but could not tie one to this finding's changed line, so it cannot pick one for you; `ripr pilot` lists them, or follow the Next step above
 No test stub here: the change shows up as a side effect or call, which needs an observer or mock ripr cannot write
 Write this test by hand: call the function, then assert the visible change the changed call makes (a changed value, state, or output); then rerun `ripr check`.
   Evidence terms:

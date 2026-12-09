@@ -22,3 +22,7 @@ pub fn make_bag(x: u32) -> Bag {
     bag.add(x);
     bag
 }
+
+pub fn fill(bag: &mut Bag, x: u32) {
+    bag.add(x);
+}

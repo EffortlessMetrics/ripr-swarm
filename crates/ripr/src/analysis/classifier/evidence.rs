@@ -1945,6 +1945,15 @@ impl ClassifiedProbeEvidence {
                 getter_reads_field: &|impl_type, getter, field| {
                     getter_plainly_reads(context.index, impl_type, getter, field)
                 },
+                callee_bodies: &|name| {
+                    context
+                        .index
+                        .functions()
+                        .iter()
+                        .filter(|function| function.name == name)
+                        .map(|function| function.body.as_str().to_string())
+                        .collect()
+                },
                 getter_reads_key: &|impl_type, getter, field| {
                     getter_plainly_reads_key(context.index, impl_type, getter, field)
                 },

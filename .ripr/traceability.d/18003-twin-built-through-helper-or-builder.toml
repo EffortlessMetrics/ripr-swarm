@@ -3,8 +3,9 @@
 [[extend]]
 id = "RIPR-SPEC-0228"
 tests = [
-  "crates/ripr/src/analysis/classify/reveal/tests.rs::only_literal_and_std_style_constructors_are_independent_of_the_owner",
-  "crates/ripr/src/analysis/classify/reveal/tests.rs::a_binding_built_through_a_helper_or_builder_is_unresolved_at_the_read",
+  "crates/ripr/src/analysis/classify/reveal/tests.rs::a_twin_built_without_the_owner_is_independent",
+  "crates/ripr/src/analysis/classify/reveal/tests.rs::a_twin_built_through_the_owner_out_of_sight_is_unresolved",
+  "crates/ripr/src/analysis/classify/reveal/tests.rs::a_same_named_method_on_another_type_does_not_hide_a_twin",
 ]
 fixtures = [
   "fixtures/rust_twin_collection_read_helper_built",
