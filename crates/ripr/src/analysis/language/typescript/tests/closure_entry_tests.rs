@@ -227,7 +227,7 @@ fn an_imported_predicate_passed_to_a_call_reaches_its_private_callback() -> Resu
                 ("src/patterns.ts", source.to_owned()),
                 (
                     "src/index.ts",
-                    "import * as Pattern from './patterns';\nexport { Pattern as P };\nexport function match(value: unknown) {\n  return { with: (predicate, handler) => predicate(value) && handler(value) };\n}\n".to_owned(),
+                    "import * as Pattern from './patterns';\nexport { Pattern as P };\nexport function match(value: unknown) {\n  return { with: (predicate, handler) => (typeof predicate === 'function' ? predicate(value) : predicate.test(value)) && handler(value) };\n}\n".to_owned(),
                 ),
                 ("tests/match.test.ts", test),
             ],
@@ -362,6 +362,51 @@ fn an_imported_predicate_passed_to_a_call_reaches_its_private_callback() -> Resu
         ),
     ] {
         let observed = finding(label, SOURCE, import, setup, body)?;
+        assert!(
+            !relates_through_entry(&observed),
+            "{label}: {:?}",
+            observed.related_tests
+        );
+    }
+    let matcher = SOURCE.replace("return fn;", "return { test: (value) => fn(value) };");
+    let match_imports =
+        "import * as P from '../src/patterns';\nimport { match } from '../src/index';";
+    let match_body = "expect(match(null).with(P.nullish, () => true)).toBe(true);";
+    let pattern = finding(
+        "callback-product-matcher",
+        &matcher,
+        match_imports,
+        "",
+        match_body,
+    )?;
+    assert_closure_related("callback-product-matcher", &pattern);
+    for (label, source, import, body) in [
+        (
+            "callback-product-object-array",
+            matcher,
+            namespace,
+            use_value,
+        ),
+        (
+            "callback-product-discarded",
+            SOURCE.replace("return fn;", "return {};"),
+            match_imports,
+            match_body,
+        ),
+        (
+            "callback-product-metadata",
+            SOURCE.replace("return fn;", "return { label: fn.name };"),
+            match_imports,
+            match_body,
+        ),
+        (
+            "callback-product-shadowed-argument",
+            SOURCE.replace("return fn;", "return { test: (fn) => fn(null) };"),
+            match_imports,
+            match_body,
+        ),
+    ] {
+        let observed = finding(label, &source, import, "", body)?;
         assert!(
             !relates_through_entry(&observed),
             "{label}: {:?}",

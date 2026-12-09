@@ -1275,11 +1275,13 @@ Candidates come from the first non-empty tier:
 
    For `export const pattern = factory(callback)` with a same-module factory
    and callback, a test can pass the imported product by reference (#18334).
-   The first argument of a supported synchronous array callback method, or the
-   first pattern of `match(input).with(pattern, handler)` on an unshadowed
-   workspace import of `match` (including its explicit type arguments),
-   preserves the closure path and its
-   `static_unknown` ceiling. Named imports, aliases and resolved namespace
+   A synchronous factory with one parameter and a single return can return
+   the callback itself, or a pattern object whose code calls the parameter.
+   Either product can occupy the first pattern of
+   `match(input).with(pattern, handler)` on an unshadowed workspace import
+   of `match`, including its explicit type arguments. Only the returned
+   callback can occupy the first argument of a supported synchronous array
+   callback method. These relations keep the `static_unknown` ceiling. Named imports, aliases and resolved namespace
    members retain their import identity. Rebinding, a mocked module or a
    replaced participant withholds the path. Comparing the predicate's
    identity, using it as an array search value, or supplying a method's
