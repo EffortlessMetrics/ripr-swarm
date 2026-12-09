@@ -172,6 +172,10 @@ A test keeps this table, the schema, and the parser's accepted keys identical.
 | `languages.enabled` | array of `rust`, `typescript`, `javascript`, `python`, `perl` | Enabled languages. |
 | `languages.rust.generated_file_patterns` | array of string | Additive generated-source globs. |
 | `languages.rust.handwritten_files` | array of string | Exact paths exempt from generated-name conventions. |
+| `languages.go.contexts[]` | array of 1 to 32 tables | Explicit Go target contexts, unique after sorting their tags. Omit for syntax-only analysis with unresolved build variants. |
+| `languages.go.contexts[].goos` | string, required | Go target operating system. The OS/architecture pair must be a recognized Go 1.27 target. |
+| `languages.go.contexts[].goarch` | string, required | Architecture of this Go target. |
+| `languages.go.contexts[].tags` | array of up to 64 unique strings | Explicit build tags, including `cgo` when enabled. Defaults to an empty set. |
 | `languages.python.handwritten_files` | array of string | Exact handwritten paths. |
 | `languages.python.excluded_file_patterns` | array of string | Globs excluded from preview indexing. |
 | `languages.typescript.handwritten_files` | array of string | Exact handwritten paths. |
@@ -1469,6 +1473,24 @@ an inaccurate declaration or marker; `handwritten_files` does not override it.
 The selected source corpus participates in cache identity, and this setting is
 finding-affecting config for artifact/receipt comparison. Rerun analysis after
 changing it; do not reuse an old excluded-source receipt as complete evidence.
+
+Use `[languages.go]` to describe candidate build contexts for the Go syntax
+preview. Context selection is independent of adapter activation. The preview
+uses only the configured target and tags. It obtains no platform, release or cgo
+settings from the host. For example, this selects Linux on AMD64 with the
+`integration` tag, plus Windows on ARM64 without extra tags.
+
+```toml
+[languages.go]
+contexts = [
+  { goos = "linux", goarch = "amd64", tags = ["integration"] },
+  { goos = "windows", goarch = "arm64" },
+]
+```
+
+Each tag may contain 1 to 128 ASCII letters, digits, underscores or dots.
+Platform and architecture names and `unix` are reserved for the selected
+target. Reordering contexts or tags preserves their analysis identity.
 
 `[languages.python]` and `[languages.typescript]` configure the preview
 adapters:

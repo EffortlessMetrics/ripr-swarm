@@ -1,5 +1,7 @@
 //! Internal syntax-only Go adapter (ADR 0025). Public routing remains dormant.
 mod adapter;
+mod build_context;
+mod build_expression;
 pub(crate) mod declarations;
 #[cfg_attr(
     not(test),

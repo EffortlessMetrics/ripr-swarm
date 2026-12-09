@@ -15,7 +15,7 @@ fn workspace_returns_bound_subtests_with_file_currentness() -> Result<(), Box<dy
     let source = "package p\nimport \"testing\"\nfunc TestRoute(t *testing.T){t.Run(\"x\",func(*testing.T){})}\n";
     std::fs::write(&file, source)?;
     let read = || -> Result<(String, String), Box<dyn std::error::Error>> {
-        let files = inspect(project.path()).map_err(|e| format!("{e:?}"))?;
+        let files = inspect(project.path(), None).map_err(|e| format!("{e:?}"))?;
         let Some(Ok(FileResult::Discovered(result))) =
             &files[std::path::Path::new("policy_test.go")].declarations
         else {

@@ -1,0 +1,1 @@
+crates/ripr/tests/go_fixture_pack.rs|Command::new|1|cli-tests|#6370: replay build-context configuration subjects against the Cargo-built ripr binary in a temporary fixture root.

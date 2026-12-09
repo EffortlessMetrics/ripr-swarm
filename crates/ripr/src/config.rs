@@ -16,7 +16,10 @@ use serde::{Deserialize, Serialize};
 use std::path::{Component, Path, PathBuf};
 
 mod diagnostic;
+mod go;
 pub(crate) mod language_detection;
+use go::RawGoLanguageConfig;
+pub use go::{GoBuildContext, GoLanguageConfig};
 mod model;
 #[cfg(test)]
 mod override_tests;
@@ -813,6 +816,10 @@ pub(crate) fn check_artifact_config_identity_hash(config: &RiprConfig) -> String
         .filter(|field| {
             !(field.name == "overrides.oracles" && field.value.as_deref() == Some("0\u{0}"))
         })
+        // An absent build context keeps existing artifacts' identities.
+        .filter(|field| {
+            !(field.name == "languages.go.contexts" && field.value.as_deref() == Some(""))
+        })
         .map(|field| format!("{}={}", field.name, field.value.clone().unwrap_or_default()))
         .collect::<Vec<_>>();
     pairs.sort();
@@ -1463,6 +1470,9 @@ impl RiprConfig {
                     )?;
                 }
             }
+            if let Some(go) = languages.go {
+                config.languages.go = go.resolve()?;
+            }
             if let Some(python) = languages.python {
                 if let Some(paths) = python.handwritten_files {
                     config.languages.python.handwritten_files = parse_handwritten_files(
@@ -2009,6 +2019,7 @@ struct RawLanguagesConfig {
     enabled: Option<Vec<String>>,
     rust: Option<RawRustLanguageConfig>,
     python: Option<RawPythonLanguageConfig>,
+    go: Option<RawGoLanguageConfig>,
     typescript: Option<RawTypescriptLanguageConfig>,
 }
 

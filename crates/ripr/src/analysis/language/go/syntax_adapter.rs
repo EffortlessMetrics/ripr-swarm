@@ -1,8 +1,8 @@
 use super::parser;
 
-pub(crate) struct GoAdapter;
+pub(crate) struct GoAdapter<'a>(pub(crate) Option<&'a crate::config::GoBuildContext>);
 
-impl GoAdapter {
+impl GoAdapter<'_> {
     pub(super) fn parse(source: String, cancelled: impl Fn() -> bool) -> parser::Outcome {
         parser::parse(&source, cancelled)
     }

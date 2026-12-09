@@ -1,0 +1,17 @@
+[[extend]]
+id = "RIPR-SPEC-0414"
+tests = [
+  "crates/ripr/tests/go_fixture_pack.rs::one_workspace_use_controls_only_the_nested_module",
+  "crates/ripr/tests/go_fixture_pack.rs::every_go_source_has_an_admission_row_in_each_declared_context",
+  "crates/ripr/tests/go_fixture_pack.rs::context_validation_subjects_reach_the_public_config_boundary",
+  "xtask/src/tests.rs::go_admission_retains_only_fixture_input_source",
+]
+fixtures = [
+  "fixtures/go_build_context/admission.json",
+  "fixtures/go_moduleless/admission.json",
+  "fixtures/go_package_conflict/admission.json",
+  "fixtures/go_redirected_import/admission.json",
+  "fixtures/go_source_roles/admission.json",
+  "fixtures/go_workspace_member/admission.json",
+  "fixtures/go_workspace_nonmember/admission.json",
+]

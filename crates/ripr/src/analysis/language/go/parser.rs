@@ -118,6 +118,8 @@ pub(super) struct FileHeader<'a> {
     pub(super) before_package: &'a str,
     pub(super) bad_syntax: bool,
     pub(super) damaged_bodies_only: bool,
+    pub(super) directives: super::build_context::Directives,
+    pub(super) imports_c: bool,
 }
 
 pub(super) fn file_header<'a>(
@@ -131,7 +133,32 @@ pub(super) fn file_header<'a>(
 fn header_from_tree<'a>(root: Node<'_>, source: &'a str) -> Option<FileHeader<'a>> {
     let mut cursor = root.walk();
     let mut children = root.named_children(&mut cursor);
-    let clause = children.find(|child| child.kind() != "comment")?;
+    let mut directives = super::build_context::Directives::default();
+    let mut previous_end = 0;
+    let mut separated_through = 0;
+    let mut legacy_separated_through = 0;
+    let mut in_legacy_header = true;
+    let clause = loop {
+        let child = children.next()?;
+        let gap = &source[previous_end..child.start_byte()];
+        if gap.bytes().filter(|&b| b == b'\n').take(2).count() == 2 {
+            separated_through = child.start_byte();
+            if in_legacy_header {
+                legacy_separated_through = separated_through;
+            }
+        }
+        if child.kind() != "comment" {
+            break child;
+        }
+        // go/build stops collecting the legacy header at the first block
+        // comment. A later blank line cannot make a legacy directive active.
+        if source[child.byte_range()].starts_with("/*") {
+            in_legacy_header = false;
+        }
+        directives.observe(source, child.byte_range());
+        previous_end = child.end_byte();
+    };
+    directives.finish(separated_through, legacy_separated_through);
     if clause.kind() != "package_clause" || clause.has_error() {
         return None;
     }
@@ -145,10 +172,14 @@ fn header_from_tree<'a>(root: Node<'_>, source: &'a str) -> Option<FileHeader<'a
         .filter(|s| !s.is_empty() && *s != "_")?;
     // The grammar accepts top-level statements for snippets. Whole Go files
     // permit imports followed by declarations. Comments can occur throughout.
+    let mut imports_c = false;
     let mut declarations_started = false;
     let legal_items = children.all(|node| match node.kind() {
         "comment" => true,
-        "import_declaration" => !declarations_started,
+        "import_declaration" => {
+            imports_c |= has_c_import(node, source);
+            !declarations_started
+        }
         "const_declaration"
         | "var_declaration"
         | "type_declaration"
@@ -165,7 +196,35 @@ fn header_from_tree<'a>(root: Node<'_>, source: &'a str) -> Option<FileHeader<'a
         before_package: &source[..clause.start_byte()],
         bad_syntax: root.has_error() || !legal_items,
         damaged_bodies_only: legal_items && only_damaged_bodies(root),
+        directives,
+        imports_c,
     })
+}
+
+fn has_c_import(declaration: Node<'_>, source: &str) -> bool {
+    fn is_c_spec(spec: Node<'_>, source: &str) -> bool {
+        spec.child_by_field_name("path")
+            .and_then(|p| source.get(p.byte_range()))
+            .is_some_and(|path| {
+                matches!(
+                    path,
+                    "\"C\"" | "`C`" | r#""\103""# | r#""\x43""# | r#""\u0043""# | r#""\U00000043""#
+                )
+            })
+    }
+    let mut cursor = declaration.walk();
+    declaration
+        .named_children(&mut cursor)
+        .any(|child| match child.kind() {
+            "import_spec" => is_c_spec(child, source),
+            "import_spec_list" => {
+                let mut list = child.walk();
+                child
+                    .named_children(&mut list)
+                    .any(|spec| spec.kind() == "import_spec" && is_c_spec(spec, source))
+            }
+            _ => false,
+        })
 }
 
 /// A damaged function body cannot introduce an import or a package-level name.

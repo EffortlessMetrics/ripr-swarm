@@ -6,6 +6,7 @@ use crate::domain::{ExposureClass, LanguageId, OracleStrength};
 use crate::output::path::path_identity_key_on;
 use std::path::{Path, PathBuf};
 
+use super::go::GoLanguageConfig;
 use super::overrides::{ConfigOverride, WorkspaceCrate};
 use super::{
     DEFAULT_CONTEXT_RELATED_TESTS, DEFAULT_LSP_SEAM_DIAGNOSTICS, DEFAULT_SUPPRESSIONS_PATH,
@@ -500,6 +501,8 @@ impl TypescriptConfig {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LanguagesConfig {
     pub enabled: Vec<LanguageId>,
+    /// Explicit Go build contexts for the syntax preview.
+    pub go: GoLanguageConfig,
     pub rust: RustLanguageConfig,
     pub python: PythonLanguageConfig,
     pub typescript: TypescriptLanguageConfig,
@@ -514,6 +517,7 @@ impl Default for LanguagesConfig {
     fn default() -> Self {
         Self {
             enabled: vec![LanguageId::Rust],
+            go: GoLanguageConfig::default(),
             rust: RustLanguageConfig::default(),
             python: PythonLanguageConfig::default(),
             typescript: TypescriptLanguageConfig::default(),
@@ -1000,6 +1004,7 @@ impl RiprConfig {
         let SuppressionsConfig { path: _ } = suppressions;
         let LanguagesConfig {
             enabled,
+            go,
             // Recorded as the artifact identity
             // `uncompiled_configured_languages` (#16130), beside the resolved
             // `enabled_languages`.
@@ -1181,6 +1186,12 @@ impl RiprConfig {
                 role: ConfigIdentityRole::CapturedElsewhere,
                 value: None,
                 note: "recorded as the artifact identity `enabled_languages` (resolved, including the explicit --perl-facts opt-in)",
+            },
+            ConfigIdentityField {
+                name: "languages.go.contexts",
+                role: ConfigIdentityRole::FindingAffecting,
+                value: Some(go.identity()),
+                note: "Go build contexts determine participating files and package facts",
             },
             ConfigIdentityField {
                 name: "languages.rust.generated_file_patterns",

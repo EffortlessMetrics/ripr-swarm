@@ -219,7 +219,7 @@ impl<'a, Id> FileImports<'a, Id> {
     }
 }
 
-impl super::GoAdapter {
+impl super::GoAdapter<'_> {
     pub(super) fn imports<'a, Id>(
         file: &'a str,
         project: Option<ProjectFile<'a, Id>>,

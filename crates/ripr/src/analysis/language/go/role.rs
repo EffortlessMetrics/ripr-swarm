@@ -43,6 +43,7 @@ pub(super) enum RoleLimit {
     SourceTruncated,
     Parser(Limit),
     InvalidSyntax,
+    Build(super::build_context::BuildLimit),
     PackageUnknown,
     PackageMismatch,
 }
