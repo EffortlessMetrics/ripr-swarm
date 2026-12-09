@@ -242,6 +242,7 @@ fn callback<'a>(
     let name = args.next()?;
     let callback = args.next()?;
     if args.next().is_some()
+        || callback.has_error()
         || callback.kind() != "func_literal"
         || callback.child_by_field_name("result").is_some_and(|r| {
             r.kind() != "parameter_list" || meaningful_children(r).next().is_some()

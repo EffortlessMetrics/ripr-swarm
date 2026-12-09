@@ -5,6 +5,8 @@ tests = [
 ]
 code = [
   "crates/ripr/src/analysis/language/go/declarations.rs",
+  "crates/ripr/src/analysis/language/go/parser.rs",
+  "crates/ripr/src/analysis/language/go/scope/project.rs",
   "crates/ripr/src/analysis/language/go/declarations/subtests.rs",
   "crates/ripr/src/analysis/language/go/declarations/subtests/spelling.rs",
 ]

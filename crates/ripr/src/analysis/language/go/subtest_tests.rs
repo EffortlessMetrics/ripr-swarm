@@ -8,9 +8,10 @@ fn facts(body: &str) -> Result<(String, Tree), String> {
     let FileResult::Discovered(mut found) = discover("policy_test.go", &source)? else {
         return Err("missing declarations".into());
     };
+    let owner = found.rows.first().ok_or("missing test declaration")?;
     let tree = found
         .subtests
-        .remove(&found.rows[0].declaration.start)
+        .remove(&owner.declaration.start)
         .ok_or("no subtest facts")?;
     Ok((source, tree))
 }
@@ -197,5 +198,58 @@ fn workspace_returns_bound_subtests_with_file_currentness() -> Result<(), Box<dy
     let after = read()?;
     assert_eq!(after.1, "new_name");
     assert_ne!(before.0, after.0);
+    Ok(())
+}
+
+#[test]
+fn damage_inside_one_callback_preserves_intact_siblings() -> Result<(), String> {
+    let (_, rows) = registrations(
+        r#"
+ t.Run("before",func(*tt.T){})
+ t.Run("broken",func(t *tt.T){ _ = 1 + })
+ t.Run("after",func(*tt.T){})
+ "#,
+    )?;
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].parent, None);
+    assert_eq!(rows[1].parent, None);
+    assert_eq!(rows[0].component, Err(SelectorLimit::UnknownSibling));
+    assert_eq!(rows[1].component, Err(SelectorLimit::UnknownSibling));
+    Ok(())
+}
+
+#[test]
+fn callback_damage_needs_intact_boundaries_and_a_shadowing_parameter() -> Result<(), String> {
+    let source = r#"package p
+import "testing"
+func TestBad(t *testing.T){
+  t.Run("before",func(*testing.T){})
+  t.Run("broken",func(t *testing.T){_ = 1 + })
+  t.Run("after",func(*testing.T){})
+}
+func TestOther(*testing.T) {}
+"#;
+    let FileResult::Discovered(result) = discover("example_test.go", source)? else {
+        return Err("missing file".into());
+    };
+    assert_eq!(result.damaged.len(), 1);
+    assert_eq!(
+        &source[result.damaged[0].clone()],
+        "func(t *testing.T){_ = 1 + }"
+    );
+    for broken in [
+        source.replace("func(t *testing.T){_", "func(child *testing.T){_"),
+        source.replace("t.Run(\"before\"", "_ = 2 + ;\nt.Run(\"before\""),
+        source.replace("func(t *testing.T){_ = 1 + }", "func(t *testing.T){_ = 1 +"),
+        source.replace("t.Run(\"broken\"", "other.Run(\"broken\""),
+    ] {
+        let FileResult::Discovered(result) = discover("example_test.go", &broken)? else {
+            continue;
+        };
+        assert!(
+            result.rows.iter().all(|row| row.name != "TestBad"),
+            "{broken}"
+        );
+    }
     Ok(())
 }

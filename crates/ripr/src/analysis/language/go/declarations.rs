@@ -134,8 +134,12 @@ pub(super) fn discover(
             return Err(Limit::Cancelled);
         }
         if node.has_error() {
-            result.damaged.push(node.byte_range());
-            continue;
+            if let Some(callbacks) = scopes.damaged_callbacks.get(&node.start_byte()) {
+                result.damaged.extend(callbacks.iter().cloned());
+            } else {
+                result.damaged.push(node.byte_range());
+                continue;
+            }
         }
         if node.kind() != "function_declaration"
             || node.child_by_field_name("type_parameters").is_some()
@@ -199,6 +203,9 @@ pub(super) fn discover(
             ("Fuzz", "F") => Kind::Fuzz,
             _ => continue,
         };
+        if node.has_error() && kind != Kind::Test {
+            continue;
+        }
         match testing_import(alias) {
             Some(true) => {
                 if kind == Kind::Test

@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 use super::{imports::FileImports, parser};
 mod project;
 
-pub(crate) const SCHEMA_VERSION: u32 = 1;
+pub(crate) const SCHEMA_VERSION: u32 = 2;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Kind {
@@ -88,6 +88,7 @@ pub(crate) struct ScopeFacts<'s> {
     uses: BTreeSet<(usize, usize)>,
     ambiguous_keys: BTreeSet<(usize, usize)>,
     damage: Vec<Range<usize>>,
+    pub(super) damaged_callbacks: BTreeMap<usize, Vec<Range<usize>>>,
     incomplete_package: bool,
 }
 
