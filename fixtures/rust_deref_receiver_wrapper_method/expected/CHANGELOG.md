@@ -92,3 +92,15 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human-full.txt`
+
+## Pending — rust_deref_receiver_wrapper_method (9)
+
+Reason:
+RIPR-SPEC-0001: #17875 the guard_limit assertion reads Guard::limit, another type's own method, so it is no longer reported as an oracle on Inner::limit; class stays reachable_unrevealed
+
+Command:
+`cargo xtask goldens bless rust_deref_receiver_wrapper_method --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human-full.txt`
