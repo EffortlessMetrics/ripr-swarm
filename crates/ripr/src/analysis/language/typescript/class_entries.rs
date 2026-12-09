@@ -194,6 +194,7 @@ fn class_entries_for(
                 name: entry.name.clone(),
                 exported_as_default: false,
                 class_member: Some(entry.method_kind),
+                namespace_member: false,
                 decorated: None,
                 instance_factory: false,
                 instance_kind: TypeScriptInstanceKind::default(),

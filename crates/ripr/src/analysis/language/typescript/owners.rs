@@ -101,11 +101,41 @@ pub(crate) fn owners_from_program(
     // #7812: keep the original owner when `export default ident`
     // snapshots the binding before that reassignment.
     owners = without_reassigned_esm_bindings(&program.body, owners);
-    let (entries, outbound, value_names) = module_entries_and_outbound(
-        &program.body,
-        source,
-        &extract_imports_for_test_file(&program.body),
-    );
+    let entry_imports = extract_imports_for_test_file(&program.body);
+    let (entries, mut outbound, value_names) =
+        module_entries_and_outbound(&program.body, source, &entry_imports);
+    // Namespace members are qualified by their runtime export. Run the
+    // existing module graph on the namespace block to resolve its imported
+    // helper calls with the usual shadow, replacement and closure checks.
+    for statement in &program.body {
+        let Some(namespace) = namespace_functions::exported_namespace(statement, &program.body)
+        else {
+            continue;
+        };
+        let (_, calls, _) =
+            module_entries_and_outbound(&namespace.block.body, source, &entry_imports);
+        for mut call in calls {
+            for entry in &mut call.entries {
+                entry.name = format!("{}.{}", namespace.name, entry.name);
+                entry.namespace_member = true;
+            }
+            outbound.push(call);
+        }
+        for function in namespace.functions {
+            if let Some(id) = &function.id {
+                let name = format!("{}.{}", namespace.name, id.name);
+                owners.push(owner_from_function(
+                    file,
+                    source,
+                    &name,
+                    function,
+                    OwnerKind::Function,
+                    false,
+                    &imports,
+                ));
+            }
+        }
+    }
     // A CommonJS whole-export entry (#16369) stands for the function the
     // owner side proved is the whole export; any other is dropped.
     let whole_exports: std::collections::BTreeSet<String> = owners
@@ -3363,7 +3393,31 @@ fn collect_gap_shapes(
                     push("enum declaration", decl.span);
                 }
                 Some(Declaration::TSModuleDeclaration(decl)) => {
-                    push("module/namespace declaration", decl.span);
+                    if let Some(namespace) =
+                        namespace_functions::exported_namespace(stmt, statements)
+                    {
+                        // Keep disclosure on the namespace header and closing
+                        // brace as well as any member without its own owner.
+                        push(
+                            "module/namespace declaration",
+                            oxc_span::Span::new(decl.span.start, namespace.block.span.start),
+                        );
+                        push(
+                            "module/namespace declaration",
+                            oxc_span::Span::new(decl.span.end.saturating_sub(1), decl.span.end),
+                        );
+                        for member in &namespace.block.body {
+                            if !namespace
+                                .functions
+                                .iter()
+                                .any(|function| member.span().contains_inclusive(function.span))
+                            {
+                                push("module/namespace declaration", member.span());
+                            }
+                        }
+                    } else {
+                        push("module/namespace declaration", decl.span);
+                    }
                 }
                 Some(Declaration::ClassDeclaration(class)) => {
                     collect_class_element_shapes(class, &mut push);

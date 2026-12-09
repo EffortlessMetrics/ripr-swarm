@@ -151,6 +151,7 @@ mod mock_payload_guard;
 mod module_class_nodes;
 mod module_entries;
 mod module_value_reads;
+mod namespace_functions;
 #[cfg(test)]
 mod negated_jest_assertion_tests;
 mod nested_owner_call;

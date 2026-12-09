@@ -1,0 +1,12 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/namespace_function_entries.rs::an_exported_namespace_function_owns_its_body_and_reaches_the_imported_helper",
+  "crates/ripr/src/analysis/language/typescript/tests/namespace_function_entries.rs::unsupported_namespaces_and_unbound_calls_do_not_relate_the_helper",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/namespace_functions.rs",
+  "crates/ripr/src/analysis/language/typescript/owners.rs",
+  "crates/ripr/src/analysis/language/typescript/related_tests.rs",
+  "crates/ripr/src/analysis/language/typescript/relation_index.rs",
+]
