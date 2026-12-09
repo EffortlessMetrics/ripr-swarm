@@ -1,0 +1,185 @@
+//! A test the project's default pytest invocation deselects is no evidence
+//! (#17966, RIPR-SPEC-0238).
+//!
+//! `addopts = -m "not slow"`, `-k`, and the `--runslow` conftest recipe keep
+//! a test from running. Its exact assertion then says nothing about the
+//! changed behavior, so the finding is not `exposed`. A test the expression
+//! selects keeps its reading.
+#![cfg(feature = "lang-python")]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static SERIAL: AtomicU64 = AtomicU64::new(0);
+
+const DIFF: &str = "diff --git a/src/m.py b/src/m.py
+--- a/src/m.py
++++ b/src/m.py
+@@ -1,2 +1,2 @@
+ def price(n):
+-    return n * 3
++    return n * 4
+";
+
+const CONFIG: &str =
+    "[tool.pytest.ini_options]\npythonpath = [\"src\"]\nmarkers = [\"slow\", \"fast\"]\n";
+const SLOW: &str = "import pytest\nfrom m import price\n\n\n@pytest.mark.slow\ndef test_p():\n    assert price(2) == 6\n";
+const PLAIN: &str = "from m import price\n\n\ndef test_p():\n    assert price(2) == 6\n";
+const SLOW_SIBLING: &str = "import pytest\nfrom m import price\n\n\n@pytest.mark.slow\ndef test_other():\n    assert True\n\n\ndef test_p():\n    assert price(2) == 6\n";
+const SLOW_CLASS: &str = "import pytest\nfrom m import price\n\n\n@pytest.mark.slow\nclass TestP:\n    def test_p(self):\n        assert price(2) == 6\n";
+const SLOW_MODULE: &str = "import pytest\nfrom m import price\n\npytestmark = pytest.mark.slow\n\n\ndef test_p():\n    assert price(2) == 6\n";
+const RUNSLOW_HOOK: &str = "import pytest\n\n\ndef pytest_addoption(parser):\n    parser.addoption(\"--runslow\", action=\"store_true\", default=False)\n\n\ndef pytest_collection_modifyitems(config, items):\n    if config.getoption(\"--runslow\"):\n        return\n    skip_slow = pytest.mark.skip(reason=\"need --runslow option to run\")\n    for item in items:\n        if \"slow\" in item.keywords:\n            item.add_marker(skip_slow)\n";
+const SKIP_ALL_HOOK: &str = "import pytest\n\n\ndef pytest_collection_modifyitems(config, items):\n    for item in items:\n        item.add_marker(pytest.mark.skip(reason=\"off\"))\n";
+const REORDER_HOOK: &str = "def pytest_collection_modifyitems(config, items):\n    items.sort(key=lambda item: item.name)\n";
+
+/// One workspace: the `addopts` value, the test file, and a root conftest.
+struct Case {
+    label: &'static str,
+    addopts: Option<&'static str>,
+    test: &'static str,
+    conftest: Option<&'static str>,
+}
+
+fn classes_for(case: &Case) -> Result<Vec<String>, String> {
+    let root: PathBuf = std::env::temp_dir().join(format!(
+        "ripr-py-selection-{}-{}-{}",
+        case.label,
+        std::process::id(),
+        SERIAL.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(root.join("src")).map_err(|error| format!("mkdir src: {error}"))?;
+    fs::create_dir_all(root.join("tests")).map_err(|error| format!("mkdir tests: {error}"))?;
+    let config = match case.addopts {
+        Some(addopts) => format!("{CONFIG}addopts = \"{addopts}\"\n"),
+        None => CONFIG.to_string(),
+    };
+    let mut files = vec![
+        ("ripr.toml", "[languages]\nenabled = [\"python\"]\n"),
+        ("pyproject.toml", config.as_str()),
+        ("src/m.py", "def price(n):\n    return n * 4\n"),
+        ("tests/test_m.py", case.test),
+        ("change.diff", DIFF),
+    ];
+    if let Some(conftest) = case.conftest {
+        files.push(("conftest.py", conftest));
+    }
+    for (path, text) in files {
+        fs::write(root.join(path), text).map_err(|error| format!("write {path}: {error}"))?;
+    }
+    let classes = finding_classes(&root);
+    let _ = fs::remove_dir_all(&root);
+    classes
+}
+
+/// The class of every finding, from the JSON report.
+fn finding_classes(root: &Path) -> Result<Vec<String>, String> {
+    let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .current_dir(root)
+        .args([
+            "check",
+            "--root",
+            ".",
+            "--diff",
+            "change.diff",
+            "--format",
+            "json",
+        ])
+        .output()
+        .map_err(|error| format!("spawn ripr: {error}"))?;
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let report: serde_json::Value = serde_json::from_str(&stdout)
+        .map_err(|error| format!("parse check JSON: {error}\n{stdout}"))?;
+    let findings = report
+        .get("findings")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| format!("no findings array:\n{stdout}"))?;
+    Ok(findings
+        .iter()
+        .filter_map(|finding| finding.get("classification"))
+        .filter_map(serde_json::Value::as_str)
+        .map(str::to_string)
+        .collect())
+}
+
+const fn case(
+    label: &'static str,
+    addopts: Option<&'static str>,
+    test: &'static str,
+    conftest: Option<&'static str>,
+) -> Case {
+    Case {
+        label,
+        addopts,
+        test,
+        conftest,
+    }
+}
+
+/// In each workspace a plain `pytest` run reports the only related test as
+/// deselected or skipped, on the old and on the new `price`.
+#[test]
+fn a_test_the_default_invocation_deselects_is_not_credited() -> Result<(), String> {
+    let cases = [
+        case("marker-not-slow", Some("-m 'not slow'"), SLOW, None),
+        case("marker-on-class", Some("-m 'not slow'"), SLOW_CLASS, None),
+        case("marker-on-module", Some("-m 'not slow'"), SLOW_MODULE, None),
+        case("marker-required", Some("-m fast"), PLAIN, None),
+        case("marker-attached", Some("-q -m'not slow'"), SLOW, None),
+        case("keyword-not", Some("-k 'not test_p'"), PLAIN, None),
+        case("keyword-other", Some("-k other"), PLAIN, None),
+        case("runslow-hook", None, SLOW, Some(RUNSLOW_HOOK)),
+        case("skip-all-hook", None, PLAIN, Some(SKIP_ALL_HOOK)),
+    ];
+    for case in &cases {
+        let classes = classes_for(case)?;
+        if classes != ["static_unknown"] {
+            return Err(format!(
+                "{}: the default pytest run does not run the test; \
+                 expected one static_unknown finding, got {classes:?}",
+                case.label
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Controls: the expression or hook leaves the test selected. Each plain
+/// `pytest` run passes on the old `price` and stops passing on the new one.
+#[test]
+fn a_test_the_default_invocation_selects_keeps_its_credit() -> Result<(), String> {
+    let cases = [
+        case("no-addopts", None, SLOW, None),
+        case(
+            "marker-not-slow-unmarked",
+            Some("-m 'not slow'"),
+            PLAIN,
+            None,
+        ),
+        case(
+            "marker-on-sibling-only",
+            Some("-m 'not slow'"),
+            SLOW_SIBLING,
+            None,
+        ),
+        case("marker-selected", Some("-m slow"), SLOW, None),
+        case("marker-or", Some("-m 'slow or fast'"), SLOW, None),
+        case("keyword-match", Some("-q -k test_p"), PLAIN, None),
+        case("keyword-module-name", Some("-k test_m"), PLAIN, None),
+        case("runslow-hook-unmarked", None, PLAIN, Some(RUNSLOW_HOOK)),
+        case("reorder-hook", None, PLAIN, Some(REORDER_HOOK)),
+    ];
+    for case in &cases {
+        let classes = classes_for(case)?;
+        if classes != ["exposed"] {
+            return Err(format!(
+                "{}: the default pytest run runs the test and its exact assertion \
+                 reads the change; expected one exposed finding, got {classes:?}",
+                case.label
+            ));
+        }
+    }
+    Ok(())
+}

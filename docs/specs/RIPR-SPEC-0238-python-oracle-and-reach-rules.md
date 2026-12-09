@@ -1718,7 +1718,18 @@ mutant calibrates the rule; ripr reports only the static shape.
     parse-everything-or-refuse: a collection form the adapter cannot
     evaluate (a computed `collect_ignore`, a collection hook, a character
     class, an unparsable or unreadable file, `-o`, `-c` or `--rootdir` in
-    `addopts`) withholds credit for its scope. A `norecursedirs` entry with
+    `addopts`) withholds credit for its scope. An `addopts` `-m` or `-k`
+    expression is evaluated against the marks the test file states (on the
+    function, its classes and `pytestmark`) and the names pytest matches
+    keywords against; a test it rejects is controlled by
+    `pytest.collection(-m)` or `pytest.collection(-k)`, and one whose
+    answer depends on a computed `pytestmark`, a parametrize id, a
+    directory name or a mark a conftest adds is unevaluated. A chain
+    conftest's `pytest_collection_modifyitems` hook that can skip, remove
+    or re-mark items controls the tests its compared string literals single
+    out (a mark, or part of the test's name or path), or every test below
+    it when it names none; a hook that only reorders changes nothing
+    (#17966). A `norecursedirs` entry with
     exactly one trailing `/` and no other `/` (`env/`) is read as the
     basename pattern without the slash. A plain relative path with an
     interior `/` (`tests/mypy_test_cases`: no glob metacharacter, no `\`,
