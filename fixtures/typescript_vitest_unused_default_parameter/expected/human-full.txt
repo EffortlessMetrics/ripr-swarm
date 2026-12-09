@@ -90,4 +90,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/typescript_vitest_unused_default_parameter/input --diff <cwd>/fixtures/typescript_vitest_unused_default_parameter/diff.patch --mode fast probe:src_def.ts:typescript_preview:a65132fe
   ripr context --root <cwd>/fixtures/typescript_vitest_unused_default_parameter/input --diff <cwd>/fixtures/typescript_vitest_unused_default_parameter/diff.patch --mode fast --at probe:src_def.ts:typescript_preview:a65132fe
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

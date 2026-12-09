@@ -93,4 +93,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/python_membership_removed_member/input --diff <cwd>/fixtures/python_membership_removed_member/diff.patch --mode fast probe:truthy_convert.py:python_preview:9c9a08b5
   ripr context --root <cwd>/fixtures/python_membership_removed_member/input --diff <cwd>/fixtures/python_membership_removed_member/diff.patch --mode fast --at probe:truthy_convert.py:python_preview:9c9a08b5
 
-Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

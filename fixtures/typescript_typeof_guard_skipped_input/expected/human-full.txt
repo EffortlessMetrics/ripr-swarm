@@ -90,4 +90,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/typescript_typeof_guard_skipped_input/input --diff <cwd>/fixtures/typescript_typeof_guard_skipped_input/diff.patch --mode fast probe:src_size.ts:typescript_preview:bc05f97e
   ripr context --root <cwd>/fixtures/typescript_typeof_guard_skipped_input/input --diff <cwd>/fixtures/typescript_typeof_guard_skipped_input/diff.patch --mode fast --at probe:src_size.ts:typescript_preview:bc05f97e
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

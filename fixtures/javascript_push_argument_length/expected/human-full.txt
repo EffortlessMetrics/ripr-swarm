@@ -92,4 +92,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/javascript_push_argument_length/input --diff <cwd>/fixtures/javascript_push_argument_length/diff.patch --mode fast probe:src_log.js:typescript_preview:ec961cf0
   ripr context --root <cwd>/fixtures/javascript_push_argument_length/input --diff <cwd>/fixtures/javascript_push_argument_length/diff.patch --mode fast --at probe:src_log.js:typescript_preview:ec961cf0
 
-Note: 1 JavaScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 JavaScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

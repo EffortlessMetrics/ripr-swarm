@@ -84,4 +84,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/python_recorded_container_size_only_reader/input --diff <cwd>/fixtures/python_recorded_container_size_only_reader/diff.patch --mode fast probe:src_clock.py:python_preview:4e6961f8
   ripr context --root <cwd>/fixtures/python_recorded_container_size_only_reader/input --diff <cwd>/fixtures/python_recorded_container_size_only_reader/diff.patch --mode fast --at probe:src_clock.py:python_preview:4e6961f8
 
-Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

@@ -92,4 +92,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/ts_multi_value_field_change_nonnull_negation/input --diff <cwd>/fixtures/ts_multi_value_field_change_nonnull_negation/diff.patch --mode fast probe:src_config.ts:typescript_preview:6e100598
   ripr context --root <cwd>/fixtures/ts_multi_value_field_change_nonnull_negation/input --diff <cwd>/fixtures/ts_multi_value_field_change_nonnull_negation/diff.patch --mode fast --at probe:src_config.ts:typescript_preview:6e100598
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

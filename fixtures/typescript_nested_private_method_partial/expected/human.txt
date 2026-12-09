@@ -13,4 +13,4 @@ Analysis outcome: limitations below (analysis incomplete)
 
 No findings reported: the analysis was incomplete, so this is not a clean result.
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. An empty result here is NOT a clean Rust-grade result.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. An empty result here is not an all-clear.
