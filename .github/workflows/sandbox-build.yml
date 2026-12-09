@@ -1,0 +1,24 @@
+name: sandbox build unreleased ripr
+# SANDBOX ONLY (thread "Try ripr as a GitHub Action newcomer"): ripr 0.11.0 has
+# no release archives yet, so this builds it once from ripr-swarm at a pinned
+# commit and keeps the binary as an artifact for the sandbox sample branches.
+on:
+  push:
+    branches: ['claude/project-thread-hmre39-sandbox/build']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - run: |
+          git clone --quiet --filter=blob:none https://github.com/EffortlessMetrics/ripr-swarm src
+          cd src && git checkout --quiet c70f38ef348ae0fd880f42b89890290eb9612767
+          CARGO_PROFILE_RELEASE_DEBUG=0 cargo build --release -p ripr --locked
+          ./target/release/ripr --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ripr-linux-x64
+          path: src/target/release/ripr
+          retention-days: 7
