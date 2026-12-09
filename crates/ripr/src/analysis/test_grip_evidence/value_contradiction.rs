@@ -494,6 +494,7 @@ pub(in crate::analysis) fn change_is_invisible_to_every_assertion(
             let range = bool_payload_operand_range(current_payload)?;
             (bool_payload_operand_range(baseline_payload) == Some(range)).then_some(range)
         });
+    let peeled_payload = peeled.is_some();
     let (current_value, baseline_value) =
         peeled.unwrap_or_else(|| (current.to_string(), baseline.clone()));
     // An equivalent rewrite (`x * 3` to `3 * x`) is invisible to every test
@@ -606,7 +607,18 @@ pub(in crate::analysis) fn change_is_invisible_to_every_assertion(
                     .map(|arguments| (None, arguments)),
             };
             let Some((receiver, call_arguments)) = read else {
-                return false;
+                // #17872: the call sits inside other arithmetic
+                // (`owner(100).max(5)`, `owner(100) * 0`). The assertion
+                // compares that whole operand, so fold it at each version's
+                // owner value.
+                return !peeled_payload
+                    && transformed_operand_folds_equal(
+                        actual,
+                        &owner.name,
+                        current,
+                        &current_fold,
+                        &baseline_fold,
+                    );
             };
             // #14840: each version flattens a record literal argument into
             // the fields it reads.
@@ -637,6 +649,88 @@ pub(in crate::analysis) fn change_is_invisible_to_every_assertion(
     } else {
         InvisibilityReason::SameValueAtEveryAssertedInput
     })
+}
+
+/// #17872: whether `actual`, an operand holding one bare owner call inside
+/// other arithmetic (`owner(100).max(5)`), folds to the same value at both
+/// versions' owner value. `false` when the operand is not that shape or
+/// anything does not fold.
+fn transformed_operand_folds_equal(
+    actual: &str,
+    owner_name: &str,
+    owner_text: &str,
+    current_fold: &OwnerFold,
+    baseline_fold: &OwnerFold,
+) -> bool {
+    if current_fold.has_receiver() || baseline_fold.has_receiver() {
+        return false;
+    }
+    let Some((call_arguments, operand_function)) =
+        transformed_call::transformed_owner_call(actual, owner_name, owner_text)
+    else {
+        return false;
+    };
+    let value_at = |fold: &OwnerFold| {
+        let values = fold.call_values(&call_arguments)?;
+        let Folded::Scalar(Value::Int(value)) = fold.at(None, &values)? else {
+            return None;
+        };
+        fold_function_value(&operand_function, &[value])
+    };
+    match (value_at(current_fold), value_at(baseline_fold)) {
+        (Some(changed), Some(unchanged)) => changed == unchanged,
+        _ => false,
+    }
+}
+
+/// #17872: whether one equality assertion compares the owner's result only
+/// through arithmetic that gives the same value on the baseline and on the
+/// change (`assert_eq!(size(100).max(5), 5)` when `size(100)` moves from 1
+/// to 2). Such an assertion passes on both versions, so relative to this
+/// change it observes nothing even though it calls the owner at an input
+/// where the versions differ.
+///
+/// `after` is the changed expression and `before` its baseline text; the
+/// owner must hold `after` exactly once. Withholding only: any shape that
+/// does not fold (a receiver, a second owner call, a test local in the
+/// operand, a non-integer return, a same-name item or import in the test
+/// body) answers `false` and keeps the assertion's reading.
+pub(in crate::analysis) fn asserted_operand_collapses_change(
+    owner: &FunctionSummary,
+    before: &str,
+    after: &str,
+    test: &TestSummary,
+    oracle_text: &str,
+) -> bool {
+    let current = owner.body.as_str();
+    if before == after || current.matches(after).count() != 1 {
+        return false;
+    }
+    if count_name_tokens(oracle_text, &owner.name) == 0
+        || test
+            .let_bindings
+            .iter()
+            .any(|binding| binding.name == owner.name)
+        || body_declares_same_name_fn(test, &owner.name)
+        || body_imports_same_name(test, &owner.name)
+    {
+        return false;
+    }
+    let baseline = current.replacen(after, before, 1);
+    let Some((current_fold, baseline_fold)) =
+        OwnerFold::read(current).zip(OwnerFold::read(&baseline))
+    else {
+        return false;
+    };
+    let operands = invisibility_operands(oracle_text, test.body.as_str());
+    let mut holding = operands
+        .iter()
+        .map(|operand| operand.text.as_str())
+        .filter(|operand| count_name_tokens(operand, &owner.name) > 0);
+    let (Some(actual), None) = (holding.next(), holding.next()) else {
+        return false;
+    };
+    transformed_operand_folds_equal(actual, &owner.name, current, &current_fold, &baseline_fold)
 }
 
 /// What the related tests' asserted inputs say about a changed range bound
@@ -2327,6 +2421,7 @@ mod branch_index;
 mod branch_line;
 mod call_wrapper_peel;
 mod owner_fold;
+mod transformed_call;
 mod tuple_guard;
 pub(in crate::analysis) use branch_line::skipped_branch_change;
 use owner_fold::{Folded, OwnerFold, literal_receiver_call};
@@ -3469,6 +3564,15 @@ impl<'a> Parser<'a> {
         let name = self.peek_ident()?.to_string();
         self.position += 1;
         self.expect_symbol("(")?;
+        // #17872: the sign tests take no argument and cannot overflow.
+        if matches!(name.as_str(), "is_positive" | "is_negative") {
+            self.expect_symbol(")")?;
+            return Some(Value::Bool(if name == "is_positive" {
+                receiver > 0
+            } else {
+                receiver < 0
+            }));
+        }
         let Value::Int(argument) = self.parse_expression()? else {
             return None;
         };

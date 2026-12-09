@@ -1817,6 +1817,20 @@ impl ClassifiedProbeEvidence {
                         )
                     })
                 },
+                asserted_operand_collapses_change: &|test, assertion| {
+                    context
+                        .owner_fn
+                        .zip(context.probe.before.as_deref())
+                        .is_some_and(|(owner, before)| {
+                            crate::analysis::test_grip_evidence::asserted_operand_collapses_change(
+                                owner,
+                                before,
+                                &context.probe.expression,
+                                test,
+                                &assertion.text,
+                            )
+                        })
+                },
                 expected_reaches_owner: &expected_reaches_owner,
                 expected_operand_value: &|test, operand| {
                     context.owner_fn.and_then(|owner| {
