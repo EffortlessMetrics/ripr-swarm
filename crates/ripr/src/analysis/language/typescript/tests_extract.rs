@@ -1948,6 +1948,15 @@ fn collect_hook_assignment(
                 ));
                 return;
             }
+            if let Some(call) = statement_call(stmt)
+                && call
+                    .arguments
+                    .iter()
+                    .any(|argument| function_body_statements_from_argument(argument).is_some())
+            {
+                collect_callback_call_writes(call, source, out);
+                return;
+            }
         }
         _ => {}
     }
@@ -1955,6 +1964,60 @@ fn collect_hook_assignment(
     oxc_ast_visit::Visit::visit_statement(&mut strings, stmt);
     for name in assigned_names_outside_strings(source, stmt.span(), &strings) {
         out.push((name, ScopeValue::Other));
+    }
+}
+
+/// The writes a call statement with callback arguments makes to names outside
+/// those callbacks (`describe('inner', () => { it('t', () => { const c =
+/// make(); ... }) })`, #13592 neverthrow): each callback's own parameters and
+/// declarations stay local to it, as a block's do, and every other write it
+/// makes (an assignment to an outer name, at any depth) is still recorded as
+/// ambiguous. The callee and every non-callback argument are scanned as text,
+/// as before. A textual scan of the whole call read a nested test's `const c =
+/// ...` as a write of `c` at this level, which shadowed a same-named receiver
+/// in every sibling test.
+fn collect_callback_call_writes(
+    call: &oxc_ast::ast::CallExpression<'_>,
+    source: &str,
+    out: &mut Vec<(String, ScopeValue)>,
+) {
+    let textual = |span: oxc_span::Span, out: &mut Vec<(String, ScopeValue)>| {
+        let mut strings = StringLiteralSpans::default();
+        oxc_ast_visit::Visit::visit_expression(&mut strings, &call.callee);
+        for argument in &call.arguments {
+            oxc_ast_visit::Visit::visit_argument(&mut strings, argument);
+        }
+        for name in assigned_names_outside_strings(source, span, &strings) {
+            out.push((name, ScopeValue::Other));
+        }
+    };
+    textual(call.callee.span(), out);
+    for argument in &call.arguments {
+        let Some(body) = function_body_statements_from_argument(argument) else {
+            textual(argument.span(), out);
+            continue;
+        };
+        let mut locals = argument_parameter_names(argument);
+        collect_registration_scope_names(body, &mut locals, true);
+        let mut writes = Vec::new();
+        // A default parameter value may write an outer name.
+        let params_span = match argument {
+            oxc_ast::ast::Argument::ArrowFunctionExpression(arrow) => Some(arrow.params.span),
+            oxc_ast::ast::Argument::FunctionExpression(function) => Some(function.params.span),
+            _ => None,
+        };
+        if let Some(span) = params_span {
+            textual(span, &mut writes);
+        }
+        for inner in body {
+            collect_hook_assignment(inner, source, &mut writes, &mut Vec::new());
+        }
+        out.extend(
+            writes
+                .into_iter()
+                .filter(|(name, _)| !locals.contains(name))
+                .map(|(name, _)| (name, ScopeValue::Other)),
+        );
     }
 }
 
@@ -6956,6 +7019,7 @@ pub(crate) fn member_replacement_names(source: &str) -> Vec<String> {
             }
         }
     };
+    let local_mock = declares_local_mock_binding(source);
     for word in [
         "spyOn",
         "mocked",
@@ -6976,6 +7040,9 @@ pub(crate) fn member_replacement_names(source: &str) -> Vec<String> {
                 continue;
             }
             let rest = &source[idx + word.len()..];
+            if word == "mock" && mock_mention_replaces_nothing(source, idx, rest, local_mock) {
+                continue;
+            }
             // testdouble's `td.replace('../module')` swaps a whole module.
             if word == "replace"
                 && (source[..idx].ends_with("td.") || source[..idx].ends_with("testdouble."))
@@ -7068,6 +7135,75 @@ pub(crate) fn member_replacement_names(source: &str) -> Vec<String> {
 
 /// `true` when `after` (the text following a target) starts a plain or
 /// compound assignment rather than a comparison or an arrow.
+/// Jest/Vitest mock-function state a test reads (`fn.mock.calls[0]`): a
+/// read of the record, never a replacement.
+const MOCK_STATE_READS: [&str; 5] = ["calls", "results", "instances", "contexts", "lastCall"];
+
+/// Whether the file binds a local named `mock` itself (`const mock =
+/// td.object()`, `let mock`, `var mock`) and imports or requires nothing named
+/// `mock`, so a bare `mock` mention is that local value, not a mocking API
+/// (node:test's or bun:test's imported `mock.method(...)`). Fail closed: any
+/// line that imports or requires and mentions the word, or any `mock.`
+/// member access on the bare name, keeps every mention scanned.
+fn declares_local_mock_binding(source: &str) -> bool {
+    let declares = [
+        "const mock ",
+        "let mock ",
+        "var mock ",
+        "const mock=",
+        "let mock=",
+        "var mock=",
+    ]
+    .iter()
+    .any(|declaration| source.contains(declaration));
+    if !declares {
+        return false;
+    }
+    let mentions_word = |line: &str| {
+        line.match_indices("mock").any(|(at, _)| {
+            line[..at]
+                .chars()
+                .next_back()
+                .is_none_or(|ch| !is_javascript_identifier_char(ch))
+                && line[at + 4..]
+                    .chars()
+                    .next()
+                    .is_none_or(|ch| !is_javascript_identifier_char(ch))
+        })
+    };
+    let imports_mock = source
+        .lines()
+        .any(|line| (line.contains("import") || line.contains("require")) && mentions_word(line));
+    let bare_member = source.match_indices("mock.").any(|(at, _)| {
+        source[..at]
+            .chars()
+            .next_back()
+            .is_none_or(|ch| !is_javascript_identifier_char(ch) && ch != '.')
+    });
+    !imports_mock && !bare_member
+}
+
+/// Whether the `mock` mention at `idx` (with `rest` after it) cannot replace
+/// a member: a mock-function state read (`fn.mock.calls`), or a non-call
+/// mention of the file's own local `mock` binding
+/// ([`declares_local_mock_binding`]). A call (`mock(...)`) is scanned as
+/// before either way.
+fn mock_mention_replaces_nothing(source: &str, idx: usize, rest: &str, local_mock: bool) -> bool {
+    let member = source[..idx].ends_with('.');
+    if member {
+        return rest.strip_prefix('.').is_some_and(|after| {
+            MOCK_STATE_READS.iter().any(|state| {
+                after.strip_prefix(state).is_some_and(|tail| {
+                    tail.chars()
+                        .next()
+                        .is_none_or(|ch| !is_javascript_identifier_char(ch))
+                })
+            })
+        });
+    }
+    local_mock && !rest.trim_start().starts_with('(') && !rest.starts_with('.')
+}
+
 fn assignment_follows(after: &str) -> bool {
     let after = after.trim_start();
     let compound = [
