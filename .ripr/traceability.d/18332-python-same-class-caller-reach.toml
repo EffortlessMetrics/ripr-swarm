@@ -14,6 +14,8 @@ tests = [
   "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_test_uses_subclass_from_another_file_that_overrides_helper_then_unrelated",
   "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_test_patches_the_helper_when_it_changes_then_unrelated",
   "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_namesake_caller_on_another_class_when_helper_changes_then_unrelated",
+  "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_test_assigns_over_the_helper_when_it_changes_then_unrelated",
+  "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_subclass_defined_in_the_test_overrides_helper_then_unrelated",
 ]
 code = [
   "crates/ripr/src/analysis/language/python/related_tests/same_class_callers.rs",

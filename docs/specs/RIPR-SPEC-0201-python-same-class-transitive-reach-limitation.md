@@ -111,6 +111,20 @@ relates through that dunder (#13776, example 7):
    caller the test relates to is named in the `helper_owner_call: <caller>
    calls ...` evidence line.
 
+4. The test body names the owner's class through an import of the owner's
+   module, names no other workspace class that defines a method of the
+   owner's name (a subclass or namesake whose method may run instead), and
+   does not replace that name (a patch helper, `setattr`/`delattr`,
+   `obj.name = ...`, or its own `def name(`). The same filter applies to a
+   method owner reached from a protocol dunder (example 7), so a test that
+   patches the owner no longer relates through the dunder.
+
+Known limits: the edge list over-approximates (a recorded `self.` call under a
+dead branch or after a `return` still counts); the class reference is read
+from the test body only, so a test that builds the instance in a pytest
+fixture or a unittest `setUp` relates nothing through this route, and a
+subclass defined at module level of the test file is not seen.
+
 The relation is `helper_owner_call`: reach only, never an oracle, so the finding
 reads at most `weakly_exposed` (or `static_unknown` where another limit holds),
 never `exposed`, and the limitation below does not attach because a test is

@@ -332,3 +332,33 @@ fn given_namesake_caller_on_another_class_when_helper_changes_then_unrelated() -
     assert_unrelated(&finding);
     Ok(())
 }
+
+#[test]
+fn given_test_assigns_over_the_helper_when_it_changes_then_unrelated() -> Result<(), String> {
+    // #18332 review: `Parser._split = ...` replaces the method the call runs.
+    let tests = "from pkg.parser import Parser\n\n\ndef test_parse():\n    Parser._split = lambda self, text: ['x']\n    assert Parser('a').parse('x') == ['x']\n";
+
+    let finding = finding_at(PARSER_PY, tests, "return self._strip(text.split(','))")?;
+
+    // A direct same-stem heuristic may still name the test; the same-class
+    // caller route must not.
+    assert!(
+        !finding
+            .evidence
+            .iter()
+            .any(|line| line.starts_with("helper_owner_call:")),
+        "{:?}",
+        finding.evidence
+    );
+    Ok(())
+}
+
+#[test]
+fn given_subclass_defined_in_the_test_overrides_helper_then_unrelated() -> Result<(), String> {
+    let tests = "from pkg.parser import Parser\n\n\ndef test_parse():\n    class Sub(Parser):\n        def _split(self, text):\n            return ['x']\n\n    assert Sub('a').parse('x') == ['x']\n";
+
+    let finding = finding_at(PARSER_PY, tests, "return self._strip(text.split(','))")?;
+
+    assert_unrelated(&finding);
+    Ok(())
+}

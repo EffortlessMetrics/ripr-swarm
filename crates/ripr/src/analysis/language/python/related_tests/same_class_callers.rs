@@ -17,9 +17,17 @@
 //! - the test must relate to the caller through an oracle-eligible relation
 //!   of its own (a call on a receiver bound to the class, or construction for
 //!   `__init__`), so a test that only mentions the class relates nothing;
-//! - the test must reference the owner's class through an import of its
-//!   module, must not name another class (in any file) that defines a method
-//!   of the owner's name, and must not patch that name.
+//! - the test body must name the owner's class through an import of its
+//!   module, must not name another workspace class that defines a method of
+//!   the owner's name, and must not replace that name (a patch helper,
+//!   `setattr`/`delattr`, `obj.name = ...`, or its own `def name(`).
+//!
+//! The reference is read from the test body only, so a test that builds the
+//! instance in a pytest fixture or a unittest `setUp` relates nothing through
+//! this route (a false gap, not a false credit); a subclass defined at module
+//! level of the test file is not seen either. The same filter applies to a
+//! protocol-dunder caller of a method owner, so a test that patches the owner
+//! no longer relates through the dunder.
 //!
 //! An edge is read from the extractor's call list, which over-approximates: a
 //! `self.` call under a dead branch or after a `return` still counts. That
@@ -110,7 +118,7 @@ pub(super) fn test_keeps_same_class_reach(
         return false;
     }
     let body = test.body_text.as_str();
-    if body.contains("patch") && contains_word(body, &owner.name) {
+    if replaces_owner_name(body, &owner.name) {
         return false;
     }
     !owners.iter().any(|other| {
@@ -122,6 +130,34 @@ pub(super) fn test_keeps_same_class_reach(
                 .rsplit('.')
                 .next()
                 .is_some_and(|class| !class.is_empty() && contains_word(body, class))
+    })
+}
+
+/// Whether the test body may replace the owner's method: a patch helper or
+/// `setattr`/`delattr` with the name in the body, an assignment to
+/// `<anything>.<name>`, or its own `def <name>` (a subclass defined in the
+/// test that overrides the method).
+fn replaces_owner_name(body: &str, name: &str) -> bool {
+    if !contains_word(body, name) {
+        return false;
+    }
+    if ["patch", "setattr", "delattr", "monkeypatch"]
+        .iter()
+        .any(|writer| body.contains(writer))
+    {
+        return true;
+    }
+    if body.contains(&format!("def {name}(")) {
+        return true;
+    }
+    let attribute = format!(".{name}");
+    body.match_indices(&attribute).any(|(idx, _)| {
+        let after = &body[idx + attribute.len()..];
+        if after.starts_with(|c: char| c.is_alphanumeric() || c == '_') {
+            return false;
+        }
+        let rest = after.trim_start();
+        rest.starts_with('=') && !rest.starts_with("==")
     })
 }
 
