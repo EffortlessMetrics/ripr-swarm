@@ -1,0 +1,14 @@
+# A bare call of an unbound builtin name does not relate a same-named module function (#17858), RIPR-SPEC-0238.
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/tests.rs::bare_builtin_call_does_not_relate_a_same_named_module_function",
+  "crates/ripr/src/analysis/language/python/tests.rs::builtin_named_module_function_stays_related_when_the_test_binds_it",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/related_tests.rs",
+]
+fixtures = [
+  "fixtures/python_builtin_call_not_module_function",
+  "fixtures/python_builtin_named_function_imported_control",
+]
