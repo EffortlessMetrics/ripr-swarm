@@ -1,0 +1,8 @@
+# Registers the multi-line block comment line-structure regression (#18312).
+[[extend]]
+id = "RIPR-SPEC-0249"
+tests = [
+  "crates/ripr/tests/typescript_block_comment_line_structure.rs::instanceof_credit_survives_a_multi_line_block_comment",
+  "crates/ripr/tests/typescript_block_comment_line_structure.rs::spy_owner_credit_survives_a_multi_line_block_comment",
+  "crates/ripr/tests/typescript_block_comment_line_structure.rs::a_comment_inside_the_owner_keeps_the_same_class",
+]

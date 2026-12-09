@@ -2440,6 +2440,10 @@ fn ts_mask_lexically(
                     next_char(&mut chars, &mut source_offset);
                     mode = Mode::Code;
                     out.push_str("  ");
+                } else if matches!(c, '\n' | '\r') {
+                    // Keep line structure: consumers count lines in the
+                    // masked text against the source (#18312).
+                    out.push(c);
                 } else {
                     out.push(' ');
                 }
