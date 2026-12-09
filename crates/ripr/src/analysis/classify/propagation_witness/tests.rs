@@ -2141,6 +2141,8 @@ fn direct_collection_push_completes_effect_target_and_rejects_wrong_observer() -
         "assert_eq!(vec![11], other);",
         "assert_ne!(vec![11], items);",
         "assert_eq!(vec![11], vec![11]);",
+        "assert_eq!(11.items, items);",
+        "assert_eq!(11.len(), items);",
     ] {
         assert!(
             !assertion_observes_direct_collection(refused, "items"),

@@ -1723,8 +1723,15 @@ fn is_identifier_free_literal(text: &str) -> bool {
             }
         } else if ch.is_ascii_digit() {
             // A number, with any type suffix or exponent (`11u8`, `1e3`).
+            // A `.` belongs to the number only before a digit (`1.5`); `11.len()`
+            // or `11.items` leaves the `.` for the outer loop to refuse.
             while let Some(&(_, next)) = chars.peek() {
-                if next.is_alphanumeric() || next == '_' || next == '.' {
+                let decimal_point = next == '.'
+                    && chars
+                        .clone()
+                        .nth(1)
+                        .is_some_and(|(_, after)| after.is_ascii_digit());
+                if next.is_alphanumeric() || next == '_' || decimal_point {
                     chars.next();
                 } else {
                     break;
