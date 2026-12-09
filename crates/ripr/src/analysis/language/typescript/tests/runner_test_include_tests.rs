@@ -194,3 +194,75 @@ fn a_broad_include_does_not_turn_production_code_into_tests() {
         ]
     );
 }
+
+#[test]
+fn a_composed_config_adds_nothing() {
+    // #17866: another config may narrow what runs, so a composed config does
+    // not name test files.
+    for config in [
+        "import base from './vitest.shared';\nexport default mergeConfig(base, defineConfig({ test: { include: ['src/**/tests.ts'] } }));",
+        "import base from './vitest.shared';\nconst own = defineConfig({ test: { include: ['src/**/tests.ts'] } });\nexport default mergeConfig(base, own);",
+        "import shared from './vitest.shared';\nexport default defineConfig({ test: { ...shared, include: ['src/**/tests.ts'] } });",
+        "import base from './vitest.shared';\nexport default defineConfig({ ...base, test: { include: ['src/**/tests.ts'] } });",
+        "import merge from 'lodash/merge';\nexport default merge(base, { test: { include: ['src/**/tests.ts'] } });",
+        "export default defineConfig({ test: { include: ['src/**/tests.ts'], testNamePattern: 'fast' } });",
+        "export default defineProject({ extends: './vitest.shared.ts', test: { include: ['src/**/tests.ts'] } });",
+    ] {
+        assert_eq!(
+            added(
+                ("vitest.config.ts", config),
+                &[("src/a/tests.ts", TEST_SOURCE)]
+            ),
+            Vec::<String>::new(),
+            "{config}"
+        );
+    }
+    for config in [
+        "module.exports = { ...require('./jest.base'), testMatch: ['**/tests.ts'] };",
+        "module.exports = { testMatch: ['**/tests.ts'], modulePathIgnorePatterns: ['/a/'] };",
+    ] {
+        assert_eq!(
+            added(
+                ("jest.config.js", config),
+                &[("src/a/tests.ts", TEST_SOURCE)]
+            ),
+            Vec::<String>::new(),
+            "{config}"
+        );
+    }
+    // The wrappers that only hold the config keep reading it.
+    for config in [
+        "export default defineConfig({ test: { include: ['src/**/tests.ts'] } });",
+        "export default defineProject({ plugins: [react()], test: { include: ['src/**/tests.ts'] } });",
+    ] {
+        assert_eq!(
+            added(
+                ("vitest.config.ts", config),
+                &[("src/a/tests.ts", TEST_SOURCE)]
+            ),
+            vec!["src/a/tests.ts".to_string()],
+            "{config}"
+        );
+    }
+}
+
+#[test]
+fn a_vite_config_beside_a_vitest_config_is_not_read() {
+    let vite = "export default defineConfig({ test: { include: ['src/**/tests.ts'] } });";
+    let files = [("src/a/tests.ts", TEST_SOURCE)];
+    assert_eq!(
+        added(("vite.config.ts", vite), &files),
+        vec!["src/a/tests.ts".to_string()]
+    );
+    let with_vitest = [
+        (
+            "vitest.config.ts",
+            "export default defineConfig({ test: {} });",
+        ),
+        ("src/a/tests.ts", TEST_SOURCE),
+    ];
+    assert_eq!(
+        added(("vite.config.ts", vite), &with_vitest),
+        Vec::<String>::new()
+    );
+}

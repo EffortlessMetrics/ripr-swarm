@@ -28,6 +28,13 @@
 //!   object, `testPathIgnorePatterns` or `testRegex`, a `root`, `rootDir` or
 //!   `roots` that moves the base, a non-literal `dir`, a negated pattern, or a
 //!   non-literal entry) adds nothing, so its files are read as before;
+//! - so does a config that is composed from another one, because the other
+//!   config may narrow what runs (#17866): an object spread (`...base`), an
+//!   `extends` key, a `mergeConfig(..)` call anywhere, or patterns inside a
+//!   call other than `defineConfig` / `defineProject` / `defineWorkspace`.
+//!   `testNamePattern` and `modulePathIgnorePatterns` refuse at any depth;
+//! - a `vite.config.*` beside a `vitest.config.*` is not read: Vitest uses
+//!   the latter;
 //! - a matched file must look like a test file (it calls `test(`, `it(` or
 //!   `describe(`), so a broad pattern does not turn production code into
 //!   tests.
@@ -40,7 +47,10 @@ use super::paths::normalized_path;
 use super::setup_file_mocks::{dir_contains, is_runner_config_source, join_normalized, parent_dir};
 use super::source_type_for;
 use crate::analysis::path_glob::path_glob_matches;
-use oxc_ast::ast::{ObjectProperty, StringLiteral, TemplateLiteral};
+use oxc_ast::ast::{
+    CallExpression, Expression, ObjectExpression, ObjectProperty, ObjectPropertyKind,
+    StringLiteral, TemplateLiteral,
+};
 use oxc_parser::Parser;
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -53,7 +63,16 @@ const VITEST_INCLUDE_KEY: &str = "include";
 const JEST_MATCH_KEY: &str = "testMatch";
 /// Jest keys whose presence means a matched file may still not run, at any
 /// depth.
-const JEST_NARROWING_KEYS: [&str; 2] = ["testPathIgnorePatterns", "testRegex"];
+const JEST_NARROWING_KEYS: [&str; 5] = [
+    "testPathIgnorePatterns",
+    "testRegex",
+    "testNamePattern",
+    "modulePathIgnorePatterns",
+    "extends",
+];
+/// Calls that only wrap a config object, so patterns inside them still
+/// belong to this config.
+const CONFIG_WRAPPERS: [&str; 3] = ["defineConfig", "defineProject", "defineWorkspace"];
 /// Vitest key, directly inside a `test` object, with the same effect.
 const VITEST_NARROWING_KEY: &str = "exclude";
 /// Keys that move the directory patterns are read against.
@@ -69,8 +88,19 @@ pub(crate) fn runner_included_test_files(
     is_convention_test: impl Fn(&Path) -> bool,
 ) -> BTreeSet<String> {
     let mut patterns: Vec<(String, String)> = Vec::new();
+    let vitest_config_dirs: BTreeSet<String> = workspace_files
+        .iter()
+        .filter(|file| is_config_named(file, "vitest.config"))
+        .map(|file| parent_dir(&normalized_path(file)).to_string())
+        .collect();
     for file in workspace_files {
         if !is_runner_config_source(file) {
+            continue;
+        }
+        // Vitest reads `vitest.config.*` over a `vite.config.*` beside it.
+        if is_config_named(file, "vite.config")
+            && vitest_config_dirs.contains(parent_dir(&normalized_path(file)))
+        {
             continue;
         }
         let Some(source) = sources.get(file) else {
@@ -114,6 +144,17 @@ pub(crate) fn runner_included_test_files(
         }
     }
     out
+}
+
+/// Whether `file` is `<stem>.<extension>` (`vite.config.ts` for
+/// `vite.config`).
+fn is_config_named(file: &Path, stem: &str) -> bool {
+    is_runner_config_source(file)
+        && file
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_prefix(stem))
+            .is_some_and(|rest| rest.starts_with('.'))
 }
 
 /// Cheap shape gate: the file calls a test registration function. The name
@@ -215,6 +256,8 @@ struct IncludeReader {
     in_test_object: usize,
     /// A narrowing key or a non-literal pattern: the config adds nothing.
     refused: bool,
+    /// Enclosing calls: `true` for a config wrapper such as `defineConfig`.
+    calls: Vec<bool>,
 }
 
 impl<'a> oxc_ast_visit::Visit<'a> for IncludeReader {
@@ -233,6 +276,12 @@ impl<'a> oxc_ast_visit::Visit<'a> for IncludeReader {
         }
         let vitest_include = key == Some(VITEST_INCLUDE_KEY) && self.in_test_object > 0;
         if vitest_include || key == Some(JEST_MATCH_KEY) {
+            // Patterns handed to another call (`merge(base, { .. })`) are
+            // combined with a config this reader does not see.
+            if self.calls.iter().any(|wrapper| !wrapper) {
+                self.refused = true;
+                return;
+            }
             // A pattern list must be literal: a variable or a call could
             // hold anything.
             if !is_literal_pattern_list(&property.value) {
@@ -264,6 +313,35 @@ impl<'a> oxc_ast_visit::Visit<'a> for IncludeReader {
         self.in_test_object = saved;
     }
 
+    fn visit_object_expression(&mut self, object: &ObjectExpression<'a>) {
+        // `{ ...base, test }`: the spread config may narrow what runs.
+        if object
+            .properties
+            .iter()
+            .any(|property| matches!(property, ObjectPropertyKind::SpreadProperty(_)))
+        {
+            self.refused = true;
+            return;
+        }
+        oxc_ast_visit::walk::walk_object_expression(self, object);
+    }
+
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        let name = match call.callee.get_inner_expression() {
+            Expression::Identifier(identifier) => Some(identifier.name.as_str()),
+            Expression::StaticMemberExpression(member) => Some(member.property.name.as_str()),
+            _ => None,
+        };
+        if name == Some("mergeConfig") {
+            self.refused = true;
+            return;
+        }
+        self.calls
+            .push(name.is_some_and(|name| CONFIG_WRAPPERS.contains(&name)));
+        oxc_ast_visit::walk::walk_call_expression(self, call);
+        self.calls.pop();
+    }
+
     fn visit_string_literal(&mut self, literal: &StringLiteral<'a>) {
         if self.in_patterns > 0 {
             self.raw
@@ -292,7 +370,6 @@ impl IncludeReader {
 /// when it has none). `None` when `dir` is not a literal or leaves the
 /// config directory.
 fn test_object_dir(value: &oxc_ast::ast::Expression<'_>) -> Option<String> {
-    use oxc_ast::ast::{Expression, ObjectPropertyKind};
     let Expression::ObjectExpression(object) = value.get_inner_expression() else {
         return Some(String::new());
     };
@@ -318,7 +395,7 @@ fn test_object_dir(value: &oxc_ast::ast::Expression<'_>) -> Option<String> {
 /// An array whose every element is a string literal or a template literal
 /// without substitutions.
 fn is_literal_pattern_list(value: &oxc_ast::ast::Expression<'_>) -> bool {
-    use oxc_ast::ast::{ArrayExpressionElement, Expression};
+    use oxc_ast::ast::ArrayExpressionElement;
     let Expression::ArrayExpression(array) = value.get_inner_expression() else {
         return false;
     };
