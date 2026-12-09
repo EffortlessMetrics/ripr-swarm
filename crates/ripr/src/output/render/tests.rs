@@ -865,6 +865,12 @@ fn happy_path_passes() {
 
 use super::REPO_RIPR_BADGE_SOURCE_REPORT;
 use super::attach_repo_badge_projection;
+
+/// A root that does not exist, so the repo badge finds no preview-language
+/// files (#18309) and these projection tests keep their Rust-only meaning.
+fn no_preview_root() -> &'static Path {
+    Path::new("/nonexistent-ripr-badge-root-18309")
+}
 use super::render_native_badge_with_persisted_source_report;
 use crate::output::badge;
 
@@ -888,6 +894,7 @@ fn repo_badge_projects_limited_when_the_seam_cap_truncates_the_scan() -> Result<
         &mut summary,
         Some(&limit),
         Some(REPO_RIPR_BADGE_SOURCE_REPORT),
+        no_preview_root(),
     );
     let projection = summary
         .projection
@@ -942,7 +949,12 @@ fn repo_badge_full_scan_projection_carries_no_seam_limit_warning() -> Result<(),
         &classified,
         badge::BadgePolicy::default(),
     );
-    attach_repo_badge_projection(&mut summary, None, Some(REPO_RIPR_BADGE_SOURCE_REPORT));
+    attach_repo_badge_projection(
+        &mut summary,
+        None,
+        Some(REPO_RIPR_BADGE_SOURCE_REPORT),
+        no_preview_root(),
+    );
     assert!(
         summary.warnings.is_empty(),
         "uncapped badge must not invent a seam-limit repair route: {:?}",
@@ -1063,8 +1075,9 @@ fn repo_badge_seam_cap_warning_stays_singular_on_persist_retry() -> Result<(), S
         &mut summary,
         Some(&limit),
         Some(REPO_RIPR_BADGE_SOURCE_REPORT),
+        no_preview_root(),
     );
-    attach_repo_badge_projection(&mut summary, Some(&limit), None);
+    attach_repo_badge_projection(&mut summary, Some(&limit), None, no_preview_root());
     assert_eq!(summary.warnings.len(), 1, "{:?}", summary.warnings);
     Ok(())
 }
@@ -1123,7 +1136,7 @@ fn persisted_source_report_helper_degrades_on_write_failure() -> Result<(), Stri
         &blocker,
         "reports/repo-ripr-badge.json",
         |summary, source| {
-            attach_repo_badge_projection(summary, None, source);
+            attach_repo_badge_projection(summary, None, source, no_preview_root());
         },
     );
 

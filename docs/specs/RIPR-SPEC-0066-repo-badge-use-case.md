@@ -270,6 +270,16 @@ artifact — never a silent green.
 - Badge: `ripr: limited`. `limited_reason` carries the category and
   repair route. No count is rendered.
 
+### Diff-first preview languages only (#18309)
+
+- Source: repo root whose only analyzable source is Python, TypeScript or
+  JavaScript; repo mode emits no seams for them (`analyzed_seams = 0`).
+- Badge: `ripr: limited`, `run_status = "limited_diff_first_preview"`,
+  `limited_reason` names the language and the diff-first route, and
+  `preview_skipped` lists the language. Never `0 actionable`. A mixed root
+  that holds Rust source keeps the Rust verdict (even with zero analyzed
+  seams) and lists the skipped language in `preview_skipped`.
+
 ### Stale endpoint
 
 - Source: committed `badges/ripr.json` older than the configured
