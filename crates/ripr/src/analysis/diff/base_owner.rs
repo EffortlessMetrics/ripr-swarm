@@ -2299,8 +2299,15 @@ fn is_cfg_attr(attr: &ast::Attr) -> bool {
 
 /// Conditional attributes that cannot remove, rename or redefine an item, a
 /// path or a value: lint levels, docs, `no_std` and code-generation hints.
-/// `derive`, `path`, `cfg`, macros and anything unlisted still gate.
-const NON_GATING_CFG_ATTR_ATTRIBUTES: [&str; 12] = [
+/// `derive`, `path`, `cfg`, macros and anything unlisted still gate
+/// (`track_caller` too: it changes the `Location::caller()` a test reads).
+///
+/// This is an allowlist over the parsed payload. owner_pin's
+/// `has_cfg_that_may_drop` reads the same attribute as a text denylist
+/// (`cfg`, `cfg_attr`, `path`) because it asks only whether the owner may be
+/// dropped; base-owner identity also refuses a redefined item (`derive`), so
+/// it stays the stricter reader.
+const NON_GATING_CFG_ATTR_ATTRIBUTES: [&str; 11] = [
     "no_std",
     "doc",
     "allow",
@@ -2312,7 +2319,6 @@ const NON_GATING_CFG_ATTR_ATTRIBUTES: [&str; 12] = [
     "must_use",
     "inline",
     "cold",
-    "track_caller",
 ];
 
 /// #15274: whether a `cfg_attr(predicate, attr, ..)` applies only

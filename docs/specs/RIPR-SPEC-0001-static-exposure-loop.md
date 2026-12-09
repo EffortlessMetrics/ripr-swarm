@@ -262,7 +262,7 @@ twin, or a function that no build compiles, never reads `exposed`,
 changed body. Throughout, a `cfg_attr` counts only when it may change code:
 one whose conditional attributes are all plain lint levels (`allow`, `warn`,
 `deny`, `forbid`, `expect`), `doc`, `no_std`, `deprecated`, `must_use`,
-`inline`, `cold` or `track_caller` is no gate, so a crate root's
+`inline` or `cold` is no gate, so a crate root's
 `#![cfg_attr(not(feature = "std"), no_std)]` keeps its functions comparable
 (#15274). A `cfg`, `derive`, `path`, nested `cfg_attr`, path-qualified or
 unlisted attribute, or a raw `r#cfg_attr` still gates. The

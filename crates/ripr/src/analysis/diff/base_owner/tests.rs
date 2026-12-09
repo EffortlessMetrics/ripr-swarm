@@ -649,6 +649,12 @@ fn a_cfg_attr_of_only_lints_docs_or_no_std_does_not_gate() -> Result<(), String>
         ("#![cfg_attr(test, path = \"x.rs\")]", true),
         ("#![cfg_attr(test, cfg_attr(unix, cfg(any())))]", true),
         ("#![cfg_attr(test, clippy::allow(dead_code))]", true),
+        // Every conditional attribute must be listed.
+        ("#![cfg_attr(test, allow(dead_code), track_caller)]", true),
+        ("#![cfg_attr(test, unsafe(no_mangle))]", true),
+        // An outer `cfg_attr` on the function reads the same way.
+        ("#[cfg_attr(test, inline)]", false),
+        ("#[cfg_attr(test, allow(dead_code), derive(Debug))]", true),
     ] {
         let (old, new) = (file(attribute, "true"), file(attribute, "false"));
         let base = verify(&old, &new, "ready", "false")?.ok_or("identity refused")?;
