@@ -2,7 +2,7 @@ use std::ops::{ControlFlow, Range};
 use tree_sitter::{Node, ParseOptions, Parser};
 
 // The byte cap applies before entering C. Node and region caps bound the
-// projection after parsing. No tree or node crosses the module boundary.
+// projection after parsing. The syntax tree stays within the private Go adapter.
 pub(super) const MAX_BYTES: usize = 1024 * 1024;
 pub(super) const MAX_NODES: usize = 100_000;
 pub(super) const MAX_REGIONS: usize = 256;
@@ -18,7 +18,7 @@ pub(super) enum Outcome {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum Limit {
+pub(crate) enum Limit {
     SourceBytes,
     TreeNodes,
     Regions,
@@ -26,11 +26,10 @@ pub(super) enum Limit {
     ParserUnavailable,
 }
 
-fn with_root<T>(
+pub(super) fn bounded_tree(
     source: &str,
-    cancelled: &impl Fn() -> bool,
-    project: impl FnOnce(Node<'_>) -> T,
-) -> Result<T, Limit> {
+    cancelled: impl Fn() -> bool,
+) -> Result<tree_sitter::Tree, Limit> {
     if source.len() > MAX_BYTES {
         return Err(Limit::SourceBytes);
     }
@@ -68,15 +67,15 @@ fn with_root<T>(
     if root.descendant_count() > MAX_NODES {
         return Err(Limit::TreeNodes);
     }
-    Ok(project(root))
+    Ok(tree)
 }
 
 pub(super) fn parse(source: &str, cancelled: impl Fn() -> bool) -> Outcome {
-    with_root(source, &cancelled, |root| syntax_outcome(root, &cancelled))
-        .unwrap_or_else(Outcome::Limited)
-}
-
-fn syntax_outcome(root: Node<'_>, cancelled: &impl Fn() -> bool) -> Outcome {
+    let tree = match bounded_tree(source, &cancelled) {
+        Ok(tree) => tree,
+        Err(limit) => return Outcome::Limited(limit),
+    };
+    let root = tree.root_node();
     if !root.has_error() {
         return Outcome::Complete;
     }
@@ -124,7 +123,8 @@ pub(super) fn file_header<'a>(
     source: &'a str,
     cancelled: &impl Fn() -> bool,
 ) -> Result<Option<FileHeader<'a>>, Limit> {
-    with_root(source, cancelled, |root| header_from_tree(root, source))
+    let tree = bounded_tree(source, cancelled)?;
+    Ok(header_from_tree(tree.root_node(), source))
 }
 
 fn header_from_tree<'a>(root: Node<'_>, source: &'a str) -> Option<FileHeader<'a>> {

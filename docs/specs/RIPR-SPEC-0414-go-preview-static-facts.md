@@ -45,6 +45,43 @@ Baseline analysis needs no Go toolchain. Optional toolchain enrichment
 (`go list -json -test -e`) is a separate bounded producer (#5554) and may add
 package facts only; it never upgrades a limitation to a pass by itself.
 
+### File-local lexical ownership (#6409)
+
+For a source snapshot, `ScopeFacts::owner_at` accepts an exact UTF-8 byte range
+and a lookup for the file's already-admitted import, package and predeclared
+names. The lookup receives the written name. For imports, `import_lookup` checks
+the file, captured source and project revision once and consults #6406's
+registered names. The import owner references the registry row by its exact
+ImportSpec range and path. A missing, conflicting or stale registration yields
+a typed limitation when the use needs import authority.
+A local owner identifies its declaration token, kind, containing block and
+first visible byte. Two type-switch clauses share the guard's declaration
+token and have distinct block spans. Sibling blocks cannot lend declarations
+to each other. Leaving a block restores the enclosing declaration or import.
+
+Local variables become visible after their declaration, including its
+initializer. A mixed short declaration reuses an existing variable from the
+same block. Method receivers, ordinary parameters and named results are visible
+in the function body. Type parameters have their own signature/type scope.
+A function or method stored in a variable retains the variable's owner through
+reassignment. Call-target and value-flow inference belong to separate work.
+
+Consumers receive a typed limitation for damaged syntax, conflicting owners,
+incomplete enclosing authority or a bare composite key whose field/index role
+depends on type information. An intact function beside a damaged function body
+keeps its lexical facts. Labels, comments, strings and selector members supply
+no lexical owner. Package aggregation uses the build-selected files and must
+propagate incomplete package declarations. A resolved-use cache key includes
+the scope schema version, exact source digest and the supplied file/package
+authority digest. This dormant contract grants no CLI, test, oracle or reach credit.
+
+Run the producer and its import-shadow, sibling-restoration, generic, dynamic
+binding, malformed-sibling and cache controls with:
+
+```bash
+cargo test --locked -p ripr --features lang-go --test go_lexical_scope
+```
+
 ### Soundness invariant
 
 Unresolved Go semantics are never a clean unreached gap. Build-context

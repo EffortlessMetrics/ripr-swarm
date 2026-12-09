@@ -22,7 +22,7 @@
 
 pub(crate) mod adapter;
 #[cfg(feature = "lang-go")]
-mod go;
+pub(crate) mod go;
 /// Construct an explicitly selected preview adapter when this binary includes it.
 #[cfg(feature = "go-identity-preview")]
 pub(crate) fn preview_adapter(
