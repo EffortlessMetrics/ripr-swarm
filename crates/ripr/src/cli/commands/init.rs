@@ -194,12 +194,9 @@ fn detected_preview_language_warning(root: &Path, plan: &[InitTarget]) -> Option
         return None;
     }
     let shown = output::path::human_path(root);
-    let enabled = std::iter::once("\"rust\"".to_string())
-        .chain(
-            crate::config::init_detected_preview_languages(root)
-                .iter()
-                .map(|language| format!("\"{}\"", language.as_str())),
-        )
+    let enabled = crate::config::init_enabled_languages(root)
+        .iter()
+        .map(|language| format!("\"{}\"", language.as_str()))
         .collect::<Vec<_>>()
         .join(", ");
     Some(format!(
