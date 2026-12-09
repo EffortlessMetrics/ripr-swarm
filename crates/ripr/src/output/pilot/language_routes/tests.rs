@@ -44,12 +44,14 @@ fn disabled_compiled_language_carries_shared_enable_remediation() {
 }
 
 #[test]
-fn selected_go_source_routes_to_syntax_only_check_without_rust_seams() {
+fn selected_go_source_routes_to_syntax_only_check_without_rust_seams() -> Result<(), &'static str> {
     let root = Path::new(".");
     let routes = PilotLanguageRoutes::from_discovered(root, false, &[], false, &[])
         .with_selected_go(root, 2)
         .with_unanalyzed(vec![("Java", 1)], false);
-    let (route, command) = routes.supported_headline_route().expect("enabled Go route");
+    let (route, command) = routes
+        .supported_headline_route()
+        .ok_or("missing enabled Go route")?;
     assert_eq!(route.language, "go");
     assert_eq!(route.file_count, 2);
     assert_eq!(
@@ -58,4 +60,5 @@ fn selected_go_source_routes_to_syntax_only_check_without_rust_seams() {
     );
     assert!(command.starts_with("ripr check --root "));
     assert_eq!(routes.unanalyzed, [("Java", 1)]);
+    Ok(())
 }

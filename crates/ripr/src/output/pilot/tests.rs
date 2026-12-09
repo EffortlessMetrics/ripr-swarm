@@ -3216,12 +3216,7 @@ fn pilot_language_routes_split_real_discovery_javascript_files() {
         )
         .routes
         .iter()
-        .map(|route| {
-            (
-                LanguageId::from_wire(route.language).unwrap(),
-                route.file_count,
-            )
-        })
+        .map(|route| (route.language, route.file_count))
         .collect::<Vec<_>>()
     };
 
@@ -3232,7 +3227,7 @@ fn pilot_language_routes_split_real_discovery_javascript_files() {
             (LanguageId::TypeScript, "web/c.cjs"),
             (LanguageId::TypeScript, "web/d.jsx"),
         ]),
-        vec![(LanguageId::JavaScript, 4)],
+        vec![("javascript", 4)],
         "a JS-only repository gets only the javascript route"
     );
     assert_eq!(
@@ -3242,12 +3237,12 @@ fn pilot_language_routes_split_real_discovery_javascript_files() {
             (LanguageId::TypeScript, "web/c.mts"),
             (LanguageId::TypeScript, "web/types.d.ts"),
         ]),
-        vec![(LanguageId::TypeScript, 3), (LanguageId::JavaScript, 1)],
+        vec![("typescript", 3), ("javascript", 1)],
         "a mixed repository keeps both routes with each file counted once"
     );
     assert_eq!(
         routes_of(&[(LanguageId::TypeScript, "web/b.ts")]),
-        vec![(LanguageId::TypeScript, 1)],
+        vec![("typescript", 1)],
         "a TypeScript-only repository is unchanged"
     );
 }
@@ -3295,28 +3290,25 @@ fn pilot_language_routes_state_follows_rust_seams_and_discovered_languages() {
     let summary = required
         .routes
         .iter()
-        .map(|route| {
-            (
-                LanguageId::from_wire(route.language).unwrap(),
-                route.file_count,
-                route.enabled,
-            )
-        })
+        .map(|route| (route.language, route.file_count, route.enabled))
         .collect::<Vec<_>>();
     assert_eq!(
         summary,
         vec![
-            (LanguageId::TypeScript, 2, typescript_available),
+            ("typescript", 2, typescript_available),
             // JavaScript runs through the TypeScript-family adapter.
-            (LanguageId::JavaScript, 1, typescript_available),
-            (LanguageId::Python, 1, false),
-            (LanguageId::Perl, 1, false),
+            ("javascript", 1, typescript_available),
+            ("python", 1, false),
+            ("perl", 1, false),
         ]
     );
-    for route in &required.routes[..2] {
+    for (route, expected_language) in required.routes[..2]
+        .iter()
+        .zip([LanguageId::TypeScript, LanguageId::JavaScript])
+    {
         if !typescript_available {
             let report = availability_report_for_detected(
-                LanguageId::from_wire(route.language).unwrap(),
+                expected_language,
                 route.file_count,
                 Some(&enabled),
                 false,
@@ -3328,9 +3320,7 @@ fn pilot_language_routes_state_follows_rust_seams_and_discovered_languages() {
             assert_unavailable(route, true);
             assert_eq!(
                 route.guidance,
-                LanguageId::from_wire(route.language)
-                    .unwrap()
-                    .unavailable_adapter_notice()
+                expected_language.unavailable_adapter_notice()
             );
             continue;
         }
