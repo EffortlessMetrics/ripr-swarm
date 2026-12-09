@@ -63,6 +63,8 @@ const MOCK: PythonOracleShape = PythonOracleShape::MockExpectation;
 const STRONG: OracleStrength = OracleStrength::Strong;
 const MEDIUM: OracleStrength = OracleStrength::Medium;
 const WEAK: OracleStrength = OracleStrength::Weak;
+const SMOKE: PythonOracleShape = PythonOracleShape::BroadSmokeAssertion;
+const SMOKE_STRENGTH: OracleStrength = OracleStrength::Smoke;
 
 fn family(family: ProbeFamily) -> PythonAssertionFocus {
     PythonAssertionFocus::for_family(family)
@@ -228,6 +230,30 @@ fn cases() -> Vec<Case> {
             body: "    with pytest.raises(ValueError):\n        f(-1)\n    assert f(2) == 4\n",
             inventory: vec![(EXC, WEAK), (EXACT, STRONG)],
             expected: Some("assert f(2) == 4"),
+            old_differs: false,
+        },
+        Case {
+            name: "predicate fallback with no raise at or after: an exception observer is withheld (#17974)",
+            focus: PythonAssertionFocus::for_change(
+                ProbeFamily::Predicate,
+                "    scaled = result * 3",
+                None,
+            )
+            .with_raise_reachability(Some("    scaled = result * 3\n    return scaled")),
+            body: "    with pytest.raises(TypeError, match=\"bad\"):\n        f(\"x\")\n    assert f(1)\n",
+            inventory: vec![(EXC, STRONG), (SMOKE, SMOKE_STRENGTH)],
+            expected: Some("assert f(1)"),
+            old_differs: true,
+        },
+        Case {
+            name: "predicate header whose body raises keeps the exception observer (#17974)",
+            focus: PythonAssertionFocus::for_change(ProbeFamily::Predicate, "    if x < 0:", None)
+                .with_raise_reachability(Some(
+                    "    if x < 0:\n        raise ValueError(\"neg\")\n    return x * 2",
+                )),
+            body: "    with pytest.raises(ValueError, match=\"neg\"):\n        f(-1)\n    assert f(1)\n",
+            inventory: vec![(EXC, STRONG), (SMOKE, SMOKE_STRENGTH)],
+            expected: Some("with pytest.raises(ValueError, match=\"neg\"):"),
             old_differs: false,
         },
         Case {

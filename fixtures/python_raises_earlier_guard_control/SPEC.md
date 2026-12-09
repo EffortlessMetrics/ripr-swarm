@@ -1,0 +1,12 @@
+# Fixture: python_raises_earlier_guard_control
+
+Spec: RIPR-SPEC-0224
+
+## Given
+
+The same owner and diff as `python_raises_earlier_guard`, but `test_ok` pins the value with
+`assert total(1, 2) == 9` (#17974).
+
+## Then
+
+The finding stays `exposed`: the exact-value assertion fails after the edit.

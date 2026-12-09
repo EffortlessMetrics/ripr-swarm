@@ -72,6 +72,12 @@ pub(super) struct PythonAssertionFocus {
     /// (`caplog_text::is_message_only_log_call_edit`, #15250). A value
     /// assertion on the owner's result cannot notice it, however exact.
     message_only_log_call: bool,
+    /// The change is a `Predicate`-family line (the family of guard headers and
+    /// of the fallback for every unrecognised line) with no `raise` or
+    /// `assert` at or after it in the owner (#17974). An exception observer
+    /// pins a raise that ends the call before the changed line runs, so it
+    /// cannot notice the edit.
+    no_raise_at_or_after: bool,
 }
 
 /// The field a `FieldConstruction` change writes, when the changed line names
@@ -108,7 +114,19 @@ impl PythonAssertionFocus {
             changed_field,
             error_handler_line,
             message_only_log_call,
+            no_raise_at_or_after: false,
         }
+    }
+
+    /// Withhold exception observers from a `Predicate`-family change when no
+    /// `raise` / `assert` statement sits at or after the changed line within
+    /// `owner_lines` (the owner's source lines from the changed line down). A
+    /// guard header whose body raises, or any later raise, keeps them
+    /// applicable. Without owner source the check abstains (#17974).
+    pub(super) fn with_raise_reachability(mut self, owner_lines_from_change: Option<&str>) -> Self {
+        self.no_raise_at_or_after = matches!(self.family, ProbeFamily::Predicate)
+            && owner_lines_from_change.is_some_and(|text| !text.lines().any(is_raising_statement));
+        self
     }
 
     #[cfg(test)]
@@ -118,6 +136,7 @@ impl PythonAssertionFocus {
             changed_field: None,
             error_handler_line: false,
             message_only_log_call: false,
+            no_raise_at_or_after: false,
         }
     }
 
@@ -139,6 +158,11 @@ impl PythonAssertionFocus {
         if self.message_only_log_call
             && !assertion.text.contains("caplog")
             && is_result_pin_shape(assertion.oracle_shape)
+        {
+            return false;
+        }
+        if self.no_raise_at_or_after
+            && assertion.oracle_shape == PythonOracleShape::ExceptionAssertion
         {
             return false;
         }
@@ -199,6 +223,12 @@ fn is_error_handler_line(line_text: &str) -> bool {
         || trimmed.starts_with("except:")
         || trimmed.starts_with("except* ")
         || trimmed.starts_with("finally:")
+}
+
+/// A statement that can end the call with an exception the test could pin.
+fn is_raising_statement(line: &str) -> bool {
+    let trimmed = line.trim_start();
+    trimmed == "raise" || trimmed.starts_with("raise ") || trimmed.starts_with("assert ")
 }
 
 fn changed_field(line_text: &str, old_line_text: Option<&str>) -> Option<PythonChangedField> {

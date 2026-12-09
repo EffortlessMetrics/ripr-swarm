@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: a `pytest.raises(E, match=...)` / `assertRaisesRegex` that pins an argument-guard raise earlier in the function no longer makes an edit to a later non-raising line (a plain assignment or a continuation line) read `exposed`. With no `raise` or `assert` at or after the changed line, an exception observer is not applicable, so the finding reads `weakly_exposed` unless another assertion pins the edit (#17974).

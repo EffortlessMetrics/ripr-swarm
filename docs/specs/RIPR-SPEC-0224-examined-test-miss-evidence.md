@@ -627,7 +627,11 @@ changed line, not its strongest assertion overall (#5572):
    exception assertion; an error path never takes a normal-value assertion or
    a mock expectation, except on a changed `try:`, `except` or `finally:` line,
    where the handler's result is observed by any assertion. Predicates and
-   effects admit every shape.
+   effects admit every shape, except that a predicate-family change (a guard
+   header, or the fallback for an unrecognised line such as a plain assignment
+   or a continuation line) with no `raise` or `assert` at or after the changed
+   line in its owner takes no exception assertion: a raise that ends the call
+   before the changed line runs cannot observe it (#17974).
 2. Rank an assertion on the changed sink first (for a field change whose
    changed attribute or dict key is known, a sibling-field assertion ranks
    last), then the strongest, then a family-preferred shape, then a whole

@@ -657,7 +657,12 @@ fn classify_change_for_owner_inner<'a>(
     // (#5572). Every consumer below — the public rows, sink alignment, the
     // error-path / boundary / changed-default gates and the `test_oracle`
     // evidence — reads that one selection.
-    let focus = PythonAssertionFocus::for_change(family.clone(), line_text, old_line_text);
+    let focus = PythonAssertionFocus::for_change(family.clone(), line_text, old_line_text)
+        .with_raise_reachability(
+            owner_source
+                .map(|source| owner_text_from_change(source, line, owner.end_line))
+                .as_deref(),
+        );
     let mut related_candidates = match related.as_deref_mut() {
         Some(memo) => memo.candidates(owner, all_tests),
         None => related_test_candidates(owner, all_tests),
@@ -3404,4 +3409,16 @@ fn agreed_phrase(agreed: &[bool]) -> &'static str {
         (false, true) => "false",
         _ => "true or both false",
     }
+}
+
+/// The owner's source lines from the changed line (1-based) through the
+/// owner's last line (#17974).
+fn owner_text_from_change(source: &str, line: usize, end_line: usize) -> String {
+    let take = end_line.saturating_sub(line).saturating_add(1);
+    source
+        .lines()
+        .skip(line.saturating_sub(1))
+        .take(take)
+        .collect::<Vec<_>>()
+        .join("\n")
 }

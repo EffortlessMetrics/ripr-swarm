@@ -1,0 +1,10 @@
+# An exception pin on an earlier guard does not observe a later non-raising line (#17974).
+[[extend]]
+id = "RIPR-SPEC-0224"
+tests = [
+  "crates/ripr/src/analysis/language/python/assertion_selection_tests.rs::family_relevant_assertion_selection_controls",
+]
+fixtures = [
+  "fixtures/python_raises_earlier_guard",
+  "fixtures/python_raises_earlier_guard_control",
+]
