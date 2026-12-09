@@ -2079,8 +2079,7 @@ fn recheck_refresh_reports_what_changed_since_the_previous_snapshot() -> Result<
 
     // Another base is a different subject, not a re-check.
     let other = mcp.tool("ripr_refresh", json!({ "base": "HEAD" }))?;
-    if other["attempt"]["state"] == "completed" {
-        assert_eq!(other["since_previous"]["comparable"], false, "{other}");
-    }
+    assert_eq!(other["attempt"]["state"], "completed", "{other}");
+    assert_eq!(other["since_previous"]["comparable"], false, "{other}");
     Ok(())
 }

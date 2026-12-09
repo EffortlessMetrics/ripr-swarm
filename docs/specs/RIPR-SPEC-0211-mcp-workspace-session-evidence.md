@@ -282,9 +282,10 @@ official SDK transport:
     id, base and source, `comparable` (false when the previous snapshot
     analyzed another base; a committed-then-worktree pair over one base is
     comparable, since the worktree capture adds saved edits to the same base
-    diff), `identical`, the ids added and removed, each class change and
-    related-test count change, the unchanged count and the unchanged items
-    that still carry a static limitation, each list capped at 20 beside an
+    diff; the base is compared as requested, so an omitted base and the same
+    branch named explicitly read as not comparable), `identical`, the ids added and removed, each class change and
+    related-test count change, the count of items that kept their class
+    (`unchanged`) and those that still carry a static limitation, each list capped at 20 beside an
     exact total, and a `note`. It compares static readings only and never
     states that a test fails or kills the change.
   - A zero-item empty-scope snapshot (`no_scope`,

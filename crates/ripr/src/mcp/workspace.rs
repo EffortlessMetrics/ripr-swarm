@@ -1110,7 +1110,12 @@ const SINCE_PREVIOUS_LIST_LIMIT: usize = 20;
 /// an unchanged verdict could not be told from an edit ripr never saw.
 /// Static facts only: it never says a test catches the change.
 fn since_previous(previous: &SnapshotDigest, current: &Snapshot) -> Value {
-    let now = SnapshotDigest::of(current);
+    since_previous_digests(previous, &SnapshotDigest::of(current))
+}
+
+/// The comparison itself, over two digests, so it is testable without
+/// building whole snapshots.
+fn since_previous_digests(previous: &SnapshotDigest, now: &SnapshotDigest) -> Value {
     let mut added = Vec::new();
     let mut removed = Vec::new();
     let mut class_changed = Vec::new();
@@ -1169,7 +1174,7 @@ fn since_previous(previous: &SnapshotDigest, current: &Snapshot) -> Value {
     } else if previous.snapshot_id == now.snapshot_id {
         "the snapshot is identical to the previous refresh: no item's evidence changed. Either the edit was outside what this refresh read (an untracked or unsaved file, or a committed-source refresh over a worktree edit; check requested_source and captured_source), or ripr read it and related no new test to the changed code"
     } else if !moved {
-        "no item changed class, appeared, disappeared or changed its related-test count; the evidence changed only in fields this summary does not compare (read an item with ripr_get_gap). An item with a static_limitation keeps its class while that limitation holds. ripr reads tests statically: this is not evidence that a test fails or passes"
+        "no item changed class, appeared, disappeared or changed its related-test count; the snapshot differs only in facts this summary does not compare, such as other item evidence, the capture source or the analyzed scope (read an item with ripr_get_gap). An item with a static_limitation keeps its class while that limitation holds. ripr reads tests statically: this is not evidence that a test fails or passes"
     } else if class_changed.is_empty() && added.is_empty() && removed.is_empty() {
         "no item changed class since the previous refresh. An item with a static_limitation keeps its class while that limitation holds, whatever a test does. ripr reads tests statically: this is not evidence that a test fails or passes"
     } else {

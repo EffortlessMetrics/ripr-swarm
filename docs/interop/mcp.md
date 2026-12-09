@@ -96,8 +96,11 @@ previous snapshot id, base and source, whether the two analyzed the same base
 (`comparable`; a committed refresh followed by a worktree one over the same
 base is the ordinary re-check), whether the new snapshot is `identical`, the canonical
 ids `added` and `removed`, each `class_changed` (`before`/`after`), each
-`related_tests_changed` count, how many items are `unchanged`, the unchanged
-items that still carry a `static_limitation`, and a `note`. Each list holds at
+`related_tests_changed` count, how many items kept their class (`unchanged`,
+which still counts an item whose related-test count changed), those
+unchanged-class items that still carry a `static_limitation`, and a `note`.
+`comparable` compares the requested base as spelled, so a default base and
+the same branch named explicitly read as not comparable. Each list holds at
 most 20 entries beside its exact `*_total`. It is the re-check signal after a
 test edit: an unchanged class with a static limitation is expected while that
 limitation holds, and an identical snapshot means no evidence changed. It

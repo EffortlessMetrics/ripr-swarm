@@ -4653,3 +4653,79 @@ fn worktree_custody_fails_closed_on_missing_findings_or_unobserved_head() -> Res
     assert!(reason.contains("src/lib.rs"), "{reason}");
     Ok(())
 }
+
+/// #18063: the re-check comparison names added, removed, class-changed and
+/// related-test-count-changed items, counts the rest as unchanged, lists the
+/// unchanged items that still carry a static limitation, caps each list at
+/// 20 beside an exact total, and reads another base as not comparable.
+#[test]
+fn since_previous_names_each_kind_of_movement_and_caps_lists() -> Result<(), String> {
+    let item = |class: &str, related: Option<u64>, limit: Option<&str>| ItemDigest {
+        class: class.to_string(),
+        related_tests_total: related,
+        static_limitation: limit.map(str::to_string),
+    };
+    let digest = |id: &str, base: Option<&str>, items: Vec<(String, ItemDigest)>| SnapshotDigest {
+        snapshot_id: id.to_string(),
+        base: base.map(str::to_string),
+        source: RefreshSource::Committed,
+        items: items.into_iter().collect(),
+    };
+    let before = vec![
+        ("gone".to_string(), item("weakly_exposed", Some(1), None)),
+        ("moved".to_string(), item("weakly_exposed", Some(1), None)),
+        (
+            "more_tests".to_string(),
+            item("weakly_exposed", Some(1), None),
+        ),
+        (
+            "limited".to_string(),
+            item("static_unknown", None, Some("lim")),
+        ),
+    ];
+    let mut after = vec![
+        ("moved".to_string(), item("exposed", Some(2), None)),
+        (
+            "more_tests".to_string(),
+            item("weakly_exposed", Some(3), None),
+        ),
+        (
+            "limited".to_string(),
+            item("static_unknown", None, Some("lim")),
+        ),
+    ];
+    for n in 0..25 {
+        after.push((format!("new_{n:02}"), item("weakly_exposed", Some(0), None)));
+    }
+    let previous = digest("a", None, before);
+    let now = digest("b", None, after);
+    let delta = since_previous_digests(&previous, &now);
+    assert_eq!(delta["comparable"], true, "{delta}");
+    assert_eq!(delta["identical"], false, "{delta}");
+    assert_eq!(delta["added_total"], 25, "{delta}");
+    assert_eq!(delta["added"].as_array().map(Vec::len), Some(20), "{delta}");
+    assert_eq!(delta["removed"], json!(["gone"]), "{delta}");
+    assert_eq!(
+        delta["class_changed"],
+        json!([{ "canonical_id": "moved", "before": "weakly_exposed", "after": "exposed" }]),
+        "{delta}"
+    );
+    assert_eq!(delta["related_tests_changed_total"], 2, "{delta}");
+    assert_eq!(delta["unchanged"], 2, "{delta}");
+    assert_eq!(
+        delta["unchanged_with_static_limitation"],
+        json!([{ "canonical_id": "limited", "static_limitation": "lim" }]),
+        "{delta}"
+    );
+    let other_base = digest("c", Some("HEAD"), Vec::new());
+    let cross = since_previous_digests(&previous, &other_base);
+    assert_eq!(cross["comparable"], false, "{cross}");
+    assert!(
+        cross["note"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("different base"),
+        "{cross}"
+    );
+    Ok(())
+}
