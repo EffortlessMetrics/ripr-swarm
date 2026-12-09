@@ -3101,7 +3101,8 @@ The evidence-first fields are additive in schema `0.2`:
   the source a `base_deleted` or `moved_or_renamed` finding is about, read
   from the diff's removed line. It is emitted directly before
   `source_currentness` and only when the producer named exactly one removed
-  line: Rust omits it when two removed lines of one run have the same text,
+  line: Rust names identical-text removed lines of one run by hunk position
+  (#18014) and omits it only when the position does not determine the pairing,
   and no `candidate_current` finding carries it. `probe.line` is unchanged
   and stays the current-file position, because editor, SARIF and `--at`
   consumers need a line that exists in the candidate. `probe.file` is the

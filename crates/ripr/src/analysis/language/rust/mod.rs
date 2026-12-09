@@ -3688,7 +3688,44 @@ impl RustAdapter {
         cancellation::checkpoint()?;
 
         {
-            for ((changed, seeded), classified) in seeded_probes.into_iter().zip(classified) {
+            // #18014: identical-text removed lines of one run are named by
+            // probe order, per file/family/coordinate/text group.
+            let mut twin_totals: BTreeMap<(PathBuf, String, usize, String), usize> =
+                BTreeMap::new();
+            let twin_key = |changed: &ChangedFile, seeded: &analysis_probes::SeededProbe| {
+                let probe = &seeded.probe;
+                match (&probe.after, &probe.before) {
+                    (None, Some(before)) => Some((
+                        changed.path.clone(),
+                        probe.family.as_str().to_string(),
+                        probe.location.line,
+                        before.trim().to_string(),
+                    )),
+                    _ => None,
+                }
+            };
+            for (changed, seeded) in &seeded_probes {
+                if let Some(key) = twin_key(changed, seeded) {
+                    *twin_totals.entry(key).or_default() += 1;
+                }
+            }
+            let mut twin_ranks: BTreeMap<(PathBuf, String, usize, String), usize> = BTreeMap::new();
+            let positions: Vec<(usize, usize)> = seeded_probes
+                .iter()
+                .map(|(changed, seeded)| match twin_key(changed, seeded) {
+                    Some(key) => {
+                        let total = twin_totals.get(&key).copied().unwrap_or(1);
+                        let rank = twin_ranks.entry(key).or_default();
+                        let at = *rank;
+                        *rank += 1;
+                        (at, total)
+                    }
+                    None => (0, 1),
+                })
+                .collect();
+            for (((changed, seeded), classified), (rank, twins)) in
+                seeded_probes.into_iter().zip(classified).zip(positions)
+            {
                 let (mut finding, pre_cap_syntax_only) = match classified {
                     ClassifiedProbe::Classified(finding) => *finding,
                     ClassifiedProbe::Dropped => {
@@ -3711,8 +3748,12 @@ impl RustAdapter {
                                 changed,
                                 &seeded.probe,
                             );
-                        finding.base_line =
-                            analysis_probes::resolve_probe_base_line(changed, &seeded.probe);
+                        finding.base_line = analysis_probes::resolve_probe_base_line(
+                            changed,
+                            &seeded.probe,
+                            rank,
+                            twins,
+                        );
                         panicked_files.insert(changed.path.clone());
                         push_retained_finding(&mut findings, finding);
                         continue;
@@ -3728,7 +3769,8 @@ impl RustAdapter {
                 finding.source_currentness =
                     analysis_probes::resolve_probe_source_currentness(changed, &probe);
                 // #15335: the old-file line of a removed line, read from the diff.
-                finding.base_line = analysis_probes::resolve_probe_base_line(changed, &probe);
+                finding.base_line =
+                    analysis_probes::resolve_probe_base_line(changed, &probe, rank, twins);
                 // `language_status` is omitted for Rust per RIPR-SPEC-0026.
                 // RIPR-SPEC-0114: when the direct-call classifier finds no related
                 // test (no_static_path + empty related_tests), run the bounded

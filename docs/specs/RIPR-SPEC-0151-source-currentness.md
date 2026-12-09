@@ -74,8 +74,11 @@ removed source (#15335). The location coordinate above is shared by every
 line of one removed run, so it cannot tell two removed statements apart;
 `base_line` can. Rust reads it from the diff: the removed line at the probe's
 coordinate whose trimmed text is the probe's `before`. When two removed lines
-of one run have the same text the probe cannot be matched to one of them and
-`base_line` is absent, never guessed. Python and TypeScript deleted-line
+of one run have the same text, the probes of one family are produced in
+removed-line order, so the nth identical-text probe takes the nth identical
+removed line (#18014), but only when the count of those probes equals the
+count of identical removed lines; otherwise the position does not determine
+the pairing and `base_line` is absent, never guessed. Python and TypeScript deleted-line
 records set it from the removed line they were built from. A
 `candidate_current` finding never carries it. `base_line` counts lines in the
 base revision of the file. The finding's path is always the candidate path,
@@ -142,8 +145,11 @@ the location coordinate, which names a line that exists in the candidate.
   different `base_line` values, each the statement's old-file line.
 - Reject: a `base_line` on a `candidate_current` finding, or on a Rust
   removed line that shares its text with another line of the same removed
-  run. Python and TypeScript build one record per removed line, so identical
-  removed lines there each keep their own `base_line`.
+  run when the probe count does not match the identical-line count (position
+  does not determine the pairing). Identical removed lines whose probe count
+  matches each take their own `base_line` by position (#18014). Python and
+  TypeScript build one record per removed line, so identical removed lines
+  there each keep their own `base_line`.
 
 ## Test Mapping
 
@@ -161,9 +167,13 @@ the changed-file count includes only files the diff adds a line to. The
 re-blessed golden corpus (176 fixtures) carries the field on every
 finding with no other behavioral delta.
 
-`removed_probe_base_line_is_the_old_file_line` and
-`base_line_is_withheld_when_it_cannot_be_singled_out` in the same module pin
-the Rust `base_line` rule. `crates/ripr/tests/cli_smoke/removed_base_line.rs`
+`removed_probe_base_line_is_the_old_file_line`,
+`base_line_is_withheld_when_it_cannot_be_singled_out` and
+`identical_removed_lines_are_named_by_position_only_when_it_determines_them`
+in the same module pin the Rust `base_line` rule, and
+`rust_identical_removed_statements_name_their_own_old_lines` and
+`rust_identical_removed_lines_each_report_their_own_old_line` pin the
+identical-text pairing through the binary. `crates/ripr/tests/cli_smoke/removed_base_line.rs`
 drives the real binary over a two-statement removal in Rust, Python and
 TypeScript and reads `base_line` from check JSON, the human rows and the
 `--format human-full` `source:` line.
