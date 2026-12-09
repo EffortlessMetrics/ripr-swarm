@@ -12,3 +12,14 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — match_arm_let_bound_tuple_return_selected (2)
+
+Reason:
+RIPR-SPEC-0229: base-side location wording from main
+
+Command:
+`cargo xtask goldens bless match_arm_let_bound_tuple_return_selected --reason "..."`
+
+Updated:
+- `expected/human.txt`

@@ -50,7 +50,7 @@ Write a test for it:
 Hidden:
   2 finding(s) omitted: 1 lower-priority, 1 base-side evidence (not candidate edit targets).
     - ./src/lib.rs:3 (exposed, lower-priority candidate); kind: match_arm; reason: Strong oracle found: exact value or pattern assertion
-    - ./src/lib.rs:3 (exposed, base-side); kind: match_arm; reason: same as above
+    - ./src/lib.rs (old line 3) (exposed, base-side); kind: match_arm; reason: same as above
   Hidden classes:
     exposed = tests appear to notice the change
   Full evidence: rerun with --format human-full
