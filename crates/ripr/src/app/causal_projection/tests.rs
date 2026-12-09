@@ -211,28 +211,67 @@ fn run_without_a_resolved_subject_applies_no_artifact() -> Result<(), String> {
     let load = CausalDeltaArtifact::load(&root, None);
     let (projection, notice) = CausalDeltaArtifact::load_optional(&root, None);
     fs::remove_dir_all(&root).map_err(|error| format!("remove fixture: {error}"))?;
-    expect_not_applicable(load?, &["no resolved head commit"])?;
+    expect_not_applicable(load?, &["could not be resolved"])?;
     if projection.is_some() || notice.is_none() {
         return Err("load_optional must disclose, not apply, an unbound artifact".to_string());
     }
     Ok(())
 }
 
-/// Positive control for the subject probe: a real checkout resolves its HEAD
-/// and the base revision it names; a directory outside any checkout does not.
+/// Positive control for the subject probe: a fresh checkout resolves its HEAD
+/// and the base revision it names; an unknown revision leaves the subject
+/// unknown, and so does a directory outside any checkout.
 #[test]
 fn subject_resolution_reads_the_checkout() -> Result<(), String> {
-    let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let head = CausalDeltaSubject::checkout_head(repo).ok_or("checkout HEAD must resolve")?;
+    let repo = std::env::temp_dir().join(format!(
+        "ripr-causal-subject-{}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|error| format!("clock before epoch: {error}"))?
+            .as_nanos()
+    ));
+    fs::create_dir_all(&repo).map_err(|error| format!("create fixture: {error}"))?;
+    let outside = CausalDeltaSubject::checkout_head(&repo);
+    let git = |args: &[&str]| -> Result<(), String> {
+        let status = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_AUTHOR_NAME", "ripr")
+            .env("GIT_AUTHOR_EMAIL", "ripr@example.invalid")
+            .env("GIT_COMMITTER_NAME", "ripr")
+            .env("GIT_COMMITTER_EMAIL", "ripr@example.invalid")
+            .output()
+            .map_err(|error| format!("spawn git {args:?}: {error}"))?;
+        if status.status.success() {
+            Ok(())
+        } else {
+            Err(format!("git {args:?} failed"))
+        }
+    };
+    git(&["init", "--quiet"])?;
+    git(&["commit", "--quiet", "--allow-empty", "-m", "fixture"])?;
+    let head = CausalDeltaSubject::checkout_head(&repo);
+    let resolved = CausalDeltaSubject::resolve(&repo, "HEAD", "HEAD");
+    let unresolved = CausalDeltaSubject::resolve(&repo, "refs/heads/ripr-no-such-branch", "HEAD");
+    fs::remove_dir_all(&repo).map_err(|error| format!("remove fixture: {error}"))?;
+
+    if outside.is_some() && !std::env::temp_dir().join(".git").exists() {
+        // A temp dir inside some other checkout would resolve that HEAD;
+        // only assert when the temp dir is not itself in a repository.
+        return Err(format!("a non-checkout must have no subject: {outside:?}"));
+    }
+    let head = head.ok_or("checkout HEAD must resolve")?;
     if head.base_commit.is_some() || head.head_commit.len() < 40 {
         return Err(format!("unexpected checkout subject: {head:?}"));
     }
-    let resolved =
-        CausalDeltaSubject::resolve(repo, "HEAD", "HEAD").ok_or("HEAD..HEAD must resolve")?;
+    let resolved = resolved.ok_or("HEAD..HEAD must resolve")?;
     if resolved.base_commit.as_deref() != Some(head.head_commit.as_str()) {
         return Err(format!("base must resolve to a commit: {resolved:?}"));
     }
-    if CausalDeltaSubject::resolve(repo, "refs/heads/ripr-18061-no-such-branch", "HEAD").is_some() {
+    if unresolved.is_some() {
         return Err("an unresolved base must leave the subject unknown".to_string());
     }
     Ok(())

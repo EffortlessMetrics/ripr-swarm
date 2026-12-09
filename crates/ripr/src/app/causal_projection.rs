@@ -125,7 +125,7 @@ pub(crate) fn canonical_delta_subject_mismatch(
     let repair = "regenerate it for this head with the command that wrote it, or delete it";
     let Some(subject) = subject else {
         return Some(format!(
-            "{ignored}: it records {recorded}; this run has no resolved head commit to compare; {repair}"
+            "{ignored}: it records {recorded}; this run's own base/head commit could not be resolved; {repair}"
         ));
     };
     let head_matches = recorded_head == Some(subject.head_commit.as_str());

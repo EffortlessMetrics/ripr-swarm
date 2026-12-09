@@ -3443,6 +3443,70 @@ fn gate_ignores_a_canonical_delta_recorded_for_another_head() -> Result<(), Stri
     Ok(())
 }
 
+/// #18061: with a PR guidance receipt, the gate binds the canonical delta to
+/// the receipt's base and head, not the checkout. A delta whose base and head
+/// are swapped, whose base is older, or that only matches the checkout's HEAD
+/// is ignored; the delta recorded for exactly the receipt's pair loads.
+#[test]
+fn gate_binds_the_canonical_delta_to_the_guidance_receipt() -> Result<(), String> {
+    let dir = temp_dir("gate-receipt-subject")?;
+    let checkout_head = commit_checkout(&dir)?;
+    let base = "1111111111111111111111111111111111111111";
+    let head = "2222222222222222222222222222222222222222";
+    let guidance = serde_json::json!({
+        "run_receipt": {"base_sha": base, "head_sha": head}
+    });
+    let subject = causal_delta_subject(&dir, &guidance);
+    let plant = |recorded_base: &str, recorded_head: &str| -> Result<(), String> {
+        let path = dir.join("target/ripr/pr/canonical-delta.json");
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+        }
+        let value = serde_json::json!({
+            "schema_version": "0.1",
+            "base": {"commit": recorded_base},
+            "head": {"commit": recorded_head},
+            "coverage": {"ambiguous_items": 0, "unknown_items": 0},
+            "deltas": []
+        });
+        fs::write(&path, value.to_string()).map_err(|err| err.to_string())
+    };
+    let loads = |label: &str| -> Result<bool, String> {
+        match causal::CausalDeltaAuthority::load(&dir, subject.as_ref())? {
+            crate::app::causal_projection::CanonicalDeltaLoad::Loaded(_) => Ok(true),
+            crate::app::causal_projection::CanonicalDeltaLoad::NotApplicable(_) => Ok(false),
+            crate::app::causal_projection::CanonicalDeltaLoad::Absent => {
+                Err(format!("{label}: planted delta must be found"))
+            }
+        }
+    };
+    plant(base, head)?;
+    assert!(
+        loads("receipt pair")?,
+        "the receipt's own base/head must load"
+    );
+    plant(head, base)?;
+    assert!(!loads("swapped")?, "swapped base/head must not load");
+    plant("3333333333333333333333333333333333333333", head)?;
+    assert!(
+        !loads("older base")?,
+        "a delta against another base must not load"
+    );
+    plant(base, &checkout_head)?;
+    assert!(
+        !loads("checkout head")?,
+        "the receipt, not the checkout, names the gate's head"
+    );
+    // No receipt: the checkout's HEAD is the subject, with no base claim.
+    let fallback = causal_delta_subject(&dir, &Value::Null);
+    assert_eq!(
+        fallback,
+        crate::app::causal_projection::CausalDeltaSubject::checkout_head(&dir)
+    );
+    ignore_remove_dir_all(dir);
+    Ok(())
+}
+
 /// #2640: the `(expected: ...)` acknowledgement-label hint must be reachable
 /// for `gap_decision_ledger` blockers, not only for `comments`-source blockers.
 /// Without threading the labels into the gap-ledger arm, the hint was dead code
