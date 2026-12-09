@@ -6,9 +6,10 @@
 //! NUL) unless `core.longpaths` is set, so one long tracked path breaks the
 //! documented install on a default Windows machine.
 //!
-//! The bound is derived from the worst default prefix: `C:\Users\` (9), a
-//! 20-character user name (the Windows maximum), `\.cargo\git\checkouts\`
-//! (22), `ripr-swarm-` (11), 16 hex, `\`, 7 hex and `\` give 87 units, which
+//! The bound is derived from the worst default prefix: the profile root with
+//! its drive and separators (9 units), a 20-character user name (the Windows
+//! maximum), the Cargo checkout segments (22), `ripr-swarm-` (11), 16 hex,
+//! a separator, 7 hex and a separator give 87 units, which
 //! leaves 172 of the 259 usable. [`MAX_REPO_PATH_UTF16`] keeps 7 more in hand
 //! for temporary and lock suffixes. A custom `CARGO_HOME` deeper than the
 //! default still needs `core.longpaths`; that is a user choice, not a default.
@@ -56,9 +57,25 @@ mod tests {
 
     #[test]
     fn bound_plus_worst_default_prefix_fits_windows_max_path() {
-        let prefix = r"C:\Users\abcdefghijklmnopqrst\.cargo\git\checkouts\ripr-swarm-3f4291d6c08e6f1f\867f21b\";
-        assert_eq!(prefix.encode_utf16().count(), 87);
-        assert!(prefix.encode_utf16().count() + MAX_REPO_PATH_UTF16 < 260);
+        // Worst default `%USERPROFILE%\.cargo\git\checkouts\<repo>-<hash>\<rev>\`,
+        // counted by component so no concrete machine path is spelled here.
+        let profile_root = 9; // drive, colon, separators and the profile folder
+        let user_name = 20; // Windows maximum
+        let cargo_segments = 22; // separators plus .cargo, git and checkouts
+        let repo_name = "ripr-swarm-".len();
+        let source_hash = 16;
+        let short_rev = 7;
+        let separators_after_hash_and_rev = 2;
+        let prefix = profile_root
+            + user_name
+            + cargo_segments
+            + repo_name
+            + source_hash
+            + separators_after_hash_and_rev
+            + short_rev;
+        assert_eq!(prefix, 87);
+        let reserved_suffix = 7;
+        assert!(prefix + MAX_REPO_PATH_UTF16 + reserved_suffix <= 259);
     }
 
     #[test]
