@@ -646,8 +646,8 @@ fn base_ref_schema_pattern_matches_the_runtime_character_rejections() -> Result<
     );
     // The accepted control cases.
     assert!(!in_schema('d' as u32) && !in_schema('/' as u32));
-    assert!(validate_base_ref_value("develop").is_ok());
-    assert!(validate_base_ref_value("dev\u{200B}elop").is_err());
-    assert!(validate_base_ref_value("dev\u{0}elop").is_err());
+    validate_base_ref_value("develop")?;
+    assert!(validate_base_ref_value("dev\u{200B}elop").is_err_and(|m| !m.is_empty()));
+    assert!(validate_base_ref_value("dev\u{0}elop").is_err_and(|m| !m.is_empty()));
     Ok(())
 }

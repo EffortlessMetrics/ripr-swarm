@@ -346,10 +346,8 @@ fn doctor_json_does_not_carry_the_rejected_base_ref_value() -> Result<(), String
 fn advised_fetch_makes_the_configured_ref_resolve_in_a_single_branch_clone() -> Result<(), String> {
     // The remote has `develop` and `feature`; the clone tracks only `feature`.
     let remote = Repo::develop_trunk(None)?;
-    let clone_dir = std::env::temp_dir().join(format!(
-        "ripr-configured-base-clone-{}",
-        std::process::id()
-    ));
+    let clone_dir =
+        std::env::temp_dir().join(format!("ripr-configured-base-clone-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&clone_dir);
     let cloned = Command::new("git")
         .args(["clone", "-q", "--single-branch", "--branch", "feature"])
