@@ -140,3 +140,16 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — inline_test_fixture_text_no_probe (12)
+
+Reason:
+RIPR-SPEC-0147: #18055 evidence_only_change detail in plain wording
+
+Command:
+`cargo xtask goldens bless inline_test_fixture_text_no_probe --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

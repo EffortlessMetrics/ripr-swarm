@@ -52,7 +52,7 @@ pub(crate) fn evidence_only_limitation(
         .with_affected_items(paths.len() as u64)?
         .with_detail(
             format!(
-                "{} changed {} file(s) in scope {} ({}), so they seed no probe: {listed}",
+                "{} changed {} file(s) in scope {} ({}), so ripr checked no behavior in them: {listed}",
                 paths.len(),
                 wording.language,
                 wording.files_are,

@@ -203,3 +203,15 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — assertion_shaped_oracle_cfg_test (9)
+
+Reason:
+RIPR-SPEC-0147: #18055 evidence_only_change detail in plain wording
+
+Command:
+`cargo xtask goldens bless assertion_shaped_oracle_cfg_test --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
