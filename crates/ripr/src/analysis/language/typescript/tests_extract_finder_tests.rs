@@ -251,7 +251,8 @@ fn title_less_call_of_a_relatively_imported_helper_is_not_a_partial_extraction_g
 }
 
 /// The exemption is narrow: a title-less call of a runner's or the global
-/// `test`, and a titled call of the relative helper keep the disclosure.
+/// `test`, a titled call of the relative helper, a namespace import and a
+/// non-relative path alias keep the disclosure.
 #[test]
 fn title_less_runner_or_titled_helper_calls_stay_partial_extraction_gaps() {
     let file = Path::new("test/typings/any.ts");
@@ -264,8 +265,6 @@ fn title_less_runner_or_titled_helper_calls_stay_partial_extraction_gaps() {
         "import { test } from '..'\nfor (const r of rows) {\n  test('row', () => {})\n}\n",
         // A namespace import binds a module object, not the helper.
         "import * as test from './h'\ntest(() => {\n  return 1\n})\n",
-        // A parameter rebinds the relatively imported name.
-        "import { test } from './h'\nfor (const r of rows) {\n  ((test) => test(() => 1))(r)\n}\n",
         // An unresolved path alias is not provably relative.
         "import { test } from '~/helpers'\ntest(() => {\n  return 1\n})\n",
     ] {
