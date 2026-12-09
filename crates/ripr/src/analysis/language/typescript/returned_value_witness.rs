@@ -38,12 +38,12 @@ fn strict_primitive_equality(assertion: &TypeScriptAssertion) -> bool {
     ) || assertion.compares_reference_identity
 }
 
-/// Whether some strict exact assertion of an oracle-eligible related test
-/// reads the whole result of an owner call whose literal arguments make the
+/// Assertions of an oracle-eligible related test that strictly compare
+/// the whole result of an owner call whose literal arguments make the
 /// changed one-line `return` evaluate to a different value before and after
 /// the edit, with the expected literal equal to exactly one of the two, so
 /// the assertion passes on one version and fails on the other. An unparsed
-/// predicate may use any proven import. A returned-value observation here
+/// predicate may use any resolved import. A returned-value observation here
 /// requires a call through an authenticated renamed default property.
 #[allow(
     clippy::too_many_arguments,
