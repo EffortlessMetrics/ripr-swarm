@@ -1,5 +1,5 @@
 use super::*;
-use crate::analysis::syntax::parse_clean_source_file;
+use crate::analysis::syntax::{parse_clean_source_file, unraw_identifier};
 use crate::analysis::test_grip_evidence::owner_result_binding::ParsedTestFile;
 use crate::analysis::test_grip_evidence::shared_grips::SharedGrips;
 use crate::analysis::value_resolution::{FileValueScan, ValueEnvFacts};
@@ -310,7 +310,9 @@ fn context_build_phase<T>(name: &str, work: impl FnOnce() -> T) -> T {
 fn count_functions_by_name(index: &RustIndex) -> BTreeMap<String, usize> {
     let mut counts = BTreeMap::new();
     for function in index.functions().iter() {
-        *counts.entry(function.name.clone()).or_default() += 1;
+        *counts
+            .entry(unraw_identifier(&function.name).to_owned())
+            .or_default() += 1;
     }
     counts
 }
@@ -363,7 +365,10 @@ impl<'a> CompactGripContext<'a> {
         if name.is_empty() {
             0
         } else {
-            self.function_name_counts.get(name).copied().unwrap_or(0)
+            self.function_name_counts
+                .get(unraw_identifier(name))
+                .copied()
+                .unwrap_or(0)
         }
     }
 

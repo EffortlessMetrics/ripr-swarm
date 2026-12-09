@@ -386,7 +386,7 @@ fn function_name_counts_match_independent_full_scan() -> Result<(), String> {
         .summarize_file(&PathBuf::from("src/a.rs"), "fn dup() -> i32 { 1 }\n")?;
     let fact_b = RaRustSyntaxAdapter.summarize_file(
         &PathBuf::from("src/b.rs"),
-        "fn dup() -> i32 { 2 }\nfn solo() -> i32 { 3 }\n",
+        "fn r#dup() -> i32 { 2 }\nfn solo() -> i32 { 3 }\n",
     )?;
     let mut index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
         tests: [fact_a.tests.clone(), fact_b.tests.clone()].concat(),
@@ -400,7 +400,9 @@ fn function_name_counts_match_independent_full_scan() -> Result<(), String> {
         let expected = index
             .functions()
             .iter()
-            .filter(|candidate| candidate.name == function.name)
+            .filter(|candidate| {
+                candidate.name.trim_start_matches("r#") == function.name.trim_start_matches("r#")
+            })
             .count();
         let actual = context.function_name_count(&function.name);
         if actual != expected {
