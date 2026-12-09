@@ -596,6 +596,8 @@ fn generated_config_reads_lib_and_dunder_tests_beside_a_rust_crate() -> Result<(
         let root = temp_root(&format!("ts-{dir}-beside-cargo"))?;
         write_nested(&root.join("Cargo.toml"), "[package]\nname = \"m\"\n")?;
         write_nested(&root.join(dir).join("pricing.ts"), "export const p = 1;\n")?;
+        // Premise: no-config marker detection does not read this layout.
+        assert!(!crate::config::detect_typescript_project(&root), "{dir}");
         let body = generated_init_config_for_root(&root);
         let parsed = crate::config::parse_config_diagnostic(&body)
             .map_err(|err| format!("generated config must parse: {err:?}"))?;
