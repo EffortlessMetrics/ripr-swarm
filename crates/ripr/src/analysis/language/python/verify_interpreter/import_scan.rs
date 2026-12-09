@@ -199,13 +199,48 @@ fn read_from(tokens: &[Tok], mut at: usize, facts: &mut ImportFacts) -> usize {
             if let Some(head) = module.split('.').next().filter(|head| !head.is_empty()) {
                 facts.heads.push(head.to_string());
             }
-            facts.module_paths.push(module);
+            facts.module_paths.push(module.clone());
+            while let Some(token) = tokens.get(at) {
+                if matches!(token, Tok::Import) {
+                    at = read_from_import_names(tokens, at + 1, &module, facts);
+                    break;
+                }
+                at += 1;
+                if matches!(token, Tok::Newline | Tok::Semi) {
+                    break;
+                }
+            }
+            return at;
         }
     }
     while let Some(token) = tokens.get(at) {
         at += 1;
         if matches!(token, Tok::Import | Tok::Newline | Tok::Semi) {
             break;
+        }
+    }
+    at
+}
+
+/// `from <module> import <name>`: each imported top-level name may name a
+/// submodule (`from tests import helpers` → `tests/helpers.py`).
+fn read_from_import_names(
+    tokens: &[Tok],
+    mut at: usize,
+    module: &str,
+    facts: &mut ImportFacts,
+) -> usize {
+    while let Some(token) = tokens.get(at) {
+        match token {
+            Tok::Name { name } => {
+                facts.module_paths.push(format!("{module}.{name}"));
+                at += 1;
+            }
+            Tok::Star => at += 1,
+            Tok::Comma => at += 1,
+            Tok::As => at += 2,
+            Tok::Newline | Tok::Semi => break,
+            _ => at += 1,
         }
     }
     at

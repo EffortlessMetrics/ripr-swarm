@@ -150,6 +150,25 @@ fn helper_importing_only_through_src_reads_high_when_conftest_loads_helper() -> 
 }
 
 #[test]
+fn package_import_of_helper_submodule_with_bare_import_keeps_medium() -> Result<(), String> {
+    let (_guard, root) = materialize(&[
+        ("tests/conftest.py", PATH_SETUP),
+        ("tests/__init__.py", ""),
+        ("tests/helpers.py", "from acme.price import discount\n"),
+        (
+            "tests/test_price.py",
+            &format!("from tests import helpers{TEST_BODY}"),
+        ),
+    ])?;
+    assert_eq!(
+        confidence(&root)?,
+        "medium",
+        "from tests import helpers must follow tests/helpers.py"
+    );
+    Ok(())
+}
+
+#[test]
 fn helper_importing_bare_package_keeps_medium() -> Result<(), String> {
     let (_guard, root) = materialize(&[
         ("tests/conftest.py", PATH_SETUP),
