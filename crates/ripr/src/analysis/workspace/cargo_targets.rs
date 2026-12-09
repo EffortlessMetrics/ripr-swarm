@@ -663,12 +663,11 @@ impl ManifestInventory {
             self.lookup_in(workspace_root, registration_target, |inventory| {
                 &inventory.tests
             });
-        if matches!(lookup, InventoryLookup::Missing) {
-            if let Some((path, owners)) =
+        if matches!(lookup, InventoryLookup::Missing)
+            && let Some((path, owners)) =
                 self.lookup_committed_name_only_test(workspace_root, registration_target)
-            {
-                return (Some(path), InventoryLookup::Present(owners));
-            }
+        {
+            return (Some(path), InventoryLookup::Present(owners));
         }
         (explicit_path, lookup)
     }
@@ -682,9 +681,7 @@ impl ManifestInventory {
         workspace_root: &Path,
         registration_target: &Path,
     ) -> Option<(PathBuf, Vec<MetadataTestOwner>)> {
-        if crate::analysis::committed_source::current_overlay().is_none() {
-            return None;
-        }
+        crate::analysis::committed_source::current_overlay()?;
         self.ensure_workspace_metadata(workspace_root);
         let MetadataState::Loaded(inventory) = &self.metadata else {
             return None;
@@ -718,10 +715,14 @@ impl ManifestInventory {
             if entry.get("path").is_some() {
                 continue;
             }
-            let name = entry.get("name")?.as_str()?.trim();
-            if name.is_empty() {
+            let Some(name) = entry
+                .get("name")
+                .and_then(toml::Value::as_str)
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+            else {
                 continue;
-            }
+            };
             let file = package_dir.join(format!("tests/{name}.rs"));
             let directory = package_dir.join(format!("tests/{name}/main.rs"));
             let file_present = committed_regular_file_present(workspace_root, &file)?;
