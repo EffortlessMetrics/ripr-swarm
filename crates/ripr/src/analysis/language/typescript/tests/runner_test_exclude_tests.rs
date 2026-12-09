@@ -11,14 +11,15 @@ use std::path::{Path, PathBuf};
 const SCRIPT: &str = "const args = process.argv.slice(2)\nrequire('../runner').run(args)\n";
 const TEST: &str = "test('runs', () => { expect(1).toBe(1) })\n";
 
-fn excluded(files: &[(&str, &str)]) -> BTreeSet<String> {
-    let dir = tempfile::tempdir().expect("tempdir");
+fn excluded(files: &[(&str, &str)]) -> Result<BTreeSet<String>, String> {
+    let dir = tempfile::tempdir().map_err(|err| err.to_string())?;
     let mut workspace_files = Vec::new();
     let mut sources = HashMap::new();
     for (path, text) in files {
         let full = dir.path().join(path);
-        std::fs::create_dir_all(full.parent().expect("parent")).expect("mkdir");
-        std::fs::write(&full, text).expect("write");
+        let parent = full.parent().ok_or("fixture path has no parent")?;
+        std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+        std::fs::write(&full, text).map_err(|err| err.to_string())?;
         let relative = PathBuf::from(path);
         if !path.ends_with(".json") {
             workspace_files.push(relative.clone());
@@ -26,7 +27,11 @@ fn excluded(files: &[(&str, &str)]) -> BTreeSet<String> {
         }
     }
     workspace_files.sort();
-    jest_excluded_name_only_tests(dir.path(), &workspace_files, &sources)
+    Ok(jest_excluded_name_only_tests(
+        dir.path(),
+        &workspace_files,
+        &sources,
+    ))
 }
 
 fn set(paths: &[&str]) -> BTreeSet<String> {
@@ -34,7 +39,7 @@ fn set(paths: &[&str]) -> BTreeSet<String> {
 }
 
 #[test]
-fn a_test_named_script_outside_test_match_is_production() {
+fn a_test_named_script_outside_test_match_is_production() -> Result<(), String> {
     let out = excluded(&[
         (
             "jest.config.js",
@@ -42,12 +47,13 @@ fn a_test_named_script_outside_test_match_is_production() {
         ),
         ("src/scripts/test.js", SCRIPT),
         ("src/__tests__/script.test.js", TEST),
-    ]);
+    ])?;
     assert_eq!(out, set(&["src/scripts/test.js"]));
+    Ok(())
 }
 
 #[test]
-fn a_file_test_match_names_stays_a_test() {
+fn a_file_test_match_names_stays_a_test() -> Result<(), String> {
     // Same script, but the configured pattern matches it.
     let out = excluded(&[
         (
@@ -55,18 +61,19 @@ fn a_file_test_match_names_stays_a_test() {
             "module.exports = {testMatch: ['**/scripts/**/*.js']}",
         ),
         ("src/scripts/test.js", SCRIPT),
-    ]);
+    ])?;
     assert!(out.is_empty(), "{out:?}");
     // Jest's defaults match `test.js`.
     let out = excluded(&[
         ("jest.config.js", "module.exports = {verbose: true}"),
         ("src/scripts/test.js", SCRIPT),
-    ]);
+    ])?;
     assert!(out.is_empty(), "{out:?}");
+    Ok(())
 }
 
 #[test]
-fn a_file_with_a_test_shape_stays_a_test() {
+fn a_file_with_a_test_shape_stays_a_test() -> Result<(), String> {
     let out = excluded(&[
         (
             "jest.config.js",
@@ -77,12 +84,13 @@ fn a_file_with_a_test_shape_stays_a_test() {
             "src/other/test.js",
             "const test = require('node:test')\nmodule.exports = 1\n",
         ),
-    ]);
+    ])?;
     assert!(out.is_empty(), "{out:?}");
+    Ok(())
 }
 
 #[test]
-fn a_directory_convention_test_is_never_reclassified() {
+fn a_directory_convention_test_is_never_reclassified() -> Result<(), String> {
     let out = excluded(&[
         (
             "jest.config.js",
@@ -90,12 +98,13 @@ fn a_directory_convention_test_is_never_reclassified() {
         ),
         ("test/helper.js", SCRIPT),
         ("src/__tests__/util.js", SCRIPT),
-    ]);
+    ])?;
     assert!(out.is_empty(), "{out:?}");
+    Ok(())
 }
 
 #[test]
-fn no_config_or_an_unbounded_config_excludes_nothing() {
+fn no_config_or_an_unbounded_config_excludes_nothing() -> Result<(), String> {
     let cases: [&[(&str, &str)]; 9] = [
         &[("src/scripts/test.js", SCRIPT)],
         &[
@@ -161,13 +170,14 @@ fn no_config_or_an_unbounded_config_excludes_nothing() {
         ],
     ];
     for (index, files) in cases.iter().enumerate() {
-        let out = excluded(files);
+        let out = excluded(files)?;
         assert!(out.is_empty(), "case {index}: {out:?}");
     }
+    Ok(())
 }
 
 #[test]
-fn every_config_on_the_path_must_exclude_the_file() {
+fn every_config_on_the_path_must_exclude_the_file() -> Result<(), String> {
     // The package config excludes it, but the root manifest runs Jest with
     // its defaults, which match `test.js`.
     let out = excluded(&[
@@ -177,7 +187,7 @@ fn every_config_on_the_path_must_exclude_the_file() {
         ),
         ("package.json", r#"{"scripts":{"test":"jest"}}"#),
         ("pkgs/a/src/test.js", SCRIPT),
-    ]);
+    ])?;
     assert!(out.is_empty(), "{out:?}");
     let out = excluded(&[
         (
@@ -186,19 +196,20 @@ fn every_config_on_the_path_must_exclude_the_file() {
         ),
         ("package.json", r#"{"scripts":{"build":"tsc"}}"#),
         ("pkgs/a/src/test.js", SCRIPT),
-    ]);
+    ])?;
     assert_eq!(out, set(&["pkgs/a/src/test.js"]));
+    Ok(())
 }
 
 #[test]
-fn package_json_and_typed_configs_are_read() {
+fn package_json_and_typed_configs_are_read() -> Result<(), String> {
     let out = excluded(&[
         (
             "package.json",
             r#"{"scripts":{"test":"jest"},"jest":{"testMatch":["<rootDir>/src/**/*.spec.js"]}}"#,
         ),
         ("src/test-utils.js", SCRIPT),
-    ]);
+    ])?;
     assert_eq!(out, set(&["src/test-utils.js"]));
     let out = excluded(&[
         (
@@ -206,7 +217,7 @@ fn package_json_and_typed_configs_are_read() {
             "import type { Config } from 'jest';\nconst config: Config = { testMatch: ['**/?(*.)+(spec).[jt]s?(x)'] };\nexport default config;\n",
         ),
         ("src/test.ts", SCRIPT),
-    ]);
+    ])?;
     assert_eq!(out, set(&["src/test.ts"]));
     // Two configs in one directory: Jest refuses to choose, so do we.
     let out = excluded(&[
@@ -219,8 +230,9 @@ fn package_json_and_typed_configs_are_read() {
             "module.exports = {testMatch: ['**/__tests__/**/*.js']}",
         ),
         ("src/test.js", SCRIPT),
-    ]);
+    ])?;
     assert!(out.is_empty(), "{out:?}");
+    Ok(())
 }
 
 #[test]

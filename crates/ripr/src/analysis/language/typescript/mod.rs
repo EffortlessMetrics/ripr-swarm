@@ -1172,7 +1172,7 @@ impl TypeScriptAdapter {
             &source_cache,
             &options.root,
             alias_map_ref,
-            &is_test,
+            is_test,
             &export_facts_by_file,
         );
 
