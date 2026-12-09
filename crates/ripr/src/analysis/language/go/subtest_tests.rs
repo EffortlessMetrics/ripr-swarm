@@ -159,6 +159,7 @@ fn normalized_literals_and_opaque_helpers_keep_separate_selector_authority() -> 
 }
 
 #[test]
+#[cfg(unix)]
 fn workspace_returns_bound_subtests_with_file_currentness() -> Result<(), Box<dyn std::error::Error>>
 {
     let project = tempfile::tempdir()?;
