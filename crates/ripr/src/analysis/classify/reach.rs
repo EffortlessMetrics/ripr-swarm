@@ -133,6 +133,22 @@ pub(in crate::analysis) fn owner_runs_through_language_dispatch(
     is_trait_impl_method(owner) && !implements_workspace_trait(owner, index)
 }
 
+/// The first caller on `chain` that is a method of a trait the workspace
+/// does not declare ([`owner_runs_through_language_dispatch`]), by name.
+/// A test may run such a method through formatting, operators or generic
+/// code without spelling it, so the changed owner below it is not ruled out
+/// as unreached.
+pub(in crate::analysis) fn chain_language_dispatch_caller<'c>(
+    chain: &'c super::helper_transfer::HelperChain,
+    index: &RustIndex,
+) -> Option<&'c str> {
+    chain
+        .hops
+        .iter()
+        .find(|hop| owner_runs_through_language_dispatch(&hop.caller, index))
+        .map(|hop| hop.caller.name.as_str())
+}
+
 /// Whether a test could run `owner` without any indexed test body calling it
 /// by name.
 ///
