@@ -21,7 +21,7 @@ const te = require(path.join(repo, 'editors/vscode/node_modules/@vscode/test-ele
     await te.runTests({ vscodeExecutablePath: exe, extensionDevelopmentPath: path.join(__dirname, 'dummy'),
       extensionTestsPath: path.join(__dirname, 'suite.cjs'),
       extensionTestsEnv: { WINPROBE_OUT: outDir, WINPROBE_FILE: relFile },
-      launchArgs: [workspace, '--extensions-dir', ext, '--user-data-dir', user, '--disable-workspace-trust', '--disable-gpu'] });
+      launchArgs: ['--folder-uri=' + require('url').pathToFileURL(workspace).href.replace(/[()']/g, (c) => '%' + c.charCodeAt(0).toString(16)), '--extensions-dir', ext, '--user-data-dir', user, '--disable-workspace-trust', '--disable-gpu'] });
   } catch (e) { console.log('runTests error:', String(e).slice(0, 500)); code = 1; }
   // keep the extension log
   const walk = (d) => fs.existsSync(d) ? fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)]) : [];

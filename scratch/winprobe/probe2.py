@@ -46,8 +46,13 @@ def save(out, name, rc, so, se):
     open(p + ".txt", "wb").write(b"rc=%s\n--- stdout\n" % str(rc).encode() + so + b"\n--- stderr\n" + se)
 
 
+GENV = {"GIT_AUTHOR_NAME": "p", "GIT_AUTHOR_EMAIL": "p@example.invalid",
+        "GIT_COMMITTER_NAME": "p", "GIT_COMMITTER_EMAIL": "p@example.invalid"}
+
+
 def git(args, cwd):
-    rc, o, e, _ = run(["git"] + args, cwd=cwd)
+    e2 = dict(os.environ); e2.update(GENV)
+    rc, o, e, _ = run(["git"] + args, cwd=cwd, env=e2)
     if rc != 0:
         print("git", args, rc, dec(e)[-300:], flush=True)
     return dec(o)
@@ -59,10 +64,6 @@ def findings(so):
         return [(f.get("classification"), f.get("id")) for f in d.get("findings", [])], d
     except Exception as ex:
         return "NOJSON:%s" % str(ex)[:80], None
-
-
-GENV = {"GIT_AUTHOR_NAME": "p", "GIT_AUTHOR_EMAIL": "p@example.invalid",
-        "GIT_COMMITTER_NAME": "p", "GIT_COMMITTER_EMAIL": "p@example.invalid"}
 
 
 def first_test_repo(path, eol):

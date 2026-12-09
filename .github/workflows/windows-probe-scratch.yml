@@ -44,19 +44,11 @@ jobs:
       - name: Probe
         continue-on-error: true
         shell: pwsh
-        run: python scratch/winprobe/probe.py --bin "$env:RUNNER_TEMP\rbin\ripr.exe" --work "$env:RUNNER_TEMP\wp" --out "$env:RUNNER_TEMP\out" --autocrlf true
+        run: python scratch/winprobe/probe.py --bin "$env:RUNNER_TEMP\rbin\ripr.exe" --work "$env:RUNNER_TEMP\wp" --out "$env:RUNNER_TEMP\out" --autocrlf true --seed-only
       - name: Probe round 2
         continue-on-error: true
         shell: pwsh
-        run: python scratch/winprobe/probe2.py --bin "$env:RUNNER_TEMP\rbin\ripr.exe" --work "$env:RUNNER_TEMP\wp" --out "$env:RUNNER_TEMP\out\r2"
-      - name: LSP probe
-        continue-on-error: true
-        shell: pwsh
-        run: |
-          $w = "$env:RUNNER_TEMP\wp\My Projects (ripr) é"
-          python scratch/winprobe/lsp_probe.py --bin "$env:RUNNER_TEMP\rbin\ripr.exe" --repo "$w\humanize" --file src/humanize/filesize.py --out "$env:RUNNER_TEMP\out\lsp-humanize"
-          python scratch/winprobe/lsp_probe.py --bin "$env:RUNNER_TEMP\rbin\ripr.exe" --repo "$w\semver" --file src/eval.rs --out "$env:RUNNER_TEMP\out\lsp-semver"
-          python scratch/winprobe/lsp_probe.py --bin "$env:RUNNER_TEMP\rbin\ripr.exe" --repo "$w\ms" --file src/index.ts --out "$env:RUNNER_TEMP\out\lsp-ms"
+        run: python scratch/winprobe/probe2.py --bin "$env:RUNNER_TEMP\rbin\ripr.exe" --work "$env:RUNNER_TEMP\wp" --out "$env:RUNNER_TEMP\out\r2" --only loop
       - uses: actions/upload-artifact@v4
         if: always()
         with:
