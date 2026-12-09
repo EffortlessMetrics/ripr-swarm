@@ -451,6 +451,7 @@ fn repair_route_refusal_advisory_names_state_and_recovery() {
     let preview = RepairRouteRefusal::PreviewPacketNotComplete {
         language: "TypeScript".to_string(),
         reason: "its repair packet is not complete".to_string(),
+        production_side_limit: false,
     }
     .advisory(gate);
     assert!(
@@ -460,12 +461,26 @@ fn repair_route_refusal_advisory_names_state_and_recovery() {
             && !preview.contains("no seam"),
         "preview refusal must name the packet, not a seam: {preview}"
     );
+    // #17693: a production-side TypeScript limit is not cleared by a test, so
+    // the line must not send the reader to add one.
+    let production = RepairRouteRefusal::PreviewPacketNotComplete {
+        language: "TypeScript".to_string(),
+        reason: "static limit `dynamic_dispatch`".to_string(),
+        production_side_limit: true,
+    }
+    .advisory(gate);
+    assert!(
+        production.contains("a test change cannot clear that limit")
+            && !production.contains("add or strengthen the test"),
+        "production-side limit must not ask for a test: {production}"
+    );
     // A Python preview finding with no canonical gap names its packet state
     // and points at Safe next action (what Python check prints), not Next step
     // or "no gap ID" (#17046).
     let py_preview = RepairRouteRefusal::PreviewPacketNotComplete {
         language: "Python".to_string(),
         reason: "analysis limit: code generated at run time".to_string(),
+        production_side_limit: false,
     }
     .advisory(gate);
     assert!(

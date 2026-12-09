@@ -903,6 +903,14 @@ completeness, with the shared repair-packet validator as the only authority:
   must resolve the limitation and rerun preview evidence before acting.
   Without a structured static-limit kind the finding falls through to the
   exposed and closed-packet rules below.
+- When that limit is `dynamic_dispatch`, `metaprogramming`,
+  `missing_import_graph` or `decorator_indirection` on a TypeScript or
+  JavaScript finding, the adapter raised it from the changed production line or
+  the owner's own decorator, so no test change clears it (#17693). The action
+  says so and asks for a hand check instead of a rerun; the `Static limitation`
+  `Next:` line (`StaticLimitKind::next_step_for_language`) and the
+  `no repair start offered` line say the same and never tell the reader to add
+  a test. Rust, Python and Perl wording is unchanged.
 - An `exposed` preview finding says there is no repair to make and must be
   verified independently, in every preview language (#4216).
 - Otherwise, when `preview_actionability_for` projects a packet the shared
