@@ -152,3 +152,14 @@ fn option_bufwriter_file_field_is_refused() -> Result<(), String> {
     let import = format!("{MAP_ONLY}\nuse std::fs::File;\nuse std::io::BufWriter;");
     assert_classified(render(&import, "Option<BufWriter<File>>", true), REFUSED)
 }
+
+#[test]
+fn root_group_import_judges_each_path_by_its_own_root() -> Result<(), String> {
+    // A std first path must not hide a non-std name later in a root-level
+    // group (`use {std::.., my::BTreeSet};`).
+    let import = "use {std::collections::BTreeMap, my::BTreeSet};";
+    assert_classified(render(import, "BTreeSet<String>", false), REFUSED)?;
+    // Control: a root-level group of std paths only stays admitted.
+    let import = "use {std::collections::BTreeMap, std::collections::BTreeSet};";
+    assert_classified(render(import, FIELD, false), BOUNDED)
+}

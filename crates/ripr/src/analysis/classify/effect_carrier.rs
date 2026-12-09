@@ -711,16 +711,34 @@ fn shadowed_std_names(index: &RustIndex) -> Option<BTreeSet<String>> {
                         .position(|token| *token == Tok::Punct(';'))
                         .map_or(tokens.len(), |offset| at + offset);
                     let statement = &tokens[at + 1..end];
-                    let root = statement.iter().find_map(|token| match token {
-                        Tok::Ident(name) => Some(name.as_str()),
-                        Tok::Punct(_) => None,
-                    });
-                    if !matches!(root, Some("std" | "core" | "alloc")) {
-                        for token in statement {
-                            if let Tok::Ident(name) = token
-                                && is_std_like(name)
-                            {
-                                shadowed.insert(name.clone());
+                    // Each imported path is judged by its own root, so a
+                    // root-level group (`use {std::x::Vec, my::HashMap};`)
+                    // cannot hide a non-std name behind a std first path.
+                    let grouped_root = statement.first() == Some(&Tok::Punct('{'));
+                    let mut root: Option<&str> = None;
+                    let mut depth = 0usize;
+                    let mut path_start = true;
+                    for token in statement {
+                        match token {
+                            Tok::Punct('{') => {
+                                depth += 1;
+                                if grouped_root && depth == 1 {
+                                    path_start = true;
+                                }
+                            }
+                            Tok::Punct('}') => depth = depth.saturating_sub(1),
+                            Tok::Punct(',') if grouped_root && depth == 1 => path_start = true,
+                            Tok::Punct(_) => {}
+                            Tok::Ident(name) => {
+                                if path_start {
+                                    root = Some(name.as_str());
+                                    path_start = false;
+                                }
+                                if is_std_like(name)
+                                    && !matches!(root, Some("std" | "core" | "alloc"))
+                                {
+                                    shadowed.insert(name.clone());
+                                }
                             }
                         }
                     }
