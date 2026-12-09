@@ -523,12 +523,17 @@ and the required-input consumer path by
 Every other reader runs the same check before interpreting the ledger:
 `first-pr --gap-ledger` blocks with `[unsupported_schema]` instead of reading
 status or records, `pr-summary` treats the ledger as invalid input and projects
-no numeric evidence from it, and `reports gap-ledger --records` writes the
+no numeric evidence from it, `first-action --gap-ledger` and
+`pr-ledger record --gap-ledger` drop the ledger with an `[unsupported_schema]`
+warning and select or route nothing from it, and `reports gap-ledger --records` writes the
 blocked zero-record replacement without copying `analysis_outcome`,
 `run_limitations`, root or provenance members from the rejected envelope.
 Paired supported (`0.1`) and future (`0.2`) CLI tests check the persisted
 output in
-`crates/ripr/tests/cli_smoke/gap_ledger_schema_version.rs`. Repo-exposure and
+`crates/ripr/tests/cli_smoke/gap_ledger_schema_version.rs`. Readers of the persisted ledger that go through
+`parse_gap_records_json`/`parse_gap_record_source_json` inherit the central check;
+freshness probes over a ledger this binary just wrote read no new record.
+Repo-exposure and
 check-output inputs keep their own format contracts.
 
 `ripr reports gap-ledger` given a readable source that is not valid JSON or

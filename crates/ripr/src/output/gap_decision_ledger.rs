@@ -1291,11 +1291,22 @@ pub(crate) fn validate_stamped_gap_ledger_schema(value: &Value) -> Result<(), St
     let found = match schema {
         None => "missing".to_string(),
         Some(Value::String(found)) => format!("`{found}`"),
-        Some(found) => format!("non-string value {found}"),
+        Some(found) => format!("not a string (found {})", json_type_name(found)),
     };
     Err(format!(
         "[unsupported_schema] the gap decision ledger schema_version is {found}, but this binary supports `{SCHEMA_VERSION}`; regenerate the ledger with a compatible ripr or read it with the ripr version that wrote it instead of treating it as `{SCHEMA_VERSION}` records"
     ))
+}
+
+fn json_type_name(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "a boolean",
+        Value::Number(_) => "a number",
+        Value::String(_) => "a string",
+        Value::Array(_) => "an array",
+        Value::Object(_) => "an object",
+    }
 }
 
 fn parse_gap_record_source_json_with_root(

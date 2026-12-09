@@ -215,3 +215,124 @@ fn reports_gap_ledger_records_refusal_does_not_copy_rejected_metadata() -> TestR
     }
     Ok(())
 }
+
+/// A minimal stamped ledger whose single record is a repairable Rust gap, so a
+/// reader that interprets it selects a first action / repair route.
+fn repairable_ledger(version: &str) -> Value {
+    serde_json::json!({
+        "schema_version": version,
+        "tool": "ripr",
+        "kind": "gap_decision_ledger",
+        "status": "advisory",
+        "records": [{
+            "gap_id": "gap:pr:pricing",
+            "source_currentness": "candidate_current",
+            "canonical_gap_id": "gap:rust:pricing",
+            "kind": "MissingBoundaryAssertion",
+            "language": "rust",
+            "language_status": "stable",
+            "scope": "pr_local",
+            "evidence_class": "predicate_boundary",
+            "gap_state": "actionable",
+            "policy_state": "new",
+            "repairability": "repairable",
+            "anchor": {"file": "src/pricing.rs", "line": 42, "owner": "pricing::discount"},
+            "repair_route": {
+                "route_kind": "AddBoundaryAssertion",
+                "target_file": "tests/pricing.rs",
+                "assertion_shape": "assert_eq!(discount(100, 100), 90)",
+                "changed_behavior": "amount == threshold"
+            },
+            "verification_commands": ["cargo xtask fixtures boundary_gap"],
+            "receipt_command": "ripr outcome --before b.json --after a.json --out r.json"
+        }]
+    })
+}
+
+#[test]
+fn first_action_does_not_select_from_an_unsupported_ledger() -> TestResult {
+    let fixture = Fixture::new("first-action-ledger-schema")?;
+    let root = fixture.0.display().to_string();
+    let mut outcomes = Vec::new();
+    for version in ["0.1", "0.2"] {
+        let ledger = fixture.0.join(format!("ledger-{version}.json"));
+        std::fs::write(&ledger, repairable_ledger(version).to_string())?;
+        let out = fixture.0.join(format!("first-action-{version}.json"));
+        let output = fixture.cli(&[
+            "first-action",
+            "--root",
+            &root,
+            "--gap-ledger",
+            &ledger.display().to_string(),
+            "--out",
+            &out.display().to_string(),
+        ])?;
+        outcomes.push((output, read_json(&out)?));
+    }
+    let (supported_output, supported) = &outcomes[0];
+    assert_success(supported_output);
+    assert_eq!(supported["selected"]["source"], "gap_ledger", "{supported}");
+
+    let (_, future) = &outcomes[1];
+    assert_ne!(
+        future["selected"]["source"], "gap_ledger",
+        "an unsupported ledger must not select a first action: {future}"
+    );
+    assert_ne!(future["status"], "actionable", "{future}");
+    assert!(
+        future.to_string().contains("[unsupported_schema]"),
+        "the report must carry the schema refusal warning: {future}"
+    );
+    assert!(
+        !future.to_string().contains("AddBoundaryAssertion"),
+        "no field may be projected from the refused ledger: {future}"
+    );
+    Ok(())
+}
+
+#[test]
+fn pr_ledger_record_does_not_route_from_an_unsupported_ledger() -> TestResult {
+    let fixture = Fixture::new("pr-ledger-ledger-schema")?;
+    let mut outcomes = Vec::new();
+    for version in ["0.1", "0.2"] {
+        let ledger = fixture.0.join(format!("ledger-{version}.json"));
+        std::fs::write(&ledger, repairable_ledger(version).to_string())?;
+        let out = fixture.0.join(format!("pr-ledger-{version}.json"));
+        let output = fixture.cli(&[
+            "pr-ledger",
+            "record",
+            "--pr-number",
+            "1",
+            "--base",
+            "HEAD",
+            "--head",
+            "HEAD",
+            "--gap-ledger",
+            &ledger.display().to_string(),
+            "--out",
+            &out.display().to_string(),
+        ])?;
+        outcomes.push((output, read_json(&out)?));
+    }
+    let (supported_output, supported) = &outcomes[0];
+    assert_success(supported_output);
+    assert_eq!(
+        supported["top_repair_route"]["source"], "gap_decision_ledger",
+        "{supported}"
+    );
+
+    let (_, future) = &outcomes[1];
+    assert!(
+        future["top_repair_route"].is_null(),
+        "an unsupported ledger must not populate top_repair_route: {future}"
+    );
+    assert!(
+        future.to_string().contains("[unsupported_schema]"),
+        "the ledger must carry the schema refusal warning: {future}"
+    );
+    assert!(
+        !future.to_string().contains("AddBoundaryAssertion"),
+        "no field may be projected from the refused ledger: {future}"
+    );
+    Ok(())
+}
