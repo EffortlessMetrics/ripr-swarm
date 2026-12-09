@@ -96,7 +96,8 @@ When a complete Rust workspace index contains zero tests and an ordinary
 candidate-current function change would receive the generic no-path advice,
 the first screen names the empty Rust test inventory and offers a first test
 for the selected function (#17440). If every finding has this guidance, the
-closing note reports the same inventory. Partial indexes, named limitations
+closing note reports the same inventory. Evidence of an unindexed test or
+harness keeps the general guidance. Partial indexes, named limitations
 and changes with specialized guidance keep their own remedies. Other test
 harnesses may exercise the change. This observation carries no verdict or
 repair authority.

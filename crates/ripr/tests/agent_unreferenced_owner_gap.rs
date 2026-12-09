@@ -192,6 +192,19 @@ fn first_test_guidance_requires_an_empty_complete_rust_index() -> Result<(), Str
     {
         return Err(format!("unexpected first-test guidance: {first}"));
     }
+    workspace.write("src/lib.rs", "#[cfg(any())]\n#[test]\nfn hidden() {}\n")?;
+    let disabled = run(true)?;
+    if disabled.contains("first Rust test") || disabled.contains("found no Rust tests") {
+        return Err(format!("disabled test treated as absent: {disabled}"));
+    }
+    workspace.write("src/lib.rs", "")?;
+    std::fs::create_dir(workspace.0.join("benches")).map_err(|e| e.to_string())?;
+    workspace.write("benches/price.rs", "fn main() {}\n")?;
+    let bench = run(true)?;
+    if bench.contains("first Rust test") || bench.contains("found no Rust tests") {
+        return Err(format!("bench harness treated as absent: {bench}"));
+    }
+    std::fs::remove_file(workspace.0.join("benches/price.rs")).map_err(|e| e.to_string())?;
     std::fs::create_dir(workspace.0.join("tests")).map_err(|e| e.to_string())?;
     workspace.write("tests/unrelated.rs", "#[test]\nfn smoke() {}\n")?;
     for include_unchanged_tests in [true, false] {
