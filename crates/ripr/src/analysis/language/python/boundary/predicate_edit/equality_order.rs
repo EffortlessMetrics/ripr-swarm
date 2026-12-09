@@ -103,8 +103,43 @@ pub(super) fn evidence(
         let distinguishes = (|| {
             let first = return_value(yes, row)?;
             let second = return_value(no, row)?;
-            let expected = pinned_value(owner, candidates, focus, row, &rows)?;
-            Some(equal(&first, &expected)? != equal(&second, &expected)?)
+            let (test, expected) = pinned_value(owner, candidates, focus, row)?;
+            let yes_passes = equal(&first, &expected)?;
+            if yes_passes == equal(&second, &expected)? {
+                return Some(false);
+            }
+            // The test needs a passing version as well as a failing pin. A
+            // preceding failure can mask the pin, and a trailing failure can
+            // also make the supposedly passing version fail.
+            let passing = if yes_passes == before { &old } else { &new };
+            let sibling_passes = |line| {
+                if test.parametrize.is_some() {
+                    return false;
+                }
+                let mut siblings = rows
+                    .iter()
+                    .filter(|r| r.file == test.file && r.line == line);
+                let Some(sibling) = siblings.next() else {
+                    return false;
+                };
+                if siblings.next().is_some() {
+                    return false;
+                }
+                (|| {
+                    let (_, target) = pinned_value(owner, candidates, focus, sibling)?;
+                    let branch = if passing.holds(sibling)? { yes } else { no };
+                    equal(&return_value(branch, sibling)?, &target)
+                })() == Some(true)
+            };
+            py::range_activation::closed_test_body(
+                owner,
+                test,
+                row,
+                &rows,
+                |_| false,
+                sibling_passes,
+            )
+            .then_some(true)
         })();
         match distinguishes {
             Some(true) => {
@@ -125,6 +160,15 @@ pub(super) fn evidence(
         )
     } else if unknown {
         (BoundaryActivation::UnreadInput, None, "Static analysis could not establish whether an assertion distinguishes the two branch results".into())
+    } else if old.left == old.right
+        || literal(yes)
+            .zip(literal(no))
+            .and_then(|(a, b)| equal(&a, &b))
+            == Some(true)
+        || matches!((yes, no), (Expr::Name(a), Expr::Name(b)) if a.id == b.id)
+        || py::connective_swap::compare(new.left, direction, new.right) == Some(false)
+    {
+        (BoundaryActivation::Missing, None, "The strict comparison cannot select a distinguishing input for these operands and return values".into())
     } else if switched {
         (BoundaryActivation::Missing, None, "The observed inputs that switch branches give the exact return assertion the same result on both versions".into())
     } else {
@@ -145,13 +189,12 @@ pub(super) fn evidence(
     })
 }
 
-fn pinned_value(
+fn pinned_value<'a>(
     owner: &PythonOwner,
-    candidates: &[PythonRelatedCandidate<'_>],
+    candidates: &[PythonRelatedCandidate<'a>],
     focus: &PythonAssertionFocus,
     row: &CallRow,
-    rows: &[CallRow],
-) -> Option<Value> {
+) -> Option<(&'a py::PythonTest, Value)> {
     candidates.iter().find_map(|candidate| {
         let test = candidate.test;
         if test.file != row.file || !candidate.relation.uses_oracle() {
@@ -183,11 +226,10 @@ fn pinned_value(
                 call,
                 py::range_activation::plain_argument,
             )
-            || !py::range_activation::closed_test_body(owner, test, row, rows, |_| false)
         {
             return None;
         }
-        literal(target)
+        Some((test, literal(target)?))
     })
 }
 

@@ -8159,3 +8159,77 @@ fn widening_equality_requires_a_distinguishing_return_assertion() -> Result<(), 
     }
     Ok(())
 }
+
+#[test]
+fn a_widened_equality_checks_the_other_assertions_and_the_missing_input() -> Result<(), String> {
+    let file = Path::new("src/subject.py");
+    for (bound, fallback, assertions, expected) in [
+        (
+            "1",
+            "'different'",
+            "assert label(0) == 'different'\n    assert label(1) == 'same'",
+            ExposureClass::Exposed,
+        ),
+        (
+            "1",
+            "'different'",
+            "assert label(1) == 'same'\n    assert label(0) == 'different'",
+            ExposureClass::Exposed,
+        ),
+        (
+            "1",
+            "'different'",
+            "assert label(1) == 'never'\n    assert label(0) == 'different'",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "1",
+            "'different'",
+            "assert label(0) == 'different'\n    assert label(1) == 'never'",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "1",
+            "'same'",
+            "assert label(1) == 'same'",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "n",
+            "'different'",
+            "assert label(1) == 'same'",
+            ExposureClass::WeaklyExposed,
+        ),
+    ] {
+        let old = format!("    if n == {bound}:");
+        let new = format!("    if n <= {bound}:");
+        let src = format!("def label(n):\n{new}\n        return 'same'\n    return {fallback}\n");
+        let test_src =
+            format!("from src.subject import label\n\ndef test_label():\n    {assertions}\n");
+        let finding = super::classify_change_with_context(
+            file,
+            2,
+            &new,
+            Some(&old),
+            &extract_owners(file, &src),
+            &extract_tests(Path::new("tests/test_subject.py"), &test_src),
+            super::PythonNoBehaviorContext {
+                sole_line_replacement: true,
+                ..Default::default()
+            },
+            Some(&src),
+        )
+        .ok_or("expected a predicate finding")?;
+        assert_eq!(finding.class, expected, "{bound} {assertions}: {finding:?}");
+        if fallback == "'same'" || bound == "n" {
+            assert!(
+                !finding
+                    .evidence
+                    .iter()
+                    .any(|s| s.starts_with("missing_discriminator: n < ")),
+                "{finding:?}"
+            );
+        }
+    }
+    Ok(())
+}
