@@ -450,3 +450,35 @@ fn function_type_parameters_refuse_module_name_borrowing() {
             .is_some_and(|scope| scope.defines.contains("helpers") && !scope.defines.contains("N"))
     }));
 }
+
+/// #14087 shape C: an item-position macro invocation records the names its
+/// definition or input may declare or import; a std expression macro, an
+/// expression-position call and an unrelated definition record nothing.
+#[test]
+fn item_position_macros_record_the_names_they_may_emit() {
+    let source = "\
+mod tests {
+    macro_rules! def { () => { fn render() {} use crate::b::fast; } }
+    macro_rules! quiet { () => { fn other() {} } }
+    def!();
+    quiet!();
+    handed!(slow);
+    fn probe() {
+        assert_eq!(render(1), 1);
+        let n = len!(render);
+        empty!();
+    }
+}
+";
+    let found = scopes(source, 10, "probe");
+    let module = &found.scopes[1];
+    for name in ["render", "fast", "other", "slow"] {
+        assert!(module.macro_binds.contains(name), "{name}");
+    }
+    assert!(!module.macro_binds_any);
+    // The body's macros: `assert_eq!` is std, `len!(..)` is an expression, and
+    // `empty!()` is an unseen macro with no input.
+    let body = &found.scopes[0];
+    assert!(body.macro_binds_any);
+    assert!(!body.macro_binds.contains("render"));
+}

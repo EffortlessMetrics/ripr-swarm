@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Analysis: an item-position macro invocation that may emit a `fn` or a `use` of the owner's name (a local `macro_rules!` whose body or input declares it, or an unseen macro with no input) now leaves a bare call of that name unsettled, so a test whose `render(..)` may run the macro's item is no longer read `exposed` through name-only credit. Std expression macros such as `assert_eq!` and macros that never spell the name are unaffected (#14087).
