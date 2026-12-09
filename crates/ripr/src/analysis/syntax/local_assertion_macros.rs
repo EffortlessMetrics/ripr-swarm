@@ -175,6 +175,10 @@ fn definitions(root: &SyntaxNode) -> (Definitions, BTreeSet<String>) {
         counts.get(name) == Some(&locals)
     };
     let mut found = Definitions::new();
+    // Names with a function-local definition that is not read (gated, an
+    // unreadable transcriber): it may shadow a read one in the same body, so
+    // the name reads nothing anywhere.
+    let mut refused_local = BTreeSet::new();
     for rule in rules.iter().cloned() {
         let Some(name) = rule.name().map(|name| name.text().to_string()) else {
             continue;
@@ -192,12 +196,18 @@ fn definitions(root: &SyntaxNode) -> (Definitions, BTreeSet<String>) {
                 }) && !is_cfg_test(&attr)
             })
         {
+            if local {
+                refused_local.insert(name);
+            }
             continue;
         }
         if let Some(arms) = transcribers(&rule) {
             found.entry(name).or_default().push((rule, arms));
+        } else if local {
+            refused_local.insert(name);
         }
     }
+    found.retain(|name, _| !refused_local.contains(name));
     (found, imported)
 }
 

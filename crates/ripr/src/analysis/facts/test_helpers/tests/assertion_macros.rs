@@ -614,3 +614,25 @@ fn function_local_macro_without_an_assertion_grants_nothing() -> Result<(), Box<
     assert!(test_named(&index, "first")?.assertions.is_empty());
     Ok(())
 }
+
+#[test]
+fn a_later_unread_function_local_definition_shadows_the_read_one() -> Result<(), Box<dyn Error>> {
+    // #17763: a later local definition this reader refuses (an attribute
+    // that may gate it, or keeps it) still shadows the earlier asserting one
+    // in rustc, so the call reads nothing.
+    for attribute in ["#[allow(unused_macros)]", "#[cfg(feature = \"x\")]"] {
+        let quiet_local = format!(
+            "        {attribute}\n        macro_rules! check {{\n            ($x:expr, $want:expr) => {{ let _ = gate($x); }};\n        }}"
+        );
+        let index = index_for(&local_macro_source(
+            &format!("{LOCAL_CHECK}\n{quiet_local}\n        check!(11, true);"),
+            "        let _ = gate(1);",
+            "",
+        ))?;
+        assert!(
+            test_named(&index, "first")?.assertions.is_empty(),
+            "{attribute}: the shadowing definition is not read"
+        );
+    }
+    Ok(())
+}
