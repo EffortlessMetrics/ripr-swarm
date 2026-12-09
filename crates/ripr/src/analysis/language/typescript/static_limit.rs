@@ -637,12 +637,12 @@ impl TsAliasGapDisclosure {
         )
     }
 
-    /// No-reach next step: the typed recovery first, then the ordinary
-    /// add-a-test route for the case where the import is not the owner.
-    pub(crate) fn no_static_path_recommendation(&self) -> String {
+    /// Preview advisory when the unresolved import caps the verdict at
+    /// `static_unknown` (#16971).
+    pub(crate) fn static_unknown_recommendation(&self) -> String {
         format!(
-            "TypeScript preview advisory: test `{}` imports `{}` through `{}`, which ripr did not resolve; {}. If that import does not target the changed owner, add a test that calls the owner and asserts the changed behavior with `toBe` / `toEqual`.",
-            self.test_name, self.imported, self.specifier, self.recovery_hint
+            "TypeScript preview advisory: test `{}` imports `{}` through non-relative specifier `{}`, which ripr did not resolve because {}; {}. That evidence cannot show whether a related test reaches the changed owner, so check by hand. No repair packet is emitted.",
+            self.test_name, self.imported, self.specifier, self.cause, self.recovery_hint
         )
     }
 }

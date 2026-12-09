@@ -108,8 +108,8 @@ fn explicit_false_leaves_aliased_test_unresolved() -> Result<(), String> {
         "[languages]\nenabled = [\"rust\", \"typescript\"]\n\n[typescript]\nresolve_tsconfig_paths = false\n",
     )?;
     let json = subject.json()?;
-    if !json.contains("\"classification\": \"no_static_path\"") {
-        return Err(format!("explicit false must stay unresolved: {json}"));
+    if !json.contains("\"classification\": \"static_unknown\"") {
+        return Err(format!("explicit false must cap at static_unknown: {json}"));
     }
     if !json.contains("typescript_path_alias_unresolved") {
         return Err(format!("unresolved alias must stay disclosed: {json}"));
@@ -127,11 +127,11 @@ fn expect_related(json: &str, label: &str) -> Result<(), String> {
 }
 
 fn expect_unresolved(json: &str, label: &str) -> Result<(), String> {
-    if !json.contains("\"classification\": \"no_static_path\"")
+    if !json.contains("\"classification\": \"static_unknown\"")
         || !json.contains("typescript_path_alias_unresolved")
     {
         return Err(format!(
-            "{label}: alias must stay unresolved and disclosed: {json}"
+            "{label}: alias must stay unresolved, disclosed, and static_unknown: {json}"
         ));
     }
     Ok(())
