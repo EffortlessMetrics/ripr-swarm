@@ -2557,7 +2557,111 @@ fn check_output_no_action_keeps_unavailable_and_source_identity_explicit() -> Re
         "foreign input must not be overwritten: {command}"
     );
 
-    for legacy in [json!(null), json!("."), json!(root.to_string_lossy())] {
+    // #17618: a `.` producer root (a check run without `--root`) stays
+    // refused, under its own reason, with a JSON recovery that writes a fresh
+    // check into first-pr's output directory and passes it back. It never
+    // names the supplied input, and it is not the human-full inspection,
+    // which cannot be passed to `--check-output`.
+    let mut dotted = input.clone();
+    dotted["input_root"] = json!(".");
+    let selected = unbound_no_action_limit(&dotted, &root, &options)
+        .ok_or("check output needs admission")?
+        .to_json();
+    assert_eq!(selected["state"], "blocked_artifact", "{selected}");
+    assert_eq!(selected["reason_code"], "check_output_relative_root");
+    let message = selected["message"].as_str().ok_or("missing message")?;
+    assert!(message.contains("records its root as `.`"), "{message}");
+    let command = selected["next_command"]
+        .as_str()
+        .ok_or("missing recovery")?;
+    assert!(
+        command.starts_with("ripr check --root ")
+            && command.contains(" --json > ")
+            && command.contains("/target/ripr/reports/check.json && ripr first-pr --root ")
+            && command.ends_with("/target/ripr/reports/check.json"),
+        "{command}"
+    );
+    assert!(!command.contains("human-full"), "{command}");
+    assert!(!command.contains("foreign.json"), "{command}");
+    // When the supplied input already is that slot, the recovery writes a
+    // sibling so it never overwrites the file it refuses.
+    let in_slot = FirstPrOptions {
+        check_output: Some(DEFAULT_CHECK_OUTPUT.to_string()),
+        ..options.clone()
+    };
+    let command = unbound_no_action_limit(&dotted, &root, &in_slot)
+        .ok_or("check output needs admission")?
+        .to_json()["next_command"]
+        .as_str()
+        .ok_or("missing recovery")?
+        .to_string();
+    assert!(command.contains("check-rooted.json"), "{command}");
+    assert!(!command.contains("reports/check.json"), "{command}");
+    // The slot is compared as a file, not as a spelling: `..`, a symlink
+    // and a case variant of the supplied input all keep the redirect off it.
+    let reports = root.join("target/ripr/reports");
+    fs::create_dir_all(&reports).map_err(|e| e.to_string())?;
+    fs::create_dir_all(root.join("target/ripr/other")).map_err(|e| e.to_string())?;
+    fs::write(reports.join("check.json"), b"{}").map_err(|e| e.to_string())?;
+    let mut spellings = vec![
+        "target/ripr/other/../reports/check.json".to_string(),
+        "target/ripr/reports/CHECK.json".to_string(),
+    ];
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(reports.join("check.json"), root.join("alias.json"))
+            .map_err(|e| e.to_string())?;
+        spellings.push("alias.json".to_string());
+    }
+    for spelling in spellings {
+        let respelled = FirstPrOptions {
+            check_output: Some(spelling.clone()),
+            ..options.clone()
+        };
+        let command = unbound_no_action_limit(&dotted, &root, &respelled)
+            .ok_or("check output needs admission")?
+            .to_json()["next_command"]
+            .as_str()
+            .ok_or("missing recovery")?
+            .to_string();
+        assert!(
+            command.contains("check-rooted.json"),
+            "{spelling}: {command}"
+        );
+        assert!(
+            !command.contains("reports/check.json"),
+            "{spelling}: {command}"
+        );
+    }
+    // Control: a different file in the same directory keeps the default slot.
+    fs::write(reports.join("mine.json"), b"{}").map_err(|e| e.to_string())?;
+    let elsewhere = FirstPrOptions {
+        check_output: Some("target/ripr/reports/mine.json".to_string()),
+        first_action: "custom/first-action.json".to_string(),
+        receipts_dir: "custom/receipts".to_string(),
+        ..options.clone()
+    };
+    let command = unbound_no_action_limit(&dotted, &root, &elsewhere)
+        .ok_or("check output needs admission")?
+        .to_json()["next_command"]
+        .as_str()
+        .ok_or("missing recovery")?
+        .to_string();
+    assert!(
+        command.ends_with("/target/ripr/reports/check.json"),
+        "{command}"
+    );
+    // The rerun replays the caller's own report locations.
+    assert!(
+        command.contains(" --first-action ")
+            && command.contains("custom/first-action.json")
+            && command.contains(" --receipts-dir ")
+            && command.contains("custom/receipts"),
+        "{command}"
+    );
+    assert!(!command.contains("--review-comments"), "{command}");
+
+    for legacy in [json!(null), json!(root.to_string_lossy())] {
         let mut same = input.clone();
         same["input_root"] = legacy;
         let selected = unbound_no_action_limit(&same, &root, &options)
@@ -2804,9 +2908,10 @@ fn fail_closed_typescript_packet_names_limitation_instead_of_blocked() -> Result
     )?;
     let packet = render_start_here_packet(&repo, &FirstPrOptions::default());
     assert_eq!(packet["status"], "blocked", "{packet}");
+    // The fixture check JSON records a relative root (#17618).
     assert_eq!(
         packet["selected"]["reason_code"],
-        "source_currentness_unavailable"
+        "check_output_relative_root"
     );
     let reason = packet["selected"]["message"].as_str().unwrap_or_default();
     assert!(
@@ -2864,9 +2969,10 @@ fn python_finding_without_repair_card_names_limitation_and_manual_step() -> Resu
     )?;
     let packet = render_start_here_packet(&repo, &FirstPrOptions::default());
     assert_eq!(packet["status"], "blocked", "{packet}");
+    // The fixture check JSON records a relative root (#17618).
     assert_eq!(
         packet["selected"]["reason_code"],
-        "source_currentness_unavailable"
+        "check_output_relative_root"
     );
     let reason = packet["selected"]["message"].as_str().unwrap_or_default();
     assert!(
@@ -4531,9 +4637,10 @@ fn python_wrong_owner_check_output_is_not_selected_for_start_here() -> Result<()
     let packet = read_packet(&repo.join(DEFAULT_OUT_DIR).join(START_HERE_JSON))?;
     assert_eq!(packet["status"], "blocked");
     assert_eq!(packet["selected"]["state"], "blocked_artifact");
+    // The fixture check JSON records a relative root (#17618).
     assert_eq!(
         packet["selected"]["reason_code"],
-        "source_currentness_unavailable"
+        "check_output_relative_root"
     );
     assert!(packet["selected"]["gap_id"].is_null());
     assert!(packet["selected"]["receipt_command"].is_null());
