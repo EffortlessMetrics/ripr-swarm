@@ -112,7 +112,7 @@ ripr --version
 JavaScript or TypeScript, as a project dev dependency:
 
 ```bash
-npm install --save-dev @effortlessmetrics/ripr
+npm install --save-dev --save-exact @effortlessmetrics/ripr
 npx ripr --version
 ```
 

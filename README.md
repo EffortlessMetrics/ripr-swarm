@@ -82,16 +82,17 @@ On macOS set `t=aarch64-apple-darwin` (Apple silicon) or
 Gatekeeper note for browser downloads, and `cargo install ripr` (Rust 1.95 or
 newer) are in [Installation](docs/QUICKSTART.md#installation).
 
-Python and JavaScript developers can also install prerelease packages on Linux
-x86-64: `uv tool install ripr-rs` (or `pipx install ripr-rs`; the PyPI name is
-`ripr-rs`, because `ripr` is another project) and
+Python and JavaScript developers can also install 0.11 alpha prereleases on
+Linux x86-64: `uv tool install ripr-rs` (or `pipx install ripr-rs`; the PyPI
+name is `ripr-rs`, because `ripr` is another project) and
 `npm install --save-dev @effortlessmetrics/ripr` (run it as `npx ripr check`).
-These published builds analyze Python with no setup, but TypeScript and
-JavaScript only after you add a `ripr.toml` with `[languages] enabled =
-["typescript"]`; see [Python and npm packages](docs/QUICKSTART.md#python-and-npm-packages-prerelease).
+Like 0.10.0, they read committed changes, analyze Python with no setup, and
+analyze TypeScript or JavaScript only once a `ripr.toml` enables it; see
+[Python and npm packages](docs/QUICKSTART.md#python-and-npm-packages-prerelease).
 
 What to read in the output: the changed behavior, the related tests, and the
-recommended next test. No configuration file is required. `ripr check` is
+recommended next test. No configuration file is required (except for
+TypeScript on the published builds, above). `ripr check` is
 advisory: it exits 0 whether or not it finds a gap, and exit 2 means the
 analysis could not complete. On the base branch itself there are no changed
 files, and ripr says so. A result with no findings or limited evidence is not a
@@ -126,7 +127,7 @@ published-versus-development split and build times.
 | --- | --- | --- |
 | Review a change | Inspect possible assertion gaps and the evidence behind them. | [CLI quickstart](docs/QUICKSTART.md#cli-first-hour) |
 | Analyze a Python change (preview) | Auto-enable the preview from project markers, inspect the advisory boundary gap, and follow the printed pytest/unittest route. | [Python first hour](docs/QUICKSTART.md#python-first-hour-preview) |
-| Analyze a TypeScript or JavaScript change (preview) | Auto-enable the preview from `tsconfig.json`, `package.json` or Deno markers, inspect the advisory gap, and follow the printed Jest, Vitest or node:test command. | [TypeScript first hour](docs/QUICKSTART.md#typescript-first-hour-preview) |
+| Analyze a TypeScript or JavaScript change (preview) | In the development build, auto-enable the preview from `tsconfig.json`, `package.json` or Deno markers, inspect the advisory gap, and follow the printed Jest, Vitest or node:test command. | [TypeScript first hour](docs/QUICKSTART.md#typescript-first-hour-preview) |
 | Write a focused test | Prepare a supported repair, edit the test yourself or with an agent, and compare the static evidence afterward. | [Repair a gap](docs/QUICKSTART.md#agent-or-reviewer-first-hour) |
 | Work in Muse | Install the native plugin, approve its MCP server, and use guided setup and test repair with an MCP-capable development build. | [Muse plugin guide](plugins/muse/ripr/README.md) |
 | Work in VS Code | Inspect saved-workspace diagnostics, open a related test, and copy a test brief. | [Editor quickstart](docs/QUICKSTART.md#vs-code-first-hour) |

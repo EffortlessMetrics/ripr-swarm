@@ -128,7 +128,8 @@ refresh. The server does not watch the worktree.
 The CLI loop avoids the MCP startup cost. Fetching the default MCP tool list
 adds about 12 KB to a session.
 
-Register the server if your agent prefers tools. `ripr` must be on `PATH`.
+Register the server if your agent prefers tools. `ripr` must be on `PATH`, or
+run through `npx` (see below).
 
 | Agent | Register |
 | --- | --- |
