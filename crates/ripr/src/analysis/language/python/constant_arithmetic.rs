@@ -67,7 +67,20 @@ pub(super) fn python_constant_arithmetic_evidence(
         // spells.
         return None;
     }
-    let (old_expr, new_expr, old_text, new_text) = changed_expression(old_line, new_line)?;
+    let Some((old_expr, new_expr, old_text, new_text)) = changed_expression(old_line, new_line)
+    else {
+        // The string twin: a changed string literal in a method chain over
+        // one parameter (#17798).
+        return super::string_transform::python_string_transform_evidence(
+            old_line,
+            new_line,
+            line,
+            owner,
+            owner_source,
+            related_candidates,
+            focus,
+        );
+    };
     let mut params = Vec::new();
     if !readable(&old_expr, &mut params) || !readable(&new_expr, &mut params) {
         return None;
@@ -137,7 +150,7 @@ pub(super) fn python_constant_arithmetic_evidence(
 
 /// Whether `line` starts a statement of the owner's own body that every
 /// call reaches; see [`straight_prefix`].
-fn runs_on_every_call(source: &str, owner: &PythonOwner, line: usize) -> bool {
+pub(super) fn runs_on_every_call(source: &str, owner: &PythonOwner, line: usize) -> bool {
     straight_prefix(source, owner, line).is_some()
 }
 
@@ -668,7 +681,7 @@ fn changed_expression(old_line: &str, new_line: &str) -> Option<(Expr, Expr, Str
 
 /// The assigned name (or None for a `return`), the expression and its
 /// spelling of a one-statement line.
-fn statement_expression(line: &str) -> Option<(Option<String>, Expr, String)> {
+pub(super) fn statement_expression(line: &str) -> Option<(Option<String>, Expr, String)> {
     let text = line.trim();
     let Mod::Module(module) = parse(text, Mode::Module, "<changed line>").ok()? else {
         return None;
