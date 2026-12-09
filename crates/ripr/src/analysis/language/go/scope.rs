@@ -92,12 +92,20 @@ pub(crate) struct ScopeFacts<'s> {
 }
 
 impl<'s> ScopeFacts<'s> {
+    pub(super) fn collect_from_tree(
+        source: &'s str,
+        root: tree_sitter::Node<'_>,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Self, parser::Limit> {
+        project::collect(source, root, cancelled)
+    }
+
     pub(crate) fn collect(
         source: &'s str,
         cancelled: impl Fn() -> bool,
     ) -> Result<Self, parser::Limit> {
         let tree = parser::bounded_tree(source, &cancelled)?;
-        project::collect(source, tree.root_node(), cancelled)
+        Self::collect_from_tree(source, tree.root_node(), cancelled)
     }
 
     /// The caller supplies the versioned identity of the accepted import and

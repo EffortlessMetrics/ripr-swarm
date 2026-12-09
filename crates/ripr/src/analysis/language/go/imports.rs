@@ -92,6 +92,14 @@ impl<'a, Id> FileImports<'a, Id> {
         (!matches!(row.target, Target::Unresolved)).then_some(row)
     }
 
+    /// Whether this file proves the name cannot denote any of its imports.
+    /// An opaque default/dot/duplicate alias must withhold package fallback.
+    pub(super) fn excludes_name(&self, name: &str) -> bool {
+        self.names_complete
+            && !(self.has_dot && name.starts_with(char::is_uppercase))
+            && !self.names.contains_key(name)
+    }
+
     fn limit(&mut self, limitation: Limitation) {
         self.names_complete = false;
         self.limitations.push(limitation);
@@ -228,7 +236,17 @@ impl super::GoAdapter<'_> {
         cancelled: impl Fn() -> bool,
     ) -> Result<FileImports<'a, Id>, Limit> {
         let tree = parser::bounded_tree(source, &cancelled)?;
-        let root = tree.root_node();
+        Self::imports_from_tree(file, project, source, tree.root_node(), lookup, cancelled)
+    }
+
+    pub(super) fn imports_from_tree<'a, Id>(
+        file: &'a str,
+        project: Option<ProjectFile<'a, Id>>,
+        source: &'a str,
+        root: Node<'_>,
+        lookup: impl Fn(&str) -> Target<'a, Id>,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<FileImports<'a, Id>, Limit> {
         let (project, initial_limit) = match project {
             None => (None, Some(Limitation::MissingProject)),
             Some(project)
