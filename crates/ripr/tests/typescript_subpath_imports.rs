@@ -142,6 +142,11 @@ fn subpath_import_forms_relate_the_importing_test() -> Result<(), String> {
             "#a/pricing",
         ),
         (
+            "equal prefixes: the longer key wins even when it sorts first",
+            r##"{"#a/*ng":"./src/decoy/*ng.ts","#a/*ing":"./src/*ing.ts"}"##,
+            "#a/pricing",
+        ),
+        (
             "exact key wins over a pattern naming a decoy",
             r##"{"#*":"./src/decoy/*.ts","#pricing":"./src/pricing.ts"}"##,
             "#pricing",
@@ -282,6 +287,8 @@ fn the_nearest_manifest_owns_the_imports_map() -> Result<(), String> {
         "package.json",
         "{\"private\":true,\"workspaces\":[\"packages/*\"],\"imports\":{\"#pricing\":\"./packages/pricing/src/pricing.ts\"}}",
     )?;
+    // A root source makes the workspace index read the outer manifest.
+    subject.write("root.ts", "export const root = 1;\n")?;
     expect_unrelated(&subject.json()?, "outer manifest's imports")?;
 
     // Same, through the nested package's own barrel.
@@ -298,6 +305,7 @@ fn the_nearest_manifest_owns_the_imports_map() -> Result<(), String> {
         "package.json",
         "{\"private\":true,\"workspaces\":[\"packages/*\"],\"imports\":{\"#pricing\":\"./packages/pricing/src/pricing.ts\"}}",
     )?;
+    subject.write("root.ts", "export const root = 1;\n")?;
     expect_unrelated(&subject.json()?, "nested barrel, outer manifest's imports")?;
 
     // A nearer manifest that is not valid JSON hides the outer map too.
@@ -306,6 +314,7 @@ fn the_nearest_manifest_owns_the_imports_map() -> Result<(), String> {
         "package.json",
         "{\"private\":true,\"workspaces\":[\"packages/*\"],\"imports\":{\"#pricing\":\"./packages/pricing/src/pricing.ts\"}}",
     )?;
+    subject.write("root.ts", "export const root = 1;\n")?;
     expect_unrelated(&subject.json()?, "invalid nearer manifest")
 }
 
@@ -325,4 +334,35 @@ fn a_tsconfig_paths_key_takes_precedence_over_imports() -> Result<(), String> {
         "{\"compilerOptions\":{\"paths\":{\"#pricing\":[\"./src/decoy.ts\"]}}}",
     )?;
     expect_unrelated(&subject.json()?, "paths key names the decoy")
+}
+
+#[test]
+fn workspace_exports_rank_equal_prefix_patterns_like_node() -> Result<(), String> {
+    // `exports` shares the key order: the longer of two equal-prefix keys
+    // wins, whichever sorts first, and a decoy under the other is not credited.
+    for (label, exports) in [
+        (
+            "longer key sorts last",
+            r#"{"./*":"./src/decoy/*.ts","./*ing":"./src/*ing.ts"}"#,
+        ),
+        (
+            "longer key sorts first",
+            r#"{"./*ng":"./src/decoy/*ng.ts","./*ing":"./src/*ing.ts"}"#,
+        ),
+    ] {
+        let subject = Subject::create(
+            "packages/pricing",
+            &format!(
+                "{{\"name\":\"@acme/pricing\",\"type\":\"module\",\"exports\":{exports},\"devDependencies\":{{\"vitest\":\"^2.0.0\"}}}}"
+            ),
+            "@acme/pricing/pricing",
+        )?;
+        subject.write(
+            "package.json",
+            "{\"private\":true,\"workspaces\":[\"packages/*\"]}",
+        )?;
+        subject.write("packages/pricing/src/decoy/pricing.ts", DECOY)?;
+        expect_related(&subject.json()?, label)?;
+    }
+    Ok(())
 }

@@ -286,7 +286,7 @@ impl WorkspacePackages {
         if candidates.is_empty() || !candidates.iter().all(|target| target.starts_with("./")) {
             return None;
         }
-        // `tsc` reads a `.js`/`.mjs`/`.cjs` target's TypeScript source
+        // `tsc` reads a `.js`/`.jsx`/`.mjs`/`.cjs` target's TypeScript source
         // beside it (`./src/x.js` -> `./src/x.ts`); both present stays
         // ambiguous and fails closed.
         let candidates = candidates
@@ -295,6 +295,7 @@ impl WorkspacePackages {
                 let substituted = [
                     (".js", ".ts"),
                     (".js", ".tsx"),
+                    (".jsx", ".tsx"),
                     (".mjs", ".mts"),
                     (".cjs", ".cts"),
                 ]
