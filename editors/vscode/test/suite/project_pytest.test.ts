@@ -1,0 +1,59 @@
+import * as assert from 'assert';
+import { validatedAgentLoopCommand } from '../../src/agentHandoff';
+import { copiedProjectPytestCommand } from '../../src/projectPytest';
+
+suite('Windows project pytest clipboard', () => {
+  const root = 'C:/work';
+  const cwd = "C:/work/service's [ledger] $/src";
+  const selector = 'tests/Pat’s rates.py::test_total';
+  // These are the shell strings from Rust's windows_python_pytest_forms.
+  // Keep them as producer fixtures so a change to either consumer is observable.
+  const forms = {
+    bash: "(cd -P -- 'C:/work/service'\\''s [ledger] $/src' && MSYS2_ARG_CONV_EXCL='*' python -m pytest 'tests/Pat’s rates.py::test_total')",
+    powershell: "powershell.exe -NoProfile -NonInteractive -Command { $ErrorActionPreference = 'Stop'; Set-Location -LiteralPath 'C:/work/service''s [ledger] $/src'; python.exe -m pytest 'tests/Pat’’s rates.py::test_total'; exit $LASTEXITCODE }",
+  };
+  const route = { cwd, program: 'python', args: ['-m', 'pytest', selector], shells: forms };
+  const target = (shell: keyof typeof forms) => ({
+    label: 'gap_project_verify', root: '.', shell, command: forms[shell], project_verify: route,
+  });
+  const realpath = async (path: string) => {
+    assert.strictEqual(path, cwd);
+    return path.replace(/\//g, '\\');
+  };
+
+  test('copies the producer form for the selected shell and project', async () => {
+    assert.strictEqual(await copiedProjectPytestCommand(target('bash'), [root], realpath), forms.bash);
+    assert.strictEqual(await copiedProjectPytestCommand(target('powershell'), [root], realpath), forms.powershell);
+  });
+
+  test('refuses a different root, the workspace root itself, and a junction outside the workspace', async () => {
+    const request = target('powershell');
+    assert.strictEqual(await copiedProjectPytestCommand(request, ['C:/workshop'], realpath), undefined);
+    assert.strictEqual(await copiedProjectPytestCommand(request, [cwd], realpath), undefined);
+    assert.strictEqual(await copiedProjectPytestCommand(request, [root], async () => 'D:/other/src'), undefined);
+    assert.strictEqual(await copiedProjectPytestCommand(request, [root], async () => {
+      throw new Error('directory no longer exists');
+    }), undefined);
+  });
+
+  test('refuses a mismatched selector, shell, or status even when the saved shell text agrees', async () => {
+    const request = target('powershell');
+    const differentSelector = {
+      ...request, project_verify: { ...route, args: ['-m', 'pytest', 'tests/other.py::test_total'] },
+    };
+    assert.strictEqual(await copiedProjectPytestCommand(differentSelector, [root], realpath), undefined);
+    assert.strictEqual(await copiedProjectPytestCommand({ ...request, shell: 'bash' }, [root], realpath), undefined);
+    const changedStatus = forms.powershell.replace('exit $LASTEXITCODE', 'exit 0');
+    const changedCommand = {
+      ...request, command: changedStatus,
+      project_verify: { ...route, shells: { ...forms, powershell: changedStatus } },
+    };
+    assert.strictEqual(await copiedProjectPytestCommand(changedCommand, [root], realpath), undefined);
+  });
+
+  test('keeps the existing root-relative agent verify action eligible without a project route', async () => {
+    const legacy = { root: '.', label: 'gap_verify', command: 'ripr agent verify --root . --json' };
+    assert.strictEqual(await copiedProjectPytestCommand(legacy, [root], realpath), undefined);
+    assert.strictEqual(validatedAgentLoopCommand(legacy, [root]), legacy.command);
+  });
+});
