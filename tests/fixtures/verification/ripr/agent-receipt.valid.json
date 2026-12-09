@@ -1,0 +1,142 @@
+{
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {
+      "claim_boundary": "Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim.",
+      "counts": {
+        "candidate_line_count": 0,
+        "changed_file_count": 0,
+        "changed_line_count": 0,
+        "finding_count": 0,
+        "probe_count": 0
+      },
+      "identity": {
+        "base_revision": "main",
+        "config_identity": null,
+        "git_candidate_subject": null,
+        "input_identity": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "repository_identity": null,
+        "root_identity": null,
+        "snapshot_identity": null
+      },
+      "kind": "no_scope",
+      "limitations": [],
+      "schema_version": "0.1"
+    },
+    "semantic_digest": "sha256:49fd9a3b291437fb36f4a5de3b9ac54d1615723a84192fb792512a486fbc6c17"
+  },
+  "analysis_outcome_error": null,
+  "analysis_outcome_status": "complete",
+  "inputs": {
+    "after": "/workspace/repo/target/ripr/workflow/after.repo-exposure.json",
+    "agent_verify_json": "/workspace/repo/target/ripr/workflow/agent-verify.json",
+    "before": "/workspace/repo/target/ripr/repair-attempts/repair-attempt-1e1c14f18675f8da2da02695/artifacts/before.repo-exposure.json"
+  },
+  "provenance": {
+    "after_artifact": {
+      "path": "/workspace/repo/target/ripr/workflow/after.repo-exposure.json",
+      "sha256": "sha256:9742cead723964ddbdfa771ca8c40f002cf856d980532853504cb812117e6571"
+    },
+    "after_class": "strongly_gripped",
+    "before_artifact": {
+      "path": "/workspace/repo/target/ripr/repair-attempts/repair-attempt-1e1c14f18675f8da2da02695/artifacts/before.repo-exposure.json",
+      "sha256": "sha256:6abcd5c601eeb9686551bab0ca30f64b47ac2d63fdd022fc973f17e80362b204"
+    },
+    "before_class": "weakly_gripped",
+    "command_template_version": "0.1",
+    "config_fingerprint": null,
+    "generated_at": "unix_ms:1796821961421",
+    "limits": {
+      "runtime_adequacy_claim": false,
+      "runtime_mutation_execution": false,
+      "static_artifact_relationship": true
+    },
+    "movement": "improved",
+    "repo_root": "/workspace/repo",
+    "ripr_version": "0.11.0",
+    "seam_id": "67f9714ba37b3967",
+    "verify_artifact": {
+      "path": "/workspace/repo/target/ripr/workflow/agent-verify.json",
+      "sha256": "sha256:64110a01bd1a4b9a481a53112a09e346c4312933df623fae44973dec8ffcc529"
+    },
+    "workflow_artifact": null
+  },
+  "repair_attempt": {
+    "after_head": "6427fe598f2cb3afc1044605ad44125ca573e5b9",
+    "attempt_id": "repair-attempt-1e1c14f18675f8da2da02695",
+    "before_head": "6427fe598f2cb3afc1044605ad44125ca573e5b9",
+    "current": true,
+    "delta_sha256": "sha256:044a7a042a06baa3c2f5986b02d434c2eea49381337980b99cf7e5363d550ff8",
+    "edit_cage_verdict": {
+      "changed_paths": [
+        "target/ripr/cache/repo-compact-classified-seams-sharded/0.245/0.245/d5b436bb3c4a3327.lock",
+        "target/ripr/cache/repo-compact-classified-seams/0.245/d5b436bb3c4a3327.json",
+        "target/ripr/cache/repo-corpus-fingerprint/0.4/9683046a2b0d2991.json",
+        "target/ripr/cache/repo-file-facts/.build-use/de493a9b0b4ab85f",
+        "target/ripr/cache/repo-file-facts/1.71/d55c076739627e73.json",
+        "target/ripr/cache/repo-seam-facts-sharded/1.243/0.245/d5b436bb3c4a3327.lock",
+        "target/ripr/cache/repo-seam-facts/1.243/d5b436bb3c4a3327.json",
+        "target/ripr/repair-attempts/repair-attempt-1e1c14f18675f8da2da02695/artifacts/agent-brief.json",
+        "target/ripr/repair-attempts/repair-attempt-1e1c14f18675f8da2da02695/artifacts/agent-packet.json",
+        "target/ripr/repair-attempts/repair-attempt-1e1c14f18675f8da2da02695/artifacts/attempt-baseline.json",
+        "target/ripr/repair-attempts/repair-attempt-1e1c14f18675f8da2da02695/artifacts/before.repo-exposure.json",
+        "target/ripr/repair-attempts/repair-attempt-1e1c14f18675f8da2da02695/artifacts/commands.md",
+        "target/ripr/repair-attempts/repair-attempt-1e1c14f18675f8da2da02695/artifacts/workflow.json",
+        "target/ripr/repair-attempts/repair-attempt-1e1c14f18675f8da2da02695/attempt.json",
+        "target/ripr/repair-attempts/repair-attempt-1e1c14f18675f8da2da02695/before-commitment.sha256",
+        "target/ripr/workflow/after.repo-exposure.json",
+        "target/ripr/workflow/agent-verify.json",
+        "target/ripr/workflow/analysis-outcome.json",
+        "target/ripr/workflow/attempt-baseline.json",
+        "tests/pricing.rs"
+      ],
+      "status": "compliant",
+      "violations": []
+    },
+    "manifest": "/workspace/repo/target/ripr/repair-attempts/repair-attempt-1e1c14f18675f8da2da02695/attempt.json",
+    "packet_sha256": "sha256:18d594f766354b26334cd82eeb8a0fbb99df90975170a331a508ec708cd8b56e",
+    "seam_id": "67f9714ba37b3967"
+  },
+  "schema_version": "0.5",
+  "seam": {
+    "after": "strongly_gripped",
+    "before": "weakly_gripped",
+    "change": "improved",
+    "evidence_delta": [
+      "grip class moved from weakly_gripped to strongly_gripped",
+      "reach evidence stayed yes; only its summary changed",
+      "activate evidence stayed yes; only its summary changed",
+      "discriminate evidence moved from weak to yes",
+      "missing discriminator no longer reported: threshold (equality boundary) (observed values do not include the equality-boundary case for this predicate)",
+      "new observed value: 100",
+      "stronger related oracle visible: weak -> strong",
+      "related test count increased by 1"
+    ],
+    "file": "src/lib.rs",
+    "grip_class": null,
+    "guidance_note": null,
+    "line": 2,
+    "seam_id": "67f9714ba37b3967",
+    "seam_kind": "predicate_boundary"
+  },
+  "status": "advisory",
+  "summary": {
+    "next_action": {
+      "kind": "improved",
+      "recommended_action": "Run the focused test and keep it only if it passes; ripr did not run it. Then include this receipt in review.",
+      "summary": "Static grip improved."
+    },
+    "next_recommendation": "Run the focused test with the project's test command and keep it only if it passes; ripr compared static evidence and did not run it. Then attach this receipt with the agent verify JSON.",
+    "receipt_state": "receipt_movement_improved",
+    "remaining_gap": "No remaining static gap is named by this receipt; inspect the current seam packet if review needs final assertion detail."
+  },
+  "test_changed": "tests/pricing.rs",
+  "tool": "ripr",
+  "verification": {
+    "commands_run": [],
+    "non_claims": [
+      "static_only_assurance"
+    ],
+    "status": "verification_not_run"
+  }
+}
