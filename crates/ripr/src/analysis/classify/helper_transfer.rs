@@ -1627,7 +1627,7 @@ fn receivers_are_entry_type_with(
         // must be a value of the entry's own type, as for `value.method(..)`.
         ufcs_first_argument(&masked, open)
             .map(strip_borrow_prefix)
-            .is_some_and(|receiver| named_entry_type(receiver))
+            .is_some_and(&named_entry_type)
     })
 }
 
