@@ -98,7 +98,7 @@ fn owner_result_readers_call_the_owner_or_read_its_binding() {
         "g(2).expect_err(&format!(\"x\"))",
     ] {
         assert!(
-            reads_owner_result(unbound, &fact(text), Some("g")),
+            reads_owner_result(unbound, &fact(text), Some("g"), false),
             "{text}"
         );
     }
@@ -106,7 +106,8 @@ fn owner_result_readers_call_the_owner_or_read_its_binding() {
     assert!(reads_owner_result(
         bound,
         &fact("assert!(r.is_err())"),
-        Some("g")
+        Some("g"),
+        false
     ));
     for (text, owner) in [
         ("other().unwrap()", Some("g")),
@@ -119,7 +120,10 @@ fn owner_result_readers_call_the_owner_or_read_its_binding() {
         ("assert_eq!(other(), 4, \"{:?}\", g(9))", Some("g")),
         ("assert!(o.is_empty(), \"{}\", g(9).is_ok())", Some("g")),
     ] {
-        assert!(!reads_owner_result(unbound, &fact(text), owner), "{text}");
+        assert!(
+            !reads_owner_result(unbound, &fact(text), owner, false),
+            "{text}"
+        );
     }
     let unrelated = "fn t() { let _ = g(2); let o = other(); let s = \"let q = g(2);\"; }";
     for text in [
@@ -128,7 +132,7 @@ fn owner_result_readers_call_the_owner_or_read_its_binding() {
         "assert!(q.is_err())",
     ] {
         assert!(
-            !reads_owner_result(unrelated, &fact(text), Some("g")),
+            !reads_owner_result(unrelated, &fact(text), Some("g"), false),
             "{text}"
         );
     }

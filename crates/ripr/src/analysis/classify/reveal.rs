@@ -57,6 +57,11 @@ pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
     /// A changed returned closure or unsafe Display format edit needs its
     /// admitted owner pin; token coincidence cannot confirm discrimination.
     pub(in crate::analysis) returned_closure_pin_required: bool,
+    /// #17998: the changed owner is a module-level free function, which
+    /// receiver-call syntax (`other.owner(..)`) can never reach. Binding an
+    /// asserted value to the owner then requires a bare or module-qualified
+    /// call.
+    pub(in crate::analysis) owner_is_free_function: bool,
     pub(in crate::analysis) owner_return_pin: &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
     /// #9766: this exact assertion passed the fixture-receiver owner gate
     /// itself, not merely some other owner-pin route (chain entry, display,
@@ -232,6 +237,7 @@ fn reveal_evidence_closed_constant(
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
+            owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
@@ -287,6 +293,7 @@ fn reveal_evidence_with_exit(
             assertion_has_known_implicit_observer: &|_, _| None,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
+            owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
@@ -360,6 +367,7 @@ fn reveal_evidence_proximity_reach_pinning(
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
+            owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
@@ -2925,6 +2933,7 @@ fn analyze_related_assertions(
                     &test.body,
                     assertion,
                     match_context.owner_callee,
+                    return_admission.owner_is_free_function,
                 ) {
                 full_assertion_count.saturating_sub(literal_only)
             } else {
@@ -3050,6 +3059,7 @@ fn analyze_related_assertions(
                     &assertion.text,
                     &test.body,
                     match_context.owner_callee,
+                    return_admission.owner_is_free_function,
                 );
             let assertion_context = RevealMatchContext {
                 arm_pattern_pinned: match_context

@@ -2,11 +2,12 @@ use super::evidence::{AssertionRefusalNote, ClassifiedProbeEvidence};
 use crate::analysis::classify::{
     ASSERTION_CONTEXT_UNESTABLISHED, CallTarget, OwnerPinSyntax, ProbeContext,
     body_contains_owner_call, bool_owner_exact_result_next_step, ensure_unknown_stop_reason,
-    exact_error_variant, exact_oracle_gap_next_step, is_partial_eq_method, missing_evidence,
-    oracle_crediting_relations, recommended_next_step, recommended_next_step_with_boundary,
-    self_comparison_next_step, shared_owner_call_identity, stop_reasons,
-    wrapper_error_seam_expression,
+    exact_error_variant, exact_oracle_gap_next_step, is_free_function_call_at,
+    is_partial_eq_method, missing_evidence, oracle_crediting_relations, recommended_next_step,
+    recommended_next_step_with_boundary, self_comparison_next_step, shared_owner_call_identity,
+    stop_reasons, wrapper_error_seam_expression,
 };
+use crate::analysis::extract::mask::mask_comments_and_strings;
 use crate::analysis::rust_index::TestSummary;
 use crate::domain::*;
 use crate::value_origins::LocatedActivationEvidence as ActivationEvidence;
@@ -166,6 +167,9 @@ pub(in crate::analysis) fn build_finding_with_origins(
         && exact_oracle_aligns_with_sink(
             context.probe,
             context.owner_fn.map(|owner| owner.name.as_str()),
+            context.owner_fn.is_some_and(|owner| {
+                owner.impl_context == crate::analysis::facts::FunctionImplContext::Free
+            }),
             &context.related_tests,
             &evidence,
         );
@@ -775,6 +779,7 @@ fn strength_rank(strength: &OracleStrength) -> u8 {
 fn exact_oracle_aligns_with_sink(
     probe: &Probe,
     owner_name: Option<&str>,
+    free_owner: bool,
     related_tests: &[(&TestSummary, RelationReason)],
     evidence: &ClassifiedProbeEvidence,
 ) -> bool {
@@ -814,6 +819,7 @@ fn exact_oracle_aligns_with_sink(
             oracle,
             owner_name,
             test.body.as_str(),
+            free_owner,
         )
     })
 }
@@ -838,6 +844,7 @@ fn oracle_text_aligns_with_sink(
     oracle: &str,
     owner_name: Option<&str>,
     test_body: &str,
+    free_owner: bool,
 ) -> bool {
     match sink_kind {
         // Error-variant sinks are aligned when the assertion pins the exact
@@ -859,7 +866,7 @@ fn oracle_text_aligns_with_sink(
                 && sink_tokens
                     .iter()
                     .all(|token| contains_identifier(oracle, token))
-                && oracle_binds_sink_identity(oracle, test_body, owner_name)
+                && oracle_binds_sink_identity(oracle, test_body, owner_name, free_owner)
         }
         _ => false,
     }
@@ -882,14 +889,15 @@ pub(in crate::analysis) fn oracle_binds_sink_identity(
     oracle: &str,
     test_body: &str,
     owner_name: Option<&str>,
+    free_owner: bool,
 ) -> bool {
     let Some(owner_name) = owner_name else {
         return false;
     };
-    if text_calls_owner(oracle, owner_name) {
+    if text_calls_owner(oracle, owner_name, free_owner) {
         return true;
     }
-    bound_identifiers_from_owner_calls(test_body, owner_name)
+    bound_identifiers_from_owner_calls(test_body, owner_name, free_owner)
         .iter()
         .any(|name| contains_identifier(oracle, name))
 }
@@ -898,8 +906,48 @@ pub(in crate::analysis) fn oracle_binds_sink_identity(
 /// non-identifier character before it. Delegates to the shared
 /// `body_contains_owner_call` boundary authority so oracle text and test
 /// bodies apply the same owner-call rule.
-fn text_calls_owner(text: &str, owner_name: &str) -> bool {
+///
+/// A free-function owner (`free_owner`) cannot be reached by receiver-call
+/// syntax: `other.tax(100)` selects a method or field of another value, so
+/// only a bare or module-qualified call counts (#17998). A method owner keeps
+/// the receiver-permissive rule, because `ledger.apply(5)` is the only way a
+/// test can call `Ledger::apply`.
+fn text_calls_owner(text: &str, owner_name: &str, free_owner: bool) -> bool {
+    if free_owner {
+        return !owner_call_starts(&mask_comments_and_strings(text), owner_name, true).is_empty();
+    }
     body_contains_owner_call(text, owner_name)
+}
+
+/// Byte offsets in `masked` of calls that can run the owner. With
+/// `free_owner` only a call spelled so that it can denote a module-level
+/// function counts; otherwise any `name(` at an identifier boundary does.
+/// Property-macro internals are not calls the test makes.
+fn owner_call_starts(masked: &str, owner_name: &str, free_owner: bool) -> Vec<usize> {
+    if owner_name.is_empty() {
+        return Vec::new();
+    }
+    let opaque = crate::analysis::extract::property_macros::opaque_property_macros(masked);
+    masked
+        .match_indices(owner_name)
+        .map(|(at, _)| at)
+        .filter(|at| !opaque.iter().any(|item| item.range.contains(at)))
+        .filter(|&at| {
+            if free_owner {
+                return is_free_function_call_at(masked, at, owner_name);
+            }
+            let before_ok = at == 0
+                || !masked
+                    .as_bytes()
+                    .get(at - 1)
+                    .is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_');
+            let after = at + owner_name.len();
+            before_ok
+                && masked
+                    .get(after..)
+                    .is_some_and(|tail| tail.trim_start().starts_with('('))
+        })
+        .collect()
 }
 
 /// Identifiers bound only to owner results in `body`. A `let <ident> = ...`
@@ -912,10 +960,11 @@ fn text_calls_owner(text: &str, owner_name: &str) -> bool {
 /// assertion after `let amount = tax(100); let amount = 0;` is not credited as
 /// observing `tax`. Uppercase single-name patterns (`let Some(x) = ...`) and
 /// tuple destructuring cannot name an owner result, so they only shadow.
-fn bound_identifiers_from_owner_calls(body: &str, owner_name: &str) -> Vec<String> {
-    fn is_ident_byte(byte: u8) -> bool {
-        byte.is_ascii_alphanumeric() || byte == b'_'
-    }
+fn bound_identifiers_from_owner_calls(
+    body: &str,
+    owner_name: &str,
+    free_owner: bool,
+) -> Vec<String> {
     fn record_pattern_bindings(pattern: &str, events: &mut Vec<(String, bool)>) {
         // In a struct pattern `field: binding` only the name after the colon is
         // bound; the field label is not a shadow. Classify each occurrence by
@@ -1009,11 +1058,76 @@ fn bound_identifiers_from_owner_calls(body: &str, owner_name: &str) -> Vec<Strin
     }
     /// Whether an initializer's value is the owner's result. A block whose
     /// statements precede its tail (`{ tax(2); 0 }`, or one cut at its first
-    /// `;`) cannot be read as the owner's value, so it fails closed.
-    fn value_from_owner(initializer: &str, owner_name: &str) -> bool {
+    /// `;`) cannot be read as the owner's value, so it fails closed. So do a
+    /// control-flow initializer (`match tax(2) { _ => 0 }`) and an owner call
+    /// nested in a tuple, array or block (`(tax(2), 0).1`): the bound value is
+    /// then a projection, not the owner's result (#17998).
+    fn value_from_owner(initializer: &str, owner_name: &str, free_owner: bool) -> bool {
         let opens = initializer.matches(['(', '[', '{']).count();
         let closes = initializer.matches([')', ']', '}']).count();
-        opens == closes && !initializer.contains(';') && text_calls_owner(initializer, owner_name)
+        if opens != closes || initializer.contains(';') {
+            return false;
+        }
+        let head = initializer.trim_start();
+        let first_word: String = head
+            .chars()
+            .take_while(|character| character.is_ascii_alphanumeric() || *character == '_')
+            .collect();
+        if matches!(
+            first_word.as_str(),
+            "match" | "if" | "loop" | "while" | "for" | "unsafe" | "async" | "move"
+        ) || head.starts_with(['{', '|'])
+        {
+            return false;
+        }
+        owner_call_starts(initializer, owner_name, free_owner)
+            .into_iter()
+            .any(|at| !call_nested_in_projecting_group(initializer, at))
+    }
+    /// Whether the call at `at` sits inside a tuple, array literal or block,
+    /// whose value is not the call's value.
+    fn call_nested_in_projecting_group(text: &str, at: usize) -> bool {
+        let bytes = text.as_bytes();
+        let mut open: Vec<usize> = Vec::new();
+        for (index, &byte) in bytes[..at].iter().enumerate() {
+            match byte {
+                b'(' | b'[' | b'{' => open.push(index),
+                b')' | b']' | b'}' => {
+                    open.pop();
+                }
+                _ => {}
+            }
+        }
+        open.into_iter().any(|start| {
+            let preceding = text[..start].trim_end().as_bytes().last().copied();
+            let after_name_or_macro = preceding.is_some_and(|byte| {
+                is_ident_byte(byte) || matches!(byte, b'!' | b'>' | b')' | b']')
+            });
+            match bytes[start] {
+                // A call's argument list or a macro body consumes the value.
+                _ if after_name_or_macro && bytes[start] != b'{' => false,
+                b'(' => group_has_top_level_comma(&text[start..]),
+                _ => true,
+            }
+        })
+    }
+    /// Whether the bracket group opening `group` holds a top-level comma.
+    fn group_has_top_level_comma(group: &str) -> bool {
+        let mut depth = 0usize;
+        for byte in group.bytes() {
+            match byte {
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        return false;
+                    }
+                }
+                b',' if depth == 1 => return true,
+                _ => {}
+            }
+        }
+        false
     }
     // Quoted text and comments are not code: mask them before every scan.
     let masked = crate::analysis::extract::mask::mask_comments_and_strings(body);
@@ -1079,9 +1193,10 @@ fn bound_identifiers_from_owner_calls(body: &str, owner_name: &str) -> Vec<Strin
                 && !head[name.len()..].trim_start().starts_with("::")
         });
         match simple {
-            Some(name) => {
-                events.push((name.to_string(), value_from_owner(initializer, owner_name)))
-            }
+            Some(name) => events.push((
+                name.to_string(),
+                value_from_owner(initializer, owner_name, free_owner),
+            )),
             None => record_pattern_bindings(pattern, &mut events),
         }
     }
@@ -1130,21 +1245,65 @@ fn bound_identifiers_from_owner_calls(body: &str, owner_name: &str) -> Vec<Strin
                 // `other.name`: a field label, not the local.
                 continue;
             }
-            if tail.starts_with('.') {
-                // `name.0 = ..`, `name.a.b -= ..`: walk the field path, then
-                // look for a plain or compound assignment operator.
+            let binds_here =
+                head.ends_with("let") || head.ends_with("mut") || head.ends_with("ref");
+            if !binds_here
+                && (closure_parameter_at(body, at, from)
+                    || match_arm_pattern_at(body, from)
+                    || destructuring_assignment_at(body, from))
+            {
+                // A closure parameter, a match-arm binding and a destructuring
+                // assignment each rebind the name to something that is not the
+                // owner's result (#17998).
+                events.push((name.clone(), false));
+                continue;
+            }
+            if tail.starts_with(['.', '[']) {
+                // `name.0 = ..`, `name[0] = ..`, `name.a.b -= ..`: walk the
+                // field and index path, then look for a plain or compound
+                // assignment operator. A mutating method call on the path
+                // (`name.clear()`, `name.push(..)`) rewrites the value too.
                 let mut after_field = tail;
                 let mut segments = 0usize;
-                while let Some(field) = after_field.strip_prefix('.') {
-                    let field_end = field
-                        .find(|character: char| {
-                            !character.is_ascii_alphanumeric() && character != '_'
-                        })
-                        .unwrap_or(field.len());
-                    if field_end == 0 {
+                let mut mutated = false;
+                loop {
+                    if let Some(field) = after_field.strip_prefix('.') {
+                        let field_end = field
+                            .find(|character: char| {
+                                !character.is_ascii_alphanumeric() && character != '_'
+                            })
+                            .unwrap_or(field.len());
+                        if field_end == 0 {
+                            break;
+                        }
+                        let method = &field[..field_end];
+                        after_field = field[field_end..].trim_start();
+                        if after_field.starts_with('(') && is_mutating_method(method) {
+                            mutated = true;
+                        }
+                    } else if after_field.starts_with('[') {
+                        let mut depth = 0usize;
+                        let mut close = None;
+                        for (index, byte) in after_field.bytes().enumerate() {
+                            match byte {
+                                b'[' => depth += 1,
+                                b']' => {
+                                    depth -= 1;
+                                    if depth == 0 {
+                                        close = Some(index);
+                                        break;
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        let Some(close) = close else {
+                            break;
+                        };
+                        after_field = after_field[close + 1..].trim_start();
+                    } else {
                         break;
                     }
-                    after_field = field[field_end..].trim_start();
                     segments += 1;
                 }
                 const COMPOUND: [&str; 10] =
@@ -1153,7 +1312,7 @@ fn bound_identifiers_from_owner_calls(body: &str, owner_name: &str) -> Vec<Strin
                     && !after_field.starts_with("==")
                     && !after_field.starts_with("=>");
                 let compound = COMPOUND.iter().any(|op| after_field.starts_with(op));
-                if segments > 0 && (plain || compound) {
+                if mutated || (segments > 0 && (plain || compound)) {
                     events.push((name.clone(), false));
                 }
                 continue;
@@ -1175,7 +1334,10 @@ fn bound_identifiers_from_owner_calls(body: &str, owner_name: &str) -> Vec<Strin
                 continue;
             }
             let initializer = statement_prefix(&assign[1..]);
-            events.push((name.clone(), value_from_owner(initializer, owner_name)));
+            events.push((
+                name.clone(),
+                value_from_owner(initializer, owner_name, free_owner),
+            ));
         }
     }
     let mut bound: Vec<String> = Vec::new();
@@ -1191,6 +1353,120 @@ fn bound_identifiers_from_owner_calls(body: &str, owner_name: &str) -> Vec<Strin
         }
     }
     bound
+}
+
+fn is_ident_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_'
+}
+
+/// Method names that mutate their receiver in place. A call on a candidate
+/// name through one of these leaves it holding something other than the
+/// owner's result (#17998); the list is deliberately closed and any `*_mut`
+/// accessor counts.
+fn is_mutating_method(method: &str) -> bool {
+    method.ends_with("_mut")
+        || matches!(
+            method,
+            "clear"
+                | "push"
+                | "push_str"
+                | "push_back"
+                | "push_front"
+                | "pop"
+                | "pop_back"
+                | "pop_front"
+                | "insert"
+                | "remove"
+                | "swap_remove"
+                | "truncate"
+                | "extend"
+                | "extend_from_slice"
+                | "append"
+                | "drain"
+                | "retain"
+                | "dedup"
+                | "sort"
+                | "sort_by"
+                | "sort_by_key"
+                | "sort_unstable"
+                | "reverse"
+                | "swap"
+                | "take"
+                | "replace"
+                | "resize"
+                | "fill"
+                | "split_off"
+                | "set"
+                | "entry"
+                | "get_or_insert"
+                | "get_or_insert_with"
+        )
+}
+
+/// End of the run of bytes in `text[from..]` that satisfy `allowed`.
+fn run_end(text: &str, from: usize, allowed: impl Fn(u8) -> bool) -> usize {
+    text.as_bytes()[from..]
+        .iter()
+        .position(|byte| !allowed(*byte))
+        .map_or(text.len(), |offset| from + offset)
+}
+
+/// The occurrence at `at..from` is a closure parameter: a `|`-delimited
+/// parameter list opens before it and closes after it.
+fn closure_parameter_at(text: &str, at: usize, from: usize) -> bool {
+    let pattern_byte = |byte: u8| is_ident_byte(byte) || b" \t\r\n,()[]:&".contains(&byte);
+    let close = run_end(text, from, pattern_byte);
+    if !text[close..].starts_with('|') || text[close..].starts_with("||") {
+        return false;
+    }
+    let mut open = at;
+    while open > 0 && pattern_byte(text.as_bytes()[open - 1]) {
+        open -= 1;
+    }
+    if open == 0
+        || text.as_bytes()[open - 1] != b'|'
+        || (open >= 2 && text.as_bytes()[open - 2] == b'|')
+    {
+        return false;
+    }
+    // `a | name | b` is a bitwise or; a parameter list follows an opener.
+    let before = text[..open - 1].trim_end();
+    before.is_empty()
+        || before.ends_with(['(', ',', '=', '{', ';', '['])
+        || before.ends_with("move")
+        || before.ends_with("async")
+}
+
+/// The occurrence ending at `from` sits in a match-arm pattern (`Some(name)
+/// =>`, `A | name if guard =>`), which binds the name afresh.
+fn match_arm_pattern_at(text: &str, from: usize) -> bool {
+    let pattern_byte = |byte: u8| is_ident_byte(byte) || b" \t\r\n,()[]:&|@.".contains(&byte);
+    let end = run_end(text, from, pattern_byte);
+    if text[end..].starts_with("=>") {
+        return true;
+    }
+    // A guard (`Some(name) if name > 1 =>`) ends the pattern run early; the
+    // arrow follows within the same arm head.
+    let run = &text[from..end];
+    let guarded = run
+        .split(|character: char| !character.is_ascii_alphanumeric() && character != '_')
+        .any(|word| word == "if");
+    guarded
+        && text[from..]
+            .find(['{', ';', '='])
+            .is_some_and(|stop| text[from + stop..].starts_with("=>"))
+}
+
+/// The occurrence ending at `from` is a target of a destructuring assignment
+/// (`(name, other) = ..`, `[name, ..] = ..`): a comma or closing bracket
+/// separates it from a single `=`.
+fn destructuring_assignment_at(text: &str, from: usize) -> bool {
+    let pattern_byte = |byte: u8| is_ident_byte(byte) || b" \t\r\n,()[]:&.".contains(&byte);
+    let end = run_end(text, from, pattern_byte);
+    text[from..end].contains([',', ')', ']'])
+        && text[end..].starts_with('=')
+        && !text[end..].starts_with("==")
+        && !text[end..].starts_with("=>")
 }
 
 fn semantic_tokens(text: &str) -> Vec<String> {

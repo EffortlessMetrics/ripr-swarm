@@ -1,0 +1,174 @@
+//! A test local bound from the free-function owner's result only counts as the
+//! owner's result while nothing else rebinds it (#17998). Each case writes a
+//! small crate, changes the owner's returned expression, and reads the
+//! `return_value` finding through `check_workspace` (the production path), so
+//! the assertion credit is the classified finding, not a scanner helper.
+//! Every rebinding or non-owner shape is paired with the plain positive
+//! control that still reads `exposed`.
+
+use ripr::{CheckInput, Mode, OutputFormat, check_workspace, render_check};
+use serde_json::Value;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn create() -> Result<Self, String> {
+        static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "ripr-owner-binding-{}-{}",
+            std::process::id(),
+            SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(path.join("src")).map_err(|error| error.to_string())?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+const MANIFEST: &str = "[package]\nname = \"owner_binding\"\nversion = \"0.1.0\"\nedition = \"2021\"\npublish = false\n";
+const DIFF: &str = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,3 +1,3 @@\n pub fn tax(amount: i32) -> i32 {\n-    amount - 5\n+    amount - 10\n }\n";
+const OWNER: &str = "pub fn tax(amount: i32) -> i32 {\n    amount - 10\n}\n";
+/// A same-named method on an unrelated type: `other.tax(..)` can never be the
+/// free function.
+const OTHER: &str = "pub struct Other;\nimpl Other {\n    pub fn tax(&self, amount: i32) -> i32 {\n        amount - 10\n    }\n}\n";
+
+/// The `return_value` finding's classification for a test with `body`.
+fn class_of(body: &str) -> Result<String, String> {
+    let source = format!(
+        "{OWNER}{OTHER}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    fn subject() {{\n{body}\n    }}\n}}\n"
+    );
+    let scratch = Scratch::create()?;
+    std::fs::write(scratch.0.join("Cargo.toml"), MANIFEST).map_err(|error| error.to_string())?;
+    std::fs::write(scratch.0.join("src/lib.rs"), source).map_err(|error| error.to_string())?;
+    let diff_file = scratch.0.join("change.diff");
+    std::fs::write(&diff_file, DIFF).map_err(|error| error.to_string())?;
+    let report = check_workspace(CheckInput {
+        root: scratch.0.clone(),
+        diff_file: Some(diff_file),
+        mode: Mode::Fast,
+        format: OutputFormat::Json,
+        include_unchanged_tests: true,
+        ..CheckInput::default()
+    })?;
+    let json: Value = serde_json::from_str(&render_check(&report, &OutputFormat::Json)?)
+        .map_err(|error| error.to_string())?;
+    let finding = json["findings"]
+        .as_array()
+        .ok_or("missing findings")?
+        .iter()
+        .find(|finding| finding["probe"]["family"] == "return_value")
+        .ok_or_else(|| format!("no return_value finding: {json}"))?;
+    Ok(finding["classification"]
+        .as_str()
+        .ok_or("missing classification")?
+        .to_string())
+}
+
+fn assert_credited(label: &str, body: &str) -> Result<(), String> {
+    assert_eq!(class_of(body)?, "exposed", "{label}: control must credit");
+    Ok(())
+}
+
+fn assert_not_credited(label: &str, body: &str) -> Result<(), String> {
+    let class = class_of(body)?;
+    assert_ne!(
+        class, "exposed",
+        "{label}: must not be credited, got {class}"
+    );
+    Ok(())
+}
+
+#[test]
+fn plain_owner_binding_is_credited() -> Result<(), String> {
+    assert_credited(
+        "plain let",
+        "        let amount = tax(100);\n        assert_eq!(amount, 90);",
+    )?;
+    assert_credited(
+        "module-path call",
+        "        let amount = crate::tax(100);\n        assert_eq!(amount, 90);",
+    )?;
+    assert_credited(
+        "direct call in the assertion",
+        "        assert_eq!(tax(100), 90);",
+    )
+}
+
+#[test]
+fn receiver_qualified_same_name_call_is_not_the_free_owner() -> Result<(), String> {
+    assert_not_credited(
+        "binding from other.tax",
+        "        let other = Other;\n        let amount = other.tax(100);\n        assert_eq!(amount, 90);",
+    )?;
+    assert_not_credited(
+        "assertion calls other.tax",
+        "        let other = Other;\n        assert_eq!(other.tax(100), 90);",
+    )
+}
+
+#[test]
+fn match_arm_binding_rebinds_the_name() -> Result<(), String> {
+    assert_not_credited(
+        "match arm",
+        "        let amount = tax(100);\n        match Some(90) {\n            Some(amount) => assert_eq!(amount, 90),\n            None => {}\n        }",
+    )?;
+    assert_not_credited(
+        "match arm with guard",
+        "        let amount = tax(100);\n        match Some(90) {\n            Some(amount) if amount > 1 => assert_eq!(amount, 90),\n            _ => {}\n        }",
+    )
+}
+
+#[test]
+fn closure_parameter_rebinds_the_name() -> Result<(), String> {
+    assert_not_credited(
+        "closure parameter",
+        "        let amount = tax(100);\n        let check = |amount: i32| assert_eq!(amount, 90);\n        check(90);",
+    )
+}
+
+#[test]
+fn index_write_rebinds_the_name() -> Result<(), String> {
+    assert_not_credited(
+        "index write",
+        "        let mut amount = [tax(100)];\n        amount[0] = 90;\n        assert_eq!(amount[0], 90);",
+    )
+}
+
+#[test]
+fn destructuring_assignment_rebinds_the_name() -> Result<(), String> {
+    assert_not_credited(
+        "destructuring assignment",
+        "        let mut amount = tax(100);\n        let mut other = 0;\n        (amount, other) = (90, 1);\n        assert_eq!(amount, 90);",
+    )
+}
+
+#[test]
+fn mutating_method_call_rewrites_the_name() -> Result<(), String> {
+    assert_not_credited(
+        "mutating method",
+        "        let mut amount = tax(100);\n        amount.clear();\n        assert_eq!(amount, 90);",
+    )
+}
+
+#[test]
+fn projected_initializers_are_not_the_owner_result() -> Result<(), String> {
+    assert_not_credited(
+        "tuple index",
+        "        let amount = (tax(2), 90).1;\n        assert_eq!(amount, 90);",
+    )?;
+    assert_not_credited(
+        "match initializer",
+        "        let amount = match tax(2) {\n            _ => 90,\n        };\n        assert_eq!(amount, 90);",
+    )?;
+    assert_not_credited(
+        "reassigned tuple index",
+        "        let mut amount = tax(100);\n        amount = (tax(2), 90).1;\n        assert_eq!(amount, 90);",
+    )
+}

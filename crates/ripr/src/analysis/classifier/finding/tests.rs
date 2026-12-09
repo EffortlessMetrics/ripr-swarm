@@ -795,6 +795,7 @@ fn alignment(
     exact_oracle_aligns_with_sink(
         &probe(family, expression),
         Some("calculate"),
+        false,
         &paired,
         &evidence(sinks, related_tests),
     )
@@ -875,7 +876,7 @@ fn name_only_relation_cannot_align_an_exact_oracle_beside_a_reaching_test() {
         if with_reaching {
             paired.push((&reaching, RelationReason::DirectOwnerCall));
         }
-        exact_oracle_aligns_with_sink(&probe, Some("calculate"), &paired, &evidence)
+        exact_oracle_aligns_with_sink(&probe, Some("calculate"), false, &paired, &evidence)
     };
     assert!(aligns(RelationReason::DirectOwnerCall, true), "setup");
     assert!(
@@ -1089,7 +1090,8 @@ fn alignment_fails_closed_without_test_body_or_owner() {
         "amount",
         "assert_eq!(amount, 3)",
         None,
-        "let amount = calculate(5);"
+        "let amount = calculate(5);",
+        false
     ));
 }
 
@@ -1098,55 +1100,65 @@ fn owner_binding_scan_handles_mut_and_fails_closed_on_patterns() {
     assert_eq!(
         bound_identifiers_from_owner_calls(
             "let mut result = calculate(5); let other = helper();",
-            "calculate"
+            "calculate",
+            false
         ),
         vec!["result".to_string()]
     );
     // `let Some(x) = calculate()` is a pattern: the bound name is not
     // textually derivable, so nothing is credited.
     assert!(
-        bound_identifiers_from_owner_calls("let Some(x) = calculate();", "calculate").is_empty()
+        bound_identifiers_from_owner_calls("let Some(x) = calculate();", "calculate", false)
+            .is_empty()
     );
     // A longer identifier ending in the owner name is not an owner call.
     assert!(!oracle_binds_sink_identity(
         "assert_eq!(other, Ok(amount))",
         "let other = recalculate(5);",
-        Some("calculate")
+        Some("calculate"),
+        false
     ));
 }
 
 #[test]
 fn owner_binding_scan_never_treats_a_wildcard_as_a_bound_name() {
     for body in ["let _ = tax(100);", "let _: i64 = tax(100);"] {
-        assert!(bound_identifiers_from_owner_calls(body, "tax").is_empty());
+        assert!(bound_identifiers_from_owner_calls(body, "tax", false).is_empty());
         assert!(!oracle_binds_sink_identity(
             "assert!(matches!(Some(100), Some(_)))",
             body,
-            Some("tax")
+            Some("tax"),
+            false
         ));
     }
     // Leading underscores are legal bindings, not wildcard patterns.
     for name in ["_amount", "__"] {
         let body = format!("let {name} = tax(100);");
         assert_eq!(
-            bound_identifiers_from_owner_calls(&body, "tax"),
+            bound_identifiers_from_owner_calls(&body, "tax", false),
             vec![name.to_string()]
         );
         assert!(oracle_binds_sink_identity(
             &format!("assert_eq!({name}, 8)"),
             &body,
-            Some("tax")
+            Some("tax"),
+            false
         ));
     }
     // Discarding a separate call must not invalidate a real binding.
     assert_eq!(
-        bound_identifiers_from_owner_calls("let amount = tax(100); let _ = tax(200);", "tax"),
+        bound_identifiers_from_owner_calls(
+            "let amount = tax(100); let _ = tax(200);",
+            "tax",
+            false
+        ),
         vec!["amount".to_string()]
     );
     assert!(oracle_binds_sink_identity(
         "assert_eq!(tax(100), 8)",
         "let _ = tax(200);",
-        Some("tax")
+        Some("tax"),
+        false
     ));
     // An outer-scope type alias can share the local's name. Its use in a
     // wildcard annotation must not create a false shadowing event.
@@ -1162,14 +1174,15 @@ fn owner_binding_scan_never_treats_a_wildcard_as_a_bound_name() {
     ] {
         let body = format!("let amount = tax(100); {discarded}");
         assert_eq!(
-            bound_identifiers_from_owner_calls(&body, "tax"),
+            bound_identifiers_from_owner_calls(&body, "tax", false),
             vec!["amount".to_string()],
             "{discarded}"
         );
         assert!(oracle_binds_sink_identity(
             "assert_eq!(amount, 8)",
             &body,
-            Some("tax")
+            Some("tax"),
+            false
         ));
     }
     // A real binding or an initializer-side write still changes the value.
@@ -1178,7 +1191,7 @@ fn owner_binding_scan_never_treats_a_wildcard_as_a_bound_name() {
         "let mut amount = tax(100); let _: amount = { amount = 0; tax(200) };",
         "let mut amount = tax(100); let _: Option<Box<dyn Iterator<Item = &mut amount>>> = { amount = 0; None };",
     ] {
-        assert!(bound_identifiers_from_owner_calls(body, "tax").is_empty());
+        assert!(bound_identifiers_from_owner_calls(body, "tax", false).is_empty());
     }
 }
 
@@ -1186,7 +1199,7 @@ fn owner_binding_scan_never_treats_a_wildcard_as_a_bound_name() {
 fn owner_binding_scan_drops_a_name_the_body_rebinds() {
     // #6973: the covered rebinding forms fail closed; controls keep the
     // owner binding when no covered form rebinds it.
-    let bound = |body: &str| bound_identifiers_from_owner_calls(body, "tax");
+    let bound = |body: &str| bound_identifiers_from_owner_calls(body, "tax", false);
     assert_eq!(
         bound("let amount = tax(100); assert_eq!(amount, 90);"),
         vec!["amount".to_string()]
@@ -1345,18 +1358,20 @@ fn owner_binding_scan_drops_a_name_the_body_rebinds() {
     assert!(!oracle_binds_sink_identity(
         "assert_eq!(amount, 0)",
         "let amount = tax(100); let amount = 0;",
-        Some("tax")
+        Some("tax"),
+        false
     ));
     assert!(oracle_binds_sink_identity(
         "assert_eq!(amount, 90)",
         "let amount = tax(100);",
-        Some("tax")
+        Some("tax"),
+        false
     ));
 }
 
 #[test]
 fn owner_binding_scan_distinguishes_for_loop_field_labels_from_bindings() {
-    let bound = |body: &str| bound_identifiers_from_owner_calls(body, "tax");
+    let bound = |body: &str| bound_identifiers_from_owner_calls(body, "tax", false);
     assert!(
         bound("let amount = tax(100); for Record { amount: amount } in records { assert_eq!(amount, 0); }")
             .is_empty(),
@@ -1380,6 +1395,7 @@ fn error_alignment_rejects_near_name_variant_tokens() {
         "assert_eq!(err, CalcError::TooLarge)",
         Some("calculate"),
         "let err = calculate(5).unwrap_err();",
+        false
     ));
     assert!(!oracle_text_aligns_with_sink(
         "return Err(CalcError::TooLarge);",
@@ -1388,6 +1404,7 @@ fn error_alignment_rejects_near_name_variant_tokens() {
         "assert_eq!(err, CalcError::TooLarger)",
         Some("calculate"),
         "let err = calculate(5).unwrap_err();",
+        false
     ));
     // A sibling variant of the same enum does not align an error sink.
     assert!(!oracle_text_aligns_with_sink(
@@ -1397,6 +1414,7 @@ fn error_alignment_rejects_near_name_variant_tokens() {
         "assert_eq!(err, CalcError::Negative)",
         Some("calculate"),
         "let err = calculate(5).unwrap_err();",
+        false
     ));
 }
 
