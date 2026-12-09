@@ -83,7 +83,9 @@ Select the package, Cargo target, and language features before applying a test
 name filter. A filter such as `structural_workspace_markers` selects tests to
 execute; by itself it does not limit which integration-test targets Cargo
 compiles. `--test cli_smoke` selects that integration target and its required
-product binary. Use `--lib` for library-only tests.
+product binary. Use `--lib` for library-only tests, but note that the
+unit-test build of the `ripr` library needs about 13-14 GB of memory, so on a
+smaller machine prefer `--test <name>` integration targets.
 
 Keep an isolated `CARGO_TARGET_DIR` stable for repeated runs of the same
 candidate. From the repository root in Bash, place it below the checkout's
@@ -156,7 +158,11 @@ the selected gates inspect the live worktree. It records selector identity and
 ran/skipped gates in `target/ripr/reports/check-fast.md` and
 `target/ripr/reports/check-fast-selector.md`. Local ref freshness is not checked;
 fetch `origin main` and retry if the recorded basis is unexpected. The first
-invocation builds `xtask`, and Rust changes select workspace/all-target Clippy.
+invocation builds `xtask`. Rust changes select Clippy with `--all-targets` per
+impacted package (reverse dependents included), widened to the whole workspace
+for workspace-wide control or policy files, the precommit implementation, an
+unknown package owner, or an incomplete change set. On a `ripr` change it can
+still type-check `ripr`'s test targets; its peak memory has not been measured.
 This focused route does not replace `precommit` or required hosted CI.
 
 ### Bounded module-motion controls
@@ -168,6 +174,9 @@ placements, pair accessible observers with wrong-owner, changed-value and privat
 child negatives, and check descendant/helper preservation. They also exercise
 default-target authority, all five compact stage states, portable snapshot
 identity, and production repair-target selection through rendered card JSON.
+
+These `--lib` commands build the `ripr` library's unit tests, which needs about
+13-14 GB of memory available at build time; they are not a low-memory route.
 
 ```bash
 cargo test --locked --offline -p ripr --lib module_extraction
@@ -258,6 +267,7 @@ cargo xtask check-pr
 cargo xtask fixtures
 cargo xtask goldens check
 cargo xtask golden-drift
+# Full-suite builds need well over 14 GB of memory available (the ripr library unit-test build peaks ~13-14 GB RSS), or CI; see CONTRIBUTING.md step 4.
 cargo check --workspace --all-targets
 cargo nextest run --workspace
 cargo test --workspace --doc
