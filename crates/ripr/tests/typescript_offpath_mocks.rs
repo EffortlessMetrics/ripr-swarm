@@ -70,6 +70,15 @@ fn view_test(mock: Option<&str>) -> String {
 
 /// Runs the check over the workspace with `view.test.ts` mocking `mock`.
 fn owner_finding(label: &str, mock: Option<&str>) -> Result<OwnerFinding, String> {
+    owner_finding_with(label, mock, &[])
+}
+
+/// [`owner_finding`] with `overrides` replacing or adding workspace files.
+fn owner_finding_with(
+    label: &str,
+    mock: Option<&str>,
+    overrides: &[(&str, &str)],
+) -> Result<OwnerFinding, String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let root = std::env::temp_dir().join(format!(
         "ripr-ts-offpath-mock-{label}-{}-{}",
@@ -96,6 +105,9 @@ fn owner_finding(label: &str, mock: Option<&str>) -> Result<OwnerFinding, String
         ("src/filter.test.ts", FILTER_TEST),
         ("src/view.test.ts", view_test.as_str()),
     ] {
+        write_file(root, path, contents)?;
+    }
+    for (path, contents) in overrides {
         write_file(root, path, contents)?;
     }
     let lines: Vec<&str> = FILTER.lines().collect();
@@ -234,4 +246,29 @@ fn a_mock_of_a_module_that_imports_the_owner_keeps_the_limit() -> Result<(), Str
 fn a_package_or_unresolved_alias_mock_keeps_the_limit() -> Result<(), String> {
     assert_keeps_the_limit("package", "axios")?;
     assert_keeps_the_limit("alias", "@/lib/store")
+}
+
+#[test]
+fn a_mock_a_computed_load_on_the_owner_path_may_reach_keeps_the_limit() -> Result<(), String> {
+    // `labels.ts`, on the owner's path, loads a handler through a template
+    // specifier the text cannot resolve, so a mock of any handler may stand
+    // in for code the owner runs.
+    const LABELS_COMPUTED: &str = "export function trimmed(text: string): string {\n  const kind = text.trim();\n  const handler = require(`./handlers/${kind}`);\n  return handler.label;\n}\n";
+    const HANDLER: &str = "export const label = \"remote\";\n";
+    let finding = owner_finding_with(
+        "computed",
+        Some("./handlers/remote"),
+        &[
+            ("src/labels.ts", LABELS_COMPUTED),
+            ("src/handlers/remote.ts", HANDLER),
+        ],
+    )?;
+    if finding.static_limit.as_deref() != Some("mocked_module")
+        || finding.actionability != "mocked_module"
+    {
+        return Err(format!(
+            "a mock a computed load on the owner path may reach must keep the mocked_module limit, got {finding:?}"
+        ));
+    }
+    Ok(())
 }

@@ -22,7 +22,10 @@
 //! every single-line string literal starting with `.` or `/`, plus every one
 //! after `from`, `import`, `import(`, `require(` or `require.resolve(`. That
 //! is a superset of the static, side-effect, re-export and dynamic imports
-//! (comments included), and an extra edge only keeps more mocks.
+//! (comments included), and an extra edge only keeps more mocks. A module
+//! that loads another through a computed specifier (`require(`./h/${kind}`)`,
+//! `import(name)`) has edges the text cannot name, so a walk that reads one
+//! answers unknown and the mock is kept.
 
 use super::paths::{is_relative_specifier, normalized_path};
 use super::related_tests::{normalized_module_path, normalized_relative_import_module};
@@ -212,6 +215,9 @@ impl<'a> ModuleGraph<'a> {
             let Some(source) = self.sources.get(&normalized_path(file)) else {
                 return Reach::Unknown;
             };
+            if has_computed_module_load(source) {
+                return Reach::Unknown;
+            }
             for specifier in import_specifiers(source) {
                 match self.resolve(file, &specifier) {
                     Edge::Module(next) => {
@@ -240,6 +246,48 @@ impl<'a> ModuleGraph<'a> {
         }
         Reach::No
     }
+}
+
+/// Whether `source` calls `require(`, `require.resolve(` or `import(` with a
+/// first argument that is not one plain string literal, so the module it
+/// loads cannot be read from the text. Over-matching (a comment, a local
+/// function named `require`) only keeps more mocks.
+fn has_computed_module_load(source: &str) -> bool {
+    ["require", "require.resolve", "import"]
+        .iter()
+        .any(|keyword| {
+            source.match_indices(keyword).any(|(at, _)| {
+                let head_is_word = source[..at]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|ch| ch.is_alphanumeric() || ch == '_' || ch == '$' || ch == '.');
+                if head_is_word {
+                    return false;
+                }
+                let Some(rest) = source[at + keyword.len()..].trim_start().strip_prefix('(') else {
+                    return false;
+                };
+                let rest = rest.trim_start();
+                let Some(quote) = rest
+                    .chars()
+                    .next()
+                    .filter(|ch| matches!(ch, '"' | '\'' | '`'))
+                else {
+                    return true;
+                };
+                let body = &rest[quote.len_utf8()..];
+                match body.find([quote, '\n']) {
+                    Some(end) if body[end..].starts_with(quote) => {
+                        let literal = &body[..end];
+                        (quote == '`' && literal.contains("${"))
+                            || !body[end + quote.len_utf8()..]
+                                .trim_start()
+                                .starts_with([')', ','])
+                    }
+                    _ => true,
+                }
+            })
+        })
 }
 
 /// A bare specifier spelled like a bundler or `package.json` `imports`
