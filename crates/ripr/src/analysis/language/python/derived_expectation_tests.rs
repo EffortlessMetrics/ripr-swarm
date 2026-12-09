@@ -194,6 +194,69 @@ fn given_an_imported_or_owner_built_receiver_then_the_owner_is_matched() {
     }
 }
 
+const VER_SOURCE: &str = "class Ver:\n    def __init__(self, text):\n        self._parts = tuple(text.split(\".\"))\n\n    def __hash__(self):\n        return hash(self._parts)\n\n    def __len__(self):\n        return len(self._parts)\n\n    def __str__(self):\n        return \".\".join(self._parts)\n";
+
+/// The one assertion's strength over the `Ver` owners, read both from a
+/// fresh parse and from the stored bindings.
+fn protocol_strength(tests_source: &str) -> OracleStrength {
+    let parsed = strengths_with("src/ver.py", VER_SOURCE, tests_source, None);
+    let stored = extract_workspace_source_facts(Path::new(TESTS), tests_source).derived_bindings;
+    assert_eq!(
+        strengths_with("src/ver.py", VER_SOURCE, tests_source, stored.as_ref()),
+        parsed,
+        "stored bindings decide as a fresh parse: {tests_source}"
+    );
+    assert_eq!(
+        parsed.len(),
+        1,
+        "fixture must carry one assertion: {tests_source}"
+    );
+    parsed[0].clone()
+}
+
+/// #17849: `hash(x)` runs `type(x).__hash__`, so a builtin protocol entry on
+/// an instance of the owner's class on both sides relates the dunder to
+/// itself, and a uniform change to it cancels out.
+#[test]
+fn given_a_protocol_entry_on_the_owner_class_on_both_sides_then_it_is_demoted() {
+    for source in [
+        "from src.ver import Ver\n\ndef test_a():\n    v = Ver(\"1.0\")\n    assert hash(v) == hash(Ver(\"1.0\"))\n",
+        "from src.ver import Ver\n\ndef test_a():\n    v = Ver(\"1.0\")\n    w = Ver(\"1.0\")\n    assert hash(v) == hash(w)\n",
+        "from src.ver import Ver\n\ndef test_a():\n    assert len(Ver(\"1.0\")) == len(Ver(\"2.0\"))\n",
+        // Through a binding of the expectation, and through an import alias.
+        "from src.ver import Ver\n\ndef test_a():\n    expected = str(Ver(\"1.0\"))\n    v = Ver(\"1.0\")\n    assert str(v) == expected\n",
+        "from src.ver import Ver as V\n\ndef test_a():\n    v = V(\"1.0\")\n    assert hash(v) == hash(V(\"1.0\"))\n",
+        "import unittest\nfrom src.ver import Ver\n\nclass T(unittest.TestCase):\n    def test_a(self):\n        v = Ver(\"1.0\")\n        self.assertEqual(hash(v), hash(Ver(\"1.0\")))\n",
+    ] {
+        assert_eq!(protocol_strength(source), OracleStrength::Weak, "{source}");
+    }
+}
+
+/// The entry relates the sides only when an instance of a class that defines
+/// the dunder is placed in the argument on both: a literal, a plain
+/// container, a rebound builtin or a method spelled like one keeps the credit.
+#[test]
+fn given_a_protocol_entry_off_the_owner_class_on_one_side_then_the_credit_stays() {
+    for source in [
+        "from src.ver import Ver\n\ndef test_a():\n    assert hash(Ver(\"1.0\")) == hash((\"1\", \"0\"))\n",
+        "from src.ver import Ver\n\ndef test_a():\n    expected = [\"1\", \"0\"]\n    assert len(Ver(\"1.0\")) == len(expected)\n",
+        "from src.ver import Ver\n\ndef test_a():\n    assert len(Ver(\"1.0\")) == 2\n",
+        "from src.ver import Ver\n\ndef test_a():\n    assert str(Ver(\"1.0\")) == \"1.0\"\n",
+        // `hash` here is the test's own function, not the builtin.
+        "from src.ver import Ver\n\ndef hash(value):\n    return 7\n\ndef test_a():\n    v = Ver(\"1.0\")\n    assert hash(v) == hash(Ver(\"1.0\"))\n",
+        // A method named like the builtin is not the protocol entry.
+        "from src.ver import Ver\n\ndef test_a(tools):\n    v = Ver(\"1.0\")\n    assert tools.hash(v) == tools.hash(Ver(\"1.0\"))\n",
+        // The dunder differs on the two sides.
+        "from src.ver import Ver\n\ndef test_a():\n    v = Ver(\"1.0\")\n    assert len(v) == hash(Ver(\"1.0\"))\n",
+    ] {
+        assert_eq!(
+            protocol_strength(source),
+            OracleStrength::Strong,
+            "{source}"
+        );
+    }
+}
+
 /// Literal operands read no name, so a pair with one needs no file bindings
 /// (#12515); anything a binding could stand for does.
 #[test]
