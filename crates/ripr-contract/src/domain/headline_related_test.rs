@@ -140,14 +140,20 @@ impl Finding {
                     reason.is_proximity_only() || reason == super::RelationReason::OwnerNamedTest
                 })
             });
-        let detail = if only_location_matches {
-            "only name or file matches were retained, with no established test path"
+        let total = self.related_tests_total();
+        if only_location_matches {
+            return format!(
+                "No discriminating test identified: only name or file matches were retained, with no established test path ({total} matched before the display limit)."
+            );
+        }
+        let included = self.related_tests.len();
+        let limit_note = if included < total {
+            format!(" ({included} included in this finding)")
         } else {
-            "the retained rows do not identify an observer"
+            String::new()
         };
         format!(
-            "No discriminating test identified: {detail} ({} matched before the display limit).",
-            self.related_tests_total()
+            "Related tests: {total} matched{limit_note}. ripr could not identify a test that would notice this change."
         )
     }
 
