@@ -1132,6 +1132,60 @@ fn ava_like_pins_a_listed_returned_field_only_in_an_ava_file() -> Result<(), Str
     Ok(())
 }
 
+/// #17692: `t.like` credits only when the test is registered through AVA's
+/// own `test` and `t` is used solely as `t.method(...)`. A type-only AVA
+/// import beside a tap registration, and an AVA test that rebinds `t`, stay
+/// weak. The positive case is asserted first so the controls cannot pass on a
+/// fixture that stopped relating.
+#[test]
+fn ava_like_credit_needs_the_ava_runner_and_a_plain_receiver() -> Result<(), String> {
+    let ava = |body: &str| {
+        format!(
+            "import test from \"ava\";\nimport {{ buildProfile }} from \"../src/profile\";\ntest(\"profile\", t => {{\n{body}\n}});\n"
+        )
+    };
+    let positive = ava("  t.like(buildProfile(\"bo\", 18), { adult: true });");
+    let finding = profile_finding("ava-like-runner-positive", &positive)?;
+    assert_eq!(
+        finding.class,
+        ExposureClass::Exposed,
+        "{:?}",
+        finding.missing
+    );
+    let tap = "import type { ExecutionContext } from \"ava\";\nimport tap from \"tap\";\nimport { buildProfile } from \"../src/profile\";\ntap.test(\"profile\", t => {\n  t.like(buildProfile(\"bo\", 18), { adult: true });\n});\n".to_string();
+    for (label, test) in [
+        ("ava-like-type-import-with-tap-runner", tap),
+        (
+            "ava-like-rebound-receiver",
+            ava(
+                "  const t2 = t;\n  t2.truthy(true);\n  t.like(buildProfile(\"bo\", 18), { adult: true });",
+            ),
+        ),
+        (
+            "ava-like-receiver-passed-on",
+            ava("  helper(t);\n  t.like(buildProfile(\"bo\", 18), { adult: true });"),
+        ),
+    ] {
+        let finding = profile_finding(label, &test)?;
+        assert_ne!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{label}: {:?}",
+            finding.missing
+        );
+        let row = finding
+            .related_tests
+            .first()
+            .ok_or_else(|| format!("{label}: expected a related test row"))?;
+        assert_ne!(
+            (row.oracle_kind.clone(), row.oracle_strength.clone()),
+            (OracleKind::ExactValue, OracleStrength::Strong),
+            "{label}"
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn line_writes_object_key_reads_only_key_positions() {
     for (line, key, expected) in [

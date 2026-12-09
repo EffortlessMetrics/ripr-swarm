@@ -1734,9 +1734,16 @@ pub(crate) fn ava_assertion_from_expression(
     // `is` / `strictEqual` / `equal` compare by reference or loosely, so a
     // fresh array literal is never the value a call returns and stays a
     // dynamic argument there.
-    let expected_is_literal = expected_arg.is_some_and(|arg| {
-        is_literal_argument(arg) || (method == "deepEqual" && is_literal_array_argument(arg))
-    });
+    // `t.like` reads its selector as a literal expectation only for a test
+    // registered through AVA's own `test` whose `t` is used solely as
+    // `t.method(...)` (`ava_runner` carries both facts at the call site). A
+    // `t.like` from tap, or on a `t` that is rebound or passed on, may be a
+    // loose `match` or another assertion, so it keeps no pin (#17692).
+    let like_unverified = method == "like" && !ava_runner;
+    let expected_is_literal = !like_unverified
+        && expected_arg.is_some_and(|arg| {
+            is_literal_argument(arg) || (method == "deepEqual" && is_literal_array_argument(arg))
+        });
     let expected_value_or_variant = if expected_is_literal {
         expected_arg.and_then(|arg| source_text_for_argument(arg, source))
     } else {
