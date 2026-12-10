@@ -12,8 +12,9 @@
 //! (`name`, `a.b`, `a["k"].length`). Credit stays when the observed state is
 //! named by the changed statement, when a callee the changed statement
 //! invokes (resolved in the owner's file, up to a few levels) names it, or
-//! when anything cannot be resolved (an imported or unknown callee, a
-//! test-built instance read whole, an unreadable file).
+//! when anything cannot be resolved (an imported, inherited or ambiguous
+//! callee, a test-built instance read whole, a spy or mock call record, an
+//! unreadable file).
 
 use super::classifier::ts_mask_literals_and_comments;
 use std::collections::BTreeSet;
@@ -35,7 +36,6 @@ const GLOBAL_CALLEES: &[&str] = &[
     "Object",
     "Error",
     "Date",
-    "super",
 ];
 
 /// Method names that compute a value and write nothing on their receiver.
@@ -83,6 +83,9 @@ pub(super) enum ObservedRoot {
     /// A local built by a call or `new`: an instance whose whole state an
     /// assertion on the bare name may read.
     Built,
+    /// A spy or mock: its call record is written by the call it wraps, which
+    /// no name path follows, so nothing here can rule the statement out.
+    Double,
 }
 
 fn ident_char(ch: char) -> bool {
@@ -617,15 +620,19 @@ fn call_reaches(
             let bodies = declaration_bodies(source, &call.name);
             if bodies.is_empty() {
                 // An imported or unknown bare callee may write anything,
-                // except a global that only computes a value.
+                // except a global that only computes a value. A bare
+                // `super(...)` runs the base constructor, which can write
+                // the state, so it is not in that list.
                 return !GLOBAL_CALLEES.contains(&call.name.as_str());
             }
             bodies
         }
     };
-    // Several declarations of one name, or none: not resolvable to one body.
+    // Several declarations of one name, or none (a method inherited from an
+    // imported base class, a form the scanner skips): not resolvable to one
+    // body, so keep the old reading and assume the callee may write the state.
     let [body] = bodies.as_slice() else {
-        return false;
+        return true;
     };
     if !visited.insert(call.name.clone()) {
         return false;
@@ -650,6 +657,9 @@ pub(super) fn observed_may_reach_changed_statement(
     changed_line: &str,
     owner_file_source: Option<&str>,
 ) -> bool {
+    if root_binding == ObservedRoot::Double {
+        return true;
+    }
     let Some(segments) = state_path_segments(observed) else {
         return true;
     };

@@ -1595,6 +1595,21 @@ fn ts_effect_local_holds_owner_result(
     ts_effect_bare_call_callee(call).is_some_and(|callee| owner_names.contains(&callee))
 }
 
+/// #18059: initializer spellings that make a spy or mock, whose recorded
+/// calls are written by the call it wraps rather than by naming it.
+const TS_TEST_DOUBLE_FACTORIES: &[&str] = &[
+    "mock.method(",
+    "mock.fn(",
+    "mock.getter(",
+    "mock.setter(",
+    "spyOn(",
+    "vi.fn(",
+    "jest.fn(",
+    "sinon.",
+    ".spy(",
+    ".stub(",
+];
+
 /// #18059: whether the state `observed` reads may be written by the changed
 /// statement. Only a plain state read whose binding and callees resolve to
 /// something unrelated answers `false`.
@@ -1610,7 +1625,15 @@ fn ts_effect_observed_may_reach_changed_statement(
         .chars()
         .take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '$'))
         .collect();
-    let binding = if test
+    // `fn.mock.calls` (Jest/Vitest/node:test) reads a call record.
+    let reads_call_record = ts_mask_literals_and_comments(observed)
+        .split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
+        .filter(|segment| !segment.is_empty())
+        .nth(1)
+        == Some("mock");
+    let binding = if reads_call_record {
+        effect_target::ObservedRoot::Double
+    } else if test
         .imports_in_file
         .iter()
         .any(|import| import.local == root)
@@ -1620,7 +1643,12 @@ fn ts_effect_observed_may_reach_changed_statement(
         match single_local_initializer(&test.body_text, &root) {
             Some(declaration) => {
                 let init = ts_mask_literals_and_comments(&declaration.initializer);
-                if init.contains('(') || init.contains("new ") {
+                if TS_TEST_DOUBLE_FACTORIES
+                    .iter()
+                    .any(|factory| init.contains(factory))
+                {
+                    effect_target::ObservedRoot::Double
+                } else if init.contains('(') || init.contains("new ") {
                     effect_target::ObservedRoot::Built
                 } else {
                     effect_target::ObservedRoot::Plain

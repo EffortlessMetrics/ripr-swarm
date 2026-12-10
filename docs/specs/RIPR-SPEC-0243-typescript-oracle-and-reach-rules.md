@@ -1586,17 +1586,20 @@ StaticUnknown families always pass it.
   identifier as the head of an access path (a property after a `.`, a string
   or a comment is not the root; `this.<property>` counts when the asserted
   root is the instance under test), or a call hands it the root as an
-  argument or receiver, or a bare callee that resolves to exactly one
-  declaration in the owner's file names it in its body (up to three levels).
-  A method call on a receiver other than `this`, a `new` construction and a
-  name with several declarations are not resolved by name: they reach the
-  state only through their receiver or arguments, except that a receiver
-  that is a parameter or import (an undeclared, non-builtin identifier) may
-  run test-supplied code. `console`, `Math`, `JSON` and the other builtin
-  receivers, and pure string/array methods, never write the state. A bare name of a test-built
-  instance (`const r = new X()`), a bare callee that cannot be resolved (an
-  import, an unreadable file) and any observed expression that is not a plain
-  state read keep the existing side-channel reading. Only credit is withdrawn:
+  argument or receiver, or a bare, `this.` or `super.` callee that resolves
+  to exactly one declaration in the owner's file names it in its body (up to
+  three levels). A method call on a receiver other than `this`/`super` and a
+  `new` construction are not resolved by name: they reach the state only
+  through their receiver or arguments, except that a receiver that is a
+  parameter or import (an undeclared, non-builtin identifier) may run
+  test-supplied code. `console`, `Math`, `JSON` and the other builtin
+  receivers, and pure string/array methods, never write the state. A bare
+  name of a test-built instance (`const r = new X()`), a callee that does not
+  resolve to exactly one body (an import, a method inherited from an imported
+  base class, a name declared twice, a bare `super(...)`, an unreadable
+  file), a spy or mock call record (`spy.mock.calls`, a local made by
+  `vi.spyOn`, `mock.method` and the like) and any observed expression that is
+  not a plain state read keep the existing side-channel reading. Only credit is withdrawn:
   an exact `expect(log)` cannot notice deleting `audit(..)` when `audit` never
   touches `log`, so the finding reads `weakly_exposed`.
 

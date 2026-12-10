@@ -276,3 +276,33 @@ fn a_call_statement_is_not_a_declaration_of_its_callee() -> Result<(), String> {
     assert_eq!(class(old, &new, LOG_TEST)?, "weakly_exposed");
     Ok(())
 }
+
+#[test]
+fn an_inherited_or_ambiguous_method_keeps_the_side_channel_reading() -> Result<(), String> {
+    // #18323 review: `this.record` resolves to no body in this file when it
+    // is inherited from an imported base class, and to two bodies when two
+    // classes declare it. Neither rules out a write to `this.log`.
+    let test = "import { P } from '../src/m';\ntest('p', () => {\n  const p = new P();\n  p.process(2);\n  expect(p.log).toEqual(['x']);\n});";
+    let inherited = "import { Base } from './base';\nexport class P extends Base {\n  process(n: number): number {\n    this.record('x');\n    return n * 2;\n  }\n}\n";
+    let ambiguous = "export class Q {\n  record(v: string) { void v; }\n}\nexport class P {\n  log: string[] = [];\n  record(v: string) { this.log.push(v); }\n  process(n: number): number {\n    this.record('x');\n    return n * 2;\n  }\n}\n";
+    for old in [inherited, ambiguous] {
+        let new = old.replace("    this.record('x');\n", "    ;\n");
+        assert_eq!(class(old, &new, test)?, "exposed", "{old}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_spy_call_record_keeps_the_side_channel_reading() -> Result<(), String> {
+    // #18323 review: a spy's recorded calls are written by the call it wraps
+    // (`console.log`), which no name path of `spy` follows.
+    let old = "export function process(n: number): number {\n  console.log('x');\n  return n * 2;\n}\n";
+    let new = old.replace("  console.log('x');\n", "  ;\n");
+    for observed in ["spy.mock.calls.length", "spy.mock.calls[0].length"] {
+        let test = format!(
+            "import {{ vi }} from 'vitest';\nimport {{ process }} from '../src/m';\ntest('p', () => {{\n  const spy = vi.spyOn(console, 'log');\n  process(2);\n  expect({observed}).toBe(1);\n}});"
+        );
+        assert_eq!(class(old, &new, &test)?, "exposed", "{test}");
+    }
+    Ok(())
+}
