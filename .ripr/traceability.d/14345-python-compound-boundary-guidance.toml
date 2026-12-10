@@ -1,0 +1,12 @@
+[[extend]]
+id = "RIPR-SPEC-0026"
+tests = ["crates/ripr/src/analysis/language/python/boundary_operand_sign_tests.rs::several_comparisons_do_not_name_a_single_repair_boundary"]
+code = [
+  "crates/ripr/src/analysis/language/python/boundary.rs",
+  "crates/ripr/src/analysis/language/python/discriminators.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0224"
+tests = ["crates/ripr/src/analysis/language/python/row_miss_tests.rs::a_bare_owner_assertion_on_a_compound_boundary_has_unconfirmed_observation"]
+code = ["crates/ripr/src/analysis/language/python/row_miss.rs"]

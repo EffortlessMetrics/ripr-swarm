@@ -496,11 +496,7 @@ pub(super) fn python_boundary_evidence(
             )
         };
         return Some(PythonBoundaryEvidence {
-            activation: if operators.len() == 1 {
-                BoundaryActivation::UnplacedOperand
-            } else {
-                BoundaryActivation::Missing
-            },
+            activation: BoundaryActivation::UnplacedOperand,
             observed_calls: Default::default(),
             discriminator,
             observed_values,
@@ -1495,7 +1491,7 @@ pub(super) fn python_return_comparison(line_text: &str) -> Option<&str> {
 /// Byte offset and length of every relational comparison operator outside
 /// string literals. Shift (`<<`, `>>`), arrow (`->`) and comparison-equality
 /// (`==`, `!=`) operators are not relational boundaries.
-fn relational_operators(text: &str) -> Vec<(usize, usize)> {
+pub(super) fn relational_operators(text: &str) -> Vec<(usize, usize)> {
     let bytes = text.as_bytes();
     let mut operators = Vec::new();
     let mut quote: Option<u8> = None;
