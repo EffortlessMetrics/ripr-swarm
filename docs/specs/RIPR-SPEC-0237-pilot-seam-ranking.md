@@ -564,7 +564,8 @@ unless stated. Output lists `file:line` in final order. "today" is main
 - Added by #18941, `crates/ripr/src/output/pilot/tests.rs`:
   `pilot_json_row_reads_configured_off_beside_a_null_command`,
   `pilot_ranking_prefers_a_seam_whose_class_is_not_configured_off` and
-  `pilot_human_surfaces_name_the_setting_for_a_configured_off_top_gap`.
+  `pilot_human_surfaces_name_the_setting_for_a_configured_off_top_gap`
+  and `pilot_surfaces_rank_with_the_context_configuration`.
 - Planned: one unit test per remaining example (4 to 9, 13 to 16, 18, 21
   to 26). Example 13 fails under per-class rounds.
 

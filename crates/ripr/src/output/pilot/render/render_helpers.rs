@@ -35,10 +35,16 @@ pub(super) fn configured_off_gap(entry: &ClassifiedSeam, config: Option<&RiprCon
 }
 
 /// Plain words for a gap whose repair start configuration turns off. The
-/// reader can change the setting, so it is named.
+/// reader can change the setting, so its key is named. The cause can be the
+/// repository-wide `[severity.seams]` value or an override for the gap's
+/// file or crate, and the note says so instead of guessing which.
+///
+/// Callers pass pilot-ranked seams only. Their classes are all visible in
+/// agent results, so the policy's one other omission (a class that is never
+/// an agent result) cannot be what [`configured_off_gap`] saw.
 pub(super) fn configured_off_start_note(entry: &ClassifiedSeam) -> String {
     format!(
-        "not available (`ripr.toml` turns `{}` gaps off for agent results, `[severity.seams]`, so `ripr agent repair` will not start here); add the test by hand, or change that setting and rerun `ripr pilot`",
+        "not available (`ripr.toml` turns this kind of gap off for agent results: `{}` under `[severity.seams]`, or an override for this file or crate, so `ripr agent repair` will not start here); add the test by hand, or change that setting and rerun `ripr pilot`",
         entry.class.as_str()
     )
 }

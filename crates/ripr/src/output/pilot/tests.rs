@@ -7108,6 +7108,65 @@ fn pilot_ranking_prefers_a_seam_whose_class_is_not_configured_off() -> Result<()
     Ok(())
 }
 
+/// #18941: the rendered surfaces rank with the context's configuration, not
+/// only the ranking function called directly. Two routable gaps: with the
+/// weakly_gripped class turned off, the terminal's top recommendation and the
+/// JSON's first row and command move to the gap whose class is still on.
+#[test]
+fn pilot_surfaces_rank_with_the_context_configuration() -> Result<(), String> {
+    use super::commands::has_repair_route;
+
+    let off_class = route_ready_entry_at(&["tests/pricing.rs"], "src/a.rs", 5);
+    let mut on_class = route_ready_entry_at(&["tests/pricing.rs"], "src/b.rs", 6);
+    on_class.class = SeamGripClass::Ungripped;
+    let off = weakly_gripped_off_config()?;
+    if !has_repair_route(&off_class, None)
+        || !has_repair_route(&on_class, Some(&off))
+        || has_repair_route(&off_class, Some(&off))
+    {
+        return Err("fixture: two routable seams, only the weakly_gripped one parked".into());
+    }
+    let on_id = on_class.seam.id().as_str().to_string();
+    let off_id = off_class.seam.id().as_str().to_string();
+    let entries = [off_class, on_class];
+    let artifacts = pilot_artifacts();
+    let mut context = pilot_context(&artifacts);
+
+    let first_row_and_command =
+        |context: PilotSummaryContext<'_>| -> Result<(String, String), String> {
+            let json = render_pilot_summary_json(&entries, context);
+            let document: serde_json::Value =
+                serde_json::from_str(&json).map_err(|err| err.to_string())?;
+            let file = document["top_actionable_seams"][0]["file"]
+                .as_str()
+                .ok_or("no first row")?
+                .to_string();
+            let command = document["next"]["repair_command"]
+                .as_str()
+                .ok_or_else(|| format!("no repair command\n{json}"))?
+                .to_string();
+            Ok((file, command))
+        };
+
+    let (file, command) = first_row_and_command(context)?;
+    assert_eq!(file, "src/a.rs");
+    assert!(command.contains(&off_id), "{command}");
+
+    context.config = Some(&off);
+    let (file, command) = first_row_and_command(context)?;
+    assert_eq!(file, "src/b.rs");
+    assert!(command.contains(&on_id), "{command}");
+    let terminal = render_pilot_terminal(&entries, context);
+    assert!(terminal.contains("src/b.rs:6"), "{terminal}");
+    assert!(terminal.contains(&on_id), "{terminal}");
+    assert!(!terminal.contains(&off_id), "{terminal}");
+    assert!(
+        !terminal.contains("turns this kind of gap off"),
+        "{terminal}"
+    );
+    Ok(())
+}
+
 /// #18941: the terminal and Markdown name the setting for a top gap that
 /// configuration parked, print no repair command, and do not claim that no gap
 /// has a route.
@@ -7122,7 +7181,9 @@ fn pilot_human_surfaces_name_the_setting_for_a_configured_off_top_gap() -> Resul
     let artifacts = pilot_artifacts();
     let mut context = pilot_context(&artifacts);
     let offered = render_pilot_terminal(&entries, context);
-    if !offered.contains("ripr agent repair --root") || offered.contains("turns `weakly_gripped`") {
+    if !offered.contains("ripr agent repair --root")
+        || offered.contains("turns this kind of gap off")
+    {
         return Err(format!(
             "fixture: the control must offer a start\n{offered}"
         ));
@@ -7132,7 +7193,7 @@ fn pilot_human_surfaces_name_the_setting_for_a_configured_off_top_gap() -> Resul
     let terminal = render_pilot_terminal(&entries, context);
     assert!(
         terminal.contains(
-            "`ripr.toml` turns `weakly_gripped` gaps off for agent results, `[severity.seams]`"
+            "`ripr.toml` turns this kind of gap off for agent results: `weakly_gripped` under `[severity.seams]`, or an override for this file or crate"
         ),
         "{terminal}"
     );
@@ -7153,7 +7214,7 @@ fn pilot_human_surfaces_name_the_setting_for_a_configured_off_top_gap() -> Resul
 
     let markdown = render_pilot_summary_md(&entries, context);
     assert!(
-        markdown.contains("- Repair start: not available (`ripr.toml` turns `weakly_gripped`"),
+        markdown.contains("- Repair start: not available (`ripr.toml` turns this kind of gap off"),
         "{markdown}"
     );
     assert!(!markdown.contains("ripr agent repair --root"), "{markdown}");
