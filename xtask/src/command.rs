@@ -623,8 +623,24 @@ fn informational_help_query(command: &str, rest: &[String]) -> Option<Vec<String
     if help_index.is_none() && !trailing_version {
         return None;
     }
+    // The sweep parsers accept flag-shaped paths. Only a standalone query
+    // for an actual sweep route is metadata; mixed input belongs to its parser.
+    if command == "eval-sweep" {
+        match rest {
+            [_] => {}
+            [subcommand, _] if matches!(subcommand.as_str(), "check" | "refresh" | "report") => {}
+            _ => return None,
+        }
+    }
     if command == "help" {
-        return Some(Vec::new());
+        // `help proof route --help` keeps the requested topic.
+        return Some(
+            option_args
+                .iter()
+                .take_while(|argument| !argument.starts_with('-'))
+                .cloned()
+                .collect(),
+        );
     }
     if !known_commands()
         .iter()
@@ -633,6 +649,11 @@ fn informational_help_query(command: &str, rest: &[String]) -> Option<Vec<String
         return None;
     }
     if help_index.is_some() && COMMAND_OWNED_HELP_COMMANDS.contains(&command) {
+        return None;
+    }
+    // No-argument commands treat only a lone flag as metadata; mixed input
+    // returns to their dispatch guard, which refuses it before the body.
+    if rest.len() > 1 && NO_ARGUMENT_COMMANDS.contains(&command) {
         return None;
     }
     // Transaction commands accept help only as the lone argument; mixed input
@@ -654,6 +675,14 @@ fn informational_help_query(command: &str, rest: &[String]) -> Option<Vec<String
     }
     Some(query)
 }
+
+// Commands that take no arguments (`no_arg_command` in dispatch).
+const NO_ARGUMENT_COMMANDS: &[&str] = &[
+    "commands",
+    "publish-dry-run",
+    "publish-precheck",
+    "publish-stage-verify",
+];
 
 // Release transaction commands whose lone `--help`/`-h` renders catalog help.
 const TRANSACTION_HELP_COMMANDS: &[&str] = &[
@@ -716,6 +745,12 @@ fn help_entries_for_query(query: &str) -> Vec<CommandCatalogEntry> {
     command_catalog()
         .into_iter()
         .filter(|entry| {
+            if normalized.starts_with("eval-sweep ") {
+                return entry
+                    .command
+                    .strip_prefix(normalized)
+                    .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with(' '));
+            }
             entry.command == normalized
                 || known_command_root(entry.command) == root
                 || known_command_root(entry.command) == normalized
@@ -759,6 +794,10 @@ pub(crate) fn known_commands() -> Vec<&'static str> {
         "verify-test-shards --dir <path> --artifact <name> --attempt <n> --repository <owner/name> --sha <sha> --run-id <id> --shards <n> --out <path> [--all-features]",
         "windows-advisory-isolated-summary --dir <path>",
         "windows-advisory-feature-rows --join <label> [--row <label> <status>]... --part <label> <status> [--part <label> <status>]...",
+        "eval-sweep [--manifest <path>] [--clone] [--checkout-root <dir>] [--repo <id>] [--timeout-secs <secs>] [--json-only]",
+        "eval-sweep check [--manifest <path>] [--runs <path>]",
+        "eval-sweep refresh --manifest <path> --ripr-bin <path> --out <dir> --allow-network [--checkout-root <dir>] [--timeout-secs <secs>] [--clone-timeout-secs <secs>]",
+        "eval-sweep report (--candidate <receipt.json> [--dispositions <path>] [--accept] | --check-currentness [--ripr-bin <path>] [--ripr-source-sha <sha>]) [--manifest <path>] [--state-dir <dir>] [--as-of <string>]",
         "suggested-fixes",
         "precommit",
         "check-fast",
@@ -1291,6 +1330,38 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             false,
             true,
             "Prints the Windows Advisory feature-combination rows (#2400, #16036) from captured step status files: PASS for 0, FAIL for another exit code, INCOMPLETE for 124 (cut at its deadline), 127 (did not start), an unparsable status or no status file. The `--part` rows are the parts of one split step; the `--join` row after them is FAIL when any part failed, PASS only when every part passed, and INCOMPLETE otherwise. Outcomes are advisory: exits non-zero only for a malformed invocation or a status file that exists but cannot be read. Reads only the supplied files and writes none.",
+        ),
+        command_entry(
+            "eval-sweep [--manifest <path>] [--clone] [--checkout-root <dir>] [--repo <id>] [--timeout-secs <secs>] [--json-only]",
+            "argument_dependent",
+            "target/ripr/reports/eval-sweep.{json,md}, build outputs and optional checkouts",
+            false,
+            false,
+            "Reports on pinned repositories. By default missing checkouts are skipped. Use --clone to materialize them.",
+        ),
+        command_entry(
+            "eval-sweep check [--manifest <path>] [--runs <path>]",
+            "report_only",
+            "target/ripr/reports/eval-sweep-check.{json,md}",
+            false,
+            false,
+            "Validates the accepted manifest and an optional retained receipt offline.",
+        ),
+        command_entry(
+            "eval-sweep refresh --manifest <path> --ripr-bin <path> --out <dir> --allow-network [--checkout-root <dir>] [--timeout-secs <secs>] [--clone-timeout-secs <secs>]",
+            "mutating",
+            "candidate output directory and checkout cache",
+            false,
+            false,
+            "Runs the managed refresh only with explicit network authorization.",
+        ),
+        command_entry(
+            "eval-sweep report (--candidate <receipt.json> [--dispositions <path>] [--accept] | --check-currentness [--ripr-bin <path>] [--ripr-source-sha <sha>]) [--manifest <path>] [--state-dir <dir>] [--as-of <string>]",
+            "argument_dependent",
+            "report outputs and, with --accept, receipts and current pointer",
+            true,
+            false,
+            "Validates candidate receipts or checks currentness with --check-currentness. Publishing accepted state requires --accept.",
         ),
         command_entry(
             "suggested-fixes",
@@ -3516,11 +3587,31 @@ mod tests {
     }
 
     #[test]
-    fn help_before_trailing_input_still_stays_out_of_affected_command_bodies() {
-        assert_eq!(
-            parse_args(&["publish-dry-run", "--help", "unexpected"]),
-            XtaskCommand::Help(vec!["publish-dry-run".to_string()])
-        );
+    fn mixed_input_on_no_argument_commands_returns_to_the_dispatch_guard() {
+        for flag in ["--help", "-h", "--version", "-V"] {
+            for args in [
+                ["publish-dry-run", flag, "unexpected"],
+                ["publish-dry-run", "unexpected", flag],
+            ] {
+                assert_eq!(
+                    parse_args(&args),
+                    XtaskCommand::PublishDryRun(args[1..].iter().map(|s| s.to_string()).collect()),
+                    "{args:?}"
+                );
+            }
+            assert_eq!(
+                parse_args(&["publish-precheck", "unexpected", flag]),
+                XtaskCommand::PublishPrecheck(vec!["unexpected".to_string(), flag.to_string()])
+            );
+            assert_eq!(
+                parse_args(&["publish-stage-verify", flag, "unexpected"]),
+                XtaskCommand::PublishStageVerify(vec![flag.to_string(), "unexpected".to_string()])
+            );
+            assert_eq!(
+                parse_args(&["commands", "unexpected", flag]),
+                XtaskCommand::Commands(vec!["unexpected".to_string(), flag.to_string()])
+            );
+        }
     }
 
     #[test]
@@ -3571,6 +3662,66 @@ mod tests {
                 XtaskCommand::Help(vec!["back-sync".to_string()]),
                 "back-sync {flag} must behave the same for both spellings"
             );
+        }
+    }
+
+    #[test]
+    fn root_version_query_on_source_promotion_reaches_catalog_help() {
+        for flag in ["-V", "--version"] {
+            assert_eq!(
+                parse_args(&["source-promotion", flag]),
+                XtaskCommand::Help(vec!["source-promotion".to_string()]),
+                "source-promotion {flag} must behave the same for both spellings"
+            );
+        }
+        for args in [
+            &["source-promotion", "preflight", "--version"][..],
+            &["source-promotion", "preflight", "--version", "0.11.0"][..],
+        ] {
+            assert_eq!(
+                parse_args(args),
+                XtaskCommand::SourcePromotion(args[1..].iter().map(|s| s.to_string()).collect()),
+                "{args:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn help_topic_survives_a_trailing_informational_flag() {
+        for flag in ["--help", "-h", "--version", "-V"] {
+            assert_eq!(
+                parse_args(&["help", "proof", "route", flag]),
+                XtaskCommand::Help(vec!["proof".to_string(), "route".to_string()]),
+                "help proof route {flag}"
+            );
+            assert_eq!(parse_args(&["help", flag]), XtaskCommand::Help(Vec::new()));
+        }
+    }
+
+    #[test]
+    fn eval_sweep_metadata_is_standalone_on_its_four_routes() {
+        for flag in ["--help", "-h", "--version", "-V"] {
+            assert_eq!(
+                parse_args(&["eval-sweep", flag]),
+                XtaskCommand::Help(vec!["eval-sweep".to_string()])
+            );
+            for subcommand in ["check", "refresh", "report"] {
+                assert_eq!(
+                    parse_args(&["eval-sweep", subcommand, flag]),
+                    XtaskCommand::Help(vec!["eval-sweep".to_string(), subcommand.to_string()])
+                );
+            }
+            for args in [
+                &["eval-sweep", "--manifest", flag][..],
+                &["eval-sweep", "typo", flag][..],
+                &["eval-sweep", "check", "--manifest", flag][..],
+            ] {
+                assert_eq!(
+                    parse_args(args),
+                    XtaskCommand::EvalSweep(args[1..].iter().map(|s| s.to_string()).collect()),
+                    "{args:?}"
+                );
+            }
         }
     }
 

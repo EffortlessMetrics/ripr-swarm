@@ -210,6 +210,22 @@ fn trailing_informational_flags_render_command_help() -> Result<(), String> {
             "Usage: cargo xtask back-sync",
         ),
         (&["back-sync", "-V"][..], "Usage: cargo xtask back-sync"),
+        (
+            &["source-promotion", "--version"][..],
+            "Usage: cargo xtask source-promotion preflight",
+        ),
+        (
+            &["source-promotion", "-V"][..],
+            "Usage: cargo xtask source-promotion preflight",
+        ),
+        (
+            &["help", "proof", "route", "--help"][..],
+            "Usage: cargo xtask proof route",
+        ),
+        (
+            &["help", "proof", "route", "-h"][..],
+            "Usage: cargo xtask proof route",
+        ),
         (&["doctor", "--version"][..], "Usage: cargo xtask doctor"),
         (
             &["check-pr-shape", "--help"][..],
@@ -232,6 +248,139 @@ fn trailing_informational_flags_render_command_help() -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[test]
+fn eval_sweep_metadata_and_operational_inputs_are_distinct() -> Result<(), String> {
+    let root = std::env::temp_dir().join(format!("xtask-eval-sweep-help-{}", std::process::id()));
+    std::fs::create_dir(&root).map_err(|error| format!("create test directory: {error}"))?;
+    let result = (|| {
+        for suffix in [&[][..], &["check"], &["refresh"], &["report"]] {
+            let mut path = vec!["eval-sweep"];
+            path.extend_from_slice(suffix);
+            let command = path.join(" ");
+            for flag in ["--version", "-V", "--help", "-h"] {
+                let mut args = path.clone();
+                args.push(flag);
+                let out = run_xtask_in(&root, &args)?;
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                if !out.status.success()
+                    || !out.stderr.is_empty()
+                    || !stdout.contains(&format!("xtask help: `{command}`"))
+                    || !stdout.contains(&format!("Usage: cargo xtask {command} "))
+                    || (!suffix.is_empty() && stdout.matches("Usage: cargo xtask ").count() != 1)
+                {
+                    return Err(format!("unexpected metadata result for {args:?}: {out:?}"));
+                }
+            }
+        }
+        if std::fs::read_dir(&root)
+            .map_err(|e| e.to_string())?
+            .next()
+            .is_some()
+        {
+            return Err("metadata query created files in the sweep directory".into());
+        }
+        for flag in ["--version", "-V", "--help", "-h"] {
+            let out = run_xtask_in(&root, &["eval-sweep", "typo", flag])?;
+            if out.status.success()
+                || !String::from_utf8_lossy(&out.stderr)
+                    .contains("unknown eval-sweep argument: typo")
+            {
+                return Err(format!("unknown subcommand with {flag}: {out:?}"));
+            }
+        }
+        // A valid manifest whose filename looks like a flag must still run the sweep.
+        let manifest = br#"{"synthetic_diff":"unused.diff","repos":[{"id":"absent","url":"https://example.org/absent","sha":"deadbeef","shape":"fixture"}]}"#;
+        std::fs::write(root.join("-V"), manifest).map_err(|e| e.to_string())?;
+        let out = run_xtask_in(&root, &["eval-sweep", "--json-only", "--manifest", "-V"])?;
+        if !out.status.success()
+            || !String::from_utf8_lossy(&out.stdout)
+                .contains("eval-sweep: 1 repos, 0 run, gate=not_run")
+            || !root.join("target/ripr/reports/eval-sweep.json").is_file()
+        {
+            return Err(format!("ordinary sweep lost its report: {out:?}"));
+        }
+        Ok(())
+    })();
+    std::fs::remove_dir_all(&root).map_err(|error| format!("remove test directory: {error}"))?;
+    result
+}
+
+#[test]
+fn transaction_help_preserves_operational_arguments() -> Result<(), String> {
+    let tmp = std::env::temp_dir();
+    std::fs::create_dir_all(&tmp).map_err(|error| error.to_string())?;
+    let root = tmp.join(format!("xtask-transaction-help-{}", std::process::id()));
+    std::fs::create_dir(&root).map_err(|error| error.to_string())?;
+    let result = (|| {
+        for flag in ["--help", "-h"] {
+            // A flag-shaped operand is a legal filename. Invalid JSON stops even
+            // the observe commands before their transports can be reached.
+            std::fs::write(root.join(flag), b"{").map_err(|error| error.to_string())?;
+            for provider in ["github", "crates-io"] {
+                for action in ["plan", "observe", "rehearse"] {
+                    let cmd = format!("release-{provider}-transaction-{action}");
+                    let check = |args: &[&str], code: i32, needle: &str| -> Result<(), String> {
+                        let mut argv = vec![cmd.as_str()];
+                        argv.extend_from_slice(args);
+                        let out = run_xtask_in(&root, &argv)?;
+                        let stdout = String::from_utf8_lossy(&out.stdout);
+                        let stderr = String::from_utf8_lossy(&out.stderr);
+                        let (message, other) = if code == 0 {
+                            (&stdout, &stderr)
+                        } else {
+                            (&stderr, &stdout)
+                        };
+                        if out.status.code() != Some(code)
+                            || !message.contains(needle)
+                            || !other.is_empty()
+                        {
+                            return Err(format!(
+                                "{argv:?}: {}\nstdout: {stdout}\nstderr: {stderr}",
+                                out.status
+                            ));
+                        }
+                        Ok(())
+                    };
+                    check(&[flag], 0, &format!("Usage: cargo xtask {cmd} --request"))?;
+                    let usage = format!("usage: {cmd} --request");
+                    check(
+                        &["--request"],
+                        1,
+                        if action == "plan" {
+                            "--request needs a path"
+                        } else {
+                            &usage
+                        },
+                    )?;
+                    for (a, b) in [(flag, "--invalid-option"), ("--invalid-option", flag)] {
+                        let diagnostic = format!("unexpected argument `{a}`");
+                        check(
+                            &[a, b],
+                            1,
+                            if action == "rehearse" {
+                                &usage
+                            } else {
+                                &diagnostic
+                            },
+                        )?;
+                    }
+                    let mut args = vec!["--request", flag];
+                    if action != "observe" {
+                        args.extend(["--authorization", "unused.json"]);
+                    }
+                    if action == "plan" {
+                        args.extend(["--inventory", "unused.json"]);
+                    }
+                    check(&args, 1, &format!("parse request {flag}:"))?;
+                }
+            }
+        }
+        Ok(())
+    })();
+    std::fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
+    result
 }
 
 #[test]
@@ -341,6 +490,10 @@ fn no_argument_commands_reject_unexpected_trailing_input() -> Result<(), String>
         &["publish-dry-run", "unexpected"][..],
         &["publish-precheck", "unexpected"][..],
         &["publish-stage-verify", "unexpected"][..],
+        &["publish-dry-run", "unexpected", "--help"][..],
+        &["publish-precheck", "-h", "unexpected"][..],
+        &["publish-stage-verify", "unexpected", "--version"][..],
+        &["commands", "-V", "unexpected"][..],
     ] {
         let stderr = normalized(&rendered_error(args)?);
         let expected = format!("usage: cargo xtask {}", args[0]);
