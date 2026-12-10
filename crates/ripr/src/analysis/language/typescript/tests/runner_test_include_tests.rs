@@ -335,4 +335,19 @@ fn a_root_include_beside_listed_projects_adds_nothing() {
         ),
         vec!["src/a/tests.ts".to_string()]
     );
+    // The root `include` is skipped, not a refusal: the inline project
+    // beside it still names its own files.
+    assert_eq!(
+        added(
+            (
+                "vitest.config.ts",
+                "export default defineConfig({ test: { include: ['other/**/x.ts'], projects: [{ test: { include: ['src/**/tests.ts'] } }] } });",
+            ),
+            &[
+                ("src/a/tests.ts", TEST_SOURCE),
+                ("other/a/x.ts", TEST_SOURCE)
+            ]
+        ),
+        vec!["src/a/tests.ts".to_string()]
+    );
 }

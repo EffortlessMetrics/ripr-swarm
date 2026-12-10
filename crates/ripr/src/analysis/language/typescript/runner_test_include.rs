@@ -19,8 +19,8 @@
 //!   inline projects' patterns are relative to each project's own root, which
 //!   this pass does not resolve, and the project configs it points at are
 //!   read as configs of their own (#17705);
-//! - an `include` beside `projects` or `workspace` in one `test` object adds
-//!   nothing: with projects listed, the root config is not itself a project
+//! - an `include` beside `projects` or `workspace` in one `test` object is
+//!   skipped: with projects listed, the root config is not itself a project
 //!   unless a project names it, so its own `include` may not run. Inline
 //!   projects in `projects` resolve against the root config's root, as the
 //!   patterns here already do, and keep being read;
@@ -310,8 +310,9 @@ impl<'a> oxc_ast_visit::Visit<'a> for IncludeReader {
             return;
         }
         let vitest_include = key == Some(VITEST_INCLUDE_KEY) && self.in_test_object > 0;
+        // The root config's own `include` beside listed projects may not run:
+        // skip it, but keep reading the inline projects beside it.
         if vitest_include && self.lists_projects.last().copied().unwrap_or(false) {
-            self.refused = true;
             return;
         }
         if vitest_include || key == Some(JEST_MATCH_KEY) {
