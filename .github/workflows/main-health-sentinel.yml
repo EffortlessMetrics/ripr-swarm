@@ -85,7 +85,7 @@ jobs:
           }
           title="main-red: scheduled main-health sentinel found a broken main"
           marker="<!-- main-health-sentinel-tracker -->"
-          number="$(timeout 15 gh api -X GET search/issues -f q="repo:$REPOSITORY is:issue is:open in:title main-red" --jq "[.items[] | select(.title == \"$title\") | .number][0] // empty")" || { echo "::warning title=Tracker search unavailable::left the main-red tracker unchanged; the judge step carries the $VERDICT verdict"; exit 0; }
+          number="$(timeout 15 gh api -X GET search/issues -f q="repo:$REPOSITORY is:issue is:open in:title main-red" --jq "[.items[] | select(.title == \"$title\") | .number][0] // empty")" || { echo "::warning title=Tracker search unavailable::search exited $?; left the main-red tracker unchanged; the judge step carries the $VERDICT verdict"; exit 0; }
           run_url="${{ github.server_url }}/$REPOSITORY/actions/runs/${{ github.run_id }}"
           native_url="${{ github.server_url }}/$REPOSITORY/actions/runs/$native_run"
           if [ "$VERDICT" = red ]; then

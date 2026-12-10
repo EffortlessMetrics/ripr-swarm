@@ -73,7 +73,7 @@ class GitHub:
         self.deadline = time.monotonic() + 120
 
     def get(self, suffix):
-        # A transient GitHub fault (5xx, 429, timeout, lost connection) is not
+        # A transient GitHub fault (HTTP 5xx or 429, or a timeout) is not
         # a statement about main: retry it inside the same budget (#17171).
         # Any other failure, or a fault that outlasts the retries, stays unknown.
         for attempt in range(1, ATTEMPTS + 1):
