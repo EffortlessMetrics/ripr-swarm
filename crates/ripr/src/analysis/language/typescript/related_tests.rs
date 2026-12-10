@@ -53,7 +53,7 @@ pub(crate) struct CrossModuleEntries {
 #[derive(Debug, Default, Clone)]
 pub(crate) struct ReExportIndex {
     /// Direct, source-verified receivers of literal default-export spies (#7814).
-    default_spy_modules: HashMap<PathBuf, HashMap<String, String>>,
+    default_spy_modules: HashMap<PathBuf, HashMap<String, default_spy_modules::DefaultSpy>>,
     /// key: (intermediate_module_norm, exported_name)
     /// value: (original_name, source_module_norm)
     entries: HashMap<(String, String), (String, String)>,

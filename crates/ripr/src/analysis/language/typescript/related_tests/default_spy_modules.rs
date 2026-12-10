@@ -10,6 +10,13 @@ use oxc_ast::ast::{
 use oxc_ast_visit::{Visit, walk};
 use std::collections::BTreeMap;
 
+#[derive(Debug, Clone)]
+pub(super) struct DefaultSpy {
+    module: String,
+    /// Unique local spy handles used solely to install a literal result.
+    handles: Vec<String>,
+}
+
 impl ReExportIndex {
     pub(in super::super) fn index_default_spies(
         &mut self,
@@ -49,7 +56,7 @@ impl ReExportIndex {
             let Some(source) = sources.get(file) else {
                 continue;
             };
-            let Some(reads) = isolated_spies(file, source) else {
+            let Some(mut reads) = isolated_spies(file, source) else {
                 continue;
             };
             let directory = file.parent().unwrap_or_else(|| Path::new(""));
@@ -104,7 +111,13 @@ impl ReExportIndex {
                     self.default_spy_modules
                         .entry(file.clone())
                         .or_default()
-                        .insert(receiver, module.clone());
+                        .insert(
+                            receiver.clone(),
+                            DefaultSpy {
+                                module: module.clone(),
+                                handles: reads.handles.remove(&receiver).unwrap_or_default(),
+                            },
+                        );
                 }
             }
         }
@@ -116,10 +129,30 @@ impl ReExportIndex {
         owner: &TypeScriptOwner,
         receiver: &str,
     ) -> bool {
+        owner.exported_as_default
+            && self
+                .default_spy_modules
+                .get(&test.file)
+                .and_then(|modules| modules.get(receiver))
+                .is_some_and(|spy| spy.module != normalized_module_path(&owner.file))
+    }
+    pub(in super::super) fn other_default_spy_handles(
+        &self,
+        test: &TypeScriptTest,
+        owner: &TypeScriptOwner,
+    ) -> Vec<String> {
+        if !owner.exported_as_default {
+            return Vec::new();
+        }
         self.default_spy_modules
             .get(&test.file)
-            .and_then(|modules| modules.get(receiver))
-            .is_some_and(|module| *module != normalized_module_path(&owner.file))
+            .into_iter()
+            .flat_map(|spies| spies.values())
+            .filter(|spy| {
+                !spy.handles.is_empty() && spy.module != normalized_module_path(&owner.file)
+            })
+            .flat_map(|spy| spy.handles.iter().cloned())
+            .collect()
     }
 }
 
@@ -289,6 +322,8 @@ struct Spies {
     references: HashMap<String, usize>,
     runner_calls: HashMap<String, usize>,
     has_mock: bool,
+    handles: HashMap<String, String>,
+    literal_setters: HashMap<String, usize>,
     writes: HashSet<String>,
 }
 
@@ -320,7 +355,42 @@ impl<'a> Visit<'a> for Spies {
         walk::walk_simple_assignment_target(self, target);
     }
 
+    fn visit_variable_declarator(&mut self, var: &oxc_ast::ast::VariableDeclarator<'a>) {
+        if let oxc_ast::ast::BindingPattern::BindingIdentifier(binding) = &var.id
+            && let Some(Expression::CallExpression(call)) =
+                var.init.as_ref().map(Expression::without_parentheses)
+            && let Some(receiver) = default_spy_receiver(call)
+        {
+            if var.kind == oxc_ast::ast::VariableDeclarationKind::Const {
+                self.handles
+                    .insert(binding.name.to_string(), receiver.to_owned());
+            } else {
+                self.has_mock = true;
+            }
+        }
+        walk::walk_variable_declarator(self, var);
+    }
+
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        if let Expression::StaticMemberExpression(member) = call.callee.without_parentheses()
+            && member.property.name.starts_with("mock")
+        {
+            let literal_result = matches!(
+                member.property.name.as_str(),
+                "mockReturnValue" | "mockReturnValueOnce"
+            ) && matches!(
+                call.arguments.as_slice(),
+                [Argument::NumericLiteral(_)
+                    | Argument::StringLiteral(_)
+                    | Argument::BooleanLiteral(_)
+                    | Argument::NullLiteral(_)]
+            );
+            if !literal_result {
+                self.has_mock = true;
+            } else if let Expression::Identifier(id) = member.object.without_parentheses() {
+                *self.literal_setters.entry(id.name.to_string()).or_default() += 1;
+            }
+        }
         if let Expression::StaticMemberExpression(member) = call.callee.without_parentheses()
             && (member.object.is_specific_id("jest") || member.object.is_specific_id("vi"))
         {
@@ -335,20 +405,11 @@ impl<'a> Visit<'a> for Spies {
                     self.has_mock = true
                 }
                 "spyOn" => {
-                    if let [Argument::Identifier(receiver), Argument::StringLiteral(key)] =
-                        call.arguments.as_slice()
-                        && key.value == "default"
-                        && !call.optional
-                        && !member.optional
-                    {
+                    if let Some(receiver) = default_spy_receiver(call) {
                         self.keys
-                            .entry(receiver.name.to_string())
+                            .entry(receiver.to_owned())
                             .or_default()
-                            .push(if member.object.is_specific_id("jest") {
-                                "jest".into()
-                            } else {
-                                "vi".into()
-                            });
+                            .push(runner.into());
                     }
                 }
                 "restoreAllMocks" | "clearAllMocks" => {}
@@ -359,7 +420,24 @@ impl<'a> Visit<'a> for Spies {
     }
 }
 
+fn default_spy_receiver<'a>(call: &CallExpression<'a>) -> Option<&'a str> {
+    let Expression::StaticMemberExpression(member) = call.callee.without_parentheses() else {
+        return None;
+    };
+    let [Argument::Identifier(receiver), Argument::StringLiteral(key)] = call.arguments.as_slice()
+    else {
+        return None;
+    };
+    (!call.optional
+        && !member.optional
+        && (member.object.is_specific_id("jest") || member.object.is_specific_id("vi"))
+        && member.property.name == "spyOn"
+        && key.value == "default")
+        .then_some(receiver.name.as_str())
+}
+
 struct SpyReads {
+    handles: HashMap<String, Vec<String>>,
     project_imports: BTreeSet<String>,
     receivers: Vec<(String, String, bool)>,
 }
@@ -396,6 +474,55 @@ fn isolated_spies(file: &Path, source: &str) -> Option<SpyReads> {
             });
         }
         spies.keys.retain(|_, positions| !positions.is_empty());
+        let mut handles: HashMap<String, Vec<String>> = HashMap::new();
+        for (handle, receiver) in spies.handles {
+            if spies.bindings.get(&handle) != Some(&1)
+                || spies.writes.contains(&handle)
+                || !spies.literal_setters.contains_key(&handle)
+                || spies.references.get(&handle) != spies.literal_setters.get(&handle)
+            {
+                spies.keys.remove(&receiver);
+            } else {
+                handles.entry(receiver).or_default().push(handle);
+            }
+        }
+        // An additional helper or hook can call the changed owner with inputs
+        // the assertion doesn't show. Only the same readable registrations
+        // the guard-entry classifier can examine may regain owner credit.
+        let allowed: Vec<&str> = imports
+            .iter()
+            .map(|import| import.local.as_str())
+            .chain(["test", "it", "describe", "expect", "assert"])
+            .collect();
+        let known_handles: Vec<String> = handles.values().flatten().cloned().collect();
+        for stmt in &tree.program.body {
+            if matches!(
+                stmt,
+                Statement::ImportDeclaration(_) | Statement::EmptyStatement(_)
+            ) {
+                continue;
+            }
+            let Statement::ExpressionStatement(statement) = stmt else {
+                return None;
+            };
+            let Expression::CallExpression(registration) =
+                statement.expression.without_parentheses()
+            else {
+                return None;
+            };
+            let Expression::Identifier(name) = registration.callee.without_parentheses() else {
+                return None;
+            };
+            if !matches!(name.name.as_str(), "test" | "it" | "describe")
+                || !super::super::guard_entry_guard::calls_only_allowed(
+                    statement.span.source_text(source),
+                    &allowed,
+                    &known_handles,
+                )
+            {
+                return None;
+            }
+        }
         // Withhold if the receiver escapes or appears in another replacement:
         // a nested member could itself hold the changed module's namespace.
         let mut project_imports = BTreeSet::new();
@@ -439,6 +566,7 @@ fn isolated_spies(file: &Path, source: &str) -> Option<SpyReads> {
             }
         }
         Some(SpyReads {
+            handles,
             project_imports,
             receivers: imports,
         })

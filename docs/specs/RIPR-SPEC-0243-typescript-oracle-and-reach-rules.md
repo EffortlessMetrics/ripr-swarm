@@ -1322,8 +1322,10 @@ identify a different workspace module (#7814). A namespace receiver must
 point to that module's own default function. A default-import receiver must
 point to a fresh object with a callable `default` property. The test keeps
 the changed owner's assertion when source resolution establishes this
-separation. The proof requires an unconfigured runner and direct project
-imports with inert module bodies. A mock, shadow, escaped receiver, forwarded
+separation. The proof requires a literal replacement result, a readable test
+registration, an unconfigured runner and direct project imports with inert
+module bodies. The guard-entry reader can then disregard this isolated spy
+when checking whether the asserted input entered the changed branch. A mock, shadow, escaped receiver, forwarded
 value, hidden module remapping, path outside the workspace or bare package
 spelling keeps the fabrication guard.
 

@@ -109,9 +109,25 @@ fn unrelated_default_spies_keep_the_owner_oracle() -> Result<(), Box<dyn std::er
 
 #[test]
 fn unrelated_spy_preserves_the_non_crossing_input() -> Result<(), Box<dyn std::error::Error>> {
-    let f = check_with(FUNCTION, NAMESPACE, SPY, "expect(price(50)).toBe(50)", &[])?;
-    assert_eq!(f["classification"], "reachable_unrevealed", "{f}");
-    assert!(!has_fabrication(&f), "{f}");
+    for (module, import, setup) in [
+        (FUNCTION, NAMESPACE, SPY),
+        (OBJECT, DEFAULT, SPY),
+        (
+            FUNCTION,
+            NAMESPACE,
+            "const spy = jest.spyOn(other, 'default'); spy.mockReturnValue(0);",
+        ),
+    ] {
+        let f = check_with(module, import, setup, "expect(price(50)).toBe(50)", &[])?;
+        assert_eq!(f["classification"], "reachable_unrevealed", "{f}");
+        assert!(
+            f["evidence"].as_array().is_some_and(|e| e.iter().any(|v| v
+                .as_str()
+                .is_some_and(|text| text.contains("branch_not_entered")))),
+            "{f}"
+        );
+        assert!(!has_fabrication(&f), "{f}");
+    }
     Ok(())
 }
 
@@ -270,6 +286,24 @@ fn same_opaque_shadowed_or_mocked_receivers_still_withhold_the_observer()
             "export default { default: 5 };",
             DEFAULT,
             SPY,
+        ),
+        (
+            "unverified spy handle",
+            FUNCTION,
+            NAMESPACE,
+            "const spy = jest.spyOn(other, 'default'); spy.mockReturnValue(0); unknown(spy);",
+        ),
+        (
+            "opaque test helper",
+            FUNCTION,
+            NAMESPACE,
+            "jest.spyOn(other, 'default').mockReturnValue(0); checkHiddenInput();",
+        ),
+        (
+            "fabricated callback can call the owner",
+            FUNCTION,
+            NAMESPACE,
+            "jest.spyOn(other, 'default').mockImplementation(() => price(150));",
         ),
         ("wrong imported value", FUNCTION, DEFAULT, SPY),
         (
