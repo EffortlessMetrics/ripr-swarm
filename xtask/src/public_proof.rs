@@ -2442,7 +2442,7 @@ mod tests {
     }
 
     #[test]
-    fn an_separate_scoreboard_observation_is_named_only_when_it_differs() {
+    fn a_separate_scoreboard_observation_is_named_only_when_it_differs() {
         let dx = |value: f64, revision: &str| {
             serde_json::json!({"metrics": [{
                 "id": "trust.verdict_corpus_false_actionable",
