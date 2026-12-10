@@ -91,6 +91,7 @@ pub(crate) fn owners_from_program(
                 }),
         );
     }
+    mark_rebound_declarations(&program.body, &mut owners);
     let mut owners = without_reassigned_commonjs_exports(&program.body, owners);
     mark_default_exported_bindings(&program.body, &mut owners);
     mark_commonjs_default_binding(program, &mut owners);
@@ -364,6 +365,38 @@ fn owners_from_commonjs_export(
             })
             .collect(),
         _ => Vec::new(),
+    }
+}
+
+/// A top-level `function N` / `const N = ...` declaration whose export name
+/// `N` the module binds to another value (#17992): a named import or
+/// namespace member `N` reads that value, never the declaration, so the
+/// owner is marked unreachable by its own name (the same marker the #16366
+/// sibling rule uses). Only plain declarations qualify: an inline CommonJS
+/// export owner is the slot's value itself, and an `export function N`
+/// cannot share its name with another export.
+fn mark_rebound_declarations(
+    body: &[Statement<'_>],
+    owners: &mut [(TypeScriptOwner, Option<String>, (usize, usize))],
+) {
+    if !owners
+        .iter()
+        .any(|(owner, slot, _)| slot.is_none() && owner.class_name.is_none())
+    {
+        return;
+    }
+    let rebound = super::rebound_export_names::rebound_export_names(body);
+    if rebound.is_empty() {
+        return;
+    }
+    for (owner, _, (statement, _)) in owners.iter_mut() {
+        let declaration = matches!(
+            body.get(*statement),
+            Some(Statement::FunctionDeclaration(_) | Statement::VariableDeclaration(_))
+        );
+        if declaration && owner.class_name.is_none() && rebound.contains(&owner.name) {
+            owner.commonjs_whole_function = true;
+        }
     }
 }
 
