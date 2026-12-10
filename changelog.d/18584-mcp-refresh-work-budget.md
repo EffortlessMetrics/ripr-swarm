@@ -4,4 +4,4 @@
   `mcp_refresh_work_budget`, bounds it for an MCP `ripr_refresh` after one edit
   in a repository inside the seam-cut widen band, so a refresh that classifies
   the whole repository again (the pre-#17051 rerun) fails in the same PR
-  instead of in a consumer's 170-second refresh (#17484).
+  instead of in a consumer's 170-second refresh (#18584).

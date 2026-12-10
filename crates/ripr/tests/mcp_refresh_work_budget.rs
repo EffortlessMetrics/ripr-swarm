@@ -1,4 +1,4 @@
-//! Per-change guard on MCP `ripr_refresh` evidence work (#17484).
+//! Per-change guard on MCP `ripr_refresh` evidence work (#18584).
 //!
 //! #17051 stopped `ripr_refresh` from running a repo-wide reclassification per
 //! edit (tokio: 170 s to 5 s). The removed rerun fired when the default seam

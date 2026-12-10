@@ -1,0 +1,1 @@
+crates/ripr/tests/mcp_refresh_work_budget.rs|Command::new|1|cli-tests|#18584: runs the worktree-built binary (CARGO_BIN_EXE_ripr) as `mcp --stdio` once against an isolated temporary git repository, plus fixture git setup through the shared helper; no shell, network or mutation outside the temp paths.
