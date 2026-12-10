@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript and JavaScript: a Jest test that loads the module inside the test, such as `expect(require('../utils').hasLocalConfig(null)).toBe(false)` after `jest.resetModules()`, now relates to `hasLocalConfig` the same way as a file-level `const utils = require('../utils')`. Before, the change read `no_static_path` with "0 related tests". Only a plain `require('<literal>').member` inside a function is read this way (#17557).
