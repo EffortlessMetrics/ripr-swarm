@@ -1788,7 +1788,11 @@ fn verdict_section(page: &mut Page, verdicts: &Value) -> Result<(), String> {
     page.blank();
     match field(verdicts, "analyzer_version").as_str() {
         Some(version) => page.line(format!("Verdicts were produced by {version}.")),
-        None => page.line("This receipt does not record which ripr build produced the observed verdicts, only the corpus state. The rates below cannot be tied to a specific analyzer revision, and they may not describe the current build."),
+        // The receipt is the report the committed rows describe, not a run,
+        // so it carries no build of its own. What ties the rows to a build is
+        // `verdict-corpus check-all`, which re-runs every case against the
+        // analyzer of the tree under test and fails on any moved row (#6618).
+        None => page.line("This receipt is the report the committed rows describe, not a run, so it names no build. The Rust gates CI job runs `cargo xtask verdict-corpus check-all`, which re-runs every case against the analyzer built from the tree under test and fails when any row moves. At a commit where that gate and `public-proof --check` pass, the rates below are what that commit's analyzer produces. A fresh `cargo xtask verdict-corpus report` names the ripr build it ran in its report."),
     }
     page.blank();
     let labels = [
@@ -2578,14 +2582,17 @@ mod tests {
     }
 
     #[test]
-    fn verdict_section_says_when_the_analyzer_build_is_unrecorded() -> Result<(), String> {
+    fn verdict_section_names_what_ties_the_rows_to_a_build() -> Result<(), String> {
         let receipts = load(&workspace_root())?;
         let mut page = Page(String::new());
         verdict_section(&mut page, &receipts.verdicts)?;
         assert!(
+            page.0.contains("names no build")
+                && page.0.contains("`cargo xtask verdict-corpus check-all`"),
+            "{}",
             page.0
-                .contains("does not record which ripr build produced the observed verdicts")
         );
+        assert!(!page.0.contains("were produced by"));
         let mut recorded = receipts.verdicts.clone();
         if let Some(object) = recorded.as_object_mut() {
             object.insert(
@@ -2596,7 +2603,7 @@ mod tests {
         let mut page = Page(String::new());
         verdict_section(&mut page, &recorded)?;
         assert!(page.0.contains("produced by ripr 0.11.0 (abc1234)"));
-        assert!(!page.0.contains("does not record which ripr build"));
+        assert!(!page.0.contains("names no build"));
         Ok(())
     }
 
