@@ -320,6 +320,7 @@ mod helper_inline;
 mod import_adds_binding;
 mod import_identity;
 mod imported_call_operator;
+mod imported_mixins;
 mod known_equality_helpers;
 mod loop_walk;
 mod match_alternatives;
@@ -865,9 +866,23 @@ struct PythonTest {
     /// How the test and its module can rebind names and attributes; guards
     /// module-constant boundary resolution (`boundary.rs`, #4227).
     constant_rebinding: module_constants::PythonTestRebinding,
+    /// The module the runner collects this test from, when that is not
+    /// `file`: a `test*` member of a mixin class defined in `file` that a
+    /// `TestCase` subclass in a sibling test module inherits (#17852, #6650).
+    /// `file`, `line` and `body_text` stay where the body is written; the
+    /// runner's selector names this module. Filled by the workspace pass
+    /// (`imported_mixins.rs`); `None` for every test read in its own module.
+    #[serde(default)]
+    collected_from: Option<PathBuf>,
 }
 
 impl PythonTest {
+    /// The module the runner collects this test from (`collected_from`, or
+    /// the file its body is written in).
+    fn collected_file(&self) -> &Path {
+        self.collected_from.as_deref().unwrap_or(&self.file)
+    }
+
     /// Whether pytest certainly passes `name`'s parametrize value to the
     /// test itself: a direct argname whose `indirect=` the read settled.
     /// Such a parameter runs no fixture code (#10685).
@@ -1606,6 +1621,9 @@ impl PythonAdapter {
             PathBuf,
             Vec<module_constants::PythonModuleAttributeWrite>,
         )> = Vec::new();
+        let mut exported_mixin_tests: BTreeMap<PathBuf, Vec<PythonTest>> = BTreeMap::new();
+        let mut imported_mixin_uses: Vec<(PathBuf, Vec<imported_mixins::PythonImportedMixinUse>)> =
+            Vec::new();
         let mut limitations = Vec::new();
         let mut parse_failure_paths = BTreeSet::new();
         // The diff-scoped limitation set describes the changed scope (the
@@ -1709,11 +1727,25 @@ impl PythonAdapter {
                 module_attribute_writes.push((relative.clone(), facts.module_attribute_writes));
                 if is_test_file(relative) {
                     all_tests.extend(facts.tests);
+                    if !facts.exported_mixin_tests.is_empty() {
+                        exported_mixin_tests.insert(relative.clone(), facts.exported_mixin_tests);
+                    }
+                    if !facts.imported_mixin_uses.is_empty() {
+                        imported_mixin_uses.push((relative.clone(), facts.imported_mixin_uses));
+                    }
                 } else {
                     all_owners.extend(facts.owners);
                 }
             }
         }
+        // Before every pass that reads tests: an inherited test is one more
+        // test of its consumer class (#17852).
+        imported_mixins::attach_imported_mixin_tests(
+            &mut all_tests,
+            &imported_mixin_uses,
+            &exported_mixin_tests,
+            |path| workspace_read.sources.contains_key(path),
+        );
         fixtures::attach_fixture_defs(&mut all_tests, &fixture_defs_by_file);
         helper_assertions::apply_helper_assertions(&mut all_tests, &helper_modules_by_file);
         // `from . import X` where the test package's `__init__.py` binds `X`
@@ -2143,7 +2175,7 @@ impl PythonAdapter {
         for test in &mut all_tests {
             if python_changed_files
                 .iter()
-                .any(|changed| changed.path == test.file)
+                .any(|changed| changed.path == test.file || changed.path == test.collected_file())
             {
                 test.constant_rebinding.edited_in_diff = true;
             }
@@ -2787,6 +2819,8 @@ mod python_tests;
 
 #[cfg(test)]
 mod class_identity_tests;
+#[cfg(test)]
+mod imported_mixins_tests;
 #[cfg(test)]
 mod layout_tests;
 #[cfg(test)]

@@ -987,6 +987,24 @@ pub(super) fn apply_module_controls(
     unresolved_case_id: bool,
     tests: &mut [PythonTest],
 ) {
+    let controls = module_controls(source, statements, imports, unresolved_case_id);
+    if controls.is_empty() {
+        return;
+    }
+    for test in tests {
+        test.activation_controls.extend(controls.iter().cloned());
+    }
+}
+
+/// The module-level controls [`apply_module_controls`] gives every test of
+/// the module; also read for a class whose inherited tests are written in
+/// another module (`imported_mixins.rs`).
+pub(super) fn module_controls(
+    source: &str,
+    statements: &[Stmt],
+    imports: &[PythonImport],
+    unresolved_case_id: bool,
+) -> Vec<PythonActivationControl> {
     let mut controls: Vec<PythonActivationControl> = statements
         .iter()
         .flat_map(|stmt| module_statement_controls(stmt, imports))
@@ -1001,12 +1019,7 @@ pub(super) fn apply_module_controls(
         settle_switch(test_switch(statements), source),
         DeclarationSite::Module,
     ));
-    if controls.is_empty() {
-        return;
-    }
-    for test in tests {
-        test.activation_controls.extend(controls.iter().cloned());
-    }
+    controls
 }
 
 /// The module-level control a bare or bound call statement applies.

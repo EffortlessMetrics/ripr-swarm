@@ -175,6 +175,30 @@ Test discovery:
   An uninherited mixin is not collected, nor a `Test*` class that pytest
   skips because it or a same-file ancestor defines `__init__` or `__new__`
   or is a dataclass
+- the `test`-prefixed methods of a mixin written in a sibling test module
+  that a top-level `unittest.TestCase` subclass inherits (#17852, #6650):
+  `class LRUCacheTest(unittest.TestCase, CacheTestMixin)` with
+  `from . import CacheTestMixin` (the package's `tests/__init__.py`) or
+  `from .mixins import CacheTestMixin` (`tests/mixins.py`). The mixin's
+  module reads each uncollected top-level class's members as tests of that
+  class, with its own imports and module facts; the consumer's module
+  records its class's first base it cannot see into, the members its class
+  and earlier local bases already define, and its class and module controls.
+  The workspace pass joins them under `LRUCacheTest.test_x`. The joined test
+  keeps the file and lines its body is written in; its runnable selector
+  and pytest's `python_files` rule read the consumer's module. It is read
+  only when the base name and the mixin class are each their module's only
+  binding of the name, the import names exactly one module file in the
+  consumer's own directory, and no other opaque base precedes the mixin.
+  A member the consumer or an earlier local base binds (a method, a nested
+  class, or an assignment target, tuple, list and starred unpacking
+  included) is not inherited; a class body with any statement whose
+  bindings this read does not model (a loop, `with`, `if`, `try`, import,
+  `del`, `match`) inherits nothing from another module.
+  Such a test never supplies a repair placement: it is edited in one module
+  and run through another, and a placement names one file for both. When it
+  is the first runnable related test, the placement is withheld rather than
+  passed to a later relation
 - parametrized tests via `@pytest.mark.parametrize` (recognised
   syntactically)
 - pytest fixture and parameter names captured from test function signatures

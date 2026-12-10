@@ -1,0 +1,13 @@
+# Registers the sibling-module unittest mixin collection tests (#17852, #6650)
+# under the Python preview static-facts spec that documents test discovery.
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/imported_mixins_tests.rs::a_mixin_in_the_test_package_init_relates_its_test_under_the_consumer_selector",
+  "crates/ripr/src/analysis/language/python/imported_mixins_tests.rs::a_submodule_mixin_relates_like_the_package_one",
+  "crates/ripr/src/analysis/language/python/imported_mixins_tests.rs::a_same_name_decoy_never_takes_the_repair_placement_from_the_inherited_test",
+  "crates/ripr/src/analysis/language/python/imported_mixins_tests.rs::a_member_the_consumer_defines_is_not_inherited",
+  "crates/ripr/src/analysis/language/python/imported_mixins_tests.rs::a_member_the_consumer_binds_by_unpacking_or_in_an_unread_statement_is_not_inherited",
+  "crates/ripr/src/analysis/language/python/imported_mixins_tests.rs::unresolvable_or_rebound_mixin_bases_are_not_read",
+  "crates/ripr/src/analysis/language/python/imported_mixins_tests.rs::the_consumer_class_controls_ride_on_the_inherited_test",
+]

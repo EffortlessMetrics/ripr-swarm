@@ -1219,6 +1219,7 @@ pub(super) fn collect_tests_from_statements(
                     assertions,
                     assertion_admission,
                     bare_sibling_modules: Vec::new(),
+                    collected_from: None,
                     constant_rebinding: python_test_rebinding(
                         &function.args,
                         &function.body,
@@ -1368,6 +1369,7 @@ pub(super) fn collect_tests_from_statements(
                     assertions,
                     assertion_admission,
                     bare_sibling_modules: Vec::new(),
+                    collected_from: None,
                     constant_rebinding: python_test_rebinding(
                         &function.args,
                         &function.body,
@@ -2079,6 +2081,164 @@ impl<'a> LocalTestClasses<'a> {
     }
 }
 
+/// The `test*` members of each top-level class no runner collects in this
+/// module, read as unittest tests of that class (`Mixin.test_x`), for a
+/// `TestCase` subclass in a sibling test module that inherits it
+/// (`imported_mixins.rs`, #17852). The class must be the module's only
+/// binding of its name. Bodies, imports and module facts are this module's,
+/// as Python runs an inherited method in the module that defines it.
+pub(super) fn collect_exported_mixin_tests(
+    file: &Path,
+    source: &SourceText<'_>,
+    statements: &[Stmt],
+    import_context: TestImportContext<'_>,
+    out: &mut Vec<PythonTest>,
+) {
+    let scope = ParametrizeScope {
+        imports: &[],
+        module_values: import_context.module_values,
+        class_names: &[],
+        class_opaque: false,
+    };
+    let local_classes = LocalTestClasses::of(file, source, statements, &[], scope);
+    for stmt in statements {
+        let Stmt::ClassDef(class) = stmt else {
+            continue;
+        };
+        let name = class.name.as_str();
+        let members = test_member_names(class);
+        if members.is_empty()
+            || !local_classes.is_last_definition(class)
+            || local_classes.unittest.contains(name)
+            || local_classes.pytest.contains(name)
+            || super::fixtures::module_binding_count(statements, source, name) != Some(1)
+        {
+            continue;
+        }
+        let mut from_mixin = Vec::new();
+        collect_tests_from_statements(
+            file,
+            source,
+            &class.body,
+            Some(name),
+            true,
+            TestImportContext {
+                body: import_context.body,
+                definition: local_classes
+                    .definition_imports
+                    .get(name)
+                    .map(Vec::as_slice)
+                    .unwrap_or_default(),
+                module_values: import_context.module_values,
+                admission: import_context.admission,
+                standard_unittest_list: false,
+                // A consumer class runs the mixin's tests under its own hooks.
+                subclassed: true,
+                async_case: false,
+            },
+            &mut from_mixin,
+        );
+        for test in &mut from_mixin {
+            test.decorators
+                .extend(decorator_names(&class.decorator_list));
+        }
+        out.extend(from_mixin.into_iter().filter(|test| {
+            members.contains(test.name.as_str())
+                && test.qualified_name == qualified_test_name(Some(name), &test.name)
+        }));
+    }
+}
+
+/// Each top-level class unittest collects in this module whose method
+/// resolution order, after its own and its local bases' `test*` members,
+/// reaches a bare base name bound once by a `from` import
+/// (`class LRUCacheTest(unittest.TestCase, CacheTestMixin)` with
+/// `from . import CacheTestMixin`). The workspace pass resolves that base to
+/// a sibling module's exported mixin (`imported_mixins.rs`, #17852). The
+/// class's own controls and the module's controls ride along, since the
+/// runner applies them to every test it collects from the class.
+pub(super) fn imported_mixin_uses(
+    file: &Path,
+    source: &SourceText<'_>,
+    statements: &[Stmt],
+    module_values: &PythonModuleNames<'_>,
+    module_controls: &[super::test_activation::PythonActivationControl],
+) -> Vec<super::imported_mixins::PythonImportedMixinUse> {
+    let parametrize_scope = ParametrizeScope {
+        imports: &[],
+        module_values,
+        class_names: &[],
+        class_opaque: false,
+    };
+    let local_classes = LocalTestClasses::of(file, source, statements, &[], parametrize_scope);
+    let scope = ScopeClasses::of(statements);
+    let mut uses = Vec::new();
+    for stmt in statements {
+        let Stmt::ClassDef(class) = stmt else {
+            continue;
+        };
+        let name = class.name.as_str();
+        if !local_classes.unittest.contains(name)
+            || !local_classes.is_last_definition(class)
+            || super::fixtures::module_binding_count(statements, source, name) != Some(1)
+        {
+            continue;
+        }
+        let Some(mro) = scope.mro(name, &mut Vec::new()) else {
+            continue;
+        };
+        let mut claimed: BTreeSet<&str> = BTreeSet::new();
+        for entry in &mro {
+            match entry {
+                MroEntry::Local(key) => {
+                    let Some((_, local)) = scope.defs.get(key) else {
+                        break;
+                    };
+                    if !class_body_bindings_are_read(local) {
+                        break;
+                    }
+                    claimed.extend(test_member_names(local));
+                }
+                MroEntry::External(base) => {
+                    // Only the first base this module cannot see into is
+                    // read: a later one may be shadowed by its unknown bases.
+                    let import = local_classes
+                        .definition_imports
+                        .get(name)
+                        .and_then(|imports| imports.iter().rev().find(|i| i.alias == *base));
+                    if let Some(import) = import
+                        && !base.contains('.')
+                        && !import.source_module.is_empty()
+                        && super::fixtures::module_binding_count(statements, source, base)
+                            == Some(1)
+                    {
+                        uses.push(super::imported_mixins::PythonImportedMixinUse {
+                            consumer: name.to_string(),
+                            base: import.clone(),
+                            claimed: claimed.iter().map(|member| (*member).to_string()).collect(),
+                            activation_controls: local_classes
+                                .class_activation_controls
+                                .get(name)
+                                .into_iter()
+                                .flatten()
+                                .chain(module_controls)
+                                .cloned()
+                                .collect(),
+                            decorators: local_classes
+                                .class_decorators
+                                .get(name)
+                                .cloned()
+                                .unwrap_or_default(),
+                        });
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    uses
+}
+
 /// The classes of one scope, by the last definition of each name.
 struct ScopeClasses<'a> {
     /// Name -> (statement index, last definition).
@@ -2320,23 +2480,65 @@ fn test_member_names(class: &ast::StmtClassDef) -> BTreeSet<&str> {
             Stmt::AsyncFunctionDef(function) => {
                 names.insert(function.name.as_str());
             }
+            Stmt::ClassDef(nested) => {
+                names.insert(nested.name.as_str());
+            }
+            // `test_case, flag = None, False` binds `test_case` as surely as
+            // `test_case = None` does: the loader then finds no method.
             Stmt::Assign(assign) => {
                 for target in &assign.targets {
-                    if let Expr::Name(name) = target {
-                        names.insert(name.id.as_str());
-                    }
+                    bound_target_names(target, &mut names);
                 }
             }
-            Stmt::AnnAssign(assign) => {
-                if let Expr::Name(name) = assign.target.as_ref() {
-                    names.insert(name.id.as_str());
-                }
-            }
+            Stmt::AnnAssign(assign) => bound_target_names(&assign.target, &mut names),
+            Stmt::AugAssign(assign) => bound_target_names(&assign.target, &mut names),
             _ => {}
         }
     }
     names.retain(|name| name.starts_with("test"));
     names
+}
+
+/// The names an assignment target binds, through tuple, list and starred
+/// unpacking. Attribute and subscript targets bind no class-body name.
+fn bound_target_names<'a>(target: &'a Expr, names: &mut BTreeSet<&'a str>) {
+    match target {
+        Expr::Name(name) => {
+            names.insert(name.id.as_str());
+        }
+        Expr::Tuple(tuple) => {
+            for element in &tuple.elts {
+                bound_target_names(element, names);
+            }
+        }
+        Expr::List(list) => {
+            for element in &list.elts {
+                bound_target_names(element, names);
+            }
+        }
+        Expr::Starred(starred) => bound_target_names(&starred.value, names),
+        _ => {}
+    }
+}
+
+/// Whether a class body binds a name only through statements
+/// [`test_member_names`] reads, so a member it does not list is one the class
+/// does not define. A loop, `with`, `if`, `try`, import, `del` or `match`
+/// in the body can bind or unbind a `test*` name another way; an inherited
+/// member behind such a class is not collected from another module.
+fn class_body_bindings_are_read(class: &ast::StmtClassDef) -> bool {
+    class.body.iter().all(|stmt| {
+        matches!(
+            stmt,
+            Stmt::FunctionDef(_)
+                | Stmt::AsyncFunctionDef(_)
+                | Stmt::ClassDef(_)
+                | Stmt::Assign(_)
+                | Stmt::AnnAssign(_)
+                | Stmt::AugAssign(_)
+                | Stmt::Pass(_)
+        ) || matches!(stmt, Stmt::Expr(expr) if matches!(expr.value.as_ref(), Expr::Constant(_)))
+    })
 }
 
 /// Names of decorators written as a call, whose result (not the named

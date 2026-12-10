@@ -3,8 +3,9 @@ use super::module_constants::{
     module_literal_constants, module_object_bindings, with_module_rebinding,
 };
 use super::owners_tests::{
-    TestImportContext, collect_imports_from_statements, collect_owners_from_statements,
-    collect_tests_from_statements, module_owner,
+    TestImportContext, collect_exported_mixin_tests, collect_imports_from_statements,
+    collect_owners_from_statements, collect_tests_from_statements, imported_mixin_uses,
+    module_owner,
 };
 use super::source_utils::{
     SourceText, is_test_file, line_for_range_end, line_for_range_start, text_for_range,
@@ -77,6 +78,15 @@ pub(super) struct PythonSourceFacts {
     /// again for them.
     #[serde(default)]
     pub(super) derived_bindings: Option<super::derived_expectation::FileBindings>,
+    /// A test file's uncollected top-level classes' `test*` members, read as
+    /// tests of that class for a consumer in a sibling module
+    /// (`imported_mixins.rs`, #17852). Never tests of this file on their own.
+    #[serde(default)]
+    pub(super) exported_mixin_tests: Vec<PythonTest>,
+    /// A test file's `TestCase` classes whose first opaque base a `from`
+    /// import binds (`imported_mixins.rs`, #17852).
+    #[serde(default)]
+    pub(super) imported_mixin_uses: Vec<super::imported_mixins::PythonImportedMixinUse>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -688,6 +698,8 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
         star_facts: None,
         module_attribute_writes: Vec::new(),
         derived_bindings: None,
+        exported_mixin_tests: Vec::new(),
+        imported_mixin_uses: Vec::new(),
     };
     let module = match parse_module_result(file, source) {
         Ok(Mod::Module(module)) => module,
@@ -736,6 +748,11 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
                 source,
                 Some(&module.body),
                 &mut rewritten.tests,
+            );
+            super::known_equality_helpers::prove_known_equality_helpers(
+                source,
+                Some(&module.body),
+                &mut rewritten.exported_mixin_tests,
             );
             rewritten.derived_bindings =
                 Some(super::derived_expectation::FileBindings::read(&module.body));
@@ -790,28 +807,65 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
         .owners
         .push(module_owner(file, source, module_range, &imports));
     let module_values = super::module_constants::module_stable_names(source, &module.body);
+    let admission = PythonAdmissionContext::of_module(&module.body, &imports, &dotted_dir(file))
+        .with_swallowing_wrappers(source, &module.body, &imports);
+    let module_import_context = TestImportContext {
+        body: &imports,
+        definition: &[],
+        module_values: &module_values,
+        standard_unittest_list: false,
+        subclassed: false,
+        async_case: false,
+        admission: &admission,
+    };
     collect_tests_from_statements(
         file,
         source,
         &module.body,
         None,
         false,
-        TestImportContext {
-            body: &imports,
-            definition: &[],
-            module_values: &module_values,
-            standard_unittest_list: false,
-            subclassed: false,
-            async_case: false,
-            admission: &PythonAdmissionContext::of_module(
-                &module.body,
-                &imports,
-                &dotted_dir(file),
-            )
-            .with_swallowing_wrappers(source, &module.body, &imports),
-        },
+        module_import_context,
         &mut snapshot.tests,
     );
+    // A sibling module's class may inherit this module's mixins (#17852).
+    // Their tests take every module-level pass below with this module's own
+    // tests, then move to `exported_mixin_tests` at the end.
+    let own_tests = snapshot.tests.len();
+    let mut exported_names = Vec::new();
+    if is_test_file(file) {
+        collect_exported_mixin_tests(
+            file,
+            source,
+            &module.body,
+            module_import_context,
+            &mut snapshot.tests,
+        );
+        exported_names = snapshot.tests[own_tests..]
+            .iter()
+            .map(|test| test.qualified_name.clone())
+            .collect();
+        snapshot.imported_mixin_uses = imported_mixin_uses(
+            file,
+            source,
+            &module.body,
+            &module_values,
+            &super::test_activation::module_controls(
+                source,
+                &module.body,
+                &imports,
+                super::owners_tests::module_case_ids_unresolved(
+                    file,
+                    &module.body,
+                    super::parametrize::ParametrizeScope {
+                        imports: &[],
+                        module_values: &module_values,
+                        class_names: &[],
+                        class_opaque: false,
+                    },
+                ),
+            ),
+        );
+    }
     snapshot.fixtures = super::fixtures::collect_fixture_defs(file, source, &module.body, &imports);
     snapshot.fixture_side_effects =
         super::fixtures::collect_fixture_side_effects(source, &module.body, &imports);
@@ -909,6 +963,18 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
                 &super::reexports::star_export_names(&snapshot.owners),
             ));
         }
+    }
+    // Every pass above keeps the tests in place; were that ever to change,
+    // drop the exported tests rather than misfile one (fail closed).
+    let exported = snapshot
+        .tests
+        .split_off(own_tests.min(snapshot.tests.len()));
+    if exported
+        .iter()
+        .map(|test| &test.qualified_name)
+        .eq(exported_names.iter())
+    {
+        snapshot.exported_mixin_tests = exported;
     }
     snapshot
 }
