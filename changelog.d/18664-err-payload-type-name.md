@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- A Rust `Err(..)` payload edit is now judged the same way whatever the error type is named. Before, a multi-line `return Err(\n    E::Code(8),\n);` payload change read `weakly_exposed` under a test that pins the exact old value, plus an extra `return_value` row, unless the enum's name contained `Error`; it now reads `exposed` like `PayError` did, and `is_err()` or sibling-variant pins stay below `exposed` (#18664).

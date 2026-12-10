@@ -340,7 +340,7 @@ pub(super) fn extract_parser_probe_shapes(
                 range.end(),
             );
         }
-        if has_error_path_text(&call_text) {
+        if has_error_path_text(&call_text) || call_is_err_payload(&call_expr) {
             push_probe_shape(
                 &mut shapes,
                 line_index,
