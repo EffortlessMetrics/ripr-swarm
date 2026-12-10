@@ -1,0 +1,11 @@
+diff --git a/src/middleware/persist.ts b/src/middleware/persist.ts
+--- a/src/middleware/persist.ts
++++ b/src/middleware/persist.ts
+@@ -1,6 +1,6 @@
+ type Persist = (version: number) => { version: number; migrated: boolean };
+ 
+ const persistImpl = (version: number) => {
+-  const current = 0;
++  const current = 1;
+   return { version, migrated: version < current };
+ };
