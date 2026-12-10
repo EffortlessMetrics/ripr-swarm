@@ -528,11 +528,15 @@ fn default_band_width(assertion: &str) -> Option<f64> {
         .map(|(_, arglist)| {
             let text = arglist.trim();
             let unsigned = text.strip_prefix(['-', '+']).unwrap_or(text).trim();
+            // A finite decimal, with or without a signed exponent
+            // (`1.000001e6` is the same expected value as `1000001`, review
+            // on #18257). Hex, complex and named values stay unread.
             match numeric_literals(unsigned).as_slice() {
                 [expected]
-                    if unsigned
-                        .bytes()
-                        .all(|byte| byte.is_ascii_digit() || matches!(byte, b'.' | b'_')) =>
+                    if unsigned.bytes().all(|byte| {
+                        byte.is_ascii_digit()
+                            || matches!(byte, b'.' | b'_' | b'e' | b'E' | b'+' | b'-')
+                    }) && unsigned.replace('_', "").parse::<f64>().is_ok() =>
                 {
                     Some((1e-6 * expected.abs()).max(1e-12))
                 }
