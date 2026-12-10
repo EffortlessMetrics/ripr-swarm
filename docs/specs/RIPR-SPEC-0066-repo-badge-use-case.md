@@ -16,7 +16,8 @@ Linked ADRs:
 
 Linked plan:
 
-- plans/use-case-specs/implementation-plan.md (planned)
+- [use-case implementation plan](../../plans/use-case-specs/implementation-plan.md) (historical mapping)
+- [Current execution plan](../../plans/rust-one-shot-evidence-to-repair.md) (RIPR-PLAN-0062)
 
 Linked issues:
 
@@ -78,6 +79,10 @@ The user should be able to answer:
 Is this repo currently clean, actionable, limited, or stale —
 and is the number I am looking at current and complete?
 ```
+
+[RIPR-SPEC-0009](RIPR-SPEC-0009-defaults-first-adoption.md) defines the configured-visible repo badge basis. This use case
+adds public messages for current, limited and stale inputs. The committed
+endpoint transition is tracked under the deferred pipeline work below.
 
 ### User-facing badge states (closed vocabulary)
 
@@ -378,7 +383,7 @@ precedence, and every reject-list entry) is pinned by unit tests on
 ## Implementation Mapping
 
 - docs/specs/RIPR-SPEC-0066-repo-badge-use-case.md — this document.
-- plans/use-case-specs/implementation-plan.md (planned) — the "badge
+- [use-case implementation plan](../../plans/use-case-specs/implementation-plan.md) — the "badge
   projection" slice: emit the `limited` / `stale` / `unknown` public
   states, the `N actionable` count-message format (replacing today's
   bare-count message), and the required sidecar fields (bumping

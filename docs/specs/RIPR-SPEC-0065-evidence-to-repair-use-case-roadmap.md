@@ -16,7 +16,8 @@ Linked ADRs:
 
 Linked plan:
 
-- plans/use-case-specs/implementation-plan.md (planned)
+- [use-case implementation plan](../../plans/use-case-specs/implementation-plan.md) (historical mapping)
+- [Current execution plan](../../plans/rust-one-shot-evidence-to-repair.md) (RIPR-PLAN-0062)
 
 Linked issues:
 
@@ -161,8 +162,7 @@ cannot fire while an overlapping child spec omits the link.
 - No claim that any surface demonstrates full test adequacy in the
   runtime sense; static evidence language stays within the conservative
   vocabulary the static-language gate enforces.
-- No parallel product board: active goals route through the linked
-  implementation plan, not a second tracker.
+- The linked execution plan routes work through live GitHub issues and PRs.
 
 ## Required Evidence
 
@@ -204,15 +204,15 @@ cannot fire while an overlapping child spec omits the link.
 
 - docs/specs/RIPR-SPEC-0065-evidence-to-repair-use-case-roadmap.md —
   this document.
-- Planned spec PRs, in order: 0066/0067 (badge + PR gate), 0068/0069
+- Registered use-case specs, in their original sequence: 0066/0067 (badge + PR gate), 0068/0069
   (review cards + LSP), 0070/0071 (downstream + TypeScript/Bun),
   0072/0073 (large repo + receipts/outcomes).
-- plans/use-case-specs/implementation-plan.md (planned) — sequences the
-  implementation deltas after the spec set lands: review file:line,
+- [use-case implementation plan](../../plans/use-case-specs/implementation-plan.md) records the original
+  implementation sequence: review file:line,
   badge projection, PR gate advisory behavior, LSP agent packet,
   TypeScript adapter, large-repo diff-first mode, receipt outcome
   quality, route metrics.
-- Live execution routes through the plan via GitHub issues and PRs per
+- Live execution follows RIPR-PLAN-0062 via GitHub issues and PRs per
   [Repository Tracking Model](../REPO_TRACKING_MODEL.md) (the former
   `.ripr/goals/active.toml` manifest was retired in #1701).
 
@@ -227,10 +227,12 @@ cannot fire while an overlapping child spec omits the link.
 - Promotion rule: move this roadmap to `accepted` when all eight
   use-case specs are registered with the Required Evidence checklist
   satisfied (including the RIPR-SPEC-0009 linkage obligation), the
-  implementation plan exists, and active goals route through it.
+  implementation plan exists, and its successor identifies the live issue and
+  PR route for implementation.
 - Drift guard: a use-case surface shipping behavior not described by
-  its spec is a defect in this roadmap's process, tracked via the spec
-  lifecycle dashboard proposal (issue #1040).
+  its spec is a defect against the owning use-case contract. Record the
+  mismatch in its GitHub issue; #1040 closed without adopting a separate
+  lifecycle dashboard.
 
 ## Failure Modes
 

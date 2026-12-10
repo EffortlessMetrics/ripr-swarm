@@ -16,7 +16,8 @@ Linked ADRs:
 
 Linked plan:
 
-- plans/use-case-specs/implementation-plan.md (planned)
+- [use-case implementation plan](../../plans/use-case-specs/implementation-plan.md) (historical mapping)
+- [Current execution plan](../../plans/rust-one-shot-evidence-to-repair.md) (RIPR-PLAN-0062)
 
 Linked issues:
 
@@ -93,25 +94,32 @@ one-line stderr hint (it is a language server started by an editor; Ctrl-D
 exits) before serving. The hint never touches stdout, so the LSP stream is
 unchanged, and an unwritable stderr is ignored.
 
-The exposed command vocabulary is closed (`crates/ripr/src/lsp.rs`):
+[RIPR-SPEC-0009](RIPR-SPEC-0009-defaults-first-adoption.md) defines bounded, saved-workspace feedback as the editor default.
+This contract specifies how diagnostics and commands expose that evidence.
 
-- `ripr.copyContext`
-- `ripr.copyAgentPacketCommand`
-- `ripr.copyAgentBriefCommand`
-- `ripr.copyAfterSnapshotCommand`
-- `ripr.copyAgentVerifyCommand`
-- `ripr.copyAgentReceiptCommand`
-- `ripr.copySuggestedAssertion`
-- `ripr.copyTargetedTestBrief`
+The server advertises these eight commands in the LSP initialize response
+(`executeCommandProvider.commands` in `crates/ripr/src/lsp/capabilities.rs`):
+
+- `ripr.refresh`
 - `ripr.collectContext`
 - `ripr.collectEvidenceContext`
 - `ripr.collectWorkspaceStatus`
-- `ripr.openRelatedTest`
-- `ripr.refresh`
+- `ripr.collectRepairPacket` (RIPR-SPEC-0077)
+- `ripr.collectTopLimitation`
+- `ripr.collectReceiptStatus` (RIPR-SPEC-0081)
+- `ripr.showRelatedTest`
 
-No command outside this vocabulary may ship without amending this
-spec. Every command is read-only or copy-to-clipboard; none edits
-source.
+Client commands are negotiated separately (RIPR-SPEC-0129 and
+RIPR-SPEC-0143). For example, the VS Code client registers
+`ripr.copyContext`, `ripr.copyAgentPacketCommand`,
+`ripr.copyAgentBriefCommand`, `ripr.copyAfterSnapshotCommand`,
+`ripr.copyAgentVerifyCommand`, `ripr.copyAgentReceiptCommand`,
+`ripr.copySuggestedAssertion`, `ripr.copyTargetedTestBrief` and
+`ripr.openRelatedTest`. The client advertises its supported set through
+`RIPR_CLIENT_COMMANDS` in `editors/vscode/src/client.ts`. The server offers
+a client command only when the session advertises it. A change to the
+server command set requires an amendment to this contract. The commands
+read workspace evidence, navigate or copy text. They do not edit source.
 
 First-useful-action integration is projection-only:
 `target/ripr/reports/first-useful-action.json` is consumed
@@ -566,7 +574,8 @@ these states as an actionable offer:
   underlying `target/ripr/reports/first-useful-action.json`;
 - an empty diagnostic set presented as "workspace clean" instead of
   a scope statement;
-- a command outside the closed command vocabulary.
+- a server command outside the advertised set or a client command the
+  session did not advertise.
 
 The line hover for unpublished findings under the `actionable` profile
 (#13440) promises the Inspect finding quick fix with the `full` profile only
@@ -609,6 +618,10 @@ actionability or repair data and uses static vocabulary only.
 
 ## Test Mapping
 
+Run `cargo test -p ripr --lib initialize_result_exposes_existing_lsp_capabilities`
+for the advertised server capabilities. `cargo xtask lsp-cockpit-report`
+projects the editor surfaces into the repository report.
+
 - Existing feedback surfaces are registered in `.ripr/traceability.toml`.
 - `lsp::tests::bare_cr_origin_tests::rust_analysis_origins_project_editor_rows_for_bare_cr`:
   real Rust origins, five line-ending layouts, three encodings and changed disk bytes.
@@ -632,7 +645,7 @@ actionability or repair data and uses static vocabulary only.
 
 - docs/specs/RIPR-SPEC-0069-lsp-agent-feedback-use-case.md — this
   document.
-- plans/use-case-specs/implementation-plan.md (planned) — the
+- [use-case implementation plan](../../plans/use-case-specs/implementation-plan.md) — the
   "LSP agent packet" slice: make every offered action carry the
   full bounded packet (edit surface, must-not-change, verify,
   receipt) or degrade to a named limitation, and add the
