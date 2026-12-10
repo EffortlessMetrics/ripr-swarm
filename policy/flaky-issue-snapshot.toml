@@ -1,5 +1,5 @@
 # Hand-curated, checked-in snapshot of GitHub issues that describe intermittent or
-# load-dependent tests, captured 2026-11-04 with their live titles. It is NOT
+# load-dependent tests, captured 2026-12-10 with their live titles. It is NOT
 # auto-complete: an intermittent-test issue opened after the capture, or one never
 # triaged into this list, is invisible to the gate until someone adds it here.
 # The flake-ledger gate joins this file to policy/flaky-tests.toml offline (no
@@ -8,11 +8,11 @@
 # hand when an issue is opened or closed. `flaky = true` is required whenever the
 # title contains "flak". Closed issues stay so that `fixed` rows can name them.
 
-captured = "2026-11-04"
+captured = "2026-12-10"
 
 [[issue]]
 number = 12791
-state = "open"
+state = "closed"
 flaky = true
 title = "ci: ripr::workflow_publish_interruption::after_terminated_at_terminal_retention_stays_unknown failed once on a ledger-only PR (attempt baseline recorded ambiguous)"
 
@@ -24,13 +24,13 @@ title = "ci: unrelated failures seen on PR #11291 (vscode hover timeouts, SIGINT
 
 [[issue]]
 number = 11238
-state = "open"
+state = "closed"
 flaky = true
 title = "Flaky scale test: twin_check_stays_fast_on_deep_chains_that_share_a_start exceeds 3x growth on hosted runner"
 
 [[issue]]
 number = 11623
-state = "open"
+state = "closed"
 flaky = true
 title = "Flaky growth guard: analysis::diff::model::tests::added_run_start_on_a_long_run_is_bounded fails on hosted shard 2 at ~3.1-3.3x"
 
@@ -42,7 +42,7 @@ title = "typescript: binding_names_skip_defaults_and_keys uses a 2 s wall-clock 
 
 [[issue]]
 number = 10593
-state = "open"
+state = "closed"
 flaky = true
 title = "repo-policy rust_only_routing: timeout_terminates_shell_descendants gates on elapsed windows (3 s, 5 s, 10 s)"
 
@@ -54,7 +54,7 @@ title = "Windows policy_checker_facade test has ~110 s margin under its 300 s ch
 
 [[issue]]
 number = 10318
-state = "open"
+state = "closed"
 flaky = true
 title = "test(cli): in-process SIGINT raise in cli::interrupt tests can kill the whole lib test binary"
 
@@ -66,7 +66,7 @@ title = "Windows: help_workspace_still_rejects_changed_contents fails with \"hel
 
 [[issue]]
 number = 12045
-state = "open"
+state = "closed"
 flaky = true
 title = "Windows: policy_all leaf-error comparison fails intermittently (check-executable-files)"
 
@@ -84,7 +84,7 @@ title = "test(ripr): de-flake the parallel-build test family — fixture git har
 
 [[issue]]
 number = 12805
-state = "open"
+state = "closed"
 flaky = true
 title = "Windows flake: issued_history tests intermittently fail with ERROR_ALREADY_EXISTS (os error 183) in the nightly advisory"
 
@@ -96,13 +96,13 @@ title = "Windows: cache export test fails with \"workspace inputs changed during
 
 [[issue]]
 number = 12989
-state = "open"
+state = "closed"
 flaky = true
 title = "Flaky: export_preserves_relative_analysis_root_identity fails with 'inspect export root' ENOENT"
 
 [[issue]]
 number = 9804
-state = "open"
+state = "closed"
 flaky = true
 title = "lsp: did_save_retries over-the-wire test flakes under full-suite load on Windows"
 
@@ -128,10 +128,28 @@ title = "Flaky: lsp::backend::disk_bytes_equal_text_tests::same_length_buffer_ch
 number = 15100
 state = "closed"
 flaky = true
-title = "Flaky scale control: real_clock_rejects_quadratic_work_at_the_guard_sizes accepted quadratic work"
+title = "Flaky scale control: real_clock_rejects_quadratic_work_at_the_guard_sizes accepted quadratic work on a hosted runner"
 
 [[issue]]
 number = 15148
 state = "closed"
 flaky = true
 title = "fix(git): a cancelled analysis reports cancellation, not a refused-filter usage error (#15122 follow-up)"
+
+[[issue]]
+number = 14269
+state = "open"
+flaky = true
+title = "Flaky: harness_registry helper_trial_terminal_guard tests fail with \"guard-boundary control lost its one registered subject\""
+
+[[issue]]
+number = 15483
+state = "open"
+flaky = true
+title = "Flaky scale control: twin_check_stays_fast_on_deep_chains_that_share_a_start exceeded 3x on a hosted runner"
+
+[[issue]]
+number = 16575
+state = "closed"
+flaky = true
+title = "Flaky: cli_smoke error_next_steps::first_pr_spellings_withhold_uninspected_explicit_ledger_regeneration fails with a pathless io NotFound on a hosted shard"

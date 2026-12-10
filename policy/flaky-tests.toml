@@ -52,12 +52,13 @@ id = "windows-issued-history-already-exists"
 test = "agent::artifact::issued_history_tests::issued_history_preserves_structure_completeness_root_and_commitment_refusals"
 lane = "Windows Advisory nightly (cargo test --workspace)"
 class = "create-race"
-status = "open"
+status = "fixed"
 issue = 12805
 first_seen = "2026-11-03"
 evidence = ["run 41583153155 (dfa023b8, failed run 2 of 2)", "#11444 records the sibling issued_history_accepts_recorded_producer_without_live_git failing with the same os error 183"]
 symptom = "Cannot create a file when that file already exists. (os error 183) fails one workspace pass; the same suite passes in the other and in the Nov 2 advisory run 41311936942."
-root_cause = "An exclusive create in the issued-history flow collides with an existing name (ERROR_ALREADY_EXISTS). The exact colliding site (test root, sealed record, or nested output) is not established yet; the open issue owns the fix."
+root_cause = "The issued-history fixtures shared a colliding root name, so a second exclusive create hit ERROR_ALREADY_EXISTS. #16697 gave every fixture its own unique tempfile-owned root, removed only when that fixture closes; the guard pins that two roots never alias and closing one leaves the other intact."
+guard = "issued_history_roots_are_exclusively_owned_until_close"
 
 [[flake]]
 id = "windows-cache-export-input-witness"
@@ -102,12 +103,13 @@ id = "workflow-publish-interruption-terminal-retention"
 test = "ripr::workflow_publish_interruption after_terminated_at_terminal_retention_stays_unknown"
 lane = "Ripr Rust Small tests on GitHub Hosted (shard 3 of 4)"
 class = "baseline-race"
-status = "open"
+status = "fixed"
 issue = 12791
 first_seen = "2026-11-03"
 evidence = ["run 41623401829 (PR #12768 head 5db78cd8, passed on re-request)"]
 symptom = "ripr agent repair --phase after refused with attempt_incomparable because the before-phase baseline was recorded ambiguous, on a change that cannot reach the test."
-root_cause = "Not established: a before-phase baseline race versus a real intermittent defect. #12842 (merged, titled for #12791) accepts the destination-plus-staging-name pair an interrupted writer leaves, which is a candidate cause of the ambiguous baseline; no post-fix recurrence check is recorded, so the issue is still open and this row stays open until one is."
+root_cause = "The attempt baseline read as ambiguous because the staged-publication-pair unsafe rule applied to destination-plus-staging pairs outside the attempt store. #13552 limited the rule to the attempt store; the guard pins that a pair outside the store stays unsafe-only-there. #12842 had already accepted the pair an interrupted writer leaves."
+guard = "staged_publication_pair_outside_the_attempt_store_stays_unsafe"
 
 [[flake]]
 id = "vscode-seam-hover-timeout"
@@ -150,26 +152,28 @@ id = "twin-check-deep-chain-growth"
 test = "analysis::probes::error_return_boundary_tests::twin_check_stays_fast_on_deep_chains_that_share_a_start"
 lane = "Rust-only feature lane"
 class = "wall-clock-growth"
-status = "open"
+status = "fixed"
 issue = 11238
 timing_dependent = false
 first_seen = "2026-10-30"
 evidence = ["run 41107186754 (PR #11130)", "run 44715080418 (job 136217086545)"]
 symptom = "deep shared-start chains: growth exceeded 3x plus 10ms: 123 ms -> 421 ms, on a PR that does not touch the probe code."
-root_cause = "The guard compared elapsed batches, including fixture setup. On the November 20 retry the retained baseline produced 3.38x, while the two retry samples gave 2.38x. The shared-start guard now bounds sort-key reads, group visits and suffix characters for both fixtures."
+root_cause = "The guard compared elapsed batches, including fixture setup, so runner contention could push the ratio past 3x. #15647 replaced the timing measurement with operation counters: the guard now bounds sort-key reads, group visits and suffix characters for both fixtures and measures no time."
+guard = "twin_check_stays_fast_on_deep_chains_that_share_a_start"
 
 [[flake]]
 id = "added-run-start-growth"
 test = "analysis::diff::model::tests::added_run_start_on_a_long_run_is_bounded"
 lane = "Ripr Rust Small tests (native merge queue)"
 class = "wall-clock-growth"
-status = "open"
+status = "fixed"
 issue = 11623
 timing_dependent = false
 first_seen = "2026-10-31"
 evidence = ["run 41196820723 (job 124530816935)", "run 41202084504 (job 124545969623)", "run 46507661002 (job 142163060279, unchanged model and timing-helper blobs)"]
 symptom = "The measured growth ratio exceeded the wall-clock bound on changes that did not touch the diff model."
-root_cause = "The on-runner elapsed-time ratio could fail on the same ordered-map implementation. The guard now measures producer visits and indexed lookup calls while preserving the long-run and boundary assertions."
+root_cause = "The on-runner elapsed-time ratio could fail on the same ordered-map implementation. #16757 replaced it with a count of producer visits and indexed lookups, so the guard no longer measures time while keeping the long-run and boundary assertions."
+guard = "added_run_start_on_a_long_run_is_bounded"
 
 [[flake]]
 id = "ts-binding-names-wall-clock-bound"
@@ -190,13 +194,14 @@ id = "rust-only-routing-timeout-windows"
 test = "repo-policy rust_only_routing::timeout_terminates_shell_descendants"
 lane = "repo-policy tests"
 class = "wall-clock-bound"
-status = "open"
+status = "fixed"
 issue = 10593
 timing_dependent = true
 first_seen = "2026-10-26"
 evidence = ["#10593 repro description (no run id recorded)"]
 symptom = "Elapsed-window gates (3 s, 5 s) can fail on a slow runner with no code change."
-root_cause = "The witness expires on its own after 8 s, so elapsed time is the oracle. Redesign so witness liveness is the oracle with an independent containment cap."
+root_cause = "The test gated on elapsed windows (3 s, 5 s, 10 s) while the witness expired on its own. #13420 made descendant liveness, not expiry time, the oracle."
+guard = "timeout_terminates_shell_descendants"
 
 [[flake]]
 id = "windows-policy-checker-facade-margin"
@@ -216,12 +221,13 @@ id = "cli-interrupt-sigint-raise-kills-binary"
 test = "cli::interrupt::tests::first_sigint_requests_cancellation_then_arms_native_termination"
 lane = "Rust-only feature lane (cargo test, tests are threads of one process)"
 class = "shared-state"
-status = "open"
+status = "fixed"
 issue = 10318
 first_seen = "2026-10-25"
 evidence = ["run 40183426980 (job 121139094492, PR #9934)"]
 symptom = "The ripr lib test binary died with signal 2 and every remaining lib test was lost."
-root_cause = "Read from source, not reproduced: raise(SIGINT) on the shared test process can reach a disposition that terminates it when another test arms native termination."
+root_cause = "raise(SIGINT) on the shared lib test process could reach a terminating disposition when another test armed native termination. #12911 covers the inherited-ignored-SIGINT disposition in an isolated child process, so the death path is exercised without the shared test binary."
+guard = "isolated_child_inherited_ignored_sigint_takes_native_death"
 
 [[flake]]
 id = "windows-help-workspace-rejects-changed-contents"
@@ -240,12 +246,13 @@ id = "windows-policy-all-leaf-error"
 test = "xtask::policy_all policy_all_reports_two_independent_violations_and_runs_later_leaves"
 lane = "Windows Advisory Shards"
 class = "transient-git"
-status = "open"
+status = "fixed"
 issue = 12045
 first_seen = "2026-11-01"
 evidence = ["run 41269607301 (#11961, head 798cfb154)"]
 symptom = "Panicked at xtask/tests/policy_all.rs:129 with 'leaf error changed: check-executable-files'; passed on the same code in runs 41258971406 and 41269154308."
-root_cause = "Not established: a transient git failure under runner load is a hypothesis. #11999 prints the stderr so the next occurrence names the cause."
+root_cause = "The leaf-error comparison picked up the driver's relocation notice on stderr, which varies between runs. #12301 pins the leaf comparison to ignore that notice."
+guard = "policy_all_leaf_compare_ignores_driver_relocation_notice"
 
 [[flake]]
 id = "windows-capture-output-pipe-descendants"
@@ -276,24 +283,26 @@ id = "cache-export-relative-root-enoent"
 test = "cli::commands::cache_command::tests::export_preserves_relative_analysis_root_identity"
 lane = "Rust-only feature lane"
 class = "shared-state"
-status = "open"
+status = "fixed"
 issue = 12989
 first_seen = "2026-11-04"
 evidence = ["run 41820189616 (job 126541132053, PR #12962 head ce72f78b)"]
 symptom = "Error: \"inspect export root: No such file or directory (os error 2)\" on a PR unrelated to the change."
-root_cause = "Suspected, unverified: the test uses a relative analysis root, so it may depend on the process-wide current directory or shared temp state and race with parallel tests. Not the Windows input-witness refusal tracked by #12421."
+root_cause = "The test kept a relative analysis root while other tests chdir'd, so the root vanished mid-test. #13188 holds the process cwd lock for the whole test."
+guard = "export_preserves_relative_analysis_root_identity"
 
 [[flake]]
 id = "lsp-did-save-retries-windows-load"
 test = "lsp::tests::did_save_retries_unchanged_content_after_a_failed_refresh_over_the_wire"
 lane = "Windows full-suite run (cargo test -p ripr --lib lsp::)"
 class = "wall-clock-load"
-status = "open"
+status = "fixed"
 issue = 9804
 first_seen = "2026-10-22"
 evidence = ["#9804 report: two failing full-suite runs while validating #9803 (no run id recorded)"]
 symptom = "Error: \"expected the first refresh to fail\" with only queued and started refresh notices observed; passes standalone and fails identically on a clean base."
-root_cause = "Not established: the test is #[serial] but its over-the-wire refresh-failure window is wall-clock sensitive under CPU contention with about 128 non-serial tests."
+root_cause = "The over-the-wire refresh-failure window was wall-clock sensitive under CPU contention. #10038 (closing #9804 as a duplicate of #10033) made the did_save retry witness deterministic; the guard is the over-the-wire test itself."
+guard = "did_save_retries_unchanged_content_after_a_failed_refresh_over_the_wire"
 
 [[flake]]
 id = "lsp-disk-equality-shared-cache-reset"
@@ -345,3 +354,28 @@ evidence = ["run 44367316085 (#15122 composition)", "run 44394089976 (#15147 on 
 symptom = "Error: \"public wording must stay unchanged: workspace analysis failed: the working-tree diff from `HEAD` cannot start: ...\" instead of the DeadlineExceeded cancellation."
 root_cause = "After #15122, a refresh whose token was already cancelled still built git commands: the filter-pin listing observed the cancellation and was mapped to a refused pin, so the real merge-base ran with an unknown option and exited 129 at once. Whether the collector saw that exit before checking the token depended on timing, and when the exit won it was classified as a repository error. Fixed by #15150: a call made after cancellation spawns no git process and returns the cancellation."
 guard = "a_cancelled_analysis_spawns_no_git_call_and_reports_the_cancellation"
+
+[[flake]]
+id = "harness-registry-helper-trial-guard-lost-subject"
+test = "analysis::facts::harness_registry::tests::helper_trial_terminal_guard_literal_brace_keeps_wildcard_twin"
+lane = "Rust tests shard 4 of 4 (merge queue)"
+class = "shared-state"
+status = "open"
+issue = 14269
+first_seen = "2026-11-11"
+evidence = ["run 42988798763 (job 130432839447, merge of PR #14121 into abf2c72db29b); passed in run 42975338543 on the same head"]
+symptom = "Two helper_trial_terminal_guard tests failed together with 'guard-boundary control lost its one registered subject', 17 ms apart, on a PR that does not touch facts/harness_registry."
+root_cause = "Not established. Leads in #14269: a test temp directory name without a process id or counter, or the helper_callback registration path. #14269 owns the check."
+
+[[flake]]
+id = "scale-control-retry-baseline-twin-check"
+test = "analysis::probes::error_return_boundary_tests::twin_check_stays_fast_on_deep_chains_that_share_a_start"
+lane = "Ripr Rust tests hosted shard 1"
+class = "wall-clock-growth"
+status = "open"
+issue = 15483
+timing_dependent = false
+first_seen = "2026-11-20"
+evidence = ["#15483 report: failure on hosted shard 1 for #15370 head a91e42bb (ratios about 3.1x, then 2.4x against a 3x factor)"]
+symptom = "The scale control's normalized retry baseline (min of the small retry and twice the small time) tipped a linear algorithm over the 3x factor on a PR that does not touch analysis/probes."
+root_cause = "The twin-check half is fixed (see the fixed twin-check-deep-chain-growth row, #15647: operation counters replace the timing). #15483 stays open as a partial disposition for the remaining half, the Python quadratic tracked by #17211."
