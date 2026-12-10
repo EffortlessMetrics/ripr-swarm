@@ -29787,8 +29787,9 @@ fn check_default_base_with_uncommitted_edit_analyzes_the_working_tree() -> Resul
     assert_success(&human);
     let human_stdout = String::from_utf8_lossy(&human.stdout);
     let short = &head[..7];
-    let header =
-        format!("base: main {short}\nhead: working tree (uncommitted changes on HEAD {short})\n");
+    let header = format!(
+        "base: main {short}\nhead: working tree (HEAD {short} plus any uncommitted changes)\n"
+    );
     if !human_stdout.contains(&header) {
         return Err(format!(
             "human header must name base and working-tree head ({header:?}); got:\n{human_stdout}"

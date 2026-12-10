@@ -59,6 +59,7 @@ mod assertion_library_tests;
 mod assertion_selection;
 #[cfg(test)]
 mod assertion_selection_tests;
+mod boundary_arm_guard;
 mod boundary_input;
 #[cfg(test)]
 mod boundary_input_tests;
@@ -264,6 +265,7 @@ pub(crate) use assertion_selection::{
     TypeScriptAssertionSelection, row_projection_move, select_family_relevant_assertion,
 };
 pub(crate) use boolean_pin_guard::*;
+pub(crate) use boundary_arm_guard::*;
 pub(crate) use boundary_input::*;
 pub(crate) use boundary_selection::{
     typescript_changed_boundary_is_equality_negation, typescript_changed_boundary_text,
