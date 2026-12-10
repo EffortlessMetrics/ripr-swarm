@@ -305,7 +305,7 @@ fn a_fixture_over_a_factory_call_reads_the_factory_and_disagreeing_exits_do_not(
     );
     assert_eq!(
         fixture_client_app_name(
-            "def client():\n    with TestClient(build_app()) as c:\n        yield c\n"
+            "def client():\n    with TestClient(build_app()) as held:\n        yield held\n"
         ),
         Some(ClientApplication::FactoryCall("build_app".to_string()))
     );
