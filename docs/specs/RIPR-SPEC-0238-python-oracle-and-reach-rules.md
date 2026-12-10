@@ -1744,7 +1744,10 @@ mutant calibrates the rule; ripr reports only the static shape.
 
     A decorator can use a runner alias imported earlier in the chosen arm of
     a literal boolean `if`, or in a `try` whose handlers consist solely of a
-    bare `raise`. The chosen suite must contain imports only. A handler that
+    bare `raise`. The chosen suite must contain imports only. A two-import
+    `try` can also bind `pytest` or `pytest.mark` before an optional import
+    of a different name. A pass-only handler leaves that earlier binding in
+    place when the second import fails. A handler that
     supplies a fallback, an unreadable condition, or an intervening assignment
     in the suite cannot establish the alias through this rule (#6344).
     Later writes can shadow the alias before decorator evaluation. A direct

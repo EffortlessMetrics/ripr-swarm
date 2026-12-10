@@ -663,6 +663,7 @@ fn decorators_use_imports_that_reached_the_definition() {
         "import pytest\nfrom pytest import mark as guarded_mark\nif True:\n    from functools import wraps as guarded_mark\nguarded_mark = pytest.mark",
         "if True:\n    from pytest import mark as guarded_mark\ntry:\n    import optional\nexcept ImportError:\n    guarded_mark = Running()",
         "if True:\n    from pytest import mark as guarded_mark\nif enabled:\n    guarded_mark = Running()",
+        "try:\n    from pytest import mark as guarded_mark\n    import optional_dependency\nexcept ImportError:\n    pass",
     ] {
         assert!(activation_control(&extract(imports)).is_some(), "{imports}");
     }
@@ -670,6 +671,9 @@ fn decorators_use_imports_that_reached_the_definition() {
         "from custom import marks as guarded_mark\nif False:\n    from pytest import mark as guarded_mark",
         "from custom import marks as guarded_mark\nif enabled:\n    from pytest import mark as guarded_mark",
         "try:\n    from pytest import mark as guarded_mark\nexcept ImportError:\n    from custom import marks as guarded_mark",
+        "try:\n    import optional_dependency\n    from pytest import mark as guarded_mark\nexcept ImportError:\n    pass",
+        "try:\n    from pytest import mark as guarded_mark\n    import other as guarded_mark\nexcept ImportError:\n    pass",
+        "try:\n    from .pytest import mark as guarded_mark\n    import optional_dependency\nexcept ImportError:\n    pass",
         "if True:\n    from pytest import mark as guarded_mark\n    guarded_mark = custom_mark",
         "if True:\n    from pytest import mark as guarded_mark\nfrom custom import marks as guarded_mark",
         "if True:\n    from pytest import mark as guarded_mark\nguarded_mark = Running()",
