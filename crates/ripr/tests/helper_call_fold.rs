@@ -357,6 +357,13 @@ fn a_cfg_gated_helper_keeps_todays_reading() -> Result<(), String> {
         "Yes",
     )?;
     check_reading(
+        "an attribute macro that may rewrite the body",
+        &guard_lib(true, "api(80)", 0, "0")
+            .replace(INV, "#[memoize]\nfn inv(x: u32) -> u32 { 100 - x }"),
+        ExposureClass::Exposed,
+        "Yes",
+    )?;
+    check_reading(
         "control: the same definition under a plain attribute folds",
         &guard_lib(true, "api(80)", 0, "0")
             .replace(INV, "#[inline]\nfn inv(x: u32) -> u32 { 100 - x }"),

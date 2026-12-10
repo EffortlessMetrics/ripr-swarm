@@ -25,8 +25,9 @@
 //!   source, in the owner's file and in the same inline module nesting, so
 //!   Rust resolves the bare call to it (a same-module item shadows glob
 //!   imports and conflicts with any other import of the name);
-//! - the helper carries no `cfg` or `cfg_attr` attribute: a cfg-gated
-//!   definition can be one arm of a pair whose other arm is an import
+//! - the helper carries only inert attributes (`inline`, `must_use`, lint
+//!   levels, `doc`, `cold`, `track_caller`): an attribute macro can rewrite
+//!   its body, and a cfg-gated definition can be one arm of a pair whose other arm is an import
 //!   (`#[cfg(not(..))] use other::f as name;`) the index holds no function
 //!   for, so ripr cannot tell which body runs;
 //! - it is not the owner, its block names neither itself nor the owner (no
@@ -256,8 +257,24 @@ fn plain_header(body: &str, name: &str) -> bool {
         && header.trim_end().ends_with(name)
 }
 
+/// Attributes that change neither whether the helper exists nor what its
+/// body computes. Any other attribute (`cfg`, `cfg_attr`, an attribute macro
+/// that may rewrite the body) leaves the helper unfolded.
+const INERT_ATTRIBUTES: [&str; 9] = [
+    "allow",
+    "cold",
+    "deny",
+    "doc",
+    "expect",
+    "inline",
+    "must_use",
+    "track_caller",
+    "warn",
+];
+
 /// Whether the function `name` whose item covers 1-based `helper_line` of
-/// `source` is found and carries no `cfg` or `cfg_attr` attribute. A
+/// `source` is found and carries only [`INERT_ATTRIBUTES`], so no `cfg` or
+/// `cfg_attr` attribute and no attribute macro. A
 /// cfg-gated helper may be the inactive arm of a pair whose other arm is an
 /// import (`#[cfg(not(feature = "x"))] use other::f as name;`), which the
 /// index holds no function for, so the one indexed body need not be the one
@@ -289,7 +306,11 @@ fn unconditional(source: &str, helper_line: usize, name: &str) -> bool {
         attribute
             .path()
             .and_then(|path| path.as_single_name_ref())
-            .is_some_and(|segment| segment.text() != "cfg" && segment.text() != "cfg_attr")
+            .is_some_and(|segment| {
+                INERT_ATTRIBUTES
+                    .iter()
+                    .any(|inert| segment.text() == *inert)
+            })
     })
 }
 
