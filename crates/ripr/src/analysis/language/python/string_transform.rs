@@ -16,7 +16,9 @@
 //! argument, or `.replace(old, new)` with two plain string literals. Every
 //! string involved must decode to printable ASCII (call inputs: no escape), where these
 //! methods behave the same in Python and in the evaluator here; anything
-//! else leaves the verdict to the other rules.
+//! else leaves the verdict to the other rules. Evaluation is bounded
+//! (`CHAIN_BUDGET`): a chain with too many steps or a text past the byte
+//! limit is not evaluated.
 
 use super::PythonOwner;
 use super::assertion_selection::PythonAssertionFocus;
@@ -88,7 +90,9 @@ pub(super) fn python_string_transform_evidence(
     }
     for row in &rows {
         let input = plain_string(row.values.get(&param)?)?;
-        if apply(&old_steps, &input) != apply(&new_steps, &input) {
+        // A chain over budget is not evaluated; the verdict stays with the
+        // other rules.
+        if apply(&old_steps, &input, CHAIN_BUDGET)? != apply(&new_steps, &input, CHAIN_BUDGET)? {
             return None;
         }
     }
@@ -210,17 +214,52 @@ fn plain_string(literal: &str) -> Option<String> {
     (is_plain(&value) && !value.contains('\\')).then_some(value)
 }
 
-fn apply(steps: &[Step], input: &str) -> String {
-    steps
-        .iter()
-        .fold(input.to_string(), |value, step| match step {
+/// The work one chain evaluation may do. A growing `.replace(old, new)`
+/// multiplies the text at every step, so a short line can spell a chain whose
+/// result is far larger than any source file; such a chain is left unread.
+#[derive(Clone, Copy)]
+struct ChainBudget {
+    /// Most steps in one chain.
+    steps: usize,
+    /// Most bytes in the input and in every intermediate result.
+    bytes: usize,
+}
+
+const CHAIN_BUDGET: ChainBudget = ChainBudget {
+    steps: 32,
+    bytes: 64 * 1024,
+};
+
+/// The text the chain gives `input`, or None when the chain has more steps
+/// than the budget allows or any value would exceed its byte limit. The size
+/// of a replacement is computed before it is allocated.
+fn apply(steps: &[Step], input: &str, budget: ChainBudget) -> Option<String> {
+    if steps.len() > budget.steps || input.len() > budget.bytes {
+        return None;
+    }
+    let mut value = input.to_string();
+    for step in steps {
+        value = match step {
             Step::Lower => value.to_ascii_lowercase(),
             Step::Upper => value.to_ascii_uppercase(),
             Step::Strip => value.trim_matches(' ').to_string(),
             Step::LeftStrip => value.trim_start_matches(' ').to_string(),
             Step::RightStrip => value.trim_end_matches(' ').to_string(),
-            Step::Replace(from, to) => value.replace(from.as_str(), to),
-        })
+            Step::Replace(from, to) => {
+                if to.len() > from.len() {
+                    let matches = value.matches(from.as_str()).count();
+                    let projected = matches
+                        .checked_mul(to.len() - from.len())
+                        .and_then(|growth| growth.checked_add(value.len()))?;
+                    if projected > budget.bytes {
+                        return None;
+                    }
+                }
+                value.replace(from.as_str(), to)
+            }
+        };
+    }
+    Some(value)
 }
 
 /// A string the two chains transform differently, tried from the strings the
@@ -233,7 +272,17 @@ fn first_difference(old: &[Step], new: &[Step]) -> Option<String> {
             _ => None,
         })
         .flat_map(|from| [from.clone(), from.to_ascii_uppercase(), format!(" {from} ")])
-        .find(|candidate| apply(old, candidate) != apply(new, candidate))
+        // A candidate either chain cannot evaluate within budget is not an
+        // example.
+        .find(|candidate| {
+            match (
+                apply(old, candidate, CHAIN_BUDGET),
+                apply(new, candidate, CHAIN_BUDGET),
+            ) {
+                (Some(old_value), Some(new_value)) => old_value != new_value,
+                _ => false,
+            }
+        })
         // The example is shown inside double quotes.
         .filter(|candidate| !candidate.contains('"'))
 }
@@ -243,5 +292,20 @@ fn first_difference(old: &[Step], new: &[Step]) -> Option<String> {
 pub(super) fn transformed(line: &str, input: &str) -> Option<String> {
     let (_, expr, _) = statement_expression(line)?;
     let (_, steps) = chain(&expr)?;
-    Some(apply(&steps, input))
+    apply(&steps, input, CHAIN_BUDGET)
+}
+
+/// `transformed` under a caller-chosen byte limit, for the budget tests.
+#[cfg(test)]
+pub(super) fn transformed_within(line: &str, input: &str, bytes: usize) -> Option<String> {
+    let (_, expr, _) = statement_expression(line)?;
+    let (_, steps) = chain(&expr)?;
+    apply(
+        &steps,
+        input,
+        ChainBudget {
+            steps: CHAIN_BUDGET.steps,
+            bytes,
+        },
+    )
 }

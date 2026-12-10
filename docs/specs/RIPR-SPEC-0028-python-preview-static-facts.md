@@ -2649,6 +2649,11 @@ literal rule (#16973) and uses the same gates.
   related call binds the parameter to such a string literal, and every way a
   test reaches the owner is a direct call the row reader enumerates.
 - Both chains give the same text for every one of those inputs.
+- Each chain has at most 32 steps, and the input and every intermediate text
+  stay within 64 KiB. The size of a replacement is computed before it is
+  built, so a chain of growing replacements is refused without building its
+  result. A chain past either limit is not evaluated and keeps the previous
+  verdict.
 
 When every call runs the changed line, the missing discriminator names an
 input the two chains transform differently, tried from the strings the chain

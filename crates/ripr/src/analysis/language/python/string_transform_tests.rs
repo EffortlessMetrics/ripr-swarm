@@ -287,3 +287,50 @@ fn chains_apply_python_semantics_on_printable_ascii() {
     );
     assert_eq!(transformed("    return s.title()", "ab"), None);
 }
+
+#[test]
+fn a_chain_past_the_evaluation_budget_is_left_unread() {
+    use super::string_transform::{transformed, transformed_within};
+    let doubling = "    return s.replace(\"a\", \"aa\").replace(\"a\", \"aa\")";
+    // "aa" -> "aaaa" -> "aaaaaaaa": 8 bytes fit an 8-byte limit, not a 7-byte one.
+    assert_eq!(
+        transformed_within(doubling, "aa", 8).as_deref(),
+        Some("aaaaaaaa")
+    );
+    assert_eq!(transformed_within(doubling, "aa", 7), None);
+    // An input over the limit is refused before any step runs.
+    assert_eq!(transformed_within("    return s.lower()", "abc", 2), None);
+    // A shrinking replacement stays within the limit of its input.
+    assert_eq!(
+        transformed_within("    return s.replace(\"aa\", \"a\")", "aaaa", 4).as_deref(),
+        Some("aa")
+    );
+    // Twenty tenfold replacements would spell 10^20 bytes; the production
+    // budget refuses the chain without building them.
+    let exploding = format!(
+        "    return s{}",
+        ".replace(\"a\", \"aaaaaaaaaa\")".repeat(20)
+    );
+    assert_eq!(transformed(&exploding, "a"), None);
+    // More steps than the budget allows are refused even when each is cheap.
+    let long = format!("    return s{}", ".lower()".repeat(33));
+    assert_eq!(transformed(&long, "A"), None);
+    let allowed = format!("    return s{}", ".lower()".repeat(32));
+    assert_eq!(transformed(&allowed, "A").as_deref(), Some("a"));
+}
+
+#[test]
+fn an_over_budget_chain_keeps_the_exposed_verdict() -> Result<(), String> {
+    let grow = ".replace(\"a\", \"aaaaaaaaaa\")".repeat(20);
+    let old_source = format!("def widen(name):\n    return name{grow}.replace(\"_\", \"-\")\n");
+    let new_line = format!("    return name{grow}.replace(\"_\", \"+\")");
+    let finding = classify_edit(
+        &old_source,
+        2,
+        &new_line,
+        "def test_it():\n    assert widen(\"a\") == \"x\"\n",
+    )?;
+    assert_eq!(finding.class, ExposureClass::Exposed);
+    assert!(!names_a_differing_input(&finding));
+    Ok(())
+}
