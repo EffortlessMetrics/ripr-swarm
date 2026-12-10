@@ -22128,6 +22128,39 @@ fn new_expression_call_needle_boundary_guards() {
 }
 
 #[test]
+fn new_expression_call_skips_type_only_argument_lists() {
+    // Positive: balanced, type-only argument lists relate like `new C(`.
+    assert!(contains_new_expression_call(
+        "const c = new C<number>(2);",
+        "C"
+    ));
+    assert!(contains_new_expression_call(
+        "new C<Map<string, T[]>>(2)",
+        "C"
+    ));
+    assert!(contains_new_expression_call("new C<A | B & D>()", "C"));
+    // Negative: operators, unbalanced lists and longer names stay closed.
+    assert!(!contains_new_expression_call("new C<a + b>(2)", "C"));
+    assert!(!contains_new_expression_call("new C<T(2)", "C"));
+    assert!(!contains_new_expression_call("new C<(a)>(2)", "C"));
+    assert!(!contains_new_expression_call("new CFactory<T>(2)", "C"));
+    assert!(!contains_new_expression_call("new C<T>", "C"));
+}
+
+#[test]
+fn skip_type_arguments_grammar() {
+    assert_eq!(skip_type_arguments("(1)"), Some("(1)"));
+    assert_eq!(skip_type_arguments("<number>(1)"), Some("(1)"));
+    assert_eq!(skip_type_arguments("<Map<string, T[]>>(1)"), Some("(1)"));
+    assert_eq!(skip_type_arguments("<a.B | c[]>(1)"), Some("(1)"));
+    assert_eq!(skip_type_arguments("<a + b>(1)"), None);
+    assert_eq!(skip_type_arguments("<T(1)"), None);
+    assert_eq!(skip_type_arguments("<\"x\">(1)"), None);
+    assert_eq!(skip_type_arguments("<T = U>(1)"), None);
+    assert_eq!(skip_type_arguments("<T;>(1)"), None);
+}
+
+#[test]
 fn member_read_needle_boundary_guards() {
     // Positive read.
     assert!(contains_member_read_name(
