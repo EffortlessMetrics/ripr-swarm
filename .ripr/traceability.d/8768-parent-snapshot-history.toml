@@ -1,0 +1,5 @@
+[[extend]]
+id = "RIPR-SPEC-0258"
+tests = [
+  "crates/ripr/src/analysis/committed_source/tests.rs::committed_parent_runner_config_is_checked_for_a_nested_analysis_root",
+]

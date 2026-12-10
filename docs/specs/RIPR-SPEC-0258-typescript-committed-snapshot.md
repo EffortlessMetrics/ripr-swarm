@@ -350,12 +350,13 @@ existing rules and limits.
   checks are `lstat`-based and a junction may not read as a symlink there.
 - Configs reached through environment variables or `.yarnrc` indirection are
   not seen.
-- Configs above the analysis root are read from the working tree, including
-  in a committed-history run.
+- Configs above the analysis root are read from the working tree. Within the
+  same Git worktree, a committed-history run withholds credit if such a config
+  differs from `HEAD`, including a deleted config.
 - Scripts that call a shell script or Makefile, and configs reached
   through them, are not seen.
-- A committed-history run does not compare configs above the analysis root
-  with `HEAD`.
+- A parent config across a separate repository boundary has no revision in
+  the analyzed repository’s `HEAD`.
 - An untracked or ignored `.snap` file is refused only in a
   committed-history run; a `--worktree` run still reads the working tree
   (#7708 item 3).
