@@ -2124,6 +2124,9 @@ Environment variables:
                   cache to a faster or larger volume. Unset or empty keeps
                   the default. Example:
                   RIPR_CACHE_DIR=/var/cache/ripr ripr check
+  RIPR_COLOR      Style the status marks: auto (only on a terminal; the
+                  default), always, or never. NO_COLOR turns styling off
+                  under every choice. JSON output is never styled.
 
 Default human output fits one 80x24 screen: failures first, each with a Fix
 line, then compact passing groups. `-v`/`--verbose` prints binary identity,
