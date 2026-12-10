@@ -85,7 +85,7 @@ fn class(tail: &str) -> Result<ExposureClass, String> {
     Ok(TempRepo::create(&body)?.finding()?.class)
 }
 
-fn expect(label: &str, tail: &str, want: ExposureClass) -> Result<(), String> {
+fn assert_class(label: &str, tail: &str, want: ExposureClass) -> Result<(), String> {
     let got = class(tail)?;
     if got == want {
         Ok(())
@@ -96,7 +96,7 @@ fn expect(label: &str, tail: &str, want: ExposureClass) -> Result<(), String> {
 
 #[test]
 fn premise_top_level_assertion_is_exposed() -> Result<(), String> {
-    expect(
+    assert_class(
         "top",
         "        assert_eq!(amount, 90);",
         ExposureClass::Exposed,
@@ -133,7 +133,7 @@ fn arm_that_is_the_only_way_to_finish_is_credited() -> Result<(), String> {
     ] {
         // The last shape has a guard on a sibling, which is allowed; the arm
         // that holds the assertion itself has none.
-        expect(label, tail, ExposureClass::Exposed)?;
+        assert_class(label, tail, ExposureClass::Exposed)?;
     }
     Ok(())
 }
@@ -170,7 +170,7 @@ fn arm_the_test_may_not_take_stays_unrevealed() -> Result<(), String> {
             "        if x.is_some() { assert_eq!(amount, 90); }\n        for _ in 0..1 { assert_eq!(amount, 90); }\n        if let Some(_) = x { assert_eq!(amount, 90); }",
         ),
     ] {
-        expect(label, tail, ExposureClass::ReachableUnrevealed)?;
+        assert_class(label, tail, ExposureClass::ReachableUnrevealed)?;
     }
     Ok(())
 }
@@ -211,7 +211,7 @@ fn arm_head_that_binds_a_name_never_credits_the_owner_result() -> Result<(), Str
             "        match x {\n            Some(amount) => match y {\n                Some(_) => assert_eq!(amount, 90),\n                None => panic!(),\n            },\n            None => panic!(),\n        }",
         ),
     ] {
-        expect(label, tail, ExposureClass::ReachableUnrevealed)?;
+        assert_class(label, tail, ExposureClass::ReachableUnrevealed)?;
     }
     Ok(())
 }
@@ -220,7 +220,7 @@ fn arm_head_that_binds_a_name_never_credits_the_owner_result() -> Result<(), Str
 fn arm_assertion_on_another_value_does_not_credit_the_owner() -> Result<(), String> {
     let top = class("        assert_eq!(other, 5);")?;
     assert_eq!(top, ExposureClass::WeaklyExposed, "premise");
-    expect(
+    assert_class(
         "asserts `other`, not the owner result",
         "        match x {\n            Some(_) => assert_eq!(other, 5),\n            None => panic!(),\n        }",
         top,

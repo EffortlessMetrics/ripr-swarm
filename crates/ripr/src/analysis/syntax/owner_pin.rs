@@ -8087,7 +8087,7 @@ fn diverges_by_macro(expression: &ast::Expr) -> bool {
                     .and_then(|segment| segment.name_ref())
                     .is_some_and(|name| {
                         matches!(
-                            &*name.text(),
+                            name.text(),
                             "panic" | "todo" | "unimplemented" | "unreachable"
                         )
                     })
