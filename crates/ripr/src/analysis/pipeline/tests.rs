@@ -1761,6 +1761,66 @@ fn adapter_limitation_details_are_bounded_without_aborting_projection() -> Resul
 }
 
 #[test]
+fn failed_run_recovery_names_the_perl_exporter_only_for_a_perl_run() -> Result<(), String> {
+    // #17960: a TypeScript adapter that stopped on an internal error was told
+    // to fix "the failing Perl facts exporter".
+    let recovery_for = |language: &str, reason: String| -> Result<String, String> {
+        let limitations = limitations_from_language_runs(&[LanguageRun {
+            language: language.to_string(),
+            status: LanguageRunStatus::Failed,
+            reason: Some(reason),
+        }])?;
+        let limitation = limitations
+            .first()
+            .ok_or_else(|| "a failed run must produce a limitation".to_string())?;
+        assert_eq!(
+            limitation.kind,
+            crate::analysis_outcome::AnalysisLimitationKind::ProducerFailure
+        );
+        assert_eq!(
+            limitation.recovery.kind,
+            crate::analysis_outcome::AnalysisRecoveryKind::InspectFailure
+        );
+        Ok(limitation.recovery.detail.clone())
+    };
+    let panic_reason = |language: &str| {
+        format!(
+            "{}the {language} adapter stopped on an internal error",
+            super::ADAPTER_PANIC_REASON_PREFIX
+        )
+    };
+
+    for language in ["typescript", "python"] {
+        let panicked = recovery_for(language, panic_reason(language))?;
+        assert!(!panicked.contains("Perl"), "{language}: {panicked}");
+        assert!(
+            panicked.contains("internal ripr error"),
+            "{language}: {panicked}"
+        );
+        assert!(panicked.contains("stderr"), "{language}: {panicked}");
+
+        let other = recovery_for(language, "adapter reported a failure".to_string())?;
+        assert!(!other.contains("Perl"), "{language}: {other}");
+        assert!(
+            !other.contains("internal ripr error"),
+            "{language}: {other}"
+        );
+        assert!(other.contains("named in the detail"), "{language}: {other}");
+    }
+
+    let perl = recovery_for("perl", "exporter exited with status 2".to_string())?;
+    assert!(perl.contains("Perl facts exporter"), "{perl}");
+    // A panic inside the Perl adapter is still ripr's defect, not the exporter's.
+    let perl_panicked = recovery_for("perl", panic_reason("perl"))?;
+    assert!(!perl_panicked.contains("exporter"), "{perl_panicked}");
+    assert!(
+        perl_panicked.contains("internal ripr error"),
+        "{perl_panicked}"
+    );
+    Ok(())
+}
+
+#[test]
 fn conflict_markers_in_unanalyzed_files_do_not_mark_the_run_unsupported() -> Result<(), String> {
     // clap's history resolves conflict markers committed to a workflow
     // file. No adapter reads `.yml`, so the Rust change beside it must
