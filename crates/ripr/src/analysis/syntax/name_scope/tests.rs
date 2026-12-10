@@ -464,6 +464,10 @@ mod tests {
     macro_rules! matched { (fn $name:ident) => { use crate::b::lifted; } }
     macro_rules! shaped { () => { fn a(x: impl Iterator<Item = u8>) -> [u8; 3] { use crate::b::sig; } type F = fn(); use crate::b::kept; fn b() -> impl Iterator<Item = u8> where u8: Copy { use crate::b::ret; } use crate::b::after; } }
     shaped!();
+    macro_rules! grouped { (fn $n:ident) => { use crate::b::{ga, gb}; } }
+    grouped!(fn y);
+    macro_rules! pointer { () => { type G = fn() -> u8; use crate::b::{pa, pb}; extern \"C\" { fn ffi(); } } }
+    pointer!();
     matched!(fn ignored);
     def!();
     quiet!();
@@ -476,10 +480,11 @@ mod tests {
     }
 }
 ";
-    let found = scopes(source, 13, "probe");
+    let found = scopes(source, 17, "probe");
     let module = &found.scopes[1];
     for name in [
-        "render", "fast", "other", "slow", "made", "lifted", "kept", "after",
+        "render", "fast", "other", "slow", "made", "lifted", "kept", "after", "ga", "gb", "pa",
+        "pb", "ffi",
     ] {
         assert!(module.macro_binds.contains(name), "{name}");
     }

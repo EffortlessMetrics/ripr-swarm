@@ -1313,6 +1313,8 @@ impl MacroBinds {
         // generated function and cannot bind at the invocation (#18240).
         // `pending` is the group level of a `fn` whose body brace has not
         // opened yet; `angle` counts its signature's open generic brackets.
+        // Inside a token tree each punctuation character is its own token, so
+        // `->` and `=>` arrive as `-` `>` and `=` `>`.
         let mut body_depth = 0usize;
         let mut groups: Vec<bool> = Vec::new();
         let mut pending: Option<usize> = None;
@@ -1320,6 +1322,7 @@ impl MacroBinds {
         for (at, text) in tokens.iter().enumerate() {
             if definition {
                 let level = groups.len();
+                let previous = at.checked_sub(1).map(|at| tokens[at].as_str());
                 match text.as_str() {
                     // A signature's parameter list or array type keeps the
                     // pending `fn`; the next brace at its level is its body.
@@ -1329,10 +1332,16 @@ impl MacroBinds {
                     }
                     ")" | "]" => {
                         groups.pop();
+                        // A `fn` inside the closed group (a matcher fragment,
+                        // a `fn` pointer parameter) has no body here.
+                        if pending.is_some_and(|pending| pending > groups.len()) {
+                            pending = None;
+                        }
                         continue;
                     }
                     "{" => {
-                        let body = pending == Some(level);
+                        // `use a::{b, c}` is a group, never a body.
+                        let body = pending == Some(level) && previous != Some(":");
                         groups.push(body);
                         if body {
                             body_depth += 1;
@@ -1344,18 +1353,21 @@ impl MacroBinds {
                         if groups.pop() == Some(true) {
                             body_depth -= 1;
                         }
-                        if pending.is_some_and(|at| at >= level) {
+                        if pending.is_some_and(|pending| pending >= level) {
                             pending = None;
                         }
                         continue;
                     }
                     "<" if pending.is_some() => angle += 1,
-                    ">" if pending.is_some() => angle = angle.saturating_sub(1),
-                    // A matcher's `fn` fragment or a `fn` pointer type ends
-                    // before its rule's transcriber or an initializer; an
-                    // `Item = u8` binding or a `[u8; 3]` length inside the
-                    // signature does not.
-                    ";" | "=" | "=>" if pending == Some(level) && angle == 0 => pending = None,
+                    // `->` is not a closing bracket; `=>` starts a transcriber.
+                    ">" if previous == Some("=") => pending = None,
+                    ">" if pending.is_some() && previous != Some("-") => {
+                        angle = angle.saturating_sub(1);
+                    }
+                    // A `fn` pointer type ends at its item's `;` or before an
+                    // initializer; an `Item = u8` binding or a `[u8; 3]`
+                    // length inside the signature does not end it.
+                    ";" | "=" if pending == Some(level) && angle == 0 => pending = None,
                     "fn" => {
                         pending = Some(level);
                         angle = 0;
