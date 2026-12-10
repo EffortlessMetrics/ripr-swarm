@@ -604,7 +604,8 @@ fn generated_config_enables_both_detected_languages() -> Result<(), String> {
 #[cfg(all(feature = "lang-python", feature = "lang-typescript"))]
 #[test]
 fn generated_config_lists_rust_only_when_rust_is_detected() -> Result<(), String> {
-    let cases: [(&str, &[(&str, &str)], &str); 5] = [
+    type Case<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a str);
+    let cases: [Case<'_>; 5] = [
         (
             "ts-only",
             &[("tsconfig.json", "{}\n"), ("package.json", "{}\n")],

@@ -39528,7 +39528,8 @@ fn doctor_names_config_enabled_languages_when_the_root_scan_finds_none() -> Resu
 #[cfg(all(feature = "lang-python", feature = "lang-typescript"))]
 #[test]
 fn init_dry_run_lists_rust_only_when_rust_is_detected() -> Result<(), String> {
-    let cases: [(&str, &[(&str, &str)], &str); 4] = [
+    type Case<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a str);
+    let cases: [Case<'_>; 4] = [
         (
             "ts-only",
             &[
