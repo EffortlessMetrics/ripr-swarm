@@ -216,8 +216,10 @@ fn nested_package_watchers_are_root_anchored_literal_globs() -> Result<(), Strin
         "{packages,apps,libs,libraries}/*/package.json",
         "{packages,apps,libs,libraries}/*/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
         "{packages,apps,libs,libraries}/*/src/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
+        "{packages,apps,libs,libraries}/*/lib/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
         "{packages,apps,libs,libraries}/*/test/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
         "{packages,apps,libs,libraries}/*/tests/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
+        "{packages,apps,libs,libraries}/*/__tests__/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
     ];
     assert_eq!(nested_package_globs(), expected);
 
@@ -359,6 +361,9 @@ fn nested_package_inputs_classify_like_the_detector() {
         "packages/app/src/deep/view.jsx",
         "libs/core/test/a.mjs",
         "libraries/ui/tests/a.cjs",
+        // #17738: the Jest layout in a package.
+        "packages/app/lib/app.js",
+        "packages/app/__tests__/a.test.js",
     ] {
         assert_eq!(
             kind(input),
@@ -387,7 +392,7 @@ fn nested_package_inputs_classify_like_the_detector() {
         // The names the root rules refuse stay refused in a package.
         "packages/app/eslint.config.js",
         "packages/app/src/types.d.ts",
-        "packages/app/lib/app.js",
+        "packages/app/assets/app.js",
         "library/src/api.generated.ts",
     ] {
         assert_eq!(kind(non_input), None, "{non_input}");
