@@ -14,9 +14,10 @@
 //! owner is a direct call. The expression is one parameter followed by
 //! `.lower()`, `.upper()`, `.strip()`, `.lstrip()`, `.rstrip()` with no
 //! argument, or `.replace(old, new)` with two plain string literals. Every
-//! string involved must be printable ASCII with no escape, where these
-//! methods behave the same in Python and in the evaluator here; anything
-//! else leaves the verdict to the other rules.
+//! string involved must decode to printable ASCII, where these methods
+//! behave the same in Python and in the evaluator here, and every chain must
+//! evaluate within a fixed step and size budget; anything else leaves the
+//! verdict to the other rules.
 
 use super::PythonOwner;
 use super::assertion_selection::PythonAssertionFocus;
@@ -88,7 +89,10 @@ pub(super) fn python_string_transform_evidence(
     }
     for row in &rows {
         let input = plain_string(row.values.get(&param)?)?;
-        if apply(&old_steps, &input) != apply(&new_steps, &input) {
+        // A chain over the budget is not evaluated: no verdict from here.
+        let before = apply(&old_steps, &input, BUDGET)?;
+        let after = apply(&new_steps, &input, BUDGET)?;
+        if before != after {
             return None;
         }
     }
@@ -96,7 +100,7 @@ pub(super) fn python_string_transform_evidence(
     // as in the numeric rule.
     let example = owner_source
         .is_some_and(|source| runs_on_every_call(source, owner, line))
-        .then(|| first_difference(&old_steps, &new_steps))
+        .then(|| first_difference(&old_steps, &new_steps, BUDGET))
         .flatten();
     Some(PythonCallVariantEvidence {
         discriminator: format!(
@@ -210,22 +214,58 @@ fn plain_string(literal: &str) -> Option<String> {
     (is_plain(&value) && !value.contains('\\')).then_some(value)
 }
 
-fn apply(steps: &[Step], input: &str) -> String {
-    steps
-        .iter()
-        .fold(input.to_string(), |value, step| match step {
+/// How much work one chain evaluation may do. `replace` can grow its input
+/// by the ratio of its two literals at every step, so a short line can name
+/// an arbitrarily large intermediate string; the evaluator refuses instead
+/// of building it.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Budget {
+    /// The most steps one chain may hold.
+    pub(super) steps: usize,
+    /// The most bytes the input or any intermediate string may hold.
+    pub(super) bytes: usize,
+}
+
+/// Far above any chain or test input a person writes, and small enough that
+/// every call row of every related test stays cheap.
+const BUDGET: Budget = Budget {
+    steps: 32,
+    bytes: 64 * 1024,
+};
+
+/// The text `steps` give `input`, or None when the chain or any string it
+/// would build is over `budget`. A replacement's size is computed from its
+/// match count before anything is allocated.
+fn apply(steps: &[Step], input: &str, budget: Budget) -> Option<String> {
+    if steps.len() > budget.steps || input.len() > budget.bytes {
+        return None;
+    }
+    let mut value = input.to_string();
+    for step in steps {
+        value = match step {
             Step::Lower => value.to_ascii_lowercase(),
             Step::Upper => value.to_ascii_uppercase(),
             Step::Strip => value.trim_matches(' ').to_string(),
             Step::LeftStrip => value.trim_start_matches(' ').to_string(),
             Step::RightStrip => value.trim_end_matches(' ').to_string(),
-            Step::Replace(from, to) => value.replace(from.as_str(), to),
-        })
+            Step::Replace(from, to) => {
+                let matches = value.matches(from.as_str()).count();
+                let kept = value.len() - matches * from.len();
+                let projected = matches.checked_mul(to.len())?.checked_add(kept)?;
+                if projected > budget.bytes {
+                    return None;
+                }
+                value.replace(from.as_str(), to)
+            }
+        };
+    }
+    Some(value)
 }
 
 /// A string the two chains transform differently, tried from the strings the
-/// chains themselves name (`"_"` for a changed `.replace("_", ...)`).
-fn first_difference(old: &[Step], new: &[Step]) -> Option<String> {
+/// chains themselves name (`"_"` for a changed `.replace("_", ...)`). A
+/// candidate either chain cannot evaluate within `budget` is passed over.
+fn first_difference(old: &[Step], new: &[Step], budget: Budget) -> Option<String> {
     old.iter()
         .chain(new)
         .filter_map(|step| match step {
@@ -233,7 +273,12 @@ fn first_difference(old: &[Step], new: &[Step]) -> Option<String> {
             _ => None,
         })
         .flat_map(|from| [from.clone(), from.to_ascii_uppercase(), format!(" {from} ")])
-        .find(|candidate| apply(old, candidate) != apply(new, candidate))
+        .find(
+            |candidate| match (apply(old, candidate, budget), apply(new, candidate, budget)) {
+                (Some(before), Some(after)) => before != after,
+                _ => false,
+            },
+        )
         // The example is shown inside double quotes.
         .filter(|candidate| !candidate.contains('"'))
 }
@@ -241,7 +286,22 @@ fn first_difference(old: &[Step], new: &[Step]) -> Option<String> {
 /// The value a one-statement chain line gives `input`, for the tests.
 #[cfg(test)]
 pub(super) fn transformed(line: &str, input: &str) -> Option<String> {
+    transformed_within(line, input, BUDGET)
+}
+
+/// The same under an injected budget, for the tests.
+#[cfg(test)]
+pub(super) fn transformed_within(line: &str, input: &str, budget: Budget) -> Option<String> {
     let (_, expr, _) = statement_expression(line)?;
     let (_, steps) = chain(&expr)?;
-    Some(apply(&steps, input))
+    apply(&steps, input, budget)
+}
+
+/// The differing example two chain lines name under an injected budget, for
+/// the tests.
+#[cfg(test)]
+pub(super) fn example_within(old_line: &str, new_line: &str, budget: Budget) -> Option<String> {
+    let (_, old_expr, _) = statement_expression(old_line)?;
+    let (_, new_expr, _) = statement_expression(new_line)?;
+    first_difference(&chain(&old_expr)?.1, &chain(&new_expr)?.1, budget)
 }

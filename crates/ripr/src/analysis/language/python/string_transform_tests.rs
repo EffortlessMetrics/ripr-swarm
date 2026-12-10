@@ -287,3 +287,44 @@ fn chains_apply_python_semantics_on_printable_ascii() {
     );
     assert_eq!(transformed("    return s.title()", "ab"), None);
 }
+
+#[test]
+fn a_chain_over_the_budget_is_not_evaluated() {
+    use super::string_transform::{Budget, example_within, transformed_within};
+    let grow = "    return s.replace(\"a\", \"aaaa\").replace(\"a\", \"aaaa\")";
+    let roomy = Budget {
+        steps: 2,
+        bytes: 16,
+    };
+    assert_eq!(
+        transformed_within(grow, "a", roomy).as_deref(),
+        Some("aaaaaaaaaaaaaaaa")
+    );
+    // One byte short: the second replacement's projected 16 bytes is refused
+    // before it is built, and so is an input longer than the budget.
+    let tight = Budget { bytes: 15, ..roomy };
+    assert_eq!(transformed_within(grow, "a", tight), None);
+    assert_eq!(
+        transformed_within("    return s.lower()", "abcd", Budget { bytes: 3, ..roomy }),
+        None
+    );
+    // One step too many.
+    assert_eq!(
+        transformed_within(grow, "a", Budget { steps: 1, ..roomy }),
+        None
+    );
+    // A shrinking replacement is measured by its result, not its match count.
+    assert_eq!(
+        transformed_within(
+            "    return s.replace(\"aaaa\", \"b\")",
+            "aaaaaaaa",
+            Budget { bytes: 8, ..roomy }
+        )
+        .as_deref(),
+        Some("bb")
+    );
+    // No example is named when neither candidate can be evaluated.
+    let changed = "    return s.replace(\"a\", \"aaaa\").replace(\"a\", \"bbbb\")";
+    assert_eq!(example_within(grow, changed, roomy).as_deref(), Some("a"));
+    assert_eq!(example_within(grow, changed, tight), None);
+}

@@ -2641,8 +2641,14 @@ literal rule (#16973) and uses the same gates.
   more of `.lower()`, `.upper()`, `.strip()`, `.lstrip()`, `.rstrip()` with no
   argument and `.replace(old, new)` with two plain string literals and a
   non-empty `old`.
-- Every string in the chain and every call input is printable ASCII with no
-  escape and no prefix. On that text the modeled methods have one meaning.
+- Every string literal in the chain decodes to printable ASCII, however it
+  is spelled (`"\x5f"` and the adjacent pair `"a" "b"` are read as `_` and
+  `ab`). Every call input is one unprefixed string literal that is printable
+  ASCII and holds no backslash. On that text the modeled methods have one
+  meaning.
+- Each chain holds at most 32 steps, and neither a call input nor any string
+  a chain would build exceeds 64 KiB. A replacement's size is computed before
+  it is built, so a chain of growing replacements costs nothing to refuse.
 - The owner is a function or method that does not call itself, every strong
   related call binds the parameter to such a string literal, and every way a
   test reaches the owner is a direct call the row reader enumerates.
@@ -2653,9 +2659,10 @@ input the two chains transform differently, tried from the strings the chain
 itself names (`"_"` in the example).
 
 Any other shape keeps the existing oracle verdict: a keyword argument, a
-`count` argument, another method, an f-string or concatenation, a non-ASCII
-or escaped string, an argument the row reader cannot bind, or a test that
-reaches the owner through a helper. One call whose input the chains transform
+`count` argument, another method, an f-string or a `+` concatenation, a
+string whose value is not printable ASCII, a call input spelled with a
+backslash or a prefix, a chain over the step or size budget, an argument the
+row reader cannot bind, or a test that reaches the owner through a helper. One call whose input the chains transform
 differently keeps `exposed`.
 
 ## Metrics
