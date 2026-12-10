@@ -666,12 +666,6 @@ fn moved_repair_start_projection_masks_only_the_single_shape() {
     assert_eq!(kept.as_slice(), equal_counts.as_bytes());
 }
 
-/// The independent contract is score(1) == 2. Original/wrong sources differ
-/// only in the returned offset; their patches each describe the actual source.
-/// Discarding a matcher accepts either value, while exact/guarded assertions
-/// distinguish them. This exercises the current binary, not constructed facts.
-/// Discarded-only subjects have no other observer: reach must survive while
-/// their finding and related test receive no oracle, including weak credit.
 /// Subject setup shares the matcher batch deadline (#16827 review): once it
 /// has passed, no Git child starts and the error names the refused operation.
 #[test]
@@ -693,6 +687,12 @@ fn matcher_subject_setup_starts_no_git_after_the_batch_deadline() -> Result<(), 
     }
 }
 
+/// The independent contract is score(1) == 2. Original/wrong sources differ
+/// only in the returned offset; their patches each describe the actual source.
+/// Discarding a matcher accepts either value, while exact/guarded assertions
+/// distinguish them. This exercises the current binary, not constructed facts.
+/// Discarded-only subjects have no other observer: reach must survive while
+/// their finding and related test receive no oracle, including weak credit.
 #[test]
 fn discarded_matcher_cli_controls_reject_false_credit_and_retain_consumers() -> Result<(), String> {
     let root = unique_temp_workspace("discarded-matcher-cli-5713");

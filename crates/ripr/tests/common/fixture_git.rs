@@ -127,14 +127,16 @@ pub fn fixture_git_ok_with_deadline(
 /// `fixture_git_ok` under an absolute batch deadline. Every launch this
 /// invocation makes (the pre-commit HEAD probe, the command, the commit
 /// reconcile probe and the idempotent retry) gets the time left until
-/// `until` at the moment it starts, capped at `FIXTURE_GIT_DEADLINE`, so
-/// one remaining duration is never spent twice and nothing starts after
-/// `until`: the runner refuses a zero allowance without spawning.
+/// `until` at the moment it is attempted, capped at `FIXTURE_GIT_DEADLINE`,
+/// so one remaining duration is never spent twice. No launch is attempted
+/// once `until` has passed: the runner refuses a zero allowance without
+/// spawning. A child started just before `until` is stopped by its own
+/// allowance, so it can outlive `until` only by spawn and poll latency.
 // Shared test helper; dead in targets that only consume `fixture_git_ok`
 // (see .ripr/allow-attributes.txt).
 #[allow(
     dead_code,
-    reason = "consumed by the cli_smoke and fixture_git_helper targets only"
+    reason = "consumed by the cli_smoke target and the helper self-tests only"
 )]
 pub fn fixture_git_ok_until(root: &Path, args: &[&str], until: Instant) -> Result<(), String> {
     fixture_git_ok_budgeted(root, args, &|| {
