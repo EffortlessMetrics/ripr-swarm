@@ -137,6 +137,11 @@ pub(crate) struct TypeScriptAdmissionContext {
     /// Locals of verified `const alias = test` runner aliases (#18016): the
     /// default `test` function of the runner their import names.
     runner_alias_locals: BTreeSet<String>,
+    /// Runner aliases whose initializer may pick `.skip` at run time
+    /// (`cond ? test.skip : test` with an unresolved `cond`), keyed by the
+    /// alias local, with the initializer text as the registration guard
+    /// (#18016 review): their tests reach the owner but earn no oracle credit.
+    conditional_runner_aliases: BTreeMap<String, String>,
 }
 
 impl TypeScriptAdmissionContext {
@@ -271,9 +276,18 @@ impl TypeScriptAdmissionContext {
         let aliases = verified_registration_aliases(program, &context);
         context
             .esm_default_locals
-            .extend(aliases.iter().map(|alias| alias.local.clone()));
-        context.runner_alias_locals = aliases.iter().map(|alias| alias.local.clone()).collect();
-        context.registration_imports.extend(aliases);
+            .extend(aliases.iter().map(|(alias, _)| alias.local.clone()));
+        context.runner_alias_locals = aliases
+            .iter()
+            .map(|(alias, _)| alias.local.clone())
+            .collect();
+        context.conditional_runner_aliases = aliases
+            .iter()
+            .filter_map(|(alias, guard)| Some((alias.local.clone(), guard.clone()?)))
+            .collect();
+        context
+            .registration_imports
+            .extend(aliases.into_iter().map(|(alias, _)| alias));
         let mut helpers = BTreeSet::new();
         let mut enclosing = BTreeSet::new();
         let file_import_locals = context
@@ -299,6 +313,32 @@ impl TypeScriptAdmissionContext {
         scan.setup_program(statements);
         context.setup_assertion_like = scan.assertion_like;
         context
+    }
+
+    /// The guard of a registration made through a conditional runner alias
+    /// (`const t = cond ? test.skip : test; t('x', ...)`, #18016 review): the
+    /// alias initializer, since `cond` may select the skipped branch.
+    pub(crate) fn conditional_alias_guard(
+        &self,
+        call: &oxc_ast::ast::CallExpression<'_>,
+    ) -> Option<&str> {
+        let mut callee = call.callee.get_inner_expression();
+        loop {
+            callee = match callee {
+                Expression::Identifier(id) => {
+                    return self
+                        .conditional_runner_aliases
+                        .get(id.name.as_str())
+                        .map(String::as_str);
+                }
+                Expression::StaticMemberExpression(member) => member.object.get_inner_expression(),
+                Expression::ComputedMemberExpression(member) => {
+                    member.object.get_inner_expression()
+                }
+                Expression::CallExpression(inner) => inner.callee.get_inner_expression(),
+                _ => return None,
+            };
+        }
     }
 
     /// The admission state of the test registered by `call`, whose
@@ -431,6 +471,7 @@ impl TypeScriptAdmissionContext {
             test_dir: self.test_dir.clone(),
             esm_default_locals: self.esm_default_locals.clone(),
             runner_alias_locals: self.runner_alias_locals.clone(),
+            conditional_runner_aliases: self.conditional_runner_aliases.clone(),
             ..Self::default()
         }
     }
@@ -719,9 +760,12 @@ fn verified_extended_registrations(
 /// `const testX = cond ? test.skip : test;` binds `testX` to the same `test`
 /// function the ES default import of `ava`, `tape` or `node:test` provides,
 /// so `testX('title', ...)` registers a test. Each initializer is the runner's
-/// local or its `.skip`, or a conditional of those with at least one plain
-/// branch; the condition is not evaluated, so `cond ? test.skip : test` is
-/// credited whichever way `cond` goes, like the `skipIf` factories. The alias is a single `const`
+/// local, or a conditional of the local and its `.skip`. A literal condition
+/// selects its branch (`true ? test.skip : test` is the skip and records
+/// nothing). An unresolved condition with a `.skip` branch may skip at run
+/// time, so the alias carries its initializer as a registration guard: its
+/// tests reach the owner but earn no oracle credit, like an `if` guard
+/// (#18016 review). The alias is a single `const`
 /// declarator that nothing else writes, and the alias is recorded as one more
 /// import of the same runner, so the usual runner-source and shadowing gates
 /// still decide the registration. Anything else (a call, `.extend`, a member
@@ -729,7 +773,7 @@ fn verified_extended_registrations(
 fn verified_registration_aliases(
     program: &oxc_ast::ast::Program<'_>,
     context: &TypeScriptAdmissionContext,
-) -> Vec<TypeScriptImport> {
+) -> Vec<(TypeScriptImport, Option<String>)> {
     let runners: Vec<&TypeScriptImport> = context
         .registration_imports
         .iter()
@@ -784,18 +828,35 @@ fn verified_registration_aliases(
             let Some(init) = declarator.init.as_ref() else {
                 continue;
             };
-            let Some(runner) = runners
-                .iter()
-                .find(|runner| match init.get_inner_expression() {
+            // `Some(None)`: always the plain runner; `Some(Some(guard))`: the
+            // plain runner or its skip, chosen at run time.
+            let admitted = |runner: &TypeScriptImport| -> Option<Option<String>> {
+                match init.get_inner_expression() {
                     Expression::ConditionalExpression(conditional) => {
-                        let branches = [
-                            branch(&conditional.consequent, &runner.local),
-                            branch(&conditional.alternate, &runner.local),
-                        ];
-                        branches.iter().all(Option::is_some) && branches.contains(&Some(true))
+                        let consequent = branch(&conditional.consequent, &runner.local)?;
+                        let alternate = branch(&conditional.alternate, &runner.local)?;
+                        match super::oracle::constant_condition_value(
+                            conditional.test.get_inner_expression(),
+                        ) {
+                            Some(true) => consequent.then_some(None),
+                            Some(false) => alternate.then_some(None),
+                            None if consequent && alternate => Some(None),
+                            None if consequent || alternate => Some(Some(
+                                program
+                                    .source_text
+                                    .get(init.span().start as usize..init.span().end as usize)
+                                    .unwrap_or("conditional runner alias")
+                                    .to_string(),
+                            )),
+                            None => None,
+                        }
                     }
-                    other => branch(other, &runner.local) == Some(true),
-                })
+                    other => (branch(other, &runner.local) == Some(true)).then_some(None),
+                }
+            };
+            let Some((runner, guard)) = runners
+                .iter()
+                .find_map(|runner| admitted(runner).map(|guard| (runner, guard)))
             else {
                 continue;
             };
@@ -813,12 +874,15 @@ fn verified_registration_aliases(
             if super::tests_extract::identifier_written_in(&outside, local.name.as_str()) {
                 continue;
             }
-            result.push(TypeScriptImport {
-                source: runner.source.clone(),
-                imported: Some("default".to_string()),
-                local: local.name.to_string(),
-                namespace: false,
-            });
+            result.push((
+                TypeScriptImport {
+                    source: runner.source.clone(),
+                    imported: Some("default".to_string()),
+                    local: local.name.to_string(),
+                    namespace: false,
+                },
+                guard,
+            ));
         }
     }
     result

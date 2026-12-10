@@ -4,7 +4,10 @@
 //! `ripr check` (the production path) with a discriminating control:
 //!
 //! - a test registered through a top-level alias of the runner's `test`
-//!   function (`const testX = cond ? test.skip : test;`, p-limit);
+//!   function (`const testX = cond ? test.skip : test;`, p-limit). An
+//!   unresolved condition may select `.skip`, so such a test reaches its
+//!   owner as a guarded registration with no oracle credit; a literal
+//!   condition selects its branch;
 //! - a named case that calls the owner through a top-level `const fn =
 //!   mod.default` pick off an ES namespace import (clsx);
 //! - an aliased barrel import (`import { discount as barrelDiscount }`), which
@@ -200,6 +203,97 @@ fn an_alias_registered_test_that_never_calls_the_owner_is_not_listed() -> Result
         row_named(&found, "unrelated helper test").is_none(),
         "{found:?}"
     );
+    Ok(())
+}
+
+const SKIP_OLD: &str = "    return price - 10;";
+const SKIP_NEW: &str = "    return price - 20;";
+const SKIP_SOURCE: &str = concat!(
+    "export function discount(price) {\n",
+    "  if (price >= 100) {\n",
+    "    return price - 20;\n",
+    "  }\n",
+    "  return price;\n",
+    "}\n",
+);
+
+/// The finding for a `node:test` file whose only test is registered through
+/// `const testDiscount = <init>;` (#18016 over-credit audit repro).
+fn skip_alias_finding(init: &str) -> Result<Value, String> {
+    let test_source = format!(
+        concat!(
+            "import test from 'node:test';\n",
+            "import assert from 'node:assert';\n",
+            "import {{ discount }} from '../index.js';\n",
+            "\n",
+            "const testDiscount = {init};\n",
+            "\n",
+            "testDiscount('discount takes ten off at 100', () => {{\n",
+            "  assert.strictEqual(discount(100), 90);\n",
+            "}});\n",
+        ),
+        init = init
+    );
+    let guard = workspace(
+        &[
+            ("index.js", SKIP_SOURCE),
+            ("test/index.test.js", &test_source),
+        ],
+        "index.js",
+        SKIP_OLD,
+        SKIP_NEW,
+    )?;
+    let json = check(&guard.0)?;
+    json.pointer("/findings/0")
+        .cloned()
+        .ok_or_else(|| format!("no finding in {json}"))
+}
+
+fn finding_rows(finding: &Value) -> Vec<Value> {
+    finding["related_tests"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+}
+
+#[test]
+fn a_conditional_skip_alias_reaches_the_owner_but_earns_no_oracle_credit() -> Result<(), String> {
+    // `process.platform !== 'plan9'` is true on every real host, so this test
+    // is skipped; an unresolved condition may pick `.skip`, so the alias is a
+    // guarded registration: listed, never `exposed` (#18016 over-credit audit).
+    for init in [
+        "process.platform !== 'plan9' ? test.skip : test",
+        "process.env.CI ? test : test.skip",
+    ] {
+        let finding = skip_alias_finding(init)?;
+        let found = finding_rows(&finding);
+        let row = row_named(&found, "discount takes ten off at 100")
+            .ok_or_else(|| format!("{init}: the guarded test still reaches: {found:?}"))?;
+        assert_ne!(row["oracle_strength"], "strong", "{init}: {row}");
+        assert_ne!(finding["classification"], "exposed", "{init}: {finding}");
+        assert!(
+            finding["missing"].to_string().contains("under a condition"),
+            "{init}: the guard is disclosed: {finding}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_literal_alias_condition_selects_its_branch() -> Result<(), String> {
+    // Always the skip: nothing registers, like a direct `test.skip(...)`.
+    let skipped = skip_alias_finding("true ? test.skip : test")?;
+    assert!(
+        row_named(&finding_rows(&skipped), "discount takes ten off at 100").is_none(),
+        "{skipped}"
+    );
+    assert_ne!(skipped["classification"], "exposed", "{skipped}");
+    // Always the runner: the test runs and its exact assertion is credited,
+    // the same as a plain alias.
+    for init in ["false ? test.skip : test", "test"] {
+        let finding = skip_alias_finding(init)?;
+        assert_eq!(finding["classification"], "exposed", "{init}: {finding}");
+    }
     Ok(())
 }
 
