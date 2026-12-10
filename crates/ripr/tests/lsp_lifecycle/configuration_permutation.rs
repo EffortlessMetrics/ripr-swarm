@@ -114,31 +114,45 @@ fn workspace_configuration_permutation_over_stdio() -> Result<(), String> {
     Ok(())
 }
 
+/// The diagnostics a `publishDiagnostics` notification carries for `source`,
+/// or `None` for any other message.
+fn source_publication(message: &Value, source: &Path) -> Option<Value> {
+    (message["method"] == "textDocument/publishDiagnostics"
+        && message["params"]["uri"]
+            .as_str()
+            .and_then(editor_uri_path)
+            .and_then(|path| fs::canonicalize(path).ok())
+            .as_deref()
+            == Some(source))
+    .then(|| message["params"]["diagnostics"].clone())
+}
+
 /// Track replacement publications for this source file until the command has
 /// answered AND its full inventory has finished. A queued refresh can answer
 /// before its snapshot is published.
+///
+/// `since_change` is the latest publication for `source` observed after this
+/// epoch's settings change and before the refresh. The server publishes only
+/// changed per-file rows, so a refresh whose rows equal that publication sends
+/// nothing (#17338: a finding keeps one severity across the interactive
+/// settings-change run and the explicit refresh); the client then still shows
+/// `since_change`, which must carry the same projection.
 fn expect_refresh_projection(
     session: &mut LspSession,
     refresh: u64,
     source: &Path,
     epoch: u64,
     profile: &str,
+    since_change: Option<Value>,
 ) -> Result<(), String> {
-    let mut published = None;
+    let mut published = since_change;
     let mut finished = false;
     let mut answered = false;
     let deadline = Instant::now() + ANALYSIS_TIMEOUT;
     while !(finished && answered) {
         let message = session.await_message(deadline, "explicit refresh and its publication")?;
-        if message["method"] == "textDocument/publishDiagnostics"
-            && message["params"]["uri"]
-                .as_str()
-                .and_then(editor_uri_path)
-                .and_then(|path| fs::canonicalize(path).ok())
-                .as_deref()
-                == Some(source)
-        {
-            published = Some(message["params"]["diagnostics"].clone());
+        if let Some(diagnostics) = source_publication(&message, source) {
+            published = Some(diagnostics);
         }
         if message["method"] == "ripr/analysisStatus" {
             let status = &message["params"];
@@ -212,7 +226,7 @@ fn refresh_publishes_the_pulled_diagnostic_profile_over_stdio() -> Result<(), St
     session.notify("initialized", Some(json!({})))?;
     answer_pull(&mut session, &root, json!([settings("actionable")]))?;
     let first = refresh(&mut session)?;
-    expect_refresh_projection(&mut session, first, &source, 0, "actionable")?;
+    expect_refresh_projection(&mut session, first, &source, 0, "actionable", None)?;
 
     // The settled full and reduced projections are passing controls even on
     // the pre-fix server. Repeat both transitions with the wire order reversed.
@@ -229,6 +243,7 @@ fn refresh_publishes_the_pulled_diagnostic_profile_over_stdio() -> Result<(), St
         let pull_id = next_pull(&mut session, &root)?;
         let reply = json!({"jsonrpc":"2.0","id":pull_id,"result":[settings(profile)]});
         let deadline = Instant::now() + ANALYSIS_TIMEOUT;
+        let mut since_change = None;
         let command = if hold_pull {
             let before = execute_compat_command(&mut session, "ripr.collectWorkspaceStatus")?;
             let previous = &before["analysis_status"];
@@ -266,6 +281,9 @@ fn refresh_publishes_the_pulled_diagnostic_profile_over_stdio() -> Result<(), St
             loop {
                 let message =
                     session.await_message(deadline, "settled settings-change analysis")?;
+                if let Some(diagnostics) = source_publication(&message, &source) {
+                    since_change = Some(diagnostics);
+                }
                 let status = &message["params"];
                 if message["method"] == "ripr/analysisStatus"
                     && status["input_authority"]["configuration_pull"]["epoch"] == epoch
@@ -278,7 +296,7 @@ fn refresh_publishes_the_pulled_diagnostic_profile_over_stdio() -> Result<(), St
             }
             refresh(&mut session)?
         };
-        expect_refresh_projection(&mut session, command, &source, epoch, profile)?;
+        expect_refresh_projection(&mut session, command, &source, epoch, profile, since_change)?;
     }
     shutdown_exit_and_wait(&mut session)
 }

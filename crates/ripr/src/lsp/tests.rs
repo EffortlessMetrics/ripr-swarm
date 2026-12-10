@@ -24276,8 +24276,9 @@ fn spec_0105_non_deferred_snapshot_has_run_status_not_seams_deferred() -> Result
 }
 
 /// Control 4 (RIPR-SPEC-0105): A seams_deferred snapshot applies the limited
-/// policy — severity downgrade (WARNING → INFORMATION) and gap-record
-/// suppression exactly like other non-full statuses (stale/cache_limited/limited).
+/// policy — seam downgrade and gap-record suppression like other non-full
+/// statuses (stale/cache_limited/limited). Finding severity is the exception
+/// (#17338, `finding_severity_ignores_seam_inventory_state`).
 /// This test verifies `snapshot_run_status` + `is_full_run` wiring in
 /// diagnostics.rs by checking the `seams_deferred` flag flow through the
 /// snapshot-construction path via `workspace_diagnostics_with_config`.
@@ -37415,6 +37416,82 @@ fn empty_scope_marker_names_the_requested_base_not_the_resolved_default() -> Res
     Ok(())
 }
 
+/// #17338: on a clean checkout of the default branch no base is requested and
+/// the saved diff against the default base is empty. The disclosure names the
+/// base the run used and says the diff changed nothing ripr reads, instead of
+/// the conditional "when it resolves to the analyzed commit" cause. A
+/// requested base, an unknown run base and a non-empty diff keep their own
+/// sentences.
+#[test]
+fn empty_scope_disclosure_names_the_default_base_for_an_empty_diff() -> Result<(), String> {
+    use crate::analysis_outcome::AnalysisOutcomeKind;
+    use crate::analysis_outcome::{AnalysisIdentity, AnalysisOutcome, AnalysisOutcomeCounts};
+    let outcome = |kind: AnalysisOutcomeKind, base: Option<&str>, counts: AnalysisOutcomeCounts| {
+        AnalysisOutcome::new(
+            kind,
+            AnalysisIdentity {
+                base_revision: base.map(str::to_string),
+                ..AnalysisIdentity::default()
+            },
+            counts,
+            Vec::new(),
+        )
+    };
+    let disclose = |outcome: &AnalysisOutcome, requested: Option<&str>| {
+        super::backend::empty_scope_disclosure(Some(outcome), requested, false)
+            .ok_or_else(|| format!("disclosure expected for {outcome:?}"))
+    };
+
+    let clean_main = outcome(
+        AnalysisOutcomeKind::NoScope,
+        Some("origin/main"),
+        AnalysisOutcomeCounts::default(),
+    )?;
+    let message = disclose(&clean_main, None)?;
+    if !message.contains("no base was passed, so the default base was used (`origin/main`)")
+        || !message.contains("the saved diff against it changes no file ripr reads")
+        || !message.contains("This is not an all-clear")
+        || !message.ends_with(super::backend::EMPTY_SCOPE_LSP_RETRY_ROUTE)
+        || message.contains("when it resolves")
+    {
+        return Err(format!(
+            "the empty default-base diff must be named: {message}"
+        ));
+    }
+
+    // A requested base keeps the requested-base sentence.
+    let message = disclose(&clean_main, Some("HEAD"))?;
+    if !message.contains("requested base `HEAD`") || message.contains("origin/main") {
+        return Err(format!(
+            "a requested base must be named as requested: {message}"
+        ));
+    }
+    // Without a recorded run base the conditional cause stays.
+    let unknown_base = outcome(
+        AnalysisOutcomeKind::NoScope,
+        None,
+        AnalysisOutcomeCounts::default(),
+    )?;
+    if !disclose(&unknown_base, None)?.contains("when it resolves to the analyzed commit") {
+        return Err("an unknown run base must keep the conditional cause".to_string());
+    }
+    // A diff with changed lines but no behavior candidate is not empty.
+    let no_candidates = outcome(
+        AnalysisOutcomeKind::NoBehavioralCandidates,
+        Some("origin/main"),
+        // The outcome contract requires changed lines for this kind.
+        AnalysisOutcomeCounts {
+            changed_file_count: 1,
+            changed_line_count: 1,
+            ..AnalysisOutcomeCounts::default()
+        },
+    )?;
+    if disclose(&no_candidates, None)?.contains("changes no file ripr reads") {
+        return Err("a non-empty diff must not be called empty".to_string());
+    }
+    Ok(())
+}
+
 /// #13441 through the real workspace entry point: a clean tree (the base is
 /// HEAD and nothing changed) publishes no row, so every document it serves
 /// carries one passive Information marker that says this is not an all-clear;
@@ -37422,7 +37499,7 @@ fn empty_scope_marker_names_the_requested_base_not_the_resolved_default() -> Res
 #[test]
 fn clean_tree_serves_a_passive_empty_scope_marker_and_a_tree_with_rows_does_not()
 -> Result<(), String> {
-    use crate::lsp::diagnostic_catalog::DIAGNOSTIC_LANGUAGE_NOT_ANALYZED_CODE;
+    use crate::lsp::diagnostic_catalog::DIAGNOSTIC_EMPTY_SCOPE_CODE;
     let root = untested_rust_edit_fixture("empty-scope-marker")?;
     let analyze = || {
         let config = LspAnalysisConfig {
@@ -37444,7 +37521,7 @@ fn clean_tree_serves_a_passive_empty_scope_marker_and_a_tree_with_rows_does_not(
     let is_marker = |d: &Diagnostic| {
         d.code
             == Some(NumberOrString::String(
-                DIAGNOSTIC_LANGUAGE_NOT_ANALYZED_CODE.to_string(),
+                DIAGNOSTIC_EMPTY_SCOPE_CODE.to_string(),
             ))
             && d.data
                 .as_ref()
@@ -37800,10 +37877,8 @@ fn workspace_result_id_folds_the_complete_incomplete_marker() -> Result<(), Stri
 }
 
 fn scope_marker_kind_of(d: &Diagnostic) -> Option<String> {
-    let is_governed = d.code
-        == Some(NumberOrString::String(
-            super::diagnostic_catalog::DIAGNOSTIC_LANGUAGE_NOT_ANALYZED_CODE.to_string(),
-        ));
+    // Each scope marker kind carries its own governed code (#17338).
+    let is_governed = super::diagnostics::is_empty_scope_marker(d);
     d.data
         .as_ref()
         .filter(|_| is_governed)

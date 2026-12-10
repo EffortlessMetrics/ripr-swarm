@@ -11368,7 +11368,10 @@ Success payload (200-level result object, no `protocol_version`,
   (`no_scope`, zero changed files, no other file section; the gate of MCP's
   deletion-only cause, #16977), the sentence instead names the deleted
   files against the saved diff and drops the base route, which cannot help
-  (#16992); the empty-scope marker diagnostic and hover say the same; `null` for a
+  (#16992); with no base requested and a `no_scope` run that changed no
+  file, the sentence names the default base the run used and says the saved
+  diff against it changes no file ripr reads, instead of the conditional
+  cause (#17338); the empty-scope marker diagnostic and hover say the same; `null` for a
   populated or complete-clean scope (`complete_no_findings` and
   `complete_with_findings` are real answers and stay silent). A different
   fact from `suppression_disclosure` (which names withheld live findings);

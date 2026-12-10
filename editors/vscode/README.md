@@ -129,7 +129,7 @@ with the defaults.
 | `ripr.check.mode` | Choose editor analysis mode. | `draft` |
 | `ripr.baseRef` | Select the Git comparison base. Empty resolves the repository default branch; set it when that fails. | `""` |
 | `ripr.includeUnchangedTests` | Include unchanged tests as evidence. | `true` |
-| `ripr.seamDiagnostics` | Include repository-scoped diagnostics. | `true` |
+| `ripr.seamDiagnostics` | Include repository-scoped diagnostics. Needs `ripr.diagnosticProfile` set to `full`. | `true` |
 | `ripr.diagnosticProfile` | Show actionable routes or full audit output. | `actionable` |
 | `ripr.gitTimeoutMs` | Bound each Git invocation. | `30000` |
 | `ripr.refreshDeadlineMs` | Bound one refresh attempt. | `600000` |
