@@ -159,11 +159,17 @@ fn changed_chain(old_line: &str, new_line: &str) -> Option<ChangedChain> {
     )
 }
 
-/// The root parameter and the steps applied to it, innermost first.
+/// The root parameter and the steps applied to it, innermost first. A chain
+/// with more steps than the budget allows is not read.
 fn chain(expr: &Expr) -> Option<(String, Vec<Step>)> {
+    chain_within(expr, CHAIN_BUDGET.steps)
+}
+
+fn chain_within(expr: &Expr, steps_left: usize) -> Option<(String, Vec<Step>)> {
     match expr {
         Expr::Name(name) => Some((name.id.to_string(), Vec::new())),
         Expr::Call(call) if call.keywords.is_empty() => {
+            let steps_left = steps_left.checked_sub(1)?;
             let Expr::Attribute(attribute) = call.func.as_ref() else {
                 return None;
             };
@@ -182,7 +188,7 @@ fn chain(expr: &Expr) -> Option<(String, Vec<Step>)> {
                 }
                 _ => return None,
             };
-            let (param, mut steps) = chain(&attribute.value)?;
+            let (param, mut steps) = chain_within(&attribute.value, steps_left)?;
             steps.push(step);
             Some((param, steps))
         }
@@ -283,8 +289,11 @@ fn first_difference(old: &[Step], new: &[Step]) -> Option<String> {
                 _ => false,
             }
         })
-        // The example is shown inside double quotes.
-        .filter(|candidate| !candidate.contains('"'))
+        // The example is shown as a double-quoted Python literal inside a
+        // backtick span. A quote, a backslash or a backtick would need an
+        // escape there (`\n` printed bare reads as a newline), so such a
+        // candidate names no example.
+        .filter(|candidate| !candidate.contains(['"', '\\', '`']))
 }
 
 /// The value a one-statement chain line gives `input`, for the tests.

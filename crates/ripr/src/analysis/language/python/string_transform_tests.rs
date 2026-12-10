@@ -339,3 +339,32 @@ fn an_over_budget_chain_is_not_decided_by_the_string_rule() -> Result<(), String
     );
     Ok(())
 }
+
+/// A searched string that would need an escape inside the quoted example
+/// still downgrades, but names no example: `\\n` printed bare would read as
+/// a newline, which does not separate the two versions.
+#[test]
+fn a_searched_string_that_needs_an_escape_names_no_example() -> Result<(), String> {
+    for from in ["\\\\n", "`"] {
+        let old_source = format!("def f(s):\n    return s.replace(\"{from}\", \"-\")\n");
+        let new_line = format!("    return s.replace(\"{from}\", \"+\")");
+        let finding = classify_edit(
+            &old_source,
+            2,
+            &new_line,
+            "def test_it():\n    assert f(\"ab\") == \"ab\"\n",
+        )?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{from}");
+        assert!(names_a_differing_input(&finding), "{from}");
+        assert!(
+            !finding
+                .activation
+                .missing_discriminators
+                .iter()
+                .any(|fact| fact.value.contains("such as")),
+            "{from}: {:?}",
+            finding.activation.missing_discriminators
+        );
+    }
+    Ok(())
+}
