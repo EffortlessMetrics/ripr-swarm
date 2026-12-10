@@ -94,9 +94,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// (#12515); older entries lack them, so that pass parsed every such file again.
 /// `34`: each test records the names its file spells outside test functions
 /// (`outside_test_names`, #16973); `33` entries lack them.
-/// `35`: each owner records the module names its scope lets escape as a value
-/// (`value_refs`, #18171); `34` entries lack them, so a function held in a
-/// dispatch table or callback never names the transitive-reach limitation.
+/// `35`: a unittest bare boolean call is recorded when its own class reaches
+/// only stock `TestCase` assertions, judged per class (#17331); `34` entries
+/// drop it in any file where some other class has an unseen base.
 pub(crate) const PYTHON_FILE_FACT_SCHEMA_VERSION: &str = "35";
 
 /// Approximate per-run ceiling on newly persisted fact bytes. The parse
