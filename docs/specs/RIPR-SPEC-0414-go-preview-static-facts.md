@@ -175,11 +175,16 @@ Test admission:
 | `func TestMain(m *testing.M)` | Package-level harness state, typed separately from an ordinary test. The bounded transparent forms `func TestMain(m *testing.M) { m.Run() }` (natural return) and `os.Exit` called with exactly the result of `m.Run()` preserve ordinary test eligibility. Any other harness may skip, filter or repeat `m.Run`; it grants no reach or oracle credit itself, and every dependent test carries `go_testmain_gate`. Invalid or multiple declarations are explicit and no arbitrary setup or environment code is interpreted |
 | `func Testfoo(t *testing.T)` (lowercase after `Test`) | Not a test; `go vet` rejects it, so it surfaces as a build problem, not a skip |
 
-Focused verification routes name the established package and test:
+Focused verification routes name the established package and test as an argv
+token list, with no shell quoting inside any token:
 
 ```text
-go test -json -count=1 ./<package_dir> -run '^TestName$'
+["go", "test", "-json", "-count=1", "./<package_dir>", "-run", "^TestName$"]
 ```
+
+A human display may shell-quote the selector, for example
+`go test -json -count=1 ./<package_dir> -run '^TestName$'`; the quotes belong to
+that display, never to the typed argv.
 
 - The command runs from the module root of the owning module (or the `go.work`
   root for a workspace member). A route for a nested module names that module's
@@ -187,8 +192,28 @@ go test -json -count=1 ./<package_dir> -run '^TestName$'
 - `-json` package/test events are the machine-verifiable evidence shape. Human
   display may render a `-v` form for people, but typed argv is the authority
   and console text is presentation, not result authority. `-run` matching zero
-  tests exits 0 with `no tests to run`, so "the test executed" is established
-  only from an event or `=== RUN` line for it, never from exit status alone.
+  tests exits 0 with `no tests to run`, so exit status never establishes that
+  a test executed. Execution is established only by a structured `-json`
+  event with `"Action":"run"` whose `Test` equals the selected runtime name,
+  and only when static admission established a test with that name in the
+  selected package and build context. Console text, including an
+  `=== RUN` line inside an `output` event, is never execution evidence.
+- Events are not tamper-proof. Go derives them from the test binary's
+  standard output, so package code that prints framework-shaped lines
+  manufactures events: with go1.24.7, a package `init` that prints
+  `=== RUN   TestTarget` and `--- PASS: TestTarget (0.00s)` yields `run` and
+  `pass` events for `TestTarget` under `-run '^TestTarget$'` although no such
+  test exists, and the package still reports `no tests to run`. A `run` event
+  for a name that static admission did not establish, or a package whose
+  output reports `no tests to run`, refuses execution and result credit for
+  the route.
+- A package directory's internal tests (`package foo`) and external tests
+  (`package foo_test`) link into one test binary. When both declare the
+  selected runtime name, `-run` runs both and their `-json` events carry the
+  same `Package` and `Test` values, so no event identifies its variant. RIPR
+  does not bind such events by order or output text. It withholds per-test
+  execution and result credit from both variants and reports
+  `go_test_variant_ambiguous`; static identities stay distinct.
 - A test in a file constrained by a tag or `_GOOS`/`_GOARCH` suffix is not run
   by a plain `go test`. The route must carry the configured context
   (`-tags`, `GOOS`, `GOARCH`) or be refused.
@@ -237,8 +262,8 @@ Bounded credit:
 | `<`, `<=`, `>`, `>=` against any value | `relational_check` (a boundary check, never `exact_value`) |
 | `if err != nil` then fail | `broad_error`. It credits only a probe that changes whether an error is returned; it never credits a changed error value or variant |
 | `errors.Is(err, X)` / `errors.As(err, &X)` with a resolvable sentinel or type `X`, failing branch fails | `exact_error_variant` |
-| `reflect.DeepEqual(got, want)` (import resolved to `reflect`), or `cmp.Equal(actual, expected)` (import resolved to `github.com/google/go-cmp/cmp` and carrying no variadic options) whose boolean result drives an admitted failure path | `exact_value` when `want`/`expected` is fixed; otherwise `relational_check`. Name-only matches earn nothing |
-| `cmp.Diff(expected, actual)` (import resolved to `github.com/google/go-cmp/cmp` and carrying no variadic options) whose empty/nonempty result drives an admitted failure path, for example `diff := cmp.Diff(expected, actual); if diff != "" { t.Fatal(...) }` | `exact_value` when `expected` is fixed; otherwise `relational_check`. Preserve the `expected`/`actual` argument order. Diff text used only in a failure message earns no independent oracle |
+| `reflect.DeepEqual(got, want)` (import resolved to `reflect`), or `cmp.Equal(actual, expected)` (import resolved to `github.com/google/go-cmp/cmp`, carrying no variadic options, and with no reachable `Equal` method as defined below) whose boolean result drives an admitted failure path | `exact_value` when `want`/`expected` is fixed; otherwise `relational_check`. Name-only matches earn nothing |
+| `cmp.Diff(expected, actual)` (import resolved to `github.com/google/go-cmp/cmp`, carrying no variadic options, and with no reachable `Equal` method as defined below) whose empty/nonempty result drives an admitted failure path, for example `diff := cmp.Diff(expected, actual); if diff != "" { t.Fatal(...) }` | `exact_value` when `expected` is fixed; otherwise `relational_check`. Preserve the `expected`/`actual` argument order. Diff text used only in a failure message earns no independent oracle |
 | `defer func(){ r := recover(); ... }()` comparing the recovered value | `exact_value` over the panic value |
 | Example `// Output:` or `// Unordered output:` | `exact_value` over printed text after Go's output normalization |
 | Failure call outside any branch condition, except a bounded inverted or `else` observer path, or not on the governing `t` | No credit |
@@ -256,6 +281,21 @@ For go-cmp, only no-option calls receive ordinary credit. A custom `Comparer`,
 `Transformer`, filter, exporter, any other option, or an unresolved option
 value alters or may alter comparison semantics and yields
 `go_custom_cmp_options`, never ordinary exact-equality credit.
+
+Options are not the only source of custom semantics. go-cmp calls a value's
+`Equal` method of the form `(T) Equal(T) bool` or `(T) Equal(I) bool` (with
+`T` assignable to `I`) even when the call passes no options, and it does so at
+every level of the compared values, not only the top. An `Equal` method that
+ignores a changed field makes `cmp.Equal` return true and `cmp.Diff` return
+empty, so the failure branch cannot observe that change. A no-option call earns
+ordinary credit only when the compared static types are resolved and neither
+they nor any type reachable through their fields, elements, map keys or values,
+or pointer targets has such a method in the value or pointer method set. A
+reachable `Equal` method, including a standard-library one such as
+`time.Time.Equal`, or a compared or nested type that does not resolve
+(including an interface whose dynamic type is unknown) yields
+`go_custom_cmp_options`. `reflect.DeepEqual` does not call `Equal` methods, so
+this rule does not apply to it.
 
 The governing `t` is the lexically nearest enclosing test or subtest parameter
 of the failure call. The outer `t` called from inside a `t.Run` closure does not
@@ -315,7 +355,8 @@ shared vocabulary cannot express the stop:
 | `go_testmain_gate` | Package has a non-transparent or unresolved `TestMain` that may skip, filter or repeat `m.Run` |
 | `go_excluded_by_context` | Changed file excluded by the configured build context |
 | `go_transitive_helper_unresolved` | Helper/public-API chain beyond the two-call-edge bound, or traversal stopped by a cycle or dynamic edge |
-| `go_custom_cmp_options` | go-cmp custom comparison options or unresolved option values prevent ordinary equality semantics |
+| `go_custom_cmp_options` | go-cmp custom comparison options, unresolved option values, a reachable `Equal` method on a compared or nested type, or an unresolved compared type prevent ordinary equality semantics |
+| `go_test_variant_ambiguous` | Internal (`package foo`) and external (`package foo_test`) tests in one package directory share the selected runtime name, so `-json` events cannot be attributed to either variant |
 | `go_test_runner_unavailable` | The selected analysis target has no established compatible test runner or execution wrapper; it is emitted with native/foreign target identity so those remain distinct capability states |
 
 Shared output metadata in RIPR-SPEC-0026 lists `go` as an allowed `language`
@@ -464,12 +505,23 @@ credit.
 
 ### 9. Focused command (positive and negative)
 
-Expected machine-verifiable route, run from the module root as typed argv:
-`go test -json -count=1 ./pkg/calc -run '^TestClamp$'`. Human display may use
-`-v`, but package/test events are the evidence authority. A route without
+Expected machine-verifiable route for `TestClampAtEquality`, run from the
+module root as this argv token list:
+`["go", "test", "-json", "-count=1", "./pkg/calc", "-run", "^TestClampAtEquality$"]`.
+Human display may shell-quote the selector as
+`go test -json -count=1 ./pkg/calc -run '^TestClampAtEquality$'` or use `-v`,
+but the structured package/test events are the evidence authority. A typed
+token that still contains shell quotes, such as `'^TestClampAtEquality$'`,
+matches no test and is refused, as is a selector such as `^TestClamp$` that
+does not match the intended test. A route without
 `-count=1`, built from a computed test name, or naming a test in a
 tag-constrained file without its context is refused. A run whose events show
-no matching test did not execute it. When exact child identity is unresolved,
+no `run` event for the selected test did not execute it; an `=== RUN` line in
+output text is not that event. A `run` event for a name static admission did
+not establish, or a package reporting `no tests to run`, earns no execution
+credit. When `package calc` and `package calc_test` both declare
+`TestClampAtEquality`, neither variant earns per-test execution or result
+credit and the route carries `go_test_variant_ambiguous`. When exact child identity is unresolved,
 the narrowest established parent fallback is disclosed; a parent pass with the
 selected child absent does not satisfy the child result. A foreign target or
 native analysis target with no compatible runner carries
@@ -589,7 +641,11 @@ when `expected` is fixed and no semantically custom options are present.
 the same credit with the argument roles preserved. An ignored `cmp.Equal`, a
 `cmp.Diff` used only to format failure text, or an assertion on unrelated data
 earns no oracle. A custom comparer, transformer, filter, exporter or
-unresolved option yields `go_custom_cmp_options`.
+unresolved option yields `go_custom_cmp_options`. So does a no-option call on
+a type with an `Equal` method: given `type Point struct{ X, Y int }` with
+`func (p Point) Equal(o Point) bool { return p.X == o.X }`, a change to `Y`
+leaves `cmp.Equal(got, Point{X: 1, Y: 2})` true and earns no exact-value
+credit, and the same holds when `Point` is a field of the compared struct.
 
 ### 13. Disabled adapter (negative)
 
