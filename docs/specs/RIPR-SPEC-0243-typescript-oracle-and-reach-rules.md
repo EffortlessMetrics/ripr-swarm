@@ -1182,7 +1182,10 @@ Candidates come from the first non-empty tier:
    and a name that is only mentioned (module level, string, comment) all add no
    edge. The whole chain (X's calls to the call site, the import, and Y's calls
    to the owner) is at most 3 call edges, counted once across modules, and
-   chains through further importers within the same total. A test that mocks
+   chains through further importers within the same total. A test in another
+   workspace package can reach the owner through that resolved caller when its
+   own import and call identify the caller. Sharing a package, filename or
+   function name alone supplies no such edge (#12955). A test that mocks
    any module the chain imports through (the helper module, a barrel, the
    importer), or fabricates any binding on it with a `spyOn` replacement, is
    not related through it; the owner-module mock gate still covers the

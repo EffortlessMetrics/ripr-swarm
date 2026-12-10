@@ -3139,10 +3139,14 @@ pub(crate) fn related_test_candidates<'a>(
         }
         candidates = entries_by_test
             .into_iter()
-            .filter_map(|(index, positions)| {
+            .filter_map(|(index, mut positions)| {
                 let test = &all_tests[index as usize];
                 if !in_owner_package(&test) {
-                    return None;
+                    // A bounded cross-module entry already resolves the caller's
+                    // import to the owner. Its test must still call that exact
+                    // caller, even when the test is in another package (#12955).
+                    positions
+                        .retain(|&position| owner.module_entries[position].cross_module.is_some());
                 }
                 let reached = reaching_module_entry_positions(
                     test,
