@@ -1713,14 +1713,22 @@ mod tests {
 
     #[test]
     fn the_loop_reads_past_an_explain_only_under_an_open_terminal() {
-        let open = "#ripr explain agent x\nopen=a test-side gap remains\nnext=ripr context --at probe:a\n";
+        let open =
+            "#ripr explain agent x\nopen=a test-side gap remains\nnext=ripr context --at probe:a\n";
         assert!(follows_printed_next("explain", open));
-        for closed in ["stop=no test-side gap is offered", "done=a related test appears to notice"] {
-            let report = format!("#ripr explain agent x\n{closed}\nnext=ripr context --at probe:a\n");
+        for closed in [
+            "stop=no test-side gap is offered",
+            "done=a related test appears to notice",
+        ] {
+            let report =
+                format!("#ripr explain agent x\n{closed}\nnext=ripr context --at probe:a\n");
             assert!(!follows_printed_next("explain", &report), "{closed}");
         }
         // `open=` counts only as a line start, and other steps are unaffected.
-        assert!(!follows_printed_next("explain", "stop=x|note open=y\nnext=ripr context\n"));
+        assert!(!follows_printed_next(
+            "explain",
+            "stop=x|note open=y\nnext=ripr context\n"
+        ));
         assert!(follows_printed_next("agent", "stop=x\nnext=ripr context\n"));
     }
 

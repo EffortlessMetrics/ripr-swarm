@@ -1638,7 +1638,10 @@ fn explain_agent_lists_every_retained_related_test_in_place_of_the_context_point
     assert!(!text.contains("next="), "{text}");
     // The cap itself is still inline.
     let at_cap = explained(&gap_with_related_tests(MAX_EXPLAIN_TESTS));
-    assert!(at_cap.contains(&format!("\nt{MAX_EXPLAIN_TESTS}=")), "{at_cap}");
+    assert!(
+        at_cap.contains(&format!("\nt{MAX_EXPLAIN_TESTS}=")),
+        "{at_cap}"
+    );
     assert!(!at_cap.contains("next="), "{at_cap}");
 }
 
@@ -1661,7 +1664,10 @@ fn explain_agent_keeps_the_context_pointer_past_the_related_test_cap_or_display_
     with_missing.activation.missing_discriminators =
         weak_gap("probe:a", 2).activation.missing_discriminators;
     let with_missing = explained(&with_missing);
-    assert!(with_missing.contains("\nnext=ripr context "), "{with_missing}");
+    assert!(
+        with_missing.contains("\nnext=ripr context "),
+        "{with_missing}"
+    );
     assert!(!with_missing.contains("\nt2="), "{with_missing}");
 }
 

@@ -1,6 +1,6 @@
 {
   "advisory": true,
-  "ripr_version": "ripr 0.11.0 (8bf2ab49f2d989c6208c9bd5bded5aa4fe968451-dirty)",
+  "ripr_version": "ripr 0.11.0 (51f4a13d78223f5374bd55b01fd9ec360097cbfd)",
   "routes": [
     {"answered":20,"route":"cli-agent-loop","scenarios":24,"tokens_to_answer":6003,"total_tokens":10443},
     {"answered":14,"route":"cli-agent-find","scenarios":24,"tokens_to_answer":3178,"total_tokens":5453},
