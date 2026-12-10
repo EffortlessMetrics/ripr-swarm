@@ -300,25 +300,38 @@ dependency renamed to either can stand in for that path unseen, and a
 crate-root rebinding in another file is not seen.
 
 A call through a renaming import is the call of the imported function only
-when the alias names one item (#14558). `use crate::pricing::owner as dt;` in
-the test, its enclosing module or the file root, with a single binding of
-`dt` there and no local binding, item, block-scoped item or `cfg`-gated
-import of it, makes each bare `dt(..)` read as `crate::pricing::owner(..)`
-when the index is built. Call identity then resolves that path like a
-spelled one, through `crate::`, `self::`, `super::`, the package's own crate
-name, inline modules and file modules, so the call is credited to the owner
-only when the path reaches the module declaring it, and it observes the same
-input and oracle as the direct form. Examples: `crate::pricing::owner as dt`
-credits a changed `pricing::owner`; `crate::other::owner as dt` does not,
-nor does a sibling inline module's same-named function; `let dt = |x| ..;`
-before the call, or a second import of `dt`, keeps the earlier reading,
-where a renaming import never becomes the owner. An alias reads exactly as
-the spelled path does, never as more: through a glob re-export it reads as
-the same spelling through that glob. Only a bare `dt(..)` is rewritten,
-never `x.dt(..)`, `m::dt(..)`, `dt!(..)` or a declaration `fn dt`, and a
-path whose first segment (other than `crate`, `self` or `super`) a local
-item, import or binding inside the test could capture is refused, because
-the rewritten path would resolve there differently from the import.
+when the alias names one item and its path settles on one indexed function
+(#14558). `use crate::pricing::owner as dt;` in the test or in the module
+(or file root) that directly holds the test, with a single binding of `dt`
+there and no local binding, item, block-scoped item or `cfg`-gated import of
+it anywhere in the test, makes each bare `dt(..)` read as
+`crate::pricing::owner(..)` when the index is built, provided call identity
+settles that spelled path on one function: the path names the module that
+declares a function of that name, from that function's own crate, through
+`crate::`, `self::`, `super::`, the package's own crate name, inline modules
+or file modules, and no same-named definition ripr could not place competes
+for it. The call then observes the same input and oracle as the spelled
+path. A path that settles on nothing keeps the earlier reading, where a
+renaming import never becomes the owner: a re-export module (by glob or by
+name), a dependency's function, a module ripr does not index, and a flat bin
+root's sibling file, which call identity does not place. An unsettled
+spelled path is credited by name; the alias does not borrow that reading.
+Examples: `crate::pricing::owner as dt` credits a changed `pricing::owner`;
+`crate::other::owner as dt` does not, nor does a sibling inline module's
+same-named function, `crate::facade::owner as dt` through `pub use`, or
+`extdep::owner as dt`; `let dt = |x| ..;` in the test, or a second import of
+`dt`, keeps the earlier reading. A test is rewritten whole or not at all:
+when any alias it calls does not settle, every call in it keeps its
+spelling. Only a bare `dt(..)` is rewritten, never `x.dt(..)`, `m::dt(..)`,
+`dt!(..)` or a declaration `fn dt`, and a path whose first segment (other
+than `crate`, `self` or `super`) a local item, import or binding inside the
+test could capture is refused, because the rewritten path would resolve
+there differently from the import. Known limits: an alias imported at the
+file root and called from an inline test module is not read; an item or
+binding of the alias name that only a macro expansion introduces is not
+seen; evidence text quotes the rewritten call
+(`assert_eq!(crate::pricing::owner(100), 90)`) where the source spells
+`dt(100)`.
 
 A generator that is a table, itoa's `test! { name(value, expected) ... }`
 (#6925), is the one repetition shape: the whole matcher is

@@ -11,18 +11,28 @@
 //! activation, oracle reading) then sees the call it would see if the test
 //! had spelled the path, and can credit no more than that spelling would.
 //!
-//! Resolving the path to the changed function stays with call identity: the
-//! alias is rewritten to its own path, never to a bare name, so a path into
-//! another module's same-named function stays another module's call.
+//! A call is rewritten only when its path settles on one indexed function
+//! (`classify::SpelledPathIdentities`, the call-identity reading of a
+//! spelled path): the path names that function's module from its own crate
+//! and no unplaced same-named definition competes. A path call identity
+//! cannot place (a re-export module, a dependency, an unindexed module, a
+//! flat bin root's sibling file) is left alone, because an unsettled spelled
+//! path keeps name-keyed credit and the alias must not gain it. The alias is
+//! rewritten to its own path, never to a bare name, so a path into another
+//! module's same-named function stays another module's call.
 //!
 //! Only an alias that provably names one item is rewritten. A second import
 //! or local item of the alias, a local binding of it anywhere in the test, a
 //! block-scoped item that may bind it, a `cfg`-gated import, a leading `::`,
 //! an unreadable path or a non-function-shaped original leaves the call
-//! unchanged, so it keeps reading as it did before this pass.
+//! unchanged, so it keeps reading as it did before this pass. A test is
+//! rewritten whole or not at all: when any alias it calls does not settle,
+//! every call in it keeps its spelling, so the assertion-context reader
+//! (`syntax/owner_pin.rs`) matches one of the two texts it fingerprints.
 
 use super::{OracleFact, RustIndex, SourceText, TestFact};
 use crate::analysis::cancellation;
+use crate::analysis::classify::SpelledPathIdentities;
 use crate::analysis::syntax::renamed_import::{
     Alias, rewrite_alias_calls, spells_a_bare_call_of, spells_a_renaming_import,
     unambiguous_aliases,
@@ -30,6 +40,7 @@ use crate::analysis::syntax::renamed_import::{
 
 pub(super) fn normalize_renamed_import_calls(index: &mut RustIndex) -> Result<(), String> {
     let mut rewrites = Vec::new();
+    let mut identities = SpelledPathIdentities::default();
     for facts in index.files.values() {
         cancellation::checkpoint()?;
         if !spells_a_renaming_import(&facts.source) {
@@ -52,10 +63,27 @@ pub(super) fn normalize_renamed_import_calls(index: &mut RustIndex) -> Result<()
                 continue;
             }
             let body = rewrite_alias_calls(&test.body, &aliases);
-            if body != test.body.as_str() {
+            if body == test.body.as_str() {
+                continue;
+            }
+            let every_called_alias_settles = aliases
+                .iter()
+                .filter(|alias| spells_a_bare_call_of(&test.body, alias))
+                .all(|alias| {
+                    alias
+                        .path
+                        .split_last()
+                        .is_some_and(|(name, module)| identities.settles(index, test, module, name))
+                });
+            if every_called_alias_settles {
                 rewrites.push((id, body, aliases));
             }
         }
+    }
+    if !identities.is_empty() {
+        // The identities read the index mid-build; no memo they filled may
+        // answer for the finished index.
+        index.call_identity_memos.clear();
     }
     for (id, body, aliases) in rewrites {
         let test = &mut index.test_facts[id];

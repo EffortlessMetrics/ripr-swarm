@@ -122,9 +122,9 @@ pub(in crate::analysis) use builder_override::{
     setter_plainly_writes,
 };
 pub(in crate::analysis) use call_identity::{
-    CallIdentityMemos, CallTarget, OwnerCallIdentity, bare_owner_call_settles_on_owner,
-    bound_free_owner_calls, qualified_owner_calls_resolve, shared_owner_call_identity,
-    test_call_settles_on_owner, test_calls_only_a_local_binding,
+    CallIdentityMemos, CallTarget, OwnerCallIdentity, SpelledPathIdentities,
+    bare_owner_call_settles_on_owner, bound_free_owner_calls, qualified_owner_calls_resolve,
+    shared_owner_call_identity, test_call_settles_on_owner, test_calls_only_a_local_binding,
     test_calls_only_a_local_value_item, test_calls_only_a_renamed_other_function,
     test_calls_only_through_local_rival_module, text_calls_owner,
 };

@@ -1,9 +1,11 @@
 //! #14558: a `use crate::pricing::owner as dt;` alias of a changed owner
-//! that lives in an inline `mod pricing { .. }` or in a flat bin target's
-//! sibling module credits the aliased call like the unaliased one. The
-//! alias path is compared with the owner's compilation-unit-relative module
-//! path (inline nesting included), never with the owner's file name alone.
-//! Negative controls keep a same-named function of ANOTHER module uncredited.
+//! credits the aliased call like the spelled path when that path settles on
+//! the owner: the alias path is compared with the owner's
+//! compilation-unit-relative module path (inline nesting included), never
+//! with the owner's file name alone. An alias whose path ripr cannot place
+//! on one function (another module's same-named function, a re-export
+//! module, a dependency, a module that is not indexed, a flat bin root's
+//! sibling file) keeps the reading it had before: never a direct owner call.
 
 use ripr::{CheckInput, Mode, OutputFormat, check_workspace, render_check};
 use serde_json::Value;
@@ -190,56 +192,42 @@ const BIN_CLI: &str = "mod pricing;\nuse crate::pricing::owner as dt;\n\n#[test]
 const BIN_OWNER: &str = "pub fn owner(amount: i32) -> i32 {\n    if amount >= 100 {\n        amount - 10\n    } else {\n        amount\n    }\n}\n";
 const BIN_DIFF: &str = "diff --git a/src/bin/pricing.rs b/src/bin/pricing.rs\n--- a/src/bin/pricing.rs\n+++ b/src/bin/pricing.rs\n@@ -1,3 +1,3 @@\n pub fn owner(amount: i32) -> i32 {\n-    if amount > 100 {\n+    if amount >= 100 {\n         amount - 10\n";
 
+/// A flat bin root's sibling file is not placed by call identity, so its
+/// spelled path does not settle and the alias keeps its earlier reading.
+/// (The spelled form `crate::pricing::owner(100)` is credited by name there
+/// today; the alias does not borrow a reading ripr could not resolve.)
 #[test]
-fn crate_alias_of_a_flat_bin_sibling_module_owner_reads_as_the_direct_form() -> Result<(), String> {
-    let files = |cli: &str| {
-        finding(
-            &[
-                ("Cargo.toml", BIN_MANIFEST),
-                ("src/bin/cli.rs", cli),
-                ("src/bin/pricing.rs", BIN_OWNER),
-            ],
-            BIN_DIFF,
-        )
-    };
-    let alias = files(BIN_CLI)?;
-    assert_eq!(
-        relation_of(&alias, "t"),
-        Some("direct_owner_call"),
-        "{alias}"
-    );
-    assert!(observes_call_input(&alias), "{alias}");
-    let direct = BIN_CLI
-        .replace("use crate::pricing::owner as dt;\n", "")
-        .replace("dt(100)", "crate::pricing::owner(100)");
-    assert_reads_as_direct_form(&alias, &files(&direct)?, "t");
+fn crate_alias_of_a_flat_bin_sibling_module_owner_is_not_credited() -> Result<(), String> {
+    let alias = finding(
+        &[
+            ("Cargo.toml", BIN_MANIFEST),
+            ("src/bin/cli.rs", BIN_CLI),
+            ("src/bin/pricing.rs", BIN_OWNER),
+        ],
+        BIN_DIFF,
+    )?;
+    assert_uncredited(&alias, "t");
     Ok(())
 }
 
 /// The alias names `crate::other::owner`, a sibling module of the bin root;
-/// the diff is in `pricing`. The alias reads exactly as the direct spelling
-/// `crate::other::owner(100)` does. (That direct reading of a flat bin's
-/// sibling modules is name-keyed today; the alias adds nothing to it.)
+/// the diff is in `pricing`. The spelled path is credited by name there
+/// today (#19001); the alias is not.
 #[test]
-fn crate_alias_of_another_flat_bin_module_reads_as_the_direct_form() -> Result<(), String> {
+fn crate_alias_of_another_flat_bin_module_is_not_credited() -> Result<(), String> {
     let cli = BIN_CLI
         .replace("mod pricing;", "mod pricing;\nmod other;")
         .replace("crate::pricing::owner", "crate::other::owner");
-    let files = |cli: &str| {
-        finding(
-            &[
-                ("Cargo.toml", BIN_MANIFEST),
-                ("src/bin/cli.rs", cli),
-                ("src/bin/pricing.rs", BIN_OWNER),
-                ("src/bin/other.rs", BIN_OWNER),
-            ],
-            BIN_DIFF,
-        )
-    };
-    let direct = cli
-        .replace("use crate::other::owner as dt;\n", "")
-        .replace("dt(100)", "crate::other::owner(100)");
-    assert_reads_as_direct_form(&files(&cli)?, &files(&direct)?, "t");
+    let alias = finding(
+        &[
+            ("Cargo.toml", BIN_MANIFEST),
+            ("src/bin/cli.rs", &cli),
+            ("src/bin/pricing.rs", BIN_OWNER),
+            ("src/bin/other.rs", BIN_OWNER),
+        ],
+        BIN_DIFF,
+    )?;
+    assert_uncredited(&alias, "t");
     Ok(())
 }
 
@@ -293,15 +281,89 @@ fn rebound_alias_is_not_credited() -> Result<(), String> {
     Ok(())
 }
 
-/// An alias through a glob re-export reads as the direct spelling does.
+const OTHER: &str = "mod other {\n    pub fn owner(x: i32) -> i32 {\n        x - 10\n    }\n}\n";
+
+/// A path through a re-export module names no placed definition, so it does
+/// not settle: the alias keeps its earlier reading whether the facade
+/// re-exports the changed owner by glob, by name, or another module's
+/// same-named function.
 #[test]
-fn alias_through_a_glob_reexport_reads_as_the_direct_form() -> Result<(), String> {
-    let mods = format!("{PRICING}mod facade {{\n    pub use crate::pricing::*;\n}}\n");
-    let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,5 +1,5 @@\n mod pricing {\n     pub fn owner(x: i32) -> i32 {\n-        x - 9\n+        x - 10\n     }\n }\n";
-    let alias = inline_lib(&mods, "use crate::facade::owner as dt;");
-    let direct = inline_lib(&mods, "").replace("dt(100)", "crate::facade::owner(100)");
-    let run = |lib: &str| finding(&[("Cargo.toml", LIB_MANIFEST), ("src/lib.rs", lib)], diff);
-    assert_reads_as_direct_form(&run(&alias)?, &run(&direct)?, "aliased_inline_owner");
+fn alias_through_a_reexport_module_is_not_credited() -> Result<(), String> {
+    let run = |mods: &str| {
+        let lib = inline_lib(mods, "use crate::facade::owner as dt;");
+        finding(
+            &[("Cargo.toml", LIB_MANIFEST), ("src/lib.rs", &lib)],
+            INLINE_DIFF,
+        )
+    };
+    for facade in [
+        "pub use crate::pricing::*;",
+        "pub use crate::pricing::owner;",
+        "pub use crate::other::owner;",
+    ] {
+        let mods = format!("{PRICING}{OTHER}mod facade {{\n    {facade}\n}}\n");
+        let finding = run(&mods)?;
+        assert_eq!(finding["probe"]["expression"], "x - 10", "{finding}");
+        assert_uncredited(&finding, "aliased_inline_owner");
+    }
+    Ok(())
+}
+
+/// A dependency's same-named function and a module ripr does not index are
+/// paths that settle on nothing: the alias is not the changed owner's call.
+#[test]
+fn alias_of_a_path_ripr_cannot_place_is_not_credited() -> Result<(), String> {
+    for import in [
+        "use extdep::owner as dt;",
+        "use extdep::pricing::owner as dt;",
+        "use crate::nowhere::owner as dt;",
+    ] {
+        let lib = inline_lib(PRICING, import);
+        let finding = finding(
+            &[("Cargo.toml", LIB_MANIFEST), ("src/lib.rs", &lib)],
+            INLINE_DIFF,
+        )?;
+        assert_uncredited(&finding, "aliased_inline_owner");
+    }
+    Ok(())
+}
+
+/// A test is rewritten whole or not at all. With a second alias the test
+/// calls that does not settle, the settled alias keeps its earlier reading
+/// too; without that second call the same test is credited.
+#[test]
+fn an_unsettled_second_alias_keeps_the_whole_test_unwritten() -> Result<(), String> {
+    let imports = "use crate::pricing::owner as dt;\n    use extdep::helper as h;";
+    let mixed = inline_lib(PRICING, imports).replace(
+        "assert_eq!(dt(100), 90);",
+        "let _ = h(1);\n        assert_eq!(dt(100), 90);",
+    );
+    let run = |lib: &str| {
+        finding(
+            &[("Cargo.toml", LIB_MANIFEST), ("src/lib.rs", lib)],
+            INLINE_DIFF,
+        )
+    };
+    assert_uncredited(&run(&mixed)?, "aliased_inline_owner");
+    // The unsettled alias imported but never called decides nothing.
+    assert_credited(&run(&inline_lib(PRICING, imports))?, "aliased_inline_owner");
+    Ok(())
+}
+
+/// An unsettled alias beside a spelled owner call leaves the test's text as
+/// the source has it, and the assertion on the spelled call keeps its pin:
+/// the assertion-context reader answers for the unwritten text too.
+#[test]
+fn an_unsettled_alias_does_not_cost_a_spelled_owner_call_its_pin() -> Result<(), String> {
+    let lib = inline_lib(PRICING, "use extdep::helper as h;").replace(
+        "assert_eq!(dt(100), 90);",
+        "let _ = h(1);\n        assert_eq!(crate::pricing::owner(100), 90);",
+    );
+    let finding = finding(
+        &[("Cargo.toml", LIB_MANIFEST), ("src/lib.rs", &lib)],
+        INLINE_DIFF,
+    )?;
+    assert_credited(&finding, "aliased_inline_owner");
     Ok(())
 }
 

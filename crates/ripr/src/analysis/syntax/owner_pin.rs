@@ -74,6 +74,21 @@ struct FunctionAssertions {
     /// Assertions of test-local check helpers this test calls on an eager
     /// path (#6482).
     helper_assertions: BTreeMap<AssertionKey, BorrowedAssertion>,
+    /// #14558: the function as the fact pass writes it when every renaming
+    /// import it calls settles. `None` when the function calls no alias.
+    aliased: Option<AliasedForm>,
+}
+
+/// The second text a test's facts may carry (#14558): each call through a
+/// renaming import written as the path it stands for. The fact pass decides
+/// per test, with the index, whether to write it; this reader has only the
+/// source, so it answers for both texts.
+#[derive(Clone, Debug)]
+struct AliasedForm {
+    body: BodyFingerprint,
+    /// Each assertion key whose text the rewrite changes, to the key as the
+    /// source spells it.
+    keys: BTreeMap<AssertionKey, AssertionKey>,
 }
 
 /// Length plus two 64-bit SipHash values (distinct prefix byte) of a function's text.
@@ -270,13 +285,30 @@ impl OwnerPinAssertions {
         {
             return Some(refusal.clone());
         }
-        if facts.body != BodyFingerprint::of(body) {
+        let fingerprint = BodyFingerprint::of(body);
+        let aliased = facts
+            .aliased
+            .as_ref()
+            .filter(|form| form.body == fingerprint);
+        if facts.body != fingerprint && aliased.is_none() {
             return Some(AssertionContextRefusal::StaleSource);
         }
         if let Some(name) = facts.macros.intersection(ambiguous_macros).next() {
             return Some(AssertionContextRefusal::MacroBinding(name.clone()));
         }
         let key = (assertion.0, assertion.1.to_string());
+        let key = match aliased {
+            Some(form) => match form.keys.get(&key) {
+                Some(spelled) => spelled.clone(),
+                // The alias-written text never keeps an assertion the
+                // rewrite changes under its source spelling.
+                None if form.keys.values().any(|spelled| *spelled == key) => {
+                    return Some(AssertionContextRefusal::UnidentifiedTest);
+                }
+                None => key,
+            },
+            None => key,
+        };
         match facts.assertions.get(&key) {
             Some(Ok(())) => None,
             Some(Err(refusal)) => Some(refusal.clone()),
@@ -4904,18 +4936,15 @@ fn owner_pin_assertions_with_matches(
             }
             continue;
         }
-        // #14558: the fact pass writes a renaming import's calls as the path
-        // they stand for; the fingerprint and assertion keys follow it.
+        // #14558: the fact pass may write a renaming import's calls as the
+        // path they stand for; the aliased form below answers for that text.
         let aliases = scope_index.as_ref().map_or_else(Vec::new, |index| {
             super::renamed_import::aliases_of_fn(&function, &lines, index)
         });
-        let body_source = super::renamed_import::rewrite_alias_calls(
-            &slice_text(
-                source,
-                token.text_range().start(),
-                function.syntax().text_range().end(),
-            ),
-            &aliases,
+        let body_source = slice_text(
+            source,
+            token.text_range().start(),
+            function.syntax().text_range().end(),
         );
         let mut candidates = MacroCandidates::new();
         for call in function
@@ -5021,20 +5050,6 @@ fn owner_pin_assertions_with_matches(
             .chain(root_divergence_start(&function, &process_names))
             .min();
         let mut assertions = admitted_assertions(candidates, &function, first_return);
-        if !aliases.is_empty() {
-            assertions = std::mem::take(&mut assertions)
-                .into_iter()
-                .map(|((line, text), verdict)| {
-                    (
-                        (
-                            line,
-                            super::renamed_import::rewrite_alias_calls(&text, &aliases),
-                        ),
-                        verdict,
-                    )
-                })
-                .collect();
-        }
         // RIPR-SPEC-0231 harness-compared return: a clean `#[test_case(..
         // => literal)]` function has no assertion macro, so the oracle the
         // harness runs is admitted here, on the same synthesis the fact
@@ -5067,6 +5082,17 @@ fn owner_pin_assertions_with_matches(
         } else {
             BTreeMap::new()
         };
+        let aliased_body = super::renamed_import::rewrite_alias_calls(&body_source, &aliases);
+        let aliased = (aliased_body != body_source).then(|| AliasedForm {
+            body: BodyFingerprint::of(&aliased_body),
+            keys: assertions
+                .keys()
+                .filter_map(|(line, text)| {
+                    let written = super::renamed_import::rewrite_alias_calls(text, &aliases);
+                    (written != *text).then(|| ((*line, written), (*line, text.clone())))
+                })
+                .collect(),
+        });
         insert_function(
             &mut result.functions,
             key,
@@ -5077,6 +5103,7 @@ fn owner_pin_assertions_with_matches(
                 assertions,
                 macros,
                 helper_assertions,
+                aliased,
             },
         );
     }

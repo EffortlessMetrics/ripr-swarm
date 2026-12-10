@@ -184,11 +184,13 @@ fn the_prefilter_reads_use_items_only() {
     assert!(!spells_a_renaming_import("use a::b;\nlet v = x as u8;\n"));
 }
 
-/// The fact pass and the owner pin each read the aliases on their own. A
-/// body the pin did not read as the fact pass did is refused as stale, so a
-/// disagreement can only lose oracle credit, never grant it.
+/// The fact pass decides per test, with the index, whether to write a
+/// renaming import's calls as their path; the owner pin has only the source.
+/// It answers for exactly the two texts the fact pass can hold, each with
+/// its own assertion spelling. Any other body is stale, so a disagreement
+/// can only lose oracle credit, never grant it.
 #[test]
-fn a_body_read_differently_from_the_pin_is_refused_not_credited() {
+fn the_pin_answers_for_the_source_text_and_the_alias_written_text_only() {
     use crate::analysis::syntax::{AssertionContextRefusal, owner_pin_assertions};
     let source = "mod tests {\n    use crate::pricing::owner as dt;\n    #[test]\n    fn t() {\n        assert_eq!(dt(100), 90);\n    }\n}\n";
     let pins = owner_pin_assertions(source, &["assert_eq"]);
@@ -202,18 +204,27 @@ fn a_body_read_differently_from_the_pin_is_refused_not_credited() {
             &std::collections::BTreeSet::new(),
         )
     };
-    // The pin read the alias as the path: the spelled-path body and
-    // assertion are admitted, the unrewritten body is stale.
+    let spelled = "assert_eq!(dt(100), 90);";
+    let written = "assert_eq!(crate::pricing::owner(100), 90);";
+    // Each text admits the assertion as that text spells it.
+    assert_eq!(key(&rewritten, written), None);
+    assert_eq!(key(original, spelled), None);
+    // Neither text admits the other's spelling of the assertion.
     assert_eq!(
-        key(&rewritten, "assert_eq!(crate::pricing::owner(100), 90);"),
-        None
+        key(&rewritten, spelled),
+        Some(AssertionContextRefusal::UnidentifiedTest)
     );
     assert_eq!(
-        key(original, "assert_eq!(crate::pricing::owner(100), 90);"),
+        key(original, written),
+        Some(AssertionContextRefusal::UnidentifiedTest)
+    );
+    // A body that is neither text is stale: a half-written test, or a path
+    // the pin's own alias read would not have written.
+    let other = original.replace("dt(100)", "crate::other::owner(100)");
+    assert_eq!(
+        key(&other, "assert_eq!(crate::other::owner(100), 90);"),
         Some(AssertionContextRefusal::StaleSource)
     );
-    // An assertion keyed by the unrewritten text is no assertion of the pin.
-    assert!(key(&rewritten, "assert_eq!(dt(100), 90);").is_some());
 }
 
 #[test]
