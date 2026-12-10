@@ -2693,6 +2693,42 @@ fn seam_message_is_one_bounded_line() {
     assert!(quoted <= MAX_EXPRESSION_CHARS, "{message}");
 }
 
+/// #18960: code scanning renders the alert text as Markdown in its PR
+/// comment, so a backtick inside the changed code must not close the quote.
+#[test]
+fn alert_messages_keep_a_changed_backtick_inside_one_code_span() {
+    let mut finding = sample_finding();
+    finding.probe.expression =
+        "Err(format!(\"couldn't parse `{value}` into a <ByteSize>\"))".to_string();
+    let message = finding_message(&finding);
+    assert!(
+        message.contains(
+            "Changed code ``Err(format!(\"couldn't parse `{value}` into a <ByteSize>\"))`` "
+        ),
+        "{message}"
+    );
+
+    let seam = classified_seam_at(
+        SeamGripClass::WeaklyGripped,
+        "src/parse.rs",
+        "parse::from_str",
+        SeamKind::ErrorVariant,
+        (32, 9),
+        "Err(`x`)",
+    );
+    let message = seam_message(&seam);
+    assert!(message.ends_with(": ``Err(`x`)``."), "{message}");
+
+    // Text without a backtick is byte-identical to the plain quote.
+    let mut plain = sample_finding();
+    plain.probe.expression = "amount >= limit".to_string();
+    assert!(
+        finding_message(&plain).contains("Changed code `amount >= limit` "),
+        "{}",
+        finding_message(&plain)
+    );
+}
+
 /// #15374 review: the next step keeps spaces inside a quoted literal.
 #[test]
 fn alert_next_step_keeps_literal_spacing_and_joins_lines() {
