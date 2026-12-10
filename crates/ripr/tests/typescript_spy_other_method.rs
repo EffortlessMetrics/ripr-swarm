@@ -1,0 +1,444 @@
+//! RIPR-SPEC-0243 / #18782: a spy on one method credits a side-effect edit
+//! only when the changed statement may call that method.
+
+#![cfg(feature = "lang-typescript")]
+
+use serde_json::Value;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+struct Workspace(PathBuf);
+
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn write_file(root: &Path, relative: &str, contents: &str) -> Result<(), String> {
+    let path = root.join(relative);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|error| format!("mkdir {}: {error}", parent.display()))?;
+    }
+    fs::write(&path, contents).map_err(|error| format!("write {}: {error}", path.display()))
+}
+
+/// A diff that replaces the one line of `old` that differs in `new`.
+fn diff(old: &str, new: &str) -> Result<String, String> {
+    let old_lines: Vec<&str> = old.lines().collect();
+    let new_lines: Vec<&str> = new.lines().collect();
+    assert_eq!(old_lines.len(), new_lines.len(), "one replaced line");
+    let at = old_lines
+        .iter()
+        .zip(&new_lines)
+        .position(|(a, b)| a != b)
+        .ok_or("the seeded change must differ")?;
+    let mut out = format!(
+        "diff --git a/src/m.ts b/src/m.ts\n--- a/src/m.ts\n+++ b/src/m.ts\n@@ -1,{n} +1,{n} @@\n",
+        n = old_lines.len()
+    );
+    for (index, line) in old_lines.iter().enumerate() {
+        if index == at {
+            out.push_str(&format!("-{line}\n+{}\n", new_lines[index]));
+        } else {
+            out.push_str(&format!(" {line}\n"));
+        }
+    }
+    Ok(out)
+}
+
+/// The class of the side-effect finding when `statement` in the owner is
+/// deleted and the test body is `test_lines` after the owner import.
+fn class(
+    prelude: &str,
+    statement: &str,
+    helper: &str,
+    test_lines: &[&str],
+) -> Result<String, String> {
+    let old = format!(
+        "{prelude}export function process(n: number): number {{\n  {statement}\n  return n * 2;\n}}\n{helper}"
+    );
+    class_in(&old, statement, test_lines)
+}
+
+/// As [`class`], for a whole owner file `old` that holds `statement` on a
+/// line of its own.
+fn class_in(old: &str, statement: &str, test_lines: &[&str]) -> Result<String, String> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let new = old.replacen(&format!("  {statement}\n"), "  ;\n", 1);
+    let root = std::env::temp_dir().join(format!(
+        "ripr-ts-spy-method-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir(&root).map_err(|error| format!("mkdir {}: {error}", root.display()))?;
+    let workspace = Workspace(root);
+    let root = &workspace.0;
+    write_file(root, "ripr.toml", "[languages]\nenabled = ['typescript']\n")?;
+    write_file(
+        root,
+        "package.json",
+        r#"{"type":"module","devDependencies":{"vitest":"*"}}"#,
+    )?;
+    write_file(root, "src/m.ts", &new)?;
+    write_file(
+        root,
+        "test/m.test.ts",
+        &format!(
+            "import {{ expect, test, vi }} from 'vitest';\nimport {{ process }} from '../src/m';\ntest('p', () => {{\n  {}\n}});\n",
+            test_lines.join("\n  ")
+        ),
+    )?;
+    write_file(root, "change.diff", &diff(old, &new)?)?;
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .current_dir(root)
+        .args(["check", "--quiet", "--format", "json", "--root"])
+        .arg(root)
+        .arg("--diff")
+        .arg(root.join("change.diff"))
+        .output()
+        .map_err(|error| format!("spawn ripr check: {error}"))?;
+    if !output.status.success() {
+        return Err(format!("ripr check exited {}", output.status));
+    }
+    let report: Value =
+        serde_json::from_slice(&output.stdout).map_err(|error| error.to_string())?;
+    let findings = report["findings"]
+        .as_array()
+        .ok_or_else(|| format!("missing findings: {report}"))?;
+    let finding = findings
+        .iter()
+        .find(|finding| finding["probe"]["family"] == "side_effect")
+        .ok_or_else(|| format!("missing side-effect finding: {report}"))?;
+    // Fixture construction: the deleted statement is a side effect that the
+    // one test reaches by a direct owner call with an exact assertion.
+    assert_eq!(
+        finding["related_tests"][0]["relation_reason"], "direct_owner_call",
+        "{finding}"
+    );
+    assert_eq!(
+        finding["related_tests"][0]["oracle_strength"], "strong",
+        "{finding}"
+    );
+    finding["classification"]
+        .as_str()
+        .map(str::to_string)
+        .ok_or_else(|| format!("missing class: {finding}"))
+}
+
+const WARN_SPY: &str = "const warn = vi.spyOn(console, 'warn');";
+const WARN_COUNT: &str = "expect(warn.mock.calls.length).toBe(0);";
+const LOG_HELPER: &str = "function note(m: string): void {\n  console.log(m);\n}\n";
+const WARN_HELPER: &str = "function note(m: string): void {\n  console.warn(m);\n}\n";
+
+#[test]
+fn a_spy_on_another_console_method_does_not_observe_the_deleted_call() -> Result<(), String> {
+    for (spy, assertion) in [
+        (WARN_SPY, WARN_COUNT),
+        (WARN_SPY, "expect(warn.mock.calls).toEqual([]);"),
+        (WARN_SPY, "expect(warn.mock.calls[0]).toEqual(['x']);"),
+        (
+            "const warn = vi.spyOn(console, \"warn\").mockImplementation(() => {});",
+            WARN_COUNT,
+        ),
+        ("const warn = jest.spyOn(console, 'warn');", WARN_COUNT),
+    ] {
+        assert_eq!(
+            class(
+                "",
+                "console.log('x');",
+                "",
+                &[spy, "process(2);", assertion]
+            )?,
+            "weakly_exposed",
+            "{spy} {assertion}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_spy_on_the_deleted_call_method_still_observes_it() -> Result<(), String> {
+    for (statement, spy, assertion) in [
+        (
+            "console.log('x');",
+            "const log = vi.spyOn(console, 'log');",
+            "expect(log.mock.calls.length).toBe(1);",
+        ),
+        (
+            "console.warn('x');",
+            WARN_SPY,
+            "expect(warn.mock.calls.length).toBe(1);",
+        ),
+    ] {
+        assert_eq!(
+            class("", statement, "", &[spy, "process(2);", assertion])?,
+            "exposed",
+            "{statement}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_same_file_helper_is_followed_to_the_method_it_calls() -> Result<(), String> {
+    let test = [WARN_SPY, "process(2);", WARN_COUNT];
+    assert_eq!(
+        class("", "note('x');", LOG_HELPER, &test)?,
+        "weakly_exposed"
+    );
+    // Control: the helper calls the spied method, directly or one call down.
+    assert_eq!(class("", "note('x');", WARN_HELPER, &test)?, "exposed");
+    let nested = "function note(m: string): void {\n  emit(m);\n}\nfunction emit(m: string): void {\n  console.warn(m);\n}\n";
+    assert_eq!(class("", "note('x');", nested, &test)?, "exposed");
+    Ok(())
+}
+
+#[test]
+fn a_callee_that_does_not_resolve_keeps_the_side_channel_reading() -> Result<(), String> {
+    let test = [WARN_SPY, "process(2);", WARN_COUNT];
+    // An imported callee may call anything.
+    assert_eq!(
+        class("import { note } from './note';\n", "note('x');", "", &test)?,
+        "exposed"
+    );
+    // A helper that calls an imported function may reach the method through it.
+    let through_import = "function note(m: string): void {\n  report(m);\n}\n";
+    assert_eq!(
+        class(
+            "import { report } from './report';\n",
+            "note('x');",
+            through_import,
+            &test
+        )?,
+        "exposed"
+    );
+    // A computed member call may be any method.
+    assert_eq!(
+        class("const level = 'warn';\n", "console[level]('x');", "", &test)?,
+        "exposed"
+    );
+    // A method on another object may call into `console`.
+    assert_eq!(
+        class(
+            "import { logger } from './logger';\n",
+            "logger.info('x');",
+            "",
+            &test
+        )?,
+        "exposed"
+    );
+    // `console.trace` and `console.assert` write through other console methods.
+    assert_eq!(class("", "console.trace('x');", "", &test)?, "exposed");
+    assert_eq!(
+        class("", "console.assert(n > 5, 'x');", "", &test)?,
+        "exposed"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_file_that_rebinds_console_keeps_the_side_channel_reading() -> Result<(), String> {
+    let test = [WARN_SPY, "process(2);", WARN_COUNT];
+    // The file hands `console` to other code, which may rewire its methods.
+    assert_eq!(
+        class(
+            "import { patch } from './patch';\npatch(console);\n",
+            "console.log('x');",
+            "",
+            &test
+        )?,
+        "exposed"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_spy_on_another_object_keeps_its_reading_for_that_objects_methods() -> Result<(), String> {
+    // `api.send` may call `api.recv`; nothing here reads `api`'s source.
+    let test = [
+        "const recv = vi.spyOn(api, 'recv');",
+        "process(2);",
+        "expect(recv.mock.calls.length).toBe(0);",
+    ];
+    let test_file_import = "import { api } from './api';\n";
+    assert_eq!(
+        class(test_file_import, "api.send('x');", "", &test)?,
+        "exposed"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_spy_whose_target_is_not_one_literal_method_keeps_its_reading() -> Result<(), String> {
+    for spy in [
+        // A computed method name.
+        "const name = 'warn'; const warn = vi.spyOn(console, name as 'warn');",
+        // A reassigned local.
+        "let warn = vi.spyOn(console, 'warn'); warn = other;",
+        // A spy wrapped by another call.
+        "const warn = wrap(vi.spyOn(console, 'warn'));",
+        // A bare mock function, which any code handed it may call.
+        "const warn = vi.fn();",
+    ] {
+        assert_eq!(
+            class(
+                "",
+                "console.log('x');",
+                "",
+                &[spy, "process(2);", WARN_COUNT]
+            )?,
+            "exposed",
+            "{spy}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_statement_that_can_change_later_calls_keeps_the_side_channel_reading() -> Result<(), String> {
+    // Review of #18782: the deleted statement never calls `console.warn`, but
+    // it decides whether a later statement does.
+    let test = [WARN_SPY, "process(2);", WARN_COUNT];
+    for (statement, rest) in [
+        // The helper throws, so the later call never runs.
+        (
+            "guard(n);",
+            "  console.warn('x');\n  return n * 2;\n}\nfunction guard(m: number): void {\n  if (m > 1) throw m;\n}\n",
+        ),
+        // The helper writes state a later guard reads.
+        (
+            "bump(n);",
+            "  if (state.v > 1) console.warn('x');\n  return n * 2;\n}\nconst state = { v: 0 };\nfunction bump(m: number): void {\n  state.v += m;\n}\n",
+        ),
+        (
+            "enable();",
+            "  if (flag) console.warn('x');\n  return n * 2;\n}\nlet flag = false;\nfunction enable(): void {\n  flag = true;\n}\n",
+        ),
+    ] {
+        let old = format!("export function process(n: number): number {{\n  {statement}\n{rest}");
+        assert_eq!(class_in(&old, statement, &test)?, "exposed", "{statement}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_call_the_scanner_cannot_name_keeps_the_side_channel_reading() -> Result<(), String> {
+    let test = [WARN_SPY, "process(2);", WARN_COUNT];
+    // A generic or non-null callee inside the arguments.
+    let wrap = "function wrap<T>(m: T): T {\n  console.warn('s');\n  return m;\n}\n";
+    assert_eq!(
+        class("", "console.log(wrap<string>('x'));", wrap, &test)?,
+        "exposed"
+    );
+    assert_eq!(
+        class("", "console.log(wrap!('x'));", wrap, &test)?,
+        "exposed"
+    );
+    // A tagged template.
+    let tag = "function tag(parts: TemplateStringsArray): string {\n  console.warn('s');\n  return parts[0];\n}\n";
+    assert_eq!(class("", "console.log(tag`x`);", tag, &test)?, "exposed");
+    Ok(())
+}
+
+#[test]
+fn a_shadowed_helper_name_keeps_the_side_channel_reading() -> Result<(), String> {
+    let test = [WARN_SPY, "process(2);", WARN_COUNT];
+    // A local `note` shadows the module function that only logs.
+    let old = "export function process(n: number): number {\n  const note = pick(n);\n  note('x');\n  return n * 2;\n}\nfunction note(m: string): void {\n  console.log(m);\n}\nfunction pick(m: number): (s: string) => void {\n  return (s) => console.warn(s + m);\n}\n";
+    assert_eq!(class_in(old, "note('x');", &test)?, "exposed");
+    // A parameter `note` shadows it.
+    let old = "function note(m: string): void {\n  console.log(m);\n}\nexport function process(n: number, note: (m: string) => void = (m) => console.warn(m)): number {\n  note('x');\n  return n * 2;\n}\n";
+    assert_eq!(class_in(old, "note('x');", &test)?, "exposed");
+    Ok(())
+}
+
+#[test]
+fn an_assertion_over_two_spies_keeps_the_side_channel_reading() -> Result<(), String> {
+    // The sum also reads a second spy, whose record the deleted call may move.
+    let test = [
+        WARN_SPY,
+        "const out = vi.spyOn(stream, 'write');",
+        "process(2);",
+        "expect(warn.mock.calls.length + out.mock.calls.length).toBe(1);",
+    ];
+    assert_eq!(class("", "console.log('x');", "", &test)?, "exposed");
+    Ok(())
+}
+
+#[test]
+fn rewiring_a_console_method_keeps_the_side_channel_reading() -> Result<(), String> {
+    // The test forwards `console.log` to `console.warn`.
+    let test = [
+        WARN_SPY,
+        "vi.spyOn(console, 'log').mockImplementation((m) => console.warn(m));",
+        "process(2);",
+        "expect(warn.mock.calls.length).toBe(1);",
+    ];
+    assert_eq!(class("", "console.log('x');", "", &test)?, "exposed");
+    // The owner's file does the same.
+    let test = [
+        WARN_SPY,
+        "process(2);",
+        "expect(warn.mock.calls.length).toBe(1);",
+    ];
+    assert_eq!(
+        class(
+            "console.log = (...a: unknown[]) => console.warn(...a);\n",
+            "console.log('x');",
+            "",
+            &test
+        )?,
+        "exposed"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_helper_the_body_scan_cannot_fully_read_keeps_the_side_channel_reading() -> Result<(), String> {
+    // Second review of #18782.
+    let test = [WARN_SPY, "process(2);", WARN_COUNT];
+    for (statement, helper) in [
+        // A parameter default calls the spied method.
+        (
+            "note();",
+            "function note(m: string = String(console.warn('d'))): void {\n  console.log(m);\n}\n",
+        ),
+        (
+            "note();",
+            "function note(m = other()): void {\n  console.log(m);\n}\nfunction other(): number {\n  console.warn('d');\n  return 1;\n}\n",
+        ),
+        // A callee the scanner cannot name: a tab before `(`, a non-ASCII name.
+        (
+            "console.log(side\t());",
+            "function side(): number {\n  console.warn('a');\n  return 1;\n}\n",
+        ),
+        (
+            "console.log(\u{f1}());",
+            "function \u{f1}(): number {\n  console.warn('a');\n  return 1;\n}\n",
+        ),
+    ] {
+        assert_eq!(
+            class("", statement, helper, &test)?,
+            "exposed",
+            "{statement} {helper}"
+        );
+    }
+    // A shift assignment and a `for..of` head write state a later guard reads.
+    for body in ["flag <<= 1;", "for (flag of [3]) {}"] {
+        let old = format!(
+            "let flag = 1;\nexport function process(n: number): number {{\n  note();\n  if (flag > 1) console.warn('w');\n  return n * 2;\n}}\nfunction note(): void {{\n  {body}\n}}\n"
+        );
+        assert_eq!(class_in(&old, "note();", &test)?, "exposed", "{body}");
+    }
+    // A second `note` declared mid-line inside the owner shadows the
+    // top-level one that only logs.
+    let old = "export function process(n: number): number {\n  function z(): void {} function note(m: string): void { console.warn(m); }\n  note('x');\n  return n * 2;\n}\nfunction note(m: string): void {\n  console.log(m);\n}\n";
+    assert_eq!(class_in(old, "note('x');", &test)?, "exposed");
+    // A helper that calls itself.
+    let recursive = "function note(m: string): void {\n  if (m.length > 3) note(m.slice(1));\n}\n";
+    assert_eq!(class("", "note('x');", recursive, &test)?, "exposed");
+    Ok(())
+}

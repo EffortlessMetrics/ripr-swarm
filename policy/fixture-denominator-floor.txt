@@ -2348,6 +2348,8 @@ golden fixtures/typescript_snapshot_effect_unrelated_subject/expected human-full
 golden fixtures/typescript_snapshot_hidden_second_call/expected human-full.txt human.txt
 golden fixtures/typescript_snapshot_nested_counter/expected human-full.txt human.txt
 golden fixtures/typescript_snapshot_single_call_control/expected human-full.txt human.txt
+golden fixtures/typescript_spy_other_method_call_record/expected human-full.txt human.txt
+golden fixtures/typescript_spy_same_method_call_record/expected human-full.txt human.txt
 golden fixtures/typescript_static_limit_taxonomy/expected human.txt
 golden fixtures/typescript_strict_actionability/expected human.txt
 golden fixtures/typescript_strong_oracle/expected human-full.txt human.txt

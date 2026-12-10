@@ -1603,6 +1603,44 @@ StaticUnknown families always pass it.
   an exact `expect(log)` cannot notice deleting `audit(..)` when `audit` never
   touches `log`, so the finding reads `weakly_exposed`.
 
+  **Spied method (#18782).** A spy made in place on one method records only
+  calls of that method. The rule applies when the observed expression is a
+  plain state read rooted at a test local that the test body declares once
+  with `const` and initializes by `spyOn(receiver, 'method')`,
+  `mock.method(receiver, 'method')`, `sinon.spy(receiver, 'method')` or
+  `sinon.stub(receiver, 'method')` (a plain receiver path, a literal method
+  name, exactly two arguments, the factory call first in the initializer),
+  and the test body names the receiver's root identifier nowhere else. The
+  call record then confirms the changed side effect only when the changed
+  statement may move it. It cannot when the changed line is one whole call
+  statement (`callee.path(..)` and nothing else) that does not spell the
+  method name, is ASCII, holds no flow or loop word (`throw`, `await`,
+  `yield`, `delete`, `break`, `continue`, `for`, `while`, `do`, `of`, `in`,
+  `with`), assignment, update, template or generic, non-null or tagged call,
+  keeps each callee and its `(` on one line, and every call on it resolves: a `console.log`, `info`,
+  `debug`, `warn` or `error` call while the spy is on another `console`
+  method and the owner's file uses `console` only as the receiver of direct
+  calls; a value-only global (`String(..)`, `Number(..)` and the like); or a
+  bare callee declared exactly once in the owner's file as a `function` with
+  no parameter default, named there only by that declaration and by calls,
+  whose body, and the bodies of the helpers it calls one level down, meet the
+  same conditions (a `const name =` declaration is the one allowed write). So
+  a helper that may throw, or that writes state later code reads, keeps the
+  reading. A computed or call-result callee, a `new`, a method on any other
+  receiver (including `this` and `super`), any other `console` method
+  (`trace`, `assert`, `table` and the timers write through `error`, `warn` or
+  `log`), an imported, shadowed or twice-declared callee, an unreadable file,
+  an assertion that combines two records, a spy declared outside the test
+  body (a hook or module scope), and a spy whose target is not one literal
+  method keep the reading above, as does a helper that calls itself. A
+  chain after the factory call (`.mockImplementation(..)`) does not change
+  the target. Helper bodies are read from the changed file as it now is.
+  Getters, `toString` conversions and proxies
+  that run while arguments are evaluated are outside the static model. Only
+  credit is withdrawn: `expect(warn.mock.calls.length)` after
+  `vi.spyOn(console, 'warn')` cannot notice deleting `console.log(..)`, so
+  the finding reads `weakly_exposed`.
+
 **Rule 6. Value-family references match whole identifiers.** In the value
 branch, "references the owner" and "contains a changed token" mean a whole
 identifier occurrence: the characters on both sides are not `[A-Za-z0-9_$]`.

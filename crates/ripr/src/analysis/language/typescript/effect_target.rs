@@ -680,3 +680,299 @@ pub(super) fn observed_may_reach_changed_statement(
         .iter()
         .any(|call| call_reaches(call, &masked_source, &segments, &mut visited, 0))
 }
+
+/// `console` methods that write one message and call no other `console`
+/// method by name (`trace`, `assert`, `table`, `count`, `group` and the
+/// timers go through `error`, `warn` or `log`).
+const CONSOLE_WRITERS: &[&str] = &["log", "info", "debug", "warn", "error"];
+
+/// Words that end, suspend or redirect the code that follows a statement, or
+/// that loop (a loop may not end, and a `for..of`/`for..in` head assigns).
+const FLOW_WORDS: &[&str] = &[
+    "throw", "await", "yield", "delete", "break", "continue", "for", "while", "do", "of", "in",
+    "with",
+];
+
+/// `true` when `observed` is a plain state read (no call, no operator).
+pub(super) fn is_plain_state_read(observed: &str) -> bool {
+    state_path_segments(observed).is_some()
+}
+
+/// `true` when `code` (masked) is balanced and holds nothing that can change
+/// what later code does or hide a call from [`callees`]: no flow word, no
+/// assignment or update (a `const name =` declaration aside), no template,
+/// and no call through a generic, non-null or tagged callee.
+fn only_plain_calls(code: &str) -> bool {
+    let mut depth = 0i32;
+    for ch in code.chars() {
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth -= 1,
+            _ => {}
+        }
+        if depth < 0 {
+            return false;
+        }
+    }
+    if depth != 0
+        || !code.is_ascii()
+        || code.contains(['`', '@'])
+        || code.contains("++")
+        || code.contains("--")
+        || identifiers(code).iter().any(|t| FLOW_WORDS.contains(t))
+    {
+        return false;
+    }
+    let chars: Vec<char> = code.chars().collect();
+    let before = |at: usize| {
+        chars
+            .get(..at)
+            .and_then(|head| head.iter().rev().find(|c| !c.is_whitespace()))
+            .copied()
+    };
+    for (index, &ch) in chars.iter().enumerate() {
+        match ch {
+            // `f<T>(..)` and `f!(..)` call a callee the scanner does not name.
+            '(' if matches!(before(index), Some('>' | '!')) => return false,
+            // The call scanner allows only spaces between a callee and its `(`.
+            '(' if before(index).is_some_and(|c| ident_char(c) || matches!(c, ')' | ']' | '.'))
+                && chars
+                    .get(..index)
+                    .and_then(|head| head.iter().rev().find(|c| **c != ' '))
+                    .is_some_and(|c| c.is_whitespace()) =>
+            {
+                return false;
+            }
+            '=' if {
+                let at = |back: usize| index.checked_sub(back).and_then(|i| chars.get(i)).copied();
+                // `==`, `!=`, `<=`, `>=` compare; `<<=`, `>>=` and `>>>=` write.
+                let compares = match at(1) {
+                    Some('=' | '!') => true,
+                    Some(angle @ ('<' | '>')) => at(2) != Some(angle),
+                    _ => false,
+                };
+                !compares && !matches!(chars.get(index + 1), Some('=' | '>'))
+            } =>
+            {
+                // The one write allowed is a `const name =` declaration.
+                let head: String = chars.get(..index).unwrap_or_default().iter().collect();
+                let head = head.trim_end();
+                let declared = head
+                    .trim_end_matches(ident_char)
+                    .strip_suffix(char::is_whitespace)
+                    .map(str::trim_end)
+                    .and_then(|rest| rest.strip_suffix("const"))
+                    .is_some_and(|rest| !rest.ends_with(|c: char| ident_char(c) || c == '.'))
+                    && head.ends_with(ident_char);
+                if !declared {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    true
+}
+
+/// `true` when every `console` in `source` (masked) is the receiver of a
+/// direct call (`console.name(`): the file neither declares its own
+/// `console`, hands the global to other code, nor rewires one of its methods.
+fn console_is_only_called(source: &str) -> bool {
+    let mut rest = source;
+    let mut previous = None;
+    while let Some(at) = rest.find("console") {
+        let before = rest
+            .get(..at)
+            .and_then(|head| head.chars().next_back())
+            .or(previous);
+        let after = rest.get(at + "console".len()..).unwrap_or_default();
+        previous = Some('e');
+        rest = after;
+        if before.is_some_and(ident_char) || after.starts_with(ident_char) {
+            continue;
+        }
+        let called = after
+            .trim_start()
+            .strip_prefix('.')
+            .map(|member| member.trim_start().trim_start_matches(ident_char))
+            .is_some_and(|tail| tail.trim_start().starts_with('('));
+        if before == Some('.') || !called {
+            return false;
+        }
+    }
+    true
+}
+
+/// `true` when every `name` in `source` (masked) is directly followed by
+/// `(`: a declaration `function name(` or a call. No parameter, local or
+/// property of that name can shadow or alias the one declaration.
+fn name_is_only_declared_and_called(source: &str, name: &str) -> bool {
+    let mut rest = source;
+    let mut previous = None;
+    let mut declarations = 0usize;
+    while let Some(at) = rest.find(name) {
+        let before = rest
+            .get(..at)
+            .and_then(|head| head.chars().next_back())
+            .or(previous);
+        let after = rest.get(at + name.len()..).unwrap_or_default();
+        previous = name.chars().next_back();
+        rest = after;
+        if before.is_some_and(ident_char) || after.starts_with(ident_char) {
+            continue;
+        }
+        let group = after.trim_start();
+        if before == Some('.') || !group.starts_with('(') {
+            return false;
+        }
+        // A parameter default runs code the body scan never reads.
+        let declares = rest_before_is_function_keyword(source, after, name);
+        if declares {
+            declarations += 1;
+            let params: Vec<char> = group.chars().collect();
+            let Some(close) = matching_close(&params, 0) else {
+                return false;
+            };
+            if params.get(..close).is_some_and(|list| list.contains(&'=')) {
+                return false;
+            }
+        }
+    }
+    // A second `function name` anywhere (even mid-line) may shadow the first.
+    declarations == 1
+}
+
+/// `true` when the `name` occurrence that ends where `after` begins in
+/// `source` follows the `function` keyword.
+fn rest_before_is_function_keyword(source: &str, after: &str, name: &str) -> bool {
+    source
+        .len()
+        .checked_sub(after.len() + name.len())
+        .and_then(|at| source.get(..at))
+        .map(str::trim_end)
+        .and_then(|head| head.strip_suffix("function"))
+        .is_some_and(|head| !head.ends_with(ident_char))
+}
+
+/// `true` when no occurrence of the global `name` in `source` (masked) follows
+/// a declaring keyword, so the file does not rebind it.
+fn name_is_never_bound(source: &str, name: &str) -> bool {
+    let mut previous = "";
+    for token in identifiers(source) {
+        if token == name
+            && matches!(
+                previous,
+                "function" | "const" | "let" | "var" | "class" | "import" | "as"
+            )
+        {
+            return false;
+        }
+        previous = token;
+    }
+    true
+}
+
+/// `true` only when `call` affirmatively cannot run the spied `method` or
+/// change what later code does.
+fn call_cannot_run_spied(
+    call: &Call,
+    source: &str,
+    spied_receiver: &str,
+    method: &str,
+    visited: &mut BTreeSet<String>,
+    depth: usize,
+) -> bool {
+    if call.dynamic || call.is_new {
+        return false;
+    }
+    match call.receiver.as_deref().map(str::trim) {
+        // A sibling writer on the spied `console` itself.
+        Some("console") => {
+            spied_receiver == "console"
+                && call.name != method
+                && CONSOLE_WRITERS.contains(&call.name.as_str())
+                && console_is_only_called(source)
+        }
+        // Any other receiver may be the spied object, call into it, or
+        // write state later code reads.
+        Some(_) => false,
+        None => {
+            // An imported, shadowed or ambiguous callee may do anything.
+            let bodies = declaration_bodies(source, &call.name);
+            if bodies.is_empty() && GLOBAL_CALLEES.contains(&call.name.as_str()) {
+                return name_is_never_bound(source, &call.name);
+            }
+            let [body] = bodies.as_slice() else {
+                return false;
+            };
+            if !name_is_only_declared_and_called(source, &call.name) {
+                return false;
+            }
+            // A helper met twice recurses; keep the reading.
+            if !visited.insert(call.name.clone()) {
+                return false;
+            }
+            if identifiers(body).contains(&method)
+                || depth + 1 >= MAX_CALLEE_DEPTH
+                || !only_plain_calls(body)
+            {
+                return false;
+            }
+            callees(body).iter().all(|inner| {
+                call_cannot_run_spied(inner, source, spied_receiver, method, visited, depth + 1)
+            })
+        }
+    }
+}
+
+/// `true` when the changed statement may move the call record of a spy made
+/// by `spyOn(receiver, 'method')` (#18782). Such a spy records only calls of
+/// that one method.
+///
+/// `false` only when the changed line is one whole call statement that can
+/// neither call the method nor change what later code does: a `console`
+/// writer other than the spied `console` method, a value-only global, or a
+/// function declared once in the owner's file whose body (a few levels deep)
+/// does not spell the method name, makes only calls that resolve the same
+/// way, and holds no flow word, write or template. Anything else keeps the
+/// reading.
+pub(super) fn changed_statement_may_call_spied_method(
+    spied_receiver: &str,
+    method: &str,
+    changed_line: &str,
+    owner_file_source: Option<&str>,
+) -> bool {
+    let Some(source) = owner_file_source else {
+        return true;
+    };
+    let masked = ts_mask_literals_and_comments(changed_line);
+    let changed = masked.trim().trim_end_matches(';').trim_end();
+    if !only_plain_calls(changed) || identifiers(changed).contains(&method) {
+        return true;
+    }
+    // One call statement: `callee.path(..)` and nothing after its `)`.
+    let chars: Vec<char> = changed.chars().collect();
+    let Some(open) = chars.iter().position(|c| *c == '(') else {
+        return true;
+    };
+    let callee_path: String = chars.get(..open).unwrap_or_default().iter().collect();
+    if callee_path.is_empty()
+        || !callee_path.chars().all(|c| ident_char(c) || c == '.')
+        || KEYWORDS.contains(&callee_path.as_str())
+        || matching_close(&chars, open) != Some(chars.len() - 1)
+    {
+        return true;
+    }
+    let masked_source = ts_mask_literals_and_comments(source);
+    let mut visited = BTreeSet::new();
+    !callees(changed).iter().all(|call| {
+        call_cannot_run_spied(
+            call,
+            &masked_source,
+            spied_receiver.trim(),
+            method,
+            &mut visited,
+            0,
+        )
+    })
+}
