@@ -131,3 +131,28 @@ fn edited_else_and_mixed_parameter_types() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn literal_first_assertions_read_like_call_first_ones() -> Result<(), String> {
+    // `assert_eq!` is symmetric (#18248). Writing the expected literal first
+    // must not hide the missed branch, nor withhold credit from a taken one.
+    let primitive = "pub fn g(n: i64, m: i64) -> i64 {\n    if n > 100 {\n        m + n\n    } else {\n        0\n    }\n}";
+    let scalar = finding(primitive, "n + m", "m + n", "assert_eq!(0, g(2, 3));")?;
+    assert_eq!(scalar.class, ExposureClass::WeaklyExposed);
+    let tuple = free(FREE, "assert_eq!(Money(0), f(Money(2), Money(3)));")?;
+    assert_eq!(tuple.class, ExposureClass::WeaklyExposed);
+    assert!(tuple.ripr.infect.summary.contains("other branch"));
+    let taken = free(FREE, "assert_eq!(Money(105), f(Money(102), Money(3)));")?;
+    assert_eq!(taken.class, ExposureClass::Exposed);
+    for (value, expected, class) in [
+        (2, 0, ExposureClass::WeaklyExposed),
+        (102, 105, ExposureClass::Exposed),
+    ] {
+        let body = format!(
+            "let a = Money({value});\n        let b = Money(3);\n        assert_eq!(Money({expected}), a + b);"
+        );
+        let found = finding(ADD, "Money(self.0 + b.0)", "Money(b.0 + self.0)", &body)?;
+        assert_eq!(found.class, class, "{body}");
+    }
+    Ok(())
+}
