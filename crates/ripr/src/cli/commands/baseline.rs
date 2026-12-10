@@ -84,6 +84,17 @@ fn baseline_create(args: &[String]) -> Result<(), String> {
     } else {
         crate::cli::commands_context::ensure_command_root(&options.root, "baseline create")?;
     }
+    crate::cli::commands_context::note_inputs_found_only_under_root(
+        &options.root,
+        &[(
+            if options.from_check {
+                "--from-check"
+            } else {
+                "--from"
+            },
+            Some(&options.from),
+        )],
+    );
     let (recovery, build_report): (&str, BaselineBuilder) = if options.from_check {
         (
             CHECK_ARTIFACT_RECOVERY,
@@ -171,6 +182,13 @@ fn baseline_diff(args: &[String]) -> Result<(), String> {
         ],
     )?;
     crate::cli::commands_context::ensure_command_root(&options.root, "baseline diff")?;
+    crate::cli::commands_context::note_inputs_found_only_under_root(
+        &options.root,
+        &[
+            ("--baseline", Some(&options.baseline)),
+            ("--current", Some(&options.current)),
+        ],
+    );
     let baseline_path = output::baseline_delta::display_path(&options.baseline);
     let current_path = output::baseline_delta::display_path(&options.current);
     let mut reads = super::SuppliedInputReads::default();
@@ -225,6 +243,13 @@ fn baseline_update(args: &[String]) -> Result<(), String> {
         &[("--current", Some(&options.current))],
     )?;
     crate::cli::commands_context::ensure_command_root(&options.root, "baseline update")?;
+    crate::cli::commands_context::note_inputs_found_only_under_root(
+        &options.root,
+        &[
+            ("--baseline", Some(&options.baseline)),
+            ("--current", Some(&options.current)),
+        ],
+    );
     if !options.remove_resolved && !options.migrate_legacy_identities {
         return Err(crate::cli::usage_refusal::missing_required(
             "--remove-resolved",

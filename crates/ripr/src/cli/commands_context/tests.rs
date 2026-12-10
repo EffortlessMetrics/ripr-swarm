@@ -506,3 +506,59 @@ fn stdout_publication_is_captured_in_test_builds() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// #18989: the note fires only for a relative input that is absent as typed
+/// and present under a root that is not the current directory.
+#[test]
+fn inputs_found_only_under_root_names_the_path_that_works() -> Result<(), String> {
+    let root = std::env::temp_dir().join(format!(
+        "ripr-input-under-root-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    std::fs::create_dir_all(root.join("sub")).map_err(|err| err.to_string())?;
+    let name = format!("only-under-root-{}.json", std::process::id());
+    std::fs::write(root.join(&name), "{}").map_err(|err| err.to_string())?;
+    // Present under the root and, as typed, in the test's own directory.
+    std::fs::write(root.join("Cargo.toml"), "").map_err(|err| err.to_string())?;
+    if !Path::new("Cargo.toml").exists() {
+        return Err("control: the test directory holds a Cargo.toml".to_string());
+    }
+    // Present under the root, typed with a `..` step.
+    let stepped = Path::new("sub").join("..").join(&name);
+    let relative = Path::new(&name);
+    let absolute = root.join(&name);
+
+    let notes = inputs_found_only_under_root(
+        &root,
+        &[
+            ("--baseline", Some(relative)),
+            // Absent in both places, present as typed, typed with `..`,
+            // absolute, a directory, and not supplied.
+            ("--current", Some(Path::new("absent-everywhere.json"))),
+            ("--from", Some(Path::new("Cargo.toml"))),
+            ("--history", Some(stepped.as_path())),
+            ("--gate", Some(absolute.as_path())),
+            ("--delta", Some(Path::new("sub"))),
+            ("--coverage", None),
+        ],
+    );
+    let _ = std::fs::remove_dir_all(&root);
+    let [note] = notes.as_slice() else {
+        return Err(format!("expected one note, got {notes:?}"));
+    };
+    if !note.contains("--baseline")
+        || !note.contains(&crate::output::path::human_path(&absolute))
+        || !note.contains("current directory")
+        || note.contains("Cargo.toml")
+    {
+        return Err(format!(
+            "the note names the flag and the working path: {note}"
+        ));
+    }
+    // The current directory as root: the typed path is the root path.
+    if !inputs_found_only_under_root(Path::new("."), &[("--baseline", Some(relative))]).is_empty() {
+        return Err("no note when the root is the current directory".to_string());
+    }
+    Ok(())
+}

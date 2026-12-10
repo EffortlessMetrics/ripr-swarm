@@ -631,3 +631,86 @@ fn an_anchored_output_that_lands_on_an_input_is_refused() -> Result<(), String> 
     ignore_remove_dir_all(&fixture.base);
     Ok(())
 }
+
+/// #18989: a relative input that an earlier command wrote under the root is
+/// not in the subdirectory. The read still uses the typed path, and the
+/// command now names the path that works. No note when the path is absent in
+/// both places, or when `--root .` pins the subdirectory.
+#[test]
+fn a_relative_input_found_only_under_the_root_is_named() -> Result<(), String> {
+    let fixture = Fixture::new("root-anchored-input-note")?;
+    let gate = fixture.input("gate.json")?;
+    fixture.run_ok(&fixture.subdir, &["baseline", "create", "--from", &gate])?;
+    fixture.assert_file(".ripr/gate-baseline.json")?;
+    // The printed path uses display separators, so the assertions name the
+    // repository directory and the file rather than one host spelling.
+    let note = "is not in the current directory";
+    let working = "repo/.ripr/gate-baseline.json";
+
+    for args in [
+        vec![
+            "baseline",
+            "update",
+            "--baseline",
+            ".ripr/gate-baseline.json",
+            "--current",
+            &gate,
+            "--remove-resolved",
+        ],
+        vec![
+            "baseline",
+            "diff",
+            "--baseline",
+            ".ripr/gate-baseline.json",
+            "--current",
+            &gate,
+        ],
+        vec![
+            "zero",
+            "status",
+            "--delta",
+            &gate,
+            "--baseline",
+            ".ripr/gate-baseline.json",
+        ],
+        vec!["plus", "--gap-ledger", ".ripr/gate-baseline.json"],
+    ] {
+        let output = fixture.run(&fixture.subdir, &args)?;
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if !stderr.contains(note) || !stderr.contains(working) {
+            return Err(format!(
+                "{args:?}: the miss must name the file under the root:\n{stderr}"
+            ));
+        }
+    }
+
+    // Controls: absent in both places, and a pinned root.
+    for args in [
+        vec![
+            "baseline",
+            "diff",
+            "--baseline",
+            ".ripr/absent.json",
+            "--current",
+            &gate,
+        ],
+        vec![
+            "baseline",
+            "diff",
+            "--root",
+            ".",
+            "--baseline",
+            ".ripr/gate-baseline.json",
+            "--current",
+            &gate,
+        ],
+    ] {
+        let output = fixture.run(&fixture.subdir, &args)?;
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if stderr.contains(note) {
+            return Err(format!("{args:?}: no note expected:\n{stderr}"));
+        }
+    }
+    ignore_remove_dir_all(&fixture.base);
+    Ok(())
+}

@@ -491,6 +491,20 @@ fn ripr_zero_status(args: &[String]) -> Result<(), String> {
         ],
     )?;
     crate::cli::commands_context::ensure_command_root(&options.root, "zero status")?;
+    crate::cli::commands_context::note_inputs_found_only_under_root(
+        &options.root,
+        &[
+            ("--baseline", options.baseline.as_deref()),
+            ("--delta", Some(&options.delta)),
+            ("--gap-ledger", options.gap_ledger.as_deref()),
+            ("--gate", options.gate.as_deref()),
+            ("--pr-guidance", options.pr_guidance.as_deref()),
+            (
+                "--recommendation-calibration",
+                options.recommendation_calibration.as_deref(),
+            ),
+        ],
+    );
     let baseline_path = options
         .baseline
         .as_ref()
@@ -574,6 +588,23 @@ fn pr_evidence_ledger_record(args: &[String]) -> Result<(), String> {
     // `--history` is an input like the evidence files and is read as typed.
     refuse_pr_ledger_output_naming_input(&options)?;
     crate::cli::commands_context::ensure_command_root(&options.root, "pr-ledger record")?;
+    crate::cli::commands_context::note_inputs_found_only_under_root(
+        &options.root,
+        &[
+            ("--gate", options.gate.as_deref()),
+            ("--baseline-delta", options.baseline_delta.as_deref()),
+            ("--zero-status", options.zero_status.as_deref()),
+            ("--pr-guidance", options.pr_guidance.as_deref()),
+            ("--gap-ledger", options.gap_ledger.as_deref()),
+            (
+                "--recommendation-calibration",
+                options.recommendation_calibration.as_deref(),
+            ),
+            ("--agent-receipt", options.agent_receipt.as_deref()),
+            ("--coverage", options.coverage.as_deref()),
+            ("--history", options.history.as_deref()),
+        ],
+    );
     let gate_path = options
         .gate
         .as_ref()

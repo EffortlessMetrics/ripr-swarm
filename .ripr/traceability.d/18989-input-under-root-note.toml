@@ -1,0 +1,5 @@
+[[extend]]
+id = "RIPR-SPEC-0016"
+tests = [
+  "crates/ripr/tests/cli_smoke/root_anchored_ledger_outputs.rs::a_relative_input_found_only_under_the_root_is_named",
+]
