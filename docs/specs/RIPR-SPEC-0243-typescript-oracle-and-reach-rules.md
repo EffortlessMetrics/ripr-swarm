@@ -1646,6 +1646,17 @@ the old source, the new source and a mutant of the changed line):
 - the owner source opens no JSX element of another component (`<Legend />`,
   `<motion.div>`): a child can render the literal while the test's props skip
   the changed arm.
+- the changed line is a self-contained `return <jsx>` line and every
+  rendered owner element's literal props decide each top-level `{...}`
+  container on it: on the side that renders the literal its arm is selected,
+  and on both sides each container selects a plain arm (a string literal or
+  JSX with no expression or call) or nothing (review 6280290294 of #18729:
+  an imported-constant arm, an `n + "+"` arm and a helper-call arm rendered
+  the text while the props skipped the changed arm). A condition is decided
+  only for comparisons (`===`, `!==`, `==`, `!=`, `<`, `<=`, `>`, `>=`), `!`
+  and truthiness of literals and shorthand-destructured props the owner never
+  reassigns; a missing prop, a default, `&&`/`||`/`??` inside a condition,
+  or `0 && x` leaves it undecided and withholds the credit.
 
 An owner expression on another line that computes the literal from inert
 props (`<>{n}+</>`) is a known residual limit of this rule. A regex or function matcher, `{ exact: false }`, `queryBy*`
@@ -3224,8 +3235,9 @@ keys); do not take the next number.
 - #17571 (rule 7a): `rtl_screen_query_tests.rs` and the fixtures
   `typescript_rtl_screen_query_changed_text` (`exposed`) and
   `typescript_rtl_screen_query_other_arm`,
-  `typescript_rtl_screen_query_aria_label_name` and
-  `typescript_rtl_screen_query_sibling_component` (each `weakly_exposed`,
+  `typescript_rtl_screen_query_aria_label_name`,
+  `typescript_rtl_screen_query_sibling_component` and
+  `typescript_rtl_screen_query_helper_arm` (each `weakly_exposed`,
   honesty corpus `must_not_promote`).
 
 - #15285 case 4 (added input-class fallback): an edit that wraps a read in

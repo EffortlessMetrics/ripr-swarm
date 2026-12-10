@@ -40,6 +40,12 @@
 //!   text or expression children; any other render-like call in the body
 //!   (`renderWithProviders(`, a `wrapper` option) and any render outside the
 //!   file's test bodies (a setup hook, a helper) withholds the credit;
+//! - every rendered owner element's literal props decide the conditional
+//!   on the changed line: the literal's arm is selected on the side that
+//!   renders it, and a plain literal is selected on the other side (see
+//!   `rtl_screen_query_arm.rs`). Another arm that is a constant, arithmetic
+//!   or a helper call can render the same text while the props skip the
+//!   changed arm;
 //! - the owner source opens no JSX element of another component (`<Legend />`,
 //!   `<motion.div>`): a child can render the literal while the test's props
 //!   skip the changed arm.
@@ -98,10 +104,12 @@ pub(crate) fn ts_rtl_screen_query_facts(
         if !super::jsx_render::contains_jsx_element_name(&test.file, &test.body_text, &owner.name)
             || local_identifier_declared_in_test_body(&test.body_text, &owner.name)
             || test.renders_outside_tests_in_file
-            || !render_trees_are_owner_only(&test.body_text, &owner.name)
         {
             continue;
         }
+        let Some(owner_props) = owner_render_props(&test.body_text, &owner.name) else {
+            continue;
+        };
         let screen_imported = test.imports_in_file.iter().any(|import| {
             is_testing_library_source(&import.source)
                 && !import.namespace
@@ -156,6 +164,26 @@ pub(crate) fn ts_rtl_screen_query_facts(
             // rendered JSX, or a prop value built before `render`) may be on
             // screen on both sides of the edit.
             if test_supplies_text(&test.body_text, &query.text) {
+                continue;
+            }
+            // Another arm on the changed line (a constant, `n + "+"`, a
+            // helper call) can render the literal while the test's props
+            // skip the changed arm: every rendered owner must select the
+            // literal's arm on one side and a plain literal on the other.
+            let (present, absent) = if old_count == 1 {
+                (old_line_text, line_text)
+            } else {
+                (line_text, old_line_text)
+            };
+            if old_count.max(new_count) != 1
+                || !arm::literal_arm_selected(
+                    present,
+                    absent,
+                    &query.text,
+                    &owner_props,
+                    owner_source,
+                )
+            {
                 continue;
             }
             facts.credit(&test.file, assertion);
@@ -476,16 +504,26 @@ fn renders_other_component(source: &str, owner: &str) -> bool {
     })
 }
 
-/// Whether every render-like call in the test body is a plain `render(` or
-/// `rerender(` of an owner-only JSX tree, and there is at least one.
-fn render_trees_are_owner_only(body: &str, owner: &str) -> bool {
+/// The literal props of every owner element the test body renders, when
+/// every render-like call in the body is a plain `render(` or `rerender(` of
+/// an owner-only JSX tree and at least one owner element is rendered. `None`
+/// otherwise.
+fn owner_render_props(body: &str, owner: &str) -> Option<Vec<arm::Props>> {
     let calls = render_like_calls(body);
-    !calls.is_empty()
-        && calls.iter().all(|(ident, open)| {
-            matches!(*ident, "render" | "rerender")
-                && call_arguments(body, *open)
-                    .is_some_and(|args| jsx_tree_is_owner_only(args, owner))
-        })
+    let mut props = Vec::new();
+    for (ident, open) in calls {
+        if !matches!(ident, "render" | "rerender") {
+            return None;
+        }
+        let args = call_arguments(body, open)?;
+        props.extend(owner_tree_props(args, owner)?);
+    }
+    (!props.is_empty()).then_some(props)
+}
+
+#[cfg(test)]
+fn render_trees_are_owner_only(body: &str, owner: &str) -> bool {
+    owner_render_props(body, owner).is_some()
 }
 
 /// The text between the `(` at `open` and its matching `)`. `None` when a
@@ -514,30 +552,37 @@ fn call_arguments(text: &str, open: usize) -> Option<&str> {
 
 /// One JSX tree of the owner element and attribute-free lowercase DOM
 /// wrappers, with no text or expression children and no second argument.
+#[cfg(test)]
 fn jsx_tree_is_owner_only(args: &str, owner: &str) -> bool {
+    owner_tree_props(args, owner).is_some()
+}
+
+/// The literal props of each owner element in `args` when it is an
+/// owner-only tree (see [`jsx_tree_is_owner_only`]); `None` otherwise.
+fn owner_tree_props(args: &str, owner: &str) -> Option<Vec<arm::Props>> {
     // A trailing comma after the only argument is formatting (Prettier's
     // `trailingComma: "all"`), not a second argument.
     let args = args.trim();
     let mut rest = args.strip_suffix(',').unwrap_or(args).trim_end();
     if !rest.starts_with('<') {
-        return false;
+        return None;
     }
+    let mut props = Vec::new();
     while !rest.is_empty() {
-        let Some(after) = rest
-            .strip_prefix('<')
-            .and_then(|after| owner_only_tag(after, owner))
-        else {
-            return false;
-        };
-        rest = after.trim_start();
+        let after = rest.strip_prefix('<')?;
+        rest = owner_only_tag(after, owner, &mut props)?.trim_start();
     }
-    true
+    Some(props)
 }
 
 /// Reads one tag after its `<`; the text after its `>`. `None` for a tag
 /// that is neither the owner nor an attribute-free lowercase DOM element, or
 /// an owner prop that is not an inert literal.
-fn owner_only_tag<'a>(after_lt: &'a str, owner: &str) -> Option<&'a str> {
+fn owner_only_tag<'a>(
+    after_lt: &'a str,
+    owner: &str,
+    props: &mut Vec<arm::Props>,
+) -> Option<&'a str> {
     let is_name = |ch: char| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '$' | '-' | '.');
     if let Some(rest) = after_lt.strip_prefix('>') {
         return Some(rest);
@@ -564,12 +609,14 @@ fn owner_only_tag<'a>(after_lt: &'a str, owner: &str) -> Option<&'a str> {
         return None;
     }
     let mut rest = &after_lt[name_end..];
+    let mut element = arm::Props::new();
     loop {
         rest = rest.trim_start();
-        if let Some(after) = rest.strip_prefix("/>") {
-            return Some(after);
-        }
-        if let Some(after) = rest.strip_prefix('>') {
+        let end = rest.strip_prefix("/>").or_else(|| rest.strip_prefix('>'));
+        if let Some(after) = end {
+            if is_owner {
+                props.push(element);
+            }
             return Some(after);
         }
         if !is_owner {
@@ -581,38 +628,35 @@ fn owner_only_tag<'a>(after_lt: &'a str, owner: &str) -> Option<&'a str> {
         if attr_end == 0 {
             return None;
         }
+        let attr = &rest[..attr_end];
         rest = rest[attr_end..].trim_start();
-        if let Some(value) = rest.strip_prefix('=') {
+        let value = if let Some(value) = rest.strip_prefix('=') {
             let value = value.trim_start();
             if value.starts_with(['"', '\'', '`']) {
-                rest = string_literal_prefix(value)?.1;
+                let (text, after) = string_literal_prefix(value)?;
+                rest = after;
+                arm::JsValue::Str(text)
             } else {
                 let inner = value.strip_prefix('{')?;
                 let close = inner.find('}')?;
-                if !inert_literal(inner[..close].trim()) {
-                    return None;
-                }
+                let literal = arm::JsValue::literal(inner[..close].trim())?;
                 rest = &inner[close + 1..];
+                literal
             }
-        }
+        } else {
+            // A bare attribute (`<Badge open />`) passes `true`.
+            arm::JsValue::Bool(true)
+        };
+        element.insert(attr.to_string(), value);
     }
-}
-
-/// A prop value that cannot carry text or JSX from elsewhere: a number,
-/// boolean, `null`, `undefined` or a plain string literal.
-fn inert_literal(value: &str) -> bool {
-    matches!(value, "true" | "false" | "null" | "undefined")
-        || value
-            .strip_prefix('-')
-            .unwrap_or(value)
-            .parse::<f64>()
-            .is_ok_and(f64::is_finite)
-        || string_literal_prefix(value).is_some_and(|(_, rest)| rest.trim().is_empty())
 }
 
 fn count_of(texts: &[String], text: &str) -> usize {
     texts.iter().filter(|candidate| *candidate == text).count()
 }
+
+#[path = "rtl_screen_query_arm.rs"]
+mod arm;
 
 #[cfg(test)]
 #[path = "rtl_screen_query_tests.rs"]

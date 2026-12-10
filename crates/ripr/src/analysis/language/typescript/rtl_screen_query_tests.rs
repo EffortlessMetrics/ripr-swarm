@@ -304,7 +304,7 @@ fn a_render_outside_the_test_bodies_marks_the_file() {
 fn owner_only_renders_with_dom_wrappers_still_read_exposed() -> Result<(), String> {
     for body in [
         "  render(\n    <div>\n      <Badge n={10} />\n    </div>\n  );\n  expect(screen.getByText(\"9+\")).toBeInTheDocument();",
-        "  const { rerender } = render(<Badge n={3} />);\n  rerender(<Badge n={10} />);\n  expect(screen.getByText(\"9+\")).toBeInTheDocument();",
+        "  const { rerender } = render(<Badge n={11} />);\n  rerender(<Badge n={10} />);\n  expect(screen.getByText(\"9+\")).toBeInTheDocument();",
     ] {
         let finding = badge_finding(&rtl_test(body))?;
         assert_eq!(finding.class, ExposureClass::Exposed, "{body}: {finding:?}");
@@ -389,5 +389,153 @@ fn an_unreadable_literal_on_either_line_does_not_read_exposed() -> Result<(), St
         "  render(<Badge n={10} />);\n  expect(screen.getByText(\"9+\")).toBeInTheDocument();";
     let finding = badge_finding_for(badge, old_line, "`${n}`", &rtl_test(body))?;
     assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn arm_selection_evaluates_literal_props() {
+    use arm::{JsValue, Props, literal_arm_selected};
+    let props = |n: f64| Props::from([("n".to_string(), JsValue::Num(n))]);
+    let owner = "function Badge({ n }: { n: number }) {\n  return x;\n}";
+    let old = "  return <span>{n > 99 ? \"lots\" : n > 9 ? \"9+\" : \"few\"}</span>;";
+    let new = "  return <span>{n > 99 ? \"lots\" : n > 9 ? \"10+\" : \"few\"}</span>;";
+    assert!(literal_arm_selected(old, new, "9+", &[props(10.0)], owner));
+    assert!(!literal_arm_selected(old, new, "9+", &[props(3.0)], owner));
+    assert!(!literal_arm_selected(
+        old,
+        new,
+        "9+",
+        &[props(100.0)],
+        owner
+    ));
+    // Every rendered owner must select the arm.
+    assert!(!literal_arm_selected(
+        old,
+        new,
+        "9+",
+        &[props(10.0), props(3.0)],
+        owner
+    ));
+    // A missing prop, a default value or a reassignment leaves it undecided.
+    assert!(!literal_arm_selected(
+        old,
+        new,
+        "9+",
+        &[Props::new()],
+        owner
+    ));
+    let defaulted = "function Badge({ n = 10 }: { n?: number }) {\n  return x;\n}";
+    assert!(!literal_arm_selected(
+        old,
+        new,
+        "9+",
+        &[props(10.0)],
+        defaulted
+    ));
+    let reassigned = "function Badge({ n }: { n: number }) {\n  n = n * 2;\n  return x;\n}";
+    assert!(!literal_arm_selected(
+        old,
+        new,
+        "9+",
+        &[props(10.0)],
+        reassigned
+    ));
+    // An opaque arm the props select on the other side may render the text.
+    let opaque_old = "  return <span>{n > 9 ? \"9+\" : String(n)}</span>;";
+    let opaque_new = "  return <span>{n > 9 ? \"10+\" : String(n)}</span>;";
+    assert!(literal_arm_selected(
+        opaque_old,
+        opaque_new,
+        "9+",
+        &[props(10.0)],
+        owner
+    ));
+    assert!(!literal_arm_selected(
+        opaque_old,
+        opaque_new,
+        "9+",
+        &[props(9.0)],
+        owner
+    ));
+    // `&&` renders nothing when false; a numeric zero would render "0".
+    let and_old = "  return <span>{n > 9 && \"9+\"}</span>;";
+    let and_new = "  return <span>{n > 9 && \"10+\"}</span>;";
+    assert!(literal_arm_selected(
+        and_old,
+        and_new,
+        "9+",
+        &[props(10.0)],
+        owner
+    ));
+    assert!(!literal_arm_selected(
+        "  return <span>{n && \"9+\"}</span>;",
+        "  return <span>{n && \"10+\"}</span>;",
+        "9+",
+        &[props(0.0)],
+        owner
+    ));
+    // A line inside a multi-line expression shows no condition to decide.
+    assert!(!literal_arm_selected(
+        "    ? \"9+\"",
+        "    ? \"10+\"",
+        "9+",
+        &[props(10.0)],
+        owner
+    ));
+    // Plain JSX text needs no condition.
+    assert!(literal_arm_selected(
+        "  return <button>Save</button>;",
+        "  return <button>Submit</button>;",
+        "Save",
+        &[Props::new()],
+        owner
+    ));
+}
+
+/// #18729 review 6280290294: another arm on the changed line renders the
+/// queried text while the test's props skip the changed arm. Each shape read
+/// `exposed` on 00382fed although a real vitest run passes on the old source,
+/// the new source and a mutant of the changed literal.
+#[test]
+fn another_arm_that_can_render_the_text_does_not_read_exposed() -> Result<(), String> {
+    for (old_line, new_line, n) in [
+        (
+            "  return <span>{n > 9 ? \"9+\" : n === 3 ? MAX : String(n)}</span>;",
+            "  return <span>{n > 9 ? \"10+\" : n === 3 ? MAX : String(n)}</span>;",
+            3,
+        ),
+        (
+            "  return <span>{n > 9 ? \"9+\" : n + \"+\"}</span>;",
+            "  return <span>{n > 9 ? \"10+\" : n + \"+\"}</span>;",
+            9,
+        ),
+        (
+            "  return <span>{n > 9 ? \"9+\" : label(n)}</span>;",
+            "  return <span>{n > 9 ? \"10+\" : label(n)}</span>;",
+            7,
+        ),
+    ] {
+        let badge = format!("export function Badge({{ n }}: {{ n: number }}) {{\n{new_line}\n}}\n");
+        let body = format!(
+            "  render(<Badge n={{{n}}} />);\n  expect(screen.getByText(\"9+\")).toBeInTheDocument();"
+        );
+        let finding = badge_finding_for(&badge, old_line, "\"10+\"", &rtl_test(&body))?;
+        assert_ne!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{new_line}: {finding:?}"
+        );
+    }
+    // The same helper-call line reads exposed when the props take the arm.
+    let badge = "export function Badge({ n }: { n: number }) {\n  return <span>{n > 9 ? \"10+\" : label(n)}</span>;\n}\n";
+    let body =
+        "  render(<Badge n={10} />);\n  expect(screen.getByText(\"9+\")).toBeInTheDocument();";
+    let finding = badge_finding_for(
+        badge,
+        "  return <span>{n > 9 ? \"9+\" : label(n)}</span>;",
+        "\"10+\"",
+        &rtl_test(body),
+    )?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
     Ok(())
 }
