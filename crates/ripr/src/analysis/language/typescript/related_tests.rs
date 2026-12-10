@@ -5570,7 +5570,13 @@ fn arm_is_direct_construction(initializer: &str, constructor_name: &str) -> bool
     let mut rest = initializer.trim_start();
     loop {
         if let Some(inner) = rest.strip_prefix('(') {
-            rest = inner.trim_start();
+            let inner = inner.trim_start();
+            // A parenthesized conditional or logical expression holds
+            // several arms (`(flag ? fake : new C())`); judge each of them.
+            if top_level_alternatives(inner).len() > 1 {
+                return initializer_is_direct_construction(inner, constructor_name);
+            }
+            rest = inner;
         } else if let Some(inner) = rest
             .strip_prefix("await")
             .filter(|inner| inner.starts_with(char::is_whitespace))
