@@ -11813,13 +11813,12 @@ fn classify_resolved_owner_once(
 
     let recommended = if let Some(limit) = &static_limit {
         // #17401: the limit's `repair_route` names analyzer work ("add
-        // import graph support"), which a user cannot do; the next step is
-        // the limit's own user-facing guidance. The route stays in the
-        // `missing` evidence for analyzer triage.
+        // import graph support"), which a user cannot do. The route stays in
+        // the `missing` evidence for analyzer triage.
         format!(
             "TypeScript preview advisory: static limit `{}`; {}; no actionable repair packet is emitted.",
             limit.kind.as_str(),
-            limit.kind.next_step().trim_end_matches('.')
+            typescript_static_limit_next_step(limit.kind)
         )
     } else {
         match &class {
@@ -15601,5 +15600,33 @@ fn module_entry_reach_summary(
     format!(
         "Related tests reach `{}` only through {scope} callers ({}); static evidence cannot confirm the changed behavior reaches their assertions. Add a test whose exact-value assertion depends on the changed behavior of `{}`.",
         owner.name, entries, owner.name
+    )
+}
+
+/// What a reader can do about a TypeScript static limit (#17401).
+///
+/// The TypeScript adapter raises `dynamic_dispatch`, `metaprogramming`,
+/// `decorator_indirection` and `missing_import_graph` from the changed
+/// production code, not from the tests, so no test change clears them; the
+/// shared `next_step()` text ("add a test that calls the owner directly")
+/// would send the reader to write a test that may already exist. Those kinds
+/// say so and point at a manual check, like the Rust analyzer-limit route in
+/// `output/next_step.rs`. A mocked module is settled by a test that runs the
+/// real implementation, so it keeps the shared guidance, as does any other
+/// kind.
+fn typescript_static_limit_next_step(kind: StaticLimitKind) -> String {
+    let cause = match kind {
+        StaticLimitKind::DynamicDispatch => "the changed code picks its call target at run time",
+        StaticLimitKind::Metaprogramming => {
+            "the changed code is reached through generated or reflective code (such as Proxy or Reflect)"
+        }
+        StaticLimitKind::DecoratorIndirection => "a decorator wraps the changed code",
+        StaticLimitKind::MissingImportGraph => {
+            "the changed code is reached through an import ripr does not follow"
+        }
+        _ => return kind.next_step().trim_end_matches('.').to_string(),
+    };
+    format!(
+        "a test change cannot clear this limit, because {cause}; check by hand that a test calls the changed owner and asserts on the changed result, and add one only if none does (the limit alone does not mean a test is missing)"
     )
 }

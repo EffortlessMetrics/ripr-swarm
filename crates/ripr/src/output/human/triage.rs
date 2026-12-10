@@ -527,7 +527,7 @@ pub(crate) fn render_human_triage(
                             .is_some_and(|finding| finding.static_limit_kind.is_some()) =>
                 {
                     out.push_str(
-                        "  Safe next action: preview-language evidence is advisory; a named analysis limit, not a missing field, keeps this finding from a repair packet; follow the Next step below by hand, then rerun `ripr check`\n",
+                        "  Safe next action: preview-language evidence is advisory; a named analysis limit, not a missing field, keeps this finding from a repair packet; follow the Next step below by hand (a rerun of `ripr check` can still show the limit)\n",
                     );
                 }
                 not_ready => match triage.selected {

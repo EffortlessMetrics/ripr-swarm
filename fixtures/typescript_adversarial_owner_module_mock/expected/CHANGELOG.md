@@ -748,3 +748,14 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — typescript_adversarial_owner_module_mock (47)
+
+Reason:
+RIPR-SPEC-0108: TypeScript production-side limit next step says a test change cannot clear it (#17401)
+
+Command:
+`cargo xtask goldens bless typescript_adversarial_owner_module_mock --reason "..."`
+
+Updated:
+- `expected/human.txt`

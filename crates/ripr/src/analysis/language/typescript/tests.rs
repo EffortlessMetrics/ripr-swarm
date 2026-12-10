@@ -416,11 +416,28 @@ fn assert_static_limit(finding: &Finding, kind: StaticLimitKind, expected_text: 
         finding.missing
     );
     let recommended = finding.recommended_next_step.as_deref().unwrap_or_default();
-    // #17401: the next step is the limit's user-facing guidance, never the
-    // analyzer's own repair route ("add ... support").
+    // #17401: the next step is user-facing guidance, never the analyzer's
+    // own repair route ("add ... support"). Limits raised from the changed
+    // production code say a test change cannot clear them instead of asking
+    // for a test that may already exist; a mocked module keeps the shared
+    // test-shaped guidance, which a test change can settle.
+    let production_side = matches!(
+        kind,
+        StaticLimitKind::DynamicDispatch
+            | StaticLimitKind::Metaprogramming
+            | StaticLimitKind::DecoratorIndirection
+            | StaticLimitKind::MissingImportGraph
+    );
+    let guidance_ok = if production_side {
+        recommended.contains("a test change cannot clear this limit")
+            && recommended.contains("the limit alone does not mean a test is missing")
+            && !recommended.contains(kind.next_step().trim_end_matches('.'))
+    } else {
+        recommended.contains(kind.next_step().trim_end_matches('.'))
+    };
     assert!(
         recommended.contains(expected_text)
-            && recommended.contains(kind.next_step().trim_end_matches('.'))
+            && guidance_ok
             && !recommended.contains("Repair route:"),
         "expected limitation-oriented next step for {expected_text:?}, got {recommended:?}"
     );

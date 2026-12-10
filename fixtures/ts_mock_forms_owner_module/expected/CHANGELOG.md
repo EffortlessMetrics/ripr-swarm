@@ -488,3 +488,14 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — ts_mock_forms_owner_module (41)
+
+Reason:
+RIPR-SPEC-0026: TypeScript production-side limit next step says a test change cannot clear it (#17401)
+
+Command:
+`cargo xtask goldens bless ts_mock_forms_owner_module --reason "..."`
+
+Updated:
+- `expected/human.txt`

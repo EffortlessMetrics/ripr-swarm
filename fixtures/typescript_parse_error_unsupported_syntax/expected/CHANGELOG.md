@@ -941,3 +941,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_parse_error_unsupported_syntax (46)
+
+Reason:
+RIPR-SPEC-0027: TypeScript production-side limit next step says a test change cannot clear it (#17401)
+
+Command:
+`cargo xtask goldens bless typescript_parse_error_unsupported_syntax --reason "..."`
+
+Updated:
+- `expected/human.txt`

@@ -12,7 +12,7 @@ Analysis outcome: findings below (analysis complete)
 
 Start here:
   State: preview language, advisory only
-  Safe next action: preview-language evidence is advisory; a named analysis limit, not a missing field, keeps this finding from a repair packet; follow the Next step below by hand, then rerun `ripr check`
+  Safe next action: preview-language evidence is advisory; a named analysis limit, not a missing field, keeps this finding from a repair packet; follow the Next step below by hand (a rerun of `ripr check` can still show the limit)
   File: src/cache.ts:2
   Language: typescript
   Language status: preview
@@ -23,9 +23,10 @@ Start here:
     Static evidence suggests the changed behavior is observed under an exact-value or
     exact-error-variant check
   Related test: tests/cache.test.ts:3 dispatchAction calls the named handler
-  Next step — TypeScript preview advisory: static limit `dynamic_dispatch`; Add a test that calls
-    the changed owner directly by its own name, not through a call whose target is chosen at
-    runtime, and assert on its result; no actionable repair packet is emitted
+  Next step — TypeScript preview advisory: static limit `dynamic_dispatch`; a test change cannot
+    clear this limit, because the changed code picks its call target at run time; check by hand that
+    a test calls the changed owner and asserts on the changed result, and add one only if none does
+    (the limit alone does not mean a test is missing); no actionable repair packet is emitted
   Evidence: reach yes · infection unknown · propagation unknown · observation yes · assertion yes
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related test(s) found for owner `dispatchAction`

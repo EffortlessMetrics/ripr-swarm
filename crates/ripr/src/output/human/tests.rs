@@ -4955,7 +4955,7 @@ fn preview_limited_safe_action_names_limitation_block_when_no_fields_missing() {
 
     assert!(rendered.contains("State: preview language, advisory only"));
     assert!(rendered.contains(
-        "  Safe next action: preview-language evidence is advisory; a named analysis limit, not a missing field, keeps this finding from a repair packet; follow the Next step below by hand, then rerun `ripr check`\n"
+        "  Safe next action: preview-language evidence is advisory; a named analysis limit, not a missing field, keeps this finding from a repair packet; follow the Next step below by hand (a rerun of `ripr check` can still show the limit)\n"
     ));
     assert!(!rendered.contains("complete the missing repair-packet fields before acting"));
     assert!(!rendered.contains("the repair packet is complete but remains advisory"));
