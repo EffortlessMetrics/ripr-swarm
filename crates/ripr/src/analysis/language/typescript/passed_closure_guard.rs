@@ -19,6 +19,8 @@
 //! follow the callee, so a same-file helper that always calls its argument
 //! (`each(xs, add)` below) or a bare imported iterator (`map(xs, f)` from
 //! lodash) still demotes; the finding says ripr did not establish the call.
+//! A computed or call-result callee (`fns[0](cb)`) has no name to show, so
+//! it answers nothing.
 //! `catch` and `then`'s rejection handler stay on the invoking list, so an
 //! edit in them keeps the earlier reading as before this rule.
 

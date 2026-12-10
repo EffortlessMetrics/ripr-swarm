@@ -524,10 +524,11 @@ text differs from disk, keep the ladder result. Rule 12 runs after rule 6
 and before the value-seam and dropped-term demotions, and removes credit
 only.
 
-Known limits (false gap, never false credit): the reader does not follow the
-callee, so a same-file helper that always calls its argument, a bare imported
-iterator (`map(xs, f)`) or a computed member callee (`xs["map"](f)`) still
-demotes.
+Known limits: the reader does not follow the callee, so a same-file helper
+that always calls its argument or a bare imported iterator (`map(xs, f)`)
+still demotes (a false gap, never false credit). A computed or call-result
+callee (`fns[0](cb)`, `getFn()(cb)`) has no name to show, so the rule does
+not apply and the ladder result stands.
 
 ### Decisions
 
