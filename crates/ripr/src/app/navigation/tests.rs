@@ -449,6 +449,7 @@ fn repair_route_refusal_advisory_names_state_and_recovery() {
     // A TypeScript/JavaScript preview finding names its packet state, not
     // a Rust seam it can never have.
     let preview = RepairRouteRefusal::PreviewPacketNotComplete {
+        missed_input: false,
         language: "TypeScript".to_string(),
         reason: "its repair packet is not complete".to_string(),
     }
@@ -464,6 +465,7 @@ fn repair_route_refusal_advisory_names_state_and_recovery() {
     // and points at Safe next action (what Python check prints), not Next step
     // or "no gap ID" (#17046).
     let py_preview = RepairRouteRefusal::PreviewPacketNotComplete {
+        missed_input: false,
         language: "Python".to_string(),
         reason: "analysis limit: code generated at run time".to_string(),
     }

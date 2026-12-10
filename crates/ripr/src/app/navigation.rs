@@ -408,6 +408,8 @@ pub(crate) enum RepairRouteRefusal {
     PreviewPacketNotComplete {
         language: String,
         reason: String,
+        /// The observed TypeScript calls skip the changed input.
+        missed_input: bool,
     },
     /// The finding's file belongs to a language adapter whose findings the
     /// seam inventory behind `ripr repair` cannot bind (#9102). The
@@ -553,18 +555,23 @@ impl RepairRouteRefusal {
                  no gap to start a repair from; follow the Next step above"
                     .to_string()
             }
-            Self::PreviewPacketNotComplete { language, reason } if language == "Python" => {
+            Self::PreviewPacketNotComplete {
+                language,
+                reason,
+                missed_input,
+            } => {
+                let action = if language == "Python" {
+                    "follow the Safe next action above"
+                } else if *missed_input {
+                    "add the missing input described in the Next step above"
+                } else {
+                    "add or strengthen the test by hand as the Next step above says"
+                };
                 format!(
                     "no repair start offered: ripr has no complete repair packet for this \
-                     {language} finding ({reason}); follow the Safe next action above, then rerun \
-                     `ripr check`"
+                     {language} finding ({reason}); {action}, then rerun `ripr check`"
                 )
             }
-            Self::PreviewPacketNotComplete { language, reason } => format!(
-                "no repair start offered: ripr has no complete repair packet for this {language} \
-                 finding ({reason}); add or strengthen the test by hand as the Next step above \
-                 says, then rerun `ripr check`"
-            ),
             Self::NoSeamInventory { language, file } => format!(
                 "no repair start offered: {}",
                 super::task_first::no_seam_inventory_reason_plain(language, file)

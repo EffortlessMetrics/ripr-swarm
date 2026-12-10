@@ -17,6 +17,52 @@ fn check_fixture(name: &str) -> Result<ripr::CheckOutput, String> {
     })
 }
 
+#[cfg(feature = "lang-typescript")]
+#[test]
+fn a_skipped_typescript_branch_names_the_missing_input_in_the_digest_and_card() -> Result<(), String>
+{
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/typescript_untaken_arm_reachable_unrevealed");
+    let check = |format: &str| -> Result<String, String> {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
+            .args(["check", "--root"])
+            .arg(fixture.join("input"))
+            .arg("--diff")
+            .arg(fixture.join("diff.patch"))
+            .args(["--mode", "fast", "--format", format])
+            .output()
+            .map_err(|error| error.to_string())?;
+        if !output.status.success() {
+            return Err(String::from_utf8_lossy(&output.stderr).into_owned());
+        }
+        String::from_utf8(output.stdout).map_err(|error| error.to_string())
+    };
+    let human = check("human")?;
+    assert!(
+        human.contains("Why unrevealed: No related test call enters `coupon === 'HALF'`"),
+        "{human}"
+    );
+    assert!(
+        human.contains("add a test input that exercises the changed behavior"),
+        "{human}"
+    );
+    assert!(
+        human.contains("add the missing input described in the Next step above")
+            && !human.contains("add or strengthen the test by hand"),
+        "{human}"
+    );
+    let json = check("json")?;
+    let value: serde_json::Value =
+        serde_json::from_str(&json).map_err(|error| error.to_string())?;
+    let card = &value["findings"][0]["typescript_preview_card"];
+    let shape = card["suggested_assertion_shape"]
+        .as_str()
+        .ok_or("missing TypeScript suggestion")?;
+    assert!(shape.contains("coupon === 'HALF'"), "{shape}");
+    assert_eq!(card["repair_packet_ready"], false);
+    Ok(())
+}
+
 #[test]
 fn producer_evidence_and_public_renderers_agree_about_reach() -> Result<(), String> {
     for (name, reach, class, relation, hint) in [

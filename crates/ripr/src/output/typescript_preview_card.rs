@@ -1,6 +1,6 @@
 use crate::domain::{
     ExposureClass, Finding, LanguageId, LanguageStatus, OracleKind, OracleStrength, ProbeFamily,
-    RelatedTest, STRONG_CHECK_UNTIED_NEXT_STEP, StaticLimitKind,
+    RelatedTest, STRONG_CHECK_UNTIED_NEXT_STEP, StageState, StaticLimitKind,
 };
 use crate::output::preview_actionability::{
     PreviewActionability, PreviewRawEvidenceRef, preview_actionability_for,
@@ -103,6 +103,19 @@ pub(crate) struct TypeScriptBunStableByteProofMode {
     pub(crate) mutation_execution: bool,
     pub(crate) miri_execution: bool,
     pub(crate) proof_claim: bool,
+}
+
+/// The adapter established that the observed inputs never exercise the edit.
+/// Its infection summary names the missed guard or default and the calls read.
+pub(crate) fn unactivated_typescript_input(finding: &Finding) -> Option<&str> {
+    let infect = &finding.ripr.infect;
+    (matches!(
+        finding.language,
+        Some(LanguageId::TypeScript | LanguageId::JavaScript)
+    ) && finding.class == ExposureClass::ReachableUnrevealed
+        && infect.state == StageState::No
+        && !infect.summary.is_empty())
+    .then_some(infect.summary.as_str())
 }
 
 pub(crate) fn typescript_preview_card(finding: &Finding) -> Option<TypeScriptPreviewCard> {
@@ -281,6 +294,10 @@ fn suggested_assertion_shape(
     if !static_limits.is_empty() {
         return "Resolve the named static limitation before selecting an assertion shape."
             .to_string();
+    }
+
+    if let Some(reason) = unactivated_typescript_input(finding) {
+        return format!("{reason} Add a test input that exercises the changed behavior.");
     }
 
     if finding.recommended_next_step.as_deref() == Some(crate::domain::TERNARY_COMPARISON_NEXT_STEP)
