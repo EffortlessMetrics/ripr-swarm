@@ -239,3 +239,19 @@ fn build_script_example_and_cross_package_path_attributes_reach_files() {
     // resolves to `xtask/src/nested.rs`.
     assert!(unreached.is_empty(), "{unreached:?}");
 }
+
+#[test]
+fn conditional_path_attribute_keeps_the_default_module_file_reached() {
+    let unreached = run(&[
+        (
+            "crates/demo/src/lib.rs",
+            "#[cfg_attr(feature = \"alt\", path = \"renamed.rs\")]\nmod foo;\n#[path = \"plain_target.rs\"]\nmod bar;\n",
+        ),
+        ("crates/demo/src/foo.rs", ""),
+        ("crates/demo/src/renamed.rs", ""),
+        ("crates/demo/src/plain_target.rs", ""),
+        // An unconditional `#[path]` replaces the default file.
+        ("crates/demo/src/bar.rs", ""),
+    ]);
+    assert_eq!(unreached, vec!["crates/demo/src/bar.rs".to_string()]);
+}

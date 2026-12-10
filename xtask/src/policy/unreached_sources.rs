@@ -96,6 +96,14 @@ fn join(dir: &str, rel: &str) -> String {
     parts.join("/")
 }
 
+/// Whether `attr` is a `cfg_attr(..)`, whose `path` applies only conditionally.
+fn is_cfg_attr(attr: &ast::Attr) -> bool {
+    attr.syntax()
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .any(|token| token.text() == "cfg_attr")
+}
+
 /// Every string given to `path = ".."`, directly or inside `cfg_attr(..)`.
 fn attr_paths(attr: &ast::Attr) -> Vec<String> {
     let tokens: Vec<_> = attr
@@ -104,7 +112,7 @@ fn attr_paths(attr: &ast::Attr) -> Vec<String> {
         .filter_map(|element| element.into_token())
         .filter(|token| !token.kind().is_trivia())
         .collect();
-    let is_cfg_attr = tokens.iter().any(|t| t.text() == "cfg_attr");
+    let is_cfg_attr = is_cfg_attr(attr);
     let mut paths = Vec::new();
     for (index, token) in tokens.iter().enumerate() {
         if token.kind() != SyntaxKind::IDENT || token.text() != "path" {
@@ -171,15 +179,24 @@ fn declared_children(path: &str, mod_rs_like: bool, source: &str) -> Vec<(String
         inline.reverse();
         let nested = !inline.is_empty();
         let inline_dir = join(&base_dir, &inline.join("/"));
-        let explicit: Vec<String> = module.attrs().flat_map(|attr| attr_paths(&attr)).collect();
-        if explicit.is_empty() {
+        let mut explicit = Vec::new();
+        let mut unconditional_path = false;
+        for attr in module.attrs() {
+            let paths = attr_paths(&attr);
+            if !paths.is_empty() && !is_cfg_attr(&attr) {
+                unconditional_path = true;
+            }
+            explicit.extend(paths);
+        }
+        // A `cfg_attr` path applies only when its predicate holds; otherwise
+        // the default file compiles, so both stay reachable.
+        if !unconditional_path {
             children.push((join(&inline_dir, &format!("{name}.rs")), false));
             children.push((join(&inline_dir, &format!("{name}/mod.rs")), true));
-        } else {
-            let dir = if nested { &inline_dir } else { &file_dir };
-            for rel in explicit {
-                children.push((join(dir, &rel), true));
-            }
+        }
+        let dir = if nested { &inline_dir } else { &file_dir };
+        for rel in explicit {
+            children.push((join(dir, &rel), true));
         }
     }
     for call in tree.syntax().descendants().filter_map(ast::MacroCall::cast) {
