@@ -139,7 +139,8 @@ fn findings_create_one_comment_on_the_pull_request() -> Result<(), String> {
     let body = request.payload["body"].as_str().ok_or("body")?;
     assert!(body.starts_with(SUMMARY_MARKER));
     assert!(body.contains("| `src/lib.rs:2` |"));
-    assert!(body.contains("`5 (equality boundary)`"));
+    // #17807: the third cell is prose (what the tests may miss), not code.
+    assert!(body.contains("| 5 (equality boundary) |"), "{body}");
     assert!(body.contains("ripr agent repair"));
     assert!(body.contains(&format!("]({RUN})")));
     assert!(body.contains("`abcdef0`"));
