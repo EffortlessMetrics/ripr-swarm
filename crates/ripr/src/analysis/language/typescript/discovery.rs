@@ -203,7 +203,7 @@ fn is_candidate_workspace_source(path: &Path) -> bool {
     TypeScriptAdapter.accepts_path(path) && !is_detectable_generated_typescript_path(path)
 }
 
-/// Iterative workspace walk over an explicit work stack.
+/// Iterative workspace walk without changed-directory preferences.
 ///
 /// Recursion was replaced by a loop so pathologically deep directory trees
 /// cannot overflow the call stack (a hard abort). Only candidate TS/JS source
@@ -218,6 +218,29 @@ pub(crate) fn visit_workspace_with_handwritten(
     handwritten: &[String],
     excluded_file_patterns: &[String],
 ) -> WorkspaceScan {
+    visit_workspace_with_changed_paths(root, max_entries, handwritten, excluded_file_patterns, &[])
+}
+
+/// Prefer ancestors of changed files, then immediate child directories of their
+/// containing directories. No preference allows additional entries past a cap.
+pub(crate) fn visit_workspace_with_changed_paths(
+    root: &Path,
+    max_entries: usize,
+    handwritten: &[String],
+    excluded_file_patterns: &[String],
+    changed_paths: &[&Path],
+) -> WorkspaceScan {
+    // Only reorder directories admitted by the ordinary walk. Opening a
+    // changed path directly could bypass a pruned directory or follow a link.
+    let changed_parents: std::collections::HashSet<&Path> = changed_paths
+        .iter()
+        .filter_map(|path| path.parent())
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .collect();
+    let ancestors: std::collections::HashSet<&Path> = changed_parents
+        .iter()
+        .flat_map(|parent| parent.ancestors())
+        .collect();
     let max_total_entries = ts_workspace_entry_backstop(max_entries);
     let mut out = Vec::new();
     let mut candidates = 0usize;
@@ -225,14 +248,27 @@ pub(crate) fn visit_workspace_with_handwritten(
     let mut truncated = false;
     let mut skipped_links = 0usize;
     let mut alias_links: Vec<PathBuf> = Vec::new();
-    let mut stack: Vec<PathBuf> = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
+    // Descending path components reproduce sorted-name LIFO DFS within each
+    // priority. An unrelated sibling under a changed ancestor therefore keeps
+    // its old position relative to unrelated subtrees elsewhere in the tree.
+    #[derive(Eq, Ord, PartialEq, PartialOrd)]
+    enum DirectoryPriority {
+        Ordinary,
+        Adjacent,
+        ChangedAncestor,
+    }
+    let mut pending =
+        std::collections::BinaryHeap::from([(DirectoryPriority::Ordinary, root.to_path_buf())]);
+    while let Some((_, dir)) = pending.pop() {
+        // A direct child of the containing directory can hold adjacent tests or
+        // modules. Visit those children after all changed paths, one level only.
+        let is_changed_parent = dir
+            .strip_prefix(root)
+            .is_ok_and(|p| changed_parents.contains(p));
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
         };
-        // Sorted names make DFS LIFO visit later names first (`src` before
-        // `docs`), so a tiny operator cap still indexes the source file
-        // before the docs tree trips the total-entry backstop.
+        // Files within a directory retain their sorted-name order.
         // Enumeration is bounded before sorting: at most one entry past the
         // remaining backstop budget is collected, so one huge directory
         // cannot exhaust memory before the backstop reports truncation.
@@ -301,7 +337,14 @@ pub(crate) fn visit_workspace_with_handwritten(
                 {
                     continue;
                 }
-                stack.push(path);
+                let priority = if ancestors.contains(relative) {
+                    DirectoryPriority::ChangedAncestor
+                } else if is_changed_parent {
+                    DirectoryPriority::Adjacent
+                } else {
+                    DirectoryPriority::Ordinary
+                };
+                pending.push((priority, path));
             } else if file_type.is_file() && is_candidate_workspace_source(&path) {
                 candidates += 1;
                 if candidates > max_entries {
@@ -346,7 +389,6 @@ pub(crate) fn visit_workspace_with_handwritten(
             }
         }
         if stop {
-            stack.clear();
             break;
         }
     }
