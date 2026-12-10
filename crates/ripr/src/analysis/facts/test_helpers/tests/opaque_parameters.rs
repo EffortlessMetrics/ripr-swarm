@@ -145,4 +145,43 @@ fn names_fed_by_calls_follow_lets_loops_matches_and_assignments() {
         ),
         Some(vec!["f".to_string(), "m".to_string()])
     );
+    assert_eq!(
+        fed(
+            "fn h(f: fn() -> u8) { let mut s = Vec::new(); let mut t = Vec::new(); s.push(f()); Vec::push(&mut t, f()); let mut w = String::new(); write!(w, \"{}\", f()); }"
+        ),
+        Some(vec![
+            "f".to_string(),
+            "s".to_string(),
+            "t".to_string(),
+            "w".to_string()
+        ])
+    );
+}
+
+#[test]
+fn a_receiver_handed_a_parameter_fed_value_is_tainted() -> Result<(), Box<dyn Error>> {
+    // Second review of #18633: a method call stores the opaque value in its
+    // receiver, which the assertion then compares with the owner.
+    let cases = [
+        "let mut s = Vec::new();\n        s.push(f(&value, input));\n        assert_eq!(s[0], Flags::contains(&value, input));",
+        "let mut s = std::collections::BTreeMap::new();\n        s.insert(0, f(&value, input));\n        assert_eq!(s[&0], Flags::contains(&value, input));",
+        "let s = std::cell::Cell::new(false);\n        s.set(f(&value, input));\n        assert_eq!(s.get(), Flags::contains(&value, input));",
+        "let mut s = Vec::new();\n        s.extend([f(&value, input)]);\n        assert_eq!(s[0], Flags::contains(&value, input));",
+    ];
+    for body in cases {
+        let helper = format!(
+            "    fn run(value: F, input: F, f: impl Fn(&F, F) -> bool) {{\n        {body}\n    }}\n"
+        );
+        let index = index_for(&flags_source(
+            "        run(F(3), F(1), F::contains);\n",
+            &helper,
+        ))?;
+        let test = test_named(&index, "cases")?;
+        assert!(
+            test.assertions.is_empty(),
+            "{body}: {:?}",
+            assertion_texts(test)
+        );
+    }
+    Ok(())
 }

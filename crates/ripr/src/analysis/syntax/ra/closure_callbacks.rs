@@ -183,8 +183,12 @@ pub(crate) fn opaque_callable_param_names(function_text: &str) -> Option<BTreeSe
 /// the `called` names produced (#9478): the `called` names themselves, then,
 /// to a fixed point, every identifier bound by a `let`, `for`, `if let` /
 /// `while let` or `match` whose scrutinee, initializer or iterable mentions a
-/// tainted name, every name assigned (`x = ..`, `x += ..`) from one, and every
-/// name a `called` call borrows mutably (`f(&mut s)`). A shared borrow
+/// tainted name, every name assigned (`x = ..`, `x += ..`) from one, every
+/// name a `called` call borrows mutably (`f(&mut s)`), and, for any call or
+/// method call whose arguments mention a tainted name, its `&mut` arguments
+/// and the method's receiver (`s.push(f(v))`, `m.insert(k, f(v))`), and the
+/// first operand of `write!`/`writeln!`. Other macros (assertions,
+/// formatting) are read as not writing. A shared borrow
 /// (`f(&value)`) is not tainted: a write through interior mutability is a
 /// documented residual. An
 /// assertion that mentions any of them may compare what an opaque parameter
@@ -252,25 +256,43 @@ pub(crate) fn names_fed_by_calls(
                         .collect();
                 }
             } else if let Some(call) = ast::CallExpr::cast(node.clone())
-                && single_segment_callee(&call).is_some_and(|name| called.contains(&name))
                 && let Some(arguments) = call.arg_list()
+                && (single_segment_callee(&call).is_some_and(|name| called.contains(&name))
+                    || mentions_tainted(arguments.syntax(), &tainted))
             {
-                // `f(&mut s)` may write anything into `s`.
-                fed = arguments
-                    .args()
-                    .filter_map(|argument| match argument {
-                        ast::Expr::RefExpr(borrow) if borrow.mut_token().is_some() => Some(borrow),
-                        _ => None,
+                // `f(&mut s)` may write anything into `s`, and so may any
+                // call handed a tainted value beside a `&mut` borrow
+                // (`Vec::push(&mut s, f(v))`).
+                fed = mut_borrowed_names(&arguments);
+            } else if let Some(call) = ast::MethodCallExpr::cast(node.clone())
+                && let Some(arguments) = call.arg_list()
+                && mentions_tainted(arguments.syntax(), &tainted)
+            {
+                // `s.push(f(v))`, `m.insert(k, f(v))`, `c.set(f(v))`: the
+                // receiver may now hold the value.
+                fed = mut_borrowed_names(&arguments);
+                if let Some(receiver) = call.receiver() {
+                    fed.extend(identifier_texts(receiver.syntax()));
+                }
+            } else if let Some(call) = ast::MacroCall::cast(node.clone())
+                && call
+                    .path()
+                    .and_then(|path| path.segment())
+                    .is_some_and(|segment| {
+                        segment.syntax().text() == "write" || segment.syntax().text() == "writeln"
                     })
-                    .flat_map(|borrow| {
-                        borrow
-                            .syntax()
-                            .descendants_with_tokens()
-                            .filter_map(|element| element.into_token())
-                            .filter(|token| token.kind() == ra_ap_syntax::SyntaxKind::IDENT)
-                            .map(|token| token.text().to_string())
-                            .collect::<Vec<_>>()
-                    })
+                && let Some(tree) = call.token_tree()
+                && mentions_tainted(tree.syntax(), &tainted)
+            {
+                // `write!(s, "{}", f(v))` writes into its first operand.
+                fed = tree
+                    .syntax()
+                    .descendants_with_tokens()
+                    .filter_map(|element| element.into_token())
+                    .skip_while(|token| token.kind() == ra_ap_syntax::SyntaxKind::L_PAREN)
+                    .take_while(|token| token.kind() != ra_ap_syntax::SyntaxKind::COMMA)
+                    .filter(|token| token.kind() == ra_ap_syntax::SyntaxKind::IDENT)
+                    .map(|token| token.text().to_string())
                     .collect();
             } else if let Some(binary) = ast::BinExpr::cast(node.clone())
                 && matches!(binary.op_kind(), Some(ast::BinaryOp::Assignment { .. }))
@@ -291,6 +313,27 @@ pub(crate) fn names_fed_by_calls(
             return Some(tainted);
         }
     }
+}
+
+/// Identifier texts under `node`.
+fn identifier_texts(node: &ra_ap_syntax::SyntaxNode) -> Vec<String> {
+    node.descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|token| token.kind() == ra_ap_syntax::SyntaxKind::IDENT)
+        .map(|token| token.text().to_string())
+        .collect()
+}
+
+/// Identifiers under the `&mut` arguments of `arguments`.
+fn mut_borrowed_names(arguments: &ast::ArgList) -> Vec<String> {
+    arguments
+        .args()
+        .filter_map(|argument| match argument {
+            ast::Expr::RefExpr(borrow) if borrow.mut_token().is_some() => Some(borrow),
+            _ => None,
+        })
+        .flat_map(|borrow| identifier_texts(borrow.syntax()))
+        .collect()
 }
 
 /// Whether the free function in `function_text` never names its parameter at

@@ -2865,7 +2865,11 @@ inherent(&value, *input))` and `let got = f(v); assert_eq!(got, want)` are
 not. Any name a parameter call may have fed is tainted to a fixed point: the
 bindings of a `let`, `for`, `if let`/`while let` or `match` whose initializer,
 iterable or scrutinee mentions a tainted name, names assigned from one, and
-names the call borrows mutably (`f(&mut s)`). An assertion mentioning a
+names the call borrows mutably (`f(&mut s)`); and, for any call or method
+call whose arguments mention a tainted name, its `&mut` arguments and the
+method's receiver (`s.push(f(v))`, `m.insert(k, f(v))`, `c.set(f(v))`,
+`s.extend([f(v)])`), plus the first operand of `write!`/`writeln!`. An
+assertion mentioning a
 tainted name is not lent, so `let got = f(v); assert_eq!(got, owner(v))`,
 a self-comparison when the test passes the owner as `f`, earns nothing. A
 write through interior mutability behind a shared borrow (`f(&value)`) is a
@@ -3785,7 +3789,8 @@ assertions. This repair shares the existing callback without that larger migrati
 - Opaque parameter calls (#9478): the controls in
   `crates/ripr/src/analysis/facts/test_helpers/tests/opaque_parameters.rs`
   (bitflags-shaped positive; call-making closure, assertion on a parameter
-  result, parameter-fed self-comparison, mutably borrowed argument and called
+  result, parameter-fed self-comparison, mutably borrowed argument,
+  receiver-stored value and called
   non-parameter binding negatives; the parameter-name and taint readers).
 
 - Forwarded closure callbacks (#9981 forwarding residual):

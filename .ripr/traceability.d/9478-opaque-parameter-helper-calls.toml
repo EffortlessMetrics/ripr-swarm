@@ -10,6 +10,7 @@ tests = [
   "crates/ripr/src/analysis/facts/test_helpers/tests/opaque_parameters.rs::assertion_comparing_a_parameter_fed_binding_with_the_owner_is_not_lent",
   "crates/ripr/src/analysis/facts/test_helpers/tests/opaque_parameters.rs::assertion_reading_a_mutably_borrowed_argument_is_not_lent",
   "crates/ripr/src/analysis/facts/test_helpers/tests/opaque_parameters.rs::names_fed_by_calls_follow_lets_loops_matches_and_assignments",
+  "crates/ripr/src/analysis/facts/test_helpers/tests/opaque_parameters.rs::a_receiver_handed_a_parameter_fed_value_is_tainted",
 ]
 code = [
   "crates/ripr/src/analysis/facts/test_helpers.rs",
