@@ -55,6 +55,18 @@ extracted directory to your permanent PATH — for example move `ripr` to
 `~/.local/bin/` (adding it to PATH in your shell profile if needed) on Linux or
 macOS, or add the directory under Settings → Environment Variables on Windows.
 
+`ripr` writes UTF-8, and its reports use characters such as `—` and `·`.
+Printed straight to a Windows console they display correctly. When you pipe or
+redirect `ripr` in PowerShell (`ripr check | Select-String gap`,
+`ripr check > report.txt`), PowerShell decodes the output through the console
+code page instead, so those characters appear as `ΓÇö` and `┬╖`. Run this once
+in the session first (Windows PowerShell 5.1, and PowerShell 7 unless Windows
+uses UTF-8 as its system code page):
+
+```powershell
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+```
+
 The macOS archives are not signed or notarized. A `curl` and `tar` download like
 the one above normally carries no quarantine attribute, so `./ripr` runs
 without a prompt. A browser, AirDrop or mail download of the archive is
@@ -242,7 +254,12 @@ and `ripr context` print the same `ripr progress:` lines on stderr and accept
 json`, `sarif`, `badge-*`, `agent`) or `ripr context` and a stderr that is not a
 terminal, progress is off by default (set `RIPR_PROGRESS=1` to restore it);
 `RIPR_QUIET` and `--quiet` silence it everywhere, including `ripr repair` and
-`ripr continue`. Stdout is the output contract, so for machine capture (for
+`ripr continue`. On a terminal the progress row redraws in place. With
+`TERM=dumb`, or when `CI` or `TF_BUILD` is set to anything but empty, `0` or
+`false`, a terminal is treated like a pipe: progress is written as plain lines,
+so a CI job that runs `ripr` under a pseudo-terminal logs readable lines, and a
+machine format there is quiet unless `RIPR_PROGRESS=1` is set.
+Stdout is the output contract, so for machine capture (for
 example the JSON from `context`) keep stderr separate rather than `2>&1`.
 
 **Glossary** for the terms above:
@@ -554,9 +571,9 @@ beside the workflow. Its `[languages] enabled` list starts at `["rust"]` and
 adds `python` or `typescript` when `init` detects that project (for example
 `enabled = ["rust", "python"]`). Once the file exists that list is
 authoritative: a preview language it does not name is no longer auto-enabled.
-Add a language you start using later. Marker-based detection applies only
-when no `ripr.toml` exists: a file without an `enabled` list analyzes Rust
-alone. On a PR, read the summary comment it posts on the
+Add a language you start using later. Marker-based detection applies
+whenever no `enabled` list is set, so a `ripr.toml` that only tunes other
+settings keeps the detected languages. On a PR, read the summary comment it posts on the
 conversation (one comment, updated on every push; same-repository PRs only), then the job summary
 and the linked artifacts for the evidence and suggested test.
 The generated workflow is non-blocking by default; a policy gate is a separate,
