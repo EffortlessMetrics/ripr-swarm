@@ -651,3 +651,94 @@ fn index_recompute_compatibility_records_named_limitation() -> Result<(), String
     );
     Ok(())
 }
+
+/// Committed shape of an in-progress producer checkpoint, with observed
+/// times and run identity normalized. The xtask wrapper's hard-timeout
+/// test replays this file as the sidecar a killed producer left behind.
+const IN_PROGRESS_CHECKPOINT: &str =
+    include_str!("../../../tests/data/review_comments_in_progress_receipt.json");
+
+/// #1604 review: a producer killed before its cooperative timeout handler
+/// runs never reaches `close_phase`. Each in-progress checkpoint therefore
+/// carries the open phase and step as `completed: false` rows, measured
+/// through a recorded instant, without closing them in memory.
+#[test]
+fn in_progress_checkpoint_persists_the_open_phase_and_step() -> Result<(), String> {
+    let dir = tempfile::tempdir().map_err(|err| format!("create temp dir failed: {err}"))?;
+    let path = dir.path().join("run-receipt.json");
+    let read = |path: &Path| -> Result<Value, String> {
+        let text = fs::read_to_string(path).map_err(|err| format!("read receipt: {err}"))?;
+        serde_json::from_str(&text).map_err(|err| format!("parse receipt: {err}"))
+    };
+    let unix_ms = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|since| u64::try_from(since.as_millis()).unwrap_or(u64::MAX))
+            .map_err(|err| err.to_string())
+    };
+    let mut receipt = sample_receipt();
+    receipt.phase("input_validation", "language_facts");
+    receipt.step("corpus_admission");
+    receipt.step("owner_attribution");
+    let before = unix_ms()?;
+    std::thread::sleep(Duration::from_millis(3));
+    receipt.write_atomic(&path)?;
+    let after = unix_ms()?;
+
+    let mut written = read(&path)?;
+    assert_eq!(written["status"], "in_progress");
+    let open = &written["phase_timings"][1];
+    assert!(open["elapsed_ms"].as_u64().is_some_and(|ms| ms >= 3));
+    assert!(
+        open["steps"][1]["elapsed_ms"]
+            .as_u64()
+            .is_some_and(|ms| ms >= 3)
+    );
+    let measured = written["phase_timings_measured_through_unix_ms"]
+        .as_u64()
+        .ok_or("in-progress checkpoint must record its measured-through instant")?;
+    assert!((before..=after).contains(&measured), "{measured}");
+    // The snapshot did not close the phase: the run still owns it.
+    assert_eq!(receipt.phase_timings.len(), 1);
+
+    for (field, value) in [
+        ("root_identity", Value::from("<root>")),
+        ("base_sha", Value::from("<base>")),
+        ("head_sha", Value::from("<head>")),
+        ("reusable_cache_identity", Value::from("<cache>")),
+        ("phase_timings_measured_through_unix_ms", Value::from(0)),
+    ] {
+        written[field] = value;
+    }
+    if let Some(rows) = written["phase_timings"].as_array_mut() {
+        for row in rows {
+            row["elapsed_ms"] = 0.into();
+            if let Some(steps) = row["steps"].as_array_mut() {
+                for step in steps {
+                    step["elapsed_ms"] = 0.into();
+                }
+            }
+        }
+    }
+    let committed: Value = serde_json::from_str(IN_PROGRESS_CHECKPOINT)
+        .map_err(|err| format!("parse committed checkpoint: {err}"))?;
+    assert_eq!(
+        written,
+        committed,
+        "regenerate tests/data/review_comments_in_progress_receipt.json from:\n{}",
+        serde_json::to_string_pretty(&written).unwrap_or_default()
+    );
+
+    // A terminal receipt closes the same phase once and drops the instant.
+    receipt.limited_timeout("language_facts");
+    receipt.write_atomic(&path)?;
+    let terminal = read(&path)?;
+    assert_eq!(terminal["phase_timings"].as_array().map(Vec::len), Some(2));
+    assert_eq!(terminal["phase_timings"][1]["completed"], false);
+    assert!(
+        terminal
+            .get("phase_timings_measured_through_unix_ms")
+            .is_none()
+    );
+    Ok(())
+}

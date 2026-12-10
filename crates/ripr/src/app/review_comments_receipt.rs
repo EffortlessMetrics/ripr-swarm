@@ -103,6 +103,7 @@ impl ReviewCommentsReceiptRun {
                 active_step: None,
                 canonical_analysis_evaluated_seams: None,
                 phase_timings: Vec::new(),
+                phase_timings_measured_through_unix_ms: None,
                 completed_artifacts: Vec::new(),
                 missing_artifacts: expected_artifacts.to_vec(),
                 reusable_cache_identity,
@@ -123,11 +124,7 @@ impl ReviewCommentsReceiptRun {
             self.step_started = None;
             return;
         };
-        let elapsed_ms = self
-            .step_started
-            .take()
-            .map(|started| u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX))
-            .unwrap_or(0);
+        let elapsed_ms = self.step_started.take().map(elapsed_ms).unwrap_or(0);
         self.current_steps.push(ReviewCommentsStepTiming {
             step,
             elapsed_ms,
@@ -140,11 +137,9 @@ impl ReviewCommentsReceiptRun {
             return;
         }
         self.close_step(completed);
-        let elapsed_ms =
-            u64::try_from(self.phase_started.elapsed().as_millis()).unwrap_or(u64::MAX);
         self.receipt.phase_timings.push(ReviewCommentsPhaseTiming {
             phase: phase.to_string(),
-            elapsed_ms,
+            elapsed_ms: elapsed_ms(self.phase_started),
             completed,
             steps: std::mem::take(&mut self.current_steps),
         });
@@ -331,6 +326,40 @@ impl ReviewCommentsReceiptRun {
         self.receipt.non_claims.push("no all-clear".to_string());
     }
 
+    /// The receipt as written now. An `in_progress` checkpoint also carries
+    /// the open phase and step as `completed: false` rows measured through
+    /// this instant (#1604 review): a producer killed before its cooperative
+    /// timeout handler runs never reaches `close_phase`, so without them the
+    /// last sidecar could not say where the remaining budget went.
+    fn checkpoint(&self) -> ReviewCommentsRunReceipt {
+        let mut snapshot = self.receipt.clone();
+        if snapshot.status != "in_progress" || !self.phase_open {
+            return snapshot;
+        }
+        let Some(phase) = snapshot.active_phase.clone() else {
+            return snapshot;
+        };
+        let mut steps = self.current_steps.clone();
+        if let (Some(step), Some(started)) = (&self.current_step, self.step_started) {
+            steps.push(ReviewCommentsStepTiming {
+                step: step.clone(),
+                elapsed_ms: elapsed_ms(started),
+                completed: false,
+            });
+        }
+        snapshot.phase_timings.push(ReviewCommentsPhaseTiming {
+            phase,
+            elapsed_ms: elapsed_ms(self.phase_started),
+            completed: false,
+            steps,
+        });
+        snapshot.phase_timings_measured_through_unix_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .map(|since| u64::try_from(since.as_millis()).unwrap_or(u64::MAX));
+        snapshot
+    }
+
     pub(crate) fn write_atomic(&mut self, path: &Path) -> Result<(), String> {
         let parent = path
             .parent()
@@ -342,7 +371,7 @@ impl ReviewCommentsReceiptRun {
             .map_err(|err| format!("review-comments receipt output refused: {err}; check that the path exists and is writable, then rerun"))?;
 
         let temp_path = atomic_temp_path(path);
-        let mut committed = self.receipt.clone();
+        let mut committed = self.checkpoint();
         committed.atomic_write_status = "committed";
         let json = serde_json::to_vec_pretty(&committed)
             .map_err(|err| format!("serialize review-comments receipt failed: {err}; this is a ripr bug, report it with the command you ran"))?;
@@ -384,6 +413,10 @@ impl ReviewCommentsReceiptRun {
     pub(crate) fn path_for_output(output: &Path) -> PathBuf {
         output.with_file_name("run-receipt.json")
     }
+}
+
+fn elapsed_ms(started: Instant) -> u64 {
+    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
 fn canonical_root_identity(root: &Path) -> String {

@@ -891,6 +891,7 @@ fn remove_stale_review_artifacts(repo: &Path) -> Result<(), String> {
 fn guidance_receipt(mut receipt: Value) -> Value {
     if let Some(fields) = receipt.as_object_mut() {
         fields.remove("phase_timings");
+        fields.remove("phase_timings_measured_through_unix_ms");
     }
     receipt
 }
@@ -1919,6 +1920,55 @@ mod tests {
                 }
                 _ => assert!(sidecar.get("phase_timings").is_none(), "{case}: sidecar"),
             }
+        }
+        fs::remove_dir_all(&repo).map_err(|err| format!("cleanup {}: {err}", repo.display()))
+    }
+
+    /// #1604 review: a producer killed before its cooperative timeout
+    /// handler runs leaves its last in-progress checkpoint, never a closed
+    /// row. The replayed checkpoint is the producer's own committed shape
+    /// (pinned by ripr's `in_progress_checkpoint_persists_the_open_phase_and_step`).
+    /// The wrapper relabels it as a timeout and keeps the open phase row and
+    /// its measured-through instant; the guidance packet carries neither.
+    #[test]
+    fn wrapper_timeout_keeps_a_killed_producers_open_phase_checkpoint() -> Result<(), String> {
+        let (repo, options) = prepared_review_repo("ripr-review-comments-killed-checkpoint")?;
+        let mut checkpoint: Value = serde_json::from_str(include_str!(
+            "../../../crates/ripr/tests/data/review_comments_in_progress_receipt.json"
+        ))
+        .map_err(|err| format!("parse producer checkpoint: {err}"))?;
+        checkpoint["phase_timings"][1]["elapsed_ms"] = 41.into();
+        checkpoint["phase_timings"][1]["steps"][1]["elapsed_ms"] = 17.into();
+        checkpoint["phase_timings_measured_through_unix_ms"] = 1_765_400_000_000_u64.into();
+        let expected = checkpoint.clone();
+        write_review_comments_with_runner(&repo, &options, |repo, options| {
+            let packet = valid_packet_for_repo(repo, options);
+            let mut sidecar = checkpoint;
+            for field in ["base_sha", "head_sha", "reusable_cache_identity"] {
+                sidecar[field] = packet["run_receipt"][field].clone();
+            }
+            let root = PathBuf::from(command_root_arg(repo, &options.root));
+            sidecar["root_identity"] = canonical_root_identity(&root).into();
+            write_receipt_file(repo, &sidecar)?;
+            Err::<(), _>(ReviewCommentsRunError::timed_out(
+                "ripr review-comments timed out after 1 seconds".into(),
+            ))
+        })?;
+        check_review_comments(&repo, &options)?;
+        let text = fs::read_to_string(repo.join(REVIEW_COMMENTS_RECEIPT))
+            .map_err(|err| format!("read receipt: {err}"))?;
+        let sidecar: Value = serde_json::from_str(&text).map_err(|err| err.to_string())?;
+        assert_eq!(sidecar["status"], "limited_timeout");
+        assert_eq!(sidecar["active_phase"], expected["active_phase"]);
+        assert_eq!(sidecar["phase_timings"], expected["phase_timings"]);
+        assert_eq!(sidecar["phase_timings"][1]["completed"], false);
+        assert_eq!(
+            sidecar["phase_timings_measured_through_unix_ms"],
+            expected["phase_timings_measured_through_unix_ms"]
+        );
+        let packet = read_packet(&repo)?;
+        for field in ["phase_timings", "phase_timings_measured_through_unix_ms"] {
+            assert!(packet["run_receipt"].get(field).is_none(), "{field}");
         }
         fs::remove_dir_all(&repo).map_err(|err| format!("cleanup {}: {err}", repo.display()))
     }

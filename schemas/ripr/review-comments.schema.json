@@ -842,6 +842,10 @@
             }
           }
         },
+        "phase_timings_measured_through_unix_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
         "completed_artifacts": {
           "type": "array",
           "items": {

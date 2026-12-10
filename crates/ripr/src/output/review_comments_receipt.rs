@@ -102,6 +102,13 @@ pub(crate) struct ReviewCommentsRunReceipt<S = &'static str> {
     /// reproducible), so a reader accepts its absence.
     #[serde(default)]
     pub(crate) phase_timings: Vec<ReviewCommentsPhaseTiming>,
+    /// Unix time in milliseconds through which an `in_progress` checkpoint
+    /// measured `phase_timings` (#1604). Its last row is the phase still
+    /// running at that instant (`completed: false`). If the producer is
+    /// killed before it closes that phase, wall time after this instant is
+    /// unattributed. Absent from terminal receipts, whose rows are closed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) phase_timings_measured_through_unix_ms: Option<u64>,
     pub(crate) completed_artifacts: Vec<String>,
     pub(crate) missing_artifacts: Vec<String>,
     pub(crate) reusable_cache_identity: String,
@@ -163,6 +170,7 @@ pub(crate) fn attach_to_json(
     // Elapsed time is observed, not reproducible; keep it in the separately
     // written run-receipt.json and preserve the deterministic guidance bytes.
     receipt_fields.remove("phase_timings");
+    receipt_fields.remove("phase_timings_measured_through_unix_ms");
     object.insert("run_receipt".to_string(), Value::Object(receipt_fields));
     serde_json::to_string_pretty(&value)
         .map_err(|err| format!("render review-comments JSON with receipt failed: {err}; this is a ripr bug, report it with the command you ran"))
