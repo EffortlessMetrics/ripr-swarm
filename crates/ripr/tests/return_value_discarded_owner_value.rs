@@ -244,6 +244,22 @@ fn a_shared_type_name_on_the_owner_value_stays_exposed() -> Result<(), String> {
     Ok(())
 }
 
+#[test]
+fn an_update_base_that_computes_a_kept_field_keeps_its_return_value_credit() -> Result<(), String> {
+    // #18879 review: the outer update overrides `lift`, but its base copies
+    // the owner's `lift` into `x`, which the assertion reads. The base is not
+    // cut. The `field_construction` finding reads `weakly_exposed` here on
+    // main already, for a reason this rule does not own.
+    let body = "let p = origin_shift(3);\n        assert_eq!(Point { lift: 0, ..Point { x: p.lift, ..p } }.x, 1);";
+    let [_, return_value] = struct_update_findings(body)?;
+    match classification(&return_value) {
+        "exposed" => Ok(()),
+        other => Err(format!(
+            "expected exposed for {body}, found {other}: {return_value}"
+        )),
+    }
+}
+
 /// #18807: the owner returns `Point { x: dx, lift: 1 }`, changed from
 /// `lift: 0`, so the change has a `field_construction` and a `return_value`
 /// finding. `body` is the whole body of the one test.
@@ -296,6 +312,9 @@ fn a_read_that_carries_the_changed_field_stays_exposed() -> Result<(), String> {
         // Beside the updated record, the operand still reads `p.lift`.
         "let p = origin_shift(3);\n        assert_eq!(Point { lift: 0, ..p }.lift + p.lift, 1);",
         "let p = origin_shift(3);\n        assert_eq!(p.lift, 1);",
+        // A spread base that keeps the changed field (#18879 review): the
+        // closure's argument still carries the owner's `lift`.
+        "let p = origin_shift(3);\n        assert_eq!((|p: Point| p.lift)(Point { x: 0, ..p }), 1);",
     ];
     for body in cases {
         for finding in struct_update_findings(body)? {

@@ -121,7 +121,8 @@ pub(super) struct ReturnedChange<'a> {
 /// holder is read there:
 /// - the base of a struct update that sets every changed field itself
 ///   (`..p` in `Point { lift: 1, ..p }`), since the update takes only the
-///   fields the literal does not name;
+///   fields the literal does not name, when the base hands over one value's
+///   fields as they are ([`whole_value_base`]);
 /// - the parameters of a closure called on the spot, and the reads of them
 ///   in its body (`(|p: Point| p.lift)(..)`), since such a `p` is the
 ///   parameter, not the test's local of the same name. The parameters hold
@@ -167,8 +168,10 @@ fn blank_unread(operand: &str, fields: &[String]) -> String {
                 .filter_map(|field| field.field_name())
                 .map(|name| name.text().trim_start_matches("r#").to_string())
                 .collect();
-            (!fields.is_empty() && fields.iter().all(|field| named.contains(field)))
-                .then(|| base.syntax().text_range())
+            (!fields.is_empty()
+                && fields.iter().all(|field| named.contains(field))
+                && whole_value_base(&base))
+            .then(|| base.syntax().text_range())
         })
         .collect();
     let cut = ranges.clone();
@@ -231,6 +234,34 @@ fn blank_unread(operand: &str, fields: &[String]) -> String {
         }
     }
     text
+}
+
+/// Whether an update base hands over one value's fields as they are: a
+/// local, or a call or method chain whose arguments are all literals
+/// (`p`, `origin_shift(3)`, `p.clone()`). A base that computes fields itself
+/// (`Point { x: p.lift, ..p }`, `make(p.lift)`) may copy the changed field
+/// into a field the update keeps, so it is not cut (#18879 review).
+fn whole_value_base(base: &ast::Expr) -> bool {
+    let literal_arguments = |arguments: Option<ast::ArgList>| {
+        arguments.is_some_and(|list| {
+            list.args()
+                .all(|argument| matches!(argument, ast::Expr::Literal(_)))
+        })
+    };
+    match base {
+        ast::Expr::PathExpr(_) => true,
+        ast::Expr::ParenExpr(inner) => inner.expr().is_some_and(|inner| whole_value_base(&inner)),
+        ast::Expr::CallExpr(call) => {
+            matches!(call.expr(), Some(ast::Expr::PathExpr(_)))
+                && literal_arguments(call.arg_list())
+        }
+        ast::Expr::MethodCallExpr(call) => {
+            call.receiver()
+                .is_some_and(|receiver| whole_value_base(&receiver))
+                && literal_arguments(call.arg_list())
+        }
+        _ => false,
+    }
 }
 
 /// The locals that may hold an owner call's value where `assertion_text`
@@ -435,7 +466,9 @@ fn names_holder(text: &str, holders: &BTreeSet<String>) -> bool {
                 start = None;
                 let before = text[..from].trim_end();
                 let after = text[at..].trim_start();
-                let read_as_value = !before.ends_with('.')
+                // `..p` (a struct update base or a range end) reads `p`;
+                // a single `.` before the name is a field or method.
+                let read_as_value = (!before.ends_with('.') || before.ends_with(".."))
                     && !before.ends_with("::")
                     && !after.starts_with('(')
                     && !after.starts_with("::");

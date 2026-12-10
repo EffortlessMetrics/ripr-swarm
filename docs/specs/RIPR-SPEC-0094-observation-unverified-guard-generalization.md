@@ -945,9 +945,17 @@ call's value. Two parts of the compared operands never connect to the owner:
 
 - the base of a struct update that sets every changed field itself (`..p` in
   `Point { lift: 1, ..p }` for `lift: 0` changed to `lift: 1`), because the
-  update takes from `p` only the fields it does not name;
-- a closure's parameters and the reads of them in its body (`|p: Point| p.lift`
-  is the parameter, not the test's `p`).
+  update takes from `p` only the fields it does not name. The base must hand
+  over one value's fields as they are: a local, or a call or method chain whose
+  arguments are all literals (`origin_shift(3)`, `p.clone()`). A base that
+  computes fields itself (`Point { x: p.lift, ..p }`) may copy the changed
+  field into a kept one, so it is read as before;
+- the parameters of a closure called on the spot, and the reads of them in its
+  body (`(|p: Point| p.lift)(..)` reads the parameter, not the test's `p`),
+  when no argument makes a call outside a cut base. A call-bearing argument
+  may reach the owner through a helper (`Point::default()` in
+  `fixtures/rust_field_construction_closure_operand_custom_default`, which
+  keeps `exposed`), so its closure keeps the existing reading.
 
 So `assert_eq!((|p: Point| p.lift)(Point { lift: 1, ..p }), 1)` and
 `assert_eq!(Point { lift: 1, ..p }.lift, 1)` read `weakly_exposed` for both
