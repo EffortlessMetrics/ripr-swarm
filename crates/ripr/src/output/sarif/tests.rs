@@ -3129,3 +3129,40 @@ fn anchored_sarif_uris_name_member_root_files_from_the_checkout_top_level() -> R
     );
     Ok(())
 }
+
+/// #18960: a backtick inside the changed code used to end the single-backtick
+/// quote early, so GitHub rendered part of the expression as prose. Both
+/// alert messages now quote through the shared code span, whose fence is
+/// longer than any backtick run inside the code.
+#[test]
+fn alert_messages_quote_code_with_inner_backticks_as_one_span() {
+    let code = "Err(format!(\"couldn't parse `{value}` into a <ByteSize> | {error}\"))";
+    let mut finding = sample_finding();
+    finding.probe.expression = code.to_string();
+    let message = finding_message(&finding);
+    assert!(
+        message.contains(&format!("Changed code ``{code}``")),
+        "{message}"
+    );
+
+    let seam = classified_seam_at(
+        SeamGripClass::WeaklyGripped,
+        "src/parse.rs",
+        "parse::parse_size",
+        SeamKind::PredicateBoundary,
+        (32, 40),
+        code,
+    );
+    let message = seam_message(&seam);
+    assert!(message.ends_with(&format!(": ``{code}``.")), "{message}");
+
+    // An edge backtick gets the padding the shared span adds, so the fence
+    // still closes where the code ends.
+    let mut edge = sample_finding();
+    edge.probe.expression = "`raw`".to_string();
+    assert!(
+        finding_message(&edge).contains("Changed code `` `raw` ``"),
+        "{}",
+        finding_message(&edge)
+    );
+}

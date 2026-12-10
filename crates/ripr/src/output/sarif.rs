@@ -1488,7 +1488,12 @@ fn finding_message(finding: &Finding) -> String {
     let subject = if expression.is_empty() {
         "The changed code".to_string()
     } else {
-        format!("Changed code `{expression}`")
+        // The shared span picks a fence longer than any backtick run in the
+        // code, so an inner backtick cannot end the quote early (#18960).
+        format!(
+            "Changed code {}",
+            crate::output::markdown::code_span(&expression)
+        )
     };
     parts.push(format!(
         "{subject} {}.",
@@ -1613,7 +1618,10 @@ fn seam_message(entry: &ClassifiedSeam) -> String {
     if expression.is_empty() {
         format!("{title}.")
     } else {
-        format!("{title}: `{expression}`.")
+        format!(
+            "{title}: {}.",
+            crate::output::markdown::code_span(&expression)
+        )
     }
 }
 
