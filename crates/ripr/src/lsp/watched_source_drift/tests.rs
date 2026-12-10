@@ -854,7 +854,13 @@ fn pytest_config_files_drift_on_any_event_outside_excluded_directories() -> Resu
         for typ in [FileChangeType::CHANGED, FileChangeType::CREATED] {
             let event = event(&root.0, relative, typ)?;
             assert!(
-                drifts_with_languages(&root.0, &sources, &python, std::slice::from_ref(&event), &[]),
+                drifts_with_languages(
+                    &root.0,
+                    &sources,
+                    &python,
+                    std::slice::from_ref(&event),
+                    &[]
+                ),
                 "{relative} {typ:?} must schedule a refresh"
             );
             // Open in the editor: a save still changes what pytest collects,
@@ -884,10 +890,28 @@ fn pytest_config_files_drift_on_any_event_outside_excluded_directories() -> Resu
             );
         }
         let deleted = [event(&root.0, relative, FileChangeType::DELETED)?];
-        assert!(!drifts_with_languages(&root.0, &sources, &python, &deleted, &[]));
+        assert!(!drifts_with_languages(
+            &root.0,
+            &sources,
+            &python,
+            &deleted,
+            &[]
+        ));
         std::fs::remove_file(root.0.join(relative)).map_err(|err| format!("remove: {err}"))?;
-        assert!(drifts_with_languages(&root.0, &sources, &python, &deleted, &[]));
-        assert!(!drifts_with_languages(&root.0, &sources, &rust_only, &deleted, &[]));
+        assert!(drifts_with_languages(
+            &root.0,
+            &sources,
+            &python,
+            &deleted,
+            &[]
+        ));
+        assert!(!drifts_with_languages(
+            &root.0,
+            &sources,
+            &rust_only,
+            &deleted,
+            &[]
+        ));
     }
 
     // Environment and build directories, and a name pytest does not read.
