@@ -203,6 +203,13 @@ pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
     /// `log::` sink the test installs before calling the owner.
     pub(in crate::analysis) captured_log_exact_membership_confirms:
         &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
+    /// #18663: whether the error variant `(qualifier, variant)` a one-line
+    /// swap removed can no longer come out of the owner. True only when the
+    /// changed line is the owner's sole change and neither the owner's new
+    /// body nor a function it calls spells `qualifier::variant`; an input
+    /// reaching any other producer of the variant would pass on the new code
+    /// too, so a pin of it observes nothing the swap changed.
+    pub(in crate::analysis) swapped_out_variant_absent: &'a dyn Fn(&str, &str) -> bool,
 }
 
 #[cfg(test)]
@@ -261,6 +268,7 @@ fn reveal_evidence_closed_constant(
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
+            swapped_out_variant_absent: &|_, _| false,
         },
         None,
     );
@@ -315,6 +323,7 @@ fn reveal_evidence_with_exit(
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
+            swapped_out_variant_absent: &|_, _| false,
         },
         None,
     );
@@ -388,6 +397,7 @@ fn reveal_evidence_proximity_reach_pinning(
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
+            swapped_out_variant_absent: &|_, _| false,
             out_parameter_read: &|_, _| None,
         },
         None,
@@ -2541,6 +2551,24 @@ fn analyze_related_assertions(
             (error_construction_variant.as_deref() != Some(removed)).then(|| removed.to_string())
         })
         .flatten();
+    // #18663: the variant a one-line swap at an `error_path` exit removed.
+    // The paired old line must itself be an exact construction of the SAME
+    // enum with a DIFFERENT variant, and the owner must no longer produce it
+    // anywhere the test's input could reach (`swapped_out_variant_absent`).
+    // Anything else keeps today's reading.
+    let removed_variant_exit = matches!(probe.family, ProbeFamily::ErrorPath)
+        .then(|| {
+            let qualifier = error_construction_qualifier.as_deref()?;
+            let variant = error_construction_variant.as_deref()?;
+            let removed = probe.before.as_deref().and_then(error_path_variant_path)?;
+            let mut segments = removed.rsplit("::");
+            let removed_variant = segments.next()?;
+            (segments.next()? == qualifier
+                && removed_variant != variant
+                && (return_admission.swapped_out_variant_absent)(qualifier, removed_variant))
+            .then(|| (qualifier.to_string(), removed_variant.to_string()))
+        })
+        .flatten();
     let match_context = RevealMatchContext {
         probe_tokens: &probe_tokens,
         effect_literals: &effect_literals,
@@ -2571,6 +2599,9 @@ fn analyze_related_assertions(
         removed_variant_arm: removed_variant
             .as_deref()
             .zip(arm_selector.filter(|_| matches!(probe.family, ProbeFamily::ErrorPath))),
+        removed_variant_exit: removed_variant_exit
+            .as_ref()
+            .map(|(qualifier, variant)| (qualifier.as_str(), variant.as_str())),
         removed_variant_selected: false,
     };
     let confirm_required = needs_token_confirmation(&probe.family);
@@ -3062,7 +3093,12 @@ fn analyze_related_assertions(
                 arm_lent_selected: unfiltered_arm_selector
                     .is_some_and(|selector| selector.lent_selects(test, assertion)),
                 sibling_excluded,
-                removed_variant_selected: match_context.removed_variant_arm.is_some_and(
+                removed_variant_selected: removed_variant_exit_pinned(
+                    &match_context,
+                    assertion,
+                    import_defeats_owner,
+                    cross_package_defeats_owner,
+                ) || match_context.removed_variant_arm.is_some_and(
                     |(variant, selector)| {
                         // The variant must sit in the compared operands, not in
                         // a diagnostic message argument.
@@ -3760,6 +3796,18 @@ fn error_path_variant_path(expression: &str) -> Option<String> {
 /// not an assertion of it. A text that never spells the qualifier as a
 /// path is not decided here.
 fn names_only_sibling_variants(text: &str, qualifier: &str, variant: &str) -> bool {
+    let (spelled, named_any) = scan_variant_paths(text, qualifier, variant);
+    named_any && !spelled
+}
+
+/// Whether `text` spells the path `<qualifier>::<variant>` outside strings
+/// and comments (#18663).
+pub(in crate::analysis) fn spells_variant_path(text: &str, qualifier: &str, variant: &str) -> bool {
+    scan_variant_paths(text, qualifier, variant).0
+}
+
+/// `(spells <qualifier>::<variant>, spells any <qualifier>::<segment>)`.
+fn scan_variant_paths(text: &str, qualifier: &str, variant: &str) -> (bool, bool) {
     let masked = crate::analysis::extract::mask_comments_and_strings(text);
     let bytes = masked.as_bytes();
     let is_ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
@@ -3780,11 +3828,47 @@ fn names_only_sibling_variants(text: &str, qualifier: &str, variant: &str) -> bo
             continue;
         }
         if &rest[..segment_len] == variant {
-            return false;
+            return (true, true);
         }
         named_any = true;
     }
-    named_any
+    (false, named_any)
+}
+
+/// #18663: an exact error-variant assertion whose compared operands spell
+/// the removed variant as `<qualifier>::<variant>` and call the owner by its
+/// bare name. The pin passes on the old owner and, because the new owner can
+/// no longer produce the variant, fails on the new one. A negative assertion
+/// is not an `exact_error_variant` oracle (it reads as an inequality), and a
+/// variant spelled without its enum path names no established enum.
+fn removed_variant_exit_pinned(
+    context: &RevealMatchContext,
+    assertion: &OracleFact,
+    import_defeats_owner: bool,
+    cross_package_defeats_owner: bool,
+) -> bool {
+    let (Some((qualifier, variant)), Some(owner)) =
+        (context.removed_variant_exit, context.owner_callee)
+    else {
+        return false;
+    };
+    if !matches!(assertion.kind, OracleKind::ExactErrorVariant)
+        || import_defeats_owner
+        || cross_package_defeats_owner
+        || context.owner_shadowed
+    {
+        return false;
+    }
+    // The variant must sit in the compared operands, not in a diagnostic
+    // message argument.
+    let Some(operands) = crate::analysis::extract::assertion_oracle_text(&assertion.text) else {
+        return false;
+    };
+    spells_variant_path(&operands, qualifier, variant)
+        && super::body_contains_owner_call(
+            &crate::analysis::extract::mask_comments_and_strings(&operands),
+            owner,
+        )
 }
 
 /// RIPR-SPEC-0231 examples 19 and 20: `assert_ne!(owner(..), Err(E::Bad))`
@@ -4018,6 +4102,9 @@ struct RevealMatchContext<'a> {
     /// removed variant on an owner call whose input selects this arm fails
     /// once the arm yields the new variant, so it discriminates the change.
     removed_variant_arm: Option<(&'a str, &'a ArmSelector)>,
+    /// #18663: `(qualifier, variant)` of the error variant a one-line swap at
+    /// this exit removed, when the owner can no longer produce it.
+    removed_variant_exit: Option<(&'a str, &'a str)>,
     /// #12110: the current assertion is an exact pin of the removed variant
     /// on an owner call whose input selects the changed arm.
     removed_variant_selected: bool,
@@ -5120,6 +5207,7 @@ fn assertion_matches_probe_detail_with_literals(
         sibling_excluded,
         owner_pin_required,
         removed_variant_arm: _,
+        removed_variant_exit: _,
         removed_variant_selected,
     } = *context;
     // #4748: use the same operand boundary as extraction, including token and
@@ -5360,6 +5448,8 @@ fn assertion_matches_probe_detail_with_literals(
         // call selecting the changed arm, fails once the arm yields the new
         // variant. It confirms only where a payload-free change needs no
         // owner-return pin (`required_pin_observed`).
+        // #18663: the same holds for the variant a one-line swap at this
+        // exit removed.
         let variant_matches =
             contains_as_whole_word(&assertion.text, variant) || removed_variant_selected;
         let variant_confirms = variant_matches && required_pin_observed;
@@ -5435,6 +5525,7 @@ fn assertion_matches_probe_detail(
             sibling_excluded: false,
             owner_pin_required: false,
             removed_variant_arm: None,
+            removed_variant_exit: None,
             removed_variant_selected: false,
         },
         assertion,

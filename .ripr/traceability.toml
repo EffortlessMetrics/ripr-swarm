@@ -10031,6 +10031,14 @@ tests = [
   "crates/ripr/src/analysis/classify/text/error_variant/tests.rs::changed_error_variant_is_opaque_when_the_two_readers_disagree",
   "crates/ripr/src/analysis/classify/text/error_variant/tests.rs::err_constructor_must_be_a_whole_code_segment",
   "crates/ripr/src/analysis/extract/mask/tests.rs::string_delimiter_quotes_count_only_delimiters",
+  "crates/ripr/tests/error_path_sibling_variant.rs::issue_18663_pin_of_the_removed_variant_reads_like_a_pin_of_the_new_one",
+  "crates/ripr/tests/error_path_sibling_variant.rs::issue_18663_pin_of_a_third_variant_stays_below_exposed",
+  "crates/ripr/tests/error_path_sibling_variant.rs::issue_18663_negative_assertion_on_the_removed_variant_keeps_its_reading",
+  "crates/ripr/tests/error_path_sibling_variant.rs::issue_18663_removed_variant_still_returned_by_another_exit_stays_below_exposed",
+  "crates/ripr/tests/error_path_sibling_variant.rs::issue_18663_removed_variant_still_produced_by_a_called_helper_stays_below_exposed",
+  "crates/ripr/tests/error_path_sibling_variant.rs::issue_18663_removed_line_of_another_enum_is_not_the_old_variant",
+  "crates/ripr/tests/error_path_sibling_variant.rs::issue_18663_payload_only_change_pinned_on_another_variant_stays_below_exposed",
+  "crates/ripr/tests/error_path_sibling_variant.rs::issue_18663_swap_to_a_payload_free_variant_credits_the_removed_payload_variant_pin",
 ]
 fixtures = [
   "fixtures/benches_harness_evidence",
@@ -10054,6 +10062,7 @@ code = [
   "crates/ripr/src/analysis/classify/flow.rs",
   "crates/ripr/src/analysis/classify/propagation_witness.rs",
   "crates/ripr/src/analysis/seam_inventory.rs",
+  "crates/ripr/src/analysis/classifier/evidence.rs",
 ]
 outputs = [
   "docs/specs/RIPR-SPEC-0106-error-seam-unwrap-err-variant-binding.md",

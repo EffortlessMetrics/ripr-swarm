@@ -409,6 +409,7 @@ fn keyed_field_read_refuses_should_panic_tests() {
         constructor_starts_empty: &|_, _, _| true,
         call_cannot_store: &|_, _, _, _| Some(EarlierWrite::Reads),
         captured_log_exact_membership_confirms: &|_, _| false,
+        swapped_out_variant_absent: &|_, _| false,
     };
     let confirms = |test: &TestSummary| {
         keyed_field_read_confirms(
@@ -2164,6 +2165,7 @@ fn discriminate_with_owner_pin(
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
+            swapped_out_variant_absent: &|_, _| false,
         },
         None,
     )
@@ -2269,6 +2271,7 @@ fn a_payload_change_needs_the_whole_value_owner_pin() -> Result<(), String> {
                 constructor_starts_empty: &|_, _, _| false,
                 call_cannot_store: &|_, _, _, _| None,
                 captured_log_exact_membership_confirms: &|_, _| false,
+                swapped_out_variant_absent: &|_, _| false,
             },
             None,
         )
@@ -2457,6 +2460,7 @@ fn effect_target_rooted_at_an_owner_local_needs_more_than_the_local_name() -> Re
                 constructor_starts_empty: &|_, _, _| false,
                 call_cannot_store: &|_, _, _, _| None,
                 captured_log_exact_membership_confirms: &|_, _| false,
+                swapped_out_variant_absent: &|_, _| false,
             },
             None,
         )
@@ -2576,6 +2580,7 @@ fn a_clone_field_owner_pin_is_credited_only_through_reveals_gates() -> Result<()
                 constructor_starts_empty: &|_, _, _| false,
                 call_cannot_store: &|_, _, _, _| None,
                 captured_log_exact_membership_confirms: &|_, _| false,
+                swapped_out_variant_absent: &|_, _| false,
             },
             None,
             None,
@@ -3012,6 +3017,7 @@ fn examined_misses_never_push_a_second_oracle_row_out_of_the_window() {
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
+            swapped_out_variant_absent: &|_, _| false,
         },
         None,
     );
@@ -3113,6 +3119,7 @@ fn a_matched_test_ranks_ahead_of_an_examined_miss_and_keeps_its_window_slot() {
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
+            swapped_out_variant_absent: &|_, _| false,
         },
         None,
     );
@@ -3424,6 +3431,7 @@ fn match_arm_literal_confirmation_respects_owner_ambiguity_and_guards() {
             sibling_excluded: false,
             owner_pin_required: false,
             removed_variant_arm: None,
+            removed_variant_exit: None,
             removed_variant_selected: false,
         };
         let (_, has_token) = assertion_matches_probe_detail_with_literals(
@@ -4534,6 +4542,7 @@ fn reveal_with_assigned_field_read(
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
+            swapped_out_variant_absent: &|_, _| false,
         },
         None,
     );
@@ -5034,6 +5043,7 @@ fn foreign_same_name_import_defeats_owner_confirmation() {
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
+            swapped_out_variant_absent: &|_, _| false,
         },
         None,
     );
@@ -5114,6 +5124,7 @@ fn no_import_or_own_crate_import_keeps_owner_confirmation() {
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
+            swapped_out_variant_absent: &|_, _| false,
         },
         None,
     );
@@ -5163,6 +5174,7 @@ fn no_import_or_own_crate_import_keeps_owner_confirmation() {
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
+            swapped_out_variant_absent: &|_, _| false,
         },
         None,
     );
@@ -5233,6 +5245,7 @@ fn aliased_foreign_import_does_not_defeat_owner_confirmation() {
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
+            swapped_out_variant_absent: &|_, _| false,
         },
         None,
     );
@@ -5305,6 +5318,7 @@ fn nested_module_foreign_import_defeats_owner_confirmation() {
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
+            swapped_out_variant_absent: &|_, _| false,
         },
         None,
     );
@@ -5557,6 +5571,7 @@ fn cross_package_same_name_defeat_blocks_owner_confirmation() {
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
+            swapped_out_variant_absent: &|_, _| false,
         },
         None,
     );
@@ -5611,6 +5626,7 @@ fn cross_package_same_name_defeat_blocks_owner_confirmation() {
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
+            swapped_out_variant_absent: &|_, _| false,
         },
         None,
     );
@@ -6054,6 +6070,7 @@ fn refused_implicit_kind_preserves_independent_token_confirmation() {
                     expected_operand_value: &|_, _| None,
                     call_cannot_store: &|_, _, _, _| None,
                     captured_log_exact_membership_confirms: &|_, _| false,
+                    swapped_out_variant_absent: &|_, _| false,
                     constructor_starts_empty: &|_, _, _| false,
                     owner_may_exit_before_probe: false,
                     owner_returns_value: true,
@@ -6142,6 +6159,7 @@ fn sibling_effect_kind_cannot_confirm_beside_owner_caller() {
                 expected_operand_value: &|_, _| None,
                 call_cannot_store: &|_, _, _, _| None,
                 captured_log_exact_membership_confirms: &|_, _| false,
+                swapped_out_variant_absent: &|_, _| false,
                 constructor_starts_empty: &|_, _, _| false,
                 owner_may_exit_before_probe: false,
                 owner_returns_value: true,
@@ -6277,6 +6295,7 @@ fn a_refused_effect_carrier_withholds_only_the_whole_object_observer() {
                 constructor_starts_empty: &|_, _, _| false,
                 call_cannot_store: &|_, _, _, _| None,
                 captured_log_exact_membership_confirms: &|_, _| false,
+                swapped_out_variant_absent: &|_, _| false,
             },
             None,
         )
@@ -6617,6 +6636,7 @@ fn match_arm_proximity_test_cannot_confirm_beside_reaching_test() {
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
+            swapped_out_variant_absent: &|_, _| false,
         },
         None,
     );
@@ -6732,6 +6752,7 @@ fn error_variant_proximity_test_cannot_confirm_beside_reaching_test() {
                 constructor_starts_empty: &|_, _, _| false,
                 call_cannot_store: &|_, _, _, _| None,
                 captured_log_exact_membership_confirms: &|_, _| false,
+                swapped_out_variant_absent: &|_, _| false,
             },
             None,
         );
@@ -6790,6 +6811,7 @@ fn error_variant_proximity_test_cannot_confirm_beside_reaching_test() {
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
+            swapped_out_variant_absent: &|_, _| false,
         },
         None,
     );
@@ -7369,6 +7391,7 @@ fn error_path_parser_context_cannot_replace_emitted_probe_variant() {
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
+            swapped_out_variant_absent: &|_, _| false,
         },
         None,
     );
@@ -7926,6 +7949,7 @@ fn tax_reveal_with_operand(
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
+            swapped_out_variant_absent: &|_, _| false,
         },
         None,
     );

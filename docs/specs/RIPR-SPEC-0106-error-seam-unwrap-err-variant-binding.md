@@ -293,6 +293,35 @@ The rule is text-only over the masked assertion and can only withhold credit,
 which removes repair candidates' false strong grips and never adds one.
 Fixture: `ok-assertion-failure-seam` in the evidence-promotion honesty corpus.
 
+### Part F — a pin of the removed variant at a swapped exit (#18663)
+
+An `error_path` change that swaps one error variant of an enum for another at
+an exit (`return Err(PayError::Other);` becomes `return Err(PayError::Code(8));`)
+is also seen by an exact assertion that pins the *removed* variant of the same
+enum: `assert_eq!(pay(0), Err(PayError::Other))`,
+`assert!(matches!(pay(0), Err(PayError::Other)))` and
+`assert_eq!(pay(0).unwrap_err(), PayError::Other)` pass on the old owner and
+fail on the new one. Part B bound only the new variant, so such a pin read as a
+sibling pin. It now reads like a pin of the new variant when all of these hold:
+the paired old line is itself an exact construction (read by the same
+`changed_error_variant` owner) with the same enum qualifier and a different
+variant; the changed line is the owner's only changed line (one replaced line,
+nothing else added or removed inside it); neither the new owner body nor a
+function it calls spells the removed `Enum::Variant` path (so no other exit can
+still produce it); the assertion is an exact error-variant oracle whose
+compared operands spell the removed variant as `Enum::Variant` and call the
+owner by its bare name, with no foreign import, same-named function in the
+test's package or local shadow. A pin of any third variant, a negative
+assertion naming the removed variant (`assert_ne!`, `!matches!`: it passes on
+the new owner), an old line of another enum or that is not an exact
+construction, a payload-only edit of one variant, and a removed variant that
+another exit still returns stay below `exposed` exactly as before. A credited
+pin clears the new variant's obsolete missing-discriminator fact (as Part D).
+The guarded `match` form and repo mode (which reads only the current source and
+has no old text) are unchanged. Like Part B's new-variant credit, the rule
+cannot know that the test's input reaches the swapped exit rather than failing
+on both owners; that stays the test author's input choice.
+
 ## Non-Goals
 
 - Does NOT recognize `expect_err` in a middle position (only at the end of the
@@ -412,6 +441,14 @@ Tests in `crates/ripr/src/analysis/extract/oracles/` and
 | `error_path_removed_variant_remapped_not_credited` (fixture) | Part D remapped-result negative |
 | `error_path_removed_variant_diagnostic_not_credited` (fixture) | Part D diagnostic-text negative |
 | `error_path_removed_variant_shadowed_not_credited` (fixture) | Part D shadowed-owner negative |
+| `issue_18663_pin_of_the_removed_variant_reads_like_a_pin_of_the_new_one` | Part F |
+| `issue_18663_pin_of_a_third_variant_stays_below_exposed` | Part F |
+| `issue_18663_negative_assertion_on_the_removed_variant_keeps_its_reading` | Part F |
+| `issue_18663_removed_variant_still_returned_by_another_exit_stays_below_exposed` | Part F |
+| `issue_18663_removed_variant_still_produced_by_a_called_helper_stays_below_exposed` | Part F |
+| `issue_18663_removed_line_of_another_enum_is_not_the_old_variant` | Part F |
+| `issue_18663_payload_only_change_pinned_on_another_variant_stays_below_exposed` | Part F |
+| `issue_18663_swap_to_a_payload_free_variant_credits_the_removed_payload_variant_pin` | Part F |
 
 ## Acceptance Examples
 
@@ -447,6 +484,12 @@ Evidence
      - related test tests/errors.rs:4 uses strong exact error variant oracle: assert_eq!(err, CalcError::Negative);
    ```
 
+2. (#18663) After a swap `return Err(PayError::Other);` ->
+   `return Err(PayError::Code(8));` in `pay`, `assert_eq!(pay(0), Err(PayError::Other))`
+   reads `exposed` like `assert_eq!(pay(0), Err(PayError::Code(8)))`, while
+   `assert_eq!(pay(0), Err(PayError::Limit))` (a third variant) and
+   `assert_ne!(pay(0), Err(PayError::Other))` stay below `exposed`.
+
 ## Implementation Mapping
 
 | Behavior | Code location |
@@ -463,6 +506,7 @@ Evidence
 | Part C owner-enclosure gate and error sink | `crates/ripr/src/analysis/classify/flow.rs` |
 | Part C ReturnExpr enclosure for ErrorPath shapes (#6904) | `crates/ripr/src/analysis/syntax/ra.rs` |
 | Part C established witness edge, FFI word check | `crates/ripr/src/analysis/classify/propagation_witness.rs` |
+| Part F removed-variant exit pin | `crates/ripr/src/analysis/classify/reveal.rs`, `crates/ripr/src/analysis/classifier/evidence.rs` |
 | Spec registration | `policy/doc-artifacts.toml`, `docs/specs/README.md` |
 | Traceability | `.ripr/traceability.toml` |
 

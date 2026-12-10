@@ -747,3 +747,293 @@ fn propagates_the_error() -> Result<(), error_path_sibling_variant::PayError> {
     }
     Ok(())
 }
+
+// #18663: an error-variant SWAP at an exit, pinned on the variant the change
+// REMOVED. The pin passes on the old code and fails on the new, so it
+// discriminates exactly like a pin of the new variant. A pin of any third
+// variant, a negative assertion, or a removed line that is not an exact
+// construction of the same enum stays below `exposed`.
+
+const SWAP_SOURCE: &str = r#"#[derive(Debug, PartialEq)]
+pub enum PayError {
+    Other,
+    Code(u8),
+    Limit,
+}
+
+pub fn pay(amount: u64) -> Result<u64, PayError> {
+    if amount == 0 {
+        return Err(PayError::Code(8));
+    }
+    Ok(amount)
+}
+"#;
+const SWAP_CHANGED_LINE: usize = 10;
+const SWAP_OLD_LINE: &str = "        return Err(PayError::Other);";
+
+/// The old variant is still returned by a second exit the test's input may
+/// reach, so a pin of it does not prove the changed exit was observed.
+const SWAP_TWO_EXIT_SOURCE: &str = r#"#[derive(Debug, PartialEq)]
+pub enum PayError {
+    Other,
+    Code(u8),
+    Limit,
+}
+
+pub fn pay(amount: u64) -> Result<u64, PayError> {
+    if amount > 100 {
+        return Err(PayError::Other);
+    }
+    if amount == 0 {
+        return Err(PayError::Code(8));
+    }
+    Ok(amount)
+}
+"#;
+const SWAP_TWO_EXIT_CHANGED_LINE: usize = 13;
+
+/// The same swap where the payload variant is the OLD one: the changed
+/// variant is payload-free.
+const SWAP_TO_UNIT_SOURCE: &str = r#"#[derive(Debug, PartialEq)]
+pub enum PayError {
+    Other,
+    Code(u8),
+    Limit,
+}
+
+pub fn pay(amount: u64) -> Result<u64, PayError> {
+    if amount == 0 {
+        return Err(PayError::Other);
+    }
+    Ok(amount)
+}
+"#;
+const SWAP_TO_UNIT_OLD_LINE: &str = "        return Err(PayError::Code(8));";
+
+fn swap_test(assertion: &str) -> String {
+    format!(
+        "use error_path_sibling_variant::{{PayError, pay}};\n\n#[test]\nfn pay_zero_is_pinned() {{\n    {assertion};\n}}\n"
+    )
+}
+
+/// The error-path finding's class on the swapped exit, the oracles its
+/// related tests carry, and every exposed finding on that line.
+fn swap_reading(
+    source: &str,
+    changed_line: usize,
+    old_line: &str,
+    expression_fragment: &str,
+    assertion: &str,
+) -> Result<(ExposureClass, Vec<String>, Vec<String>), String> {
+    let diff = single_line_diff(source, changed_line, old_line);
+    let repo = TempRepo::create(source, &swap_test(assertion), &diff)?;
+    let output = repo.check()?;
+    let finding = changed_error_path(&output, changed_line, expression_fragment)?;
+    let oracles = finding
+        .related_tests
+        .iter()
+        .map(|test| {
+            format!(
+                "{}/{}",
+                test.oracle_kind.as_str(),
+                test.oracle_strength.as_str()
+            )
+        })
+        .collect();
+    Ok((
+        finding.class.clone(),
+        oracles,
+        exposed_on_line(&output, changed_line),
+    ))
+}
+
+fn swap_class(assertion: &str) -> Result<(ExposureClass, Vec<String>, Vec<String>), String> {
+    swap_reading(
+        SWAP_SOURCE,
+        SWAP_CHANGED_LINE,
+        SWAP_OLD_LINE,
+        "PayError::Code(8)",
+        assertion,
+    )
+}
+
+/// The pins of the variant the change removed. Each passes on the old code
+/// (`pay(0)` returned `Err(PayError::Other)`) and fails on the new code
+/// (`pay(0)` returns `Err(PayError::Code(8))`).
+const OLD_VARIANT_PINS: [&str; 3] = [
+    "assert_eq!(pay(0), Err(PayError::Other))",
+    "assert!(matches!(pay(0), Err(PayError::Other)))",
+    "assert_eq!(pay(0).unwrap_err(), PayError::Other)",
+];
+
+#[test]
+fn issue_18663_pin_of_the_removed_variant_reads_like_a_pin_of_the_new_one() -> Result<(), String> {
+    // Parity: the same shape pinned on the NEW variant is the reading the
+    // old-variant pins must match.
+    let (new_class, _, _) = swap_class("assert_eq!(pay(0), Err(PayError::Code(8)))")?;
+    assert_eq!(new_class, ExposureClass::Exposed, "new-variant control");
+    for assertion in OLD_VARIANT_PINS {
+        let (class, oracles, _) = swap_class(assertion)?;
+        assert_eq!(class, new_class, "{assertion}: {oracles:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn issue_18663_pin_of_a_third_variant_stays_below_exposed() -> Result<(), String> {
+    for assertion in [
+        "assert_eq!(pay(0), Err(PayError::Limit))",
+        "assert!(matches!(pay(0), Err(PayError::Limit)))",
+        "assert_eq!(pay(0).unwrap_err(), PayError::Limit)",
+    ] {
+        let (class, oracles, exposed) = swap_class(assertion)?;
+        assert_ne!(class, ExposureClass::Exposed, "{assertion}: {oracles:?}");
+        assert!(exposed.is_empty(), "{assertion}: {exposed:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn issue_18663_negative_assertion_on_the_removed_variant_keeps_its_reading() -> Result<(), String> {
+    // `assert_ne!(pay(0), Err(Other))` passes on the NEW code and fails on the
+    // old: it is not a discriminator of the current tree.
+    for assertion in [
+        "assert_ne!(pay(0), Err(PayError::Other))",
+        "assert!(!matches!(pay(0), Err(PayError::Other)))",
+    ] {
+        let (class, oracles, exposed) = swap_class(assertion)?;
+        assert_ne!(class, ExposureClass::Exposed, "{assertion}: {oracles:?}");
+        assert!(exposed.is_empty(), "{assertion}: {exposed:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn issue_18663_removed_variant_still_returned_by_another_exit_stays_below_exposed()
+-> Result<(), String> {
+    // `pay(0)` and `pay(101)` both fit a static reading of the test; only the
+    // first reaches the swapped exit. The pin may be observing the other exit.
+    for assertion in OLD_VARIANT_PINS {
+        let (class, oracles, exposed) = swap_reading(
+            SWAP_TWO_EXIT_SOURCE,
+            SWAP_TWO_EXIT_CHANGED_LINE,
+            SWAP_OLD_LINE,
+            "PayError::Code(8)",
+            assertion,
+        )?;
+        assert_ne!(class, ExposureClass::Exposed, "{assertion}: {oracles:?}");
+        assert!(exposed.is_empty(), "{assertion}: {exposed:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn issue_18663_removed_line_of_another_enum_is_not_the_old_variant() -> Result<(), String> {
+    for old_line in [
+        "        return Err(OtherEnum::Other);",
+        // Not an exact construction at all.
+        "        let _unused = 1;",
+        "        return Err(PayError::from(1));",
+    ] {
+        for assertion in OLD_VARIANT_PINS {
+            let (class, oracles, exposed) = swap_reading(
+                SWAP_SOURCE,
+                SWAP_CHANGED_LINE,
+                old_line,
+                "PayError::Code(8)",
+                assertion,
+            )?;
+            assert_ne!(
+                class,
+                ExposureClass::Exposed,
+                "{old_line} / {assertion}: {oracles:?}"
+            );
+            assert!(exposed.is_empty(), "{old_line} / {assertion}: {exposed:?}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn issue_18663_payload_only_change_pinned_on_another_variant_stays_below_exposed()
+-> Result<(), String> {
+    // Same variant, payload 7 -> 8: the removed line is not a swap, so no
+    // variant is "removed". A pin of `Other` names neither.
+    for assertion in [
+        "assert_eq!(pay(0), Err(PayError::Other))",
+        "assert!(matches!(pay(0), Err(PayError::Other)))",
+    ] {
+        let (class, oracles, exposed) = swap_reading(
+            SWAP_SOURCE,
+            SWAP_CHANGED_LINE,
+            "        return Err(PayError::Code(7));",
+            "PayError::Code(8)",
+            assertion,
+        )?;
+        assert_ne!(class, ExposureClass::Exposed, "{assertion}: {oracles:?}");
+        assert!(exposed.is_empty(), "{assertion}: {exposed:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn issue_18663_swap_to_a_payload_free_variant_credits_the_removed_payload_variant_pin()
+-> Result<(), String> {
+    let (new_class, _, _) = swap_reading(
+        SWAP_TO_UNIT_SOURCE,
+        SWAP_CHANGED_LINE,
+        SWAP_TO_UNIT_OLD_LINE,
+        "PayError::Other",
+        "assert_eq!(pay(0), Err(PayError::Other))",
+    )?;
+    assert_eq!(new_class, ExposureClass::Exposed, "new-variant control");
+    // The removed `Code(8)` pin is written out with its payload.
+    for assertion in [
+        "assert_eq!(pay(0), Err(PayError::Code(8)))",
+        "assert!(matches!(pay(0), Err(PayError::Code(8))))",
+    ] {
+        let (class, oracles, _) = swap_reading(
+            SWAP_TO_UNIT_SOURCE,
+            SWAP_CHANGED_LINE,
+            SWAP_TO_UNIT_OLD_LINE,
+            "PayError::Other",
+            assertion,
+        )?;
+        assert_eq!(class, new_class, "{assertion}: {oracles:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn issue_18663_removed_variant_still_produced_by_a_called_helper_stays_below_exposed()
+-> Result<(), String> {
+    let source = r#"#[derive(Debug, PartialEq)]
+pub enum PayError {
+    Other,
+    Code(u8),
+    Limit,
+}
+
+fn check_limit(amount: u64) -> Result<(), PayError> {
+    if amount > 100 {
+        return Err(PayError::Other);
+    }
+    Ok(())
+}
+
+pub fn pay(amount: u64) -> Result<u64, PayError> {
+    check_limit(amount)?;
+    if amount == 0 {
+        return Err(PayError::Code(8));
+    }
+    Ok(amount)
+}
+"#;
+    for assertion in OLD_VARIANT_PINS {
+        let (class, oracles, exposed) =
+            swap_reading(source, 18, SWAP_OLD_LINE, "PayError::Code(8)", assertion)?;
+        assert_ne!(class, ExposureClass::Exposed, "{assertion}: {oracles:?}");
+        assert!(exposed.is_empty(), "{assertion}: {exposed:?}");
+    }
+    Ok(())
+}

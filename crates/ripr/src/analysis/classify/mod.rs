@@ -292,7 +292,7 @@ pub(in crate::analysis) use reveal::{
 };
 pub(in crate::analysis) use reveal::{
     RecordFieldLine, ReturnOracleAdmission, contains_as_whole_word, owner_returns_record,
-    predicate_initialized_field,
+    predicate_initialized_field, spells_variant_path,
 };
 pub(in crate::analysis) use reveal::{
     only_proximity_oracles, reveal_outcome, test_body_shadows_owner,

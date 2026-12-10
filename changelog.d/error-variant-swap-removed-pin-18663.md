@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- `ripr check`: an error-variant swap at an exit (`return Err(PayError::Other);` becomes `return Err(PayError::Code(8));`) pinned by a test on the removed variant (`assert_eq!(pay(0), Err(PayError::Other))`, `matches!`, `unwrap_err()`) now reads like a pin of the new variant instead of `reachable_unrevealed`, since the pin passes on the old code and fails on the new. A pin of a third variant, a negative assertion on the removed variant, and a removed variant another exit still returns stay below `exposed` (#18663).

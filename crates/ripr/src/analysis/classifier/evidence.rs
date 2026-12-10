@@ -22,8 +22,8 @@ use crate::analysis::classify::{
     propagation_evidence_with_witness, pushed_collection_compared_whole, pushed_literal_path,
     reach_evidence_with_diff, returned_array_construction_plain, reveal_outcome,
     same_test_pairing_missing_summary, setter_plainly_writes, signature_parameters,
-    unconditional_owner_insert_field, unexercised_mask_bits, use_may_rebind_owner,
-    wrapper_return_boundary_pinned,
+    spells_variant_path, unconditional_owner_insert_field, unexercised_mask_bits,
+    use_may_rebind_owner, wrapper_return_boundary_pinned,
 };
 use crate::analysis::extract::{
     PlaceholderScope, assertion_reads_placeholder, mask_comments_and_strings,
@@ -1977,6 +1977,23 @@ impl ClassifiedProbeEvidence {
                 },
                 call_cannot_store: &|impl_type, method, field, expected| {
                     method_cannot_store(context.index, impl_type, method, field, expected)
+                },
+                swapped_out_variant_absent: &|qualifier, variant| {
+                    // #18663: the changed line is the owner's only change, so
+                    // the old owner differed from the new one at this line
+                    // alone. No pin of the removed variant can then pass on
+                    // the new code unless the new body, or a function it
+                    // calls, still spells it.
+                    let Some(owner) = context.owner_fn else {
+                        return false;
+                    };
+                    context.owner_sole_change.is_some()
+                        && !spells_variant_path(&owner.body, qualifier, variant)
+                        && !context.index.functions().iter().any(|function| {
+                            function.id != owner.id
+                                && body_contains_owner_call(&owner.body, &function.name)
+                                && spells_variant_path(&function.body, qualifier, variant)
+                        })
                 },
                 captured_log_exact_membership_confirms: &|test, assertion| {
                     let Some(owner_id) = context.probe.owner.as_ref() else {
