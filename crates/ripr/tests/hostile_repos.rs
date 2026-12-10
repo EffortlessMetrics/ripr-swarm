@@ -709,15 +709,7 @@ fn fifo_metadata_files_are_refused_instead_of_blocking() -> Result<(), String> {
     let fifo = |name: &str| -> Result<(), String> {
         let path = root.join(name);
         let _ = fs::remove_file(&path);
-        let made = Command::new("mkfifo")
-            .arg(&path)
-            .status()
-            .map_err(|e| format!("mkfifo failed: {e}"))?;
-        if made.success() {
-            Ok(())
-        } else {
-            Err(format!("mkfifo {name} failed"))
-        }
+        make_fifo(&path)
     };
     fifo("ripr.toml")?;
     let ran = ripr(&root, &["check"], &[])?;
@@ -3078,13 +3070,7 @@ fn fifo_typescript_config_files_do_not_block_the_run() -> Result<(), String> {
         if fifo.exists() {
             fs::remove_file(&fifo).map_err(|e| format!("remove {name} failed: {e}"))?;
         }
-        let made = Command::new("mkfifo")
-            .arg(&fifo)
-            .status()
-            .map_err(|e| format!("spawn mkfifo failed: {e}"))?;
-        if !made.success() {
-            return Err(format!("mkfifo {name} failed"));
-        }
+        make_fifo(&fifo)?;
         let ran = ripr(&root, &["check", "--base", "main", "--committed"], &[])?;
         assert_sane(&ran, &format!("FIFO {name}"))?;
     }
@@ -3213,6 +3199,8 @@ fn assert_logging_credit_withheld(ran: &Ran, what: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The file's single `mkfifo` spawn: every FIFO fixture (#11563, #11579,
+/// #17514) plants its pipe through here so the process-policy count stays put.
 #[cfg(unix)]
 fn make_fifo(path: &Path) -> Result<(), String> {
     let made = Command::new("mkfifo")
