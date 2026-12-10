@@ -2542,6 +2542,13 @@ fn assert_call_assertion(
     if matches!(oracle_kind, OracleKind::Unknown) {
         return None;
     }
+    // #17786: `assert(actual === literal)` pins the value as `strictEqual` does.
+    if matches!(oracle_kind, OracleKind::SmokeOnly)
+        && let Some(assertion) =
+            strict_equality_truthiness_assertion(call, source, method, &callee_text)
+    {
+        return Some(assertion);
+    }
     // RIPR-SPEC-0243 rule 10: `node:assert` `throws` / `rejects` whose
     // second argument is an anchored regex or an all-literal object with a
     // string `message` pins the error. chai's `assert.throws` signature
