@@ -3220,7 +3220,7 @@ fn pilot_guides_recovery_when_skipped_rust_paths_cannot_be_named() -> Result<(),
     for name in ["C:private.rs", "private.rs"] {
         let file = root.join(name);
         fs::write(&file, BASE_LIB).map_err(|e| e.to_string())?;
-        fs::set_permissions(&file, fs::Permissions::from_mode(0)).map_err(|e| e.to_string())?;
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).map_err(|e| e.to_string())?;
         match fs::File::open(&file) {
             Ok(_) => {
                 eprintln!("permission control unavailable: this user can read a mode-000 file");
