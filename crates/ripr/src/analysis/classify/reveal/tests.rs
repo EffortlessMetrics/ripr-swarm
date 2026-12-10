@@ -4461,6 +4461,12 @@ fn test_with_body_assertions(name: &str, body: &str, assertions: Vec<OracleFact>
     }
 }
 
+/// #18861: a test whose body lends `items` mutably, so an assertion on
+/// `items` can be the collection the owner pushed into.
+fn test_lending_items(name: &str, assertions: Vec<OracleFact>) -> TestSummary {
+    test_with_body_assertions(name, "record(&mut items);", assertions)
+}
+
 fn oracle(text: &str, kind: OracleKind, strength: OracleStrength) -> OracleFact {
     OracleFact {
         line: 2,
@@ -7601,7 +7607,7 @@ fn empty_collection_expectations_cap_effect_families_only_after_an_early_exit() 
             let probe = probe(family.clone(), "items.push(5)");
             // The harness labels the assertion strong whole-object
             // evidence, so only a cap can move the result to weak.
-            let test = test_with_assertions(
+            let test = test_lending_items(
                 "leaves_items_empty",
                 vec![oracle(
                     text,
@@ -7640,7 +7646,7 @@ fn empty_collection_expectations_cap_effect_families_only_after_an_early_exit() 
         // The cap is about the empty expectation, not about the
         // early-exit owner: a non-empty equality is never capped.
         let probe = probe(family.clone(), "items.push(5)");
-        let seeded = test_with_assertions(
+        let seeded = test_lending_items(
             "logs_the_beat",
             vec![oracle(
                 "assert_eq!(items, vec![5]);",
@@ -7698,7 +7704,7 @@ fn seeded_collection_expectations_cap_effect_families_only_after_an_early_exit()
         assert_eq!(strength, OracleStrength::Strong, "{family:?}");
         // An expectation that includes the pushed value discriminates
         // the push even when the owner may exit early.
-        let appended = test_with_assertions(
+        let appended = test_lending_items(
             "logs_seed_and_push",
             vec![oracle(
                 "assert_eq!(items, vec![9, 5]);",
@@ -7733,7 +7739,7 @@ fn seeded_collection_expectations_cap_effect_families_only_after_an_early_exit()
         assert_eq!(strength, OracleStrength::Strong, "{family:?}");
         // Without a spelled-out seed construction, an expectation
         // that merely looks seeded keeps its credit.
-        let unseeded = test_with_assertions(
+        let unseeded = test_lending_items(
             "expects_the_pushed_value",
             vec![oracle(
                 "assert_eq!(items, vec![9]);",
@@ -7769,7 +7775,7 @@ fn asserting_affected_collection_retains_confirmation_in_either_order() {
         ("wrong_then_actual", vec![wrong.clone(), actual.clone()]),
         ("actual_then_wrong", vec![actual.clone(), wrong.clone()]),
     ] {
-        let test = test_with_assertions(name, assertions);
+        let test = test_lending_items(name, assertions);
         let (_observe, discriminate, _related) =
             reveal_evidence(&probe, &[(&test, RelationReason::DirectOwnerCall)]);
         assert!(
@@ -7784,7 +7790,7 @@ fn asserting_affected_collection_retains_confirmation_in_either_order() {
         );
     }
 
-    let removed = test_with_assertions("removed_actual", vec![wrong]);
+    let removed = test_lending_items("removed_actual", vec![wrong]);
     let (_observe, discriminate, _related) =
         reveal_evidence(&probe, &[(&removed, RelationReason::DirectOwnerCall)]);
     assert!(
