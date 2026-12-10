@@ -1,0 +1,4 @@
+[package]
+name = "collection_argument_free_vector_rebound"
+version = "0.1.0"
+edition = "2024"

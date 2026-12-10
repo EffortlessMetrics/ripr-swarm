@@ -27,8 +27,12 @@ pub(in crate::analysis) fn assertion_observes_collection_argument(
     test: &TestSummary,
     assertion: &OracleFact,
     syntax: &OwnerPinSyntax,
+    edit: Option<&super::VectorPushComparison<'_>>,
 ) -> bool {
     observed_projection(receiver, owner, index, test, assertion, syntax).is_some()
+        || super::collection_out_parameter::assertion_pins_vector_contents(
+            receiver, owner, index, test, assertion, syntax, edit,
+        )
 }
 
 fn observed_projection(
@@ -256,7 +260,7 @@ fn compact(text: &str) -> String {
     text.chars().filter(|ch| !ch.is_whitespace()).collect()
 }
 
-fn literal_vec(text: &str) -> bool {
+pub(super) fn literal_vec(text: &str) -> bool {
     let text = compact(text);
     let Some(elements) = text
         .strip_prefix("vec![")

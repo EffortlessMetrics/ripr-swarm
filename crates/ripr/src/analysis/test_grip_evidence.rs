@@ -42,7 +42,7 @@ use value_contradiction::{
 pub(in crate::analysis) use value_contradiction::{
     InvisibilityReason, PointerReturnChange, RangeChangeVisibility, ReceiverDiscriminants,
     change_is_invisible_at_receiver_discriminants, change_is_invisible_to_every_assertion,
-    every_owner_call_separates, fold_owner_body_at, owner_change_visibility,
+    every_owner_call_separates, fold_integer_payload, fold_owner_body_at, owner_change_visibility,
     range_change_visibility, reached_tail_pin_operands, return_seam_tail_reached_by_call,
     skipped_branch_change, tuple_branch_reached,
 };
@@ -6278,6 +6278,7 @@ fn oracle_discriminates_seam_in_test(
                 collection_state_write_oracle_kind(&oracle.kind)
                     && (assertion_observes_collection_argument(
                         receiver, owner, index, test, oracle, pin_syntax,
+                        Some(&crate::analysis::classify::VectorPushComparison::inventory(seam.display_line(), seam.kind() == SeamKind::CallPresence)),
                     )
                         // #11402: a count read that pins the single push
                         // notices a deleted push into the passed local, by
