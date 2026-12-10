@@ -3177,3 +3177,64 @@ fn existing_fix_site_established_by_never_contradicts_the_pure_insertion_cage() 
         );
     }
 }
+
+/// #18296 review: the stale marker is added before the prepare bound is
+/// checked and before a new transaction is committed. A ready packet that fits
+/// unmarked but not with the marker returns `result_too_large` and creates no
+/// transaction; the same packet on a fresh session (no failure) is served.
+#[test]
+fn stale_marker_at_the_response_cap_refuses_before_committing_a_transaction() -> Result<(), String>
+{
+    use super::super::workspace::{AttemptFailure, CODE_ANALYSIS_FAILED, CODE_RESULT_TOO_LARGE};
+    let session_padded = |pad: usize| -> Result<WorkspaceSession, String> {
+        let mut finding = super::super::gaps::test_finding()?;
+        finding.probe.expression = format!("total >= 10000 /*{}*/", "x".repeat(pad));
+        session_with(&[finding], "root:sha256:a")
+    };
+    let unmarked_size = |pad: usize| -> Result<usize, String> {
+        let mut session = session_padded(pad)?;
+        let packet = session
+            .prepare_repair("gap:test:1", None, Some("root:sha256:a"), None)
+            .map_err(|failure| format!("pad {pad}: {}: {}", failure.code, failure.detail))?;
+        if packet["repair_packet_ready"] != json!(true) {
+            return Err(format!("pad {pad}: the fixture must stay ready: {packet}"));
+        }
+        serde_json::to_vec(&packet)
+            .map(|bytes| bytes.len())
+            .map_err(|error| error.to_string())
+    };
+    let cap = crate::mcp::MAX_RESPONSE_BYTES;
+    // Grow the packet until it sits within the marker's length of the cap.
+    let base = unmarked_size(0)?;
+    let per_byte = unmarked_size(1_000)?.saturating_sub(base).max(1_000) / 1_000;
+    let mut pad = (cap - 60 - base) / per_byte;
+    let mut size = unmarked_size(pad)?;
+    while size > cap - 20 {
+        pad -= 1;
+        size = unmarked_size(pad)?;
+    }
+    while size < cap - 60 {
+        pad += 1;
+        size = unmarked_size(pad)?;
+    }
+    if size > cap {
+        return Err(format!("the unmarked packet must fit: {size} > {cap}"));
+    }
+
+    let mut session = session_padded(pad)?;
+    session.last_failure = Some(AttemptFailure::new(CODE_ANALYSIS_FAILED, "hiccup", "retry"));
+    match session.prepare_repair("gap:test:1", None, Some("root:sha256:a"), None) {
+        Err(failure) if failure.code == CODE_RESULT_TOO_LARGE => {}
+        Err(failure) => return Err(format!("unexpected refusal: {failure:?}")),
+        Ok(document) => {
+            return Err(format!(
+                "a marked packet over the cap must not be served ({} bytes)",
+                serde_json::to_vec(&document).map_or(0, |bytes| bytes.len())
+            ));
+        }
+    }
+    if !session.repairs.is_empty() {
+        return Err("an over-cap stale prepare must create no transaction".to_string());
+    }
+    Ok(())
+}
