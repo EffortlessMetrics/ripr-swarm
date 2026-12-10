@@ -4,6 +4,7 @@
 
 use super::super::tests::{args, unique_command_test_dir};
 use super::*;
+use crate::agent::artifact::{ComparablePairError, GapClosureError};
 use crate::app::repair_attempt::{
     REPAIR_ATTEMPT_AFTER_REFUSAL_BUDGET, RepairAttemptId, ResolvedRepairAttempt,
 };
@@ -50,7 +51,7 @@ fn require_contains(haystack: &str, fragments: &[&str]) -> Result<(), String> {
 #[test]
 fn verify_typed_refusal_classifier_matches_only_whole_or_leading_clauses() {
     assert!(matches!(
-        classify_incomparable_pair_error("analysis input identities differ".to_string()),
+        classify_incomparable_pair_error(ComparablePairError::InputDrift),
         AgentVerifyError::Refusal {
             kind: AgentVerifyRefusalKind::InputDrift,
             ..
@@ -68,17 +69,19 @@ fn verify_typed_refusal_classifier_matches_only_whole_or_leading_clauses() {
         }
     ));
     assert!(matches!(
-        classify_gap_binding_error(format!(
+        classify_gap_binding_error(GapClosureError::Binding(format!(
             "{}: gap `g` is still open",
             crate::agent::artifact::GAP_BINDING_REFUSAL_PREFIX
-        )),
+        ))),
         AgentVerifyError::Refusal {
             kind: AgentVerifyRefusalKind::GapBinding,
             ..
         }
     ));
     assert!(matches!(
-        classify_incomparable_pair_error("repository heads differ".to_string()),
+        classify_incomparable_pair_error(ComparablePairError::Other(
+            "repository heads differ".to_string()
+        )),
         AgentVerifyError::Operational(_)
     ));
     // #14021: the movement classifier is producer-typed — the producer
@@ -100,6 +103,51 @@ fn verify_exit_class_follows_refusal_kind_not_reworded_message() {
         message: "custom prose that omits the historical prefix entirely".to_string(),
     };
     assert_eq!(reworded.into_command_error().exit_code(), 3);
+}
+
+#[test]
+fn verify_refusal_class_follows_producer_type_not_message_text() {
+    // Typed drift classifies as a refusal whatever the producer text says.
+    let drift = classify_incomparable_pair_error(ComparablePairError::InputDrift);
+    assert!(matches!(
+        &drift,
+        AgentVerifyError::Refusal {
+            kind: AgentVerifyRefusalKind::InputDrift,
+            ..
+        }
+    ));
+    assert_eq!(
+        drift.message(),
+        "agent verify artifacts are incomparable: analysis input identities differ"
+    );
+    // An operational incomparability whose text equals the old drift prose is
+    // still operational: only the typed variant is a refusal.
+    let lookalike = classify_incomparable_pair_error(ComparablePairError::Other(
+        "analysis input identities differ".to_string(),
+    ));
+    assert!(matches!(lookalike, AgentVerifyError::Operational(_)));
+    assert_eq!(lookalike.into_command_error().exit_code(), 2);
+
+    // Typed gap binding is a refusal even when its text omits the prefix.
+    let binding =
+        classify_gap_binding_error(GapClosureError::Binding("reworded gap prose".to_string()));
+    assert!(matches!(
+        &binding,
+        AgentVerifyError::Refusal {
+            kind: AgentVerifyRefusalKind::GapBinding,
+            ..
+        }
+    ));
+    assert_eq!(binding.message(), "reworded gap prose");
+    assert_eq!(binding.into_command_error().exit_code(), 3);
+    // An operational gap error that starts with the refusal prefix is not
+    // promoted to a refusal.
+    let lookalike = classify_gap_binding_error(GapClosureError::Operational(format!(
+        "{}: but operational",
+        crate::agent::artifact::GAP_BINDING_REFUSAL_PREFIX
+    )));
+    assert!(matches!(lookalike, AgentVerifyError::Operational(_)));
+    assert_eq!(lookalike.into_command_error().exit_code(), 2);
 }
 
 #[test]
