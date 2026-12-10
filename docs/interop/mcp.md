@@ -810,10 +810,12 @@ before/after, delta kind, probe family, and for a head-only match arm the
 owner, behavior kind, probe kind, normalized discriminator), discriminator
 availability and the producer's observed/missing evidence, related tests with
 oracle kind and strength, the nonnegative `related_tests_total` before the
-producer's retained-row cap, and typed limitation states for anything the
-producer did not establish. The readiness block reports the committed
-producer repair-readiness facts (candidate actionability, an established
-discriminator, and a strong directly-related test fix site on a test
+retained-row cap (the first eight rows in producer order, as in check JSON),
+the producer's `evidence` lines without the per-test lines of rows the cap
+omits, with `evidence_omitted` counting the dropped lines, and typed
+limitation states for anything the producer did not establish. The readiness
+block reports the committed producer repair-readiness facts (candidate
+actionability, an established discriminator, and a strong directly-related test fix site on a test
 surface; for a weakly exposed item that names its missing discriminator, the
 weak directly-related test the repair targets; the new test goes beside it
 and the edit cage keeps it byte-identical) with the typed first-failing-gate reason when not ready — this
@@ -1014,8 +1016,13 @@ repository head and the diff-scoped classified seam inventory (each retained
 seam owner-discriminated bound to a snapshot item, with its evidence-scope
 dirty-state currentness probe) are bound when `ripr_refresh` commits the
 snapshot — the adapter never launches git per read — so the card binds the
-analyzed head and the commit-time currentness of its snapshot, and edits
-after the refresh are visible only after the next one. The durable attempt
+analyzed head and the commit-time currentness of its snapshot. Each read
+re-checks the captured digests of the files the card's evidence is bound to
+and refuses with `stale_snapshot` when one changed after the refresh; a HEAD
+move or an edit elsewhere waits for the next `ripr_refresh` (#17485). The
+document's `currentness.basis` says this, and its one `limitations` entry
+points back to these comparison rules rather than repeating them on every
+card. The durable attempt
 store is plain filesystem state and is re-read live at card-read time, so the
 card's attempt block matches `ripr agent status` at that moment; in-memory
 session transactions never ride a card. The next-action display binds the
