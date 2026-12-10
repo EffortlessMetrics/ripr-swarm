@@ -174,3 +174,73 @@ fn doctor_names_each_interrupted_operation_under_the_reftable_backend() -> Resul
     }
     check_backend("reftable")
 }
+
+/// A branch named like an operation pseudoref must not read as that
+/// operation in progress. `git rev-parse --verify REVERT_HEAD` falls back to
+/// `refs/heads/REVERT_HEAD`, so a probe through it faked a revert on a clean
+/// reftable checkout. With the branches still present, a real stop must still
+/// be named, so the exact-ref probe is not merely silent.
+fn check_branch_collision(backend: &str) -> Result<(), String> {
+    for (operation, pseudoref) in [
+        ("revert", "REVERT_HEAD"),
+        ("cherry-pick", "CHERRY_PICK_HEAD"),
+    ] {
+        let scratch = conflict_repo(&format!("{operation}-collision"), backend)?;
+        let root = &scratch.0;
+        git_ok(root, &["branch", pseudoref])?;
+        // The trap is armed: revision-name lookup resolves the branch.
+        let armed = git_raw(
+            root,
+            &[
+                "rev-parse",
+                "-q",
+                "--verify",
+                &format!("{pseudoref}^{{commit}}"),
+            ],
+        )?;
+        assert!(
+            armed.status.success(),
+            "{operation}/{backend}: rev-parse must resolve the {pseudoref} branch"
+        );
+        let clean = doctor_text(root)?;
+        for needle in [
+            format!("mid-{operation}"),
+            format!("git {operation} --continue"),
+        ] {
+            assert!(
+                !clean.contains(&needle),
+                "{operation}/{backend}: a branch named {pseudoref} is no {operation}: {clean}"
+            );
+        }
+        let stop = match operation {
+            "revert" => git_raw(root, &["revert", "HEAD~1"])?,
+            _ => git_raw(root, &["cherry-pick", "side"])?,
+        };
+        assert!(
+            !stop.status.success(),
+            "{operation}/{backend}: fixture must stop on a conflict"
+        );
+        let text = doctor_text(root)?;
+        assert!(
+            text.contains(&format!("mid-{operation}")),
+            "{operation}/{backend}: a real stop beside the {pseudoref} branch: {text}"
+        );
+        git_ok(root, &[operation, "--abort"])?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_branch_named_like_an_operation_ref_is_no_operation_under_the_files_backend()
+-> Result<(), String> {
+    check_branch_collision("files")
+}
+
+#[test]
+fn a_branch_named_like_an_operation_ref_is_no_operation_under_the_reftable_backend()
+-> Result<(), String> {
+    if !reftable_supported()? {
+        return Ok(());
+    }
+    check_branch_collision("reftable")
+}

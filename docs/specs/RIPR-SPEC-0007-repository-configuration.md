@@ -737,7 +737,8 @@ never produces the advisory, and a failed prerequisite still outranks it.
 
 When the repository is mid-merge, mid-rebase, mid-am, mid-cherry-pick or
 mid-revert (Git's operation marker exists, or, under the reftable ref backend,
-the `CHERRY_PICK_HEAD` or `REVERT_HEAD` ref resolves), doctor records an
+the root ref `CHERRY_PICK_HEAD` or `REVERT_HEAD` itself exists; a branch of
+that name does not count), doctor records an
 advisory `git_operation` check
 naming the operation and its finish and abort commands, and keeps exit 0 when
 the other checks pass. While conflict markers remain, `ripr check` quarantines

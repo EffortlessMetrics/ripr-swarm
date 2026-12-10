@@ -3257,15 +3257,17 @@ fn git_operation_in_progress(root: &Path, git_timeout: Option<Duration>) -> Opti
         })
 }
 
-/// Whether `name` resolves to a commit through Git's ref machinery, which
-/// reads the files and reftable backends alike.
+/// Whether the root ref `name` itself exists, read through Git's ref
+/// machinery so the files and reftable backends answer alike.
+///
+/// `git show-ref --exists` reads exactly the named ref. `rev-parse` would
+/// fall back to `refs/heads/<name>` and `refs/tags/<name>`, so an ordinary
+/// branch named `REVERT_HEAD` would fake a revert in progress (#18030).
+/// `--exists` needs Git 2.43, older than the 2.45 that reftable needs, and
+/// this probe only runs when a reftable stack exists.
 fn pseudoref_resolves(root: &Path, name: &str, git_timeout: Option<Duration>) -> bool {
-    crate::git::run_git_output_with_deadline(
-        root,
-        &["rev-parse", "-q", "--verify", &format!("{name}^{{commit}}")],
-        git_timeout,
-    )
-    .is_ok_and(|output| output.status.success())
+    crate::git::run_git_output_with_deadline(root, &["show-ref", "--exists", name], git_timeout)
+        .is_ok_and(|output| output.status.success())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
