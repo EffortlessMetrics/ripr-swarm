@@ -3218,8 +3218,15 @@ fn classify_change_for_owner_inner<'a>(
             .iter()
             .find(|helper| std::ptr::eq(helper.candidate.test, test))
         {
+            // Name the functions between the caller the test calls and the
+            // owner, so the reach reads as the real call chain (#17855).
+            let through = if helper.via.is_empty() {
+                String::new()
+            } else {
+                format!(" through {}", helper.via.join(" -> "))
+            };
             evidence.push(format!(
-                "{}: {} calls {} ({})",
+                "{}: {} calls {}{through} ({})",
                 if helper.candidate.relation == PythonRelationKind::RouteHelperCall {
                     "route_helper_call"
                 } else if helper.cross_module {

@@ -1,6 +1,7 @@
 //! Tests for same-file value helpers that return the owner call (#15350): the
 //! test is related reach-only (`helper_owner_call`), so the change no longer
-//! reads `no_static_path`, and it never earns an oracle or `exposed`.
+//! reads `no_static_path`, and it never earns a graded oracle or `exposed`.
+//! The row shows its assertion ungraded (#17855).
 
 use super::owners_tests::{extract_owners, extract_tests};
 use super::*;
@@ -15,6 +16,20 @@ fn finding_for(tests_source: &str) -> Result<Finding, String> {
     let tests = extract_tests(Path::new(TESTS), tests_source);
     classify_change(Path::new(CORE), 2, "    return n + 10", &owners, &tests)
         .ok_or_else(|| "expected a finding for the changed owner line".to_string())
+}
+
+/// Every reach-only row shows its test's assertion but never grades it
+/// (#17855).
+fn assert_shown_not_graded(finding: &Finding) {
+    for row in &finding.related_tests {
+        assert!(row.oracle.is_some(), "{row:?}");
+        assert_eq!(row.oracle_strength, OracleStrength::Unknown, "{row:?}");
+        assert_eq!(
+            row.miss,
+            Some(crate::domain::RelatedTestMiss::ObservationUnconfirmed),
+            "{row:?}"
+        );
+    }
 }
 
 #[test]
@@ -32,7 +47,12 @@ fn given_a_helper_returning_the_owner_call_then_the_test_is_related_reach_only()
         assert_eq!(finding.related_tests.len(), 1, "{tests}");
         let row = &finding.related_tests[0];
         assert_eq!(row.name, "test_total");
-        assert_eq!(row.oracle, None, "a reach-only row carries no oracle");
+        assert_eq!(
+            row.oracle.as_deref(),
+            Some("assert run(1) == 11"),
+            "a reach-only row shows its assertion"
+        );
+        assert_shown_not_graded(&finding);
         assert!(
             finding
                 .evidence
@@ -232,7 +252,7 @@ fn given_a_value_helper_test_beside_a_same_module_caller_test_then_both_rows_sta
         "{:?}",
         finding.evidence
     );
-    assert!(finding.related_tests.iter().all(|row| row.oracle.is_none()));
+    assert_shown_not_graded(&finding);
     Ok(())
 }
 
@@ -267,6 +287,6 @@ fn given_a_value_helper_test_beside_a_cross_module_caller_test_then_the_reading_
         .collect();
     names.sort_unstable();
     assert_eq!(names, ["test_api", "test_total"], "{:?}", finding.evidence);
-    assert!(finding.related_tests.iter().all(|row| row.oracle.is_none()));
+    assert_shown_not_graded(&finding);
     Ok(())
 }
