@@ -932,7 +932,7 @@ This order is the existing behavior and is normative:
   it, and the module has no dynamic writer (`setattr`, `globals()`,
   `patch`). A writer name that only appears in an `import` statement
   (`from unittest.mock import patch`) is not a write; an aliased import, a
-  call or a decorator using it still is (#11102). A writer inside a `test*` body or an
+  call or a decorator using it still is (#11102). `patch` counts as a writer only when it can be mock's: an import binds the name, a star import may, or the module names `mock`, `mocker` or a dynamic importer; a `patch` that is only a parameter, `def`, attribute or dict key (`version.patch`) writes nothing, so it no longer makes the module opaque (#18112). An import after a suite colon on the same line (`if True: from helpers import patch`) binds the name too (#18337). A writer inside a `test*` body or an
   undecorated module-level helper does not count, because such a body runs only
   when something calls it, after the decorators were applied; a module that
   names that function outside a `test*` or helper body (a call at import, an
@@ -1112,8 +1112,45 @@ module-qualified call or a result local that is an asserted operand
 (RIPR-SPEC-0028, #4567; for a coroutine owner the local may bind
 `await f(..)` or `await(f(..))`, which hands back the value its body returned.
 Balanced parentheses also preserve a synchronous result, as in
-`result = (f(..))`; tuple construction and boolean fallbacks do not, #14803 and #14846); `changed_sink_token` from the changed-line token
-delta; `direct` through the channel a changed write reaches (rule 17);
+`result = (f(..))`; tuple construction and boolean fallbacks do not, #14803 and #14846); `direct` through a method owner's result
+(`strong_oracle_observes_owner_method_result`, #17883): an exact equality
+(`assert a == b` or a two-operand `assert*Equal` call) with exactly one side
+that is, directly or under a sole-argument `list`, `tuple` or `str` (not
+`set`, `frozenset` or `sorted`, which erase order or repeats, #18849), a call of the owner on a receiver bound to
+the owner's class or a local whose every binding in the test is such a call.
+A receiver is bound when it is a construction of the class as the test
+imports it, also by calling a subscripted generic alias (`Cls[int]`); a call
+of one of the class's own alternate constructors (`Cls.parse(..)`, a method
+decorated with exactly `@classmethod` whose every `return` is `cls(..)` on
+its unrebound first parameter); a local bound exactly once to either; or a
+receiver the bound-receiver branch already accepts; or a call of a
+module-level factory function of the class's own file (#18216): undecorated,
+the file's only binding of its name and not rebound or attribute-assigned
+there (a source module the namespace-writer scan reads as opaque binds
+nothing; `patch` counts only where it can be mock's, so a source module that
+imports it or `mock` and patches its own class is opaque, while `self.patch`
+or a `patch` parameter is not), whose every `return` in its own scope
+is a direct `Cls(..)` of that one top-level plain class, whose last statement
+is a `return`, and which is neither a coroutine nor a generator nor binds the
+class name itself, imported by the test through the owner's module identity
+(`from m import make [as alias]` or `receiver.make`) with the spelling not
+rebound in the test. A factory that returns another class, a subclass, a
+cached or global instance, a local it mutated after construction, a call of
+an alternate constructor, or that may return nothing on a path, binds
+nothing; neither does a factory of another file or a package re-export. The
+rest of the
+assertion must not name the method or a result local again, so the expected
+side is never the owner's own output. A receiver from any other function or
+classmethod, a chained call on another call's result, an attribute of the
+result, a dunder, coroutine or otherwise decorated owner, and a test that
+rebinds the method, names it in a string or carries a `patch` decorator
+grant no credit through this branch, and neither does a changed line whose
+effect is a field write, output or a call on a parameter, since the returned
+value need not depend on it (#18849); `changed_sink_token` from the changed-line token
+delta (when a control-flow edit adds no token, the line's tokens stand in for
+the delta, minus the owner's parameter names: a test local or a pass-through
+field such as `e.doc` for `self.doc = doc` matches a parameter name without
+observing which branch ran, #17434); `direct` through the channel a changed write reaches (rule 17);
 else `orthogonal`. A free-function owner's identity, delta-token and
 effect-channel credit need module identity. An empty owner or changed-sink token
 set does not itself establish observation. All owners, including `<module>` and

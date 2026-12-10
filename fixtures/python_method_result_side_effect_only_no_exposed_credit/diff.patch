@@ -1,0 +1,10 @@
+diff --git a/src/ledger.py b/src/ledger.py
+--- a/src/ledger.py
++++ b/src/ledger.py
+@@ -3,5 +3,5 @@ class Ledger:
+         self.total = 0
+ 
+     def add(self, amount):
+-        self.total += amount
++        self.total += amount * 2
+         return amount

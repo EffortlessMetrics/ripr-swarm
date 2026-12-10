@@ -1312,9 +1312,24 @@ pub(super) fn sink_alignment_and_rows(
             // `changed_sink_token` on an input operand there is the false-`exposed`
             // (e.g. `return count + 1` -> `count - 1` with `assert count == 5`), so
             // for non-control empty deltas we credit nothing rather than the operands.
+            //
+            // An owner parameter is an input operand even on a control-flow line:
+            // the test's own local of that name (`doc = "v=1"`) or a field the
+            // owner stores straight from it (`self.doc = doc`, read as `e.doc`)
+            // matches the token without observing which branch ran (#17434), so
+            // parameter names are left out of the fallback.
             if delta.is_empty() {
                 if changed_line_is_control_flow {
-                    change_only.clone()
+                    change_only
+                        .iter()
+                        .filter(|token| {
+                            !owner
+                                .parameters
+                                .iter()
+                                .any(|parameter| parameter.name == **token)
+                        })
+                        .cloned()
+                        .collect()
                 } else {
                     Vec::new()
                 }
@@ -1714,7 +1729,39 @@ pub(super) fn sink_alignment_and_rows(
             })
             && gates_ok(unit)
     };
-    let branches: [CreditBranch<'_, '_>; 8] = [
+    // A method owner's result read through a bound receiver or a result
+    // local (#17883): the assertion need not spell the method or a changed
+    // token. Receiver identity is the test's own binding of the owner class.
+    let method_result_reads = per_related_test(|unit: &AlignmentUnit<'_>| {
+        Rc::new(
+            match (
+                unit.test,
+                owner_class_token.as_ref(),
+                method_name_token.as_ref(),
+            ) {
+                (Some(test), Some(class), Some(method)) => {
+                    super::owner_method_result::MethodResultReads::of(test, owner, class, method)
+                }
+                _ => None,
+            },
+        )
+    });
+    // The result is not a channel of a changed write (`self.total += ..`,
+    // output, a call on a parameter): the returned value need not depend on
+    // it, so this branch credits only a change with no such effect (#18849).
+    let method_result_observed = |unit: &AlignmentUnit<'_>| {
+        is_method_owner
+            && effect.is_none()
+            && unit.kind == OracleKind::ExactValue
+            && !unit.helper_origin.is_helper()
+            && method_owner_identity(unit)
+            && result_gates_ok(unit)
+            && method_result_reads(unit)
+                .as_ref()
+                .as_ref()
+                .is_some_and(|reads| reads.observed_by(&unit.text))
+    };
+    let branches: [CreditBranch<'_, '_>; 9] = [
         ("direct", "strong_oracle_observes_owner_name", &|unit| {
             observes_imported_owner_body_scoped(unit, &identity_tokens)
                 && (method_owner_identity(unit) || free_fn_module_identity(unit))
@@ -1760,6 +1807,11 @@ pub(super) fn sink_alignment_and_rows(
             "direct",
             "strong_oracle_observes_route_response",
             &route_response_observed,
+        ),
+        (
+            "direct",
+            "strong_oracle_observes_owner_method_result",
+            &method_result_observed,
         ),
         // Gate the changed-sink-token path with the same free-function module
         // identity as the direct/alias paths: a same-named free function from a
