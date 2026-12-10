@@ -255,3 +255,17 @@ fn conditional_path_attribute_keeps_the_default_module_file_reached() {
     ]);
     assert_eq!(unreached, vec!["crates/demo/src/bar.rs".to_string()]);
 }
+
+#[test]
+fn conditional_path_attribute_inside_inline_module_keeps_both_files_reached() {
+    let unreached = run(&[
+        (
+            "crates/demo/src/lib.rs",
+            "mod inl {\n    #[cfg_attr(unix, path = \"r.rs\")]\n    mod foo;\n}\n",
+        ),
+        ("crates/demo/src/inl/foo.rs", ""),
+        ("crates/demo/src/inl/r.rs", ""),
+        ("crates/demo/src/r.rs", ""),
+    ]);
+    assert_eq!(unreached, vec!["crates/demo/src/r.rs".to_string()]);
+}

@@ -189,7 +189,9 @@ fn declared_children(path: &str, mod_rs_like: bool, source: &str) -> Vec<(String
             explicit.extend(paths);
         }
         // A `cfg_attr` path applies only when its predicate holds; otherwise
-        // the default file compiles, so both stay reachable.
+        // the default file compiles, so both stay reachable. Complementary
+        // `cfg_attr` pairs keep a dead default reached too: this gate may
+        // miss such an orphan but never fails on a file that compiles.
         if !unconditional_path {
             children.push((join(&inline_dir, &format!("{name}.rs")), false));
             children.push((join(&inline_dir, &format!("{name}/mod.rs")), true));
