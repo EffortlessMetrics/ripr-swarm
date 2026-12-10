@@ -612,7 +612,7 @@ Updated:
 ## Pending — strong_boundary_oracle (32)
 
 Reason:
-RIPR-SPEC-0002: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+RIPR-SPEC-0002: #17731 item 2, among equal related-test rows the headline names the row whose assertion supplies the changed boundary input
 
 Command:
 `cargo xtask goldens bless strong_boundary_oracle --reason "..."`

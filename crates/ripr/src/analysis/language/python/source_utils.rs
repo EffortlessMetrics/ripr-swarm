@@ -149,7 +149,7 @@ pub(super) fn normalized_path(path: &Path) -> String {
     normalized
 }
 
-pub(super) fn is_test_file(path: &Path) -> bool {
+pub(in crate::analysis::language) fn is_test_file(path: &Path) -> bool {
     let file_name = path
         .file_name()
         .and_then(|name| name.to_str())
