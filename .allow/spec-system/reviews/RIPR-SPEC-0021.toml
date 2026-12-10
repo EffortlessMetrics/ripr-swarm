@@ -1,0 +1,16 @@
+schema_version = "1"
+producer = "xtask specs close"
+spec_id = "RIPR-SPEC-0021"
+spec_path = "docs/specs/RIPR-SPEC-0021-evidence-record.md"
+content_digest = "sha256:cbdb360d39fd8945899175449a2d74bba75a02d41e8eec6721266dbb3c918e9f"
+status_observed = "proposed"
+observed_at = "2026-12-09"
+reviewed_by = "OpenAI Codex review for #2708 (verified by landing PR review)"
+disposition = "acceptance_candidate"
+disposition_detail = "The seam-native evidence_record projection retains schema 0.1. The 11-case corpus includes exact variants, broad errors, opaque helpers and absent runtime calibration. Current module controls distinguish an inline unit-test target from a production helper and refuse missing producer discriminators. The stable capability applies to the projection."
+reasons_inspected = []
+evidence_refs = []
+limitations = []
+receipt_id = "sha256:f9455ed4d18093457b7a342cce452654ad88486eea4134104f01086b2101e14e"
+claim_boundary = "An asserted, content-bound record that this exact spec content was observed by the named reviewer and reached the labeled advisory maintenance disposition; the PR review that lands the receipt is the verification act."
+non_claims = ["specification correctness or completeness", "normative document status, requirement lifecycle, implementation, evidence, or support state", "acceptance, deprecation, supersession, migration, merge eligibility, or branch protection"]
