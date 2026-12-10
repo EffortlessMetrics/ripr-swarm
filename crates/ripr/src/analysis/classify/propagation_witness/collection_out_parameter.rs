@@ -37,6 +37,9 @@ use ra_ap_syntax::{
     ast::{self, HasArgList, HasAttrs, HasGenericArgs, HasGenericParams, HasName},
 };
 
+mod agreeing_payload;
+pub(in crate::analysis) use agreeing_payload::pushed_payload_agrees_at_every_call;
+
 /// Whether `test` follows the value the owner pushes into `receiver` to a
 /// local it holds and reads only through its length, under the rules above.
 pub(in crate::analysis) fn test_counts_pushed_collection_argument(

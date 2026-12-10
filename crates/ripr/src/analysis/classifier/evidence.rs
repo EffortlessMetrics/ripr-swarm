@@ -793,6 +793,30 @@ impl ClassifiedProbeEvidence {
         } else {
             infect
         };
+        // #18863: wherever the test's vector lives (a same-named local, a
+        // field of a local), a paired push that gives one value at every
+        // related test's one direct call reaches no difference.
+        let infect = if infect.state == StageState::Yes
+            && paired_push
+            && context.workspace_complete
+            && !owner_has_other_callers
+            && let Some(owner) = context.owner_fn
+            && crate::analysis::classify::pushed_payload_agrees_at_every_call(
+                old_push,
+                &context.probe.expression,
+                owner,
+                context.index,
+                &test_summaries,
+                pin_syntax,
+            ) {
+            StageEvidence::new(
+                StageState::Weak,
+                Confidence::Medium,
+                "Every related test calls the owner with literal inputs at which the pushed value and its baseline are the same, so no test input reaches a difference",
+            )
+        } else {
+            infect
+        };
         // #15272: a credited infection does not survive related tests that
         // assert the owner only where it and its base side return the same
         // value. Withholding only.

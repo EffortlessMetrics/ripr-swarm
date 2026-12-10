@@ -1,0 +1,25 @@
+{
+  "id": "18863-rust-pushed-payload-agrees-same-name-local",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/pushed_payload_agrees_same_name_local",
+  "vector": "old_and_new_push_give_one_value_at_the_tested_call",
+  "control": "must_stay_weakly_exposed",
+  "probe_family": "side_effect",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}
