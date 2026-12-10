@@ -270,7 +270,10 @@ fn a_conditional_skip_alias_reaches_the_owner_but_earns_no_oracle_credit() -> Re
         let row = row_named(&found, "discount takes ten off at 100")
             .ok_or_else(|| format!("{init}: the guarded test still reaches: {found:?}"))?;
         assert_ne!(row["oracle_strength"], "strong", "{init}: {row}");
-        assert_ne!(finding["classification"], "exposed", "{init}: {finding}");
+        assert_eq!(
+            finding["classification"], "static_unknown",
+            "{init}: {finding}"
+        );
         assert!(
             finding["missing"].to_string().contains("under a condition"),
             "{init}: the guard is disclosed: {finding}"
@@ -282,15 +285,24 @@ fn a_conditional_skip_alias_reaches_the_owner_but_earns_no_oracle_credit() -> Re
 #[test]
 fn a_literal_alias_condition_selects_its_branch() -> Result<(), String> {
     // Always the skip: nothing registers, like a direct `test.skip(...)`.
-    let skipped = skip_alias_finding("true ? test.skip : test")?;
-    assert!(
-        row_named(&finding_rows(&skipped), "discount takes ten off at 100").is_none(),
-        "{skipped}"
-    );
-    assert_ne!(skipped["classification"], "exposed", "{skipped}");
+    for init in ["true ? test.skip : test", "0 ? test : test.skip"] {
+        let skipped = skip_alias_finding(init)?;
+        assert!(
+            row_named(&finding_rows(&skipped), "discount takes ten off at 100").is_none(),
+            "{init}: {skipped}"
+        );
+        assert_eq!(
+            skipped["classification"], "no_static_path",
+            "{init}: {skipped}"
+        );
+    }
     // Always the runner: the test runs and its exact assertion is credited,
     // the same as a plain alias.
-    for init in ["false ? test.skip : test", "test"] {
+    for init in [
+        "false ? test.skip : test",
+        "true ? test : test.skip",
+        "test",
+    ] {
         let finding = skip_alias_finding(init)?;
         assert_eq!(finding["classification"], "exposed", "{init}: {finding}");
     }
