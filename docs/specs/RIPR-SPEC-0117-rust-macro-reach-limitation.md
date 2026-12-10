@@ -851,6 +851,15 @@ open model/relational acceptance of #6643.
     rule) keeps the prior evidence, and no edge forms for an owner named only
     in a string literal, a caller that binds a local or parameter of the
     owner's name, or a second invocation site.
+15. **Flat bin module identity** (#19001): with `[[bin]] path =
+    "src/bin/cli.rs"` and `autobins = false`, `mod pricing; mod other;` in
+    `cli.rs` mount `src/bin/pricing.rs` and `src/bin/other.rs` as modules
+    `pricing` and `other` of the `cli` crate. A test in `cli.rs` calling
+    `crate::other::owner(100)` is not a direct owner call of the changed
+    `pricing::owner` and binds no input to it, as in the library crate; the
+    same test calling `crate::pricing::owner(100)` keeps `direct_owner_call`.
+    A file Cargo also discovers as its own bin root (`autobins` on), declared
+    by several roots or remapped with `#[path]` keeps the prior reading.
 
 In examples 9 to 12 the bare owner call inside the generated test resolves
 through the owner's call identity at the invoking file. A `#[path = ".."]` in
@@ -881,6 +890,7 @@ unresolved rather than credited.
 
 ## Test Mapping
 
+- `crates/ripr/tests/flat_bin_module_identity.rs::flat_bin_sibling_module_call_is_not_a_direct_owner_call`
 - `crates/ripr/src/analysis/probes/diff.rs::source_currentness_tests::macro_rules_definition_lines_seed_one_static_unknown_not_expression_probes`
 - `crates/ripr/src/analysis/probes/diff.rs::source_currentness_tests::removed_macro_rules_lines_do_not_seed_expression_probes`
 - `crates/ripr/src/analysis/probes/diff.rs::source_currentness_tests::same_named_macro_definitions_each_seed_their_own_unknown`
