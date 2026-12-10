@@ -120,7 +120,41 @@ pub(super) fn repair_start_command(root: &Path, entry: &ClassifiedSeam) -> Optio
 /// predicate behind the offered route, the ranking preference and the
 /// "no gap has a route" note (#11292), so the three cannot disagree.
 pub(super) fn has_repair_route(entry: &ClassifiedSeam) -> bool {
-    repair_packet_eligibility(entry).eligible() && recommended_test_is_repair_edit_target(entry)
+    repair_ineligibility(entry).is_none()
+}
+
+/// The reason token for a seam that passes the repair-packet flip but whose
+/// recommended test is not a target the edit cage can route.
+pub(super) const NO_EDITABLE_TEST_TARGET: &str = "no_editable_test_target";
+
+/// Why pilot offers no repair start for a seam (#11977): the first failing
+/// gate and, for a route that is not ready, the evidence the producer still
+/// needs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct PilotRepairIneligibility {
+    pub(super) reason: &'static str,
+    pub(super) missing_evidence: Vec<String>,
+}
+
+/// The gate behind [`has_repair_route`], with its reason: `None` when pilot
+/// may offer a repair start for `entry`. The repair-packet flip is asked
+/// first and its typed reason is kept; a seam that passes the flip but has no
+/// edit target the cage can route reads [`NO_EDITABLE_TEST_TARGET`]. This
+/// projects the two shared authorities and decides nothing of its own, so
+/// each `top_actionable_seams` row states the same answer the offered route
+/// and the ranking use.
+pub(super) fn repair_ineligibility(entry: &ClassifiedSeam) -> Option<PilotRepairIneligibility> {
+    let eligibility = repair_packet_eligibility(entry);
+    if let Some(reason) = eligibility.ineligibility {
+        return Some(PilotRepairIneligibility {
+            reason: reason.as_str(),
+            missing_evidence: eligibility.readiness.missing_evidence,
+        });
+    }
+    (!recommended_test_is_repair_edit_target(entry)).then(|| PilotRepairIneligibility {
+        reason: NO_EDITABLE_TEST_TARGET,
+        missing_evidence: Vec::new(),
+    })
 }
 
 /// Where the focused test may go for `entry`'s repair, stated after the

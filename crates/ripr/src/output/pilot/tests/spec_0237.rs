@@ -560,6 +560,8 @@ fn spec_0237_example_25_json_matches_markdown() -> Result<(), String> {
             "missing_discriminator",
             "owner",
             "related_test_present",
+            "repair_eligible",
+            "repair_ineligibility",
             "seam_id",
             "suggested_assertion_present",
             "targeted_test_brief",
