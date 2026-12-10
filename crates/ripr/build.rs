@@ -121,7 +121,7 @@ fn source_digest(dir: &Path) -> Option<String> {
         .find(|ancestor| ancestor.join("Cargo.lock").is_file())
         .unwrap_or(dir);
     let mut files = Vec::new();
-    for source in CRATE_SOURCES {
+    for source in source_inputs(dir) {
         let path = dir.join(source);
         println!("cargo:rerun-if-changed={}", path.display());
         collect_files(&path, &mut files)?;
@@ -167,7 +167,16 @@ fn collect_files(path: &Path, files: &mut Vec<PathBuf>) -> Option<()> {
 
 /// Crate sources that decide whether the built binary differs from the
 /// commit, relative to the manifest directory.
-const CRATE_SOURCES: [&str; 4] = ["src", "Cargo.toml", "build.rs", "vendor"];
+fn source_inputs(dir: &Path) -> Vec<&'static str> {
+    let mut inputs = vec!["src", "Cargo.toml", "build.rs", "vendor"];
+    // Source builds use the path dependency; packaged manifests use the
+    // versioned registry dependency recorded by Cargo.
+    let contract_manifest = "../ripr-contract/Cargo.toml";
+    if !dir.join(".cargo_vcs_info.json").is_file() && dir.join(contract_manifest).is_file() {
+        inputs.extend([contract_manifest, "../ripr-contract/src"]);
+    }
+    inputs
+}
 
 /// Repository-root Cargo inputs a workspace member inherits: the package
 /// version, lints and profiles, the lockfile, and Cargo configuration.
@@ -201,7 +210,8 @@ fn checkout_identity(dir: &Path) -> Option<(String, bool)> {
             path.parent().map(Path::to_path_buf)
         });
     }
-    watched.extend(CRATE_SOURCES.iter().map(|source| dir.join(source)));
+    let sources = source_inputs(dir);
+    watched.extend(sources.iter().map(|source| dir.join(source)));
     let top = git(dir, &["rev-parse", "--show-toplevel"]).map(PathBuf::from);
     watched.extend(
         top.iter()
@@ -222,7 +232,7 @@ fn checkout_identity(dir: &Path) -> Option<(String, bool)> {
         "--untracked-files=normal",
         "--",
     ];
-    status.extend(CRATE_SOURCES);
+    status.extend(sources);
     status.extend(top_inputs.iter().map(String::as_str));
     let dirty = !git(dir, &status)?.is_empty();
     Some((commit, dirty))
