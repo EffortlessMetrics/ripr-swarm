@@ -1783,7 +1783,7 @@ fn comparable_pair_rejects_profile_drift_after_artifact_validation() {
 
     assert!(matches!(
         validate_comparable_pair(&before, &after),
-        Err(error) if error.to_string().contains("analysis profiles differ")
+        Err(ComparablePairError::Other(reason)) if reason.contains("analysis profiles differ")
     ));
 }
 
@@ -1805,7 +1805,7 @@ fn comparable_pair_rejects_identical_snapshot_across_distinct_heads() {
 
     assert!(matches!(
         validate_comparable_pair(&before, &after),
-        Err(error) if error.to_string().contains("snapshot identities are identical")
+        Err(ComparablePairError::Other(reason)) if reason.contains("snapshot identities are identical")
     ));
 }
 
@@ -1837,7 +1837,7 @@ fn comparable_pair_rejects_snapshot_drift_for_the_same_head() {
 
     assert!(matches!(
         validate_comparable_pair(&before, &after),
-        Err(error) if error.to_string().contains("snapshot identities differ for the same repository head")
+        Err(ComparablePairError::Other(reason)) if reason.contains("snapshot identities differ for the same repository head")
     ));
 }
 
@@ -1849,7 +1849,7 @@ fn comparable_pair_rejects_producer_version_drift() {
 
     assert!(matches!(
         validate_comparable_pair(&before, &after),
-        Err(error) if error.to_string().contains("producer versions differ")
+        Err(ComparablePairError::Other(reason)) if reason.contains("producer versions differ")
     ));
 }
 
@@ -1861,7 +1861,7 @@ fn comparable_pair_rejects_base_revision_drift() {
 
     assert!(matches!(
         validate_comparable_pair(&before, &after),
-        Err(error) if error.to_string().contains("base revisions differ")
+        Err(ComparablePairError::Other(reason)) if reason.contains("base revisions differ")
     ));
 }
 
@@ -2004,7 +2004,7 @@ fn comparable_pair_rejects_analysis_mode_drift() {
 
     assert!(matches!(
         validate_comparable_pair(&before, &after),
-        Err(error) if error.to_string().contains("analysis modes differ")
+        Err(ComparablePairError::Other(reason)) if reason.contains("analysis modes differ")
     ));
 }
 
