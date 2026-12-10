@@ -3,6 +3,7 @@ id = "RIPR-SPEC-0260"
 tests = [
   "crates/ripr/src/analysis/language/python/guard_activation/tests.rs::entered_guard_stops_at_the_queried_line",
   "crates/ripr/src/analysis/language/python/guard_activation/tests.rs::multiline_binding_is_read_only_through_the_queried_cut",
+  "crates/ripr/src/analysis/language/python/guard_activation/tests.rs::an_unchanged_multiline_statement_reads_each_binding_token_once",
 ]
 code = [
   "crates/ripr/src/analysis/language/python/guard_credit.rs",

@@ -658,3 +658,25 @@ fn multiline_binding_is_read_only_through_the_queried_cut() -> Result<(), String
     assert_eq!(reads() - initial, 3);
     Ok(())
 }
+
+#[test]
+fn an_unchanged_multiline_statement_reads_each_binding_token_once() -> Result<(), String> {
+    use super::super::guard_credit::{BINDING_TOKENS, safe_prefix};
+
+    let terms = 300;
+    let source = format!(
+        "def quote(x):\n    if x == 2:\n        first = 1\n    values = (\n{}    )\n    return values\n",
+        "        x,\n".repeat(terms)
+    );
+    let owner = quote_owner(&source)?;
+    let reads = || BINDING_TOKENS.with(std::cell::Cell::get);
+    let initial = reads();
+    assert!(safe_prefix(&owner, &source, 2).is_some());
+    let first = reads() - initial;
+    // Each tuple term contributes a receiver and comma. Only the few
+    // surrounding tokens remain, regardless of the number of physical cuts.
+    assert!((2 * terms..2 * terms + 30).contains(&first), "{first}");
+    assert!(safe_prefix(&owner, &source, terms + 4).is_some());
+    assert_eq!(reads() - initial, first);
+    Ok(())
+}

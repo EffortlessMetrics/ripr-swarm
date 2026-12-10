@@ -12,6 +12,8 @@ thread_local! {
     static LAST_PREFIX: std::cell::RefCell<Option<Rc<GuardPrefix>>> = const { std::cell::RefCell::new(None) };
     #[cfg(test)]
     pub(super) static PREFIX_LEXES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    #[cfg(test)]
+    pub(super) static BINDING_TOKENS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Source facts shared by adjacent guarded writes in one owner. A byte end
@@ -74,7 +76,7 @@ impl GuardPrefix {
         let line_count = starts.len().min(limit);
         let mut ends = vec![None; line_count];
         let mut eligible = vec![body_offset.is_some(); line_count];
-        let mut statement = Vec::new();
+        let mut bindings = BindingPrefix::default();
         let mut next_line = 0usize;
         let mut blocked = false;
         for result in lex(source, Mode::Module) {
@@ -98,7 +100,7 @@ impl GuardPrefix {
                 }
                 // Delimited statements were already decided. Inside an open
                 // multiline statement, only tokens visible at this cut count.
-                if binds_owner(&statement, owner) {
+                if bindings.blocks_cut() {
                     eligible[next_line..=line].fill(false);
                 }
                 next_line = line + 1;
@@ -121,13 +123,14 @@ impl GuardPrefix {
                 ends[line] = Some(usize::from(range.end()).min(line_end));
             }
             if matches!(token, Tok::Newline | Tok::Semi) {
-                blocked = binds_owner(&statement, owner);
-                statement.clear();
+                blocked = bindings.blocks_cut();
+                bindings = BindingPrefix::default();
             } else {
-                statement.push(token);
+                bindings.push(&token, owner);
+                blocked = bindings.blocked;
             }
         }
-        if blocked || binds_owner(&statement, owner) {
+        if blocked || bindings.blocks_cut() {
             eligible[next_line..].fill(false);
         }
         Self {
@@ -175,57 +178,84 @@ fn prefix_blocker(token: &Tok, range: TextRange, source: &str) -> bool {
     }
 }
 
-/// Each statement is delimited by a logical newline or semicolon. At a
-/// physical-line cutoff its tail can still be incomplete.
-fn binds_owner(tokens: &[Tok], owner: &PythonOwner) -> bool {
-    for (index, token) in tokens.iter().enumerate() {
-        let Tok::Name { name } = token else { continue };
-        if !matches!(name.as_str(), "self" | "cls")
-            && !owner
-                .parameters
-                .iter()
-                .any(|parameter| parameter.name == *name)
+/// Binding evidence in the current logical statement. An incomplete `for
+/// x` can still become `for x.field` on the next physical line, so keep a
+/// just-read receiver separate from writes already proved by later tokens.
+#[derive(Default)]
+struct BindingPrefix {
+    blocked: bool,
+    declaration: bool,
+    nested_header: bool,
+    after_definition: bool,
+    after_dot: bool,
+    loop_target: bool,
+    depth: usize,
+    receiver: Option<PendingReceiver>,
+    /// Closing parentheses/brackets may precede a target's operator or comma.
+    target: bool,
+    /// A comma after a receiver permits a tuple write if '=' follows before
+    /// the logical newline or semicolon.
+    tuple_target: bool,
+}
+
+struct PendingReceiver {
+    binding: bool,
+    declaration: bool,
+    nested_parameter: bool,
+}
+
+impl BindingPrefix {
+    fn blocks_cut(&self) -> bool {
+        self.blocked
+            || self
+                .receiver
+                .as_ref()
+                .is_some_and(|r| r.binding && !r.nested_parameter)
+    }
+
+    fn push(&mut self, token: &Tok, owner: &PythonOwner) {
+        #[cfg(test)]
+        BINDING_TOKENS.with(|count| count.set(count.get() + 1));
+        if let Some(receiver) = self.receiver.take()
+            && (receiver.declaration || !matches!(token, Tok::Dot))
+            && (!receiver.nested_parameter || matches!(token, Tok::ColonEqual))
         {
-            continue;
+            self.blocked |= receiver.binding;
+            self.target = true;
         }
-        if index > 0 && matches!(tokens[index - 1], Tok::Dot) {
-            continue;
+        if self.target && !matches!(token, Tok::Rpar | Tok::Rsqb) {
+            self.blocked |= binding_operator(token);
+            self.tuple_target |= matches!(token, Tok::Comma);
+            self.target = false;
         }
-        let tail = &tokens[index + 1..];
-        let statement = &tokens[..index];
-        let declaration = statement
-            .iter()
-            .any(|token| matches!(token, Tok::Import | Tok::From | Tok::Del));
-        if matches!(tail.first(), Some(Tok::Dot)) && !declaration {
-            continue;
+        self.blocked |= self.tuple_target && matches!(token, Tok::Equal);
+        if let Tok::Name { name } = token
+            && !self.after_dot
+            && (matches!(name.as_str(), "self" | "cls")
+                || owner
+                    .parameters
+                    .iter()
+                    .any(|parameter| parameter.name == *name))
+        {
+            self.receiver = Some(PendingReceiver {
+                binding: self.declaration || self.after_definition || self.loop_target,
+                declaration: self.declaration,
+                nested_parameter: self.nested_header && !self.after_definition,
+            });
         }
-        let definition = matches!(statement.last(), Some(Tok::Def | Tok::Class | Tok::As));
-        // Formal parameters of a nested definition do not bind this owner.
-        // Named expressions in defaults/annotations still execute here.
-        let nested_header = statement
-            .iter()
-            .any(|token| matches!(token, Tok::Def | Tok::Class));
-        if nested_header && !definition && !matches!(tail.first(), Some(Tok::ColonEqual)) {
-            continue;
-        }
-        // Only a top-level `in` ends a loop target. Membership inside a
-        // subscript target must not hide a later receiver/parameter target.
-        let mut depth = 0usize;
-        let mut loop_target = false;
-        for token in statement {
-            match token {
-                Tok::For => loop_target = true,
-                Tok::Lpar | Tok::Lsqb | Tok::Lbrace => depth += 1,
-                Tok::Rpar | Tok::Rsqb | Tok::Rbrace => depth = depth.saturating_sub(1),
-                Tok::In if depth == 0 => loop_target = false,
-                _ => {}
-            }
-        }
-        if declaration || definition || loop_target || target_is_written(tail) {
-            return true;
+        self.declaration |= matches!(token, Tok::Import | Tok::From | Tok::Del);
+        self.nested_header |= matches!(token, Tok::Def | Tok::Class);
+        self.after_definition = matches!(token, Tok::Def | Tok::Class | Tok::As);
+        self.after_dot = matches!(token, Tok::Dot);
+        // A membership test within a subscript does not end a for target.
+        match token {
+            Tok::For => self.loop_target = true,
+            Tok::Lpar | Tok::Lsqb | Tok::Lbrace => self.depth += 1,
+            Tok::Rpar | Tok::Rsqb | Tok::Rbrace => self.depth = self.depth.saturating_sub(1),
+            Tok::In if self.depth == 0 => self.loop_target = false,
+            _ => {}
         }
     }
-    false
 }
 
 fn binding_operator(token: &Tok) -> bool {
@@ -350,18 +380,6 @@ impl Fold<TextRange> for FieldStores<'_> {
         }
         ast::fold::fold_stmt_ann_assign(self, node)
     }
-}
-
-fn target_is_written(tail: &[Tok]) -> bool {
-    let next = tail
-        .iter()
-        .find(|token| !matches!(token, Tok::Rpar | Tok::Rsqb));
-    next.is_some_and(binding_operator)
-        || matches!(next, Some(Tok::Comma))
-            && tail
-                .iter()
-                .take_while(|token| !matches!(token, Tok::Newline | Tok::Semi))
-                .any(|token| matches!(token, Tok::Equal))
 }
 
 /// The shared exclusion reader compares literal text. New credit is narrower:
