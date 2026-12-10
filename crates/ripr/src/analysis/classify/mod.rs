@@ -238,7 +238,7 @@ pub(in crate::analysis) use propagation_witness::{
     concat_tail_witness, current_path_witness_with_operators, direct_collection_mutation_receiver,
     field_assignment_target, owner_may_exit_before_line, retain_returned_ledger,
     returned_ledger_witness, sole_pushed_buffer_at, test_count_pins_pushed_collection,
-    test_counts_pushed_collection_argument,
+    test_counts_pushed_collection_argument, test_lends_collection_mutably,
 };
 pub(in crate::analysis) use propagation_witness::{
     changes_constant_owner_tail, constant_tail_change_witness, constant_tail_witness,

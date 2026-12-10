@@ -1,0 +1,25 @@
+{
+  "id": "18861-rust-direct-collection-lent-local",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/direct_collection_lent_local",
+  "vector": "asserted_local_is_the_collection_lent_to_the_owner",
+  "control": "must_stay_exposed",
+  "probe_family": "side_effect",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}

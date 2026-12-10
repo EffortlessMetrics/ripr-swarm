@@ -64,7 +64,7 @@ use super::classify::{
     qualified_owner_calls_resolve, reach_evidence as classify_reach_evidence,
     related_tests_reach_owner_indirectly, relation_establishes_reach, test_calls_free_function,
     test_count_pins_pushed_collection, test_counts_pushed_collection_argument,
-    whole_signature_parameters,
+    test_lends_collection_mutably, whole_signature_parameters,
 };
 use super::facts::{CallFact, FunctionImplContext};
 use super::new_test_target::{self, NewTestTargetAdmission};
@@ -6271,7 +6271,11 @@ fn oracle_discriminates_seam_in_test(
     {
         return true;
     }
-    oracle_discriminates_seam(seam, oracle)
+    // #18861: the name match of the direct-collection reading counts only
+    // for a local the test lends mutably.
+    (oracle_discriminates_seam(seam, oracle)
+        && direct_collection_mutation_receiver(seam.expression())
+            .is_none_or(|receiver| test_lends_collection_mutably(&test.body, receiver)))
         || direct_collection_mutation_receiver(seam.expression())
             .zip(owner)
             .is_some_and(|(receiver, owner)| {

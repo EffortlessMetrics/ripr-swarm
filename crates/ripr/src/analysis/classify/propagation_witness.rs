@@ -17,6 +17,8 @@ pub(in crate::analysis) use collection_out_parameter::{
     assertion_pins_pushed_collection_count, sole_pushed_buffer_at,
     test_count_pins_pushed_collection, test_counts_pushed_collection_argument,
 };
+mod direct_collection_binding;
+pub(in crate::analysis) use direct_collection_binding::test_lends_collection_mutably;
 
 const SCHEMA_VERSION: u16 = 1;
 
