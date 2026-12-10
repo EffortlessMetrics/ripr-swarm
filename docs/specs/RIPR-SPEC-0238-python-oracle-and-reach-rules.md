@@ -1729,7 +1729,9 @@ mutant calibrates the rule; ripr reports only the static shape.
     answer depends on a computed `pytestmark`, a parametrize id, a
     directory name or a mark a conftest adds is unevaluated. A chain
     conftest's `pytest_collection_modifyitems` hook that can skip, xfail
-    or remove items controls the tests its compared string literals single
+    or remove items, or adds a mark other than a literal ordinary
+    `pytest.mark.<name>` (a hoisted `OFF = pytest.mark.skip(..)`, a
+    `getattr(pytest.mark, ..)`), controls the tests its compared string literals single
     out (a mark, or part of the test's name or path), or every test below
     it when it names none; a hook that only reorders or adds ordinary marks
     changes nothing unless a `-m` expression reads the added mark, and a

@@ -443,8 +443,9 @@ pub(super) struct ModifyItems {
 }
 
 /// Spellings in a hook body that remove, skip or xfail an item. A hook with
-/// none of them only reorders or adds ordinary marks; an added mark matters
-/// only to a `-m` expression, which `conftest_added_marks` already reads.
+/// none of them, and no added mark [`adds_unread_mark`] cannot name, only
+/// reorders or adds ordinary marks; an added mark matters only to a `-m`
+/// expression, which `conftest_added_marks` already reads.
 const ITEM_MUTATIONS: [&str; 8] = [
     "xfail", "deselect", "items[", ".remove(", ".pop(", ".clear(", "del ", "skip",
 ];
@@ -487,6 +488,7 @@ impl ModifyItems {
         if !ITEM_MUTATIONS
             .iter()
             .any(|spelling| text.contains(spelling))
+            && !adds_unread_mark(text)
         {
             return None;
         }
@@ -513,6 +515,54 @@ impl ModifyItems {
                     || relative.contains(selector.as_str())
             })
     }
+}
+
+/// Whether a hook adds a mark this reader cannot name: an `add_marker` or
+/// `applymarker` call whose argument is anything but a literal
+/// `pytest.mark.<name>` or `pytest.mark.<name>(...)` of an ordinary mark. A
+/// mark bound outside the hook (`OFF = pytest.mark.skip(...)`) or built at run
+/// time (`getattr(pytest.mark, kind)`) may skip the item.
+fn adds_unread_mark(hook: &str) -> bool {
+    ["add_marker(", "applymarker("].iter().any(|call| {
+        hook.match_indices(call).any(|(at, _)| {
+            call_argument(&hook[at + call.len()..])
+                .is_none_or(|argument| !ordinary_mark_literal(argument))
+        })
+    })
+}
+
+/// The text up to the parenthesis that closes a call opened just before
+/// `rest`, or None when it is not closed.
+fn call_argument(rest: &str) -> Option<&str> {
+    let mut depth = 0usize;
+    for (at, ch) in rest.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' if depth == 0 => return Some(&rest[..at]),
+            ')' => depth -= 1,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// `pytest.mark.<name>` or `pytest.mark.<name>(...)`, with a mark name that
+/// does not skip or xfail the item.
+fn ordinary_mark_literal(argument: &str) -> bool {
+    let Some(rest) = argument.trim().strip_prefix("pytest.mark.") else {
+        return false;
+    };
+    let name_end = rest
+        .find(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .unwrap_or(rest.len());
+    let (name, tail) = rest.split_at(name_end);
+    let tail = tail.trim();
+    let call_closes_at_end = tail.strip_prefix('(').is_some_and(|inner| {
+        call_argument(inner).is_some_and(|args| args.len() + 1 == inner.len())
+    });
+    !name.is_empty()
+        && !matches!(name, "skip" | "skipif" | "xfail")
+        && (tail.is_empty() || call_closes_at_end)
 }
 
 /// Deepest statement or expression nesting read in a hook body.
