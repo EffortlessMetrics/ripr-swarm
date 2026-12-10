@@ -563,9 +563,11 @@ fn statement_may_rewrite_receiver(
                 return call
                     .receiver()
                     .is_some_and(|place| rooted_at_local(&place, receiver))
-                    && call
-                        .name_ref()
-                        .is_none_or(|name| !CONTENT_PRESERVING_METHODS.contains(&&*name.text()));
+                    && call.name_ref().is_none_or(|name| {
+                        !CONTENT_PRESERVING_METHODS
+                            .iter()
+                            .any(|known| name.text() == *known)
+                    });
             }
             if let Some(bin) = ast::BinExpr::cast(node.clone()) {
                 return matches!(bin.op_kind(), Some(ast::BinaryOp::Assignment { .. }))
@@ -652,7 +654,7 @@ fn macro_may_rewrite(call: &ast::MacroCall, receiver: &str) -> bool {
     let read_only = call
         .path()
         .and_then(|path| path.segment()?.name_ref())
-        .is_some_and(|name| READ_ONLY_MACROS.contains(&&*name.text()));
+        .is_some_and(|name| READ_ONLY_MACROS.iter().any(|known| name.text() == *known));
     !read_only
         || tokens.iter().enumerate().any(|(at, token)| {
             if !named(token) {
