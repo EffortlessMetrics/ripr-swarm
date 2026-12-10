@@ -1292,6 +1292,11 @@ pub(crate) fn run_git_output_with_deadline_and_limit(
 /// `.git/objects/maintenance.lock` after the commit has returned; a test that
 /// walks the tree right after setup can list the lock and lose it before the
 /// read (#9142). The `tests/common` mirror carries the same list.
+/// Transports fixture setup may use: the local repositories a test builds
+/// and clones. Never used by an analysis call (#17489).
+#[cfg(test)]
+const FIXTURE_GIT_PROTOCOLS: &str = "file";
+
 #[cfg(test)]
 const FIXTURE_GIT_NO_BACKGROUND_CONFIG: &[(&str, &str)] =
     &[("maintenance.auto", "false"), ("gc.auto", "0")];
@@ -1330,6 +1335,11 @@ pub(crate) fn run_git_output_with_deadline_and_limit_isolated(
         "GIT_CONFIG_COUNT",
         FIXTURE_GIT_NO_BACKGROUND_CONFIG.len().to_string(),
     );
+    // Fixture setup clones the test's own local repositories (`git clone
+    // <path>`, `file://`), the `file` transport analysis calls refuse
+    // (LAZY_FETCH_PROTOCOLS, #17489). Only this trusted setup path allows
+    // it; every analysis call keeps the narrower list.
+    command.env("GIT_ALLOW_PROTOCOL", FIXTURE_GIT_PROTOCOLS);
     collect_output_with_deadline_and_limit(command, timeout, max_output_bytes, &describe)
 }
 
