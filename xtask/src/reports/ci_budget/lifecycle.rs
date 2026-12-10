@@ -4,6 +4,7 @@ use super::{RawJob, RawRun, markdown_cell};
 use crate::run::run_output_optional;
 use serde::Serialize;
 use serde_json::Value;
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 const LOST: &str = "The hosted runner lost communication with the server.";
@@ -70,12 +71,46 @@ fn product_step(name: &str) -> bool {
         .strip_prefix("Required Rust tests (shard ")
         .and_then(|suffix| suffix.strip_suffix(')'))
         .and_then(|suffix| suffix.split_once(" of "))
-        .is_some_and(|(n, total)| n.parse::<u32>().is_ok() && total.parse::<u32>().is_ok())
+        .is_some_and(|(n, total)| {
+            // Only a canonical `n of total` with 1 <= n <= total names a real shard.
+            let canonical = |text: &str| text.parse::<u32>().ok().filter(|v| v.to_string() == text);
+            matches!((canonical(n), canonical(total)), (Some(n), Some(total)) if n >= 1 && n <= total)
+        })
+}
+
+/// Run, attempt and job identity of one observed job record.
+pub(super) type JobKey = (u64, Option<u64>, u64);
+
+/// Job identities that appear more than once in the input. Two records for one
+/// job cannot both be authoritative, so neither may carry an attribution.
+pub(super) fn duplicate_jobs(runs: &[RawRun]) -> BTreeSet<JobKey> {
+    let mut seen = BTreeSet::new();
+    let mut duplicates = BTreeSet::new();
+    for run in runs {
+        for job in &run.jobs {
+            if let Some(id) = job.database_id {
+                let key = (run.database_id, run.observed_attempt, id);
+                if !seen.insert(key) {
+                    duplicates.insert(key);
+                }
+            }
+        }
+    }
+    duplicates
+}
+
+fn runner_started(native: &Value) -> Option<(u64, &str)> {
+    let runner = native["runner_id"].as_u64().filter(|id| *id > 0)?;
+    let started = native["started_at"]
+        .as_str()
+        .filter(|time| crate::branch_inventory::parse_rfc3339_epoch_seconds(time).is_ok())?;
+    Some((runner, started))
 }
 
 fn classify(run: &RawRun, job: &RawJob) -> (&'static str, String) {
     let native = &job.native_job;
-    if job.database_id.is_none()
+    if run.database_id == 0
+        || job.database_id.is_none()
         || job.database_id != native["id"].as_u64()
         || native["run_id"].as_u64() != Some(run.database_id)
         || run.observed_attempt.is_none()
@@ -113,10 +148,16 @@ fn classify(run: &RawRun, job: &RawJob) -> (&'static str, String) {
                 && let Some(name) = step["name"].as_str()
                 && product_step(name)
             {
-                return (
-                    "product_failed",
-                    format!("native step {} {name}: completed/failure", step["number"]),
-                );
+                let step = format!("native step {} {name}: completed/failure", step["number"]);
+                // A completed product step needs a job that was assigned and started.
+                return if runner_started(native).is_some() {
+                    ("product_failed", step)
+                } else {
+                    (
+                        "unknown",
+                        format!("runner assignment or start unavailable; {step}"),
+                    )
+                };
             }
             other_failure = true;
         }
@@ -161,22 +202,16 @@ fn classify(run: &RawRun, job: &RawJob) -> (&'static str, String) {
             "unknown",
             format!("conflicting check annotations: {a} / {b}"),
         ),
-        (Some(msg), None) => {
-            let runner = native["runner_id"].as_u64().filter(|id| *id > 0);
-            let started = native["started_at"]
-                .as_str()
-                .filter(|time| crate::branch_inventory::parse_rfc3339_epoch_seconds(time).is_ok());
-            match (runner, started) {
-                (Some(id), Some(time)) => (
-                    "runner_interruption_reported",
-                    format!("runner {id} started {time}; {msg}"),
-                ),
-                _ => (
-                    "unknown",
-                    format!("runner assignment or start unavailable; {msg}"),
-                ),
-            }
-        }
+        (Some(msg), None) => match runner_started(native) {
+            Some((id, time)) => (
+                "runner_interruption_reported",
+                format!("runner {id} started {time}; {msg}"),
+            ),
+            None => (
+                "unknown",
+                format!("runner assignment or start unavailable; {msg}"),
+            ),
+        },
         (None, Some(msg))
             if run.conclusion.eq_ignore_ascii_case("cancelled")
                 && job.conclusion.eq_ignore_ascii_case("cancelled") =>
@@ -187,7 +222,7 @@ fn classify(run: &RawRun, job: &RawJob) -> (&'static str, String) {
     }
 }
 
-pub(super) fn observations(run: &RawRun) -> Vec<Observation> {
+pub(super) fn observations(run: &RawRun, duplicates: &BTreeSet<JobKey>) -> Vec<Observation> {
     if !terminal_problem(&run.status, &run.conclusion) {
         return Vec::new();
     }
@@ -205,7 +240,14 @@ pub(super) fn observations(run: &RawRun) -> Vec<Observation> {
     let mut rows = Vec::new();
     for job in &run.jobs {
         if terminal_problem(&job.status, &job.conclusion) {
-            let (category, evidence) = classify(run, job);
+            let (mut category, mut evidence) = classify(run, job);
+            if let Some(id) = job.database_id
+                && duplicates.contains(&(run.database_id, run.observed_attempt, id))
+            {
+                // Keep the diagnostic visible but withhold the attribution.
+                evidence = format!("duplicate records for this run attempt and job; {evidence}");
+                category = "unknown";
+            }
             rows.push(row(Some(job), category, evidence));
         }
     }

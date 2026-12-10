@@ -55,7 +55,49 @@ fn report_keeps_native_outcomes_and_attempts_distinct() -> Result<(), Box<dyn st
     unassigned["jobs"][0]["native_job"]["runner_id"] = json!(0);
     let mut no_start = sample(112, "cancelled", &[LOST], json!([]));
     no_start["jobs"][0]["native_job"]["started_at"] = Value::Null;
+    // A matching sentinel on both sides cannot identify an Actions run.
+    let mut zero_run = interrupted.clone();
+    zero_run["databaseId"] = json!(0);
+    zero_run["jobs"][0]["native_job"]["run_id"] = json!(0);
+    // A completed product step on a job never assigned or started is inconsistent.
+    let failed = |name: &str| json!([{"name": name, "number": 4, "status": "completed", "conclusion": "failure"}]);
+    let mut product_unassigned = sample(113, "failure", &[], failed("Required Rust tests"));
+    product_unassigned["jobs"][0]["native_job"]["runner_id"] = json!(0);
+    let mut product_no_start = sample(114, "failure", &[], failed("Required Rust tests"));
+    product_no_start["jobs"][0]["native_job"]["started_at"] = Value::Null;
+    // Only a canonical shard n of total with 1 <= n <= total is a product step.
+    let shard_zero = sample(
+        115,
+        "failure",
+        &[],
+        failed("Required Rust tests (shard 0 of 0)"),
+    );
+    let shard_over = sample(
+        116,
+        "failure",
+        &[],
+        failed("Required Rust tests (shard 3 of 2)"),
+    );
+    let shard_padded = sample(
+        117,
+        "failure",
+        &[],
+        failed("Required Rust tests (shard 01 of 2)"),
+    );
+    let shard_real = sample(
+        118,
+        "failure",
+        &[LOST],
+        failed("Required Rust tests (shard 1 of 2)"),
+    );
     let fixture = json!([
+        zero_run,
+        product_unassigned,
+        product_no_start,
+        shard_zero,
+        shard_over,
+        shard_padded,
+        shard_real,
         product,
         interrupted,
         superseded,
@@ -88,8 +130,23 @@ fn report_keeps_native_outcomes_and_attempts_distinct() -> Result<(), Box<dyn st
     let rows = body["lifecycle"]
         .as_array()
         .ok_or("missing lifecycle rows")?;
-    assert_eq!(rows.len(), 13);
+    assert_eq!(rows.len(), 20);
     for (id, category, evidence) in [
+        (0, "unknown", "identity"),
+        (
+            113,
+            "unknown",
+            "runner assignment or start unavailable; native step 4",
+        ),
+        (
+            114,
+            "unknown",
+            "runner assignment or start unavailable; native step 4",
+        ),
+        (115, "unknown", "outside recognized product steps"),
+        (116, "unknown", "outside recognized product steps"),
+        (117, "unknown", "outside recognized product steps"),
+        (118, "product_failed", "Required Rust tests (shard 1 of 2)"),
         (100, "product_failed", "Required Rust tests"),
         (101, "runner_interruption_reported", LOST),
         (102, "supersession_reported", REPLACED),
@@ -111,7 +168,9 @@ fn report_keeps_native_outcomes_and_attempts_distinct() -> Result<(), Box<dyn st
         assert_eq!(row["category"], category, "{row}");
         assert_eq!(row["attempt"], 2);
         assert_eq!(row["head_sha"], HEAD);
-        if id != 105 {
+        if id == 0 {
+            assert_eq!(row["job_id"], 1010);
+        } else if id != 105 {
             assert_eq!(row["job_id"], id * 10);
         }
         assert!(
@@ -127,13 +186,87 @@ fn report_keeps_native_outcomes_and_attempts_distinct() -> Result<(), Box<dyn st
             "missing Markdown finding for {id}"
         );
     }
-    assert_eq!(body["failure_classification"]["unknown"], 2);
-    assert_eq!(body["failure_classification"]["product"], 1);
+    assert_eq!(body["failure_classification"]["unknown"], 8);
+    assert_eq!(body["failure_classification"]["product"], 2);
     assert_eq!(
         body["failure_classification"]["runner_interruption_reported"],
         1
     );
     assert_eq!(body["failure_classification"]["infra_other"], 0);
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
+fn duplicate_job_records_withhold_attribution() -> Result<(), Box<dyn std::error::Error>> {
+    // Two records for one run, attempt and job that disagree. Neither is authoritative.
+    let interrupted = sample(130, "failure", &[LOST], json!([]));
+    let mut superseded = sample(130, "cancelled", &[REPLACED], json!([]));
+    superseded["failed_log"] = json!("");
+    // Control: the same two diagnostics on distinct job IDs stay individually attributable.
+    let mut distinct = sample(131, "cancelled", &[LOST], json!([]));
+    let mut other = sample(131, "cancelled", &[REPLACED], json!([]))["jobs"][0].take();
+    other["databaseId"] = json!(1311);
+    other["native_job"]["id"] = json!(1311);
+    distinct["jobs"]
+        .as_array_mut()
+        .ok_or("missing jobs")?
+        .push(other);
+    let fixture = json!([interrupted, superseded, distinct]);
+    let dir = std::env::temp_dir().join(format!("ripr-ci-budget-duplicate-{}", std::process::id()));
+    fs::create_dir_all(&dir)?;
+    fs::write(dir.join("runs.json"), fixture.to_string())?;
+    let output = xtask_bin::output(|cmd| {
+        cmd.current_dir(&dir)
+            .args(["ci-budget", "--input", "runs.json"]);
+    })?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let body: Value =
+        serde_json::from_slice(&fs::read(dir.join("target/ripr/reports/ci-budget.json"))?)?;
+    let rows: Vec<_> = body["lifecycle"]
+        .as_array()
+        .ok_or("missing lifecycle rows")?
+        .iter()
+        .map(|r| {
+            (
+                r["run_id"].as_u64(),
+                r["job_id"].as_u64(),
+                r["category"].as_str().unwrap_or_default().to_owned(),
+                r["evidence"].as_str().unwrap_or_default().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(rows.len(), 4, "{rows:?}");
+    // Report order is not part of this contract; select rows by identity.
+    let duplicates: Vec<_> = rows.iter().filter(|r| r.0 == Some(130)).collect();
+    assert_eq!(duplicates.len(), 2, "{rows:?}");
+    for message in [LOST, REPLACED] {
+        assert!(
+            duplicates.iter().any(|r| r.1 == Some(1300)
+                && r.2 == "unknown"
+                && r.3.starts_with("duplicate records")
+                && r.3.contains(message)),
+            "{message}: {rows:?}"
+        );
+    }
+    for (job, category) in [
+        (1310, "runner_interruption_reported"),
+        (1311, "supersession_reported"),
+    ] {
+        assert!(
+            rows.iter()
+                .any(|r| r.0 == Some(131) && r.1 == Some(job) && r.2 == category),
+            "{job}: {rows:?}"
+        );
+    }
+    assert_eq!(
+        body["failure_classification"]["runner_interruption_reported"],
+        0
+    );
     fs::remove_dir_all(dir)?;
     Ok(())
 }

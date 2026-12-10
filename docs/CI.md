@@ -1162,7 +1162,9 @@ scan retains its existing safeguards.
 For historical ub-review runs and other Actions triage, `cargo xtask ci-budget`
 lists each observed terminal failed or cancelled job with its run, selected
 attempt, head, job ID and evidence. A completed failing routed test, build or
-Clippy step is a product-step failure even if a diagnostic mentions shutdown.
+Clippy step on a job with a recorded runner assignment and start is a
+product-step failure even if a diagnostic mentions shutdown. A shard step counts
+only as a canonical `shard n of total` with `1 <= n <= total`.
 A cancelled check with GitHub's explicit higher-priority-request message reports
 supersession. A shutdown or lost-communication message on a terminal job
 with a recorded runner assignment and start reports an apparent runner interruption. Check annotations do not authenticate
@@ -1176,7 +1178,8 @@ and `attempt`. Each embedded `jobs` row can include the corresponding Actions
 job REST object in `native_job` and the check-run annotations array in
 `annotations`. The live report obtains these from read-only endpoints for
 terminal failures and cancellations. Missing, inconsistent or ambiguous evidence
-stays visible. Supplied snapshots are diagnostic inputs.
+stays visible. A run ID of zero, or two records for the same run, attempt and
+job, leaves every affected row unknown with its diagnostics shown. Supplied snapshots are diagnostic inputs.
 
 The retained `.ub-review.toml` still names `opened`, `synchronize` and `reopened`
 as its publication policy for explicit tool consumers. That configuration does

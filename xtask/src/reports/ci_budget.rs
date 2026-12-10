@@ -569,6 +569,7 @@ fn build_report(workflow: &str, limit: usize, runs: &[RawRun]) -> CiBudgetReport
     let mut lane_durations: BTreeMap<String, Vec<u64>> = BTreeMap::new();
     let mut disk_guard_events = Vec::new();
     let mut lifecycle = Vec::new();
+    let duplicate_jobs = lifecycle::duplicate_jobs(runs);
     let mut queue_waits = Vec::new();
 
     let mut total_attempts = 0u64;
@@ -608,7 +609,7 @@ fn build_report(workflow: &str, limit: usize, runs: &[RawRun]) -> CiBudgetReport
             }
         }
 
-        let observations = lifecycle::observations(run);
+        let observations = lifecycle::observations(run, &duplicate_jobs);
         if conclusion == "failure" {
             let log_class = classify_failure(&run.failed_log);
             let class = if log_class == "product"
