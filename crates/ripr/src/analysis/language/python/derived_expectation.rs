@@ -71,19 +71,20 @@ pub(super) fn demote_derived_expectations<'a, 'b, 'o>(
     // The source-fact pass records each test file's bindings from its own
     // parse; a file without them (not a workspace test file, or a parse that
     // failed) is parsed here, so the answer is the same either way.
-    let files: BTreeMap<PathBuf, Option<(&'a str, Bindable<'b>)>> = wanted
+    let files: BTreeMap<_, _> = wanted
         .into_par_iter()
         .map(|file| {
             let bindings = read_source(&file).and_then(|source| {
-                if let Some(stored) = stored_bindings(&file) {
-                    return Some((source, Bindable::Stored(stored)));
-                }
-                match parse_module_result(&file, source) {
-                    Ok(Mod::Module(module)) => {
-                        Some((source, Bindable::Read(FileBindings::read(&module.body))))
-                    }
-                    _ => None,
-                }
+                let bindings = if let Some(stored) = stored_bindings(&file) {
+                    Bindable::Stored(stored)
+                } else {
+                    let Mod::Module(module) = parse_module_result(&file, source).ok()? else {
+                        return None;
+                    };
+                    Bindable::Read(FileBindings::read(&module.body))
+                };
+                let has_indexed_writes = bindings.get().has_indexed_writes();
+                Some((source, bindings, has_indexed_writes))
             });
             (file, bindings)
         })
@@ -92,11 +93,12 @@ pub(super) fn demote_derived_expectations<'a, 'b, 'o>(
         if !test.assertions.iter().any(is_exact_comparison) {
             return;
         }
-        let bindings = files
-            .get(&test.file)
-            .and_then(Option::as_ref)
-            .map(|(source, bindings)| (*source, bindings.get()));
-        let scope = TestScope::new(test, bindings);
+        let file = files.get(&test.file).and_then(Option::as_ref);
+        let scope = TestScope::new(
+            test,
+            file.map(|(source, b, _)| (*source, b.get())),
+            file.is_some_and(|(_, _, indexed)| *indexed),
+        );
         let imports: BTreeMap<String, String> = test
             .imports
             .iter()
@@ -281,11 +283,21 @@ impl<'o, 'a> OwnerIndex<'o, 'a> {
     /// Resolve the function in the importing file's module scope. Only a
     /// repeated name needs its defining path carried through the call graph.
     fn imported_function(&self, import: &PythonImport, from: &Path) -> Option<String> {
-        let sites = self.sites.get(import.imported.as_str())?;
+        self.function_in_module(&import.imported, |owner| {
+            super::import_source_module_matches_owner(import, owner, from)
+        })
+    }
+
+    fn function_in_module(
+        &self,
+        name: &str,
+        in_module: impl Fn(&PythonOwner) -> bool,
+    ) -> Option<String> {
+        let sites = self.sites.get(name)?;
         let mut matches = sites.iter().filter(|owner| {
             owner.owner_kind == Some(crate::domain::OwnerKind::Function)
                 && owner.qualified_name == owner.name
-                && super::import_source_module_matches_owner(import, owner, from)
+                && in_module(owner)
         });
         let owner = matches.next()?;
         matches.next().is_none().then(|| {
@@ -341,6 +353,12 @@ impl<'o, 'a> OwnerIndex<'o, 'a> {
                     {
                         callees.extend(self.imported_function(import, &owner.file));
                     }
+                } else if self.has_rival(&called)
+                    && owner.module_callees.contains(&called)
+                    && let Some(target) =
+                        self.function_in_module(&called, |other| other.file == owner.file)
+                {
+                    callees.insert(target);
                 } else if called != owner.name && self.has_owner(&called) {
                     callees.insert(called);
                 }
@@ -448,7 +466,7 @@ enum Token {
     },
     Chain {
         name: String,
-        literal_index: Option<String>,
+        literal_indices: Vec<String>,
     },
     /// A bracket opens; `call` is the chain (and its `attr` flag) it directly
     /// calls.
@@ -535,9 +553,7 @@ fn tokens(text: &str) -> Vec<Token> {
             pending_call = called.then(|| (chain.clone(), attr));
             out.push(Token::Chain {
                 name: chain.clone(),
-                literal_index: (chars.get(look) == Some(&'['))
-                    .then(|| literal_index(&chars[look + 1..]))
-                    .flatten(),
+                literal_indices: literal_indices(&chars[look..]),
             });
             out.push(Token::Ident {
                 name: last,
@@ -581,13 +597,11 @@ fn span_of(range: rustpython_parser::text_size::TextRange) -> Span {
 /// test reads them under.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct Bindings {
-    has_indexed_writes: bool,
     by_name: BTreeMap<String, Vec<Span>>,
 }
 
 impl Bindings {
     fn add(&mut self, name: String, span: Span) {
-        self.has_indexed_writes |= name.ends_with("[]");
         self.by_name.entry(name).or_default().push(span);
     }
 }
@@ -625,6 +639,14 @@ impl Bindable<'_> {
 }
 
 impl FileBindings {
+    /// Computed once for a test file, including when its bindings came from disk.
+    fn has_indexed_writes(&self) -> bool {
+        std::iter::once(&self.module)
+            .chain(self.locals.values())
+            .chain(self.classes.values().map(|(attrs, _)| attrs))
+            .any(|bindings| bindings.by_name.keys().any(|key| key.ends_with("[]")))
+    }
+
     pub(super) fn read(body: &[Stmt]) -> Self {
         let mut this = Self::default();
         collect_assigns(body, &mut this.module);
@@ -734,34 +756,49 @@ impl FileBindings {
 
 /// Unadorned string and decimal index literals. Other spellings fall back to
 /// every possible indexed write, including aliases such as `True` and `1`.
-fn literal_index(chars: &[char]) -> Option<String> {
-    let mut chars = chars
-        .iter()
-        .copied()
-        .skip_while(|c| c.is_whitespace())
-        .peekable();
-    let first = *chars.peek()?;
-    let key = if matches!(first, '\'' | '"') {
-        chars.next();
-        let value: String = chars.by_ref().take_while(|&c| c != first).collect();
-        if !value
-            .chars()
-            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | ' '))
-        {
-            return None;
-        }
-        format!("str:{value}")
-    } else {
-        let mut digits = String::new();
-        while chars.peek().is_some_and(char::is_ascii_digit) {
-            digits.push(chars.next()?);
-        }
-        if digits.is_empty() {
-            return None;
-        }
-        format!("int:{digits}")
-    };
-    (chars.find(|c| !c.is_whitespace()) == Some(']')).then_some(key)
+fn literal_indices(mut chars: &[char]) -> Vec<String> {
+    fn trim(chars: &[char]) -> &[char] {
+        &chars[chars.iter().take_while(|c| c.is_whitespace()).count()..]
+    }
+    let mut keys = Vec::new();
+    while let Some(after_open) = trim(chars).strip_prefix(&['[']) {
+        let input = trim(after_open);
+        let Some((&first, rest)) = input.split_first() else {
+            break;
+        };
+        let (key, tail) = if matches!(first, '\'' | '"') {
+            let Some(end) = rest.iter().position(|&c| c == first || c == '\\') else {
+                break;
+            };
+            if rest[end] != first {
+                break;
+            }
+            let value: String = rest[..end].iter().collect();
+            (format!("str:{value}"), &rest[end + 1..])
+        } else {
+            let end = input.iter().take_while(|c| c.is_ascii_digit()).count();
+            if end == 0 {
+                break;
+            }
+            let digits: String = input[..end].iter().collect();
+            let digits = digits.trim_start_matches('0');
+            let digits = if digits.is_empty() { "0" } else { digits };
+            (format!("int:{digits}"), &input[end..])
+        };
+        let Some(after_close) = trim(tail).strip_prefix(&[']']) else {
+            break;
+        };
+        keys.push(key);
+        chars = after_close;
+    }
+    keys
+}
+
+/// Length-prefix a literal so a string containing brackets cannot coincide
+/// with another path, the unknown-index marker, or the whole-container marker.
+fn push_index(path: &mut String, key: &str) {
+    use std::fmt::Write;
+    let _ = write!(path, "[{}:{key}]", key.len());
 }
 
 fn elements(expr: &Expr) -> Option<&[Expr]> {
@@ -798,22 +835,29 @@ fn bind_span(target: &Expr, span: Span, out: &mut Bindings) {
             }
         }
         Expr::Subscript(subscript) => {
-            let mut outer = subscript;
-            while let Expr::Subscript(parent) = outer.value.as_ref() {
-                outer = parent;
+            let mut indices = vec![subscript.slice.as_ref()];
+            let mut value = subscript.value.as_ref();
+            while let Expr::Subscript(parent) = value {
+                indices.push(parent.slice.as_ref());
+                value = parent.value.as_ref();
             }
-            if let Some(base) = super::expr_full_name(&outer.value) {
-                let key = match outer.slice.as_ref() {
-                    Expr::Constant(c) => match &c.value {
-                        ast::Constant::Str(value) => Some(format!("str:{value}")),
-                        ast::Constant::Int(value) => Some(format!("int:{value}")),
-                        _ => None,
-                    },
-                    _ => None,
-                };
-                // A whole-container read or an unknown index can see any write.
-                out.add(format!("{base}[]"), span);
-                out.add(format!("{base}[{}]", key.as_deref().unwrap_or("?")), span);
+            if let Some(mut path) = super::expr_full_name(value) {
+                for index in indices.into_iter().rev() {
+                    out.add(format!("{path}[]"), span);
+                    match index {
+                        Expr::Constant(c) if let ast::Constant::Str(s) = &c.value => {
+                            push_index(&mut path, &format!("str:{s}"));
+                        }
+                        Expr::Constant(c) if let ast::Constant::Int(n) = &c.value => {
+                            push_index(&mut path, &format!("int:{n}"));
+                        }
+                        _ => {
+                            path.push_str("[?]");
+                            break;
+                        }
+                    }
+                }
+                out.add(path, span);
             }
         }
         Expr::Starred(starred) => bind_span(&starred.value, span, out),
@@ -894,7 +938,11 @@ struct TestScope<'a> {
 }
 
 impl<'a> TestScope<'a> {
-    fn new(test: &'a PythonTest, file: Option<(&'a str, &'a FileBindings)>) -> Self {
+    fn new(
+        test: &'a PythonTest,
+        file: Option<(&'a str, &'a FileBindings)>,
+        has_indexed_writes: bool,
+    ) -> Self {
         let mut classes = Vec::new();
         if let Some((_, file)) = file {
             let mut pending: Vec<String> = test
@@ -915,9 +963,6 @@ impl<'a> TestScope<'a> {
             }
         }
         let locals = file.and_then(|(_, file)| file.locals.get(&test.qualified_name));
-        let has_indexed_writes = locals.is_some_and(|b| b.has_indexed_writes)
-            || file.is_some_and(|(_, f)| f.module.has_indexed_writes)
-            || classes.iter().any(|b| b.has_indexed_writes);
         Self {
             has_indexed_writes,
             file,
@@ -964,8 +1009,8 @@ impl<'a> TestScope<'a> {
             let mut next = Vec::new();
             for text in &frontier {
                 let chains = self.scan(text, imports, index, &mut roots);
-                for (chain, literal_index) in chains {
-                    next.extend(self.expansions(&chain, literal_index.as_deref(), &mut seen));
+                for (chain, indices) in chains {
+                    next.extend(self.expansions(&chain, &indices, &mut seen));
                 }
             }
             if next.is_empty() {
@@ -984,7 +1029,7 @@ impl<'a> TestScope<'a> {
         imports: &BTreeMap<String, String>,
         index: &OwnerIndex<'_, '_>,
         roots: &mut BTreeSet<String>,
-    ) -> Vec<(String, Option<String>)> {
+    ) -> Vec<(String, Vec<String>)> {
         let mut chains = Vec::new();
         let mut owner_args = false;
         // One entry per open bracket: whether it opened an owner call's args.
@@ -994,8 +1039,8 @@ impl<'a> TestScope<'a> {
             match token {
                 Token::Chain {
                     name,
-                    literal_index,
-                } if hidden == 0 => chains.push((name, literal_index)),
+                    literal_indices,
+                } if hidden == 0 => chains.push((name, literal_indices)),
                 Token::Ident {
                     name,
                     called: true,
@@ -1150,7 +1195,7 @@ impl<'a> TestScope<'a> {
     fn expansions(
         &self,
         chain: &str,
-        literal_index: Option<&str>,
+        indices: &[String],
         seen: &mut BTreeSet<String>,
     ) -> Vec<String> {
         let mut found = Vec::new();
@@ -1163,20 +1208,20 @@ impl<'a> TestScope<'a> {
             if !self.has_indexed_writes {
                 continue;
             }
-            let index = if length == segments.len() {
-                literal_index
-            } else {
-                None
-            };
-            let slots = match index {
-                Some(index) => vec![format!("{key}[{index}]"), format!("{key}[?]")],
-                None => vec![format!("{key}[]")],
-            };
-            for slot in slots {
+            let mut slot = key;
+            let mut read_slot = |slot: String| {
                 if seen.insert(slot.clone()) {
                     found.extend(self.bound(&slot));
                 }
+            };
+            if length == segments.len() {
+                for index in indices {
+                    read_slot(format!("{slot}[?]"));
+                    push_index(&mut slot, index);
+                    read_slot(slot.clone());
+                }
             }
+            read_slot(format!("{slot}[]"));
         }
         found
     }

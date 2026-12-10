@@ -196,8 +196,9 @@ fn given_an_imported_or_owner_built_receiver_then_the_owner_is_matched() {
 
 #[test]
 fn an_imported_forwarder_uses_the_defining_module_of_its_aliased_callee() {
-    let actual = "def parse(value):\n    return value + 1\n";
-    let reference = "def parse(value):\n    return 2\n";
+    let actual =
+        "def parse(value):\n    return value + 1\ndef local(value):\n    return parse(value)\n";
+    let reference = "def parse(value):\n    return 2\ndef local(value):\n    return parse(value)\n";
     for (bridge, want) in [
         (
             "from arrays import parse as read\ndef expected(value):\n    return read(value)\n",
@@ -209,6 +210,14 @@ fn an_imported_forwarder_uses_the_defining_module_of_its_aliased_callee() {
         ),
         (
             "from arrays import parse as read\ndef expected(value):\n    read = lambda _: 2\n    return read(value)\n",
+            OracleStrength::Strong,
+        ),
+        (
+            "from arrays import local as read\ndef expected(value):\n    return read(value)\n",
+            OracleStrength::Weak,
+        ),
+        (
+            "from reference import local as read\ndef expected(value):\n    return read(value)\n",
             OracleStrength::Strong,
         ),
     ] {
@@ -348,6 +357,22 @@ fn persisted_bindings_are_read_in_place_of_a_parse() {
 #[test]
 fn callable_aliases_and_writes_to_the_observed_dictionary_slot_are_derived() {
     for (setup, expected, derives) in [
+        ("d = {}\n    d[0] = f(2)", "d[00]", true),
+        (
+            "d = {}\n    d['a.b'] = f(2)\n    d['b.c'] = 2",
+            "d['b.c']",
+            false,
+        ),
+        (
+            "d = {'row': {}}\n    d['row']['a'] = f(2)\n    d['row']['b'] = 2",
+            "d['row']['b']",
+            false,
+        ),
+        (
+            "d = {'row': {}}\n    d['row']['a'] = f(2)",
+            "d['row']['a']",
+            true,
+        ),
         ("alias = f", "alias(2)", true),
         ("alias = ref", "alias(2)", false),
         ("original = f\n    alias = original", "alias(2)", true),
