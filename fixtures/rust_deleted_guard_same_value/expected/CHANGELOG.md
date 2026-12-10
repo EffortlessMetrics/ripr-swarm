@@ -93,6 +93,17 @@ Updated:
 ## Pending — rust_deleted_guard_same_value (9)
 
 Reason:
+RIPR-SPEC-0122: Hidden rows name the old line of removed code (#17421)
+
+Command:
+`cargo xtask goldens bless rust_deleted_guard_same_value --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — rust_deleted_guard_same_value (10)
+
+Reason:
 RIPR-SPEC-0197: removal-only next step says what to check (#17401)
 
 Command:
