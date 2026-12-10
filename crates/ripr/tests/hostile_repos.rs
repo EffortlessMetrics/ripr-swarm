@@ -937,6 +937,67 @@ fn package_over_the_narrowing_threshold_runs_until_the_memory_guard() -> Result<
     Ok(())
 }
 
+/// #17728: a copied starter example is a plain directory, not a repository.
+/// Its patch-only check must say so: "inspect the current workspace and rerun
+/// `ripr check`" cannot be satisfied there. `GIT_CEILING_DIRECTORIES` keeps
+/// Git from finding the checkout this test runs in. The control runs the
+/// same copy without the ceiling, where the enclosing checkout is the
+/// repository and the patch-only reason applies instead.
+#[test]
+fn patch_check_outside_any_repository_names_the_missing_repository() -> Result<(), String> {
+    fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
+        fs::create_dir_all(to).map_err(|e| format!("mkdir {}: {e}", to.display()))?;
+        for entry in fs::read_dir(from).map_err(|e| format!("read {}: {e}", from.display()))? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            let target = to.join(entry.file_name());
+            if entry.file_type().map_err(|e| e.to_string())?.is_dir() {
+                copy_tree(&entry.path(), &target)?;
+            } else {
+                fs::copy(entry.path(), &target).map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(())
+    }
+    let scratch = Scratch::new("outside-git-example")?;
+    let example = scratch.path.join("example");
+    copy_tree(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/rust-discount-threshold"),
+        &example,
+    )?;
+    let args = ["check", "--root", "project", "--diff", "change.diff"];
+    let ceiling = scratch.path.to_string_lossy().into_owned();
+    let named = "no repair start offered: this root is not inside a Git repository";
+
+    let outside = ripr(&example, &args, &[("GIT_CEILING_DIRECTORIES", &ceiling)])?;
+    assert_found_change(&outside, "example outside any repository")?;
+    if !outside.stdout.contains(named)
+        || outside
+            .stdout
+            .contains("could not validate the prerequisites")
+        || outside.stdout.contains("rerun `ripr check`")
+    {
+        return Err(format!(
+            "expected the missing repository to be named\n{}\n{}",
+            outside.stdout, outside.stderr
+        ));
+    }
+
+    let inside = ripr(&example, &args, &[])?;
+    assert_found_change(&inside, "example inside a checkout")?;
+    let checkout = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent);
+    if checkout.is_some_and(|checkout| scratch.path.starts_with(checkout))
+        && inside.stdout.contains(named)
+    {
+        return Err(format!(
+            "a copy inside a checkout is inside a Git repository\n{}",
+            inside.stdout
+        ));
+    }
+    Ok(())
+}
+
 #[test]
 fn detached_head_worktree_and_submodule_roots_work() -> Result<(), String> {
     let scratch = Scratch::new("topology")?;
@@ -997,14 +1058,41 @@ fn dirty_submodule_is_not_a_non_source_file_and_a_moved_one_is_a_skipped_pointer
     fs::write(&inner_lib, text).map_err(|e| e.to_string())?;
 
     let notice = "skipped 1 submodule pointer change(s); ripr does not analyze submodule contents.";
+    // #17816: the empty result names the checked-out submodule it did not
+    // look inside, and where to run the check instead.
+    let unread = "this repository has 1 checked-out submodule(s) (`vendor/dep`), and ripr does \
+                  not look inside a submodule";
+    for args in [&["check", "--worktree"][..], &["check", "--base", "main"]] {
+        let ran = ripr(&outer, args, &[])?;
+        assert_sane(&ran, "dirty submodule")?;
+        if ran.code != Some(0) || ran.stderr.contains(notice) || ran.stderr.contains("non-source") {
+            return Err(format!(
+                "{args:?}: expected no pointer notice and no non-source claim; got {:?}\n{}\n{}",
+                ran.code, ran.stdout, ran.stderr
+            ));
+        }
+        if !ran.stderr.contains(unread) || !ran.stderr.contains("run `ripr check` from inside it") {
+            return Err(format!(
+                "{args:?}: expected the unread-submodule note; got\n{}\n{}",
+                ran.stdout, ran.stderr
+            ));
+        }
+    }
+
+    // A superproject change that ripr does analyze is not an empty result,
+    // so the note stays off even with the submodule still edited.
+    let outer_lib = outer.join("src/lib.rs");
+    let committed = fs::read_to_string(&outer_lib).map_err(|e| e.to_string())?;
+    fs::write(&outer_lib, "pub fn total(a: u32) -> u32 { a + 7 }\n").map_err(|e| e.to_string())?;
     let ran = ripr(&outer, &["check", "--worktree"], &[])?;
-    assert_sane(&ran, "dirty submodule")?;
-    if ran.code != Some(0) || ran.stderr.contains(notice) || ran.stderr.contains("non-source") {
+    assert_found_change(&ran, "superproject change beside a dirty submodule")?;
+    if ran.stderr.contains("checked-out submodule(s)") {
         return Err(format!(
-            "expected no submodule notice and no non-source claim; got {:?}\n{}\n{}",
-            ran.code, ran.stdout, ran.stderr
+            "expected no unread-submodule note beside an analyzed change; got\n{}",
+            ran.stderr
         ));
     }
+    fs::write(&outer_lib, committed).map_err(|e| e.to_string())?;
 
     git(&outer.join("vendor/dep"), &["commit", "-q", "-am", "move"])?;
     let ran = ripr(&outer, &["check", "--worktree"], &[])?;
@@ -1012,6 +1100,34 @@ fn dirty_submodule_is_not_a_non_source_file_and_a_moved_one_is_a_skipped_pointer
     if ran.code != Some(0) || !ran.stderr.contains(notice) || ran.stderr.contains("non-source") {
         return Err(format!(
             "expected the submodule notice and no non-source claim; got {:?}\n{}\n{}",
+            ran.code, ran.stdout, ran.stderr
+        ));
+    }
+    // The pointer notice already says submodule contents are not analyzed.
+    if ran.stderr.contains("checked-out submodule(s)") {
+        return Err(format!(
+            "expected one submodule line, not two; got\n{}",
+            ran.stderr
+        ));
+    }
+    Ok(())
+}
+
+/// #17816 control: an empty result in a repository without a checked-out
+/// submodule carries no unread-submodule note.
+#[test]
+fn empty_result_without_a_submodule_has_no_unread_submodule_note() -> Result<(), String> {
+    let scratch = Scratch::new("no-submodule-note")?;
+    let repo = plain(&scratch, "repo")?;
+    git(&repo, &["branch", "-f", "main", "HEAD"])?;
+    let ran = ripr(&repo, &["check", "--worktree"], &[])?;
+    assert_sane(&ran, "clean repository")?;
+    if ran.code != Some(0)
+        || !ran.stdout.contains("0 changed behaviors checked")
+        || ran.stderr.contains("submodule")
+    {
+        return Err(format!(
+            "expected an empty result with no submodule line; got {:?}\n{}\n{}",
             ran.code, ran.stdout, ran.stderr
         ));
     }
@@ -3144,5 +3260,71 @@ fn committed_run_keeps_a_declared_bin_despite_a_staged_alternate_layout() -> Res
         "a staged alternate layout must not change the committed run\n{}",
         after.stdout
     );
+    Ok(())
+}
+
+/// #17494: a workspace member `Cargo.toml` that is a symlink to a file
+/// outside the repository is not read through the link. Before, `ripr rerun`
+/// JSON quoted that file's offending line in its package-graph detail (the
+/// TOML parse error's source excerpt), and a link to `/dev/zero` read without
+/// bound. The outside file's text must not reach any output, and an in-repo
+/// manifest that fails to parse is reported by line, not quoted.
+#[cfg(unix)]
+#[test]
+fn symlinked_member_manifest_outside_the_root_is_not_read() -> Result<(), String> {
+    const SECRET: &str = "OUTSIDE_SECRET_TOKEN_17494";
+    let scratch = Scratch::new("manifest-link")?;
+    let outside = scratch.path.join("outside.txt");
+    fs::write(&outside, format!("{SECRET}=value not toml = = [\n"))
+        .map_err(|e| format!("write outside failed: {e}"))?;
+    let root = scratch.path.join("repo");
+    repo(&root, |root| {
+        change_lib(root)?;
+        fs::create_dir_all(root.join("member")).map_err(|e| format!("mkdir failed: {e}"))?;
+        std::os::unix::fs::symlink(&outside, root.join("member/Cargo.toml"))
+            .map_err(|e| format!("symlink failed: {e}"))?;
+        fs::create_dir_all(root.join("broken")).map_err(|e| format!("mkdir failed: {e}"))?;
+        fs::write(
+            root.join("broken/Cargo.toml"),
+            "[package]\nname = \"broken\"\nIN_REPO_LINE = = [\n",
+        )
+        .map_err(|e| format!("write broken failed: {e}"))
+    })?;
+    // Fixture premise: the member manifest really is a link to the outside
+    // file, which really holds the secret.
+    let link = fs::symlink_metadata(root.join("member/Cargo.toml"))
+        .map_err(|e| format!("stat link failed: {e}"))?;
+    assert!(link.file_type().is_symlink());
+    assert!(
+        fs::read_to_string(&outside)
+            .map_err(|e| format!("read outside failed: {e}"))?
+            .contains(SECRET)
+    );
+
+    let rerun = ripr(
+        &root,
+        &["rerun", "--changed-test", "tests/t.rs", "--json"],
+        &[],
+    )?;
+    assert_sane(&rerun, "rerun with a linked member manifest")?;
+    let check = ripr(&root, &["check", "--base", "main", "--format", "json"], &[])?;
+    assert_sane(&check, "check with a linked member manifest")?;
+    for (what, ran) in [("rerun", &rerun), ("check", &check)] {
+        assert!(
+            !ran.stdout.contains(SECRET) && !ran.stderr.contains(SECRET),
+            "{what} printed the outside file's text:\n{}\n{}",
+            ran.stdout,
+            ran.stderr
+        );
+    }
+    // The in-repo parse failure is still disclosed, by line, without its text.
+    assert!(
+        rerun
+            .stdout
+            .contains("broken/Cargo.toml: TOML parse error at line 3"),
+        "{}",
+        rerun.stdout
+    );
+    assert!(!rerun.stdout.contains("IN_REPO_LINE"), "{}", rerun.stdout);
     Ok(())
 }

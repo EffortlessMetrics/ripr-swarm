@@ -4,6 +4,11 @@
 //!
 //! Anything outside the small grammar below is unreadable, not approximated:
 //! every entry point returns `None` and the caller keeps its abstention.
+//!
+//! The `*_extended` entry points (the binding-return tuple flow, #17430) also
+//! read radix integer and byte literals, a byte string, `&` `|` `^` `>>`, a
+//! widening `as` cast, indexing and tuple literals. Every other entry point
+//! keeps the base grammar, so their readings cannot change.
 
 use std::collections::BTreeMap;
 
@@ -12,6 +17,10 @@ pub(in crate::analysis::classify) enum Value {
     Int(i64),
     Bool(bool),
     Str(String),
+    /// A byte string or byte array (extended grammar only): read by indexing.
+    Bytes(Vec<u8>),
+    /// A tuple of two or more values (extended grammar only).
+    Tuple(Vec<Value>),
 }
 
 impl Value {
@@ -21,6 +30,31 @@ impl Value {
             Self::Int(value) => value.to_string(),
             Self::Bool(value) => value.to_string(),
             Self::Str(value) => format!("{value:?}"),
+            Self::Bytes(bytes) => format!("b{:?}", String::from_utf8_lossy(bytes)),
+            Self::Tuple(values) => format!(
+                "({})",
+                values
+                    .iter()
+                    .map(Value::render)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        }
+    }
+
+    /// Whether two values have one type, element by element for a tuple, so
+    /// an equality between them is a comparison Rust would compile.
+    fn same_type(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Tuple(left), Self::Tuple(right)) => {
+                left.len() == right.len()
+                    && left
+                        .iter()
+                        .zip(right)
+                        .all(|(left, right)| left.same_type(right))
+            }
+            (Self::Bytes(_), _) | (_, Self::Bytes(_)) => false,
+            _ => std::mem::discriminant(self) == std::mem::discriminant(other),
         }
     }
 
@@ -56,6 +90,8 @@ enum Token {
     Ident(String),
     Int(i64),
     Str(String),
+    /// A byte string `b".."` (extended grammar only).
+    Bytes(Vec<u8>),
     Lifetime,
     Punct(&'static str),
 }
@@ -65,7 +101,15 @@ const PUNCT: [&str; 28] = [
     "-", "*", "/", "%", "<", ">", "!", "&", ";", ":", "=",
 ];
 
+/// Punctuation only the extended grammar reads, matched before [`PUNCT`]:
+/// `<<` is listed so that it is refused rather than read as two `<`.
+const EXTENDED_PUNCT: [&str; 4] = [">>", "<<", "^", "|"];
+
 fn tokenize(text: &str) -> Option<Vec<Token>> {
+    tokenize_in(text, false)
+}
+
+fn tokenize_in(text: &str, extended: bool) -> Option<Vec<Token>> {
     let mut tokens = Vec::new();
     let mut rest = text;
     while let Some(ch) = rest.chars().next() {
@@ -100,6 +144,43 @@ fn tokenize(text: &str) -> Option<Vec<Token>> {
             }
             tokens.push(Token::Lifetime);
             rest = &after[end..];
+        } else if extended && ch == '0' && rest[1..].starts_with(['x', 'o', 'b']) {
+            let radix = match rest.as_bytes().get(1)? {
+                b'x' => 16,
+                b'o' => 8,
+                _ => 2,
+            };
+            let digits = &rest[2..];
+            let end = digits
+                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .unwrap_or(digits.len());
+            let (word, after) = digits.split_at(end);
+            // A suffix (`0x0fu8`) is not a digit of the radix and is refused.
+            if word.is_empty() || after.starts_with('.') {
+                return None;
+            }
+            tokens.push(Token::Int(
+                i64::from_str_radix(&word.replace('_', ""), radix).ok()?,
+            ));
+            rest = after;
+        } else if extended && rest.starts_with("b'") {
+            let (byte, after) = byte_char(&rest[2..], '\'')?;
+            tokens.push(Token::Int(i64::from(byte)));
+            rest = after;
+        } else if extended && rest.starts_with("b\"") {
+            let mut bytes = Vec::new();
+            let mut after = &rest[2..];
+            loop {
+                if let Some(next) = after.strip_prefix('"') {
+                    after = next;
+                    break;
+                }
+                let (byte, next) = byte_char_raw(after)?;
+                bytes.push(byte);
+                after = next;
+            }
+            tokens.push(Token::Bytes(bytes));
+            rest = after;
         } else if ch.is_ascii_digit() {
             let end = rest
                 .find(|c: char| !(c.is_ascii_digit() || c == '_'))
@@ -123,12 +204,55 @@ fn tokenize(text: &str) -> Option<Vec<Token>> {
             tokens.push(Token::Ident(word.to_string()));
             rest = after;
         } else {
-            let punct = PUNCT.iter().find(|punct| rest.starts_with(**punct))?;
+            let extended_punct = EXTENDED_PUNCT
+                .iter()
+                .filter(|_| extended)
+                .find(|punct| rest.starts_with(**punct) && !rest.starts_with("||"));
+            let punct =
+                extended_punct.or_else(|| PUNCT.iter().find(|punct| rest.starts_with(**punct)))?;
             tokens.push(Token::Punct(punct));
             rest = &rest[punct.len()..];
         }
     }
     Some(tokens)
+}
+
+/// One ASCII byte of a byte literal whose opening `b'` is consumed, and what
+/// follows its closing quote `close`.
+fn byte_char(text: &str, close: char) -> Option<(u8, &str)> {
+    let (byte, after) = byte_char_raw(text)?;
+    Some((byte, after.strip_prefix(close)?))
+}
+
+/// One byte of a byte or byte-string literal: a printable ASCII character
+/// other than a quote or backslash, or a simple escape. Anything else is
+/// unread.
+fn byte_char_raw(text: &str) -> Option<(u8, &str)> {
+    let mut chars = text.chars();
+    let ch = chars.next()?;
+    if ch != '\\' {
+        if !ch.is_ascii() || ch.is_ascii_control() || ch == '\'' || ch == '"' {
+            return None;
+        }
+        return Some((u8::try_from(ch).ok()?, chars.as_str()));
+    }
+    let escape = chars.next()?;
+    let byte = match escape {
+        'n' => b'\n',
+        't' => b'\t',
+        'r' => b'\r',
+        '0' => 0,
+        '\\' => b'\\',
+        '\'' => b'\'',
+        '"' => b'"',
+        'x' => {
+            let hex = chars.as_str().get(..2)?;
+            let byte = u8::from_str_radix(hex, 16).ok()?;
+            return Some((byte, chars.as_str().get(2..)?));
+        }
+        _ => return None,
+    };
+    Some((byte, chars.as_str()))
 }
 
 /// The text of a string literal whose opening quote is already consumed, and
@@ -169,13 +293,31 @@ pub(in crate::analysis::classify) enum BinOp {
     Mul,
     Div,
     Rem,
+    /// Extended grammar only, like the three below.
+    BitOr,
+    BitXor,
+    BitAnd,
+    /// `>>`. A left shift can drop bits at the operand's own width, which
+    /// this evaluator does not track, so `<<` stays unread.
+    Shr,
 }
 
 impl BinOp {
-    fn of(token: &Token) -> Option<(Self, u8)> {
+    /// The operator and its Rust precedence (higher binds tighter).
+    fn of(token: &Token, extended: bool) -> Option<(Self, u8)> {
         let Token::Punct(punct) = token else {
             return None;
         };
+        let bitwise = match *punct {
+            "|" => Some((Self::BitOr, 4)),
+            "^" => Some((Self::BitXor, 5)),
+            "&" => Some((Self::BitAnd, 6)),
+            ">>" => Some((Self::Shr, 7)),
+            _ => None,
+        };
+        if bitwise.is_some() {
+            return bitwise.filter(|_| extended);
+        }
         Some(match *punct {
             "||" => (Self::Or, 1),
             "&&" => (Self::And, 2),
@@ -185,11 +327,11 @@ impl BinOp {
             "<=" => (Self::Le, 3),
             ">" => (Self::Gt, 3),
             ">=" => (Self::Ge, 3),
-            "+" => (Self::Add, 4),
-            "-" => (Self::Sub, 4),
-            "*" => (Self::Mul, 5),
-            "/" => (Self::Div, 5),
-            "%" => (Self::Rem, 5),
+            "+" => (Self::Add, 8),
+            "-" => (Self::Sub, 8),
+            "*" => (Self::Mul, 9),
+            "/" => (Self::Div, 9),
+            "%" => (Self::Rem, 9),
             _ => return None,
         })
     }
@@ -215,6 +357,12 @@ pub(in crate::analysis::classify) enum Expr {
     /// `if cond { a } else { b }`: only a trait-default reader (the
     /// associated-constant extension) may contain one.
     If(Box<Expr>, Box<Expr>, Box<Expr>),
+    /// Extended grammar only: `(a, b, ..)` with two or more elements.
+    Tuple(Vec<Expr>),
+    /// Extended grammar only: `base[index]`.
+    Index(Box<Expr>, Box<Expr>),
+    /// Extended grammar only: `value as T` for an integer `T`.
+    Cast(Box<Expr>, Ty),
 }
 
 struct Parser<'a> {
@@ -223,6 +371,8 @@ struct Parser<'a> {
     /// A trait default method's body: `Self::NAME` reads the constant and an
     /// `if`/`else` chain is evaluable. Off for every other expression.
     trait_body: bool,
+    /// The extended grammar (module doc). Off for every other expression.
+    extended: bool,
 }
 
 impl Parser<'_> {
@@ -240,9 +390,11 @@ impl Parser<'_> {
     }
 
     fn expression(&mut self, min_precedence: u8) -> Option<Expr> {
-        let mut left = self.unary()?;
+        let mut left = self.cast()?;
         loop {
-            let Some((op, precedence)) = self.peek().and_then(BinOp::of) else {
+            let extended = self.extended;
+            let Some((op, precedence)) = self.peek().and_then(|token| BinOp::of(token, extended))
+            else {
                 return Some(left);
             };
             if precedence < min_precedence {
@@ -260,6 +412,22 @@ impl Parser<'_> {
         }
     }
 
+    /// A unary expression followed, in the extended grammar, by `as T` casts:
+    /// `as` binds tighter than every binary operator and looser than a
+    /// prefix operator, as in Rust.
+    fn cast(&mut self) -> Option<Expr> {
+        let mut expr = self.unary()?;
+        while self.extended && matches!(self.peek(), Some(Token::Ident(word)) if word == "as") {
+            self.at += 1;
+            let Some(Token::Ident(ty)) = self.peek().cloned() else {
+                return None;
+            };
+            self.at += 1;
+            expr = Expr::Cast(Box::new(expr), int_type(&ty)?);
+        }
+        Some(expr)
+    }
+
     fn unary(&mut self) -> Option<Expr> {
         if self.eat("!") {
             return Some(Expr::Not(Box::new(self.unary()?)));
@@ -268,7 +436,18 @@ impl Parser<'_> {
             return Some(Expr::Neg(Box::new(self.unary()?)));
         }
         let mut expr = self.primary()?;
-        while self.eat(".") {
+        loop {
+            if self.extended && self.eat("[") {
+                let index = self.expression(1)?;
+                if !self.eat("]") {
+                    return None;
+                }
+                expr = Expr::Index(Box::new(expr), Box::new(index));
+                continue;
+            }
+            if !self.eat(".") {
+                break;
+            }
             let Some(Token::Ident(method)) = self.peek().cloned() else {
                 return None;
             };
@@ -300,8 +479,20 @@ impl Parser<'_> {
         match token {
             Token::Int(value) => Some(Expr::Literal(Value::Int(value))),
             Token::Str(value) => Some(Expr::Literal(Value::Str(value))),
+            Token::Bytes(bytes) => Some(Expr::Literal(Value::Bytes(bytes))),
             Token::Punct("(") => {
                 let inner = self.expression(1)?;
+                if self.extended && self.eat(",") {
+                    let mut elements = vec![inner];
+                    while !self.eat(")") {
+                        elements.push(self.expression(1)?);
+                        if !self.eat(",") && self.peek() != Some(&Token::Punct(")")) {
+                            return None;
+                        }
+                    }
+                    // `(a,)` is a one-element tuple, which this grammar does not read.
+                    return (elements.len() >= 2).then_some(Expr::Tuple(elements));
+                }
                 self.eat(")").then_some(inner)
             }
             Token::Ident(word) if word == "true" || word == "false" => {
@@ -408,10 +599,15 @@ fn parse_tokens(tokens: &[Token]) -> Option<Expr> {
 }
 
 fn parse_tokens_in(tokens: &[Token], trait_body: bool) -> Option<Expr> {
+    parse_tokens_with(tokens, trait_body, false)
+}
+
+fn parse_tokens_with(tokens: &[Token], trait_body: bool, extended: bool) -> Option<Expr> {
     let mut parser = Parser {
         tokens,
         at: 0,
         trait_body,
+        extended,
     };
     let expr = parser.expression(1)?;
     (parser.at == tokens.len()).then_some(expr)
@@ -435,6 +631,9 @@ impl Expr {
             Self::If(condition, then, otherwise) => {
                 condition.is_closed() && then.is_closed() && otherwise.is_closed()
             }
+            Self::Tuple(elements) => elements.iter().all(Self::is_closed),
+            Self::Index(base, index) => base.is_closed() && index.is_closed(),
+            Self::Cast(inner, _) => inner.is_closed(),
         }
     }
 
@@ -452,7 +651,15 @@ impl Expr {
                     && args.iter().all(Self::is_value_closed)
             }
             Self::Call(..) | Self::Format(..) | Self::If(..) => false,
+            Self::Tuple(elements) => elements.iter().all(Self::is_value_closed),
+            Self::Index(base, index) => base.is_value_closed() && index.is_value_closed(),
+            Self::Cast(inner, _) => inner.is_value_closed(),
         }
+    }
+
+    /// Replace each free variable named in `vars` by its expression.
+    pub(in crate::analysis::classify) fn substitute(&self, vars: &BTreeMap<&str, &Expr>) -> Expr {
+        self.subst(vars)
     }
 
     fn subst(&self, vars: &BTreeMap<&str, &Expr>) -> Expr {
@@ -485,6 +692,13 @@ impl Expr {
                 Box::new(then.subst(vars)),
                 Box::new(otherwise.subst(vars)),
             ),
+            Self::Tuple(elements) => {
+                Self::Tuple(elements.iter().map(|element| element.subst(vars)).collect())
+            }
+            Self::Index(base, index) => {
+                Self::Index(Box::new(base.subst(vars)), Box::new(index.subst(vars)))
+            }
+            Self::Cast(inner, ty) => Self::Cast(Box::new(inner.subst(vars)), *ty),
         }
     }
 
@@ -513,6 +727,20 @@ impl Expr {
                     args.iter().map(|arg| arg.inline_helpers(helpers)).collect();
                 helper.bind(&args?)
             }
+            Self::Tuple(elements) => {
+                let elements: Option<Vec<Expr>> = elements
+                    .iter()
+                    .map(|element| element.inline_helpers(helpers))
+                    .collect();
+                Some(Self::Tuple(elements?))
+            }
+            Self::Index(base, index) => Some(Self::Index(
+                Box::new(base.inline_helpers(helpers)?),
+                Box::new(index.inline_helpers(helpers)?),
+            )),
+            Self::Cast(inner, ty) => {
+                Some(Self::Cast(Box::new(inner.inline_helpers(helpers)?), *ty))
+            }
             Self::Format(..) | Self::If(..) => None,
         }
     }
@@ -532,6 +760,9 @@ impl Expr {
                 .first_call()
                 .or_else(|| then.first_call())
                 .or_else(|| otherwise.first_call()),
+            Self::Tuple(elements) => elements.iter().find_map(Self::first_call),
+            Self::Index(base, index) => base.first_call().or_else(|| index.first_call()),
+            Self::Cast(inner, _) => inner.first_call(),
         }
     }
 
@@ -546,6 +777,9 @@ impl Expr {
                 receiver.is_literal_only() && args.iter().all(Self::is_literal_only)
             }
             Self::Format(_, args) => args.iter().all(Self::is_literal_only),
+            Self::Tuple(elements) => elements.iter().all(Self::is_literal_only),
+            Self::Index(base, index) => base.is_literal_only() && index.is_literal_only(),
+            Self::Cast(inner, _) => inner.is_literal_only(),
         }
     }
 
@@ -591,6 +825,14 @@ impl Expr {
                 then.call_names(names);
                 otherwise.call_names(names);
             }
+            Self::Tuple(elements) => elements
+                .iter()
+                .for_each(|element| element.call_names(names)),
+            Self::Index(base, index) => {
+                base.call_names(names);
+                index.call_names(names);
+            }
+            Self::Cast(inner, _) => inner.call_names(names),
         }
     }
 }
@@ -714,8 +956,9 @@ fn parse_fn_sig(tokens: &[Token]) -> Option<FnSig> {
         + close
         + 1;
     // The return type is any short run of tokens: it only has to be present
-    // or absent, never read.
-    if open - close > 5 {
+    // or absent, never read. A tuple of plain type names (`-> (u8, u8)`,
+    // #17430) is also allowed.
+    if open - close > 5 && !is_plain_tuple_return(tokens.get(close + 1..open)?) {
         return None;
     }
     Some(FnSig {
@@ -725,12 +968,41 @@ fn parse_fn_sig(tokens: &[Token]) -> Option<FnSig> {
     })
 }
 
+/// `-> (A, B, ..)` where every element is one plain type name.
+fn is_plain_tuple_return(tokens: &[Token]) -> bool {
+    let [
+        Token::Punct("->"),
+        Token::Punct("("),
+        inner @ ..,
+        Token::Punct(")"),
+    ] = tokens
+    else {
+        return false;
+    };
+    let elements: Vec<&[Token]> = inner.split(|t| *t == Token::Punct(",")).collect();
+    elements.len() >= 2
+        && elements
+            .iter()
+            .all(|element| matches!(element, [Token::Ident(_)]))
+}
+
 /// `fn name(a: T, ...) -> R {` including a `pub` prefix. The body may contain
 /// statements; only the signature is read.
 pub(in crate::analysis::classify) fn parse_fn_header(
     text: &str,
 ) -> Option<(String, Vec<(String, Ty)>)> {
-    let tokens = tokenize(text)?;
+    parse_fn_header_in(text, false)
+}
+
+/// [`parse_fn_header`] over a body written in the extended grammar.
+pub(in crate::analysis::classify) fn parse_fn_header_extended(
+    text: &str,
+) -> Option<(String, Vec<(String, Ty)>)> {
+    parse_fn_header_in(text, true)
+}
+
+fn parse_fn_header_in(text: &str, extended: bool) -> Option<(String, Vec<(String, Ty)>)> {
+    let tokens = tokenize_in(text, extended)?;
     let sig = parse_fn_sig(&tokens)?;
     Some((sig.name, sig.params))
 }
@@ -841,7 +1113,16 @@ fn compares_to_literal(left: &Expr, right: &Expr) -> bool {
 
 /// `assert!(e)`, `assert_eq!(a, b)` or `assert_ne!(a, b)`, with no message.
 pub(in crate::analysis::classify) fn parse_assertion(text: &str) -> Option<Assertion> {
-    let tokens = tokenize(text)?;
+    parse_assertion_with(text, false)
+}
+
+/// [`parse_assertion`] in the extended grammar.
+pub(in crate::analysis::classify) fn parse_assertion_extended(text: &str) -> Option<Assertion> {
+    parse_assertion_with(text, true)
+}
+
+fn parse_assertion_with(text: &str, extended: bool) -> Option<Assertion> {
+    let tokens = tokenize_in(text, extended)?;
     let Some(Token::Ident(macro_name)) = tokens.first() else {
         return None;
     };
@@ -879,7 +1160,10 @@ pub(in crate::analysis::classify) fn parse_assertion(text: &str) -> Option<Asser
     if !last.is_empty() {
         args.push(last);
     }
-    let exprs: Option<Vec<Expr>> = args.into_iter().map(parse_tokens).collect();
+    let exprs: Option<Vec<Expr>> = args
+        .into_iter()
+        .map(|tokens| parse_tokens_with(tokens, false, extended))
+        .collect();
     let mut exprs = exprs?.into_iter();
     match (
         macro_name.as_str(),
@@ -940,7 +1224,7 @@ impl Machine<'_> {
             Assertion::Eq(left, right) | Assertion::Ne(left, right) => {
                 let left = eval(left, &scope, Some(self))?;
                 let right = eval(right, &scope, Some(self))?;
-                if std::mem::discriminant(&left) != std::mem::discriminant(&right) {
+                if !left.same_type(&right) {
                     return None;
                 }
                 Some((left == right) == matches!(assertion, Assertion::Eq(..)))
@@ -1056,6 +1340,37 @@ fn eval(expr: &Expr, scope: &Scope<'_>, machine: Option<&Machine<'_>>) -> Option
             Value::Bool(false) => eval(otherwise, scope, machine),
             _ => None,
         },
+        Expr::Tuple(elements) => {
+            let values: Option<Vec<Value>> = elements
+                .iter()
+                .map(|element| eval(element, scope, machine))
+                .collect();
+            Some(Value::Tuple(values?))
+        }
+        Expr::Index(base, index) => {
+            let (Value::Bytes(bytes), Value::Int(index)) =
+                (eval(base, scope, machine)?, eval(index, scope, machine)?)
+            else {
+                return None;
+            };
+            // Out of bounds panics in Rust: unread, never a value.
+            let byte = bytes.get(usize::try_from(index).ok()?)?;
+            Some(Value::Int(i64::from(*byte)))
+        }
+        Expr::Cast(inner, ty) => {
+            let Value::Int(value) = eval(inner, scope, machine)? else {
+                return None;
+            };
+            // Only a cast that keeps the value is read: a truncating or
+            // sign-changing cast is not modeled. The target must also hold
+            // the whole scope range, so later arithmetic checked against that
+            // range cannot exceed the target's own width.
+            let Ty::Int { min, max } = *ty else {
+                return None;
+            };
+            ((min..=max).contains(&value) && min <= scope.lo && scope.hi <= max)
+                .then_some(Value::Int(value))
+        }
         Expr::Format(template, args) => {
             let args: Option<Vec<Value>> =
                 args.iter().map(|arg| eval(arg, scope, machine)).collect();
@@ -1108,6 +1423,10 @@ fn binary(op: BinOp, left: Value, right: Value) -> Option<Value> {
             BinOp::Le => Value::Bool(a <= b),
             BinOp::Gt => Value::Bool(a > b),
             BinOp::Ge => Value::Bool(a >= b),
+            BinOp::BitOr => Value::Int(a | b),
+            BinOp::BitXor => Value::Int(a ^ b),
+            BinOp::BitAnd => Value::Int(a & b),
+            BinOp::Shr => Value::Int(a.checked_shr(u32::try_from(b).ok().filter(|b| *b < 64)?)?),
             BinOp::And | BinOp::Or => return None,
         }),
         (Value::Str(a), Value::Str(b)) => match op {
@@ -1126,6 +1445,11 @@ fn binary(op: BinOp, left: Value, right: Value) -> Option<Value> {
 
 pub(in crate::analysis::classify) fn parse_expression(text: &str) -> Option<Expr> {
     parse_tokens(&tokenize(text)?)
+}
+
+/// [`parse_expression`] in the extended grammar.
+pub(in crate::analysis::classify) fn parse_expression_extended(text: &str) -> Option<Expr> {
+    parse_tokens_with(&tokenize_in(text, true)?, false, true)
 }
 
 pub(in crate::analysis::classify) fn inline_helpers(
