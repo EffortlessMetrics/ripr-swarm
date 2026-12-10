@@ -59,6 +59,7 @@ pub(super) mod returned_closure;
 mod scalar_exits;
 mod shared_macro_scan;
 pub(super) mod short_circuit;
+mod tuple_receiver;
 mod unseen_member;
 pub(in crate::analysis) use fallible_check::{FallibleCheckReceipt, fallible_check_receipt};
 use shared_macro_scan::ScanPart;
@@ -980,7 +981,28 @@ impl OwnerPinSyntax {
         if let Some(known) = self.path_memo.borrow().nesting.get(&key) {
             return known.clone();
         }
-        let nesting = indexed_item_nesting(index, file, name, line, false);
+        let mut nesting = indexed_item_nesting(index, file, name, line, false);
+        // #17464: a gate every default `cargo test` build satisfies (the
+        // `cfg(not(feature = "x"))` twin when nothing may enable `x`)
+        // compiles the function in, so no complementary item replaces it.
+        if let Some(found) = nesting.as_mut().filter(|found| found.cfg_gated)
+            && index.files().get(file).is_some_and(|facts| {
+                index
+                    .member_crates
+                    .features_possibly_enabled(file)
+                    .is_some_and(|enabled| {
+                        crate::analysis::diff::function_gates_provably(
+                            &facts.source,
+                            name,
+                            line,
+                            &enabled,
+                            true,
+                        )
+                    })
+            })
+        {
+            found.cfg_gated = false;
+        }
         self.path_memo
             .borrow_mut()
             .nesting
@@ -14392,6 +14414,7 @@ fn other_definition_competes(
                 !method
                     && !associated
                     && !settled_per_test.is_some_and(|identity| identity.settles(index, function))
+                    && !compiled_out_by_features(index, function)
             }
             _ if associated => true,
             _ => {
@@ -14441,6 +14464,28 @@ fn other_definition_competes(
                     None => false,
                     Some(body) => definition.has_self == method && !is_self_forward(body, name),
                 }
+            })
+    })
+}
+
+/// #17464: whether a `cfg` on `function` (or an item enclosing it) is
+/// provably off in a default `cargo test`, because no manifest in the tree
+/// may enable the feature it requires: the `cfg(feature = "x")` twin of a
+/// `cfg(not(feature = "x"))` owner. It is then no definition a call could
+/// reach. Unread features or source answer false (it still competes).
+fn compiled_out_by_features(index: &RustIndex, function: &FunctionSummary) -> bool {
+    index.files().get(&function.file).is_some_and(|facts| {
+        index
+            .member_crates
+            .features_possibly_enabled(&function.file)
+            .is_some_and(|enabled| {
+                crate::analysis::diff::function_gates_provably(
+                    &facts.source,
+                    &function.name,
+                    function.start_line,
+                    &enabled,
+                    false,
+                )
             })
     })
 }
@@ -14903,6 +14948,17 @@ fn test_receiver_type(
     syntax: &OwnerPinSyntax,
 ) -> Option<ReceiverType> {
     let Some(bindings) = receiver_let_bindings(test, receiver) else {
+        // #17397: `let (s, _r) = bounded(1);` binds `s` by a tuple pattern.
+        if let Some(typed) = tuple_receiver::tuple_receiver_type(
+            test,
+            receiver,
+            test_source,
+            index,
+            imports_foreign,
+            owner,
+        ) {
+            return Some(typed);
+        }
         let annotation = parameter_annotation(test, receiver)?;
         return named_or_slice(
             &annotation,
