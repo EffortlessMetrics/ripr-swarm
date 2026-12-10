@@ -1638,8 +1638,8 @@ fn changed_regex_argument_row_is_a_candidate() -> Result<(), String> {
     Ok(())
 }
 
-/// #18932 control: a comment whose text holds a pattern is still no code, on
-/// its own row and after the statement it annotates was already there.
+/// #18932 control: a comment whose text holds a pattern is still no code, as
+/// a line comment and as a one-row block comment.
 #[test]
 fn comment_holding_a_pattern_is_still_no_candidate() -> Result<(), String> {
     let findings = analyze(
@@ -1691,6 +1691,13 @@ fn code_only_keeps_a_placeholder_for_a_regex_literal() {
         deleted_lines::code_only("x = /a/.source.length / 2; // half"),
         "x = / /.source.length / 2; "
     );
+    // The placeholder ends in `/`, which is no expression-position token:
+    // the next `/` divides. Before, it opened a second "pattern" that
+    // swallowed the rest of the row.
+    assert_eq!(
+        deleted_lines::code_only("x = /a/ / 2; // half"),
+        "x = / / / 2; "
+    );
     for line in ["  /^b/,", "  /a|b/;", "/x/"] {
         assert!(
             !should_ignore_typescript_changed_line(&deleted_lines::code_only(line)),
@@ -1700,4 +1707,44 @@ fn code_only_keeps_a_placeholder_for_a_regex_literal() {
     assert!(should_ignore_typescript_changed_line(
         &deleted_lines::code_only("  // /^b/,")
     ));
+}
+
+/// #18932: a wrapped division row (`/ 2;` under its dividend) opens with a
+/// `/` this line reader takes for a pattern, so it used to strip to nothing
+/// and the edit left no finding. It is code on both sides.
+#[test]
+fn changed_division_continuation_row_is_a_candidate() -> Result<(), String> {
+    let changed = analyze(
+        "division-row-changed",
+        &[
+            " export function cappedTotal(items: number[]): number {",
+            "   return items.length",
+            "-    / 2;",
+            "+    / 3;",
+            " }",
+        ],
+    )?;
+    let found = candidates(&changed);
+    assert_eq!(found.len(), 1, "{changed:?}");
+    assert_eq!(
+        (found[0].0, found[0].1.as_str()),
+        (3, "cappedTotal"),
+        "{changed:?}"
+    );
+    let removed = analyze(
+        "division-row-removed",
+        &[
+            " export function cappedTotal(items: number[]): number {",
+            "   return items.length",
+            "-    / 2",
+            "   ;",
+            " }",
+        ],
+    )?;
+    assert_eq!(
+        base_side(&removed),
+        vec![record(3, "cappedTotal")],
+        "{removed:?}"
+    );
+    Ok(())
 }

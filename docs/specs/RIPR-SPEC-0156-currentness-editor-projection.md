@@ -86,7 +86,9 @@ no end-to-end corpus a downstream consumer could run against.
     code is a regex literal (a wrapped `const` pattern, a pattern on its
     own argument row) is code, on the added and the removed side: before
     #18932 the stripped pattern left a lone `;` or `,` and the edit
-    produced no finding at all. A comment added beside replacement code keeps its
+    produced no finding at all. The same holds for a wrapped division
+    row (`/ 2;` under its dividend), which this line reader takes for an
+    unclosed pattern. A comment added beside replacement code keeps its
     pairing: the code line of the run carries the change. In Python that
     holds only while a code line of the run has no counterpart of its own,
     or while every name and number of the removed line appears in the
