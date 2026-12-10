@@ -71,7 +71,7 @@ behaviour; promotion is a human-reviewed PR, and a promotion case that
 fails the meta-gate means the analyzer genuinely over-promotes, so the
 analyzer fix lands in that same PR.
 Staged shapes (output contract): `index.json` carries `schema_version`
-("0.1"), `kind` `python_judged_panel_feedback_index`, `spec`,
+("0.2"), `kind` `python_judged_panel_feedback_index`, `spec`,
 `generated_at` (the single non-deterministic field),
 `confirmed_over_credits`, `proposal_files`, `authority_boundary`, and the
 never-writes note; each `<case-slug>.proposal.json` carries
@@ -84,7 +84,22 @@ adjudication_record, replay_record, replay_candidate_classification, source_limi
 judgment_limit), and
 `promotion_recipe` (four steps: fixture extraction, corpus case with
 must_not_promote, meta-gate run, golden re-bless, and red-green and
-positive/negative controls). Absent source revisions remain null; they are
+positive/negative controls). The feedback index also records `selected_cases` from the original report
+and `confirmed_by_family` for over-credit, wrong-target, invalid-command and
+limitation-promotion judgments (#3564). Each confirmed family has its own
+proposal; a case can confirm more than one family. The original over-credit
+filename and fields remain available. Additional files are named
+`<case-slug>~<family>.proposal.json`. A wrong target or invalid command
+requires the corresponding independently agreed axis to be true. A
+`should_limit` case confirms a promoted limitation when the adjudicators
+agree on an over-credit or false actionable claim. Imprecise wording alone
+does not establish either. The same completed, current reconstruction and
+adjudicated row is required for all four families. Each new proposal records
+the agreed axes and a repair recipe for the owning identity, verification or
+limitation authority. A proposal records that the report does not establish
+redistribution rights. Private or license-blocked source stays non-public.
+
+Absent source revisions remain null; they are
 not inferred from the analyzer build. Repository and revision pins are inventory
 declarations: replay reconstructs retained diff-derived files, not a verified
 upstream checkout or rerun of its original tests. The current replay binary

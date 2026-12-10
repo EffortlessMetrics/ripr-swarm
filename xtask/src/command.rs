@@ -1473,7 +1473,7 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "target/ripr/python-judged-panel/feedback/",
             false,
             false,
-            "Stages deterministic regression-feedback proposals for confirmed over-credits (two independent roles agreeing verdict exposed with false_exposed decided true on a should_gap/should_limit row, replay still current) with full provenance and a promotion recipe; proposals never write the evidence-promotion corpus and never change analyzer behaviour - promotion is a human-reviewed PR.",
+            "Stages advisory proposals for independently confirmed over-credits, wrong targets, invalid verification commands, and promoted limitations on completed current replays. The index preserves the selected-case denominator and counts each family separately. Each proposal identifies its provenance and repair recipe.",
         ),
         command_entry(
             "check-python-judged-panel",
