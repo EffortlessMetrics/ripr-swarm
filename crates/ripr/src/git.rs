@@ -1111,7 +1111,9 @@ fn work_tree_root_probe_error(error: CoreError) -> String {
     let is_timeout = error.is_git_invocation_timeout();
     let rendered = error.to_string();
     if is_timeout && let Some(cause) = rendered.strip_suffix(GIT_TIMEOUT_REPAIR_GUIDANCE) {
-        return cause.to_string();
+        // Callers append `; …` clauses, so drop the sentence stop the
+        // guidance followed rather than print `terminated).;` (#17623).
+        return cause.strip_suffix('.').unwrap_or(cause).to_string();
     }
     rendered
 }
