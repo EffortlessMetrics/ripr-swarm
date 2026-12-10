@@ -192,3 +192,49 @@ fn multi_file_bin_directory_sibling_module_call_is_refused() -> Result<(), Strin
     assert!(direct_related(&kept), "{kept:#?}");
     Ok(())
 }
+
+/// Each guard keeps the earlier reading (the sibling call stays related as a
+/// direct owner call, as on main) instead of placing the file under `cli`:
+/// Cargo's own bin discovery on, a second root mounting the file, and a
+/// `[[bin]]` named for the file with an inferred path.
+#[test]
+fn ambiguous_flat_bin_layouts_keep_the_earlier_reading() -> Result<(), String> {
+    let files = |cli: &str| -> Vec<(&'static str, String)> {
+        vec![
+            ("src/bin/cli.rs", cli.to_string()),
+            ("src/bin/pricing.rs", OWNER.to_string()),
+            ("src/bin/other.rs", OWNER.to_string()),
+        ]
+    };
+    let sibling = test_source("crate::other::owner");
+    let second_root = "#[path = \"pricing.rs\"]\nmod pricing;\nfn main() {}\n";
+    let cases: Vec<(&str, String, Vec<(&'static str, String)>)> = vec![
+        ("autobins on", FLAT_BIN.to_string(), files(&sibling)),
+        (
+            "second root mounting the file",
+            format!("{NO_AUTO}{FLAT_BIN}\n[[bin]]\nname = \"two\"\npath = \"src/bin/two.rs\"\n"),
+            {
+                let mut all = files(&sibling);
+                all.push(("src/bin/two.rs", second_root.to_string()));
+                all
+            },
+        ),
+        (
+            "bin named for the file with an inferred path",
+            format!("{NO_AUTO}{FLAT_BIN}\n[[bin]]\nname = \"pricing\"\n"),
+            files(&sibling),
+        ),
+    ];
+    for (case, manifest, files) in cases {
+        let borrowed: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(path, text)| (*path, text.as_str()))
+            .collect();
+        let finding = Scratch::create(&manifest, &borrowed, "src/bin/pricing.rs")?.finding()?;
+        assert!(
+            direct_related(&finding),
+            "{case}: earlier reading kept: {finding:#?}"
+        );
+    }
+    Ok(())
+}

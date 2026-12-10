@@ -1709,11 +1709,24 @@ impl MemberCrates {
             .parent()
             .and_then(|directory| committed_package(read_root, &root, directory))
             .is_some_and(|(_, manifest)| {
-                manifest
+                let autobins_off = manifest
                     .get("package")
                     .and_then(|package| package.get("autobins"))
                     .and_then(toml::Value::as_bool)
-                    == Some(false)
+                    == Some(false);
+                // A `[[bin]]` with no `path` whose name is the file's stem
+                // makes Cargo root a target at `src/bin/<name>.rs` too.
+                let stem = file.file_stem().and_then(|stem| stem.to_str());
+                let inferred_bin_root = manifest
+                    .get("bin")
+                    .and_then(toml::Value::as_array)
+                    .is_some_and(|targets| {
+                        targets.iter().any(|target| {
+                            target.get("path").is_none()
+                                && target.get("name").and_then(toml::Value::as_str) == stem
+                        })
+                    });
+                autobins_off && !inferred_bin_root
             })
     }
 

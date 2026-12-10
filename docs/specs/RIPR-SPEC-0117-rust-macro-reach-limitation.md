@@ -858,8 +858,11 @@ open model/relational acceptance of #6643.
     `crate::other::owner(100)` is not a direct owner call of the changed
     `pricing::owner` and binds no input to it, as in the library crate; the
     same test calling `crate::pricing::owner(100)` keeps `direct_owner_call`.
-    A file Cargo also discovers as its own bin root (`autobins` on), declared
-    by several roots or remapped with `#[path]` keeps the prior reading.
+    A file Cargo also roots as a bin target (`autobins` on, or a `[[bin]]`
+    named for it with an inferred path), declared by several roots or
+    remapped with `#[path]` keeps the prior reading. A nested module of a
+    mounted file (`src/bin/pricing/sub.rs`) keeps its prior placement, which
+    can only refuse credit.
 
 In examples 9 to 12 the bare owner call inside the generated test resolves
 through the owner's call identity at the invoking file. A `#[path = ".."]` in
