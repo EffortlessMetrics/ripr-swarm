@@ -12,8 +12,8 @@
 //! The carrier is established once per probe and only for the narrow shape
 //! where the written state is statically bounded:
 //!
-//! 1. The changed expression is exactly `self.callee(args)` or `callee(self)`
-//!    (a single `self` argument to a free function), with no `?` and no
+//! 1. The changed expression is exactly `self.callee(args)`, `callee(self, ..)`,
+//!    `callee(&mut *self, ..)` or `module::callee(self, ..)` (#6753), with no `?` and no
 //!    `&mut` argument, inside a method of an inherent or trait impl in a
 //!    parser-backed file.
 //! 2. `callee` resolves to exactly one `&mut self` method of the same self
@@ -754,6 +754,10 @@ pub(in crate::analysis) struct EffectStateCarrier {
     /// (`receive`, `add`, ...). Used with `binding_untouched_after_owner_call`
     /// (#6579 / #7688 review).
     owner_name: String,
+    /// The probe hands the receiver to a call whose writes were not bounded
+    /// (RIPR-SPEC-0094 Part D, unbounded receiver effect): a whole-object
+    /// equality that only compares projections of a binding refuses.
+    unbounded: bool,
     /// Tokenized test bodies and their lazy initializer indexes, keyed by `(file, start_line, body hash)`.
     test_body_cache: TestBodyCache,
 }
@@ -793,6 +797,28 @@ impl EffectStateCarrier {
         workspace_complete: bool,
         effect_methods: &EffectMethods<'_>,
     ) -> Option<Self> {
+        Self::establish_inner(
+            probe,
+            owner,
+            index,
+            workspace_complete,
+            effect_methods,
+            false,
+        )
+    }
+
+    /// `relaxed` skips the gates whose failure only means "the state this
+    /// callee writes is not provably confined to the object" (field types,
+    /// owner reads): the carrier then only decides which compared
+    /// projections read a written field, never that a projection is safe.
+    fn establish_inner(
+        probe: &Probe,
+        owner: &FunctionSummary,
+        index: &RustIndex,
+        workspace_complete: bool,
+        effect_methods: &EffectMethods<'_>,
+        relaxed: bool,
+    ) -> Option<Self> {
         // An omitted file may hold a same-name method, a `Drop` impl or the
         // self type's definition, so a partial index proves nothing bounded
         // (#7046 review).
@@ -823,7 +849,7 @@ impl EffectStateCarrier {
             local.for_type(self_ty)
         };
         let (callee, callee_name) =
-            resolve_effect_callee(&probe.expression, self_ty, index, &methods)?;
+            resolve_effect_callee(&probe.expression, owner, self_ty, index, &methods)?;
         let (signature, _) = split_signature(callee)?;
         if callee.item.has_self_param {
             if !mut_self_without_return(&signature) {
@@ -837,14 +863,16 @@ impl EffectStateCarrier {
         // A user `Drop` impl runs on values a collection mutator removes or
         // replaces, so an in-object store may still reach outside the object
         // (#7046 review).
-        if index.functions().iter().any(|function| {
-            function.name == "drop"
-                && matches!(
-                    &function.item.container,
-                    FunctionContainer::TraitImpl { trait_path, .. }
-                        if trait_path.rsplit("::").next() == Some("Drop")
-                )
-        }) {
+        if !relaxed
+            && index.functions().iter().any(|function| {
+                function.name == "drop"
+                    && matches!(
+                        &function.item.container,
+                        FunctionContainer::TraitImpl { trait_path, .. }
+                            if trait_path.rsplit("::").next() == Some("Drop")
+                    )
+            })
+        {
             return None;
         }
         let written_fields = transitive_writes(callee, &methods)?;
@@ -855,33 +883,37 @@ impl EffectStateCarrier {
         // user type's `push` or `AddAssign` may publish state, so every
         // written field must be declared with std and primitive types only
         // (#7046 review).
-        let field_types = self_type_field_types(self_ty, index)?;
-        if !written_fields.iter().all(|field| {
-            field_types
-                .get(field.as_str())
-                .is_some_and(|ty| std_only_type(ty))
-        }) {
-            return None;
+        if !relaxed {
+            let field_types = self_type_field_types(self_ty, index)?;
+            if !written_fields.iter().all(|field| {
+                field_types
+                    .get(field.as_str())
+                    .is_some_and(|ty| std_only_type(ty))
+            }) {
+                return None;
+            }
         }
         let reader_methods = reader_methods(&methods, &written_fields);
         // The owner itself may read the written state after the call and
         // move it into a field a whole-object equality does compare
         // (`if self.low_stock.contains(..) { self.log.push(..) }`).
         let owner_uses = function_field_use(owner)?;
-        if owner_uses.whole_self
+        if !relaxed
+            && owner_uses.whole_self
             && (callee.item.has_self_param
                 || !owner_bare_self_only_hands_to_callee(owner, &callee_name))
         {
             return None;
         }
-        if owner_uses
-            .reads
-            .iter()
-            .any(|field| written_fields.contains(field))
-            || owner_uses
-                .self_calls
+        if !relaxed
+            && (owner_uses
+                .reads
                 .iter()
-                .any(|call| *call != callee_name && reader_methods.contains(call))
+                .any(|field| written_fields.contains(field))
+                || owner_uses
+                    .self_calls
+                    .iter()
+                    .any(|call| *call != callee_name && reader_methods.contains(call)))
         {
             return None;
         }
@@ -929,8 +961,127 @@ impl EffectStateCarrier {
             any_method,
             mutating_readers,
             owner_name: owner.name.clone(),
+            unbounded: false,
             test_body_cache: RefCell::new(BTreeMap::new()),
         })
+    }
+
+    /// The fail-closed reading when `establish_with_methods` could not bound a
+    /// call that hands the receiver to a free or path-qualified function
+    /// (`callee(self)`, `callee(&mut *self)`, `callee(&mut self.field)`,
+    /// `module::callee(self)`): the written fields are unknown, so a
+    /// whole-object equality that compares only projections of a binding
+    /// (`s.history()`, `s.log`) cannot be shown to read what the call wrote.
+    pub(in crate::analysis) fn unbounded_receiver_effect(
+        probe: &Probe,
+        owner: &FunctionSummary,
+        index: &RustIndex,
+        workspace_complete: bool,
+        effect_methods: &EffectMethods<'_>,
+    ) -> Option<Self> {
+        if !matches!(
+            probe.family,
+            ProbeFamily::CallDeletion | ProbeFamily::SideEffect
+        ) || !owner.item.has_self_param
+            || !hands_receiver_mutably(&probe.expression)
+        {
+            return None;
+        }
+        // A resolved callee whose writes are known keeps the field-level
+        // reading (a projection that reads a written field still confirms);
+        // only the unknown-writes case refuses every projection.
+        if let Some(carrier) = Self::establish_inner(
+            probe,
+            owner,
+            index,
+            workspace_complete,
+            effect_methods,
+            true,
+        ) {
+            return Some(carrier);
+        }
+        let self_ty = container_self_type(&owner.item.container)?;
+        Some(Self {
+            self_ty: self_ty.to_owned(),
+            written_fields: BTreeSet::new(),
+            reader_methods: BTreeSet::new(),
+            non_reader_methods: BTreeSet::new(),
+            self_fields: BTreeSet::new(),
+            any_method: Arc::new(BTreeSet::new()),
+            mutating_readers: BTreeSet::new(),
+            owner_name: owner.name.clone(),
+            unbounded: true,
+            test_body_cache: RefCell::new(BTreeMap::new()),
+        })
+    }
+
+    /// Whether every compared operand is a projection of a binding with no
+    /// whole receiver anywhere (`None` when a whole receiver or an unknown
+    /// value may carry the unbounded write).
+    fn projection_only(&self, tokens: &[Tok], body: &TestBody, depth: usize) -> Option<bool> {
+        let mut projected = false;
+        for (index, token) in tokens.iter().enumerate() {
+            let Tok::Ident(name) = token else { continue };
+            let name = name.as_str();
+            if index > 0 && punct(tokens, index - 1, '.') {
+                continue;
+            }
+            if name == self.self_ty || name == "Self" || name == "self" {
+                return None;
+            }
+            if SHARED_HANDLES.contains(&name) {
+                return None;
+            }
+            if index > 0 && punct(tokens, index - 1, ':') {
+                continue;
+            }
+            if punct(tokens, index + 1, '!') || punct(tokens, index + 1, ':') {
+                continue;
+            }
+            if punct(tokens, index + 1, '(') {
+                let std_call = path_root(tokens, index).is_some_and(|root| {
+                    STD_ROOTS.contains(&root) || STD_VALUE_TYPES.contains(&root)
+                });
+                if KEYWORDS.contains(&name)
+                    || name.starts_with(|c: char| c.is_uppercase())
+                    || std_call
+                {
+                    continue;
+                }
+                // A free function result may be the receiver itself.
+                return None;
+            }
+            if KEYWORDS.contains(&name)
+                || name.starts_with(|c: char| c.is_uppercase() || c.is_ascii_digit())
+            {
+                continue;
+            }
+            if is_screaming_case(name) {
+                return None;
+            }
+            if punct(tokens, index + 1, '.') {
+                projected = true;
+                continue;
+            }
+            // A bare binding: resolved through its single `let` initializer.
+            if depth >= MAX_BINDING_DEPTH {
+                return None;
+            }
+            let (annotation, initializer) = body.single_let_initializer(name)?;
+            if annotation
+                .iter()
+                .any(|token| matches!(token, Tok::Ident(ty) if *ty == self.self_ty || ty == "Self"))
+            {
+                return None;
+            }
+            if initializer.iter().enumerate().any(|(at, token)| {
+                matches!(token, Tok::Ident(_)) && punct(initializer, at + 1, '!')
+            }) {
+                return None;
+            }
+            projected |= self.projection_only(initializer, body, depth + 1)?;
+        }
+        Some(projected)
     }
 
     fn test_body_cache_key(test: &TestSummary) -> TestBodyCacheKey {
@@ -967,6 +1118,9 @@ impl EffectStateCarrier {
             return false;
         }
         let body = self.cached_test_body(test);
+        if self.unbounded {
+            return !self.refuses_unbounded(assertion, &body);
+        }
         if self.calls_mutating_reader(&body.tokens) {
             return true;
         }
@@ -979,6 +1133,19 @@ impl EffectStateCarrier {
             return true;
         }
         self.may_carry(&tokenize(&assertion.text), &body, 0)
+    }
+
+    /// An unbounded receiver effect refuses a whole-object equality whose
+    /// operands are all projections of bindings; a whole receiver, an unknown
+    /// binding, a free call or an inline format capture keeps Part C.
+    fn refuses_unbounded(&self, assertion: &OracleFact, body: &TestBody) -> bool {
+        let mut tokens = tokenize(&assertion.text);
+        for name in inline_format_captures(&assertion.text) {
+            // `{s:?}` compares the whole value.
+            tokens.push(Tok::Punct(','));
+            tokens.push(Tok::Ident(name));
+        }
+        self.projection_only(&tokens, body, 0) == Some(true)
     }
 
     /// #6579 / #7688 review: refuse a whole-object equality when the test
@@ -1317,6 +1484,7 @@ fn is_screaming_case(name: &str) -> bool {
 /// Resolve the callee whose effect state the carrier bounds.
 fn resolve_effect_callee<'a>(
     expression: &str,
+    owner: &FunctionSummary,
     self_ty: &str,
     index: &'a RustIndex,
     methods: &SelfTypeMethods<'a>,
@@ -1325,26 +1493,165 @@ fn resolve_effect_callee<'a>(
         let callee = methods.resolve(&name)?;
         return Some((callee, name));
     }
-    let name = free_self_argument_call_name(expression)?;
+    let (name, module_path) = free_self_argument_call(expression)?;
+    if owner_shadows_name(owner, &name) {
+        return None;
+    }
     let callee = resolve_free_mut_self_callee(&name, self_ty, index, methods)?;
+    if !module_path.is_empty() && !path_names_callee_module(&module_path, callee, &name, index) {
+        return None;
+    }
     Some((callee, name))
 }
 
-/// `callee` for an expression that is exactly `callee(self)` or
-/// `callee(self, ..)`.
-fn free_self_argument_call_name(expression: &str) -> Option<String> {
+/// Whether the owner declares a local `name` (a `let` binding, closure
+/// parameter or nested `fn`) that a bare call could mean instead of the
+/// workspace function.
+fn owner_shadows_name(owner: &FunctionSummary, name: &str) -> bool {
+    let Some((signature, body)) = split_signature(owner) else {
+        return true;
+    };
+    let declares = |tokens: &[Tok]| {
+        tokens.iter().enumerate().any(|(at, token)| {
+            matches!(token, Tok::Ident(found) if found == name)
+                && (at > 0
+                    && matches!(
+                        tokens.get(at - 1),
+                        Some(Tok::Ident(prev)) if prev == "let" || prev == "mut" || prev == "fn"
+                    )
+                    || punct(tokens, at + 1, '|')
+                    || (at > 0 && punct(tokens, at - 1, '|')))
+        })
+    };
+    declares(&body) || declares(&signature)
+}
+
+/// Whether the qualifying path of `module::callee(..)` names the module that
+/// defines the resolved callee, so a same-named function in another crate or
+/// module is not credited (no function of any kind may share the name).
+fn path_names_callee_module(
+    module_path: &[String],
+    callee: &FunctionSummary,
+    name: &str,
+    index: &RustIndex,
+) -> bool {
+    let Some(root) = module_path.first() else {
+        return false;
+    };
+    // `Self::`, `Type::` and trait paths are associated functions.
+    if root.starts_with(|c: char| c.is_uppercase()) || STD_ROOTS.contains(&root.as_str()) {
+        return false;
+    }
+    if index
+        .functions()
+        .iter()
+        .any(|function| function.name == name && function.id.0 != callee.id.0)
+    {
+        return false;
+    }
+    let Some(module) = module_path.last() else {
+        return false;
+    };
+    if matches!(module.as_str(), "crate" | "self" | "super") {
+        return module_path.len() == 1;
+    }
+    let stem = callee.file.file_stem().and_then(|stem| stem.to_str());
+    let dir = callee
+        .file
+        .parent()
+        .and_then(|parent| parent.file_name())
+        .and_then(|dir| dir.to_str());
+    let file_module = match stem {
+        Some("mod" | "lib" | "main") => dir,
+        other => other,
+    };
+    if file_module == Some(module.as_str()) {
+        return true;
+    }
+    // An inline `mod module { .. }` in the callee's own file.
+    index.files().get(&callee.file).is_some_and(|facts| {
+        let tokens = tokenize(&facts.source);
+        tokens.windows(3).any(|window| {
+            window[0] == Tok::Ident("mod".to_string())
+                && window[1] == Tok::Ident(module.clone())
+                && window[2] == Tok::Punct('{')
+        })
+    })
+}
+
+/// `(callee, module path)` for an expression that is exactly
+/// `callee(self)`, `callee(&mut *self, ..)` or `module::callee(self, ..)`.
+fn free_self_argument_call(expression: &str) -> Option<(String, Vec<String>)> {
     let trimmed = expression.trim().trim_end_matches(';').trim_end();
     let tokens = tokenize(trimmed);
-    if ident(&tokens, 0) == Some("self") || !punct(&tokens, 1, '(') {
-        return None;
+    let mut index = 0;
+    let mut path = Vec::new();
+    loop {
+        let segment = ident(&tokens, index)?;
+        if segment == "self" && index == 0 {
+            return None;
+        }
+        if punct(&tokens, index + 1, ':') && punct(&tokens, index + 2, ':') {
+            path.push(segment.to_string());
+            index += 3;
+            continue;
+        }
+        if !punct(&tokens, index + 1, '(') {
+            return None;
+        }
+        let close = matching_close(&tokens, index + 1)?;
+        if close + 1 != tokens.len() {
+            return None;
+        }
+        let args = &tokens[index + 2..close];
+        return first_arg_is_receiver(args).then(|| (segment.to_string(), path));
     }
-    let name = ident(&tokens, 0)?;
-    let close = matching_close(&tokens, 1)?;
-    if close + 1 != tokens.len() {
-        return None;
+}
+
+/// Whether the expression is a non-method call that lends the receiver for
+/// mutation: a bare `self` argument, `&mut self`, `&mut *self` or
+/// `&mut self.field`, anywhere in its argument list.
+fn hands_receiver_mutably(expression: &str) -> bool {
+    let trimmed = expression.trim().trim_end_matches(';').trim_end();
+    let tokens = tokenize(trimmed);
+    if ident(&tokens, 0) == Some("self") || tokens.contains(&Tok::Punct('?')) {
+        return false;
     }
-    let args = &tokens[2..close];
-    (args.first() == Some(&Tok::Ident("self".to_string()))).then(|| name.to_string())
+    let Some(open) = tokens.iter().position(|token| *token == Tok::Punct('(')) else {
+        return false;
+    };
+    if open == 0 || !matches!(tokens.first(), Some(Tok::Ident(_))) {
+        return false;
+    }
+    tokens.iter().enumerate().skip(open + 1).any(|(at, token)| {
+        if *token != Tok::Ident("self".to_string()) {
+            return false;
+        }
+        let mut before = at;
+        while before > 0 && punct(&tokens, before - 1, '*') {
+            before -= 1;
+        }
+        let borrowed_mut = before >= 2
+            && ident(&tokens, before - 1) == Some("mut")
+            && punct(&tokens, before - 2, '&');
+        let bare = before > 0
+            && (punct(&tokens, before - 1, '(') || punct(&tokens, before - 1, ','))
+            && (punct(&tokens, at + 1, ',') || punct(&tokens, at + 1, ')'));
+        borrowed_mut || bare
+    })
+}
+
+/// Whether the first argument is the receiver itself: `self`, `&mut self` or
+/// `&mut *self`, followed by `,` or the end of the arguments.
+fn first_arg_is_receiver(args: &[Tok]) -> bool {
+    let mut at = 0;
+    if punct(args, at, '&') && ident(args, at + 1) == Some("mut") {
+        at += 2;
+        if punct(args, at, '*') {
+            at += 1;
+        }
+    }
+    ident(args, at) == Some("self") && (at + 1 == args.len() || punct(args, at + 1, ','))
 }
 
 fn resolve_free_mut_self_callee<'a>(
@@ -1496,8 +1803,7 @@ fn self_argument_hands_to_callee(body: &[Tok], index: usize, callee_name: &str) 
     let Some(close) = matching_close(body, open) else {
         return false;
     };
-    let args = &body[open + 1..close];
-    args.first() == Some(&Tok::Ident("self".to_string()))
+    first_arg_is_receiver(&body[open + 1..close])
 }
 
 fn transitive_writes(

@@ -881,8 +881,8 @@ mod tests {
 #[test]
 fn free_self_argument_call_name_accepts_extra_args() {
     assert_eq!(
-        super::free_self_argument_call_name("refresh_low_stock_fn(self, sku)"),
-        Some("refresh_low_stock_fn".to_string())
+        super::free_self_argument_call("refresh_low_stock_fn(self, sku)"),
+        Some(("refresh_low_stock_fn".to_string(), Vec::new()))
     );
 }
 
@@ -935,13 +935,23 @@ fn free_helper_callee_resolves_from_probe_expression() {
     let context = EffectMethods::new(&index);
     let methods = context.for_type(self_ty);
     assert!(
-        super::resolve_effect_callee("refresh_low_stock_fn(self, sku)", self_ty, &index, &methods,)
-            .is_some(),
+        super::resolve_effect_callee(
+            "refresh_low_stock_fn(self, sku)",
+            owner,
+            self_ty,
+            &index,
+            &methods,
+        )
+        .is_some(),
         "free helper callee"
     );
-    let Some((_callee, name)) =
-        super::resolve_effect_callee("refresh_low_stock_fn(self, sku)", self_ty, &index, &methods)
-    else {
+    let Some((_callee, name)) = super::resolve_effect_callee(
+        "refresh_low_stock_fn(self, sku)",
+        owner,
+        self_ty,
+        &index,
+        &methods,
+    ) else {
         return;
     };
     assert_eq!(name, "refresh_low_stock_fn");
@@ -1270,5 +1280,234 @@ fn census_preserves_receiver_groups_and_exact_dispatch_targets() {
         assert!(alias.is_contested("via_alias"));
         assert!(alias.resolve("via_alias").is_none());
         assert!(!alias.is_contested("free"));
+    }
+}
+
+/// #6753: a free function that takes the receiver writes state a projection
+/// such as `s.history()` may never read.
+mod receiver_free_fn {
+    use super::*;
+
+    const STORE: &str = r#"#[derive(Debug, PartialEq)]
+pub enum Event { Received { qty: u32 } }
+#[derive(Default, Debug, PartialEq)]
+pub struct Store { stock: u32, low: bool, log: Vec<Event> }
+impl Store {
+    pub fn receive(&mut self, qty: u32) {
+        self.stock += qty;
+        self.log.push(Event::Received { qty });
+        CALL
+    }
+    pub fn history(&self) -> &[Event] { &self.log }
+    pub fn is_low(&self) -> bool { self.low }
+}
+EXTRA
+"#;
+
+    const TEST: &str = r#"#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn t() {
+        let mut s = Store::default();
+        s.receive(3);
+        assert_eq!(s.history(), &[Event::Received { qty: 3 }]);
+    }
+}
+"#;
+
+    const SETTER: &str = "pub fn refresh_store(s: &mut Store) { s.low = s.stock < 5; }";
+    const LOG_WRITER: &str =
+        "pub fn refresh_store(s: &mut Store) { s.log.push(Event::Received { qty: 0 }); }";
+
+    fn source(call: &str, extra: &str) -> String {
+        STORE.replace("CALL", call).replace("EXTRA", extra)
+    }
+
+    /// `(strict carrier, fail-closed carrier)` for `call` in `receive`.
+    fn carriers(
+        call: &str,
+        extra: &str,
+    ) -> (
+        Option<EffectStateCarrier>,
+        Option<EffectStateCarrier>,
+        RustIndex,
+    ) {
+        let lib = source(call, extra);
+        let index = index(&[(LIB, lib.as_str()), ("tests/t.rs", TEST)]);
+        let owner = owner(&index, "receive");
+        let probe = effect_probe(owner, call);
+        let methods = EffectMethods::new(&index);
+        let strict =
+            EffectStateCarrier::establish_with_methods(&probe, owner, &index, true, &methods);
+        let open =
+            EffectStateCarrier::unbounded_receiver_effect(&probe, owner, &index, true, &methods);
+        (strict, open, index)
+    }
+
+    fn projection(text: &str) -> OracleFact {
+        whole_object(text)
+    }
+
+    const HISTORY: &str = "assert_eq!(s.history(), &[Event::Received { qty: 3 }]);";
+
+    #[test]
+    fn deref_and_path_receivers_establish_and_refuse_a_projection_of_another_field() {
+        for (call, extra) in [
+            ("refresh_store(&mut *self);", SETTER),
+            ("refresh_store(self);", SETTER),
+            (
+                "util::refresh_store(self);",
+                "pub mod util { use super::Store; pub fn refresh_store(s: &mut Store) { s.low = s.stock < 5; } }",
+            ),
+        ] {
+            let (strict, _, index) = carriers(call, extra);
+            assert!(
+                strict.is_some(),
+                "`{call}` must establish a bounded carrier"
+            );
+            let Some(carrier) = strict else {
+                return;
+            };
+            let test = the_test(&index);
+            assert!(!carrier.admits(test, &projection(HISTORY)), "{call}");
+            assert!(
+                carrier.admits(test, &projection("assert_eq!(s.is_low(), true);")),
+                "a projection that reads the written field still carries: {call}"
+            );
+        }
+    }
+
+    #[test]
+    fn same_named_function_in_another_module_leaves_the_callee_unbounded() {
+        let extra = "pub mod a { use super::Store; pub fn refresh_store(s: &mut Store) { s.low = s.stock < 5; } }\npub mod b { use super::Store; pub fn refresh_store(s: &mut Store) { s.low = false; } }";
+        let (strict, open, index) = carriers("a::refresh_store(self);", extra);
+        assert!(
+            strict.is_none(),
+            "two same-named functions are not an identity"
+        );
+        assert!(
+            open.is_some(),
+            "a receiver-lending call must get the fail-closed carrier"
+        );
+        let Some(open) = open else {
+            return;
+        };
+        let test = the_test(&index);
+        assert!(!open.admits(test, &projection(HISTORY)));
+        assert!(!open.admits(test, &projection("assert_eq!(s.log, vec![]);")));
+    }
+
+    #[test]
+    fn same_named_associated_function_is_not_a_module_function() {
+        let extra = "pub mod util { use super::Store; pub fn refresh_store(s: &mut Store) { s.low = s.stock < 5; } }\nimpl Store { pub fn refresh_store(&mut self) {} }";
+        let (strict, open, _) = carriers("util::refresh_store(self);", extra);
+        assert!(strict.is_none());
+        assert!(open.is_some_and(|carrier| carrier.unbounded));
+    }
+
+    #[test]
+    fn field_borrow_and_shadowed_callee_stay_unbounded() {
+        let (strict, open, index) = carriers(
+            "set_low(&mut self.low, self.stock);",
+            "pub fn set_low(l: &mut bool, st: u32) { *l = st < 5; }",
+        );
+        assert!(strict.is_none());
+        assert!(
+            open.is_some(),
+            "`&mut self.field` lends the receiver's state"
+        );
+        let Some(open) = open else {
+            return;
+        };
+        assert!(!open.admits(the_test(&index), &projection(HISTORY)));
+
+        // A local closure named like the workspace function is not that function.
+        let lib = source(
+            "let refresh_store = |s: &mut Store| s.low = true; refresh_store(self);",
+            SETTER,
+        );
+        let shadowed = super::index(&[(LIB, lib.as_str()), ("tests/t.rs", TEST)]);
+        let owner = owner(&shadowed, "receive");
+        let probe = effect_probe(owner, "refresh_store(self);");
+        let methods = EffectMethods::new(&shadowed);
+        assert!(
+            EffectStateCarrier::establish_with_methods(&probe, owner, &shadowed, true, &methods)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn unbounded_carrier_keeps_a_whole_receiver_and_refuses_aliased_projections() {
+        let (_, open, _) = carriers("util::elsewhere(self);", "");
+        assert!(
+            open.is_some(),
+            "an unresolved receiver-lending call is unbounded"
+        );
+        let Some(open) = open else {
+            return;
+        };
+        assert!(open.unbounded);
+        const WHOLE: &str = r#"#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn t() {
+        let mut s = Store::default();
+        s.receive(3);
+        let h = s.history();
+        let e = Store::default();
+        assert_eq!(h, &[Event::Received { qty: 3 }]);
+        assert_eq!(s, e);
+    }
+}
+"#;
+        let lib = source("util::elsewhere(self);", "");
+        let index = index(&[(LIB, lib.as_str()), ("tests/t.rs", WHOLE)]);
+        let test = the_test(&index);
+        assert!(!open.admits(
+            test,
+            &projection("assert_eq!(h, &[Event::Received { qty: 3 }]);")
+        ));
+        assert!(open.admits(test, &projection("assert_eq!(s, e);")));
+    }
+
+    #[test]
+    fn written_projected_field_keeps_credit_even_when_a_field_type_is_user_defined() {
+        let (strict, open, index) = carriers("refresh_store(&mut *self);", LOG_WRITER);
+        assert!(
+            strict.is_none(),
+            "a user-typed field keeps the strict gate closed"
+        );
+        assert!(
+            open.is_some(),
+            "the callee's writes are known, so the relaxed carrier is kept"
+        );
+        let Some(open) = open else {
+            return;
+        };
+        assert!(!open.unbounded);
+        assert!(open.admits(the_test(&index), &projection(HISTORY)));
+    }
+
+    #[test]
+    fn receiver_lending_shapes() {
+        for call in [
+            "f(self);",
+            "f(&mut *self);",
+            "f(&mut self.low, 1);",
+            "util::f(1, self);",
+        ] {
+            assert!(hands_receiver_mutably(call), "{call}");
+        }
+        for call in [
+            "self.f(self);",
+            "f(self.stock);",
+            "f(&self.low);",
+            "f(&self);",
+            "f(self.stock)?;",
+        ] {
+            assert!(!hands_receiver_mutably(call), "{call}");
+        }
     }
 }
