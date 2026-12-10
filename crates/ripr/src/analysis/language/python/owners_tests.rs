@@ -990,6 +990,27 @@ pub(super) struct TestImportContext<'a> {
     pub(super) async_case: bool,
 }
 
+/// `@unittest.skip(...)`, `skipIf(...)` and `skipUnless(...)` decide whether
+/// the test runs (test activation reads that), not how its receiver binds,
+/// so they leave rule 12 intact. `expectedFailure` inverts the outcome and
+/// any other decorator may wrap the method, so both still withhold (#7567).
+fn receiver_neutral_skip(context: TestImportContext<'_>, decorator: &Expr) -> bool {
+    let Expr::Call(call) = decorator else {
+        return false;
+    };
+    let Expr::Attribute(attribute) = call.func.as_ref() else {
+        return false;
+    };
+    matches!(attribute.attr.as_str(), "skip" | "skipIf" | "skipUnless")
+        && matches!(attribute.value.as_ref(), Expr::Name(name) if name.id.as_str() == "unittest")
+        && context.module_values.holds("unittest")
+        && context.definition.iter().any(|import| {
+            import.source_module.is_empty()
+                && import.imported == "unittest"
+                && import.alias == "unittest"
+        })
+}
+
 /// The spelling `cls` is a valid instance parameter. A classmethod or
 /// staticmethod cannot obtain TestCase's bound assertion through it or super().
 fn almost_receiver<'a>(
@@ -1001,7 +1022,10 @@ fn almost_receiver<'a>(
     let text = source.get(std::ops::Range::<usize>::from(function.range))?;
     if !context.module_values.holds(root)
         || context.subclassed
-        || !function.decorator_list.is_empty()
+        || !function
+            .decorator_list
+            .iter()
+            .all(|decorator| receiver_neutral_skip(context, decorator))
         || !text.contains("assertAlmostEqual")
         || context.module_values.binds("super")
     {

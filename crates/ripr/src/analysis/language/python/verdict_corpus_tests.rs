@@ -1095,6 +1095,8 @@ fn almost_equal_keeps_credit_beside_hooks_helpers_and_class_attributes() -> Resu
         "    maxDiff = None\n    def tearDown(self):\n        pass\n",
         "    \"Fee checks.\"\n    @classmethod\n    def setUpClass(cls):\n        cls.shared = 1\n",
         "    def _make(self):\n        return 1\n    async def helper(self):\n        return 2\n",
+        "    @unittest.skipIf(False, \"never\")\n",
+        "    @unittest.skipUnless(True, \"always\")\n",
     ] {
         assert_eq!(
             fee_class(&module(members))?,
@@ -1110,6 +1112,11 @@ fn almost_equal_keeps_credit_beside_hooks_helpers_and_class_attributes() -> Resu
         "    def run(self, result=None):\n        return None\n",
         "    def __getattribute__(self, name):\n        return object.__getattribute__(self, name)\n",
         "    if True:\n        pass\n",
+        "    @unittest.skip(\"off\")\n",
+        "    @unittest.skipIf(True, \"off\")\n",
+        "    @unittest.expectedFailure\n",
+        "    @wrap\n",
+        "    @unittest.skipIf(False, \"never\")\n    @wrap\n",
     ] {
         assert_ne!(
             fee_class(&module(members))?,

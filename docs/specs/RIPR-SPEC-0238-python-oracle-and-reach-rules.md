@@ -1221,7 +1221,9 @@ the rule; ripr still reports only what the static shape shows.
     which leave the bound assertion unchanged. Credit is withheld when the
     class is not a top-level class whose single base is that stock
     `TestCase`, when another local class subclasses it, when the test
-    method is decorated, for a test inherited from a mixin, and when any
+    method carries a decorator other than `unittest.skip`, `skipIf` or
+    `skipUnless` (whether such a test runs is read separately), for a test
+    inherited from a mixin, and when any
     class statement defines or assigns `assertAlmostEqual`, `fail`,
     `failureException`, `run`, `debug`, `__call__`, `__class__`,
     `__getattr__`, `__getattribute__`, `__init_subclass__`, `__new__` or
