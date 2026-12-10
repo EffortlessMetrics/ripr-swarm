@@ -88,7 +88,7 @@ every ambiguity:
   the import produces, and a missing directory counts as absent only when no
   component on the way exists in another letter case. The answer is then the
   same on a case-sensitive and a case-insensitive checkout (#16385). An earlier
-  candidate that is ambiguous, unsafe (`..`/absolute), multi-`*`, non-relative
+  candidate that is ambiguous, unsafe (above the workspace root/absolute), multi-`*`, non-relative
   without a `baseUrl`, or present in a form this reader does not model ends
   the walk unresolved.
 - A candidate listed only in another letter case is a file a case-insensitive
@@ -224,7 +224,7 @@ config and owns `compilerOptions.paths` resolves through THAT config's own map,
 never the root map. A config owns `paths` when it declares them, inherits them
 through a relative in-root `extends` chain, or cannot be read or parsed. The
 package map follows the same rules as the root map (single-`*`, one candidate,
-unique file, no `..`/absolute), anchors `baseUrl` at the directory of the config that declares it (#11204),
+unique file, never above the workspace root or absolute), anchors `baseUrl` at the directory of the config that declares it (#11204),
 and shares the workspace-package table. It fails closed (unresolved, with the
 existing `typescript_path_alias_unresolved` disclosure, whose cause names the package config) when the config uses a `references` or `extends`
 form the loader cannot follow, is unreadable or invalid, or when `tsconfig.json` and
@@ -535,6 +535,8 @@ result:    NO typescript_path_alias_unresolved limitation emitted
 - `crates/ripr/src/analysis/language/typescript/tsconfig.rs::tests::jsonc_line_comment_endings_preserve_alias_resolution`
 - `crates/ripr/src/analysis/language/typescript/tsconfig/out_dir_tests.rs::jsonc_line_comment_endings_preserve_out_dir_resolution`
 - `crates/ripr/src/analysis/language/typescript/tsconfig.rs::tests::unterminated_block_comment_fails_closed_as_unparseable`
+- `crates/ripr/src/analysis/language/typescript/tsconfig/tests.rs::nested_config_template_climbing_to_a_sibling_directory_resolves`
+- `crates/ripr/tests/typescript_tsconfig_alias_default.rs::nested_config_template_with_parent_segment_relates_the_test`
 
 ## Implementation Mapping
 
@@ -554,6 +556,15 @@ an in-workspace package's `package.json` `name` resolves through that
 manifest to exactly one indexed workspace source, after `paths` and
 whether or not `resolve_tsconfig_paths` is on. A shared or unresolved
 name fails closed.
+
+Nested-template parent amendment (#18068): a `paths` template's own `..`
+segments are applied lexically after the template is joined onto its anchor
+(the declaring config's directory and `baseUrl`), as `tsc` does, so a nested
+`tests/tsconfig.json` mapping `"pkg": ["../src/mod.ts"]` names `src/mod.ts`.
+The candidate fails closed before any filesystem probe when the joined path
+climbs above the workspace root or carries a rooted or prefix component, and
+a `..` segment captured from the importer's specifier by a `*` is never
+applied.
 
 ## Metrics
 
