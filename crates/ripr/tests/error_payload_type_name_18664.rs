@@ -9,10 +9,7 @@
 //! line text (`E::Code(8),`) and read `weakly_exposed`, with an extra
 //! `return_value` row. The exact pin goes red on the edit in both spellings.
 
-use ripr::{
-    CheckInput, CheckOutput, ExposureClass, Finding, Mode, OutputFormat, ProbeFamily,
-    check_workspace,
-};
+use ripr::{CheckInput, CheckOutput, Finding, Mode, OutputFormat, ProbeFamily, check_workspace};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
