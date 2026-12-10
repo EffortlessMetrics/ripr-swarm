@@ -14,7 +14,7 @@
     "state": "discriminated",
     "method": "runtime_mutant_kill",
     "test_command": "npx jest --ci --runInBand",
-    "toolchain": "node 22.22.0; jest 30.5.2, ts-jest 29.4.14, typescript 5.9; @stryker-mutator/core 10.0.0 (jest runner, mutate restricted to the anchor line)",
+    "toolchain": "node 24.22.1; jest 30.5.2, ts-jest 29.4.14, typescript 5.9.3; the full subject was run before and after each edit",
     "mutants": [
       {
         "replacement": "return values.reduce((a, b) => b + a, 0) * values.length;",
@@ -24,11 +24,11 @@
         "equivalence_review": "not equivalent: the failing test observes the difference"
       },
       {
-        "replacement": "return values.reduce(() => undefined, 0) / values.length;",
-        "mutated_line": "return values.reduce(() => undefined, 0) / values.length;",
+        "replacement": "return values.reduce(() => 0, 0) / values.length;",
+        "mutated_line": "return values.reduce(() => 0, 0) / values.length;",
         "outcome": "tests_failed",
         "failing_test": "average mean of three values",
-        "equivalence_review": "not equivalent: the failing test observes the difference"
+        "equivalence_review": "The numeric reducer drops every input. The mean of [2, 4, 6] becomes 0 and the suite expects 4."
       },
       {
         "replacement": "return values.reduce((a, b) => b - a, 0) / values.length;",

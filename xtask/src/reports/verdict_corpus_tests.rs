@@ -455,6 +455,51 @@ fn tampered(edit: impl Fn(&mut Value)) -> Result<Vec<String>, String> {
 }
 
 #[test]
+fn process_kill_requires_a_failed_command_without_a_failing_test() -> Result<(), String> {
+    let dir = typescript_corpus_dir();
+    let corpus: Corpus =
+        serde_json::from_value(corpus_value(&dir)?).map_err(|err| err.to_string())?;
+    let case = corpus
+        .cases
+        .iter()
+        .find(|case| case.case_id == "jest-spec0246-ex09-async-foreach")
+        .ok_or("missing async forEach control")?;
+    let subject = corpus
+        .subjects
+        .iter()
+        .find(|s| s.subject_id == case.subject_id)
+        .ok_or("missing subject")?;
+    assert_eq!(case.truth.mutants[0].kill_kind, Some(KillKind::Process));
+    assert!(case_violations(case, subject, &dir).is_empty());
+    let check = |kind, outcome, title: Option<&str>| {
+        let mut case = case.clone();
+        let mutant = &mut case.truth.mutants[0];
+        mutant.kill_kind = kind;
+        mutant.outcome = outcome;
+        mutant.failing_test = title.map(str::to_owned);
+        case_violations(&case, subject, &dir)
+    };
+    let failed = MutantOutcome::TestsFailed;
+    assert!(check(Some(KillKind::Test), failed, Some("tickPrice")).is_empty());
+    assert!(
+        check(Some(KillKind::Process), failed, Some("tickPrice"))
+            .iter()
+            .any(|v| v.contains("must name one failing test"))
+    );
+    assert!(
+        check(None, failed, None)
+            .iter()
+            .any(|v| v.contains("must name one failing test"))
+    );
+    assert!(
+        check(Some(KillKind::Process), MutantOutcome::TestsPassed, None)
+            .iter()
+            .any(|v| v.contains("records a kill_kind"))
+    );
+    Ok(())
+}
+
+#[test]
 fn validator_rejects_a_label_that_contradicts_its_mutant_outcomes() -> Result<(), String> {
     let violations = tampered(|raw| {
         raw["cases"][0]["truth"]["mutants"][0]["outcome"] = json!("tests_passed");

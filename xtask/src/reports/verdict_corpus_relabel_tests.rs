@@ -323,6 +323,32 @@ fn apply_mutated_line_keeps_indent_and_line_numbers() -> Result<(), String> {
 }
 
 #[test]
+fn process_kill_drift_distinguishes_named_and_unnamed_failures() {
+    assert!(
+        mutant_drift(
+            "case",
+            "mutant",
+            MutantOutcome::TestsFailed,
+            None,
+            &[failing(&[])]
+        )
+        .is_empty()
+    );
+    let drift = mutant_drift(
+        "case",
+        "mutant",
+        MutantOutcome::TestsFailed,
+        None,
+        &[failing(&["suite::test"])],
+    );
+    assert!(
+        drift
+            .iter()
+            .any(|line| line.contains("runner named a failing test"))
+    );
+}
+
+#[test]
 fn mutant_drift_names_each_way_a_label_can_be_wrong() {
     let id = "c";
     // Agreement is silent.
@@ -999,6 +1025,7 @@ fn toy_case(case_id: &str, state: TruthState, toolchain: &str) -> Case {
                 replacement: "n > 1".to_string(),
                 mutated_line: None,
                 outcome: MutantOutcome::TestsFailed,
+                kill_kind: None,
                 failing_test: Some("tests::one_is_positive".to_string()),
                 equivalence_review: "not equivalent: is_positive(1) changes".to_string(),
             }],
