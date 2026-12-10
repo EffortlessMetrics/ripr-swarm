@@ -4631,7 +4631,9 @@ fn contains_dynamic_dispatch_reads_getattr_as_a_bare_call_name() {
 
 #[test]
 fn contains_metaprogramming_reads_type_and_setattr_calls_with_a_space() {
-    assert!(contains_metaprogramming("    return type (x)"));
+    assert!(contains_metaprogramming(
+        "    return type (name, bases, ns)"
+    ));
     assert!(contains_metaprogramming("    setattr (o, 'a', 1)"));
     assert!(!contains_metaprogramming("    return content_type(x)"));
     assert!(!contains_metaprogramming("    return type_name(x)"));
