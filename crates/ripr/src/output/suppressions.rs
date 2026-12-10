@@ -1122,7 +1122,7 @@ impl CheckSuppressionCandidate {
 /// own location may be root-joined as `./src/retry.rs`). The function identity
 /// is what follows `<file>::`, whichever of the root-relative path or the
 /// location's own path text the owner starts with. Fails closed: a missing owner, an owner that does
-/// not start with its own file, an empty remainder, or a `#L<line>` suffix
+/// not start with its own file, an empty remainder, or a `#<n>` suffix
 /// (the producer's marker for two same-named owners) yields `None`, which
 /// matches no `function` selector.
 pub(crate) fn owner_function_of(
@@ -1145,12 +1145,11 @@ pub(crate) fn owner_function_of(
     Some(function.to_string())
 }
 
-/// True when `function` ends in the `#L<digits>` suffix the syntax producer
-/// appends to disambiguate duplicate owner symbols.
+/// True when `function` ends in the `#<ordinal>` suffix the syntax producer
+/// appends to disambiguate duplicate owner symbols (or the `#L<line>` suffix
+/// artifacts from before #18075 carry).
 fn is_ambiguous_owner_function(function: &str) -> bool {
-    function.rsplit_once("#L").is_some_and(|(_, digits)| {
-        !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
-    })
+    crate::output::outcome::duplicate_owner_base(function).is_some()
 }
 
 /// One check finding suppressed by an explicit `--suppression-policy` file.

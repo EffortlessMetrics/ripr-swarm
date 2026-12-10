@@ -1622,11 +1622,12 @@ impl OwnerOptOutAbsence {
 ///
 /// A seam id hashes its byte offset, so inserting the attribute line gives
 /// the owner's seams new ids; the owner is matched too, by the rule `ripr
-/// outcome` uses. A same-named owner (`cfg` twins) carries a `#L<line>`
-/// suffix the inserted line moves, so a base-only or suffixed match names
-/// no single owner: that entry is disclosed as ambiguous rather than read as
-/// the opted-out owner's (a sibling's genuine change stays visible as not
-/// evaluated, never resolved and never silently opted out).
+/// outcome` uses. A same-named owner (`cfg` twins) carries a `#<n>` suffix
+/// (`#L<line>` before #18075) that adding or removing a twin renumbers, so a
+/// base-only or suffixed match names no single owner: that entry is disclosed
+/// as ambiguous rather than read as the opted-out owner's (a sibling's genuine
+/// change stays visible as not evaluated, never resolved and never silently
+/// opted out).
 pub(super) fn owner_opt_out_absence(
     analysis_scope: &PreparedAnalysisScope<'_>,
     entry: &AbsentBaselineEntry<'_>,
