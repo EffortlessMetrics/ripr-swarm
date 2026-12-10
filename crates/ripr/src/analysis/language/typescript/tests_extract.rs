@@ -1431,13 +1431,6 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
             } else if let Some(call) = statement_call(stmt) {
                 test.assertion_admission = scope.admission.admission_of(call, &test.assertions);
             }
-            // Registration identity does not establish execution. Until an
-            // execution model admits this callback, retain it without lending
-            // any eager or deferred assertion to the ordinary classifier.
-            if test.effect_execution != TypeScriptEffectTestExecution::Ordinary {
-                test.assertions.clear();
-                test.assertion_admission = TypeScriptAssertionAdmission::Unresolved;
-            }
             // Test callback parameters (`it.each` rows, Vitest fixtures)
             // shadow every enclosing binding of the same name.
             let parameter_names =
@@ -4466,13 +4459,29 @@ fn test_name_and_assertions_from_registration(
     {
         return Some((name, assertions));
     }
+    let effect_execution = registration
+        .and_then(|scope| scope.context.effect_test_execution_in(call, &scope.names))
+        .unwrap_or_default();
+    let effect_assertions = registration
+        .map(|scope| {
+            super::effect_vitest::assertions(
+                callback,
+                referenced,
+                source,
+                bindings,
+                scope.context.effect_imports(),
+                effect_execution,
+            )
+        })
+        .unwrap_or_default();
     if let Argument::ArrowFunctionExpression(arrow) = callback
-        && let Some(assertions) =
+        && let Some(mut assertions) =
             collect_test_arrow_expression_assertions(arrow, source, receiver.as_deref(), bindings)
     {
+        assertions.extend(effect_assertions);
         return Some((name, assertions));
     }
-    let assertions = callback_statements
+    let mut assertions = callback_statements
         .map(|statements| {
             collect_assertions_in_statements_with_bindings(
                 statements,
@@ -4487,6 +4496,7 @@ fn test_name_and_assertions_from_registration(
             )
         })
         .unwrap_or_default();
+    assertions.extend(effect_assertions);
     Some((name, assertions))
 }
 

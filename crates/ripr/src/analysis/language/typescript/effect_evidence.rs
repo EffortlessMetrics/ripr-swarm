@@ -603,3 +603,82 @@ fn completed_payload_infection(
         StageState::No
     }
 }
+
+/// Retain initializer source only for an actual import-rooted Effect value.
+/// Ordinary module initializers keep their existing representation.
+pub(crate) fn initializer_source(
+    expression: &Expression<'_>,
+    source: &SourceText<'_>,
+    imports: &[TypeScriptImport],
+) -> Option<String> {
+    #[derive(Clone, Copy)]
+    enum Root {
+        Library,
+        Module,
+    }
+    fn supported_module(name: &str) -> bool {
+        matches!(
+            name,
+            "Effect" | "Layer" | "Context" | "Stream" | "Schema" | "Fiber" | "Ref"
+        )
+    }
+    fn rooted(
+        expression: &Expression<'_>,
+        imports: &[TypeScriptImport],
+        depth: usize,
+    ) -> Option<Root> {
+        if depth > 16 {
+            return None;
+        }
+        match expression.get_inner_expression() {
+            Expression::Identifier(id) => imports.iter().find_map(|import| {
+                if import.local != id.name.as_str() {
+                    return None;
+                }
+                if import.source == "effect" {
+                    if import.namespace {
+                        return Some(Root::Library);
+                    }
+                    return import
+                        .imported
+                        .as_deref()
+                        .filter(|name| supported_module(name))
+                        .map(|_| Root::Module);
+                }
+                import
+                    .source
+                    .strip_prefix("effect/")
+                    .filter(|module| supported_module(module))
+                    .filter(|_| {
+                        import.namespace
+                            || import
+                                .imported
+                                .as_deref()
+                                .is_some_and(|name| name != "default")
+                    })
+                    .map(|_| Root::Module)
+            }),
+            Expression::StaticMemberExpression(member) => {
+                match rooted(&member.object, imports, depth + 1)? {
+                    Root::Library => {
+                        supported_module(member.property.name.as_str()).then_some(Root::Module)
+                    }
+                    Root::Module => Some(Root::Module),
+                }
+            }
+            Expression::CallExpression(call) => match rooted(&call.callee, imports, depth + 1)? {
+                Root::Library => None,
+                Root::Module => Some(Root::Module),
+            },
+            _ => None,
+        }
+    }
+    matches!(rooted(expression, imports, 0), Some(Root::Module))
+        .then(|| {
+            let span = expression.span();
+            source
+                .get(span.start as usize..span.end as usize)
+                .map(str::to_owned)
+        })
+        .flatten()
+}

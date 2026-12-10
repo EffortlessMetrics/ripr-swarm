@@ -705,7 +705,7 @@ fn detect_framework_signals(pkg_json: &str) -> Vec<TsFramework> {
     if has_dep("jest") || has_dep("@types/jest") || has_dep("ts-jest") || has_dep("babel-jest") {
         push_framework_signal(&mut signals, TsFramework::Jest);
     }
-    if has_dep("vitest") {
+    if has_dep("vitest") || has_dep("@effect/vitest") {
         push_framework_signal(&mut signals, TsFramework::Vitest);
     }
     if has_dep("bun-types") {
