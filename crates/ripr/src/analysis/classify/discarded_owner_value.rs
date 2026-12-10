@@ -54,7 +54,7 @@ use super::super::rust_index::TestSummary;
 use crate::analysis::extract::{assertion_oracle_text, mask_comments_and_strings};
 use crate::analysis::syntax::parse_clean_source_file_memoized;
 use crate::domain::{ProbeFamily, RelationReason};
-use ra_ap_syntax::{AstNode, SyntaxNode, TextSize, ast, ast::HasArgList, ast::HasName};
+use ra_ap_syntax::{AstNode, SyntaxNode, TextRange, TextSize, ast, ast::HasArgList, ast::HasName};
 use std::collections::BTreeSet;
 
 /// The changed owner as a test can call it.
@@ -122,9 +122,12 @@ pub(super) struct ReturnedChange<'a> {
 /// - the base of a struct update that sets every changed field itself
 ///   (`..p` in `Point { lift: 1, ..p }`), since the update takes only the
 ///   fields the literal does not name;
-/// - a closure's parameters and the reads of them in its body
-///   (`|p: Point| p.lift`), since such a `p` is the parameter, not the
-///   test's local of the same name.
+/// - the parameters of a closure called on the spot, and the reads of them
+///   in its body (`(|p: Point| p.lift)(..)`), since such a `p` is the
+///   parameter, not the test's local of the same name. The parameters hold
+///   the arguments, which are read as they are; an argument that makes a
+///   call (outside a cut base) keeps today's reading, because the call may
+///   reach the owner through a helper (`Point::default()`).
 ///
 /// Text that does not parse is returned as it is (today's reading).
 fn cut_unread_parts(operands: &str, fields: &[String]) -> String {
@@ -152,39 +155,67 @@ fn blank_unread(operand: &str, fields: &[String]) -> String {
         return operand.to_string();
     };
     let origin = parsed.syntax().text_range().start();
-    let mut ranges = Vec::new();
-    for node in parsed.syntax().descendants() {
-        if let Some(record) = ast::RecordExpr::cast(node.clone())
-            && let Some(list) = record.record_expr_field_list()
-            && let Some(base) = list.spread()
-        {
+    let mut ranges: Vec<TextRange> = parsed
+        .syntax()
+        .descendants()
+        .filter_map(ast::RecordExpr::cast)
+        .filter_map(|record| {
+            let list = record.record_expr_field_list()?;
+            let base = list.spread()?;
             let named: BTreeSet<String> = list
                 .fields()
                 .filter_map(|field| field.field_name())
                 .map(|name| name.text().trim_start_matches("r#").to_string())
                 .collect();
-            if !fields.is_empty() && fields.iter().all(|field| named.contains(field)) {
-                ranges.push(base.syntax().text_range());
-            }
+            (!fields.is_empty() && fields.iter().all(|field| named.contains(field)))
+                .then(|| base.syntax().text_range())
+        })
+        .collect();
+    let cut = ranges.clone();
+    let outside_cut = |node: &SyntaxNode| {
+        !cut.iter()
+            .any(|range| range.contains_range(node.text_range()))
+    };
+    for call in parsed
+        .syntax()
+        .descendants()
+        .filter_map(ast::CallExpr::cast)
+    {
+        let mut callee = call.expr();
+        while let Some(ast::Expr::ParenExpr(inner)) = callee {
+            callee = inner.expr();
         }
-        if let Some(closure) = ast::ClosureExpr::cast(node)
-            && let Some(params) = closure.param_list()
-        {
-            let names: BTreeSet<String> = pattern_names(params.syntax()).into_iter().collect();
-            ranges.push(params.syntax().text_range());
-            if let Some(body) = closure.body() {
-                ranges.extend(
-                    body.syntax()
-                        .descendants()
-                        .filter_map(ast::PathExpr::cast)
-                        .filter(|path| {
-                            root_local(&ast::Expr::PathExpr(path.clone()))
-                                .is_some_and(|name| names.contains(&name))
-                        })
-                        .map(|path| path.syntax().text_range()),
-                );
-            }
+        let (Some(ast::Expr::ClosureExpr(closure)), Some(arguments)) = (callee, call.arg_list())
+        else {
+            continue;
+        };
+        // The parameters hold the arguments. An argument that makes a call
+        // may reach the owner through a helper this reading does not
+        // follow, so its parameters keep today's reading.
+        let argument_calls = arguments.syntax().descendants().any(|node| {
+            (ast::CallExpr::can_cast(node.kind())
+                || ast::MethodCallExpr::can_cast(node.kind())
+                || ast::MacroCall::can_cast(node.kind()))
+                && outside_cut(&node)
+        });
+        let (Some(params), Some(body)) = (closure.param_list(), closure.body()) else {
+            continue;
+        };
+        if argument_calls {
+            continue;
         }
+        let names: BTreeSet<String> = pattern_names(params.syntax()).into_iter().collect();
+        ranges.push(params.syntax().text_range());
+        ranges.extend(
+            body.syntax()
+                .descendants()
+                .filter_map(ast::PathExpr::cast)
+                .filter(|path| {
+                    root_local(&ast::Expr::PathExpr(path.clone()))
+                        .is_some_and(|name| names.contains(&name))
+                })
+                .map(|path| path.syntax().text_range()),
+        );
     }
     let mut text = operand.to_string();
     for range in ranges {
